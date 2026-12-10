@@ -13,6 +13,7 @@ struct Screen {
     glyphs: Vec<usize>,
     packets: Vec<emergency::Packet>,
     // Both mappings and the encoded frame's target/source holds stay pinned.
+    // The draws keep their holds only: their words were copied into `_commands`.
     _commands: Arc<Pages>,
     _command_hold: gk208::resource::Hold,
     _draws: Vec<gk208::adapter::EncodedDraw>,
@@ -77,7 +78,7 @@ pub(super) fn prepare() -> Result<(), i64> {
         .map_err(|_| ENOMEM)?;
     backing.write(0, &frame.data);
     backing.maintain(0, backing.bytes(), false);
-    let draws = enc::prepare(frame, backing.clone()).map_err(|_| EIO)?;
+    let mut draws = enc::prepare(frame, backing.clone()).map_err(|_| EIO)?;
     let queue = with_core(|core| match core.dev.as_ref()? {
         dev::Device::Gk208(d) => d.terminal_queue().ok(),
         _ => None,
@@ -90,13 +91,16 @@ pub(super) fn prepare() -> Result<(), i64> {
     encoded.try_reserve_exact(1 + draws.len() + readbacks).map_err(|_| ENOMEM)?;
     // First idle release establishes device execution drain, after GP_GET.
     encoded.push(queue.draw(&[], 1).map_err(|_| EIO)?);
-    for d in &draws {
+    for d in &mut draws {
         let nonce = encoded.len() as u32 + 1;
         encoded.push(if let Some(plan) = d.transfer {
             gk208::copy::encode_plan(plan, queue.report_va, queue.epoch, nonce).map_err(|_| EIO)?
         } else {
             queue.draw(&d.words, nonce).map_err(|_| EIO)?
         });
+        // The packet owns a copy, and the screen keeps a draw for its holds alone
+        // until the next reset rebuilds it on whichever CPU runs then.
+        d.words = Vec::new();
     }
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
     let pixels = with_core(|core| core.resources.get(&c.target).map(|r| r.backing.clone()))

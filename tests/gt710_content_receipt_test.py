@@ -13,7 +13,7 @@ class ContentReceipt(unittest.TestCase):
         provider = source('kernel/src/gpu/gk208/mod.rs')
         consumer = item(provider, 'pub(crate) fn completed_present_time(')
         record = item(native, 'pub(in crate::gk208) fn record_presentation(').replace('super::vblank_clock', 'crate::vblank_clock')
-        sample = item(native, 'fn presentation_sample(')
+        sample = timing.sample(native)
         clock = source('kernel/src/gpu/gk208/vblank_clock.rs').replace('//!', '//')
         pending = item(native, '#[derive(Clone, Copy)]\nstruct PendingPresentation {')
         methods = '\n'.join(item(native, name) for name in ['fn arm_presentation(', 'pub(in crate::gk208) fn presentation_probe(', 'fn finish_presentation(', 'pub(in crate::gk208) fn content_presentation(']).replace('super::presentation_trace', 'crate::presentation_trace')

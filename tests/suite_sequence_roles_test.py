@@ -17,6 +17,13 @@ static CALLS: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::n
 static ARMS: AtomicUsize = AtomicUsize::new(0);
 static OUTPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
 static SWEEPS: AtomicUsize = AtomicUsize::new(0);
+static BOOT_WORK: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+mod etc_reconcile {
+    // Init's boot work (`etc_reconcile::prepare`): record which root it was asked to prepare.
+    pub fn prepare(root: &std::path::Path) -> Result<Vec<String>, String> {
+        crate::BOOT_WORK.lock().unwrap().push(root.to_path_buf()); Ok(Vec::new())
+    }
+}
 mod types { #[derive(Clone, Copy)] pub struct Fd; impl Fd {
     pub const STDOUT: Self = Self;
     pub fn from_raw(_: u64) -> Self { Self }
@@ -369,6 +376,47 @@ fn main() { harness::sequence::owner_handoff(); }
             env = dict(os.environ, TEST_SEQUENCE_DIR=scratch)
             env.pop('TEST_HOSTKEYS', None)
             result = subprocess.run([str(binary), 'suite', '/sbin/suite-gui-apps', '--hostkeys', 'fixture'], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_first_owner_does_init_boot_work_before_baseline(self):
+        # A users suite later in a boot whose PID 1 was another suite found the image's
+        # /run and /tmp fixtures, which init clears in users' own boot (R240 boot
+        # 20261210T174046Z: processes,threads,time,users; layout/run-cleared FAIL).
+        source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
+        owner = source.split('\npub fn prepare_owner(', 1)[1].split('\n}\n', 1)[0]
+        first = owner.split('    } else {', 1)[0]
+        self.assertIn('boot_work(ids, Path::new("/"))', first)
+        self.assertLess(first.index('boot_work('), first.index('record_baseline('))
+        source = '\n'.join(line for line in source.splitlines() if not line.startswith('//!'))
+        checks = r'''
+        #[test] fn boot_work_routes() {
+            let ids = |list: &[&str]| list.iter().map(|id| String::from(*id)).collect::<Vec<String>>();
+            let root = std::path::Path::new("/sequence-root");
+            RUNNER_PID.store(1, Ordering::Relaxed);
+            for list in [&["processes", "threads"][..], &["users", "processes"], &["users"], &["console", "gui-apps"]] {
+                boot_work(&ids(list), root).unwrap();
+            }
+            assert!(crate::BOOT_WORK.lock().unwrap().is_empty(), "boot work without a later users suite");
+            boot_work(&ids(&["processes", "threads", "users"]), root).unwrap();
+            assert_eq!(*crate::BOOT_WORK.lock().unwrap(), vec![root.to_path_buf()]);
+            // A scoped runner (its own PID), and init's desktop owner, which never set it.
+            for runner in [40, 0] {
+                RUNNER_PID.store(runner, Ordering::Relaxed);
+                boot_work(&ids(&["processes", "users"]), root).unwrap();
+            }
+            assert_eq!(crate::BOOT_WORK.lock().unwrap().len(), 1, "boot work outside a PID 1 runner");
+        }
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as scratch:
+            source_path, binary = Path(scratch) / 'boot_work.rs', Path(scratch) / 'boot_work'
+            source_path.write_text(STUBS + source + checks)
+            result = subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(source_path),
+                                     '-o', str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(binary), '--exact', 'harness::sequence::boot_work_routes'],
+                                    capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_production_sequence_roles(self):

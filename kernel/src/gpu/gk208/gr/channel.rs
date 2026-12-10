@@ -1997,6 +1997,7 @@ mod native {
                 .map(|r| (r, regs.read(r)));
             crate::serial_println!("GT710_NATIVE_FAULT reason={} instance={:#x} epoch={} put={} registers={:?}",
                 reason,c.instance,c.epoch,self.put,registers);
+            crate::gk208::native::take_raster_miss();
             match super::super::stall::capture(&self.topology, self.session.pbdma as u32,
                 |address| regs.read(address as usize)) {
                 Ok(snapshot) => (|| -> Result<(), &'static str> {

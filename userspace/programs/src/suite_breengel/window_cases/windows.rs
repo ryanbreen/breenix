@@ -1049,6 +1049,14 @@ fn windows_capture_across_destroy() -> CaseResult {
     for r in 0..3 {
         round(r)?;
     }
+    // The frames and kmem reports just outside the MemFree reads, for a failure to say
+    // what moved; their buffers are reserved before both.
+    let kmem_bytes = report_bytes(kmem_into).cite("17.3")?;
+    let mut sites = [(); 2].map(|_| vec![0xA5u8; 1 << 16]);
+    let mut slabs = [(); 2].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
+    let mut moved = String::with_capacity(160);
+    let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
+    let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
     let _ = mem_free_kb();
     let free_before = mem_free_kb().cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
@@ -1059,13 +1067,20 @@ fn windows_capture_across_destroy() -> CaseResult {
         }
     }
     let free_after = mem_free_kb().cite("17.3")?;
+    let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
+    let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
     let _ = libbreenix::test_control::disarm_all();
     drop(to_reader);
     let _ = reader.join();
     outcome_of_rounds?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
+    if free_after + 64 < free_before {
+        note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
+        note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
+    }
     ensure(free_after + 64 >= free_before, "17.3", format!(
-        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free; the buffers are freed when the copy ends", free_before - free_after))?;
+        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free (first moved:{moved}); the buffers \
+         are freed when the copy ends", free_before.saturating_sub(free_after)))?;
     capture_across_resize()
 }
 
@@ -1648,8 +1663,12 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
             "the kernel's cache release (test control op 6) was not complete {want} time(s) in a row in {RELEASE_CALLS} \
              calls: {last_error}; {}", row.as_deref().unwrap_or("no span_release row")))
     };
+    // What moved in the last try, for the failure. Reserved before the tries and written
+    // within its capacity, so recording it takes no memory between their reads.
+    let mut moved = String::with_capacity(160);
     releases(3, kmem)?;
     for try_number in 1..=POINT_TRIES {
+        reclaim_settled()?;
         let copies_first = measurer_copies(status_paths, status)?;
         let free_first = mem_free_kb()?;
         let frames_read = frames_into(frames)?;
@@ -1657,8 +1676,15 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
         let free_between = mem_free_kb()?;
         let again = frames_into(scratch)?;
         let frames_held = same_frame_sites(&frames[..frames_read], &scratch[..again]);
+        moved.clear();
+        if !frames_held {
+            note_moved(&mut moved, true, &frames[..frames_read], &scratch[..again]);
+        }
         let again = kmem_into(scratch)?;
         let kmem_held = same_slab_pages(&kmem[..kmem_read], &scratch[..again]);
+        if !kmem_held {
+            note_moved(&mut moved, false, &kmem[..kmem_read], &scratch[..again]);
+        }
         let free_last = mem_free_kb()?;
         let copies_last = measurer_copies(status_paths, status)?;
         if free_first == free_between && free_between == free_last && frames_held && kmem_held
@@ -1668,10 +1694,87 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
             let stamp_read = kmem_into(stamp)?;
             return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number, copies_last));
         }
+        if free_first != free_between || free_between != free_last {
+            moved_note(&mut moved, format_args!(" MemFree {free_first}/{free_between}/{free_last}kB"));
+        }
+        if copies_first != copies_last {
+            moved_note(&mut moved, format_args!(" copies {copies_first}/{copies_last}"));
+        }
     }
     Err(format!(
-        "the frames and kmem reports did not hold still across two reads, with MemFree and the copies counted, in \
-         {POINT_TRIES} tries"))
+        "not still in {POINT_TRIES} tries (last moved:{moved}): the frames and kmem reports across two reads, with MemFree \
+         and the copies counted"))
+}
+
+/// Wait, 1 ms at a time for up to 2 s, until no retirement receipt is outstanding
+/// (`/proc/breenix/reclaim`). An exited process's frames go back through its receipt's
+/// drain after the reap, so the case before this one can still be freeing them; the suite's
+/// memory reading waits for the same (`suite_memory::settled`).
+fn reclaim_settled() -> Result<(), String> {
+    const RECLAIM_WAIT_MS: u64 = 2_000;
+    let mut row = [0u8; 64];
+    let start = now_ms();
+    loop {
+        let n = proc_into("/proc/breenix/reclaim", &mut row)?;
+        let outstanding = core::str::from_utf8(&row[..n]).ok()
+            .and_then(|text| text.trim().strip_prefix("outstanding "))
+            .and_then(|count| count.parse::<u64>().ok())
+            .ok_or_else(|| format!("/proc/breenix/reclaim has no outstanding count: {:?}", String::from_utf8_lossy(&row[..n])))?;
+        if outstanding == 0 {
+            return Ok(());
+        }
+        if since(start) >= RECLAIM_WAIT_MS {
+            return Err(format!("{outstanding} retirement receipt(s) still outstanding after {RECLAIM_WAIT_MS} ms"));
+        }
+        let _ = time::sleep_ms(1);
+    }
+}
+
+/// Append `text` to `moved` within the capacity `sample_point` reserved, dropping what
+/// does not fit, so a note takes no memory between a try's reads.
+fn moved_note(moved: &mut String, text: core::fmt::Arguments) {
+    struct Bounded<'a>(&'a mut String);
+    impl core::fmt::Write for Bounded<'_> {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            let mut end = text.len().min(self.0.capacity() - self.0.len());
+            while !text.is_char_boundary(end) { end -= 1; }
+            self.0.push_str(&text[..end]);
+            Ok(())
+        }
+    }
+    let _ = core::fmt::Write::write_fmt(&mut Bounded(moved), text);
+}
+
+/// ` site <first words> -> <second words>` (frames reports, `site_frame_words`) or
+/// ` slab ...` (kmem reports, `slab_page_words`) for the first row whose compared words
+/// two reports set apart, or ` <kind> rows <a> -> <b>`, the rows each has left, when one
+/// runs out first.
+fn note_moved(moved: &mut String, frames: bool, first: &[u8], second: &[u8]) {
+    fn first_apart<'a>(moved: &mut String, kind: &str, mut a: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>,
+                       mut b: impl Iterator<Item = (Option<&'a str>, Option<&'a str>)>) {
+        let word = |w: Option<&'a str>| -> &'a str { w.unwrap_or("-") };
+        loop {
+            match (a.next(), b.next()) {
+                (Some(x), Some(y)) if x == y => {}
+                (Some(x), Some(y)) => {
+                    return moved_note(moved, format_args!(" {kind} {} {} -> {} {}", word(x.0), word(x.1), word(y.0), word(y.1)));
+                }
+                (x, y) => {
+                    let (left, right) = (usize::from(x.is_some()) + a.count(), usize::from(y.is_some()) + b.count());
+                    return moved_note(moved, format_args!(" {kind} rows {left} -> {right}"));
+                }
+            }
+        }
+    }
+    let kind = if frames { "site" } else { "slab" };
+    let (Ok(first), Ok(second)) = (core::str::from_utf8(first), core::str::from_utf8(second)) else {
+        return moved_note(moved, format_args!(" {kind} report not UTF-8"));
+    };
+    if frames {
+        first_apart(moved, kind, site_frame_words(first), site_frame_words(second));
+    } else {
+        first_apart(moved, kind, slab_page_words(first), slab_page_words(second));
+    }
 }
 
 /// The bytes a report `read` gives now, read into buffers from 16 KiB, each twice the
