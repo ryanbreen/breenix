@@ -22,11 +22,14 @@ pub const FLUSH_LIST: usize = 32;
 /// Retired bytes past which a window's pending list is flushed (6.5).
 pub const PENDING_FLUSH_BYTES: u64 = 16 << 20;
 /// Ticks the oldest unmap on a window's pending list may wait before an
-/// idle CPU flushes the list (`Window::flush_due`): 10 ms at x86's 1 ms
-/// tick. Below `PENDING_FLUSH_BYTES` only the `kva-pending` shrinker and a
-/// waiting frame request flushed it, so up to 16 MiB of exited threads'
-/// kernel stacks kept their frames until a later release crossed it (#3696).
-pub const PENDING_FLUSH_TICKS: u64 = 10;
+/// idle CPU flushes the list (`Window::flush_due`): 10 ms at x86's 5 ms
+/// tick, so an idle CPU flushes a window at most 100 times a second. Below
+/// `PENDING_FLUSH_BYTES` only the `kva-pending` shrinker and a waiting frame
+/// request flushed it, so up to 16 MiB of exited threads' kernel stacks kept
+/// their frames until a later release crossed it (#3696). An unmap moves no
+/// free page, so a suite's memory reading, which waits for the free count to
+/// hold still for 100 ms, needs the flush well inside that.
+pub const PENDING_FLUSH_TICKS: u64 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

@@ -529,7 +529,7 @@ fn a_pending_list_short_of_the_byte_threshold_is_due_once_its_oldest_unmap_ages(
     window.note_pending(50);
     assert!(!window.flush_due(50 + ticks), "a release with no leaf pends nothing");
 
-    for at in [100, 103, 100 + ticks - 1] {
+    for at in [100, 100 + ticks / 2, 100 + ticks - 1] {
         let allocation = stack(&mut window, &mut tables);
         assert_eq!(window.unmap::<X86, _>(&tables, root, &allocation), Ok(32));
         window.note_pending(at);
