@@ -832,11 +832,25 @@ impl Evo {
         // A retained ordinary PRESENT has already returned its fresh ACK.
         // A later submission supersedes that optional content-time candidate;
         // an actual flip still owns its pending slot until it latches.
-        let (accepted_ns, vert, pixel) = presentation_sample(regs, self.head, RASTER_PATIENCE_NS)?;
+        // GET has returned, so the UPDATE was accepted before this one VERT read,
+        // which carries line and counter together. A sample that retries can settle
+        // after the edge that latches the flip, or past its deadline; then this read
+        // names the acceptance's frame and phase, to the line.
+        if self.head >= 4 { return Err("invalid native display head"); }
+        let opened_ns = crate::signal::monotonic_nanos();
+        let opened = regs.read(0x616340 + self.head as usize * 0x800);
+        let (mut accepted_ns, mut vert, mut pixel) = presentation_sample(regs, self.head, RASTER_PATIENCE_NS)?;
         let height = regs.read(0x640414 + self.head as usize * 0x300) >> 16;
         if height == 0 { return Err("native presentation raster height absent"); }
+        let edges = |vert: u32| {
+            let phase = ((vert & 0xffff) + height - u32::from(self.vblank_line)) % height;
+            self.latch_phase.map(|deadline| if phase < u32::from(deadline) { 1 } else { 2 })
+        };
+        if vert >> 16 != opened >> 16 || edges(vert) != edges(opened) {
+            (accepted_ns, vert, pixel) = (opened_ns, opened, 0);
+        }
         let phase = ((vert & 0xffff) + height - u32::from(self.vblank_line)) % height;
-        let accepted_edges = self.latch_phase.map(|deadline| if phase < u32::from(deadline) { 1 } else { 2 });
+        let accepted_edges = edges(vert);
         let width = self.frame_pixels / u64::from(height);
         if self.pixel_hz == 0 || width == 0 || u64::from(pixel) >= width {
             return Err("native presentation prediction extent mismatch");
