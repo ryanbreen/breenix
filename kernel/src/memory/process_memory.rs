@@ -141,6 +141,10 @@ pub struct ProcessPageTable {
     space: u64,
     /// Superseded VMAs keep shared writer custody until this root retires.
     retired_vmas: super::vma_index::VmaIndex,
+    /// x86_64: another row ran on the space this table served
+    /// (`note_space_shared`); true until the space says otherwise.
+    #[cfg(target_arch = "x86_64")]
+    space_shared: bool,
 }
 
 static NEXT_ADDRESS_SPACE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
@@ -1150,6 +1154,8 @@ impl ProcessPageTable {
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
             retired_vmas: super::vma_index::VmaIndex::new(),
+            #[cfg(target_arch = "x86_64")]
+            space_shared: true,
         };
 
         let new_page_table = Self::map_initial(new_page_table, crate::time::user_clock::map)?;
@@ -1180,6 +1186,21 @@ impl ProcessPageTable {
     /// Get the physical frame of the level 4 page table
     pub fn level_4_frame(&self) -> PhysFrame {
         self.level_4_frame
+    }
+
+    /// x86_64: record, as the last row leaves the space (`retire_tables`),
+    /// whether another row ever ran on it (`AddressSpaceCore::ever_shared`).
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn note_space_shared(&mut self, shared: bool) {
+        self.space_shared = shared;
+    }
+
+    /// x86_64: whether a row other than the one that retired this table ran
+    /// on it. Only then can a CPU other than that row's be dispatching a
+    /// thread onto this root (`process_task::own_root_proof`).
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn space_was_shared(&self) -> bool {
+        self.space_shared
     }
 
     /// Identity of this address space. Unlike the root frame or the owning

@@ -2387,12 +2387,26 @@ pub(crate) fn any_cached_root_matches(matches: impl FnMut(u64) -> bool) -> bool 
 /// word is never installed. True, so the caller defers, when the scheduler
 /// is not available.
 /// claim-lint:ok: kernel/src/arch_impl/aarch64/syscall_entry.rs `sys_exit_aarch64` and `sys_exec_aarch64` are its 2 callers' paths.
-#[cfg(target_arch = "aarch64")]
+///
+/// x86_64 (`sys_exit` and `sys_execv_with_frame`): the forgotten root is
+/// replaced by the master kernel PML4, not 0. An x86 dispatch of a thread
+/// with no cached root looks the root up on its row, which an exit has
+/// already given up, and would end the thread; one that blocks in the rest
+/// of its exit (closing its descriptors) is resumed in the kernel on the
+/// master kernel PML4 instead, and does not return to user mode: its system
+/// call ends in the exit's switch away.
 pub(crate) fn forget_retiring_root(thread_id: u64, mut matches: impl FnMut(u64) -> bool) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    let replacement = 0;
+    #[cfg(target_arch = "x86_64")]
+    let replacement = match crate::memory::kernel_page_table::master_kernel_pml4() {
+        Some(kernel) => kernel.start_address().as_u64(),
+        None => return true,
+    };
     with_scheduler(|scheduler| {
         if let Some(thread) = scheduler.get_thread_mut(thread_id) {
             if thread.cached_ttbr0 != 0 && matches(thread.cached_ttbr0) {
-                thread.set_dispatch_root(0);
+                thread.set_dispatch_root(replacement);
             }
         }
         scheduler.any_cached_ttbr0_matches(matches)

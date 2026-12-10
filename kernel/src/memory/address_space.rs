@@ -196,6 +196,8 @@ impl AddressSpace {
             return None;
         };
         table.retain_file_vmas(&mut mapping.vmas);
+        #[cfg(target_arch = "x86_64")]
+        table.note_space_shared(self.ever_shared());
         Some(table)
     }
 }
