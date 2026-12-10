@@ -537,8 +537,10 @@ Rows added by DEV-311(4):
   cost; a sample that ends at the last wait4 ends before it. Linux has no
   queued count, which `reclamation_deferred` reads as a wait, so its samples
   include the read as well, then
-  one failed open in a `/proc/breenix` it lacks. x86-64 Breenix still queues
-  each exit's space, so its samples keep the timed wait. Both guests settle
+  one failed open in a `/proc/breenix` it lacks. x86-64 Breenix retires an
+  exiting process's space in place when no other thread ever shared it
+  (DEV-338(2)c), and queues one that a `CLONE_VM` thread shared, or one it
+  cannot retire in place, so only those samples keep the timed wait. Both guests settle
   untimed before the sample, so earlier work stays out of it.
 - Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
   of small-files and fork-exec share a boundary snapshot, and the wall clock

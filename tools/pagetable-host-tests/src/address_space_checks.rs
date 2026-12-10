@@ -379,8 +379,11 @@ fn two_shared_faults_on_one_page_install_one_frame() {
 fn a_clone_vm_row_keeps_the_space_until_the_last_row_leaves() {
     let ledger = Arc::new(Ledger::default());
     let space = space(&ledger, &[VMA]);
+    assert!(!space.ever_shared(), "a new space has one row");
     space.add_row();
     assert_eq!(space.rows(), 2);
     assert!(!space.leave_row(), "a sibling row still runs on the space");
+    assert!(space.ever_shared(), "a row that left still counts: its CPU may hold the root");
     assert!(space.leave_row(), "the last row retires the space");
+    assert!(space.ever_shared(), "sharing is not forgotten when the rows leave");
 }

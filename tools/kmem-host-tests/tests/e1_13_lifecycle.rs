@@ -509,12 +509,19 @@ fn exec_queues_its_superseded_roots_into_reserved_room() {
         }
         let commits: Vec<usize> = body.match_indices("exec_process_with_argv(").map(|(at, _)| at).collect();
         let reserves: Vec<usize> = body.match_indices("reserve_process_reclaim(").map(|(at, _)| at).collect();
-        let queues = body.matches("enqueue_reserved_process_reclaim(").count();
+        // DEV-338(2)c: x86 exec retires or queues the roots through
+        // `retire_superseded_roots`, which queues only into the reserved room.
+        let queues = body.matches("enqueue_reserved_process_reclaim(").count()
+            + body.matches("retire_superseded_roots(superseded_roots.take(), current_thread_id, reclaim_room.take())").count();
         if commits.is_empty() || queues != commits.len() || reserves.len() != commits.len() {
             failures.push(format!("{label}: {} commits, {} reservations, {} reserved queues", commits.len(), reserves.len(), queues));
         } else if reserves.iter().zip(&commits).any(|(reserve, commit)| reserve > commit) {
             failures.push(format!("{label}: reserves after the commit"));
         }
+    }
+    let retire = function(&handlers, "retire_superseded_roots");
+    if retire.contains("enqueue_process_reclaim(") || retire.matches("enqueue_reserved_process_reclaim(reclaim, room)").count() != 1 {
+        failures.push(format!("retire_superseded_roots queues outside the reserved room:\n{retire}"));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -1005,7 +1012,7 @@ fn an_exit_logs_its_process_name_without_allocating() {
     let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
     let mut failures = Vec::new();
     for (label, body) in [
-        ("handle_thread_exit", function(&task, "handle_thread_exit")),
+        ("thread_exit", function(&task, "thread_exit")),
         ("sys_exit_aarch64", function(&arm, "sys_exit_aarch64")),
         ("exit_by_signal_aarch64", function(&arm, "exit_by_signal_aarch64")),
     ] {
