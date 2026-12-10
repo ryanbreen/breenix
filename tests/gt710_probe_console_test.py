@@ -20,6 +20,12 @@ class ProbeConsole(unittest.TestCase):
         tail = source[start:end]
         harness = r'''
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use gpu_abi::Mode;
+const MODES: [Mode; 2] = [
+    Mode { width: 1024, height: 768, scale: 1, reserved: 0 },
+    Mode { width: 1280, height: 1024, scale: 1, reserved: 0 },
+];
+const LOGICAL: Console = Console { pointer: 32768 };
 static SNAPSHOTS: AtomicU32 = AtomicU32::new(0);
 static PMC: AtomicU32 = AtomicU32::new(0);
 static PMC_WRITES: AtomicU32 = AtomicU32::new(0);
@@ -65,10 +71,11 @@ mod channel {
 mod ce {
     use super::*;
     pub fn probe(_: &mut Registers, _: &Device, _: &mut Layout, _: &Console) -> Result<(), &'static str> { Ok(()) }
-    pub fn retain(layout: Layout, regs: usize, bar: usize, console: Console, _: ()) -> Result<(), &'static str> {
+    pub fn retain(layout: Layout, regs: usize, bar: usize, console: Console, _: (), modes: Vec<Mode>) -> Result<Console, &'static str> {
         assert_eq!((layout.objects[0].range.start, regs, bar), (4096, 8192, 16384));
         assert_eq!(console.pointer, 16640);
-        RETAINED.store(true, Ordering::SeqCst); Ok(())
+        assert_eq!(modes, MODES);
+        RETAINED.store(true, Ordering::SeqCst); Ok(LOGICAL)
     }
 }
 mod gr {
@@ -85,6 +92,7 @@ mod modeset {
 }
 fn handoff(mut regs: Registers, device: Device, mut layout: Layout, console: Console) -> Result<Console, &'static str> {
 let mut evo=();
+let display_modes=MODES.to_vec();
 TAIL
 }
 #[test]
@@ -103,7 +111,7 @@ fn clean_and_refused_gr_both_deliver_the_native_console() {
         let result = handoff(Registers(8192,binding,current), Device { bars: [Bar {size: 0}, Bar {size: 1 << 27}] },
             Layout { objects: [Object {range: Range {start: 4096, size: 4096}}] }, console);
         assert_eq!(SNAPSHOTS.load(Ordering::SeqCst),3);
-        assert_eq!(result, Ok(console), "GR refusal detached the screen console");
+        assert_eq!(result, Ok(LOGICAL), "handoff lost the retained logical console");
         if refuse && (binding != 0 || current != 0) {
             assert_eq!(PMC.load(Ordering::SeqCst),initial|0x1000,"live GR context was power cycled");
             assert_eq!(PMC_WRITES.load(Ordering::SeqCst),1,"outer restore wrote PMC with live GR state");
@@ -123,7 +131,11 @@ fn clean_and_refused_gr_both_deliver_the_native_console() {
             path = Path(directory)
             (path / 'probe.rs').write_text(harness)
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
+            subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi',
+                            '--crate-type', 'rlib', '-Dwarnings', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
+                            '-o', str(path / 'libgpu_abi.rlib')], check=True)
             subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test',
+                            '--extern', f'gpu_abi={path / "libgpu_abi.rlib"}',
                             str(path / 'probe.rs'), '-o', str(path / 'probe')], check=True, cwd=ROOT)
             subprocess.run([str(path / 'probe')], check=True)
 

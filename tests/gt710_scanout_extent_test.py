@@ -29,11 +29,14 @@ mod process {
 mod ce{pub mod readback{CODE}}
 #[test]fn saved_high_frame_is_not_rejected_by_later_low_mode(){
 
- assert_eq!(ce::readback::scanout(1,2560,1600),Some(Surface{width:2560,height:1600}));
- assert_eq!(ce::readback::scanout(1,1280,800),None);
- assert_eq!(ce::readback::scanout(2,2560,1600),None);
- assert_eq!(ce::readback::scanout(4,1024,768),Some(Surface{width:1024,height:768}));
- assert_eq!(ce::readback::scanout(3,2560,800),None,"unsupported viewport reached the adapter");
+ assert_eq!(ce::readback::scanout(1,2560,1600,true),Some(Surface{width:2560,height:1600}));
+ assert_eq!(ce::readback::scanout(4,1024,768,true),Some(Surface{width:1024,height:768}));
+ for restoring in [false,true] {
+  assert_eq!(ce::readback::scanout(1,1280,800,restoring),None);
+  assert_eq!(ce::readback::scanout(2,2560,1600,restoring),None);
+ }
+ assert_eq!(ce::readback::scanout(1,2560,1600,false),None,"client admitted a saved-frame viewport");
+ assert_eq!(ce::readback::scanout(3,2560,800,false),None,"unsupported viewport reached the adapter");
 }
 '''.replace('@ROOT@',str(ROOT)).replace('VALIDATE',validate).replace('CODE',code.replace('fn scanout(', 'pub(crate) fn scanout(').replace('super::super::present','crate::present').replace('super::process','crate::process').replace('super::with_resources','crate::with_resources'))
         priority=['taskpolicy','-b'] if sys.platform=='darwin' else []

@@ -27,7 +27,8 @@ class ResetMode(unittest.TestCase):
           pub fn take_display_nested(_:u64,_:usize)->Result<(),i32>{Ok(())}
         ''')
         # Run the real SET_MODE syscall path if stage takeover needs it.
-        mode = item(display, 'pub(super) fn set_mode(')
+        mode = item(display, 'pub(super) fn set_mode(').replace('#[cfg(target_arch = "x86_64")]', '')
+        mode = mode.replace('            #[cfg(target_arch = "aarch64")]\n            { c.display.mode = a.index; }', '')
         fixture = fixture.replace('mod display {\n use super::*;', 'mod display {\n use super::*;\n' + mode)
         fixture += r'''
 fn read_arg<T:Copy>(arg:u64,len:u64)->Result<T,i64>{
@@ -56,7 +57,7 @@ mod stage {
 }
 fn catalogue(c:&mut Core){
  c.display.modes=vec![abi::Mode{width:1024,height:768,scale:1,reserved:0},
-  abi::Mode{width:1280,height:1024,scale:1,reserved:0},abi::Mode{width:2560,height:2048,scale:2,reserved:0}];
+  abi::Mode{width:1280,height:1024,scale:1,reserved:0},abi::Mode{width:2560,height:2048,scale:2,reserved:0}].into();
  let r=c.resources.get_mut(&50).unwrap();r.width=1280;r.height=1024;
 }
 #[test] fn reset_then_restore_then_stage_takeover(){

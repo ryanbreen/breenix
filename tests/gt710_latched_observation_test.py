@@ -171,7 +171,7 @@ fn publish(observer:Observer){let output:Result<(),()>=Ok(());let unwritten=0;le
 
     def test_scanout_target_mismatch_is_eio_before_record_or_pixels(self):
         core = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
-        source = item(core, 'fn read_back(')
+        source = item(core, 'fn read_back_impl(')
         begin = source.index('    let (id, fmt, tw, th, pitch, backing) =')
         end = source.index('    // Privileged window observation', begin)
         # Execute the x86 branch on an ARM host; the fixture models backend 6.

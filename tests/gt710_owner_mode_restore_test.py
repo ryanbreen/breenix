@@ -15,7 +15,7 @@ class OwnerModeRestore(unittest.TestCase):
  with_core(|c| {
   c.display.modes=vec![abi::Mode{width:1024,height:768,scale:1,reserved:0},
    abi::Mode{width:1280,height:1024,scale:1,reserved:0},
-   abi::Mode{width:2560,height:2048,scale:2,reserved:0}];
+   abi::Mode{width:2560,height:2048,scale:2,reserved:0}].into();
   c.display.stack[0].mode=0;c.display.stack[1].mode=2;
   let r=c.resources.get_mut(&11).unwrap();r.width=1280;r.height=1024;
  });

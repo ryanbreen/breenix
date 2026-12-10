@@ -1,5 +1,6 @@
 //! Host substitutions for production CAPS/install and READBACK serialization.
 use std::cell::RefCell;
+use std::borrow::Cow;
 use gpu_abi::{self as abi, capability, record, format, Plain};
 #[path = "completion.rs"] pub mod gpu_completion;
 #[path = "observation.rs"] pub mod observation;
@@ -11,6 +12,7 @@ mod console { pub fn request_repaint() {} }
 mod compose { pub fn register() {} }
 fn native_console_backing(_: &()) -> Result<(), &'static str> { Ok(()) }
 mod gk208 {
+    // NATIVE_IDENTITIES
     pub fn console_surface() -> Option<()> { Some(()) }
     pub mod adapter {
         pub struct Device(pub crate::caps::BoardState);
@@ -24,9 +26,16 @@ mod gk208 {
     }
 }
 enum Device { Gk208(gk208::adapter::Device), Virtual }
+// CORE_FAILURE
+#[allow(dead_code)] // The source-revision check also accepts pre-catalogue installs.
+struct Display { modes: Cow<'static, [abi::Mode]> }
+#[allow(dead_code)]
+const MODES: [abi::Mode; 1] = [abi::Mode { width: 1280, height: 1024, scale: 1, reserved: 0 }];
 struct Core {
     dev: Option<Device>, caps: abi::Caps, status: u32, reason: &'static str, next_obs: u64,
     queue_size: usize,
+    #[allow(dead_code)]
+    display: Display,
 }
 impl Core {
     fn admission(&self) -> Result<(), (u32, u32)> {
@@ -37,7 +46,7 @@ impl Core {
 }
 thread_local! { static CORE: RefCell<Core> = RefCell::new(Core {
     dev: None, caps: abi::Caps::ZERO, status: abi::status::NO_DEVICE, reason: "absent",
-    next_obs: 700, queue_size: 0,
+    next_obs: 700, queue_size: 0, display: Display { modes: Cow::Borrowed(&[]) },
 }); }
 fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> { Some(CORE.with(|c| f(&mut c.borrow_mut()))) }
 // INSTALL
@@ -45,7 +54,10 @@ mod dev {
     thread_local! { pub static BACKEND: std::cell::Cell<u32> = const { std::cell::Cell::new(6) }; }
     pub fn backend() -> u32 { BACKEND.with(std::cell::Cell::get) }
     pub fn is_svga() -> bool { backend() == 5 }
-    pub fn resource_id(_: u32) -> Option<u32> { Some(0x456) }
+    pub fn resource_id(id: u32) -> Option<u32> {
+        assert_eq!(id, 8);
+        Some(if backend() == gpu_abi::backend::GK208 { @NATIVE_FALLBACK_RESOURCE@ } else { 0x456 })
+    }
 }
 // Existing virtual wire definitions are compiled directly; the fixture does not
 // supply the encoder's backend numbers, boundary or command-kind constants.
@@ -88,14 +100,14 @@ fn board() -> caps::BoardState {
 #[test]
 fn production_caps_and_readback_publish_native_fields() {
     with_core(|c| { c.dev = None; c.status = abi::status::NO_DEVICE; });
-    assert!(install_native(gk208::adapter::Device(board())).is_ok());
+    assert!(install_native(gk208::adapter::Device(board())@MODES_ARG@).is_ok());
     assert_eq!(with_core(|c| (c.status, c.queue_size)), Some((abi::status::MISSING_CAPABILITY, 4)));
     let c = with_core(|c| c.caps_record()).unwrap();
     assert_eq!((c.backend, c.status, c.missing), (6, abi::status::MISSING_CAPABILITY, capability::BGRA_RENDER));
     assert!(c.reason.starts_with(b"missing b8g8r8a8-render\0"));
     assert_eq!(c.capset_ids[..4], [0x927d, 0xa06f, 0xa0b5, 0xa197]);
     for kind in [abi::gk208::DRAW_RELEASE, abi::gk208::TRANSFER_RELEASE] {
-        let r = row(LastWrite { device_ctx: Some(0x123), serial: 9001, fence: 42,
+        let r = row(LastWrite { device_ctx: Some(@WRITER_CONTEXT@), serial: 9001, fence: 42,
             answer: abi::gk208::SUCCESS, kind }, abi::gk208::SUCCESS, 0, true).unwrap();
         assert_eq!((word(&r, record::BACKEND), word(&r, record::BOUNDARY)), (6, record::BOUNDARY_NATIVE));
         assert_eq!((wide(&r, record::CONTEXT), wide(&r, record::RESOURCE), wide(&r, record::GENERATION)), (0x123, 0x456, 9));
@@ -125,7 +137,7 @@ fn installation_names_the_missing_live_capability() {
     for (class, missing) in [(0xa197, capability::FEATURE_3D), (0xa0b5, capability::CAPABILITY_SET)] {
         let mut b = board();
         b.created_classes.iter_mut().filter(|id| **id == class).for_each(|id| *id = 0);
-        assert_eq!(install_native(gk208::adapter::Device(b)), Err(capability::name(missing)));
+        assert_eq!(install_native(gk208::adapter::Device(b)@MODES_ARG@), Err(capability::name(missing)));
     }
 }
 #[test]
@@ -135,6 +147,7 @@ fn production_virtual_rows_keep_their_own_evidence() {
         dev::BACKEND.with(|b| b.set(backend));
         let r = row(LastWrite { device_ctx: Some(3), serial: 2, fence: 1, answer, kind: draw }, answer, 0, true).unwrap();
         assert_eq!((word(&r, record::BACKEND),word(&r, record::BOUNDARY)),(backend,record::BOUNDARY_HOST));
+        assert_eq!((wide(&r, record::CONTEXT), wide(&r, record::RESOURCE)), (3, 0x456));
         assert_eq!((word(&r,record::RENDER_KIND),word(&r,record::READBACK_KIND),word(&r,record::COPY_KIND)),(draw,read,copy));
         assert_eq!((wide(&r,record::READBACK_SURFACE),wide(&r,record::READBACK_MOB)),surface);
     }
@@ -143,7 +156,7 @@ fn production_virtual_rows_keep_their_own_evidence() {
 #[test]
 fn composed_native_scanout_record_has_v2_provenance() {
     dev::BACKEND.with(|b| b.set(6));
-    let r = row(LastWrite { device_ctx: Some(0x123), serial: 9001, fence: 42,
+    let r = row(LastWrite { device_ctx: Some(@WRITER_CONTEXT@), serial: 9001, fence: 42,
         answer: abi::gk208::SUCCESS, kind: abi::gk208::DRAW_RELEASE }, abi::gk208::SUCCESS, 0, true).unwrap();
     assert_eq!((word(&r, 0), word(&r, 16), word(&r, 20), word(&r, 24)), (2, 6, 5, 3));
     for at in [112, 128, 192] { assert_eq!(word(&r, at), abi::gk208::SUCCESS); }
@@ -165,7 +178,7 @@ fn composed_native_scanout_record_has_v2_provenance() {
 #[test]
 fn native_gpu_readback_retains_copy_completion() {
     dev::BACKEND.with(|b| b.set(6));
-    let r = row(LastWrite { device_ctx: Some(0x123), serial: 9001, fence: 42,
+    let r = row(LastWrite { device_ctx: Some(@WRITER_CONTEXT@), serial: 9001, fence: 42,
         answer: abi::gk208::SUCCESS, kind: abi::gk208::DRAW_RELEASE }, abi::gk208::SUCCESS, 0, false).unwrap();
     assert_eq!(word(&r, record::COPY_KIND), abi::gk208::TRANSFER_RELEASE);
     assert_eq!(word(&r, record::COPY_STATUS), abi::gk208::SUCCESS);

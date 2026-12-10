@@ -20,17 +20,34 @@ mod installation {
     use crate::{gk208, gpu::dev::Device, device};
     use gpu_abi as abi;
     use abi::{capability, Plain};
-    struct Core { dev: Option<Device>, queue_size: usize, status: u32, caps: abi::Caps }
+    use std::borrow::Cow;
+    struct Display { modes: Cow<'static, [abi::Mode]> }
+    struct Core { dev: Option<Device>, queue_size: usize, status: u32, caps: abi::Caps, display: Display }
     std::thread_local! { static CORE: std::cell::RefCell<Option<Core>> = const { std::cell::RefCell::new(None) }; }
+    std::thread_local! { static EVENTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
     fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
         CORE.with(|c| c.borrow_mut().as_mut().map(f))
     }
-    fn native_console_backing(_: &())->Result<(), &'static str>{Ok(())}
+    pub(super) fn event(name: &'static str) { EVENTS.with(|e| e.borrow_mut().push(name)); }
+    fn native_console_backing(surface: &u32)->Result<(), &'static str>{
+        assert_eq!(*surface, 37);
+        event("console backing");
+        Ok(())
+    }
+    mod compose { pub fn register() {
+        assert_eq!(super::with_core(|c| c.dev.is_some()), Some(true));
+        super::event("register compositor");
+    } }
     // INSTALL
     #[test] fn registration_requires_a_live_backend_and_retains_real_caps() {
-        CORE.with(|c| *c.borrow_mut() = Some(Core { dev: None, queue_size: 0, status: abi::status::NO_DEVICE, caps: abi::Caps::ZERO }));
+        CORE.with(|c| *c.borrow_mut() = Some(Core { dev: None, queue_size: 0, status: abi::status::NO_DEVICE,
+            caps: abi::Caps::ZERO, display: Display { modes: Cow::Borrowed(&[]) } }));
+        let modes = vec![abi::Mode { width: 1024, height: 768, scale: 1, reserved: 0 },
+            abi::Mode { width: 1280, height: 1024, scale: 1, reserved: 0 }];
         let (d, _) = device();
-        assert!(install_native(d).is_err(), "unprobed board must not be registered");
+        assert!(install_native(d, modes.clone()).is_err(), "unprobed board must not be registered");
+        assert_eq!(with_core(|c| (c.dev.is_none(), c.display.modes.is_empty())), Some((true, true)));
+        EVENTS.with(|e| assert!(e.borrow().is_empty()));
         let (d0, state) = device(); drop(d0);
         let mut board = gk208::caps::BoardState::empty();
         board.chipset = 0x106;
@@ -38,7 +55,8 @@ mod installation {
         board.graphics_ready = true;
         board.created_classes = abi::gk208::CAPSET_IDS;
         let d = gk208::adapter::Device::registered(crate::gk208::gr::channel::NativeChannel(state.clone()), board, 8);
-        assert!(install_native(d).is_ok());
+        assert!(install_native(d, modes.clone()).is_ok());
+        EVENTS.with(|e| assert_eq!(*e.borrow(), ["console backing", "register compositor", "repaint"]));
         with_core(|core| {
             let Some(Device::Gk208(d)) = core.dev.as_ref() else { panic!("native backend missing") };
             assert_eq!(d.admission(None), Err((abi::status::MISSING_CAPABILITY, capability::BGRA_RENDER)));
@@ -46,15 +64,17 @@ mod installation {
             assert_eq!(core.caps.backend, abi::backend::GK208);
             assert_eq!(core.queue_size, 4);
             assert_eq!(core.status, abi::status::MISSING_CAPABILITY);
+            assert_eq!(core.display.modes.as_ref(), modes.as_slice());
         }).unwrap();
         state.borrow_mut().fault = true;
     }
 }
+mod console { pub fn request_repaint() { super::installation::event("repaint"); } }
 """
         fixture = fixture.replace('// INSTALL', install)
-        fixture = fixture.replace('pub mod gk208 {', 'pub mod gk208 { pub fn console_surface()->Option<()>{Some(())}')
-        fixture = fixture.replace('pub enum Reap {Empty,Done(Done),Fault,Reset(Tag)}',
-            'pub enum Reap {Empty,Done(Done),Fault,Reset(Tag)} pub enum Device { Gk208(crate::gk208::adapter::Device), Other }')
+        fixture = fixture.replace('pub mod gk208 {', 'pub mod gk208 { pub fn console_surface()->Option<u32>{Some(37)}')
+        fixture = fixture.replace('pub mod dev {',
+            'pub mod dev { pub enum Device { Gk208(crate::gk208::adapter::Device), Other }')
         fixture = fixture.replace('../../kernel/', str(ROOT / 'kernel') + '/').replace('../kernel/', str(ROOT / 'kernel') + '/')
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
