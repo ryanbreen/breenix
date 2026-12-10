@@ -9393,6 +9393,8 @@ fn release_reclaimed_threads(reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
 /// requires and no more.
 #[cfg(not(target_arch = "aarch64"))]
 fn release_reclaimed_threads(mut reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
+    // They are past dispatch for good: their TLS entries go now (#3703).
+    crate::tls::forget_thread_tls(reclaimed_threads.iter().map(|thread| thread.id));
     // Their kernel stacks go together, so the window flushes them as one
     // batch; without memory for the list, each goes with its thread.
     let mut stacks = alloc::vec::Vec::new();

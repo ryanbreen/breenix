@@ -66,11 +66,8 @@ pub fn spawn_thread_with_privilege(
 
     // Allocate TLS for the thread (x86_64 only for now)
     #[cfg(target_arch = "x86_64")]
-    let tls_block = {
-        let thread_id =
-            crate::tls::allocate_thread_tls().map_err(|_| "Failed to allocate thread TLS")?;
-        crate::tls::get_thread_tls_block(thread_id).ok_or("Failed to get TLS block")?
-    };
+    let tls_block =
+        crate::tls::allocate_thread_tls().map_err(|_| "Failed to allocate thread TLS")?;
 
     // ARM64: TLS not yet implemented, use placeholder
     #[cfg(target_arch = "aarch64")]
