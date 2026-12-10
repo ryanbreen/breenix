@@ -7,7 +7,6 @@ use crate::memory::arch_stub::{
     Cr3, FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysAddr,
     PhysFrame, Size4KiB, Translate, VirtAddr,
 };
-use crate::memory::frame_allocator::allocate_frame;
 use crate::memory::frame_allocator::return_lease;
 use crate::memory::frame_allocator::{
     acquire_leaf_mapping, allocate_frame_leased, deallocate_leaf_frame, FrameLease, FrameOwner,
