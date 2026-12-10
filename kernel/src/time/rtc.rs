@@ -73,7 +73,9 @@ fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static
     // soon on physical CMOS, whose port accesses are much faster than KVM's.
     let frequency = super::tsc::frequency_hz();
     let timing = cmos::Timing {
+        quiet: frequency / 1_000_000 * 244,
         budget: frequency / 2,
+        gap: frequency / 10_000, // 100 us between polls of an update in progress.
         timeout: frequency / 100, // 10 ms stabilization retry window.
     };
     let mut clock = super::tsc::read_tsc_serialized;
@@ -81,7 +83,13 @@ fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static
         &timing,
         super::tsc::read_tsc_serialized,
         || crate::arch_without_interrupts(|| cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut clock, &mut read)),
-        core::hint::spin_loop,
+        // With interrupts enabled; an update keeps UIP set for up to about 2 ms.
+        || {
+            let paused = super::tsc::read_tsc_serialized();
+            while super::tsc::read_tsc_serialized().wrapping_sub(paused) < timing.gap {
+                core::hint::spin_loop();
+            }
+        },
     )
     .map(decode_rtc)
     .ok_or("RTC did not stabilize")
