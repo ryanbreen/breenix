@@ -1402,14 +1402,38 @@ fn windows_churn() -> CaseResult {
     let gained: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
     let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
     let kinds = |grown: &[(String, i64)]| listed(grown.iter().map(|(n, pages)| format!("{n} +{pages}")).collect());
+    // The serial line keeps a failure message's first 160 bytes (libbreenix suite MSG_MAX),
+    // so the rules that failed lead, each held site with its frames at the warm-up,
+    // baseline, midpoint and end and the end's frames mapped into a user page table
+    // (`mapped=`), which tells a frame a live process maps from an unmapped one.
+    let mapped_at_end = |site: &str| String::from_utf8_lossy(&sites[end][..points[end].1]).lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("site") && line.split_whitespace().last() == Some(site)).then_some(())?;
+        words.find_map(|w| w.strip_prefix("mapped=")?.parse::<i64>().ok())
+    }).unwrap_or(-1);
+    let mut lead: Vec<String> = site_rows[end].iter().filter(|(site, _)| !slab_site(site)).filter_map(|(site, pages)| {
+        let at = [warm, base, mid].map(|p| count(&site_rows[p], site));
+        (*pages > at.iter().copied().min().unwrap_or(0)).then(|| {
+            format!("held {} {}/{}/{}/{} map {}", site.rsplit('/').next().unwrap_or(site), at[0], at[1], at[2], pages, mapped_at_end(site))
+        })
+    }).collect();
+    if fell_kb > 4 * reports_net {
+        lead.push(format!("MemFree -{fell_kb}kB > net {reports_net}"));
+    }
+    if !kinds_grown.is_empty() {
+        lead.push(format!("kinds {}", kinds(&kinds_grown)));
+    }
+    if live_gained >= SLAB_LIVE_LIMIT || first_sloped || second_sloped {
+        lead.push(format!("live {live_gained}/{first_gained}/{second_gained}"));
+    }
     ensure(retained, "17.2", format!(
-        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; sites above their fewest \
+        "{}; after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; sites above their fewest \
          earlier frames: {}; the reports' frames net {reports_net}; slab classes changed (slabs/live objects/empty \
          slabs, before->after): {}; live objects gained {live_gained} of a limit of {SLAB_LIVE_LIMIT}, by class: {}; \
          slab page kinds gained: {}; first half (cycles 1-{}): live objects gained {first_gained}, by class: {}, \
          kinds: {}; second half (cycles {}-{}): live objects gained {second_gained}, by class: {}, kinds: {}; \
          each half limited to {CHURN_SLOPE_LIMIT}",
-        -fell_kb, listed(gained), listed(held), listed(classes), listed(grown), kinds(&kinds_grown),
+        listed(lead), -fell_kb, listed(gained), listed(held), listed(classes), listed(grown), kinds(&kinds_grown),
         CHURN_HALF_CYCLES, listed(first_grown), kinds(&first_kinds),
         CHURN_HALF_CYCLES + 1, 2 * CHURN_HALF_CYCLES, listed(second_grown), kinds(&second_kinds)))
 }

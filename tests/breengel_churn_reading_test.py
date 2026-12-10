@@ -983,6 +983,21 @@ fn a_class_that_gains_in_the_first_half_and_ends_empty_passes() {
     assert!(LIVE.with(|c| c.get())[3] == 0 && SLABS.with(|c| c.get())[3] == 0, "the class ended empty");
 }
 
+/// The ARM64 regression run of 2026-12-10: the serial line keeps a failure message's first
+/// 160 bytes (libbreenix suite MSG_MAX), and churn's ended before the sites it held. The
+/// rules that failed now lead: a held site with its frames at the warm-up, baseline,
+/// midpoint and end, and its frames mapped at the end (the stand-in's report has no
+/// `mapped=` field, read as -1).
+#[test]
+fn the_failure_line_leads_with_the_held_site() {
+    let s = Scenario { retained_frames: 1, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("100 cycles that retained one 4 KiB frame passed the case")
+    };
+    let head = &msg[..msg.len().min(160)];
+    assert!(head.starts_with("held paging.rs:77 30/30/31/31 map -1; "), "the serial line does not name the held site: {head}");
+}
+
 /// The review of e4a8b6b46, Major 1: 50 live 256-byte objects kept after the end's op 6
 /// stamped the classes and before its reports. Its frames and kmem reports show the class's
 /// 3 new slabs, which the stamp the case judged did not hold. The case fails, naming the
