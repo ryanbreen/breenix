@@ -9,10 +9,14 @@ use core::ptr::NonNull;
 
 const NONE: u32 = u32::MAX;
 const ALIGN: u32 = 8;
-const HEADER: u32 = 8;
-const MIN_BLOCK: u32 = 16;
+pub(super) const HEADER: u32 = 8;
+pub(super) const MIN_BLOCK: u32 = 16;
 const FREE: u32 = 1;
 const PADDING: u32 = 2;
+/// An allocated block `hold` made over part of a free extent, whose caller
+/// may unmap its data (a span arena's held run). `hold` sets it in the held
+/// block's header; a padding word carries `PADDING` alone.
+const HELD: u32 = 4;
 const CLASSES: usize = 128;
 /// `usable_size` exceeds the size a block was allocated or resized for by
 /// less than this: under 8 bytes of rounding, plus a remainder of under
@@ -34,6 +38,22 @@ impl Header {
     fn is_free(self) -> bool {
         self.size_flags & FREE != 0
     }
+
+    fn is_held(self) -> bool {
+        self.size_flags & (FREE | HELD) == HELD
+    }
+}
+
+/// One block of a heap as `Heap::block` reads it from its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Block {
+    /// The block's offset in the region, its header's first byte.
+    pub offset: u32,
+    /// The block's bytes, its header included.
+    pub size: u32,
+    pub free: bool,
+    /// An allocated block `hold` made.
+    pub held: bool,
 }
 
 /// Offsets are relative to an exclusive, aligned region smaller than 4 GiB.
@@ -173,6 +193,90 @@ impl Heap {
         if self.header(start).size_flags == PADDING {
             start -= ALIGN;
         }
+        self.free_block(start);
+    }
+
+    /// The region's first byte: block offsets count from it.
+    pub(super) fn region(&self) -> *mut u8 {
+        self.base
+    }
+
+    /// The block at `offset`, read from its header, while `offset` is inside
+    /// the region. A walk from offset 0 by each block's size visits each
+    /// block once and reads block headers alone.
+    pub(super) fn block(&self, offset: u32) -> Option<Block> {
+        if offset >= self.size {
+            return None;
+        }
+        let header = self.header(offset);
+        Some(Block { offset, size: header.size(), free: header.is_free(), held: header.is_held() })
+    }
+
+    /// Make `[start, end)` of the free block at `block` an allocated block
+    /// flagged held, leaving the bytes before and after it free. Returns
+    /// the held block's pointer, which `release_hold` frees, or leaves the
+    /// heap unchanged and answers no pointer when the block is not free, the
+    /// range is not aligned or not inside it, or a remainder on either side
+    /// is too small to index.
+    ///
+    /// It writes only the prefix's header and links at `block`, the held
+    /// block's header at `start`, the suffix's header and links at `end`,
+    /// the previous-size word of the block after the extent, and links of
+    /// other free blocks, and so leaves `[start + 8, end)` alone; while the
+    /// block stays held the heap does not write there either: a span arena
+    /// unmaps whole pages there and maps them again before `release_hold`.
+    /// claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs a_cross_arena_rebuild_strands_no_span_after_a_reading_release poisons the held pages and checks them at recommit.
+    pub(super) fn hold(&mut self, block: u32, start: u32, end: u32) -> Option<NonNull<u8>> {
+        let old = self.block(block)?;
+        let block_end = block + old.size;
+        let prefix = start.checked_sub(block)?;
+        let suffix = block_end.checked_sub(end)?;
+        let size = end.checked_sub(start)?;
+        if !old.free
+            || start % ALIGN != 0
+            || end % ALIGN != 0
+            || size < MIN_BLOCK
+            || (prefix != 0 && prefix < MIN_BLOCK)
+            || (suffix != 0 && suffix < MIN_BLOCK)
+        {
+            return None;
+        }
+        let previous_size = self.header(block).previous_size;
+        self.remove(block, old.size);
+        let previous = if prefix == 0 {
+            previous_size
+        } else {
+            self.write_header(block, prefix | FREE, previous_size);
+            self.insert(block, prefix);
+            prefix
+        };
+        self.write_header(start, size | HELD, previous);
+        if suffix != 0 {
+            self.write_header(end, suffix | FREE, size);
+            self.insert(end, suffix);
+        }
+        self.set_previous(block_end, if suffix == 0 { size } else { suffix });
+        self.used += size;
+        // SAFETY: `start + HEADER` is inside the region, which `base` begins.
+        Some(unsafe { NonNull::new_unchecked(self.base.add((start + HEADER) as usize)) })
+    }
+
+    /// Free the held block at `ptr`, joining it to the free blocks beside
+    /// it, as `deallocate` does, and return the free block it is now part
+    /// of. Like `hold`, it writes only headers and links: the joined
+    /// block's at its start, and the previous-size word after it.
+    ///
+    /// Safety: `ptr` came from `hold` and is still held.
+    pub(super) unsafe fn release_hold(&mut self, ptr: NonNull<u8>) -> Block {
+        let start = (ptr.addr().get() - self.base.addr()) as u32 - HEADER;
+        debug_assert!(self.header(start).is_held());
+        let (offset, size) = self.free_block(start);
+        Block { offset, size, free: true, held: false }
+    }
+
+    /// Free the allocated block at offset `start`, joined to the free blocks
+    /// beside it; returns the joined free block's offset and size.
+    fn free_block(&mut self, mut start: u32) -> (u32, u32) {
         let allocation = self.header(start);
         let mut size = allocation.size();
         let mut previous_size = allocation.previous_size;
@@ -199,6 +303,7 @@ impl Heap {
         self.write_header(start, size | FREE, previous_size);
         self.set_previous(start + size, size);
         self.insert(start, size);
+        (start, size)
     }
 
     /// The offset of the block holding the live allocation `ptr`.

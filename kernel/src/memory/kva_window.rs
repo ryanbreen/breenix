@@ -375,6 +375,34 @@ impl Flushed {
     }
 }
 
+/// Flush `runs`, each `(va, len)` of 4 KiB leaves invalidated in place and
+/// not retired (a span arena's purge gives back pages inside a span it keeps,
+/// `large.rs`), with `tlb` as `Batch::flush` would: on a batched policy one
+/// flush, of the pages when there are at most `FLUSH_LIST` and of each
+/// translation otherwise; on a chunked one each page, `FLUSH_LIST` at a time.
+pub fn flush_runs<T: KernelTlb>(runs: &[(u64, u64)], tlb: &mut T) {
+    let pages: u64 = runs.iter().map(|&(_, len)| len / PAGE).sum();
+    if T::POLICY == FlushPolicy::Batched && pages > FLUSH_LIST as u64 {
+        tlb.flush_all();
+        return;
+    }
+    let mut list = [0u64; FLUSH_LIST];
+    let mut listed = 0;
+    for &(va, len) in runs {
+        for page in (va..va + len).step_by(PAGE as usize) {
+            if listed == FLUSH_LIST {
+                tlb.flush_pages(&list);
+                listed = 0;
+            }
+            list[listed] = page;
+            listed += 1;
+        }
+    }
+    if listed != 0 {
+        tlb.flush_pages(&list[..listed]);
+    }
+}
+
 /// Map `to` with 4 KiB leaves: the page at offset `o`
 /// below `moved` to the frame `from` maps at the same offset, and each page
 /// above to `frame_at(o)`. This moves a vmap allocation's pages to a new

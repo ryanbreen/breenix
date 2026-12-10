@@ -263,7 +263,7 @@ impl World {
         self.touch(allocation.start, span);
         let layout = Layout::from_size_align(SPAN_BYTES, SPAN_BYTES).unwrap();
         let host = unsafe { std::alloc::alloc(layout) };
-        Unmapped { base: NonNull::new(host).unwrap(), token: (allocation, host as usize) }
+        Unmapped { base: NonNull::new(host).unwrap(), token: (allocation, host as usize), unmapped_pages: 0 }
     }
 
     fn unmap_span(&self, span: Unmapped<(Allocation, usize)>) {
@@ -1337,4 +1337,203 @@ fn a_vmap_block_shrunk_in_place_is_freed_to_vmap_with_its_new_layout() {
         .expect_err("a free with a layout the block's record disagrees with was taken");
     let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(message.contains("1048576") && message.contains("2097152"), "the panic does not name both sizes: {message}");
+}
+
+/// The byte a purge writes over each held page's host bytes, which no heap
+/// write may change while the page is held.
+const HELD_POISON: u8 = 0xa5;
+
+impl World {
+    /// `large.rs`'s `purge_arena` over this world: hold up to 4 runs at a
+    /// time, poison their host bytes, invalidate their leaves, flush them
+    /// on each CPU with x86's kernel-unmap flush (`flush_runs`), and only
+    /// then clear the leaves and offer their frames back. Returns the frames.
+    fn purge(&self, arena: &mut SpanArena) -> usize {
+        let mut frames = 0;
+        loop {
+            let mut runs = Vec::new();
+            let held = arena.purge(4, |&(allocation, host), offset, len| {
+                assert!(offset % PAGE as usize == 0 && len % PAGE as usize == 0 && len != 0);
+                unsafe { std::ptr::write_bytes((host + offset) as *mut u8, HELD_POISON, len) };
+                runs.push((allocation.start + offset as u64, len as u64));
+            });
+            for &(va, len) in &runs {
+                let leaves = kva_map::invalidate_range::<X86, _>(&self.phys, self.root, va, len, |_| {});
+                assert_eq!(leaves as u64, len / PAGE, "a purged run had a page that was not mapped");
+            }
+            let mut tlbs = self.tlbs.borrow_mut();
+            kva_window::flush_runs(&runs, &mut tlb_request::KernelUnmap(FixtureCpus { tlbs: &mut tlbs }));
+            for &(va, len) in &runs {
+                kva_map::reclaim_range::<X86, _>(&self.phys, self.root, va, len, |pa, bytes| {
+                    assert_eq!(bytes, PAGE);
+                    for (cpu, tlb) in tlbs.iter().enumerate() {
+                        assert!(!tlb.entries.values().any(|&cached| cached == pa), "CPU {cpu} still reaches purged frame {pa:#x}");
+                    }
+                    self.offered.borrow_mut().push(pa);
+                    frames += 1;
+                });
+            }
+            if held < 4 {
+                return frames;
+            }
+        }
+    }
+
+    /// `large.rs`'s `recommit_allocate` before a new span: map fresh frames
+    /// over the start of a held run long enough for `layout`, checking the
+    /// heap left its bytes alone while it was held.
+    fn recommit(&self, arena: &mut SpanArena, layout: Layout) -> bool {
+        let Some(pages) = arena.recommit_pages(layout) else { return false };
+        let frames = self.take_frames(pages as u64).unwrap();
+        arena.recommit(pages, |&(allocation, host), offset, len| {
+            assert_eq!(len, pages * PAGE as usize);
+            let bytes = unsafe { std::slice::from_raw_parts((host + offset) as *const u8, len) };
+            assert!(bytes.iter().all(|&byte| byte == HELD_POISON), "the heap wrote a held page");
+            let va = allocation.start + offset as u64;
+            kva_map::map_range::<X86, _>(&self.phys, self.root, va, len as u64, 3, |o| frames[(o / PAGE) as usize], &mut TableSource(&self.phys))
+                .unwrap();
+            self.touch(va, len as u64);
+            true
+        })
+    }
+
+    /// The data frames this world has handed out and not had back.
+    fn frames_held(&self) -> usize {
+        self.taken.borrow().len() - self.offered.borrow().len()
+    }
+}
+
+/// Allocate `layout` as `large.rs` does: from the arena's free extents,
+/// then from a held run mapped again, then from a new span.
+fn span_alloc_recommitting(world: &World, arena: &mut SpanArena, layout: Layout, mapped: &mut usize) -> NonNull<u8> {
+    if let Ok(ptr) = arena.allocate(layout) {
+        return ptr;
+    }
+    if world.recommit(arena, layout) {
+        return arena.allocate(layout).expect("a recommitted run holds the request");
+    }
+    span_alloc(world, arena, layout, mapped)
+}
+
+/// A suite's reading release as `large.rs` runs it on one arena: the kept
+/// empty span goes, then the free pages inside the spans that stay, then
+/// the window's flush. Returns the arena's slack after it.
+fn reading_release(world: &World, arena: &mut SpanArena) -> usize {
+    assert!(arena.release_retained(|span| {
+        world.unmap_span(span);
+        Ok(())
+    }));
+    world.purge(arena);
+    world.flush();
+    arena.slack_pages()
+}
+
+/// One preparation of the native panic screen (`gpu/panic/native.rs`
+/// `prepare`), sized from the R240 span census of boot 20261210T215644Z:
+/// 512 per-batch word blocks and 512 per-draw packets of 8 KiB, the
+/// transients, with the long-lived blocks allocated among them (region
+/// list, glyph offsets, holds, page lists, packet records, context). With
+/// `others`, an unrelated live block lands in the same arena between
+/// batches, as other work on that CPU does. Returns the long-lived and the
+/// transient blocks.
+fn prepare(world: &World, arena: &mut SpanArena, others: &mut Vec<(NonNull<u8>, usize)>, mapped: &mut usize)
+    -> (Vec<(NonNull<u8>, usize)>, Vec<(NonNull<u8>, usize)>) {
+    const LONG: [usize; 7] = [8640, 4792, 180_928, 20_480, 16_456, 8240, 5856];
+    let block = |size: usize| Layout::from_size_align(size, 8).unwrap();
+    let mut long = Vec::new();
+    let mut transient = Vec::new();
+    for step in 0..1024usize {
+        transient.push((span_alloc_recommitting(world, arena, block(8192), mapped), 8192));
+        if step % 146 == 145 {
+            let size = LONG[step / 146];
+            long.push((span_alloc_recommitting(world, arena, block(size), mapped), size));
+        }
+        if step % 300 == 299 {
+            let size = 9000 + step * 7;
+            others.push((span_alloc_recommitting(world, arena, block(size), mapped), size));
+        }
+    }
+    (long, transient)
+}
+
+fn free_all(arena: &mut SpanArena, blocks: &[(NonNull<u8>, usize)], world: &World) {
+    for &(ptr, size) in blocks {
+        if let Some(span) = unsafe { arena.free(ptr, size) }.unwrap() {
+            world.unmap_span(span);
+        }
+    }
+}
+
+/// #3705 part 2 and breengel's span check: a GPU recovery rebuilds the
+/// panic screen on another CPU, in another arena, while the stale screen's
+/// blocks and other work's blocks sit in the first arena's spans. Before
+/// this change the rebuilt screen's long-lived blocks kept each span its
+/// transients filled (3 more spans), and the stale arena kept its spans for
+/// the other blocks beside the freed screen: 1,305 to 1,322 pages of slack
+/// grew in one arena on the R240. A reading release now gives back the free
+/// pages inside each span, so neither arena keeps a span's worth of pages
+/// no block holds, the slack the verdict bounds (512 pages) does not grow by
+/// that, and the frames still held are the live blocks' pages and the pages
+/// at the edges of their free extents. Held runs map again before a span is
+/// asked for, and a held page's poison is intact when it maps again.
+#[test]
+fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
+    let world = World::new(WindowId::Span, 304, 24 * 512);
+    let mut old = SpanArena::new(0);
+    let mut new = SpanArena::new(1);
+    let mut mapped = 0;
+    let mut others = Vec::new();
+
+    // Boot: the first screen in arena 0, beside other work.
+    let (screen, transient) = prepare(&world, &mut old, &mut others, &mut mapped);
+    free_all(&mut old, &transient, &world);
+    let before = [reading_release(&world, &mut old), reading_release(&world, &mut new)];
+    let held_before = world.frames_held();
+
+    // The recovery: the rebuild runs on CPU 1, then the stale screen goes.
+    let mut others_new = Vec::new();
+    let (rebuilt, transient) = prepare(&world, &mut new, &mut others_new, &mut mapped);
+    free_all(&mut new, &transient, &world);
+    free_all(&mut old, &screen, &world);
+    let after = [reading_release(&world, &mut old), reading_release(&world, &mut new)];
+
+    for (arena, (&slack_before, &slack_after)) in before.iter().zip(&after).enumerate() {
+        assert!(slack_after < 512, "arena {arena} strands a span: {slack_after} pages no block holds");
+        assert!(slack_after <= slack_before + 64, "arena {arena}'s slack grew {slack_before} to {slack_after}");
+    }
+    // The frames held are each arena's mapped pages, which the live blocks
+    // and their extents' edges need: the screen moved arenas, so they hold
+    // about what the reading before held.
+    let mapped_pages = |arena: &SpanArena| arena.spans() * 512 - arena.held_pages();
+    assert_eq!(world.frames_held(), mapped_pages(&old) + mapped_pages(&new));
+    let live = |arena: &SpanArena| arena.used_bytes().div_ceil(PAGE as usize);
+    assert!(
+        world.frames_held() <= live(&old) + live(&new) + 64,
+        "{} frames held for {} live pages",
+        world.frames_held(),
+        live(&old) + live(&new)
+    );
+    assert!(world.frames_held().abs_diff(held_before) <= 64, "{held_before} frames before, {} after", world.frames_held());
+
+    // The old arena's held runs map again before it asks for a span: a
+    // block too large for any free extent left there takes pages of a run.
+    let (spans, held_pages, frames) = (old.spans(), old.held_pages(), world.frames_held());
+    let big = Layout::from_size_align(300 << 10, 8).unwrap();
+    assert!(old.allocate(big).is_err(), "the fixture left a free extent that fits the block");
+    let pages = old.recommit_pages(big).expect("no held run is long enough for the block");
+    let ptr = span_alloc_recommitting(&world, &mut old, big, &mut mapped);
+    assert_eq!(old.spans(), spans, "a held run was there but the arena mapped a span");
+    assert_eq!((old.held_pages(), world.frames_held()), (held_pages - pages, frames + pages));
+    unsafe { ptr.as_ptr().write_bytes(0x3c, big.size()) };
+
+    // With the blocks freed, each span empties, its held runs with it, and
+    // is given back with the pages its runs already gave back counted.
+    free_all(&mut old, &others, &world);
+    free_all(&mut old, &[(ptr, big.size())], &world);
+    free_all(&mut new, &rebuilt, &world);
+    free_all(&mut new, &others_new, &world);
+    reading_release(&world, &mut old);
+    reading_release(&world, &mut new);
+    assert_eq!((old.spans(), new.spans(), old.held_pages(), new.held_pages()), (0, 0, 0, 0));
+    assert_eq!(world.frames_held(), 0, "a frame of a purged or given-back span was not offered back");
 }

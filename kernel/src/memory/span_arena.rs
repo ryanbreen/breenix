@@ -16,11 +16,25 @@
 //! can hold the block unpadded, else asks for a new span.
 //! A span whose last block is freed is given back, except one empty span
 //! the arena keeps.
+//!
+//! A span stays mapped while any block in it lives, so blocks that outlive
+//! the transients they were allocated among keep each span those transients
+//! filled (#3705: a GPU recovery's rebuild left 3 more spans in the arena
+//! that built it). `purge` gives the free pages inside spans back: it makes
+//! the whole pages of each free extent a held block (`heap_index::hold`),
+//! which no allocation reaches, and hands each such run to its caller to
+//! unmap. A request no free extent fits maps pages of a held run again
+//! (`recommit`) before the arena asks for a new span. A span whose blocks
+//! are held runs alone is empty, and goes as an empty span does.
+//! claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs a_cross_arena_rebuild_strands_no_span_after_a_reading_release.
 
 use core::alloc::Layout;
 use core::ptr::{null_mut, NonNull};
 
-use super::heap_index::{Heap, RESIZE_SLACK};
+use super::heap_index::{Block, Heap, HEADER, MIN_BLOCK, RESIZE_SLACK};
+
+/// The bytes of a page: what `purge` gives back and `recommit` maps.
+pub const PAGE_BYTES: usize = 4096;
 
 /// The bytes of one span: the span window's granule.
 pub const SPAN_BYTES: usize = 2 << 20;
@@ -43,6 +57,13 @@ struct Span<T> {
     bin: usize,
     prev: *mut Span<T>,
     next: *mut Span<T>,
+    /// The bytes of this span's held blocks, headers included, and the
+    /// pages they keep unmapped.
+    held: usize,
+    held_pages: usize,
+    /// The arena's list of spans with a held block.
+    held_prev: *mut Span<T>,
+    held_next: *mut Span<T>,
 }
 
 /// Why an arena could not serve a request from its spans.
@@ -54,10 +75,13 @@ pub enum Miss {
     TooLarge,
 }
 
-/// A span to give back to the window: its base and its mapping's token.
+/// A span to give back to the window: its base and its mapping's token, and
+/// the pages of it `purge` already gave back, which its unmap does not find
+/// mapped.
 pub struct Unmapped<T> {
     pub base: NonNull<u8>,
     pub token: T,
+    pub unmapped_pages: usize,
 }
 
 /// One CPU's spans (or the shared arena's), serialized by the caller's lock.
@@ -68,8 +92,14 @@ pub struct Arena<T: Copy> {
     spans: usize,
     /// The one empty span the arena keeps, if any.
     retained: *mut Span<T>,
-    /// The bytes the spans' blocks hold, `heap_index`'s headers included.
+    /// The bytes the spans' blocks hold, `heap_index`'s headers included;
+    /// held blocks are not counted here but in `held`.
     used: usize,
+    /// The bytes of the spans' held blocks, and the pages they keep unmapped.
+    held: usize,
+    held_pages: usize,
+    /// The spans with a held block.
+    held_spans: *mut Span<T>,
     /// The `heap_index` class heads the allocations visited since the last
     /// `take_walk`, for the heap's suite-case counts.
     walk: u32,
@@ -91,6 +121,39 @@ fn bin_of(largest: u32) -> usize {
     } else {
         (31 - largest.leading_zeros()) as usize
     }
+}
+
+/// The run of whole pages the free extent at `offset`, `size` bytes, of the
+/// heap at `region` can give back, as the held block's start and end
+/// offsets, if it has a whole page to give. The held block's
+/// data is the run's pages exactly: its header is the 8 bytes before the
+/// first page. The pages kept mapped hold the free extent's own header and
+/// links, when a remainder of at least `MIN_BLOCK` stays free before the
+/// run, and the header and links of the remainder after it.
+fn run_in(region: *mut u8, offset: u32, size: u32) -> Option<(u32, u32)> {
+    let (header, least) = (HEADER as usize, MIN_BLOCK as usize);
+    let base = region as usize;
+    let low = base + offset as usize;
+    let high = low + size as usize;
+    let mut first = (low + header).next_multiple_of(PAGE_BYTES);
+    let before = first - header - low;
+    if before != 0 && before < least {
+        first += PAGE_BYTES;
+    }
+    let mut end = high & !(PAGE_BYTES - 1);
+    let after = high - end;
+    if after != 0 && after < least {
+        end = end.checked_sub(PAGE_BYTES)?;
+    }
+    if end < first + PAGE_BYTES {
+        return None;
+    }
+    Some(((first - header - base) as u32, (end - base) as u32))
+}
+
+/// The pages of a held block of `size` bytes: its data is whole pages.
+fn run_pages(size: u32) -> usize {
+    (size - HEADER) as usize / PAGE_BYTES
 }
 
 /// The block bytes, header and worst-case alignment padding included: a free
@@ -121,7 +184,18 @@ pub unsafe fn owner<T>(ptr: NonNull<u8>) -> usize {
 
 impl<T: Copy> Arena<T> {
     pub const fn new(id: usize) -> Self {
-        Self { id, bins: [null_mut(); BINS], nonempty: 0, spans: 0, retained: null_mut(), used: 0, walk: 0 }
+        Self {
+            id,
+            bins: [null_mut(); BINS],
+            nonempty: 0,
+            spans: 0,
+            retained: null_mut(),
+            used: 0,
+            held: 0,
+            held_pages: 0,
+            held_spans: null_mut(),
+            walk: 0,
+        }
     }
 
     /// The spans this arena holds, the kept empty one included.
@@ -130,17 +204,31 @@ impl<T: Copy> Arena<T> {
     }
 
     /// The bytes this arena's blocks hold, `heap_index`'s block headers and
-    /// rounding included.
+    /// rounding included. Held runs are not blocks a caller holds and are
+    /// not counted.
     pub fn used_bytes(&self) -> usize {
         self.used
     }
 
-    /// The arena's slack in pages: its spans' mapped pages less the pages
-    /// its blocks' bytes need, `ceil(used / 4096)` (DEV-144(2)). A span is
-    /// mapped whole, so this is exactly the mapped heap pages no block
-    /// holds; a suite's memory reading counts the rest page for page.
+    /// `used_bytes` with the held runs' bytes: what the spans' heaps hold,
+    /// which `slack_pages` subtracts from the spans' pages.
+    pub fn block_bytes(&self) -> usize {
+        self.used + self.held
+    }
+
+    /// The pages `purge` gave back that no `recommit` has mapped again.
+    pub fn held_pages(&self) -> usize {
+        self.held_pages
+    }
+
+    /// The arena's slack in pages: its spans' pages less the pages its
+    /// heaps' bytes need, `ceil(block_bytes / 4096)` (DEV-144(2)). A held
+    /// run's pages are unmapped and its bytes are counted, so this is the
+    /// mapped heap pages no block holds, to within a page for the held
+    /// runs' 8-byte headers; a suite's memory reading counts the rest page
+    /// for page.
     pub fn slack_pages(&self) -> usize {
-        self.spans * (SPAN_BYTES / 4096) - self.used.div_ceil(4096)
+        self.spans * (SPAN_BYTES / PAGE_BYTES) - self.block_bytes().div_ceil(PAGE_BYTES)
     }
 
     /// The class heads visited since the last call, and start again at 0.
@@ -278,12 +366,23 @@ impl<T: Copy> Arena<T> {
     /// call hands them back with `token`.
     pub unsafe fn adopt(&mut self, base: NonNull<u8>, token: T, layout: Layout) -> Result<NonNull<u8>, Unmapped<T>> {
         if !serves(layout) {
-            return Err(Unmapped { base, token });
+            return Err(Unmapped { base, token, unmapped_pages: 0 });
         }
         const { assert!(core::mem::size_of::<Span<T>>() <= RECORD_BYTES) };
         let span = base.as_ptr() as *mut Span<T>;
         unsafe {
-            span.write(Span { heap: Heap::empty(), token, arena: self.id, bin: NO_BIN, prev: null_mut(), next: null_mut() });
+            span.write(Span {
+                heap: Heap::empty(),
+                token,
+                arena: self.id,
+                bin: NO_BIN,
+                prev: null_mut(),
+                next: null_mut(),
+                held: 0,
+                held_pages: 0,
+                held_prev: null_mut(),
+                held_next: null_mut(),
+            });
             (*span).heap.init(base.as_ptr().add(RECORD_BYTES), SPAN_BYTES - RECORD_BYTES);
             self.spans += 1;
             let (ptr, walk) = (*span).heap.allocate(layout);
@@ -312,16 +411,190 @@ impl<T: Copy> Arena<T> {
             (*span).heap.deallocate(ptr);
             self.used -= before - (*span).heap.used();
             self.rebin(span);
-            if (*span).heap.used() != 0 {
+            if (*span).heap.used() != (*span).held {
                 return Ok(None);
             }
             if self.retained.is_null() || self.retained == span {
                 self.retained = span;
                 return Ok(None);
             }
+            Ok(Some(self.detach(span)))
+        }
+    }
+
+    /// Take the empty span `span` out of the arena, its held runs with it.
+    unsafe fn detach(&mut self, span: *mut Span<T>) -> Unmapped<T> {
+        unsafe {
             self.unlink(span);
+            self.unlink_held(span);
             self.spans -= 1;
-            Ok(Some(Unmapped { base: NonNull::new_unchecked(span.cast()), token: (*span).token }))
+            self.held -= (*span).held;
+            self.held_pages -= (*span).held_pages;
+            Unmapped { base: NonNull::new_unchecked(span.cast()), token: (*span).token, unmapped_pages: (*span).held_pages }
+        }
+    }
+
+    /// Put `span` on the list of spans with a held block, once.
+    unsafe fn link_held(&mut self, span: *mut Span<T>) {
+        unsafe {
+            if !(*span).held_prev.is_null() || self.held_spans == span {
+                return;
+            }
+            (*span).held_prev = null_mut();
+            (*span).held_next = self.held_spans;
+            if let Some(head) = self.held_spans.as_mut() {
+                head.held_prev = span;
+            }
+            self.held_spans = span;
+        }
+    }
+
+    /// Take `span` off the list of spans with a held block, if it is on it.
+    unsafe fn unlink_held(&mut self, span: *mut Span<T>) {
+        unsafe {
+            if (*span).held_prev.is_null() && self.held_spans != span {
+                return;
+            }
+            match (*span).held_prev.as_mut() {
+                Some(prev) => prev.held_next = (*span).held_next,
+                None => self.held_spans = (*span).held_next,
+            }
+            if let Some(next) = (*span).held_next.as_mut() {
+                next.held_prev = (*span).held_prev;
+            }
+            (*span).held_prev = null_mut();
+            (*span).held_next = null_mut();
+        }
+    }
+
+    /// Hold the whole pages of each free extent of the arena's spans, at
+    /// most `max_runs` runs, and pass each run to `each` as the span's
+    /// token, the run's offset from the span's base and its length, both
+    /// whole pages, for the caller to unmap before it lets go of the arena.
+    /// Returns the runs held: fewer than `max_runs` when no free extent has
+    /// a whole page left to give.
+    ///
+    /// A run leaves mapped the page holding its free extent's header and
+    /// links and the page holding the header after it, so the heap's
+    /// writes reach only mapped pages (`heap_index::hold`). Empty spans
+    /// with no block are given back whole by `free`, `take_retained` and
+    /// `release_retained`, not here; the kept span's pages are purged like
+    /// any other's.
+    pub fn purge(&mut self, max_runs: usize, mut each: impl FnMut(&T, usize, usize)) -> usize {
+        let mut runs = 0;
+        // Each binned span, taken out of its bin while its extents change
+        // and binned again after. A span in no bin has no free extent.
+        let mut detached: *mut Span<T> = null_mut();
+        while self.nonempty != 0 {
+            let span = self.bins[self.nonempty.trailing_zeros() as usize];
+            // SAFETY: a binned span is this arena's and mapped.
+            unsafe {
+                self.unlink(span);
+                (*span).next = detached;
+            }
+            detached = span;
+        }
+        while let Some(span) = unsafe { detached.as_mut() } {
+            detached = span.next;
+            let span: *mut Span<T> = span;
+            // SAFETY: the span is this arena's and mapped; its blocks'
+            // headers are in mapped pages.
+            unsafe {
+                let mut offset = 0;
+                while runs < max_runs {
+                    let Some(block) = (*span).heap.block(offset) else { break };
+                    offset = block.offset + block.size;
+                    if !block.free {
+                        continue;
+                    }
+                    let Some((start, end)) = run_in((*span).heap.region(), block.offset, block.size) else { continue };
+                    let region = (*span).heap.region() as usize;
+                    let held = (*span).heap.hold(block.offset, start, end).expect("a run inside a free extent can be held");
+                    let size = (end - start) as usize;
+                    let data = held.as_ptr() as usize;
+                    let pages = (region + end as usize - data) / PAGE_BYTES;
+                    (*span).held += size;
+                    (*span).held_pages += pages;
+                    self.held += size;
+                    self.held_pages += pages;
+                    self.link_held(span);
+                    each(&(*span).token, data - span as usize, pages * PAGE_BYTES);
+                    runs += 1;
+                    offset = end;
+                }
+                self.link(span);
+            }
+        }
+        runs
+    }
+
+    /// The pages `recommit` maps for `layout`, if one of the arena's held
+    /// runs has that many: enough for a free extent that fits the request
+    /// at any address. Without a run that long the caller maps a new span.
+    pub fn recommit_pages(&self, layout: Layout) -> Option<usize> {
+        if !serves(layout) {
+            return None;
+        }
+        let pages = worst_case(layout).div_ceil(PAGE_BYTES);
+        self.held_run(pages).map(|_| pages)
+    }
+
+    /// The first span and held block with at least `pages` pages.
+    fn held_run(&self, pages: usize) -> Option<(*mut Span<T>, Block)> {
+        let mut span = self.held_spans;
+        // SAFETY: a listed span is this arena's and mapped.
+        while let Some(current) = unsafe { span.as_ref() } {
+            let mut offset = 0;
+            while let Some(block) = current.heap.block(offset) {
+                offset = block.offset + block.size;
+                if block.held && run_pages(block.size) >= pages {
+                    return Some((span, block));
+                }
+            }
+            span = current.held_next;
+        }
+        None
+    }
+
+    /// Map `pages` pages at the start of a held run that has at least that
+    /// many and give them to the span's free extents, which then hold a
+    /// free extent of at least `pages` pages. `map` maps the span token's
+    /// pages at an offset from the span's base for a length, and returns
+    /// whether it did; when it did not, the run stays held. Returns whether
+    /// the pages were mapped and freed.
+    pub fn recommit(&mut self, pages: usize, map: impl FnOnce(&T, usize, usize) -> bool) -> bool {
+        let Some((span, block)) = self.held_run(pages) else { return false };
+        // SAFETY: the span is this arena's and mapped, and `block` its held
+        // block, whose data starts on a page (`run_in`).
+        unsafe {
+            let region = (*span).heap.region();
+            let data = region.add((block.offset + HEADER) as usize);
+            let end = block.offset + block.size;
+            let total = run_pages(block.size);
+            let whole = pages >= total;
+            let mapped = if whole { total } else { pages };
+            if !map(&(*span).token, data as usize - span as usize, mapped * PAGE_BYTES) {
+                return false;
+            }
+            self.unlink(span);
+            let joined = (*span).heap.release_hold(NonNull::new_unchecked(data));
+            let mut freed = block.size as usize;
+            if !whole {
+                // The rest stays held: its header goes in the last page
+                // just mapped, and its data starts on the page after.
+                let start = block.offset + (mapped * PAGE_BYTES) as u32;
+                (*span).heap.hold(joined.offset, start, end).expect("the rest of a held run can be held again");
+                freed -= (end - start) as usize;
+            }
+            (*span).held -= freed;
+            (*span).held_pages -= mapped;
+            self.held -= freed;
+            self.held_pages -= mapped;
+            if (*span).held_pages == 0 {
+                self.unlink_held(span);
+            }
+            self.link(span);
+            true
         }
     }
 
@@ -356,7 +629,14 @@ impl<T: Copy> Arena<T> {
     /// `span` came from this arena's `take_retained` and is still mapped.
     pub unsafe fn restore(&mut self, span: Unmapped<T>) {
         let span = span.base.as_ptr() as *mut Span<T>;
-        unsafe { self.link(span) };
+        unsafe {
+            self.link(span);
+            self.held += (*span).held;
+            self.held_pages += (*span).held_pages;
+            if (*span).held_pages != 0 {
+                self.link_held(span);
+            }
+        }
         self.spans += 1;
         if self.retained.is_null() {
             self.retained = span;
@@ -389,11 +669,7 @@ impl<T: Copy> Arena<T> {
             return None;
         }
         // SAFETY: the kept span is this arena's, mapped and empty.
-        unsafe {
-            self.unlink(span);
-            self.spans -= 1;
-            Some(Unmapped { base: NonNull::new_unchecked(span.cast()), token: (*span).token })
-        }
+        Some(unsafe { self.detach(span) })
     }
 }
 

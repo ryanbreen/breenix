@@ -471,6 +471,32 @@ fn flush_if_due(id: WindowId, pending: u64, ctx: Ctx) {
     }
 }
 
+/// Give back the frames of `runs`, each `(va, len)` of whole mapped pages
+/// inside a span-window allocation the caller keeps, and keep their VA: a
+/// span arena's purge (`span_arena.rs`). Each leaf is invalidated, every
+/// CPU flushes the pages (`kva_window::flush_runs`), and only then are the
+/// leaves cleared and their frames freed, so no CPU still reaches a freed
+/// frame. The caller keeps every other user of the runs out until this
+/// returns, and maps them again with `map_at`. Returns the frames freed.
+/// claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs World::purge checks each fixture CPU's TLB after the flush.
+pub fn purge(runs: &[(u64, u64)]) -> usize {
+    let Some(windows) = windows() else { return 0 };
+    for &(va, len) in runs {
+        kva_map::invalidate_range::<Fmt, _>(&KernelTables, windows.root, va, len, |_| {});
+    }
+    kva_window::flush_runs(runs, &mut super::tlb::kernel_unmap_flush());
+    let mut frames = 0;
+    for &(va, len) in runs {
+        kva_map::reclaim_range::<Fmt, _>(&KernelTables, windows.root, va, len, |pa, bytes| {
+            for page in (pa..pa + bytes).step_by(kva_window::PAGE as usize) {
+                free_frame(page);
+                frames += 1;
+            }
+        });
+    }
+    frames
+}
+
 /// `release` that takes the window's lock with one `try_lock`, for 7.2's
 /// step 2, which may run while this CPU holds that lock (a frame request
 /// made under it). A busy lock hands `allocation` back untouched. Returns
