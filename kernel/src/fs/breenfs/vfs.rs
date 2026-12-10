@@ -744,6 +744,10 @@ mod ordered_map;
 mod search_fingers;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/leaf_groups.rs"]
+mod leaf_groups;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/extent_runs.rs"]
 mod extent_runs;
 

@@ -90,6 +90,8 @@ pub mod measurement {
         pub checksum_bytes: u64,
         pub slots: u64,
         pub leaf_weight_slots: u64,
+        /// Leaf items a leaf change moved to another slot (DEV-336(2)).
+        pub shifted: u64,
     }
     std::thread_local! {
         static EDIT_COST: core::cell::RefCell<alloc::vec::Vec<EditCost>> = const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
@@ -1864,9 +1866,12 @@ impl<S: NodeStore> Edit<'_, S> {
         };
         // A batch of one reports its change after the walk (`edit_tree`).
         let report = want.batch.len() > 1;
+        // The group's keys ascend (`leaf_group`), so it is made in one pass
+        // over the leaf's items (`LeafPass`).
+        let mut pass = LeafPass::new(node);
         for i in want.start..end {
             let (key, value) = (want.batch.key(i), want.batch.value(i));
-            let changed = self.change_item(node, key, value, want.shrinking).and_then(|old| {
+            let changed = self.change_item(&mut pass, key, value, want.shrinking).and_then(|old| {
                 if report {
                     self.store.item_changed(key, old.as_deref(), value)?;
                 }
@@ -1884,37 +1889,55 @@ impl<S: NodeStore> Edit<'_, S> {
         want.applied = end - want.start;
         true
     }
-    /// One key's change in a leaf, returning its old value.
-    fn change_item(&mut self, node: &mut Node, key: Key, value: Option<&[u8]>, shrinking: bool)
+    /// One key's change in a leaf pass, returning its old value. `key` is
+    /// above every key the pass changed before.
+    fn change_item(&mut self, pass: &mut LeafPass<'_>, key: Key, value: Option<&[u8]>, shrinking: bool)
         -> Result<Option<Value>, Error>
     {
-        match node.items.binary_search_by_key(&key, |e| e.0) {
-            Ok(i) => {
-                let old = Some(node.items[i].1.clone());
-                if let Some(value) = value {
-                    if shrinking && value.len() > node.items[i].1.len() {
-                        Err(Error::InvalidNode)
-                    } else {
-                        self.value(value).map(|value| { node.replace_payload(i, value); old })
-                    }
-                } else {
-                    let (_, value) = node.items.remove(i);
-                    *node.payload_bytes.get_mut() -= value.len();
-                    Ok(old)
+        let found = pass.reach(key);
+        let items = &mut pass.node.items;
+        if found {
+            let old = items[pass.read].1.clone();
+            if let Some(value) = value {
+                if shrinking && value.len() > old.len() {
+                    return Err(Error::InvalidNode);
                 }
+                let value = self.value(value)?;
+                pass.bytes = pass.bytes - old.len() + value.len();
+                if pass.write < pass.read {
+                    #[cfg(test)]
+                    measurement::edit_cost(|c| c.shifted += 1);
+                    items.swap(pass.write, pass.read);
+                }
+                items[pass.write].1 = value;
+                pass.write += 1;
+            } else {
+                // The deleted item joins the hole.
+                pass.bytes -= old.len();
             }
-            Err(i) => match value {
-                Some(_) if shrinking => Err(Error::InvalidNode),
-                Some(value) => node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))
-                    .and_then(|()| self.value(value))
-                    .map(|value| {
-                        *node.payload_bytes.get_mut() += value.len();
-                        node.items.insert(i, (key, value));
-                        None
-                    }),
-                None => Ok(None),
-            },
+            pass.read += 1;
+            return Ok(Some(old));
         }
+        let Some(value) = value else { return Ok(None) };
+        if shrinking {
+            return Err(Error::InvalidNode);
+        }
+        if pass.write < pass.read {
+            // The insert takes the hole's first slot.
+            let value = self.value(value)?;
+            pass.bytes += value.len();
+            items[pass.write] = (key, value);
+        } else {
+            items.try_reserve(1).map_err(|_| Error::allocation(pass.node.header.addr))?;
+            let value = self.value(value)?;
+            pass.bytes += value.len();
+            #[cfg(test)]
+            measurement::edit_cost(|c| c.shifted += (items.len() - pass.read) as u64);
+            items.insert(pass.read, (key, value));
+            pass.read += 1;
+        }
+        pass.write += 1;
+        Ok(None)
     }
     /// The child at `i` of the internal node `node`, taken for the edit.
     #[inline(never)]
@@ -1982,6 +2005,57 @@ struct LeafGroup {
     /// the batch land in the same leaf.
     full: bool,
 }
+/// One pass over a leaf's items for a group of changes in ascending key
+/// order (`Edit::change_leaf`; DEV-336(2)). The items before `write` are
+/// final and those from `read` on are not yet passed. The slots between
+/// hold deleted items: a hole that the items after it move down over as the
+/// pass reaches them, that an insert fills, and that the end of the pass
+/// removes. Each item moves at most once, where a delete or insert of its
+/// own shifted the rest of the leaf, which a directory's teardown paid once
+/// per removed name. The pass makes no heap request but an insert's with
+/// no hole to fill, as one change at a time makes.
+struct LeafPass<'n> {
+    node: &'n mut Node,
+    write: usize,
+    read: usize,
+    /// The leaf's payload bytes, stored when the pass ends.
+    bytes: usize,
+}
+impl<'n> LeafPass<'n> {
+    fn new(node: &'n mut Node) -> Self {
+        let bytes = node.payload_bytes();
+        Self { node, write: 0, read: 0, bytes }
+    }
+    /// Pass the items below `key`, moving them down over the hole, and
+    /// return whether the next item is `key`'s.
+    fn reach(&mut self, key: Key) -> bool {
+        let (found, at) = match self.node.items[self.read..].binary_search_by_key(&key, |e| e.0) {
+            Ok(n) => (true, self.read + n),
+            Err(n) => (false, self.read + n),
+        };
+        if self.write < self.read {
+            #[cfg(test)]
+            measurement::edit_cost(|c| c.shifted += (at - self.read) as u64);
+            self.node.items[self.write..at].rotate_left(self.read - self.write);
+            self.write += at - self.read;
+        } else {
+            self.write = at;
+        }
+        self.read = at;
+        found
+    }
+}
+impl Drop for LeafPass<'_> {
+    fn drop(&mut self) {
+        if self.write < self.read {
+            #[cfg(test)]
+            measurement::edit_cost(|c| c.shifted += (self.node.items.len() - self.read) as u64);
+            self.node.items.drain(self.write..self.read);
+        }
+        *self.node.payload_bytes.get_mut() = self.bytes;
+    }
+}
+
 /// The group of `batch` that starts at `start` and lands in `leaf`, whose
 /// upper bound is `upper`: the following changes whose keys stay below it,
 /// while the leaf the group leaves can still split into two nodes that fit:

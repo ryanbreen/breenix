@@ -822,6 +822,58 @@ struct Staged {
     edits: Vec<StagedEdit>,
     counts: Vec<StagedCount>,
     follow: Vec<Follow>,
+    filter: StagedFilter,
+}
+/// Words of each `StagedFilter` bitmap: 4096 bits.
+const FILTER_WORDS: usize = 64;
+/// Hashed bits of the keys, and of the objects, that a staged list holds
+/// edits of (DEV-336(2)). An operation's reads see the list over the tree,
+/// and most of a batch's reads (`remove_batch`: a bucket, the victim's
+/// inode, its DIR_INDEX item, its items) are of keys the list does not
+/// hold. A clear bit answers those without walking the list, which grows by
+/// about four edits per removal of the batch. A set bit walks it as before.
+struct StagedFilter {
+    keys: [u64; FILTER_WORDS],
+    objects: [u64; FILTER_WORDS],
+}
+impl Default for StagedFilter {
+    fn default() -> Self {
+        Self { keys: [0; FILTER_WORDS], objects: [0; FILTER_WORDS] }
+    }
+}
+impl StagedFilter {
+    /// The word and bit of `hash`, from its top bits after a multiply.
+    fn bit(hash: u64) -> (usize, u64) {
+        let bit = (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52) as usize;
+        (bit / 64, 1 << (bit % 64))
+    }
+    fn object(tag: u64, object: u64) -> (usize, u64) {
+        Self::bit(tag ^ object.rotate_left(17))
+    }
+    fn key(tag: u64, key: Key) -> (usize, u64) {
+        let offset = key.offset.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        Self::bit(tag ^ key.object.rotate_left(17) ^ (u64::from(key.item_type) << 56) ^ offset)
+    }
+    fn add(&mut self, tag: u64, key: Key) {
+        let (word, bit) = Self::key(tag, key);
+        self.keys[word] |= bit;
+        let (word, bit) = Self::object(tag, key.object);
+        self.objects[word] |= bit;
+    }
+    /// Whether the list can hold an edit of `key`.
+    fn may_hold(&self, tag: u64, key: Key) -> bool {
+        let (word, bit) = Self::key(tag, key);
+        self.keys[word] & bit != 0
+    }
+    /// Whether the list can hold an edit in [lower, upper]: a range within
+    /// one object asks its object's bit, any other range walks the list.
+    fn may_touch(&self, tag: u64, lower: Key, upper: Key) -> bool {
+        if lower.object != upper.object {
+            return true;
+        }
+        let (word, bit) = Self::object(tag, lower.object);
+        self.objects[word] & bit != 0
+    }
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
 pub(super) struct Prepared(Staged);
@@ -862,11 +914,15 @@ pub struct Birth<'a> {
 }
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
+        if !self.filter.may_hold(tag, key) {
+            return None;
+        }
         self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
             .map(|edit| edit.value.as_deref())
     }
     fn touches(&self, tag: u64, lower: Key, upper: Key) -> bool {
-        self.edits.iter().any(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key))
+        self.filter.may_touch(tag, lower, upper)
+            && self.edits.iter().any(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key))
     }
 }
 /// The format-v1 namespace of an installed single-root checkpoint. A caller
@@ -1237,6 +1293,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let staged = self.staged.as_mut().ok_or(Error::EIO)?;
         staged.edits.try_reserve(1).map_err(|_| Error::ENOMEM)?;
         staged.edits.push(StagedEdit { tag, ino, key, value });
+        staged.filter.add(tag, key);
         Ok(())
     }
 
