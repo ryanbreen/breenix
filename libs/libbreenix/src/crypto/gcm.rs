@@ -8,12 +8,16 @@ use super::aes::{Aes128, Aes256};
 
 #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
 mod arm;
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+mod x86;
 
 enum BlockCipher {
     Aes128(Aes128),
     Aes256(Aes256),
     #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
     ArmAes256(arm::Aes256),
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    X86Aes256(x86::Aes256),
 }
 
 impl BlockCipher {
@@ -23,6 +27,8 @@ impl BlockCipher {
             Self::Aes256(cipher) => cipher.encrypt_blocks(blocks),
             #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
             Self::ArmAes256(cipher) => cipher.encrypt_blocks(blocks),
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            Self::X86Aes256(cipher) => cipher.encrypt_blocks(blocks),
         }
     }
 }
@@ -142,15 +148,20 @@ impl AesGcm {
             // SAFETY: run-time detection reported both AES and PMULL.
             return unsafe { Self::new256_arm(key) };
         }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if let Some(cipher) = x86::Aes256::new(key) {
+            return Self { cipher: BlockCipher::X86Aes256(cipher) };
+        }
         Self::new256_software(key)
     }
 
-    /// Whether this instance runs the ARMv8 AES and PMULL instructions rather
-    /// than the portable software path.
+    /// Whether this instance uses hardware AES and carry-less multiplication.
     pub fn uses_cpu_instructions(&self) -> bool {
         match self.cipher {
             #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
             BlockCipher::ArmAes256(_) => true,
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            BlockCipher::X86Aes256(_) => true,
             _ => false,
         }
     }
@@ -181,6 +192,11 @@ impl AesGcm {
             cipher.apply_ctr(j0, data);
             return;
         }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if let BlockCipher::X86Aes256(cipher) = &self.cipher {
+            cipher.apply_ctr(j0, data);
+            return;
+        }
 
         let mut counter = *j0;
         let mut keystream = [[0u8; 16]; 4];
@@ -200,6 +216,10 @@ impl AesGcm {
     fn ghash(&self, h: &[u8; 16], aad: &[u8], data: &[u8]) -> [u8; 16] {
         #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
         if let BlockCipher::ArmAes256(cipher) = &self.cipher {
+            return cipher.ghash(h, aad, data);
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if let BlockCipher::X86Aes256(cipher) = &self.cipher {
             return cipher.ghash(h, aad, data);
         }
         ghash(h, aad, data)
@@ -377,6 +397,42 @@ mod tests {
             if let Some(cipher) = arm_cipher(&key) {
                 check(cipher);
             }
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            check(AesGcm::new256(&key));
+        }
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn aes256_gcm_x86_dispatch_matches_cpuid() {
+        let expected = std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq");
+        assert_eq!(AesGcm::new256(&[7; 32]).uses_cpu_instructions(), expected);
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn aes256_gcm_x86_matches_software() {
+        let key = core::array::from_fn(|i| (i * 71 + 13) as u8);
+        let software = AesGcm::new256_software(&key);
+        let selected = AesGcm::new256(&key);
+        for (size, aad_size) in [(0, 19), (1, 0), (15, 1), (16, 16), (17, 17),
+                                (63, 0), (64, 17), (65, 31), (65_553, 19)] {
+            let iv = core::array::from_fn(|i| (size + 19 * i) as u8);
+            let aad: Vec<_> = (0..aad_size).map(|i| (i * 31 + 11) as u8).collect();
+            let plaintext: Vec<_> = (0..size).map(|i| ((i * 47) ^ (i >> 8)) as u8).collect();
+            let mut expected = plaintext.clone();
+            let mut data = plaintext.clone();
+            let tag = software.encrypt_in_place(&iv, &aad, &mut expected);
+            assert_eq!(selected.encrypt_in_place(&iv, &aad, &mut data), tag, "size {size}");
+            assert_eq!(data, expected, "size {size}");
+
+            let mut bad_tag = tag;
+            bad_tag[size % 16] ^= 1;
+            assert!(!selected.decrypt_in_place(&iv, &aad, &mut data, &bad_tag));
+            assert_eq!(data, expected, "bad tag exposed plaintext at size {size}");
+            assert!(selected.decrypt_in_place(&iv, &aad, &mut data, &tag));
+            assert_eq!(data, plaintext, "size {size}");
         }
     }
 
