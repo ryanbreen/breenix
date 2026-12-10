@@ -148,7 +148,7 @@ names = ["windows_churn", "frame_sites", "moved_sites"]
 names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "moved_slabs", "slab_stamps",
                       "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
-                      "same_frame_sites", "site_frame_words"]
+                      "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 # The most VALUE and WAIT records a case process prints; the rest are dropped.
@@ -207,6 +207,10 @@ thread_local! {
     static CANCELLED: Cell<bool> = const { Cell::new(false) };
     /// Whether the `leak_after_stamp` objects were kept.
     static LATE_LEAKED: Cell<bool> = const { Cell::new(false) };
+    /// Frames at the copy-on-write copy site past its 3, and the copies the case process
+    /// and its runner counted (`CowCopies:`).
+    static COW_KEPT: Cell<i64> = const { Cell::new(0) };
+    static COPIES: Cell<i64> = const { Cell::new(0) };
     /// Everything the case read of memory, in order: each op 6 answer, MemFree sample and
     /// report, as the case received it (DEV-166(3): a clean run and its leak twin compared).
     static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -307,6 +311,7 @@ struct Scenario {
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
     teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
+    copies_kept: i64, copies_counted: i64,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -317,6 +322,7 @@ impl Scenario {
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
         teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
+        copies_kept: 0, copies_counted: 0,
     };
 }
 
@@ -431,6 +437,11 @@ fn counter(name: &str) -> Result<u64, String> {
     Ok(BUFFER_ALLOCS.with(|c| c.get()))
 }
 fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
+/// The copy-on-write copies the case process and its runner took, as their status files'
+/// `CowCopies:` rows count them.
+fn measurer_copies(_paths: &[String; 2], _buf: &mut [u8]) -> Result<i64, String> {
+    Ok(COPIES.with(|c| c.get()))
+}
 fn mem_free_kb() -> Result<u64, String> {
     // The `leak_after_stamp` objects are kept at the first read after the cycles: 96 + 50
     // live in the 256-byte class need 10 slabs, 3 past its baseline's 7.
@@ -484,8 +495,9 @@ fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     // `teardowns`: the page-table site's mapped frames and the process owner's count move
     // between any two reports; the site's frames do not.
     let torn = if s.teardowns { FRAMES_READS.with(|c| c.get()) } else { 0 };
+    let cow = 3 + COW_KEPT.with(|c| c.get());
     let mut text = format!("owner process {}\nsite {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
-                            site {tables} {torn} 0 memory/paging.rs:77\n", 50 + torn).into_bytes();
+                            site {tables} {torn} 0 memory/paging.rs:77\nsite {cow} {cow} 0 memory/cow_stats.rs:30\n", 50 + torn).into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
     observe(format!("frames {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
@@ -560,6 +572,13 @@ impl W {
                 FREE.with(|f| f.set(f.get() - 4 * 2 + 4));
             }
         }
+        // Pages copied on a write after the fork, held by a live process that maps them; the
+        // case process and its runner count `copies_counted` of them.
+        if n == 60 {
+            COW_KEPT.with(|c| c.set(c.get() + s.copies_kept));
+            COPIES.with(|c| c.set(c.get() + s.copies_counted));
+            FREE.with(|f| f.set(f.get() - 4 * s.copies_kept));
+        }
         if n == 60 && s.leak_once {
             leak_one(1);
         }
@@ -625,6 +644,8 @@ fn run(s: Scenario) -> CaseResult {
     RETURNED.with(|r| r.set(false));
     CANCELLED.with(|c| c.set(false));
     LATE_LEAKED.with(|c| c.set(false));
+    COW_KEPT.with(|c| c.set(0));
+    COPIES.with(|c| c.set(0));
     OBSERVED.with(|o| o.borrow_mut().clear());
     VALUES.with(|v| v.borrow_mut().clear());
     // A `slab_return_before_report` slab is held from the start.
@@ -988,6 +1009,42 @@ fn a_class_that_gains_in_the_first_half_and_ends_empty_passes() {
 /// rules that failed now lead: a held site with its frames at the warm-up, baseline,
 /// midpoint and end, and its frames mapped at the end (the stand-in's report has no
 /// `mapped=` field, read as -1).
+/// The same run's churn line: `held process_memory.rs:2332 4339/4339/4340/4340 map 4340`,
+/// one page a copy-on-write fault copied in the first half, held to the end by a live
+/// process that maps it. The case process and its runner share their pages after the fork
+/// until one of them writes; a copy either took is theirs, not one the cycles kept. Each
+/// copy now allocates at one site, `memory/cow_stats.rs` on both architectures, and each
+/// address space counts its copies (`CowCopies:` in /proc/<pid>/status). Red on the case at
+/// d977ae6ba, which failed any frame held at any site but the slab page source.
+#[test]
+fn a_copy_the_case_or_its_runner_took_passes() {
+    let s = Scenario { copies_kept: 1, copies_counted: 1, ..Scenario::CLEAN };
+    if let Err(CaseError::Fail(msg)) = run(s) {
+        panic!("a page the case's runner copied after the fork failed the case: {msg}");
+    }
+}
+
+/// A frame at the copy site that neither the case process nor its runner copied: another
+/// process's copy kept by the cycles, or a frame the copy path lost. It fails, naming the
+/// site and the copies counted.
+#[test]
+fn a_copy_no_measurer_took_fails() {
+    let s = Scenario { copies_kept: 1, copies_counted: 0, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else { panic!("a copy no measurer took passed the case") };
+    let head = &msg[..msg.len().min(160)];
+    assert!(head.starts_with("held cow_stats.rs:30 3/3/4/4 map -1 copied 0; "), "the serial line does not name the copy site: {head}");
+}
+
+/// One copy the runner took beside one it did not: the site may exceed its fewest by the
+/// counted copies only, so the second fails.
+#[test]
+fn copies_beyond_the_measurers_fail() {
+    let s = Scenario { copies_kept: 2, copies_counted: 1, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else { panic!("two copies with one counted passed the case") };
+    assert!(msg.contains("2 at memory/cow_stats.rs:30 (fewest earlier 3, copied by the case and its runner 1)"),
+        "the failure report does not name the copy site: {msg}");
+}
+
 #[test]
 fn the_failure_line_leads_with_the_held_site() {
     let s = Scenario { retained_frames: 1, ..Scenario::CLEAN };
@@ -1013,8 +1070,21 @@ fn objects_kept_after_the_end_stamp_fail() {
 }
 '''
 
+STATUS_TEST = r'''
+/// The count comes from the status file's `CowCopies:` row; a kernel without the row is an
+/// error, not zero copies.
+#[test]
+fn the_status_row_is_read() {
+    assert_eq!(status_cow_copies(b"Name:\tsuite\nVmRSS:\t120 kB\nCowCopies:\t7\n"), Some(7));
+    assert_eq!(status_cow_copies(b"Name:\tsuite\nVmRSS:\t120 kB\n"), None);
+}
+'''
+
 with tempfile.TemporaryDirectory(prefix="breenix-churn-reading-") as tmp:
     test = Path(tmp) / "churn_reading.rs"
+    # The status row's reader, for a case that reads it.
+    if "fn status_cow_copies(" in windows_rs:
+        harness += STATUS_TEST
     test.write_text(harness.replace("@@CASE@@", case).replace("@@RECORDS_PER_CASE@@", records_per_case))
     binary = Path(tmp) / "churn_reading"
     subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, check=True)
