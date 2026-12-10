@@ -1494,7 +1494,17 @@ fn deliver_signals_on_user_return(
 }
 /// Simple idle loop - made pub for exception handlers that need to jump to idle
 pub fn idle_loop() -> ! {
+    let cpu = crate::per_cpu::cpu_id();
+    // A dispatch of the idle thread once user space has started enters this
+    // loop at its top (`setup_idle_return`), so an entry follows a thread:
+    // poll before the first halt, for the wake that follows a block within a
+    // request-reply exchange (`scheduler::idle_poll_for_work`).
+    let mut poll = true;
     loop {
+        // Awake until the masked gate check before HLT (`idle_mark_asleep`):
+        // a reschedule request about work queued here is posted and not sent
+        // (`scheduler::resched_elided_x86`), and the gate check sees it.
+        crate::task::scheduler::idle_mark_awake(cpu);
         // This loop prints no line of its own. Placement treats a CPU
         // running its idle thread as free and queues a woken thread there,
         // while a serial line is written with interrupts masked for as long as
@@ -1529,8 +1539,23 @@ pub fn idle_loop() -> ! {
         crate::task::scheduler::set_idle_housekeeping(false);
         // Lines logged by callers that could not wait on the UART, holding a
         // lock or with interrupts masked, are written out here, until this
-        // CPU has something to run.
-        crate::serial::drain_log_while(|| !crate::task::scheduler::is_need_resched());
+        // CPU has something to run. A request posted here counts: this CPU is
+        // awake, so a thread queued here was not sent the interrupt that would
+        // have ended the drain (`scheduler::resched_elided_x86`).
+        crate::serial::drain_log_while(|| {
+            !crate::task::scheduler::is_need_resched() && !crate::task::scheduler::resched_requested_here()
+        });
+        // With interrupts enabled, poll the lock-free signs of work for a
+        // while before halting: a request posted here, a wake inbox entry or
+        // a thread queued here as of its queue's last release.
+        if poll {
+            poll = false;
+            crate::task::scheduler::idle_poll_for_work(cpu, || {
+                crate::task::scheduler::is_need_resched()
+                    || crate::task::scheduler::resched_requested_here()
+                    || crate::task::scheduler::queued_here_published()
+            });
+        }
         // Reclamation can wake a waiter. Check with interrupts masked so a
         // wakeup cannot slip between the check and the atomic enable/halt.
         // A reschedule raised while the housekeeping above could not switch
@@ -1541,8 +1566,15 @@ pub fn idle_loop() -> ! {
         // self-IPI, which this used to send, took 200-500 us to arrive under
         // the x86 gate's nested virtualization, with the woken thread queued
         // here meanwhile.
+        // From here a reschedule request is sent as an interrupt; one posted
+        // while this CPU was awake is seen by the check after the fence. The
+        // posted request is read as well as the work: an elided request is
+        // taken here, by the reschedule vector below, rather than left for
+        // the next interrupt's return.
         x86_64::instructions::interrupts::disable();
+        crate::task::scheduler::idle_mark_asleep(cpu);
         if crate::task::scheduler::is_need_resched()
+            || crate::task::scheduler::resched_requested_here()
             || crate::task::scheduler::has_queued_work_here()
         {
             crate::task::scheduler::set_need_resched();

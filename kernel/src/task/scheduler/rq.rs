@@ -276,7 +276,7 @@ pub(super) fn refresh(scheduler: &Scheduler) {
         let len = scheduler.per_cpu_queues[cpu].len() as u32;
         CPU_LOAD[cpu].store(len + busy as u32, Ordering::Relaxed);
         CPU_QUEUE_LEN[cpu].store(len, Ordering::Relaxed);
-        CPU_IDLE[cpu].store(idle, Ordering::Relaxed);
+        publish_idle(cpu, idle);
         CPU_LAST_SCHEDULE[cpu].store(state.last_schedule_ticks, Ordering::Relaxed);
         CURRENT[cpu].store(state.current_thread.map_or(0, |tid| tid + 1), Ordering::Release);
         publish_next_check(cpu, scheduler.timer_heap.heaps[cpu].peek().map_or(u64::MAX, |entry| entry.0 .0));
@@ -392,7 +392,7 @@ impl Held {
         let current = state.current_thread.map_or(0, |tid| tid + 1);
         CPU_LOAD[cpu].store(len + busy as u32, Ordering::Relaxed);
         CPU_QUEUE_LEN[cpu].store(len, Ordering::Relaxed);
-        CPU_IDLE[cpu].store(idle, Ordering::Relaxed);
+        publish_idle(cpu, idle);
         CPU_LAST_SCHEDULE[cpu].store(last, Ordering::Relaxed);
         CURRENT[cpu].store(current, Ordering::Release);
         let bit = 1u64 << cpu;
@@ -580,6 +580,27 @@ pub(super) fn dispatching(cpu: usize) -> bool {
     crate::time::get_ticks().wrapping_sub(last) <= super::CPU_STALL_TICKS
 }
 
+/// Publish whether `cpu` runs its idle thread or has chosen it next, with
+/// `cpu`'s lock held. x86_64: a CPU published leaving idle checks its wake
+/// inbox (`note_cpu_left_idle`), which an awake idle CPU may have been left
+/// to read without an interrupt.
+fn publish_idle(cpu: usize, idle: bool) {
+    #[cfg(target_arch = "x86_64")]
+    let was = CPU_IDLE[cpu].load(Ordering::Relaxed);
+    CPU_IDLE[cpu].store(idle, Ordering::Relaxed);
+    #[cfg(target_arch = "x86_64")]
+    if was && !idle {
+        super::note_cpu_left_idle(cpu);
+    }
+}
+
+/// x86_64: whether `cpu` runs its idle thread, or is committed to it, as of
+/// its last release, idle housekeeping included (`resched_elided_x86`).
+#[cfg(target_arch = "x86_64")]
+pub(super) fn idle_published(cpu: usize) -> bool {
+    CPU_IDLE[cpu].load(Ordering::Relaxed)
+}
+
 /// Whether `cpu` runs its idle thread and no idle housekeeping, as of its last
 /// release.
 pub(super) fn is_idle(cpu: usize) -> bool {
@@ -648,8 +669,11 @@ fn request_resched_queued(cpu: usize) {
     super::request_resched_queued_arm64(cpu);
 }
 
+/// Ask `cpu` to run a thread just queued on it under its lock. An idle CPU
+/// whose idle loop is awake is not sent the interrupt
+/// (`resched_elided_x86`).
 #[cfg(target_arch = "x86_64")]
-use super::request_resched_x86 as request_resched_queued;
+use super::request_resched_queued_x86 as request_resched_queued;
 
 #[cfg(target_arch = "aarch64")]
 fn stack_owner_elsewhere(tid: u64, _cpu: usize) -> Option<usize> {
@@ -2341,19 +2365,21 @@ pub(super) fn splice_spawned(scheduler: &mut Scheduler) {
     scheduler.threads[start..].reverse();
 }
 
-/// Publish `thread` and queue it: on the CPU its pin names, or on the least
-/// loaded CPU. Only that CPU's lock is taken, or this CPU's when the target's
-/// stays busy; a pinned thread whose home's lock stays busy is held for it.
-/// Returns the CPU it went to; the thread and its room back before the live
-/// scheduler exists. `node` is the admission's reserved publication node.
-/// Interrupts are masked.
+/// Publish `thread` and queue it: on the CPU its pin names, behind its
+/// parent for a fork child (`front`) when this CPU's load is its parent
+/// alone (`placement::fork_child`), or on the least loaded CPU. Only that CPU's
+/// lock is taken, or this CPU's when the target's stays busy; a pinned thread
+/// whose home's lock stays busy is held for it. Returns the CPU it went to,
+/// and whether a CPU is to be interrupted for it; the thread and its room back
+/// before the live scheduler exists. `node` is the admission's reserved
+/// publication node. Interrupts are masked.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn spawn(
     thread: Box<Thread>,
     room: super::AdmissionRoom,
     node: Box<core::mem::MaybeUninit<Spawned>>,
     front: bool,
-) -> Result<usize, (Box<Thread>, super::AdmissionRoom)> {
+) -> Result<super::placement::Spot, (Box<Thread>, super::AdmissionRoom)> {
     if LIVE.load(Ordering::Acquire).is_null() {
         return Err((thread, room));
     }
@@ -2361,7 +2387,30 @@ pub(super) fn spawn(
     let online = online();
     let pin = thread.cpu_affinity;
     let pinned = pin.map(|pin| pin.cpu).filter(|&cpu| cpu < online);
-    let target = pinned.unwrap_or_else(|| least_loaded(me));
+    // A fork child is judged under this CPU's lock, which it is queued under
+    // when it stays: the load counts the parent, which runs here.
+    let mut kept = None;
+    let spot = match pinned {
+        Some(cpu) => super::placement::Spot { cpu, announce: true },
+        None if front => match local() {
+            Some(mut here) => {
+                let state = here.state();
+                let idle_thread = state.idle_thread;
+                let parent = state.pending_next.or(state.current_thread).filter(|&tid| tid != idle_thread);
+                let load = here.queue().len() + parent.is_some() as usize;
+                let ranked = POLICIES_IN_USE.load(Ordering::Acquire)
+                    && parent.is_some_and(|tid| rank(&mut here, tid) > SchedPolicy::DEFAULT.rank());
+                let spot = super::placement::fork_child(me, load, accepts_wakeups(me), ranked, || least_loaded(me));
+                if spot.cpu == me {
+                    kept = Some(here);
+                }
+                spot
+            }
+            None => super::placement::Spot { cpu: least_loaded(me), announce: true },
+        },
+        None => super::placement::Spot { cpu: least_loaded(me), announce: true },
+    };
+    let target = spot.cpu;
     let node = Box::into_raw(Box::write(node, Spawned { thread, room, next: core::ptr::null_mut() }));
     // SAFETY: the node is ours until it is pushed below.
     let thread: &mut Thread = unsafe { &mut *(*node).thread };
@@ -2371,7 +2420,9 @@ pub(super) fn spawn(
         thread.cpu_affinity = None;
     }
     let tid = thread.id();
-    let held = if target == me {
+    let held = if kept.is_some() {
+        kept
+    } else if target == me {
         local()
     } else {
         let mut taken = None;
@@ -2413,9 +2464,14 @@ pub(super) fn spawn(
     if let Some(home) = pinned.filter(|_| held_for_home) {
         super::note_pinned_hold(tid, home);
         kick(home);
-        return Ok(home);
+        return Ok(super::placement::Spot { cpu: home, announce: true });
     }
-    Ok(queued_on)
+    // A child kept behind its parent, which the local queue holds, is not
+    // announced; one that fell back to this CPU's queue is.
+    Ok(super::placement::Spot {
+        cpu: queued_on,
+        announce: spot.announce || queued_on != target,
+    })
 }
 
 // ------------------------------------------------------------- reclamation
