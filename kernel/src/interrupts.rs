@@ -1012,7 +1012,7 @@ fn resolve_cow_write(
     faulting_addr: VirtAddr,
     cr3: u64,
 ) -> bool {
-    use crate::memory::frame_allocator::{allocate_frame, deallocate_leaf_frame};
+    use crate::memory::frame_allocator::deallocate_leaf_frame;
     use crate::memory::frame_metadata::frame_is_shared;
     use crate::memory::process_memory::{is_cow_page, make_private_flags};
     use x86_64::structures::paging::{Page, Size4KiB};
@@ -1055,7 +1055,7 @@ fn resolve_cow_write(
     }
 
     // Multiple references - need to copy
-    let new_frame = match allocate_frame() {
+    let new_frame = match cow_stats::allocate_copy() {
         Some(frame) => frame,
         None => return false,
     };
@@ -1089,6 +1089,7 @@ fn resolve_cow_write(
     old_leaf.flush().release();
 
     cow_stats::PAGES_COPIED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    page_table.note_cow_copy();
     true
 }
 

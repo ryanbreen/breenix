@@ -1265,6 +1265,19 @@ fn windows_churn() -> CaseResult {
     let mut slabs = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut stamps = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut scratch = vec![0xA5u8; sites[0].len().max(slabs[0].len())];
+    // The copy-on-write copies this process and the runner that forked it have taken,
+    // read just after each point's sample (`measurer_copies`). After a fork the two share
+    // their pages until one writes, and the first write copies the page; the runner
+    // redraws its strip at 66 ms intervals while it waits for the case (libbreenix suite
+    // `FRAME_MS`), so its first redraw after the fork may write a shared page in the
+    // measured interval. The copy is held while the measuring process maps it, which is
+    // not a frame the cycles kept. The paths and the buffer are made, and read through
+    // once, before VmSize's baseline, as the report buffers are (the review of
+    // 509c76f69, Major 3).
+    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
+    let mut status = vec![0xA5u8; 4096];
+    let _ = measurer_copies(&status_paths, &mut status);
+    let mut copies = [0; 4];
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
@@ -1280,9 +1293,11 @@ fn windows_churn() -> CaseResult {
             }
             drain()?;
         }
-        (points[point], tries[point]) =
-            sample_point(&mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &mut incomplete)
-                .cite("17.2")?;
+        (points[point], tries[point], copies[point]) = sample_point(
+            &mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &status_paths, &mut status,
+            &mut incomplete,
+        )
+        .cite("17.2")?;
     }
     // Diagnostics, recorded on each run: the incomplete releases the points waited out,
     // the tries each point took to read its reports twice alike (DEV-166(5)), and the
@@ -1318,10 +1333,27 @@ fn windows_churn() -> CaseResult {
     // site may end with no more frames than the fewest it held at any earlier point. A
     // frame another owner held at the baseline and gave back before the cycles kept one
     // at its site then still fails, unless the owner held it at the warm-up and the
-    // midpoint too (the round 2 review of #3443, Major 6).
-    let held: Vec<String> = site_rows[end].iter().filter(|(site, _)| !slab_site(site)).filter_map(|(site, pages)| {
-        let fewest = [warm, base, mid].iter().map(|&p| count(&site_rows[p], site)).min().unwrap_or(0);
-        (*pages > fewest).then(|| format!("{} at {site} (fewest earlier {fewest})", pages - fewest))
+    // midpoint too (the round 2 review of #3443, Major 6). The copy-on-write copy site
+    // (`cow_site`) may end above its fewest by no more than the copies this process and
+    // its runner took from the last point that held the fewest to the end, each count
+    // read with its point's census (`sample_point`), so a copy is in a census exactly when
+    // it is in that census's count. Read before the end's releases, a copy taken during
+    // them failed a clean run (the review of 509c76f69, Major 2); read after the stamp's
+    // op 6, a copy taken during it failed a clean run at the midpoint and credited a kept
+    // frame at the end (the review of 519f1a4c1, Major). A frame at that site beyond
+    // those copies, or a frame at any other site, still fails.
+    let kept: Vec<(&String, [i64; 3], i64, i64)> = site_rows[end].iter().filter(|(site, _)| !slab_site(site))
+        .filter_map(|(site, pages)| {
+            let at = [warm, base, mid].map(|p| count(&site_rows[p], site));
+            let fewest = at.iter().copied().min().unwrap_or(0);
+            let from = [mid, base, warm].into_iter().find(|&p| at[p] == fewest).unwrap_or(warm);
+            let copied = if cow_site(site) { (copies[end] - copies[from]).max(0) } else { 0 };
+            (*pages > fewest + copied).then_some((site, at, *pages, copied))
+        }).collect();
+    let held: Vec<String> = kept.iter().map(|(site, at, pages, copied)| {
+        let fewest = at.iter().copied().min().unwrap_or(0);
+        let taken = if cow_site(site) { format!(", copied by the case and its runner {copied}") } else { String::new() };
+        format!("{} at {site} (fewest earlier {fewest}{taken})", pages - fewest)
     }).collect();
     // MemFree may fall by no more than the frames the reports gained, net, the baseline's
     // and the end's each against MemFree read at the same point (DEV-162(3)(c)): a frame
@@ -1402,14 +1434,37 @@ fn windows_churn() -> CaseResult {
     let gained: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
     let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
     let kinds = |grown: &[(String, i64)]| listed(grown.iter().map(|(n, pages)| format!("{n} +{pages}")).collect());
+    // The serial line keeps a failure message's first 160 bytes (libbreenix suite MSG_MAX),
+    // so the rules that failed lead, each held site with its frames at the warm-up,
+    // baseline, midpoint and end and the end's frames mapped into a user page table
+    // (`mapped=`), which tells a frame a live process maps from an unmapped one.
+    let mapped_at_end = |site: &str| String::from_utf8_lossy(&sites[end][..points[end].1]).lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next() == Some("site") && line.split_whitespace().last() == Some(site)).then_some(())?;
+        words.find_map(|w| w.strip_prefix("mapped=")?.parse::<i64>().ok())
+    }).unwrap_or(-1);
+    let mut lead: Vec<String> = kept.iter().map(|(site, at, pages, copied)| {
+        let name = site.rsplit('/').next().unwrap_or(site);
+        let taken = if cow_site(site) { format!(" copied {copied}") } else { String::new() };
+        format!("held {name} {}/{}/{}/{pages} map {}{taken}", at[0], at[1], at[2], mapped_at_end(site))
+    }).collect();
+    if fell_kb > 4 * reports_net {
+        lead.push(format!("MemFree -{fell_kb}kB > net {reports_net}"));
+    }
+    if !kinds_grown.is_empty() {
+        lead.push(format!("kinds {}", kinds(&kinds_grown)));
+    }
+    if live_gained >= SLAB_LIVE_LIMIT || first_sloped || second_sloped {
+        lead.push(format!("live {live_gained}/{first_gained}/{second_gained}"));
+    }
     ensure(retained, "17.2", format!(
-        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; sites above their fewest \
+        "{}; after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; sites above their fewest \
          earlier frames: {}; the reports' frames net {reports_net}; slab classes changed (slabs/live objects/empty \
          slabs, before->after): {}; live objects gained {live_gained} of a limit of {SLAB_LIVE_LIMIT}, by class: {}; \
          slab page kinds gained: {}; first half (cycles 1-{}): live objects gained {first_gained}, by class: {}, \
          kinds: {}; second half (cycles {}-{}): live objects gained {second_gained}, by class: {}, kinds: {}; \
          each half limited to {CHURN_SLOPE_LIMIT}",
-        -fell_kb, listed(gained), listed(held), listed(classes), listed(grown), kinds(&kinds_grown),
+        listed(lead), -fell_kb, listed(gained), listed(held), listed(classes), listed(grown), kinds(&kinds_grown),
         CHURN_HALF_CYCLES, listed(first_grown), kinds(&first_kinds),
         CHURN_HALF_CYCLES + 1, 2 * CHURN_HALF_CYCLES, listed(second_grown), kinds(&second_kinds)))
 }
@@ -1418,6 +1473,29 @@ fn windows_churn() -> CaseResult {
 /// kernel/src/memory/kmem.rs, the only frame site in that file.
 fn slab_site(site: &str) -> bool {
     site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/kmem.rs"))
+}
+
+/// Whether a frames report site is the copy-on-write copy, `cow_stats::allocate_copy` in
+/// kernel/src/memory/cow_stats.rs, the only frame site in that file.
+fn cow_site(site: &str) -> bool {
+    site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/cow_stats.rs"))
+}
+
+/// The copy-on-write copies this process and the runner that forked it have taken: the
+/// `CowCopies:` rows of their `/proc/<pid>/status` files at `paths`, summed, each read
+/// into `buf`, which is not grown.
+fn measurer_copies(paths: &[String; 2], buf: &mut [u8]) -> Result<i64, String> {
+    let mut total = 0;
+    for path in paths {
+        let n = proc_into(path, buf)?;
+        total += status_cow_copies(&buf[..n]).ok_or_else(|| format!("{path} has no CowCopies row"))?;
+    }
+    Ok(total)
+}
+
+/// The `CowCopies:` row of a `/proc/<pid>/status` file.
+fn status_cow_copies(status: &[u8]) -> Option<i64> {
+    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix("CowCopies:")?.trim().parse().ok())
 }
 
 /// The pages each kind of slab page outside the size classes holds as `/proc/breenix/kmem`
@@ -1530,8 +1608,15 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 /// e4a8b6b46, Major 1: 50 objects in 3 new slabs passed). The objects the reads
 /// themselves took and freed are given back by that op 6 and are not live in its stamp.
 /// Returns the stamp's kmem bytes as the fourth part.
-fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
-    -> Result<((usize, usize, u64, usize), usize), String>
+///
+/// The copy-on-write copies the case and its runner took (`measurer_copies` over
+/// `status_paths`, read into `status`) are read before the first MemFree sample and after
+/// the last, and a try holds still only when both read the same, so the count returned
+/// is the one the census holds: a copy taken after it, by the stamp's op 6 or later, is
+/// in neither.
+fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &mut [u8], status_paths: &[String; 2],
+                status: &mut [u8], incomplete: &mut i64)
+    -> Result<((usize, usize, u64, usize), usize, i64), String>
 {
     const POINT_TRIES: usize = 16;
     const RELEASE_CALLS: usize = 200;
@@ -1565,6 +1650,7 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
     };
     releases(3, kmem)?;
     for try_number in 1..=POINT_TRIES {
+        let copies_first = measurer_copies(status_paths, status)?;
         let free_first = mem_free_kb()?;
         let frames_read = frames_into(frames)?;
         let kmem_read = kmem_into(kmem)?;
@@ -1574,13 +1660,18 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
         let again = kmem_into(scratch)?;
         let kmem_held = same_slab_pages(&kmem[..kmem_read], &scratch[..again]);
         let free_last = mem_free_kb()?;
-        if free_first == free_between && free_between == free_last && frames_held && kmem_held {
+        let copies_last = measurer_copies(status_paths, status)?;
+        if free_first == free_between && free_between == free_last && frames_held && kmem_held
+            && copies_first == copies_last
+        {
             releases(1, stamp)?;
             let stamp_read = kmem_into(stamp)?;
-            return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number));
+            return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number, copies_last));
         }
     }
-    Err(format!("the frames and kmem reports did not hold still across two reads, with MemFree, in {POINT_TRIES} tries"))
+    Err(format!(
+        "the frames and kmem reports did not hold still across two reads, with MemFree and the copies counted, in \
+         {POINT_TRIES} tries"))
 }
 
 /// The bytes a report `read` gives now, read into buffers from 16 KiB, each twice the
