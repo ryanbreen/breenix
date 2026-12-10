@@ -64,6 +64,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
         "pub(super) fn unlock_all(",
         "pub(super) fn local(",
         "pub(super) fn refresh(",
+        "fn publish_idle(",
         "pub(super) struct Held {",
         "impl Drop for Held {",
         "fn kick_owed(",

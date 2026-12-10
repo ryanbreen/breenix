@@ -1768,6 +1768,13 @@ fn generate_stat() -> Result<String, i32> {
         crate::task::process_task::reclaim_queued_total(),
     ).map_err(oom)?;
     crate::task::process_task::write_retire_outcomes(&mut out).map_err(oom)?;
+    // x86_64 reschedule requests: interrupts sent through the reschedule
+    // vector (and where their target was), requests to an awake idle CPU not
+    // sent, and idle polls, under aarch64's names.
+    #[cfg(target_arch = "x86_64")]
+    for (name, value) in crate::task::scheduler::resched_sgi_counts() {
+        writeln!(out, "{} {}", name, value).map_err(oom)?;
+    }
     #[cfg(target_arch = "aarch64")]
     {
         write!(
