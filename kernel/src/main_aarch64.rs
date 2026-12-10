@@ -1056,6 +1056,9 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
 
     // Initialize scheduler with an idle task
     serial_println!("[boot] Initializing scheduler...");
+    if hw_config_ptr == 0 {
+        assert_boot_thread_stack();
+    }
     init_scheduler();
     serial_println!("[boot] Scheduler initialized");
     splash::stage(Stage::Scheduler);
@@ -2183,6 +2186,27 @@ fn load_test_binaries_from_ext2() {
     kernel::task::userspace_completion::start();
 }
 
+/// On the boot.S path, kernel_main runs on the stack `init_scheduler` gives
+/// swapper/0, the idle/exception half of per-CPU slot 0, and linker.ld's
+/// `__boot_thread_stack_top` names that half's top (#3685).
+#[cfg(target_arch = "aarch64")]
+fn assert_boot_thread_stack() {
+    use kernel::arch_impl::aarch64::constants::{percpu_kernel_stack_bottom, percpu_kernel_stack_top};
+    extern "C" {
+        static __boot_thread_stack_top: u8;
+    }
+    let sp: u64;
+    // SAFETY: reads SP; no memory access.
+    unsafe { core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+    let linked_top = core::ptr::addr_of!(__boot_thread_stack_top) as u64;
+    let (bottom, top) = (percpu_kernel_stack_bottom(0), percpu_kernel_stack_top(0));
+    assert!(
+        linked_top == top && sp > bottom && sp <= top,
+        "boot: kernel_main SP {:#x} (linked top {:#x}) is not on CPU 0's stack {:#x}..{:#x}",
+        sp, linked_top, bottom, top
+    );
+}
+
 /// Initialize the scheduler with an idle thread (ARM64)
 #[cfg(target_arch = "aarch64")]
 fn init_scheduler() {
@@ -2194,7 +2218,8 @@ fn init_scheduler() {
     use kernel::task::thread::{Thread, ThreadPrivilege, ThreadState};
 
     // CPU 0 boot stack top address.
-    // On QEMU: boot.S sets SP to HHDM_BASE + STACK_REGION_BASE + STACK_SIZE
+    // On QEMU: boot.S sets SP to the top of per-CPU slot 0's idle/exception
+    // half (`assert_boot_thread_stack`)
     // On Parallels: UEFI loader sets SP to 0x43000000, then HHDM switch adds HHDM_BASE
     // Use platform detection to pick the right boot stack address.
     const HHDM_BASE: u64 = 0xFFFF_0000_0000_0000;

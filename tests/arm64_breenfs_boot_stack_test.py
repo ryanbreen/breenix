@@ -378,7 +378,27 @@ def check(kernel, objdump, path):
         print(report)
 
     if path in ("both", "boot"):
-        boot_size = address("__boot_stack_top") - address("__boot_stack_bottom")
+        # #3685: kernel_main runs on per-CPU slot 0's idle/exception half
+        # (linker.ld __boot_thread_stack_*). A kernel linked before that ran
+        # it on the 64 KiB .bss.boot stack, so an older ELF is checked
+        # against the stack it really used.
+        if any(line.endswith("__boot_thread_stack_top") for line in symbols):
+            boot_size = address("__boot_thread_stack_top") - address("__boot_thread_stack_bottom")
+        else:
+            boot_size = address("__boot_stack_top") - address("__boot_stack_bottom")
+        # The whole boot thread, not one leaf: the deepest direct-call path
+        # below kernel_main must fit too. At 326974eca that path (the BreenFS
+        # mount's journal replay) was about 80 KB, past the 64 KiB stack,
+        # whose bottom sits just above ttbr1_l2_ram (#3685).
+        named_root = function_named(graph[0], BOOT_ROOT)
+        total, chain = heaviest_path(graph, named_root, [{named_root}], below=True)
+        used = total + BOOT_RESERVE
+        report = (f"kernel_main boot thread: {used} bytes of {boot_size} used, "
+                  f"{boot_size - used} bytes free (reserve {BOOT_RESERVE}) "
+                  f"(frames: {[size for size, _ in chain]})")
+        if used > boot_size:
+            over.append(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
+        print(report)
         budget("early BreenFS recovery", boot_size, BOOT_ROOT, BOOT_LEAF, BOOT_RESERVE)
         budget("early BreenFS single-root recovery", boot_size, BOOT_ROOT, SINGLE_ROOT_LEAF, BOOT_RESERVE)
         budget("early BreenFS orphan preparation", boot_size, BOOT_ROOT, PREPARE_LEAF, BOOT_RESERVE)
