@@ -1265,21 +1265,23 @@ fn windows_churn() -> CaseResult {
     let mut slabs = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut stamps = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut scratch = vec![0xA5u8; sites[0].len().max(slabs[0].len())];
+    // The copy-on-write copies this process and the runner that forked it have taken,
+    // read just after each point's sample (`measurer_copies`). After a fork the two share
+    // their pages until one writes, and the first write copies the page; the runner
+    // redraws its strip at 66 ms intervals while it waits for the case (libbreenix suite
+    // `FRAME_MS`), so its first redraw after the fork may write a shared page in the
+    // measured interval. The copy is held while the measuring process maps it, which is
+    // not a frame the cycles kept. The paths and the buffer are made, and read through
+    // once, before VmSize's baseline, as the report buffers are (the review of
+    // 509c76f69, Major 3).
+    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
+    let mut status = vec![0xA5u8; 4096];
+    let _ = measurer_copies(&status_paths, &mut status);
+    let mut copies = [0; 4];
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
-    // The copy-on-write copies this process and the runner that forked it have taken,
-    // read just before and just after each point's sample (`measurer_copies`). After a
-    // fork the two share their pages until one writes, and the first write copies the
-    // page; the runner redraws its strip at 66 ms intervals while it waits for the case
-    // (libbreenix suite `FRAME_MS`), so its first redraw after the fork may write a
-    // shared page in the measured interval. The copy is held while the measuring
-    // process maps it, which is not a frame the cycles kept.
-    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
-    let mut status = vec![0xA5u8; 4096];
-    let _ = measurer_copies(&status_paths, &mut status);
-    let mut copies = [(0, 0); 4];
     let (warm, base, mid, end) = (0, 1, 2, 3);
     let mut points = [(0, 0, 0, 0); 4];
     let mut tries = [0; 4];
@@ -1291,11 +1293,10 @@ fn windows_churn() -> CaseResult {
             }
             drain()?;
         }
-        let before = measurer_copies(&status_paths, &mut status).cite("17.2")?;
         (points[point], tries[point]) =
             sample_point(&mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &mut incomplete)
                 .cite("17.2")?;
-        copies[point] = (before, measurer_copies(&status_paths, &mut status).cite("17.2")?);
+        copies[point] = measurer_copies(&status_paths, &mut status).cite("17.2")?;
     }
     // Diagnostics, recorded on each run: the incomplete releases the points waited out,
     // the tries each point took to read its reports twice alike (DEV-166(5)), and the
@@ -1333,16 +1334,17 @@ fn windows_churn() -> CaseResult {
     // at its site then still fails, unless the owner held it at the warm-up and the
     // midpoint too (the round 2 review of #3443, Major 6). The copy-on-write copy site
     // (`cow_site`) may end above its fewest by no more than the copies this process and
-    // its runner took from the last point that held the fewest to the end: from just
-    // after that point's sample to just before the end's, so a copy taken during either
-    // sample is not counted. A frame at that site beyond those copies, or a frame at
-    // any other site, still fails.
+    // its runner took from the last point that held the fewest to the end, each count
+    // read just after its point's sample. A copy taken during a point's releases, before
+    // its census, is then in both that census and that count (the review of 509c76f69,
+    // Major 2: read before the end's releases, such a copy failed a clean run). A frame
+    // at that site beyond those copies, or a frame at any other site, still fails.
     let kept: Vec<(&String, [i64; 3], i64, i64)> = site_rows[end].iter().filter(|(site, _)| !slab_site(site))
         .filter_map(|(site, pages)| {
             let at = [warm, base, mid].map(|p| count(&site_rows[p], site));
             let fewest = at.iter().copied().min().unwrap_or(0);
             let from = [mid, base, warm].into_iter().find(|&p| at[p] == fewest).unwrap_or(warm);
-            let copied = if cow_site(site) { (copies[end].0 - copies[from].1).max(0) } else { 0 };
+            let copied = if cow_site(site) { (copies[end] - copies[from]).max(0) } else { 0 };
             (*pages > fewest + copied).then_some((site, at, *pages, copied))
         }).collect();
     let held: Vec<String> = kept.iter().map(|(site, at, pages, copied)| {

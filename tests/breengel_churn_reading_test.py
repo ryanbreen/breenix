@@ -148,7 +148,8 @@ names = ["windows_churn", "frame_sites", "moved_sites"]
 names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "moved_slabs", "slab_stamps",
                       "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
-                      "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies"]
+                      "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies",
+                      "measurer_copies"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 # The most VALUE and WAIT records a case process prints; the rest are dropped.
@@ -311,7 +312,7 @@ struct Scenario {
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
     teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
-    copies_kept: i64, copies_counted: i64,
+    copies_kept: i64, copies_counted: i64, copy_at_release: u32,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -322,7 +323,7 @@ impl Scenario {
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
         teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
-        copies_kept: 0, copies_counted: 0,
+        copies_kept: 0, copies_counted: 0, copy_at_release: u32::MAX,
     };
 }
 
@@ -408,6 +409,12 @@ mod libbreenix {
             }
             let kept = super::super::MAGAZINES.with(|m| m.replace(0));
             super::super::FREE.with(|f| f.set(f.get() + kept));
+            // The runner copies a page, and counts it, while the case waits on this op 6.
+            if call == scenario.copy_at_release {
+                super::super::COW_KEPT.with(|c| c.set(c.get() + 1));
+                super::super::COPIES.with(|c| c.set(c.get() + 1));
+                super::super::FREE.with(|f| f.set(f.get() - 4));
+            }
             if scenario.transient_cache && super::super::TRANSIENT.with(|t| t.replace(0)) == 1 {
                 super::super::FREE.with(|f| f.set(f.get() + 4));
             }
@@ -437,10 +444,22 @@ fn counter(name: &str) -> Result<u64, String> {
     Ok(BUFFER_ALLOCS.with(|c| c.get()))
 }
 fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
-/// The copy-on-write copies the case process and its runner took, as their status files'
-/// `CowCopies:` rows count them.
-fn measurer_copies(_paths: &[String; 2], _buf: &mut [u8]) -> Result<i64, String> {
-    Ok(COPIES.with(|c| c.get()))
+/// A file of the stand-in's procfs at `path`, read into `buf`: the case process's own
+/// status (`/proc/self/status`, 5 copies of its own) and its runner's
+/// (`/proc/<parent pid>/status`, 2 plus the scenario's counted copies), each with its
+/// `CowCopies:` row. Another path is an error.
+fn proc_into(path: &str, buf: &mut [u8]) -> Result<usize, String> {
+    let copies = if path == "/proc/self/status" {
+        5
+    } else if path == format!("/proc/{}/status", std::os::unix::process::parent_id()) {
+        2 + COPIES.with(|c| c.get())
+    } else {
+        return Err(format!("open {path}: no such file"));
+    };
+    let text = format!("Name:\tsuite-breengel\nVmRSS:\t120 kB\nCowCopies:\t{copies}\n").into_bytes();
+    if text.len() > buf.len() { return Err(format!("{path} is larger than its buffer")); }
+    buf[..text.len()].copy_from_slice(&text);
+    Ok(text.len())
 }
 fn mem_free_kb() -> Result<u64, String> {
     // The `leak_after_stamp` objects are kept at the first read after the cycles: 96 + 50
@@ -1022,6 +1041,19 @@ fn a_copy_the_case_or_its_runner_took_passes() {
     if let Err(CaseError::Fail(msg)) = run(s) {
         panic!("a page the case's runner copied after the fork failed the case: {msg}");
     }
+}
+
+/// The review of 509c76f69, Major 2: the runner's redraw copies a page while the case waits
+/// on the end point's first op 6 (the 13th call: four per point), before the end's frames
+/// census. Both of the end's census reads show the copy; a count read before the end's
+/// releases missed it and failed this clean run.
+#[test]
+fn a_copy_the_runner_took_during_the_end_releases_passes() {
+    let s = Scenario { copy_at_release: 12, ..Scenario::CLEAN };
+    if let Err(CaseError::Fail(msg)) = run(s) {
+        panic!("a copy the runner took during the end's releases failed the case: {msg}");
+    }
+    assert_eq!(COW_KEPT.with(|c| c.get()), 1, "the scenario took its copy");
 }
 
 /// A frame at the copy site that neither the case process nor its runner copied: another
