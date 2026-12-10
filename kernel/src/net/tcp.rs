@@ -3654,8 +3654,18 @@ fn handle_tcp_for_connection<'a>(
     // Uncomplicated in-order data is acknowledged per second segment: a unit
     // that joined two or more segments is acknowledged now, once, since ACKs
     // for its earlier segments would leave in the same instant as the last.
+    // A lone segment shorter than the MSS is acknowledged now too: its sender
+    // is usually waiting on it, either for a reply or with its next small
+    // segment held by Nagle until this one is acknowledged, and the delay
+    // timer would stall it for the whole delay (an SSH key exchange lost
+    // ~9 ms per connection). Full-sized segments, a bulk stream, keep the
+    // delay. This end negotiates no TCP timestamps, so a full-sized peer
+    // segment carries exactly the MSS. x86-64 leads this change (the server
+    // effort); the ARM64 catch-up drops the architecture condition.
     let in_order = !had_gap && seq == start && advanced as usize == payload.len();
+    let full_sized = !cfg!(any(target_arch = "x86_64", test)) || payload.len() >= usize::from(conn.mss);
     if in_order
+        && full_sized
         && segments < 2
         && !header.flags.fin
         && !header.flags.urg
