@@ -10,7 +10,7 @@ class SubmittedReceipt(unittest.TestCase):
     def test_early_completion_and_late_reaps_name_the_submission_edge(self):
         native = timing.source('kernel/src/gpu/gk208/native.rs')
         clock = timing.source('kernel/src/gpu/gk208/vblank_clock.rs').replace('//!', '//')
-        sample = item(native, 'fn presentation_sample(')
+        sample = timing.sample(native)
         schedule = item(native, 'pub(in crate::gk208) fn presentation_schedule(')
         record = item(native, 'pub(in crate::gk208) fn record_presentation(')
         pending = item(native, '#[derive(Clone, Copy)]\nstruct PendingPresentation {') if 'struct PendingPresentation {' in native else ''
@@ -113,7 +113,7 @@ mod native{
   let regs=Registers{base:0};let mut e=setup(0);e.latch_phase=None;
   NOW.with(|n|n.set(EPOCH+1_000_000));e.arm_presentation(&regs,7).unwrap();
   NOW.with(|n|n.set(EPOCH+nanos(950*1688)+1000));
-  e.pending_presentation.as_mut().unwrap().last_negative=Some(presentation_sample(&regs,0).unwrap());
+  e.pending_presentation.as_mut().unwrap().last_negative=Some(presentation_sample(&regs,0,RASTER_PATIENCE_NS).unwrap());
   NOW.with(|n|n.set(EPOCH+nanos(952*1688)+1000));
   assert!(!e.finish_presentation(&regs,7).unwrap());
   assert_eq!(e.latch_phase,Some(950),"deadline must use the conservative negative side of the measured transition");

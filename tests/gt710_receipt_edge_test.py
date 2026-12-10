@@ -1,6 +1,6 @@
 """Exercise receipt timing when the raster edge and raw counter edge differ."""
 from gt710_gr_live_unwind_test import item
-from gt710_receipt_timing_test import ReceiptTiming, source
+from gt710_receipt_timing_test import ReceiptTiming, sample, source
 import unittest
 
 
@@ -10,7 +10,7 @@ class ReceiptEdge(unittest.TestCase):
     def test_presentation_armed_before_edge_cannot_reuse_the_previous_frame(self):
         native = source('kernel/src/gpu/gk208/native.rs')
         clock = source('kernel/src/gpu/gk208/vblank_clock.rs').replace('//!', '//')
-        functions = item(native, 'fn presentation_sample(')
+        functions = sample(native)
         record = item(native, 'pub(in crate::gk208) fn record_presentation(')
         fixture = r'''
 use std::cell::Cell;

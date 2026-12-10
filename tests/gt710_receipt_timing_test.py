@@ -23,6 +23,36 @@ def source(path):
     return (ROOT / path).read_text()
 
 
+def statement(text, marker):
+    """The item at `marker` through its `;` outside any braces or brackets."""
+    start = text.index(marker)
+    depth = 0
+    for end in range(start, len(text)):
+        depth += (text[end] in '{[(') - (text[end] in '}])')
+        if text[end] == ';' and depth == 0:
+            return text[start:end + 1]
+    raise ValueError(marker)
+
+
+def sample(native):
+    """`presentation_sample` with the items it uses, for a fixture's module that has
+    `Registers` and a root `signal`: its constants, and the miss and late records, whose
+    TSC stamps read 0 here (only `GT710_RASTER_MISS` prints them)."""
+    taken = item(native, 'fn presentation_sample(')
+    if 'RasterMiss' not in taken:
+        return taken
+    parts = [taken.replace('crate::time::tsc::read_tsc_serialized', 'raster_tsc'),
+             'fn raster_tsc() -> u64 { 0 }',
+             statement(native, 'const RASTER_UNSTABLE'),
+             '#[allow(dead_code)]\n' + statement(native, 'const RASTER_PATIENCE_NS'),
+             statement(native, 'static RASTER_MISS'),
+             '#[derive(Default)]\n' + item(native, 'struct RasterMiss {'),
+             item(native, 'impl RasterMiss {'),
+             statement(native, 'static RASTER_LATE'),
+             item(native, 'fn raster_late(')]
+    return '\n'.join(parts)
+
+
 class ReceiptTiming(unittest.TestCase):
     def run_fixture(self, fixture):
         with tempfile.TemporaryDirectory(prefix='receipt-timing-') as directory:
@@ -42,7 +72,7 @@ class ReceiptTiming(unittest.TestCase):
         clock = source('kernel/src/gpu/gk208/vblank_clock.rs').replace('//!', '//')
         functions = item(native, 'pub(in crate::gk208) fn vblank_counter(')
         if 'fn presentation_sample(' in native:
-            functions += '\n' + item(native, 'fn presentation_sample(')
+            functions += '\n' + sample(native)
         record = item(native, 'pub(in crate::gk208) fn record_presentation(')
         fixture = r'''
 use std::cell::Cell;
@@ -122,8 +152,7 @@ fn exercise(drift_ppm: i64) {
     def test_edge_calibration_rejects_a_preempted_poll_and_handles_raster_wrap(self):
         native = source('kernel/src/gpu/gk208/native.rs')
         clock = source('kernel/src/gpu/gk208/vblank_clock.rs').replace('//!', '//')
-        functions = '\n'.join(item(native, marker) for marker in [
-            'pub(in crate::gk208) fn vblank_counter(', 'fn presentation_sample('])
+        functions = item(native, 'pub(in crate::gk208) fn vblank_counter(') + '\n' + sample(native)
         methods = '\n'.join(item(native, marker) for marker in [
             'fn presentation_attempts(', 'fn start_clock(', 'pub(in crate::gk208) fn record_presentation('])
         fixture = r'''
