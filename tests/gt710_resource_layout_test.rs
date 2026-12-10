@@ -16,6 +16,8 @@ mod allocation {
 
     thread_local! {
         pub static REFUSE: Cell<bool> = const { Cell::new(false) };
+        /// Requests larger than this many bytes are refused.
+        pub static MAX: Cell<usize> = const { Cell::new(usize::MAX) };
         /// Bytes this thread has allocated and not freed.
         static LIVE: Cell<isize> = const { Cell::new(0) };
     }
@@ -26,7 +28,8 @@ mod allocation {
 
     unsafe impl GlobalAlloc for RefusingAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            if REFUSE.try_with(Cell::get).unwrap_or(false) {
+            if REFUSE.try_with(Cell::get).unwrap_or(false)
+                || layout.size() > MAX.try_with(Cell::get).unwrap_or(usize::MAX) {
                 std::ptr::null_mut()
             } else {
                 let _ = LIVE.try_with(|live| live.set(live.get() + layout.size() as isize));
@@ -76,6 +79,30 @@ fn last_resource_retires_without_heap_after_its_device_holds_end() {
     assert!(resources.address(7).is_none());
     assert!(resources.owner(va).unwrap().released);
     assert_eq!(vram.stats(), baseline);
+}
+
+/// PR #3706 review: the whole 128-entry history is reserved with the first
+/// entry, but refusing that block must not refuse the resource. Creation
+/// falls back to room for the live entries and the incoming one, which is
+/// still enough for the resource to retire with the heap refused.
+#[test]
+fn a_refused_full_history_still_creates_and_retires_the_resource() {
+    let mut vram = Allocator::new(1 << 30, &[]).unwrap();
+    let mut io = Model::default();
+    let mut resources = Resources::<Vec<u8>>::new();
+
+    allocation::MAX.set(8192);
+    let created = resources.create(&mut vram, &mut io, 7, 1, 1, 48, 17);
+    allocation::MAX.set(usize::MAX);
+    assert_eq!(created, Ok(()));
+
+    let va = resources.address(7).unwrap();
+    resources.unref(7).unwrap();
+    allocation::REFUSE.set(true);
+    let result = resources.reclaim(&mut vram, &mut io);
+    allocation::REFUSE.set(false);
+    assert_eq!(result, Ok(()));
+    assert!(resources.owner(va).unwrap().released);
 }
 
 #[test]

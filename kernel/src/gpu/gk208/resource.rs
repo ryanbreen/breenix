@@ -178,13 +178,17 @@ impl<B> Resources<B> {
 
     // The sorted registry reserves an entry before mapping can reach the device.
     // Retirement may run with the heap exhausted, so this also reserves the
-    // whole history. Its region records are diagnostics: without room for
-    // them a retired frame keeps no regions, and the resource is still created.
+    // whole history. Refused, it needs only room for the live entries and the
+    // incoming one. Region records are diagnostics: without room for them a
+    // retired frame keeps no regions, and the resource is still created.
     fn reserve_entry(&mut self) -> Result<(), &'static str> {
         self.entries.try_reserve(1).map_err(|_| "native resource registry allocation")?;
-        if self.retired.capacity() < RETIRED_ENTRIES {
-            self.retired.try_reserve_exact(RETIRED_ENTRIES - self.retired.len())
-                .map_err(|_| "native retirement history allocation")?;
+        if self.retired.capacity() < RETIRED_ENTRIES
+            && self.retired.try_reserve_exact(RETIRED_ENTRIES - self.retired.len()).is_err()
+        {
+            let additional = self.entries.len().saturating_add(1)
+                .min(RETIRED_ENTRIES.saturating_sub(self.retired.len()));
+            self.retired.try_reserve(additional).map_err(|_| "native retirement history allocation")?;
         }
         if self.retired_regions.capacity() < RETIRED_REGIONS {
             let _ = self.retired_regions.try_reserve_exact(RETIRED_REGIONS - self.retired_regions.len());
