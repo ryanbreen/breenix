@@ -101,6 +101,77 @@ pub(crate) fn retry_exhausted(elapsed: u64, timeout: u64, attempts: u32) -> bool
     elapsed >= timeout && attempts >= 8
 }
 
+/// The calendar the driver read last, and the counter when that reading began.
+#[derive(Clone, Copy)]
+pub(crate) struct Cached {
+    pub(crate) raw: [u8; 7],
+    pub(crate) sampled: u64,
+}
+
+/// The driver's bounds, in counts of the processor counter.
+pub(crate) struct Timing {
+    /// A reading whose accesses span this long is refused, and a cached calendar
+    /// older than this is read again whole.
+    pub(crate) budget: u64,
+    /// How long `read` keeps retrying a reading refused during an update.
+    pub(crate) timeout: u64,
+}
+
+/// One reading, with the CMOS index/data pair serialized and interrupts masked by the
+/// caller. A VM pause or NMI lasting a full minute can hide a seconds wrap; the
+/// half-second budget keeps that and multiple updates out of any accepted reading,
+/// and the time is still read from the RTC.
+pub(crate) fn attempt(
+    cache: &mut Option<Cached>,
+    timing: &Timing,
+    now: &mut impl FnMut() -> u64,
+    mut read: impl FnMut(u8) -> u8,
+) -> Option<[u8; 7]> {
+    let before = now();
+    let raw = match *cache {
+        Some(cached) if before.wrapping_sub(cached.sampled) < timing.budget => {
+            live_time(&mut read).and_then(|(second, minute)| {
+                let age = now().wrapping_sub(cached.sampled);
+                advance_cached(cached.raw, second, minute, age, timing.budget)
+                    .or_else(|| snapshot(&mut read))
+            })
+        }
+        _ => snapshot(&mut read),
+    };
+    let elapsed = now().wrapping_sub(before);
+    if timing.budget != 0 && elapsed < timing.budget {
+        if let Some(raw) = raw {
+            *cache = Some(Cached { raw, sampled: before });
+        }
+        raw
+    } else {
+        *cache = None;
+        None
+    }
+}
+
+/// Retry `attempt` until it reads a calendar or `timing.timeout` has passed,
+/// calling `pause` between attempts.
+pub(crate) fn read(
+    timing: &Timing,
+    mut now: impl FnMut() -> u64,
+    mut attempt: impl FnMut() -> Option<[u8; 7]>,
+    mut pause: impl FnMut(),
+) -> Option<[u8; 7]> {
+    let started = now();
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        if let Some(raw) = attempt() {
+            return Some(raw);
+        }
+        if retry_exhausted(now().wrapping_sub(started), timing.timeout, attempts) {
+            return None;
+        }
+        pause();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +313,99 @@ mod tests {
             }),
             None
         );
+    }
+
+    /// A CMOS RTC beside a counter of one count a nanosecond. Each second's update
+    /// cycle starts at `phase` past the second and completes `UPDATE` later, when the
+    /// calendar advances; UIP is set from 244 us before the update starts until it
+    /// completes (MC146818A, register A). Every register read takes `cost` and sees
+    /// the RTC as it is when the read starts.
+    struct Rtc {
+        now: core::cell::Cell<u64>,
+        cost: u64,
+        phase: u64,
+        busy: core::cell::Cell<u64>,
+    }
+
+    const SECOND: u64 = 1_000_000_000;
+    const UPDATE: u64 = 1_984_000;
+    const UIP_LEAD: u64 = 244_000;
+    /// Binary data and 24-hour mode.
+    const BINARY_24H: u8 = 0x06;
+
+    impl Rtc {
+        /// The seconds since midnight the RTC shows at `t`.
+        fn shown(&self, t: u64) -> u64 {
+            (t + SECOND - self.phase - UPDATE) / SECOND
+        }
+        fn uip(&self, t: u64) -> bool {
+            let into = (t + SECOND - self.phase) % SECOND;
+            into >= SECOND - UIP_LEAD || into < UPDATE
+        }
+        fn read(&self, reg: u8) -> u8 {
+            let t = self.now.get();
+            self.now.set(t + self.cost);
+            self.busy.set(self.busy.get() + self.cost);
+            let s = self.shown(t);
+            match reg {
+                SECONDS => (s % 60) as u8,
+                MINUTES => (s / 60 % 60) as u8,
+                0x04 => (s / 3600 % 24) as u8,
+                0x07 => 10,
+                0x08 => 12,
+                0x09 => 26,
+                STATUS_A => if self.uip(t) { UIP | 0x26 } else { 0x26 },
+                STATUS_B => BINARY_24H,
+                _ => panic!("unexpected CMOS register {reg:#x}"),
+            }
+        }
+    }
+
+    /// The driver's bounds on a 1 GHz counter, as `rtc.rs` sets them.
+    fn timing() -> Timing {
+        Timing { budget: SECOND / 2, timeout: SECOND / 100 }
+    }
+
+    /// Call `read` back to back for four seconds against an RTC whose register reads
+    /// take `cost`, as the time suite's clocks/rate-counter polls RTC_RD_TIME. Each
+    /// call returns the calendar the RTC showed at some instant inside the call, and
+    /// the RTC's registers are idle at least half of the time.
+    fn poll_back_to_back(cost: u64, phase: u64) {
+        let rtc = Rtc { now: core::cell::Cell::new(57 * SECOND + 400_000_000), cost, phase, busy: core::cell::Cell::new(0) };
+        let timing = timing();
+        let mut cache = None;
+        let started = rtc.now.get();
+        let mut calls = 0u64;
+        while rtc.now.get() - started < 4 * SECOND {
+            let entered = rtc.now.get();
+            let mut clock = || { let t = rtc.now.get(); rtc.now.set(t + 20); t };
+            let raw = read(&timing, || rtc.now.get(),
+                || attempt(&mut cache, &timing, &mut clock, |reg| rtc.read(reg)),
+                || rtc.now.set(rtc.now.get() + 50)).expect("the RTC reads");
+            let left = rtc.now.get();
+            let seconds = u64::from(raw[2]) * 3600 + u64::from(raw[1]) * 60 + u64::from(raw[0]);
+            assert!(seconds == rtc.shown(entered) || seconds == rtc.shown(left),
+                "cost {cost} phase {phase}: call {calls} over {entered}..{left} read {seconds}, the RTC showed {}..{}",
+                rtc.shown(entered), rtc.shown(left));
+            assert_eq!(raw[6], BINARY_24H);
+            calls += 1;
+            // The caller's own time between calls.
+            rtc.now.set(rtc.now.get() + 1_000);
+        }
+        let elapsed = rtc.now.get() - started;
+        assert!(rtc.busy.get() * 2 <= elapsed,
+            "cost {cost} phase {phase}: {calls} calls kept the RTC's registers busy {} of {elapsed} ns",
+            rtc.busy.get());
+    }
+
+    #[test]
+    fn a_back_to_back_reader_gets_exact_seconds_and_leaves_the_cmos_idle_half_the_time() {
+        // 28 us a register read: the R240's ~259 us for a full snapshot (#3705).
+        for cost in [1_000, 28_000] {
+            for phase in [0, 123_456_789, 999_000_000 - UPDATE] {
+                poll_back_to_back(cost, phase);
+            }
+        }
     }
 
     #[test]

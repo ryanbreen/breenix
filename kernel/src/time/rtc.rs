@@ -39,13 +39,7 @@ struct RTCTime {
 }
 
 #[cfg(target_arch = "x86_64")]
-struct CachedRtc {
-    raw: [u8; 7],
-    sampled_tsc: u64,
-}
-
-#[cfg(target_arch = "x86_64")]
-static CMOS_LOCK: spin::Mutex<Option<CachedRtc>> = spin::Mutex::new(None);
+static CMOS_LOCK: spin::Mutex<Option<cmos::Cached>> = spin::Mutex::new(None);
 
 #[cfg(target_arch = "x86_64")]
 // Called only with interrupts masked and CMOS_LOCK held for the snapshot.
@@ -78,49 +72,19 @@ fn read_rtc_raw_with(mut read: impl FnMut(u8) -> u8) -> Result<RTCTime, &'static
     // UIP can cover a millisecond-scale update. A count bound can expire too
     // soon on physical CMOS, whose port accesses are much faster than KVM's.
     let frequency = super::tsc::frequency_hz();
-    let started = super::tsc::read_tsc_serialized();
-    let timeout = frequency / 100; // 10 ms stabilization retry window.
-    let mut attempts = 0;
-    loop {
-        attempts += 1;
-        let raw = crate::arch_without_interrupts(|| {
-            let mut cache = CMOS_LOCK.lock();
-            let before = super::tsc::read_tsc_serialized();
-            let budget = frequency / 2;
-            let raw = match cache.as_ref() {
-                Some(cached) if before.wrapping_sub(cached.sampled_tsc) < budget => {
-                    cmos::live_time(&mut read).and_then(|(second, minute)| {
-                        let age = super::tsc::read_tsc_serialized().wrapping_sub(cached.sampled_tsc);
-                        cmos::advance_cached(cached.raw, second, minute, age, budget)
-                            .or_else(|| cmos::snapshot(&mut read))
-                    })
-                }
-                _ => cmos::snapshot(&mut read),
-            };
-            let elapsed = super::tsc::read_tsc_serialized().wrapping_sub(before);
-            // A VM pause or NMI lasting a full minute can hide a seconds wrap.
-            // A conservative half-second budget also keeps multiple updates
-            // out of any accepted snapshot; time is still read from the RTC.
-            if budget != 0 && elapsed < budget {
-                if let Some(raw) = raw {
-                    *cache = Some(CachedRtc { raw, sampled_tsc: before });
-                }
-                raw
-            } else {
-                *cache = None;
-                None
-            }
-        });
-        if let Some(raw) = raw {
-            return Ok(decode_rtc(raw));
-        }
-        if cmos::retry_exhausted(
-            super::tsc::read_tsc_serialized().wrapping_sub(started), timeout, attempts,
-        ) {
-            return Err("RTC did not stabilize");
-        }
-        core::hint::spin_loop();
-    }
+    let timing = cmos::Timing {
+        budget: frequency / 2,
+        timeout: frequency / 100, // 10 ms stabilization retry window.
+    };
+    let mut clock = super::tsc::read_tsc_serialized;
+    cmos::read(
+        &timing,
+        super::tsc::read_tsc_serialized,
+        || crate::arch_without_interrupts(|| cmos::attempt(&mut CMOS_LOCK.lock(), &timing, &mut clock, &mut read)),
+        core::hint::spin_loop,
+    )
+    .map(decode_rtc)
+    .ok_or("RTC did not stabilize")
 }
 
 #[cfg(target_arch = "x86_64")]
