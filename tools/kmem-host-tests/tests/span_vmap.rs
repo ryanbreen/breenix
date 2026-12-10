@@ -269,7 +269,7 @@ impl World {
     fn unmap_span(&self, span: Unmapped<(Allocation, usize)>) {
         let (allocation, host) = span.token;
         assert_eq!(host, span.base.as_ptr() as usize);
-        self.window.borrow_mut().unmap::<X86, _>(&self.phys, self.root, &allocation).unwrap();
+        self.window.borrow_mut().unmap::<X86, _>(&self.phys, self.root, &allocation, || 0).unwrap();
         unsafe { std::alloc::dealloc(host as *mut u8, Layout::from_size_align(SPAN_BYTES, SPAN_BYTES).unwrap()) };
     }
 }
@@ -669,11 +669,11 @@ impl vmap::Space for HostVmap<'_> {
     }
     fn forward(&mut self, allocation: Allocation) {
         let world = self.0;
-        world.window.borrow_mut().forward::<X86, _>(&world.phys, world.root, &allocation).unwrap();
+        world.window.borrow_mut().forward::<X86, _>(&world.phys, world.root, &allocation, || 0).unwrap();
     }
     fn release(&mut self, allocation: Allocation) {
         let world = self.0;
-        world.window.borrow_mut().unmap::<X86, _>(&world.phys, world.root, &allocation).unwrap();
+        world.window.borrow_mut().unmap::<X86, _>(&world.phys, world.root, &allocation, || 0).unwrap();
     }
 }
 

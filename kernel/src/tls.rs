@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use spin::Mutex;
 /// Thread Local Storage (TLS) implementation for x86_64
 ///
@@ -45,9 +44,11 @@ pub struct TlsManager {
     /// Next available thread ID
     #[allow(dead_code)]
     next_thread_id: u64,
-    /// Allocated TLS blocks
-    tls_blocks: Vec<VirtAddr>,
+    /// The TLS block of each live thread that has one, by thread ID.
+    blocks: registry::Registry,
 }
+
+mod registry;
 
 static TLS_MANAGER: Mutex<Option<TlsManager>> = Mutex::new(None);
 
@@ -57,7 +58,7 @@ pub fn init() {
 
     let manager = TlsManager {
         next_thread_id: 1, // Thread ID 0 is reserved for the kernel
-        tls_blocks: Vec::new(),
+        blocks: registry::Registry::new(),
     };
 
     *TLS_MANAGER.lock() = Some(manager);
@@ -80,8 +81,7 @@ fn setup_kernel_tls() -> Result<(), &'static str> {
     // so this lock acquisition is safe (no interrupts enabled yet).
     // Boot, before PID 1 runs: a refusal stops the boot (plan 7.4).
     if let Some(ref mut manager) = *TLS_MANAGER.lock() {
-        manager.tls_blocks.try_reserve(1).expect("boot: kernel TLS entry");
-        crate::task::fallible::push_reserved(&mut manager.tls_blocks, tls_block);
+        manager.blocks.register(0, tls_block.as_u64()).expect("boot: kernel TLS entry");
     }
 
     // Create TCB for kernel thread
@@ -106,8 +106,7 @@ fn setup_kernel_tls() -> Result<(), &'static str> {
 /// Allocate a new TLS block (just the memory, caller handles registration)
 ///
 /// NOTE: This function does NOT lock TLS_MANAGER or register the block.
-/// The caller must handle registration if needed (e.g., via register_thread_tls
-/// or by holding the TLS_MANAGER lock and pushing to tls_blocks directly).
+/// The caller must handle registration if needed (e.g., via register_thread_tls).
 fn allocate_tls_block() -> Result<VirtAddr, &'static str> {
     use crate::memory::frame_allocator::allocate_frame;
     use crate::memory::layout::KERNEL_TLS_REGION_BASE;
@@ -142,8 +141,7 @@ fn allocate_tls_block() -> Result<VirtAddr, &'static str> {
     }
 
     // NOTE: We no longer lock TLS_MANAGER here to avoid recursive locking.
-    // The caller (allocate_thread_tls_with_stack) already holds the lock
-    // and will push to tls_blocks directly.
+    // The caller (allocate_thread_tls_with_stack) already holds the lock.
 
     Ok(virt_addr)
 }
@@ -183,31 +181,29 @@ pub fn setup_swapgs_support() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Allocate TLS for a new thread
+/// Allocate a TLS block for a new thread and return its address. The block
+/// is registered under the thread's ID when the thread is created
+/// (`register_thread_tls`).
 #[allow(dead_code)]
-pub fn allocate_thread_tls() -> Result<u64, &'static str> {
+pub fn allocate_thread_tls() -> Result<VirtAddr, &'static str> {
     // Use a dummy stack pointer for now, will be updated when thread starts
     allocate_thread_tls_with_stack(VirtAddr::new(0))
 }
 
-/// Allocate TLS for a new thread with a specific stack pointer
+/// Allocate a TLS block for a new thread with a specific stack pointer and
+/// return its address.
 #[allow(dead_code)]
-pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<u64, &'static str> {
+pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<VirtAddr, &'static str> {
     // Disable interrupts to prevent deadlock with timer interrupt handler
     // that might access scheduler/TLS during our allocation
     x86_64::instructions::interrupts::without_interrupts(|| {
         let mut manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
 
-        // Room for the entry before the block, so a refusal leaks no block.
-        manager.tls_blocks.try_reserve(1).map_err(|_| "TLS registration allocation failed")?;
         // Allocate TLS block (doesn't lock TLS_MANAGER - we already hold it)
         let tls_block = allocate_tls_block()?;
 
-        // Register the TLS block with the manager
-        crate::task::fallible::push_reserved(&mut manager.tls_blocks, tls_block);
-
-        // Get thread ID
+        // The TCB's ID
         let thread_id = manager.next_thread_id;
         manager.next_thread_id += 1;
 
@@ -221,22 +217,21 @@ pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<u64, &'
 
         log::info!("Allocated TLS for thread {} at {:#x}", thread_id, tls_block);
 
-        Ok(thread_id)
+        Ok(tls_block)
     })
 }
 
-/// Make room for thread `thread_id`'s registration, so that
-/// `register_thread_tls` for it does not allocate: fork reserves before it
-/// publishes the child and registers after (E1-13). No logging, so it may be
-/// called under PROCESS_MANAGER.
+/// Place thread `thread_id`'s entry, so that `register_thread_tls` for it
+/// does not allocate: fork reserves before it publishes the child and
+/// registers after (E1-13). No logging, so it may be called under
+/// PROCESS_MANAGER.
 pub fn reserve_thread_tls(thread_id: u64) -> Result<(), &'static str> {
     x86_64::instructions::interrupts::without_interrupts(|| {
         let mut manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
-        let needed = (thread_id as usize + 1).saturating_sub(manager.tls_blocks.len());
         manager
-            .tls_blocks
-            .try_reserve(needed)
+            .blocks
+            .reserve(thread_id)
             .map_err(|_| "TLS registration allocation failed")
     })
 }
@@ -250,19 +245,10 @@ pub fn register_thread_tls(thread_id: u64, tls_block: VirtAddr) -> Result<(), &'
         let mut manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
 
-        // Ensure the tls_blocks vector is large enough
-        let needed = (thread_id as usize + 1).saturating_sub(manager.tls_blocks.len());
         manager
-            .tls_blocks
-            .try_reserve(needed)
+            .blocks
+            .register(thread_id, tls_block.as_u64())
             .map_err(|_| "TLS registration allocation failed")?;
-        while manager.tls_blocks.len() <= thread_id as usize {
-            // Add placeholder entries, into the room reserved above.
-            crate::task::fallible::push_reserved(&mut manager.tls_blocks, VirtAddr::new(0));
-        }
-
-        // Set the TLS block for this thread
-        manager.tls_blocks[thread_id as usize] = tls_block;
 
         log::debug!(
             "Registered thread {} with TLS block {:#x}",
@@ -270,6 +256,16 @@ pub fn register_thread_tls(thread_id: u64, tls_block: VirtAddr) -> Result<(), &'
             tls_block
         );
         Ok(())
+    })
+}
+
+/// Drop the entries of reclaimed threads, which are past dispatch for good.
+/// No logging and no allocation.
+pub fn forget_thread_tls(thread_ids: impl IntoIterator<Item = u64>) {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        if let Some(manager) = TLS_MANAGER.lock().as_mut() {
+            manager.blocks.forget(thread_ids);
+        }
     })
 }
 
@@ -338,11 +334,7 @@ pub fn switch_tls(thread_id: u64) -> Result<(), &'static str> {
         let manager = manager_lock.as_ref().ok_or("TLS manager not initialized")?;
 
         // Check if thread is registered
-        if thread_id >= manager.tls_blocks.len() as u64 {
-            return Err("Invalid thread ID");
-        }
-
-        let tls_block = manager.tls_blocks[thread_id as usize];
+        let tls_block = VirtAddr::new(manager.blocks.get(thread_id).ok_or("Invalid thread ID")?);
         if tls_block.is_null() {
             return Err("Thread has no TLS block allocated");
         }
@@ -454,12 +446,7 @@ pub fn get_thread_tls_block(thread_id: u64) -> Option<VirtAddr> {
         let manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_ref()?;
 
-        // Check if thread_id is valid
-        if thread_id >= manager.tls_blocks.len() as u64 {
-            return None;
-        }
-
-        Some(manager.tls_blocks[thread_id as usize])
+        manager.blocks.get(thread_id).map(VirtAddr::new)
     })
 }
 

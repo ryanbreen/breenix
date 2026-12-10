@@ -459,7 +459,7 @@ fn pending_unmaps_give_frames_back_only_after_a_flush_on_each_cpu() {
             }
         }
 
-        assert_eq!(window.unmap::<X86, _>(&tables, root, &allocation), Ok(pages as usize));
+        assert_eq!(window.unmap::<X86, _>(&tables, root, &allocation, || 0), Ok(pages as usize));
         for page in 0..pages {
             assert_eq!(translate(&tables, root, allocation.start + page * PAGE), None);
         }
@@ -470,7 +470,7 @@ fn pending_unmaps_give_frames_back_only_after_a_flush_on_each_cpu() {
         let batch = window.take_pending();
         let late = window.reserve(PAGE, PAGE).unwrap();
         map_window_range(&mut tables, root, late.start, late.len, &[0x9000_0000]);
-        window.unmap::<X86, _>(&tables, root, &late).unwrap();
+        window.unmap::<X86, _>(&tables, root, &late, || 0).unwrap();
 
         // The batch goes through the x86 kernel-unmap flush the windows use,
         // from CPU 1.
@@ -498,55 +498,112 @@ fn pending_unmaps_give_frames_back_only_after_a_flush_on_each_cpu() {
     }
 }
 
-/// #3696: a pending list far short of `PENDING_FLUSH_BYTES` is still due for
-/// a flush once its oldest unmap has waited `PENDING_FLUSH_TICKS`, timed from
-/// that oldest unmap however many follow it. Without the age, three exited
-/// threads' stacks (and up to 16 MiB of them) kept their frames until some
-/// later release crossed the byte threshold. A flushed list is not due, the
-/// next unmap starts a new age, and an allocation with no mapped page, which
-/// goes straight back to the free trees, starts no age.
+/// The value of `const NAME: TYPE = VALUE;` in `source`, read so the bound
+/// below follows the kernel's tick and the runner's settling interval.
+fn source_const(source: &str, name: &str) -> u64 {
+    let line = source
+        .lines()
+        .find(|line| line.trim_start().trim_start_matches("pub ").starts_with(&format!("const {name}:")))
+        .unwrap_or_else(|| panic!("no const {name}"));
+    let value = line.split('=').nth(1).unwrap().split(';').next().unwrap().trim();
+    value.parse().unwrap_or_else(|_| panic!("const {name} is not a number: {line}"))
+}
+
+/// #3696, through the production path: three exited threads' kernel stacks,
+/// far short of `PENDING_FLUSH_BYTES`, are unmapped from the stack window by
+/// `Window::unmap` as `kva::release` calls it, and drained by
+/// `Window::take_aged` as x86's idle loop (`kva::flush_aged`) calls it. The
+/// batch is not taken before its oldest unmap has waited
+/// `PENDING_FLUSH_TICKS` and is taken at that tick, however many unmaps
+/// followed; after the x86 kernel-unmap shootdown each of its 96 frames is
+/// offered back once, with no CPU still translating to it, and its VA is
+/// handed out again. Without the age a list below 16 MiB waited for memory
+/// pressure or a later release past the threshold.
+///
+/// The unmap reads the clock itself, after retiring the extent that starts
+/// the list (the review of #3701): once for the first stack, not for a
+/// later one, nor for an allocation with no mapped page. And the drain lands
+/// well inside the 100 ms the suite runner's reading waits for the free count
+/// to hold still (`SETTLE_STEP_MS`), at x86's tick (`PIT_HZ`), counting the
+/// tick an idle pass can lag.
 #[test]
-fn a_pending_list_short_of_the_byte_threshold_is_due_once_its_oldest_unmap_ages() {
+fn a_stack_batch_short_of_the_byte_threshold_drains_once_its_oldest_unmap_ages() {
+    let ms_per_tick = 1000 / source_const(include_str!("../../../kernel/src/time/timer.rs"), "PIT_HZ");
+    let settle_ms = source_const(include_str!("../../../libs/libbreenix/src/suite_memory.rs"), "SETTLE_STEP_MS");
+    let ticks = kva_window::PENDING_FLUSH_TICKS;
+    assert!(
+        2 * (ticks + 1) * ms_per_tick <= settle_ms,
+        "the aged drain ({ticks} ticks of {ms_per_tick} ms) is not well inside the reading's {settle_ms} ms"
+    );
+
     let mut tables = Tables::new();
     let slot = 312;
     let root = x86_root(&mut tables, slot);
     let mut nodes = vec![0u64; 512];
     let mut window = open_window(WindowId::Stack, slot, &mut nodes);
     let stack_bytes = 32 * PAGE;
-    let mut next_frame = 0x8000_0000u64;
-    let mut stack = |window: &mut Window, tables: &mut Tables| {
-        let allocation = window.reserve(stack_bytes, PAGE).unwrap();
-        let frames: Vec<u64> = (0..32).map(|page| next_frame + page * PAGE).collect();
-        next_frame += 32 * PAGE;
-        map_window_range(tables, root, allocation.start, allocation.len, &frames);
-        allocation
+    let reads = std::cell::Cell::new(0);
+    let clock = |tick: u64| {
+        let reads = &reads;
+        move || {
+            reads.set(reads.get() + 1);
+            tick
+        }
     };
-    let ticks = kva_window::PENDING_FLUSH_TICKS;
-    assert!(!window.flush_due(0) && !window.flush_due(u64::MAX), "an empty list is never due");
+    assert!(window.take_aged(u64::MAX).is_none(), "an empty list is never due");
 
     let unmapped = window.reserve(PAGE, PAGE).unwrap();
-    assert_eq!(window.unmap::<X86, _>(&tables, root, &unmapped), Ok(0));
-    window.note_pending(50);
-    assert!(!window.flush_due(50 + ticks), "a release with no leaf pends nothing");
+    assert_eq!(window.unmap::<X86, _>(&tables, root, &unmapped, clock(50)), Ok(0));
+    assert_eq!(reads.get(), 0, "a release with no leaf reads no clock");
+    assert!(window.take_aged(50 + ticks).is_none(), "a release with no leaf pends nothing");
 
-    for at in [100, 100 + ticks / 2, 100 + ticks - 1] {
-        let allocation = stack(&mut window, &mut tables);
-        assert_eq!(window.unmap::<X86, _>(&tables, root, &allocation), Ok(32));
-        window.note_pending(at);
+    let mut cpus: Vec<FakeTlb> = (0..4).map(|_| FakeTlb::default()).collect();
+    let mut stacks = Vec::new();
+    let mut frames = Vec::new();
+    for (index, at) in [100, 100 + ticks / 2, 100 + ticks - 1].into_iter().enumerate() {
+        let allocation = window.reserve(stack_bytes, PAGE).unwrap();
+        let mapped: Vec<u64> = (0..32).map(|page| 0x8000_0000 + (index as u64 * 32 + page) * PAGE).collect();
+        map_window_range(&mut tables, root, allocation.start, allocation.len, &mapped);
+        for cpu in cpus.iter_mut() {
+            assert_eq!(cpu.access(&tables, root, allocation.start), Some(mapped[0]));
+        }
+        frames.extend(mapped);
+        assert_eq!(window.unmap::<X86, _>(&tables, root, &allocation, clock(at)), Ok(32));
+        stacks.push(allocation);
     }
+    assert_eq!(reads.get(), 1, "only the unmap that starts the list reads the clock");
     assert!(window.extents.retired_bytes() < kva_window::PENDING_FLUSH_BYTES);
-    assert!(!window.flush_due(100 + ticks - 1));
-    assert!(window.flush_due(100 + ticks), "due from the oldest unmap, not the newest");
+    assert!(window.take_aged(100 + ticks - 1).is_none(), "not due before its oldest unmap ages");
+    let held = window.reserve(stack_bytes, PAGE).unwrap();
+    assert!(stacks.iter().all(|stack| held.start != stack.start), "pending VA is not handed out");
 
-    let batch = window.take_pending();
-    assert!(!batch.is_empty());
-    assert!(!window.flush_due(100 + 10 * ticks), "a taken list is not due");
+    let batch = window.take_aged(100 + ticks).expect("due from the oldest unmap, not the newest");
+    assert!(window.take_aged(100 + 10 * ticks).is_none(), "a taken list is not due");
+    let mut flush = tlb_request::KernelUnmap(FixtureCpus { tlbs: &mut cpus, initiator: 0, shootdowns: 0 });
+    let flushed = batch.flush::<X86, _, _>(&tables, root, &mut flush);
+    assert_eq!(flush.0.shootdowns, 1, "one shootdown for the batch");
+    let mut offered = Vec::new();
+    flushed.reclaim::<X86, _>(&tables, root, |pa, bytes| {
+        for page in (pa..pa + bytes).step_by(PAGE as usize) {
+            assert!(cpus.iter().all(|cpu| !cpu.entries.values().any(|&(cached, _)| cached == page)));
+            offered.push(page);
+        }
+    });
+    offered.sort();
+    assert_eq!(offered, frames, "each stack frame comes back once");
+    window.release(flushed).unwrap();
+    let again: Vec<u64> = (0..3).map(|_| window.reserve(stack_bytes, PAGE).unwrap().start).collect();
+    for stack in &stacks {
+        assert!(again.contains(&stack.start), "the drained stack VA {:#x} is free again", stack.start);
+    }
 
-    let allocation = stack(&mut window, &mut tables);
-    window.unmap::<X86, _>(&tables, root, &allocation).unwrap();
-    window.note_pending(500);
-    assert!(!window.flush_due(500 + ticks - 1));
-    assert!(window.flush_due(500 + ticks), "the next unmap starts a new age");
+    let allocation = window.reserve(stack_bytes, PAGE).unwrap();
+    let mapped: Vec<u64> = (0..32).map(|page| 0x9000_0000 + page * PAGE).collect();
+    map_window_range(&mut tables, root, allocation.start, allocation.len, &mapped);
+    window.unmap::<X86, _>(&tables, root, &allocation, clock(500)).unwrap();
+    assert_eq!(reads.get(), 2, "the next unmap starts a new age");
+    assert!(window.take_aged(500 + ticks - 1).is_none());
+    assert!(window.take_aged(500 + ticks).is_some());
 }
 
 /// Address space (E1-2x): the vmap window for 512 GiB of RAM is 4 × 512 GiB,
@@ -775,7 +832,7 @@ fn each_reserved_allocation_unmaps_without_a_new_node() {
     }
     for (index, allocation) in live.iter().enumerate() {
         assert_eq!(
-            window.unmap::<X86, _>(&tables, root, allocation),
+            window.unmap::<X86, _>(&tables, root, allocation, || 0),
             Ok(1),
             "unmap {} of {} reserved allocations",
             index + 1,
