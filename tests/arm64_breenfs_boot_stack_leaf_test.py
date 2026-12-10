@@ -121,5 +121,54 @@ class BoundedRecursion(unittest.TestCase):
         self.assertEqual(STACK.undeclared_recursion((prologues, calls)), sorted([undeclared, *cycle]))
 
 
+class BootHandoff(unittest.TestCase):
+    """#3687 review: the budget followed the linker symbols, so a boot.S that
+    handed kernel_main the old 64 KiB stack still passed, and frame_size()
+    skipped a pre-indexed str that moves SP."""
+
+    KERNEL_MAIN = 0xFFFF000040601000
+    VIRT = 0xFFFF000000000000
+    STACKS = [("__boot_thread_stack", 0xFFFF000043100020, 0xFFFF000043200000),
+              ("__boot_stack (high alias)", VIRT + 0x40406070, VIRT + 0x40416070),
+              ("__boot_stack", 0x40406070, 0x40416070)]
+    LITERALS = {0x40200500: 0x40416070, 0x40200508: VIRT, 0x40200510: 0xFFFF000043200000,
+                0x40200520: KERNEL_MAIN}
+
+    def handoff(self, *body):
+        lines = ["402000a4: \tldr\tx0, 0x40200500 <secondary_hang+0x1c>",
+                 "402000a8: \tmov\tsp, x0",
+                 "402000dc: \tbl\t0x40200108 <setup_mmu>",
+                 *body,
+                 "402000f4: \tldr\tx1, 0x40200520 <secondary_hang+0x3c>",
+                 "402000f8: \tmov\tx0, #0x0                // =0",
+                 "402000fc: \tbr\tx1"]
+        sp = STACK.handoff_sp("\n".join(lines), self.LITERALS.__getitem__, self.KERNEL_MAIN)
+        return STACK.handoff_stack(sp, self.STACKS)
+
+    def test_the_per_cpu_stack_handoff_budgets_its_one_mebibyte(self):
+        name, bottom, top = self.handoff("402000e0: \tldr\tx0, 0x40200510 <secondary_hang+0x2c>",
+                                         "402000e4: \tmov\tsp, x0")
+        self.assertEqual((name, top - bottom), ("__boot_thread_stack", 0x100000 - 32))
+
+    def test_the_old_boot_stack_handoff_budgets_64_kib(self):
+        name, bottom, top = self.handoff("402000e0: \tldr\tx0, 0x40200500 <secondary_hang+0x1c>",
+                                         "402000e4: \tldr\tx1, 0x40200508 <secondary_hang+0x24>",
+                                         "402000e8: \tadd\tx0, x0, x1",
+                                         "402000ec: \tmov\tsp, x0")
+        self.assertEqual((name, top - bottom), ("__boot_stack (high alias)", 64 * 1024))
+
+    def test_a_handoff_to_no_known_stack_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "top of no known stack"):
+            self.handoff("402000e0: \tldr\tx0, 0x40200508 <secondary_hang+0x24>", "402000e4: \tmov\tsp, x0")
+
+    def test_an_sp_set_from_an_unknown_register_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not a known value"):
+            self.handoff("402000e0: \tmrs\tx0, SP_EL0", "402000e4: \tmov\tsp, x0")
+
+    def test_a_pre_indexed_str_opens_a_frame(self):
+        self.assertEqual(STACK.frame_size("0: \tstr\tx30, [sp, #-0x50]!\n4: \tbl\t0x10 <f>"), 0x50)
+        self.assertEqual(STACK.frame_size("0: \tstr\tx30, [sp, #0x50]\n4: \tret", required=False), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
