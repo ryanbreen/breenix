@@ -98,15 +98,26 @@ pub struct VaOwner {
     pub unref: bool,
     pub released: bool,
 }
+/// Released resources the address history keeps, newest last.
+const RETIRED_ENTRIES: usize = 128;
+/// Frame region records the history keeps for its retired frames, oldest
+/// evicted first. They live in one reservation made with the history's
+/// first entry: a console frame's list is 5-10 KiB, and keeping each list as
+/// its own block grew the heap inside the R240 suites that drew frames (#3703).
+const RETIRED_REGIONS: usize = 8192;
 struct Retired {
     id: u32, va: u64, bytes: u64, backing_va: Option<u64>, backing_bytes: u64,
-    role: &'static str, regions: Vec<FrameRegion>,
+    role: &'static str,
+    /// Its region records in `Resources::retired_regions`: the absolute
+    /// index of the first and how many. Evicted records are skipped.
+    regions: (u64, usize),
 }
-fn owner_at(id: u32, va: u64, bytes: u64, role: &'static str, regions: &[FrameRegion],
+fn owner_at<'a>(id: u32, va: u64, bytes: u64, role: &'static str,
+    regions: impl IntoIterator<Item = &'a FrameRegion>,
     address: u64, mapped: bool, unref: bool, released: bool,
 ) -> Option<VaOwner> {
     let offset = address.checked_sub(va).filter(|&off| off < bytes)?;
-    let span = regions.iter().find(|r| r.start <= offset && offset < r.end);
+    let span = regions.into_iter().find(|r| r.start <= offset && offset < r.end);
     Some(VaOwner { resource: id, base: va, bytes, offset, role,
         region: span.map_or(role, |r| r.name), command: span.map(|r| r.command),
         mapped, unref, released })
@@ -147,6 +158,9 @@ pub struct Resources<B> {
     alias_indices: Vec<u64>,
     temporary: u32,
     retired: VecDeque<Retired>,
+    retired_regions: VecDeque<FrameRegion>,
+    /// The absolute index of `retired_regions`' front record.
+    retired_regions_base: u64,
 }
 impl<B> Default for Resources<B> { fn default() -> Self { Self::new() } }
 impl<B> Resources<B> {
@@ -163,24 +177,53 @@ impl<B> Resources<B> {
     }
 
     // The sorted registry reserves an entry before mapping can reach the device.
-    // Retirement may run with the heap exhausted, so this also reserves history
-    // for the live entries and the incoming entry.
+    // Retirement may run with the heap exhausted, so this also reserves the
+    // whole history. Its region records are diagnostics: without room for
+    // them a retired frame keeps no regions, and the resource is still created.
     fn reserve_entry(&mut self) -> Result<(), &'static str> {
         self.entries.try_reserve(1).map_err(|_| "native resource registry allocation")?;
-        let additional = self.entries.len().saturating_add(1)
-            .min(128usize.saturating_sub(self.retired.len()));
-        self.retired.try_reserve(additional).map_err(|_| "native retirement history allocation")
+        if self.retired.capacity() < RETIRED_ENTRIES {
+            self.retired.try_reserve_exact(RETIRED_ENTRIES - self.retired.len())
+                .map_err(|_| "native retirement history allocation")?;
+        }
+        if self.retired_regions.capacity() < RETIRED_REGIONS {
+            let _ = self.retired_regions.try_reserve_exact(RETIRED_REGIONS - self.retired_regions.len());
+        }
+        Ok(())
+    }
+
+    /// Copy a retiring frame's regions into the history's reserved records,
+    /// evicting the oldest. It writes only into the reserved room, so it does
+    /// not allocate.
+    fn retire_regions(&mut self, regions: &[FrameRegion]) -> (u64, usize) {
+        let room = self.retired_regions.capacity().min(RETIRED_REGIONS);
+        let kept = regions.len().min(room);
+        while self.retired_regions.len() + kept > room {
+            self.retired_regions.pop_front();
+            self.retired_regions_base += 1;
+        }
+        let first = self.retired_regions_base + self.retired_regions.len() as u64;
+        self.retired_regions.extend(regions[..kept].iter().cloned());
+        (first, kept)
+    }
+
+    /// The records of a retired entry still in the history.
+    fn retired_regions(&self, (first, count): (u64, usize)) -> impl Iterator<Item = &FrameRegion> {
+        let len = self.retired_regions.len() as u64;
+        let start = first.saturating_sub(self.retired_regions_base).min(len);
+        let end = (first + count as u64).saturating_sub(self.retired_regions_base).min(len);
+        self.retired_regions.range(start as usize..end.max(start) as usize)
     }
 
     pub const fn new() -> Self {
-        Self { entries: Vec::new(), contexts: Vec::new(), space: None, vram_bytes: 0, alias: None, alias_current: false, alias_pdes_valid: false, channel: 0, incarnation: None, alias_indices: Vec::new(), temporary: u32::MAX - 1, retired: VecDeque::new() }
+        Self { entries: Vec::new(), contexts: Vec::new(), space: None, vram_bytes: 0, alias: None, alias_current: false, alias_pdes_valid: false, channel: 0, incarnation: None, alias_indices: Vec::new(), temporary: u32::MAX - 1, retired: VecDeque::new(), retired_regions: VecDeque::new(), retired_regions_base: 0 }
     }
     #[cfg(target_os="none")]
     pub(in crate::gk208) fn heap_footprint(&self) -> [usize; 7] {
         let region_bytes = |v: &Vec<FrameRegion>| v.capacity() * core::mem::size_of::<FrameRegion>();
         [self.entries.len(), self.retired.len(),
             self.retired.capacity() * core::mem::size_of::<Retired>()
-                + self.retired.iter().map(|r| region_bytes(&r.regions)).sum::<usize>(),
+                + self.retired_regions.capacity() * core::mem::size_of::<FrameRegion>(),
             self.entries.iter().map(|(_, entry)| entry).map(|e| region_bytes(&e.regions) + e.backing_pages.capacity()).sum(),
             self.space.as_ref().map_or(0, |s| s.heap_vector_bytes()), self.contexts.len(),
             self.alias_indices.capacity() * core::mem::size_of::<u64>()]
@@ -196,15 +239,15 @@ impl<B> Resources<B> {
             if let Some(va) = e.backing_va {
                 let page = (address.saturating_sub(va)/4096) as usize;
                 let mapped = e.backing_mapped && e.backing_pages.get(page).copied().unwrap_or(false);
-                if let Some(o) = owner_at(id,va,e.backing_bytes,e.role,&[],address,mapped,e.dropped,false) {
+                if let Some(o) = owner_at(id,va,e.backing_bytes,e.role,core::iter::empty(),address,mapped,e.dropped,false) {
                     return Some(VaOwner { region: "transfer-backing", ..o });
                 }
             }
         }
         for e in self.retired.iter().rev() {
-            if let Some(o) = owner_at(e.id,e.va,e.bytes,e.role,&e.regions,address,false,true,true) { return Some(o); }
+            if let Some(o) = owner_at(e.id,e.va,e.bytes,e.role,self.retired_regions(e.regions),address,false,true,true) { return Some(o); }
             if let Some(va) = e.backing_va {
-                if let Some(o) = owner_at(e.id,va,e.backing_bytes,e.role,&[],address,false,true,true) {
+                if let Some(o) = owner_at(e.id,va,e.backing_bytes,e.role,core::iter::empty(),address,false,true,true) {
                     return Some(VaOwner { region: "transfer-backing", ..o });
                 }
             }
@@ -626,10 +669,11 @@ impl<B> Resources<B> {
                 if let Some(allocation) = e.allocation { a.release(allocation)?; }
                 // Keep a bounded address history after successful invalidation
                 // and release, including subregions of transient draw storage.
-                if self.retired.len() == 128 { self.retired.pop_front(); }
+                if self.retired.len() == RETIRED_ENTRIES { self.retired.pop_front(); }
+                let regions = self.retire_regions(&e.regions);
                 self.retired.push_back(Retired { id, va: e.va, bytes: e.bytes,
                     backing_va: e.backing_va, backing_bytes: e.backing_bytes,
-                    role: e.role, regions: e.regions });
+                    role: e.role, regions });
             }
             if let Some(space) = self.space.as_mut() {
                 space.reclaim_empty(a, io, self.alias)?;

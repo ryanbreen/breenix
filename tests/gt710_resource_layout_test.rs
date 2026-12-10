@@ -14,7 +14,13 @@ mod allocation {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
-    thread_local! { pub static REFUSE: Cell<bool> = const { Cell::new(false) }; }
+    thread_local! {
+        pub static REFUSE: Cell<bool> = const { Cell::new(false) };
+        /// Bytes this thread has allocated and not freed.
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    pub fn live() -> isize { LIVE.with(Cell::get) }
 
     struct RefusingAllocator;
 
@@ -23,11 +29,13 @@ mod allocation {
             if REFUSE.try_with(Cell::get).unwrap_or(false) {
                 std::ptr::null_mut()
             } else {
+                let _ = LIVE.try_with(|live| live.set(live.get() + layout.size() as isize));
                 unsafe { System.alloc(layout) }
             }
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let _ = LIVE.try_with(|live| live.set(live.get() - layout.size() as isize));
             unsafe { System.dealloc(ptr, layout) }
         }
     }
@@ -274,6 +282,42 @@ fn fault_owner_survives_release_without_retaining_backing() {
     r.create(&mut a,&mut io,41,1,0,1,1).unwrap();
     assert_eq!(r.owner(va+4096).unwrap().region,"constants");
     assert_eq!(r.owner(r.address(41).unwrap()).unwrap().role,"target");
+}
+
+/// #3703: the released-address history kept each retired frame's region list,
+/// a 5-10 KiB heap block per console frame, until 128 later retirements
+/// pushed it out. On the R240 the console draws frames while a suite runs,
+/// so the history's heap grew inside the suites' memory readings. The
+/// history's storage is reserved with its first entry; retiring frames after
+/// that holds no more heap, and the newest frames still name their regions.
+#[test]
+fn retired_frame_regions_hold_no_heap_after_the_first_frames() {
+    let mut a=Allocator::new(1<<30,&[]).unwrap(); let mut io=Model::default();
+    let surface=a.allocate(5120*1024,65536,memory::allocator::Kind::Display).unwrap();
+    let mut r=Resources::<Vec<u8>>::new();
+    r.import_linear(&mut a,&mut io,u32::MAX,surface).unwrap();
+    let pages:Vec<_>=(0..32).map(|i|0x100000+i*4096).collect();
+    let backing=Arc::new(vec![0u8;128*1024]);
+    // 150 regions, the size of a console frame's list on the R240.
+    let mut frame=|r:&mut Resources<Vec<u8>>| {
+        let id=r.draw_buffer(&mut a,&mut io,128*1024).unwrap();
+        r.attach(&mut a,&mut io,id,backing.clone(),&pages,128*1024).unwrap();
+        let regions=(0..150u64).map(|i| resource::FrameRegion {
+            start:i*512, end:i*512+256, name:if i==149 {"vertex"} else {"constants"}, command:i as u32 })
+            .collect();
+        r.describe_frame(id,regions).unwrap();
+        let va=r.address(id).unwrap();
+        r.unref(id).unwrap(); r.reclaim(&mut a,&mut io).unwrap();
+        va
+    };
+    for _ in 0..4 { frame(&mut r); }
+    let held=allocation::live();
+    let mut last=0;
+    for _ in 0..300 { last=frame(&mut r); }
+    assert_eq!(allocation::live()-held,0,"300 retired frames grew the heap the history holds");
+    let owner=r.owner(last+149*512).unwrap();
+    assert_eq!((owner.role,owner.region,owner.command),("frame","vertex",Some(149)));
+    assert!(owner.released);
 }
 
 #[test]
