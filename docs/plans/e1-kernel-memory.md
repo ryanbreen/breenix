@@ -867,7 +867,10 @@ frames and the heap works before the buddy lands.
 - The slab descriptor holds: cache, frame, the free-object list head (threaded through free objects), the
   in-use count, and partial/full/empty list links. Descriptors come from a self-hosting descriptor cache
   whose slabs hold their own descriptors in-page. `FrameMeta.use` points at the descriptor, so a free finds
-  its slab from `pfn(ptr)` in O(1).
+  its slab from `pfn(ptr)` in O(1). A suite memory reading's release packs the descriptors into as few
+  slabs as hold them (`SlabCache::pack`, DEV-351): each moves under its own cache's lock, and is recorded
+  for its page before its old slot is reused, so the lock-free integrity check on free reads the
+  record again after the descriptor.
 - Per cache: lists of partial, full and empty slabs under the cache lock. At most one empty slab is kept;
   the rest go back to the page layer. The shrinker returns that last one too.
 - Named caches with fixed object sizes and an optional constructor replace `memory/slab.rs`'s two bitmap

@@ -17,7 +17,7 @@
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 pub const PAGE: usize = 4096;
 
@@ -265,6 +265,17 @@ pub struct Lists {
     empty: List,
 }
 
+impl Lists {
+    /// The list a slab whose `on` is `on` is linked on.
+    fn list(&mut self, on: u32) -> &mut List {
+        match on {
+            FULL => &mut self.full,
+            EMPTY => &mut self.empty,
+            _ => &mut self.partial,
+        }
+    }
+}
+
 /// The counts of one cache, as `/proc/breenix/kmem` and the shrinker read them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
@@ -482,13 +493,32 @@ impl SlabCache {
     /// values. The check takes no lock, so a panic holds 0 allocator locks.
     pub fn check<B: Backing>(&self, object: NonNull<u8>, backing: &B) {
         let address = object.as_ptr() as usize;
-        let slab = NonNull::new((address & !(PAGE - 1)) as *mut u8).map_or(ptr::null_mut(), |page| backing.slab(page));
-        if slab.is_null() {
-            panic!("slab: free of {:#x} to cache {} ({} bytes), whose page holds no slab", address, self.name, self.size);
-        }
-        // SAFETY: a recorded descriptor stays valid while its slab holds a
-        // live object, and a live object is what the caller frees.
-        let (cache, base, capacity) = unsafe { ((*slab).cache, (*slab).base, (*slab).capacity) };
+        let page = NonNull::new((address & !(PAGE - 1)) as *mut u8);
+        let record = || page.map_or(ptr::null_mut(), |page| backing.slab(page));
+        // A reading release may move the descriptor (`pack`): it writes the
+        // copy, records it for the page, and only then reuses the old slot.
+        // A read whose record still names the same descriptor afterwards
+        // read the descriptor before its slot was reused.
+        let (cache, base, capacity) = loop {
+            let slab = record();
+            if slab.is_null() {
+                panic!("slab: free of {:#x} to cache {} ({} bytes), whose page holds no slab", address, self.name, self.size);
+            }
+            // SAFETY: a recorded descriptor lies in a descriptor slab's page,
+            // reached through the direct map, which stays mapped after the
+            // page is given back; a moved one is re-read below.
+            let fields = unsafe {
+                (
+                    ptr::addr_of!((*slab).cache).read_volatile(),
+                    ptr::addr_of!((*slab).base).read_volatile(),
+                    ptr::addr_of!((*slab).capacity).read_volatile(),
+                )
+            };
+            fence(Ordering::Acquire);
+            if record() == slab {
+                break fields;
+            }
+        };
         if !ptr::eq(cache, self) {
             // SAFETY: as above.
             let (name, size) = unsafe { ((*cache).name, (*cache).size) };
@@ -586,5 +616,142 @@ impl SlabCache {
             self.empty.fetch_sub(1, Ordering::Relaxed);
         }
         pages
+    }
+
+    /// The descriptor cache's slabs holding a descriptor, past
+    /// ceil(descriptors / room): what `pack` would give back. 0 for a cache
+    /// whose slabs hold no descriptor of their own.
+    pub fn packable(&self) -> usize {
+        if self.reserved == 0 {
+            return 0;
+        }
+        let stats = self.stats();
+        let room = self.per_slab - self.reserved as usize;
+        stats.slabs.saturating_sub(stats.empty).saturating_sub(stats.objects.div_ceil(room))
+    }
+
+    /// Pack the descriptor cache's descriptors into as few slabs as hold them,
+    /// for a reading release (DEV-351). A slab's descriptor is taken when the
+    /// slab is made, from whichever descriptor slab has room, so the
+    /// descriptors of slabs that stay are spread over the descriptor slabs
+    /// of slabs made and given back beside them, and a page holding one stays.
+    /// Its count then follows the order slabs came and went in, not how many
+    /// there are. So the slab with the fewest descriptors moves each into
+    /// the fullest other slab with room, while the other slabs' free slots
+    /// are at least its count, and the emptied slab goes back. That ends with
+    /// ceil(descriptors / room) slabs, whatever the order was.
+    ///
+    /// A descriptor moves under its cache's lock, taken with `try_lock`
+    /// under this cache's, the reverse of `grow`'s order, so a busy one stays
+    /// and `packable` reports what is left. `check` reads a descriptor with
+    /// no lock; the copy is recorded for its page before the old slot is
+    /// reused, which `check` reads again for. Returns the pages given back.
+    pub fn pack<B: Backing>(&self, backing: &B) -> usize {
+        if self.reserved == 0 {
+            return 0;
+        }
+        debug_assert!(self.per_slab <= u64::BITS as usize);
+        let Some(mut lists) = self.lists.try_lock() else {
+            return 0;
+        };
+        let mut pages = 0;
+        loop {
+            // The slab with the fewest descriptors, and the room in the others.
+            let (mut source, mut fewest, mut room) = (ptr::null_mut::<Slab>(), u32::MAX, 0usize);
+            let mut slab = lists.partial.head;
+            // SAFETY: the partial list and its slabs are this cache's, under its lock.
+            unsafe {
+                while !slab.is_null() {
+                    room += ((*slab).capacity - (*slab).inuse) as usize;
+                    if (*slab).inuse < fewest {
+                        (source, fewest) = (slab, (*slab).inuse);
+                    }
+                    slab = (*slab).next;
+                }
+            }
+            if source.is_null() {
+                break;
+            }
+            // SAFETY: as above.
+            let (base, free_slots) = unsafe { ((*source).base, ((*source).capacity - (*source).inuse) as usize) };
+            let live = (fewest - self.reserved) as usize;
+            if room - free_slots < live {
+                break;
+            }
+            let mut free = 0u64;
+            // SAFETY: the source's free objects are threaded through their first words.
+            unsafe {
+                let mut object = (*source).free;
+                while !object.is_null() {
+                    free |= 1 << ((object as usize - base as usize) / self.size);
+                    object = object.cast::<*mut u8>().read();
+                }
+            }
+            for index in self.reserved as usize..self.per_slab {
+                if free & (1 << index) != 0 {
+                    continue;
+                }
+                // SAFETY: the object is a live descriptor in the source slab.
+                let old = unsafe { base.add(index * self.size) }.cast::<Slab>();
+                // SAFETY: the source is on the partial list, the others have room.
+                if !unsafe { self.move_descriptor(&mut lists, source, old, backing) } {
+                    return pages;
+                }
+                pages += self.put_locked(&mut lists, &[old.cast()], backing, self);
+            }
+        }
+        pages
+    }
+
+    /// Move the live descriptor `old`, in this descriptor cache's slab
+    /// `source`, into the fullest other partial slab, with this cache's lock
+    /// held as `lists`. False if the described slab's cache lock is busy,
+    /// and then `old` stays where it is. The caller puts `old` back.
+    ///
+    /// # Safety
+    /// `old` is a live descriptor in `source`, and another partial slab of
+    /// this cache has room.
+    unsafe fn move_descriptor<B: Backing>(&self, lists: &mut Lists, source: *mut Slab, old: *mut Slab, backing: &B) -> bool {
+        // SAFETY: a live descriptor names its slab's cache, a static.
+        let owner = unsafe { &*(*old).cache };
+        let Some(mut owned) = owner.lists.try_lock() else {
+            return false;
+        };
+        // SAFETY: the partial list and its slabs are this cache's, under its
+        // lock; the caller saw room outside the source.
+        unsafe {
+            let (mut target, mut most) = (ptr::null_mut::<Slab>(), 0);
+            let mut slab = lists.partial.head;
+            while !slab.is_null() {
+                if slab != source && (*slab).inuse < (*slab).capacity && (*slab).inuse >= most {
+                    (target, most) = (slab, (*slab).inuse);
+                }
+                slab = (*slab).next;
+            }
+            let new = (*target).free;
+            (*target).free = new.cast::<*mut u8>().read();
+            (*target).inuse += 1;
+            if (*target).free.is_null() {
+                lists.partial.remove(target);
+                lists.full.link(target, FULL);
+            }
+            self.objects.fetch_add(1, Ordering::Relaxed);
+            let new = new.cast::<Slab>();
+            new.write(old.read());
+            // The described slab's list links, under its cache's lock.
+            let list = owned.list((*new).on);
+            if (*new).prev.is_null() {
+                list.head = new;
+            } else {
+                (*(*new).prev).next = new;
+            }
+            if !(*new).next.is_null() {
+                (*(*new).next).prev = new;
+            }
+            backing.set_slab(NonNull::new_unchecked((*new).base), new);
+        }
+        // The record names the copy before the old slot can be written.
+        fence(Ordering::Release);
+        true
     }
 }

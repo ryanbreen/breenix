@@ -851,8 +851,14 @@ impl<B: Backing> Kmem<B> {
     /// under memory pressure goes through `shrink`, which keeps no slab
     /// (claim-lint:ok: tools/kmem-host-tests/tests/slab_magazine.rs
     /// objects_are_conserved_and_never_handed_out_twice_seed_5eede106).
+    /// Last, the descriptor cache packs its descriptors into as few slabs
+    /// as hold them (`SlabCache::pack`, DEV-351) and gives the emptied
+    /// ones back, so its pages follow the slabs that stay, not the order the
+    /// suite made and gave back slabs in.
     pub fn shrink_for_reading(&self) -> usize {
         self.shrink_keeping(usize::MAX, READING_KEEP)
+            + self.descriptors.pack(&self.backing)
+            + self.descriptors.release_empty(&self.backing, &self.descriptors)
     }
 
     fn shrink_keeping(&self, target: usize, keep: usize) -> usize {
@@ -891,9 +897,11 @@ impl<B: Backing> Kmem<B> {
     }
 
     /// What a reading release (`shrink_for_reading`) leaves that a later one
-    /// could give back: `reclaimable` less the slab each magazine cache keeps.
+    /// could give back: `reclaimable` less the slab each magazine cache keeps,
+    /// and the descriptor slabs a pack would empty (a descriptor whose cache
+    /// lock was busy stays where it is).
     pub fn reclaimable_for_reading(&self) -> usize {
-        self.reclaimable_past(READING_KEEP)
+        self.reclaimable_past(READING_KEEP) + self.descriptors.packable()
     }
 
     fn reclaimable_past(&self, keep: usize) -> usize {
