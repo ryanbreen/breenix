@@ -9,8 +9,11 @@
 //! claims a free slot, which is the report's lock: the render writes into the
 //! slot's room alone. The descriptors of that open share the slot
 //! (`Content::Report`), read it in bounded chunks, and free it when the last
-//! of them is closed. An open that finds every slot of its report held is
+//! of them is closed. An open that finds every slot it may claim held is
 //! EBUSY; a slot is held from an open to the close of its last descriptor. claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was.
+//! The last slot of each report is root's: an unprivileged open claims only
+//! the others, so descriptors an unprivileged process keeps open cannot refuse
+//! root's readings (the suites' memory records). claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs descriptors_an_unprivileged_process_holds_leave_root_a_report_slot.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -22,7 +25,8 @@ const ENOMEM: i32 = -12;
 const EBUSY: i32 = -16;
 const EOVERFLOW: i32 = -75;
 
-/// Slots per report: concurrent opens of one report, before EBUSY.
+/// Slots per report: concurrent opens of one report, before EBUSY. The last
+/// is claimed only by a privileged open.
 pub const SLOTS: usize = 3;
 /// A frames slot's text and scratch bytes. The frames text was under 64 KiB
 /// on both targets (breengel windows/capture-across-destroy reads it into a
@@ -307,10 +311,12 @@ impl Reports {
     }
 
     /// Render `report` into a free slot with `render`, which writes its text
-    /// and may take rows from the scratch: the open's hold on the slot.
+    /// and may take rows from the scratch: the open's hold on the slot. An
+    /// open that is not `privileged` may not claim the last slot.
     pub fn open(
         &'static self,
         report: Report,
+        privileged: bool,
         render: impl FnOnce(&mut dyn Write, &mut Scratch<'_>) -> Result<(), Fail>,
     ) -> Result<Content, i32> {
         let (text, scratch) = self.room(report);
@@ -318,7 +324,8 @@ impl Reports {
         if slots[0].text.load(Ordering::Acquire).is_null() {
             return Err(ENOMEM);
         }
-        let slot = slots
+        let claimable = if privileged { &slots[..] } else { &slots[..SLOTS - 1] };
+        let slot = claimable
             .iter()
             .find(|slot| slot.state.compare_exchange(FREE, RENDERING, Ordering::AcqRel, Ordering::Relaxed).is_ok())
             .ok_or(EBUSY)?;

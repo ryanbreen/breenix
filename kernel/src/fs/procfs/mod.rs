@@ -1359,8 +1359,8 @@ pub fn read_file(path: &str) -> Result<Content, i32> {
 /// bytes.
 fn open_entry(entry_type: ProcEntryType) -> Result<Content, i32> {
     match entry_type {
-        ProcEntryType::Frames => REPORTS.open(report::Report::Frames, generate_frames),
-        ProcEntryType::Kmem => REPORTS.open(report::Report::Kmem, generate_kmem),
+        ProcEntryType::Frames => REPORTS.open(report::Report::Frames, require(Operation::ReportSlot).is_ok(), generate_frames),
+        ProcEntryType::Kmem => REPORTS.open(report::Report::Kmem, require(Operation::ReportSlot).is_ok(), generate_kmem),
         other => Content::bytes(read_entry(other)?),
     }
 }

@@ -45,6 +45,10 @@ pub enum Operation {
     /// Revoking the controlling terminal from the descriptions open on it
     /// (vhangup), which getty does before each login.
     TerminalHangup,
+    /// Claiming the last report slot of `/proc/breenix/frames` or
+    /// `/proc/breenix/kmem`. Anyone may read them; an unprivileged open is
+    /// EBUSY rather than refused when the other slots are held.
+    ReportSlot,
 }
 
 impl Operation {

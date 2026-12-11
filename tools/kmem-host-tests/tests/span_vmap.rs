@@ -2054,7 +2054,7 @@ fn the_frames_census_keeps_its_text() {
     assert!(reports.reserve_room(report::KMEM_TEXT));
     let source = census();
     let content = reports
-        .open(report::Report::Frames, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
+        .open(report::Report::Frames, true, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
         .unwrap();
     assert_eq!(std::str::from_utf8(content.as_slice()).unwrap(), CENSUS_TEXT);
 }
@@ -2093,9 +2093,9 @@ fn a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was() {
             for _ in 0..2 {
                 let content = match report {
                     report::Report::Frames => {
-                        reports.open(report, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
+                        reports.open(report, true, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
                     }
-                    report::Report::Kmem => reports.open(report, |out, _| Ok(kmem_lines(out)?)),
+                    report::Report::Kmem => reports.open(report, true, |out, _| Ok(kmem_lines(out)?)),
                 }
                 .unwrap();
                 // A second descriptor on the same open, as dup and fork make.
@@ -2116,4 +2116,29 @@ fn a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was() {
     let kmem = read(report::Report::Kmem, &mut heap, &mut copy);
     assert_eq!(&copy[..kmem], kmem_text.as_bytes());
     assert_eq!(heap.state(), before, "the kmem report moved the allocator it measures");
+}
+
+/// #3713 review: a slot is held until its last descriptor closes, and anyone
+/// may open the reports, so an unprivileged process that kept descriptors
+/// open could hold the 3 slots of a report and make root's readings (the
+/// suites' memory records) EBUSY. However many unprivileged opens are held, root's open still
+/// renders; only the unprivileged open that finds its slots held is EBUSY.
+#[test]
+fn descriptors_an_unprivileged_process_holds_leave_root_a_report_slot() {
+    static REPORTS: report::Reports = report::Reports::new();
+    assert!(REPORTS.reserve_room(report::KMEM_TEXT));
+    for kind in [report::Report::Frames, report::Report::Kmem] {
+        let open = |privileged| REPORTS.open(kind, privileged, |out, _| Ok(write!(out, "snapshot")?));
+        let mut held = Vec::new();
+        while let Ok(content) = open(false) {
+            held.push(content);
+            assert!(held.len() < report::SLOTS, "{kind:?}: unprivileged opens held every slot");
+        }
+        assert_eq!(open(false).err(), Some(-16), "{kind:?}: an unprivileged open past its slots");
+        let root = open(true);
+        assert_eq!(root.as_ref().map(|content| content.as_slice()).ok(), Some(&b"snapshot"[..]), "{kind:?}: root's open");
+        drop(root);
+        drop(held);
+        assert!(open(false).is_ok(), "{kind:?}: a slot is free again once its descriptors close");
+    }
 }
