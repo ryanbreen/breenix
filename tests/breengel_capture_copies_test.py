@@ -52,7 +52,7 @@ def block(source, marker):
 
 
 items = ["fn rounds_freed(", "fn settle_copies(", "const SETTLE_SAMPLE_MS:", "const SETTLE_MS:",
-         "const SETTLE_LIMIT_MS:"]
+         "const SETTLE_LIMIT_MS:", "fn rounds_moved(", "fn moved_sites(", "fn frame_sites(", "fn cow_site("]
 missing = [item for item in items if item not in windows_rs]
 if missing:
     sys.exit(f"FAIL: windows.rs defines no {', '.join(missing)}: capture-across-destroy does not settle the copies")
@@ -164,6 +164,20 @@ fn a_failed_read_ends_the_wait() {
     let now = Cell::new(0);
     let got = settle_copies(|| Err(String::from("no CowCopies row")), |ms| now.set(now.get() + ms), || now.get());
     assert_eq!(got, Err(String::from("no CowCopies row")));
+}
+
+#[test]
+fn a_failure_names_the_copy_site_and_the_other_site_that_grew_most() {
+    let report = |cow: i64, window: i64, tables: i64| {
+        format!("owner process 50\nsite {tables} 0 0 memory/paging.rs:77\nsite {cow} {cow} 0 memory/cow_stats.rs:31\n\
+                 site {window} 0 0 window/mem.rs:88\n").into_bytes()
+    };
+    // The R240 at 04ec90518: 51 pages fewer free, 30 of them the measurers' copies.
+    let (copy_site, other) = rounds_moved(&report(5582, 100, 900), &report(5612, 121, 899));
+    assert_eq!(copy_site, 30);
+    assert_eq!(other, Some((String::from("window/mem.rs:88"), 21)));
+    let (copy_site, other) = rounds_moved(&report(5582, 100, 900), &report(5582, 100, 899));
+    assert_eq!((copy_site, other), (0, None));
 }
 
 #[test]

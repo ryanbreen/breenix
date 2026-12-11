@@ -1096,12 +1096,26 @@ fn windows_capture_across_destroy() -> CaseResult {
         note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
         note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
     }
-    let unsettled = if settled { "" } else { ", which did not hold still after the runner ran before the baseline" };
+    // A case message keeps its first 160 bytes (libbreenix suite `MSG_MAX`), so the
+    // frames that moved come first, as numbers: the copy site's gain beside the copies
+    // the case and its runner counted, then the other site that gained most.
+    let unsettled = if settled { "" } else { " unsettled" };
+    let (copy_site, other) = rounds_moved(&sites[0][..sites_before], &sites[1][..sites_after]);
+    let other = other.map_or_else(String::new, |(site, pages)| format!("; most other {site} {pages:+}"));
     ensure(freed, "17.3", format!(
-        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free, with {} copy-on-write copies \
-         the case and its runner took in the rounds{unsettled} (first moved:{moved}); the buffers are freed when the copy ends",
+        "{} kB fewer free after 20 2 MiB windows destroyed under captures; copy site {copy_site:+}, case+runner {}{unsettled}{other};{moved}",
         free_before.saturating_sub(free_after), copies_after - copies_before))?;
     capture_across_resize()
+}
+
+/// The frames the capture rounds moved, from the frames reports `before` and `after`
+/// them: the copy site's (`cow_site`) change, and the other site whose frames grew most,
+/// with its growth, when one grew.
+fn rounds_moved(before: &[u8], after: &[u8]) -> (i64, Option<(String, i64)>) {
+    let moved = moved_sites(&frame_sites(before), &frame_sites(after));
+    let copy_site = moved.iter().filter(|(site, _)| cow_site(site)).map(|(_, pages)| pages).sum();
+    let other = moved.into_iter().filter(|(site, pages)| !cow_site(site) && *pages > 0).max_by_key(|(_, pages)| *pages);
+    (copy_site, other)
 }
 
 /// Whether the capture rounds gave back what they took: MemFree fell from `free_before`
