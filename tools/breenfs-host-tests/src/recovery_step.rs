@@ -839,14 +839,14 @@ fn journal_slots_complete_one_at_a_time() {
     }
     let ram = Ram(std::sync::Mutex::new(vec![0; 16384 * BLOCK_SIZE]), AtomicU64::new(0));
     let mut journal = JournalState::new(8, 16, 5, 0);
-    let first = journal.reserve(2).unwrap();
+    let first = journal.reserve_entry(2).unwrap();
     assert_eq!(first.seq(), 5);
-    assert!(journal.writing() && journal.reserve(1).is_none(), "a second entry started while one was in flight");
+    assert!(journal.writing() && journal.reserve_entry(1).is_none(), "a second entry started while one was in flight");
     let written = JournalState::write(&ram, &first, &vec![0xa5; 2 * BLOCK_SIZE], &[]);
     assert_eq!(journal.complete(first, written).unwrap().through(), 6);
     assert_eq!(ram.1.load(Ordering::Relaxed), 1);
     assert_eq!(ram.0.lock().unwrap()[8 * BLOCK_SIZE], 0xa5);
-    let second = journal.reserve(1).unwrap();
+    let second = journal.reserve_entry(1).unwrap();
     assert_eq!(second.seq(), 6);
     assert!(journal.complete(second, Err(super::super::commit::Error::EIO)).is_err());
     assert!(!journal.writing());
@@ -864,7 +864,7 @@ fn journal_checkpoint_threshold_keeps_room_for_one_full_entry() {
     use super::super::journal::{entry_blocks, JournalState, CHECKPOINT_ROOM_BLOCKS};
     assert_eq!(CHECKPOINT_ROOM_BLOCKS, 576);
     let mut journal = JournalState::new(8, 2048, 1, 0);
-    assert_eq!(journal.reserve(1214).map(|slot| slot.seq()), Some(1));
+    assert_eq!(journal.reserve_entry(1214).map(|slot| slot.seq()), Some(1));
     assert!(!journal.wants_checkpoint(0), "one burst's entry asked for a checkpoint");
     let below = (2048 - 576 - 1214 - 1) * BLOCK_SIZE as u64;
     assert_eq!(entry_blocks(below as usize - 72), 2048 - 576 - 1214 - 1);
@@ -873,7 +873,7 @@ fn journal_checkpoint_threshold_keeps_room_for_one_full_entry() {
         "T1 left fewer than CHECKPOINT_ROOM_BLOCKS free");
     let mut small = JournalState::new(8, 16, 1, 0);
     // Pending bytes count with an entry's header: 0 bytes is one block.
-    assert_eq!(small.reserve(6).map(|slot| slot.seq()), Some(1));
+    assert_eq!(small.reserve_entry(6).map(|slot| slot.seq()), Some(1));
     assert!(!small.wants_checkpoint(0));
     assert!(small.wants_checkpoint(BLOCK_SIZE), "a small region did not keep T1 at half");
 }

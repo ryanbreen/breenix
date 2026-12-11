@@ -740,6 +740,39 @@
    "reason": "E1-15b (DEV-88(2), DEV-79(3b)): node copies and the empty root's leaf are fallible."
   },
   {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
+   "error": "B-tree allocation error",
+   "rollback": "Refuse the insertion before its value or item is installed.",
+   "functions": [
+    "Edit::change_item"
+   ],
+   "status": "converted",
+   "reason": "Edit::change_item reserves one node item before insertion. The edited node holds the value; removal or node retirement drops its Arc payload when the last reference goes."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
+   "error": "B-tree allocation error",
+   "rollback": "Drop the partial node copy before any tree edit.",
+   "functions": [
+    "copy_node_into"
+   ],
+   "status": "converted",
+   "reason": "copy_node_into reserves items, children and one pool slot. EditPool owns the copy until Edit takes it; pool reset drops unused copies, and the last node Arc drops the taken copy."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
+   "error": "B-tree allocation error",
+   "rollback": "Discard the incomplete edit plan before the tree changes.",
+   "functions": [
+    "plan_group"
+   ],
+   "status": "converted",
+   "reason": "plan_group reserves one slot per operation and copies values fallibly. EditPool drops unused values at reset; consumed values move to edited nodes and are dropped with those items."
+  },
+  {
    "file": "kernel/src/fs/breenfs/commit.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
@@ -773,6 +806,28 @@
    ],
    "status": "converted",
    "reason": "E3-10: extend_from_slice appends to a buffer of RUN_BYTES reserved with try_reserve_exact, and only while the joined bytes stay within RUN_BYTES."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/commit.rs",
+   "owner": "E1-15",
+   "error": "Use individual writes if join-buffer allocation is refused.",
+   "rollback": "No joined run is needed; publication still follows the same write and flush ordering.",
+   "functions": [
+    "PreparedCommit::write_streamed"
+   ],
+   "status": "converted",
+   "reason": "Each joined run fits RUN_BYTES in the already reserved buffer. A credited commit drops its temporary buffer at publication exit. The normal buffer moves from the frozen generation back to the mount on install and is freed at mount teardown, or with the frozen generation on abandonment."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/commit.rs",
+   "owner": "E1-15",
+   "error": "Defer the write to normal publication when room for tracking is refused.",
+   "rollback": "Refuse before submitting this early write.",
+   "functions": [
+    "WriteStream::start_run"
+   ],
+   "status": "converted",
+   "reason": "WriteStream reserves one tracking slot before starting the write. The stream waits for its outstanding writes and drops the started list when the stream ends."
   },
   {
    "file": "kernel/src/fs/breenfs/dirty.rs",
@@ -828,6 +883,105 @@
     "zeroed"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/front.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Refuse the key allocation before installing a namespace change.",
+   "functions": [
+    "Namespace::name_key"
+   ],
+   "status": "converted",
+   "reason": "The reserved key buffer moves to the namespace overlay. Duplicate keys are discarded at insertion, and cleared or replaced overlay entries release the keys after checkpoint materialization or mount teardown."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal.rs",
+   "owner": "E1-15",
+   "error": "Mark the writer failed.",
+   "rollback": "Its caller discards the incomplete record or entry before it can be logged.",
+   "functions": [
+    "Writer::bytes"
+   ],
+   "status": "converted",
+   "reason": "Writer borrows the output and reserves before each extension. JournalRecords truncates its buffer on a failed encode; journal_entry drops its temporary payload on fallback or after encoding."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal.rs",
+   "owner": "E1-15",
+   "error": "Return None and checkpoint.",
+   "rollback": "Refuse before reserving a journal slot.",
+   "functions": [
+    "encode_entry"
+   ],
+   "status": "converted",
+   "reason": "encode_entry reserves the full padded length before resize. journal_sync drops the returned entry buffer when its write completes, and journal_entry drops it on slot refusal."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal.rs",
+   "owner": "E1-15",
+   "error": "Mount recovery allocation error",
+   "rollback": "Abandon the scan before returning a completed replay prefix on error.",
+   "functions": [
+    "scan"
+   ],
+   "status": "converted",
+   "reason": "scan reserves each buffer before resize. The scanner owns both the header-block and entry scratch and drops them at every scan exit."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal_apply.rs",
+   "owner": "E1-15",
+   "error": "BlockError::OutOfMemory",
+   "rollback": "The previous sector remains until the replacement can be installed.",
+   "functions": [
+    "MemoryOverlay::write_block"
+   ],
+   "status": "converted",
+   "reason": "MemoryOverlay reserves one sector copy before filling it and puts it fallibly into its map. Replacement drops the previous sector; overlay destruction frees the remaining sector boxes."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal_apply.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Abort replay of the unpublished recovery view on refusal.",
+   "functions": [
+    "apply_payload"
+   ],
+   "status": "converted",
+   "reason": "apply_payload reserves a block once for out-of-line records. The replay call owns and drops that scratch block on return or error."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal_apply.rs",
+   "owner": "E1-15",
+   "error": "Return None and checkpoint.",
+   "rollback": "Do not assemble a partial per-file journal entry.",
+   "functions": [
+    "entry_files"
+   ],
+   "status": "converted",
+   "reason": "entry_files reserves before each inode ID push. The caller owns this selection only while assembling the entry; local failure and journal_entry return both drop it."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal_apply.rs",
+   "owner": "E1-15",
+   "error": "Allocation error during journal validation",
+   "rollback": "Fail validation before the referenced runs are accepted.",
+   "functions": [
+    "runs_present"
+   ],
+   "status": "converted",
+   "reason": "runs_present reserves one block before filling it. The CRC validator drops this scratch on every return."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/journal_apply.rs",
+   "owner": "E1-15",
+   "error": "Allocation error during journal recovery",
+   "rollback": "Abandon the recovery scan on refusal.",
+   "functions": [
+    "supersede"
+   ],
+   "status": "converted",
+   "reason": "supersede reserves space per discovered page or truncate barrier. Its scratch lists drop on failure; the returned index belongs to recovery and drops after the apply pass."
   },
   {
    "file": "kernel/src/fs/breenfs/mount.rs",
@@ -1157,6 +1311,28 @@
    ],
    "status": "converted",
    "reason": "The recovery list's push follows try_reserve(1) in the same branch; insert_run has its own converted row."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "Transaction allocation error",
+   "rollback": "Rollback the change to the counted reference and dead-address index.",
+   "functions": [
+    "Transaction::release_counted"
+   ],
+   "status": "converted",
+   "reason": "release_counted reserves an undo slot before adding a dead address. State's undo journal drops the list on commit or consumes it to remove tentative addresses on rollback."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "Fall back to one head when the batch buffers cannot be reserved.",
+   "rollback": "No batched head is popped before its scratch is ready.",
+   "functions": [
+    "Transaction::settle_heads"
+   ],
+   "status": "converted",
+   "reason": "settle_heads reserves HEAD_BATCH slots before gathering heads, claims, references and quarantined ranges. The pass owns these scratch vectors; they drop on completion or error."
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
@@ -1917,6 +2093,17 @@
    ]
   },
   {
+   "file": "kernel/src/fs/vfs/mod.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "Do not invoke the sink with an incomplete name.",
+   "functions": [
+    "DirName::try_to_owned"
+   ],
+   "status": "converted",
+   "reason": "DirName::try_to_owned reserves the byte length before extending its vector. The new DirEnt transfers ownership of the name to the adapter's caller or sink."
+  },
+  {
    "file": "kernel/src/fs/vfs/mount.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -2127,6 +2314,17 @@
    ],
    "status": "converted",
    "reason": "Reserve the catalogue suffix while the rows are still in the queue."
+  },
+  {
+   "file": "kernel/src/gpu/gk208/bulk.rs",
+   "owner": "E1-19",
+   "error": "Return false if the smaller allocation is refused.",
+   "rollback": "Keep the existing rows buffer on refusal.",
+   "functions": [
+    "release_spare"
+   ],
+   "status": "converted",
+   "reason": "release_spare reserves a replacement for the live rows exactly. The static rows collector keeps the replacement and drops the old buffer outside its lock; later release_spare calls can replace it again."
   },
   {
    "file": "kernel/src/gpu/gk208/c1.rs",
@@ -2517,6 +2715,28 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/gk208/history.rs",
+   "owner": "E1-19",
+   "error": "Drain only as much as fits in the caller's spare room.",
+   "rollback": "Leave undrained records in the bounded history.",
+   "functions": [
+    "History::drain_into"
+   ],
+   "status": "converted",
+   "reason": "drain_into transfers records to the export buffer, which the evidence exporter drops. History keeps its backing for reuse and drops or replaces records as its owner resets or retires."
+  },
+  {
+   "file": "kernel/src/gpu/gk208/history.rs",
+   "owner": "E1-19",
+   "error": "Count a dropped sample and return false on allocation refusal.",
+   "rollback": "Do not store an unreserved sample; the oldest history item may already have aged out.",
+   "functions": [
+    "History::push"
+   ],
+   "status": "converted",
+   "reason": "History owns its bounded queue after try_reserve. The queue evicts its oldest samples at the limit or transfers them to the drainer; dropping the queue releases its backing."
+  },
+  {
    "file": "kernel/src/gpu/gk208/inventory.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2737,6 +2957,28 @@
    "functions": [
     "Resources::reclaim"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/resource.rs",
+   "owner": "E1-19",
+   "error": "Return false if the smaller allocation is refused.",
+   "rollback": "Keep the existing resource registry on refusal.",
+   "functions": [
+    "Resources::release_spare"
+   ],
+   "status": "converted",
+   "reason": "release_spare reserves the replacement before moving live entries into it. Assignment drops the old backing; Resources keeps the replacement until it is replaced or the drained session retires. An undrained session's Drop preserves entries that may still pin hardware backing."
+  },
+  {
+   "file": "kernel/src/gpu/gk208/resource.rs",
+   "owner": "E1-19",
+   "error": "Keep only records fitting in existing bounded retirement history.",
+   "rollback": "Evict old entries or omit excess records without growing the history.",
+   "functions": [
+    "Resources::retire_regions"
+   ],
+   "status": "converted",
+   "reason": "Resources owns the retired-region deque; older records are popped as new ones arrive. The backing is retained for allocation-free retirement and freed with the owning Resources, and region records own no frames."
   },
   {
    "file": "kernel/src/gpu/gk208/rom.rs",
@@ -2998,6 +3240,17 @@
    ],
    "status": "converted",
    "reason": "The replacement takes try_reserve_exact(len) before append moves the rows into it."
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "Reject the replacement if its reserved capacity does not qualify.",
+   "rollback": "Leave both tables intact on rejection.",
+   "functions": [
+    "Rows::swap_room"
+   ],
+   "status": "converted",
+   "reason": "swap_room moves live rows into the caller's preallocated table and returns the emptied old table. Callers drop the returned storage after releasing their locks."
   },
   {
    "file": "kernel/src/gpu/screen.rs",
@@ -3790,6 +4043,28 @@
    "reason": "Heap::insert links a free block into the heap's own size-class trees and allocates nothing."
   },
   {
+   "file": "kernel/src/memory/heap_index.rs",
+   "owner": "E1-12",
+   "error": "No allocation; update the arena's in-place headers and free-list links.",
+   "rollback": "No fallible step during coalescing.",
+   "functions": [
+    "Heap::free_block"
+   ],
+   "status": "converted",
+   "reason": "Heap::free_block returns the coalesced extent to the existing arena; the metadata is in that extent and is overwritten when it is reused."
+  },
+  {
+   "file": "kernel/src/memory/heap_index.rs",
+   "owner": "E1-12",
+   "error": "Return None when the requested range cannot be held.",
+   "rollback": "Check the extent boundaries before unlinking the old free block.",
+   "functions": [
+    "Heap::hold"
+   ],
+   "status": "converted",
+   "reason": "Heap::hold inserts the remaining free fragments into the arena's in-place index. The held portion goes back via release_hold or is recommitted and later freed; it creates no heap metadata."
+  },
+  {
    "file": "kernel/src/memory/kernel_stack.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3945,6 +4220,39 @@
    ],
    "status": "converted",
    "reason": "The frame records are reserved with try_reserve_exact before the first frame is taken."
+  },
+  {
+   "file": "kernel/src/memory/vma_index.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM when mprotect cannot reserve split slots",
+   "rollback": "Reserve enough VMA slots before modifying protection.",
+   "functions": [
+    "VmaIndex::protect_anon"
+   ],
+   "status": "converted",
+   "reason": "protect_anon installs prefix and suffix pieces in the address space's VMA index. Unmap or replacement recycles the slots and address-space teardown drops the index."
+  },
+  {
+   "file": "kernel/src/memory/vma_index.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from the caller's reservation",
+   "rollback": "Reserve VMA slots before modifying the live index.",
+   "functions": [
+    "VmaIndex::store"
+   ],
+   "status": "converted",
+   "reason": "store consumes a recycled slot or pushes into reserved storage. The address space owns that storage; removal recycles slots and teardown drops the vector."
+  },
+  {
+   "file": "kernel/src/memory/vma_index.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM when munmap or replacement cannot reserve split slots",
+   "rollback": "Reserve enough VMA slots before removing the old mapping.",
+   "functions": [
+    "VmaIndex::unmap"
+   ],
+   "status": "converted",
+   "reason": "unmap drops the old VMA and reinserts surviving pieces into its pre-reserved index. Their slots recycle on later removal and the address-space owner drops the backing on teardown."
   },
   {
    "file": "kernel/src/memory/vmap.rs",
@@ -4856,6 +5164,17 @@
    ]
   },
   {
+   "file": "kernel/src/syscall/user_path.rs",
+   "owner": "E1-11",
+   "error": "ENOMEM",
+   "rollback": "Refuse before returning a pathname to its syscall caller.",
+   "functions": [
+    "copy_path_inline"
+   ],
+   "status": "converted",
+   "reason": "copy_path_inline falls back to a vector only after exhausting the inline read and reserves before copying. On error it drops the vector; on success the syscall owns the Cow and drops it after lookup."
+  },
+  {
    "file": "kernel/src/syscall/userptr.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
@@ -5170,6 +5489,50 @@
     "new_table"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/tls.rs",
+   "owner": "E1-13",
+   "error": "TLS registration allocation error",
+   "rollback": "Fail fork before publishing the child; any later preparation error removes the tentative slot.",
+   "functions": [
+    "reserve_thread_tls"
+   ],
+   "status": "converted",
+   "reason": "reserve_thread_tls returns the unpublished fork's slot guard. A failed fork drops the guard; a published thread owns the entry until scheduler reclaim."
+  },
+  {
+   "file": "kernel/src/tls/registry.rs",
+   "owner": "E1-13",
+   "error": "NoRoom from try_reserve",
+   "rollback": "Keep the existing TLS registry on refusal.",
+   "functions": [
+    "Registry::insert"
+   ],
+   "status": "converted",
+   "reason": "Registry::insert extends only already reserved storage. Thread reclaim removes live entries and a failed fork removes its reservation; the TLS manager owns and reuses the backing."
+  },
+  {
+   "file": "kernel/src/tls/registry.rs",
+   "owner": "E1-13",
+   "error": "NoRoom only when an unreserved thread's entry cannot be added.",
+   "rollback": "Leave the thread unregistered when insertion is refused.",
+   "functions": [
+    "Registry::register"
+   ],
+   "status": "converted",
+   "reason": "Registry::register fills or inserts one live thread's address. Scheduler reclaim removes that row, and the manager can reuse its slot."
+  },
+  {
+   "file": "kernel/src/tls/registry.rs",
+   "owner": "E1-13",
+   "error": "NoRoom from the fallible registry insertion",
+   "rollback": "Leave no empty entry if the reservation itself fails.",
+   "functions": [
+    "Registry::try_reserve_thread"
+   ],
+   "status": "converted",
+   "reason": "Registry::try_reserve_thread creates a placeholder with capacity checked by insert. The fork guard removes it on failure; scheduler reclaim removes it after a successful publication."
   },
   {
    "file": "kernel/src/tracing/providers/gpu.rs",
@@ -5541,6 +5904,61 @@
    "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
   },
   {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from the fallible tree or edit allocation",
+   "rollback": "Abort the unfinished transaction edit.",
+   "functions": [
+    "Files::drop_inode_link"
+   ],
+   "status": "converted",
+   "reason": "Files::drop_inode_link calls the fallible Files::insert, which stages the orphan record. Transaction rollback drops the staged edit, or orphan reclaim removes the committed record."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Refuse checksum room before modifying the extent.",
+   "functions": [
+    "Files::place_extent"
+   ],
+   "status": "converted",
+   "reason": "Files::place_extent reserves one checksum per whole block. The local checksum vector is dropped when the extent placement returns; staged data and references stay with the transaction."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Abandon the failed checkpoint work or retain the existing orphan records.",
+   "functions": [
+    "Files::reclaim_orphans"
+   ],
+   "status": "converted",
+   "reason": "The local reclaim run reserves item and inode slots before filling them and one extent slot at a time. reclaim_run drains completed batches, and reclaim_orphans drops the remaining scratch on exit."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from the fallible tree or edit allocation",
+   "rollback": "Abort the unfinished directory edit.",
+   "functions": [
+    "Files::remove_found"
+   ],
+   "status": "converted",
+   "reason": "Files::remove_found owns the encoded collision-list bytes until fallible Files::insert copies them. The temporary drops on exit; transaction abort or later tree retirement releases the staged value."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Discard the staged batch before installing any sorted edit.",
+   "functions": [
+    "Files::sort_staged"
+   ],
+   "status": "converted",
+   "reason": "sort_staged reserves the order, sorted result, and optional slots to the batch length. The function drops its scratch and superseded edits; the caller owns the returned edits through the batch install or rollback."
+  },
+  {
    "file": "kernel/src/fs/breenfs/recover.rs",
    "owner": "E1-15",
    "error": "ENOMEM: Failure with BlockError::OutOfMemory from the slot lists' try_reserve_exact(8), before the slot reads",
@@ -5606,6 +6024,226 @@
    ],
    "status": "converted",
    "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM during create preparation",
+   "rollback": "Reserve cache-map space before installing the new inode cache.",
+   "functions": [
+    "BreenFs::finish_create_open"
+   ],
+   "status": "converted",
+   "reason": "finish_create_open inserts into the already-reserved mount or overlay cache index. It drops the replaced map reference; close cleanup, idle cache sweep or mount teardown drops the retained reference."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM at admission",
+   "rollback": "Refuse grant-list growth before committing the create; return the grant if the operation fails.",
+   "functions": [
+    "BreenFs::front_create_open"
+   ],
+   "status": "converted",
+   "reason": "front_create_open transfers its grant to the reserved generation list. Freeze moves the list to FrozenGeneration, whose install or abandonment retires or releases the grants and drops the list."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM at admission",
+   "rollback": "Refuse grant-list growth before renaming; return the grant on edit failure.",
+   "functions": [
+    "BreenFs::front_rename"
+   ],
+   "status": "converted",
+   "reason": "front_rename transfers the grant to the reserved open-generation list. The frozen generation consumes the grant on install or releases it on abandonment, then drops the list."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM at admission",
+   "rollback": "Refuse grant-list growth before changing attributes; return the grant on edit failure.",
+   "functions": [
+    "BreenFs::front_setattr"
+   ],
+   "status": "converted",
+   "reason": "front_setattr pushes to a reserved generation list. FrozenGeneration retires or releases the grant at install or abandonment and drops its list."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM at admission",
+   "rollback": "Refuse grant-list growth before unlink; return the grant on edit failure.",
+   "functions": [
+    "BreenFs::front_unlink"
+   ],
+   "status": "converted",
+   "reason": "front_unlink pushes to the reserved generation list. FrozenGeneration takes it at checkpoint and drops the list after retiring or releasing the grants."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "Fall back to a checkpoint if a journal buffer cannot be reserved.",
+   "rollback": "Leave records pending when the entry cannot be built or placed.",
+   "functions": [
+    "BreenFs::journal_entry"
+   ],
+   "status": "converted",
+   "reason": "The payload is local to journal_entry. Log and data-run buffers reserve before filling; journal_sync drops the returned entry and runs after the I/O. reserve_entry only claims space in the on-disk ring."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from DirName::try_to_owned",
+   "rollback": "Return the refusal before delivering this entry to the sink.",
+   "functions": [
+    "BreenFs::readdir"
+   ],
+   "status": "converted",
+   "reason": "A live readdir owns no extra name buffer after the call transfers DirEnt to the sink. The sink owns the name and releases it when done."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "The record encoder marks allocation refusal and the journal falls back.",
+   "rollback": "The partial record buffer is truncated before it can be submitted.",
+   "functions": [
+    "Change::journal"
+   ],
+   "status": "converted",
+   "reason": "Change::journal calls Records::push, which encodes into the open generation's buffer. Journal submission consumes the records; generation teardown drops any remaining buffer."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from DirName::try_to_owned",
+   "rollback": "Return the refusal before delivering this snapshot entry to the sink.",
+   "functions": [
+    "GenerationView::readdir"
+   ],
+   "status": "converted",
+   "reason": "GenerationView lends the entry to the adapter. The owned copy moves to the sink, which drops the name when done."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM or refusal from the front-end walk",
+   "rollback": "Stop before adding the new entries to the price index.",
+   "functions": [
+    "MountState::front_grant"
+   ],
+   "status": "converted",
+   "reason": "front_grant reserves scratch for each candidate node, then reserves the priced-node index. Scratch drops on return or is consumed at insertion; checkpoint resets the generation's index."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "Defer or record the uncovered debt when grant room is unavailable.",
+   "rollback": "No grant is installed unless both heap room and block reservation succeeded.",
+   "functions": [
+    "MountState::front_landed"
+   ],
+   "status": "converted",
+   "reason": "front_landed inserts into the reserved generation grant list. Freeze takes the list and install or abandonment returns its grants and drops the buffer."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Stop before recording the current inode in the pass's touch list.",
+   "functions": [
+    "MountState::inode_retaining"
+   ],
+   "status": "converted",
+   "reason": "inode_retaining reserves for each pending timestamp update. passes takes the touch list at the end of the pass and drops it or consumes it applying stamps."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from front_reserve or preparing the key and journal name",
+   "rollback": "Refuse before cancelling a pending create or editing the overlay.",
+   "functions": [
+    "OpenFiles::front_cancel"
+   ],
+   "status": "converted",
+   "reason": "front_cancel uses the reserved deferred slot for a parent timestamp edit when it cannot fold into the previous edit. The materializer consumes the records; checkpoint or teardown drops the list."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM at front_reserve",
+   "rollback": "Reserve a deferred slot before changing the namespace overlay.",
+   "functions": [
+    "OpenFiles::front_defer"
+   ],
+   "status": "converted",
+   "reason": "front_defer transfers the owned change to the open generation. Materialization consumes it or checkpoint takes the pending list; teardown drops any unapplied records."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "Return the tree replay error.",
+   "rollback": "Put the failed change back in the slot vacated by pop_front.",
+   "functions": [
+    "OpenFiles::front_materialize_timed"
+   ],
+   "status": "converted",
+   "reason": "The materializer owns the deque it took from the overlay. Replayed changes are moved into the replay log or dropped; on error the remaining deque returns to the overlay, which frees it at materialization or teardown."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "Refuse the overlay sort before emitting its entries.",
+   "functions": [
+    "OpenFiles::front_read_directory"
+   ],
+   "status": "converted",
+   "reason": "front_read_directory reserves for every candidate before extending the sorted overlay list. The list borrows the names and drops its scratch at exit."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM at replay-log admission",
+   "rollback": "Reserve records before the mutation that needs to log them.",
+   "functions": [
+    "OpenFiles::log_change"
+   ],
+   "status": "converted",
+   "reason": "The open generation owns recorded changes. The replay swap detaches and drops the used segments and tails after releasing the mount lock; abandonment detaches and drops them too."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "Leave the inode uncached on a refused host budget allocation or charge.",
+   "rollback": "No cache segment is installed for a refused charge.",
+   "functions": [
+    "charge_inode_heap"
+   ],
+   "status": "converted",
+   "reason": "CacheCharge owns the host budget through a strong reference. The host registry reserves space for a weak reference before insertion; dropping the last charge removes the matching weak reference and frees the budget, even after its originating thread exits."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "Fall back to fewer births or single-record replay on reservation refusal.",
+   "rollback": "Leave unbatched records for the normal replay path.",
+   "functions": [
+    "replay_births"
+   ],
+   "status": "converted",
+   "reason": "replay_births builds a fallibly reserved local slice of borrowed names. create_batch borrows it; the scratch is freed when replay_births returns."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "Fall back to fewer removals or single-record replay on reservation refusal.",
+   "rollback": "Leave unbatched records for the normal replay path.",
+   "functions": [
+    "replay_removals"
+   ],
+   "status": "converted",
+   "reason": "replay_removals builds a fallibly reserved local slice of borrowed names. remove_batch borrows it; the scratch is freed on return."
   },
   {
    "file": "kernel/src/fs/vfs/path_cache.rs",

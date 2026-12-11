@@ -16,3 +16,6 @@ x86_64 = { version = "=0.15.4", default-features = false }
 serde_json = "1.0"
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("boot_tests"))'] }

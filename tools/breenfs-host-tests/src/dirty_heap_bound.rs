@@ -165,6 +165,17 @@ fn charge(delta: isize) {
 pub(super) fn live() -> isize {
     LIVE.with(Cell::get)
 }
+
+#[test]
+fn inode_budget_is_freed_after_its_last_charge_outlives_the_thread() {
+    let charge = std::thread::spawn(|| super::charge_inode_heap(1, 1).unwrap())
+        .join()
+        .unwrap();
+    let before_drop = live();
+    drop(charge);
+    assert!(live() < before_drop, "the last charge did not free its thread's budget");
+}
+
 pub(super) fn reset_peak() -> isize {
     let now = live();
     PEAK.with(|peak| peak.set(now));

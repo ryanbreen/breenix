@@ -4032,7 +4032,7 @@ impl ProcessManager {
         // `context_switch`'s `switch_tls` can need it. Its room is reserved
         // here, before the child is published, so that registration does not
         // allocate; the reservation takes the TLS lock but does not log (E1-13).
-        crate::tls::reserve_thread_tls(child_thread_id)?;
+        let tls_reservation = crate::tls::reserve_thread_tls(child_thread_id)?;
         let child_tls_block = VirtAddr::new(0x10000 + child_thread_id * 0x1000);
 
         // Allocate a kernel stack for the child thread (userspace threads need kernel stacks)
@@ -4129,6 +4129,7 @@ impl ProcessManager {
         }
         self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.insert(child_pid, child_process);
+        tls_reservation.publish();
 
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
@@ -4296,10 +4297,6 @@ impl ProcessManager {
             // Allocate a TLS block for this thread ID
             let child_tls_block = VirtAddr::new(0x10000 + child_thread_id * 0x1000);
 
-            // Register this thread with the TLS system, before the child is
-            // published: dispatch needs it (E1-13).
-            crate::tls::register_thread_tls(child_thread_id, child_tls_block)?;
-
             // Allocate a kernel stack for the child thread (userspace threads need kernel stacks)
             let (child_kernel_stack_top, child_kernel_stack_allocation) =
                 if parent_thread.privilege == crate::task::thread::ThreadPrivilege::User {
@@ -4414,6 +4411,9 @@ impl ProcessManager {
                 .live_row_mut(&parent_pid)
                 .ok_or("Parent process not found")?
                 .reserve_child()?;
+            // Dispatch needs the TLS entry. Register only once the other
+            // fallible steps are done: an unpublished child has no reclaim.
+            crate::tls::register_thread_tls(child_thread_id, child_tls_block)?;
             if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
                 parent.add_child(child_pid);
             }

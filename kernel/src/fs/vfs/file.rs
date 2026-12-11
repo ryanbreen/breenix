@@ -32,7 +32,7 @@ impl OpenFile {
         pos: u64,
         emit: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
-        self.dirent_names(pos, &mut |entry, next| emit(entry.to_owned()?, next))
+        self.dirent_names(pos, &mut |entry, next| emit(entry.try_to_owned()?, next))
     }
 
     /// `dirents` with each name lent to the sink for its call

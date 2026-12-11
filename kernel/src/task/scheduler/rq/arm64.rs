@@ -333,12 +333,22 @@ impl Dispatch {
         let mut ignored_waiters = 0;
         let mut chosen = None;
         let mut keep_current = false;
+        // A thread pinned to another CPU (sched_setaffinity) keeps this one
+        // neither for its rank nor for being alone here: it is switched out,
+        // and its requeue places it on its own CPU.
+        let pinned_away = old != idle
+            && self
+                .get_thread(old)
+                .and_then(|thread| thread.cpu_affinity)
+                .is_some_and(|pin| pin.cpu != cpu);
         if POLICIES_IN_USE.load(Ordering::Acquire) {
             let outgoing_rank = if requeue { rank(&mut self.0, old) } else { 0 };
             let floor = best_queued_rank(&mut self.0, None).max(outgoing_rank);
             chosen = steal_higher_ranked(&mut self.0, floor, &mut ignored_waiters);
-            keep_current =
-                chosen.is_none() && requeue && policy_keeps_cpu(&mut self.0, old, holds_head);
+            keep_current = chosen.is_none()
+                && requeue
+                && !pinned_away
+                && policy_keeps_cpu(&mut self.0, old, holds_head);
         }
         if chosen.is_none() && !keep_current {
             chosen = pop_local(&mut self.0, &mut ignored_waiters, &mut skip).or_else(|| {
@@ -364,10 +374,10 @@ impl Dispatch {
             scheduler::set_need_resched();
         }
         let current_can_stay = requeue
-            && self.get_thread(old).is_some_and(|thread| {
-                thread.privilege == ThreadPrivilege::User
-                    && thread.cpu_affinity.map_or(true, |pin| pin.cpu == cpu)
-            });
+            && !pinned_away
+            && self
+                .get_thread(old)
+                .is_some_and(|thread| thread.privilege == ThreadPrivilege::User);
         if keep_current || (next == idle && (old == idle || current_can_stay)) {
             self.state().previous_thread = None;
             if let Some(thread) = self.get_thread_mut(old) {

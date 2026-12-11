@@ -26,6 +26,11 @@ mod time {
     }
 }
 
+mod native {
+    // The host fixture has no raster sampler or native diagnostic counters.
+    pub(super) fn take_raster_late() {}
+}
+
 #[path = "../../../kernel/src/gpu/gk208/presentation_trace.rs"]
 mod presentation_trace;
 

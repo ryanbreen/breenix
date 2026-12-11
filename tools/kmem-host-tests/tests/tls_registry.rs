@@ -72,7 +72,7 @@ fn the_table_holds_the_live_threads_not_every_id_issued() {
 #[test]
 fn a_reserved_registration_does_not_allocate() {
     let mut table = Registry::new();
-    table.reserve(500).unwrap();
+    table.try_reserve_thread(500).unwrap();
     assert_eq!(table.get(500), Some(0), "reserved, no block yet");
     for id in 501..600 {
         table.register(id, block(id)).unwrap();
@@ -82,6 +82,37 @@ fn a_reserved_registration_does_not_allocate() {
     REFUSE.set(false);
     assert!(registered, "the reserved registration needed the heap");
     assert_eq!(table.get(500), Some(block(500)));
+}
+
+/// A failed x86 fork is never dispatched or reclaimed by the scheduler.
+/// Its reservation has to be dropped on any preparation error.
+#[test]
+fn an_unpublished_fork_releases_its_tls_reservation() {
+    let manager = include_str!("../../../kernel/src/process/manager.rs");
+    let fork = manager.split("fn complete_fork(").nth(1).expect("x86 fork");
+    let fork = fork.split("\n    }").next().unwrap();
+    let reserve = fork
+        .find("let tls_reservation = crate::tls::reserve_thread_tls(child_thread_id)?;")
+        .expect("x86 fork owns the reservation during fallible preparation");
+    let publish = fork.find("self.processes.insert(child_pid, child_process);").unwrap();
+    let commit = fork.find("tls_reservation.publish();").expect("published fork keeps its slot");
+    assert!(reserve < publish && publish < commit);
+
+    let tls = include_str!("../../../kernel/src/tls.rs");
+    let cleanup = tls.split("impl Drop for ThreadTlsReservation {").nth(1)
+        .expect("unpublished reservations need a Drop path");
+    let cleanup = cleanup.split("\n}\n").next().unwrap();
+    assert!(cleanup.contains("forget_thread_tls(core::iter::once(self.thread_id));"));
+
+    // The in-kernel fixture registers directly. Its slot must not be
+    // installed until after the last step that can refuse the fork.
+    let fixture = manager.split("pub fn fork_process_with_context(").nth(1).unwrap();
+    let fixture = fixture.split("\n    }").next().unwrap();
+    let register = fixture.find("crate::tls::register_thread_tls(child_thread_id, child_tls_block)?;").unwrap();
+    let register_end = register + fixture[register..].find(';').unwrap();
+    let insert = fixture.find("self.processes.insert(child_pid, child_process);").unwrap();
+    assert!(register_end < insert && !fixture[register_end..insert].contains('?'),
+        "a fixture fork can still fail after registering its child's TLS");
 }
 
 /// x86 drops a reclaimed thread's entry in `release_reclaimed_threads`,
