@@ -1,5 +1,11 @@
 // Force the checked waitqueue's outcomes while exercising the real wait callers.
 extern crate self as spin;
+extern crate self as log;
+
+macro_rules! model_warn {
+    ($($arg:tt)*) => { let _ = format_args!($($arg)*); };
+}
+pub(crate) use model_warn as warn;
 
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
@@ -89,6 +95,10 @@ pub mod time {
     }
 }
 pub mod memory {
+    pub mod zone {
+        #[derive(Clone, Copy)]
+        pub struct Want;
+    }
     pub mod kmem {
         pub struct ReclaimCtx;
         pub struct Shrinker;
@@ -110,6 +120,9 @@ pub mod memory {
         }
         pub fn memory_stats() -> Stats {
             Stats { total_bytes: 0 }
+        }
+        pub fn usable_by(_: super::zone::Want, _: u64) -> bool {
+            unreachable!("the wait fixture owns no frames")
         }
     }
 }
@@ -195,7 +208,7 @@ pub mod task {
     pub mod waitqueue {
         pub struct WaitQueueHead;
         impl WaitQueueHead {
-            pub fn new() -> Self {
+            pub const fn new() -> Self {
                 Self
             }
             pub fn wake_up(&self) {}
@@ -215,6 +228,7 @@ pub mod task {
             crate::per_cpu::preempt_count()
         }
         pub enum WaitMode {
+            Killable,
             Uninterruptible,
         }
         #[allow(dead_code)] // Ends chosen by the real scheduler in other tests.
@@ -264,6 +278,10 @@ pub mod task {
 
 pub mod block {
     pub mod cache {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Default)]
+        pub struct Release;
         pub enum PressureWait {
             Progress,
             TimedOut,
@@ -283,8 +301,14 @@ pub mod block {
             pub fn shrink(&self, _: usize) -> usize {
                 unreachable!()
             }
-            pub fn with_capacity(wait: W, _: usize) -> Self {
+            pub fn with_static_resident(wait: W, _: usize, _: &'static AtomicUsize) -> Self {
                 Self(wait)
+            }
+            pub fn reclaim_for_allocation(&self, _: usize, _: impl FnMut(u64) -> bool) -> usize {
+                unreachable!("the wait fixture owns no frames")
+            }
+            pub fn release_clean(&self) -> Release {
+                unreachable!("the wait fixture owns no frames")
             }
         }
         pub fn bound_for_memory(_: usize) -> usize {
