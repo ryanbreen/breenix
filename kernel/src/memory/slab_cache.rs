@@ -447,6 +447,12 @@ impl SlabCache {
         let mut held = descriptors.lists.lock_if(wait).ok_or(Short::Busy)?;
         let mut one = [ptr::null_mut(); 1];
         descriptors.take_locked(&mut held, &mut one, wait, backing, descriptors)?;
+        // The descriptor names this cache before the descriptor cache's lock
+        // is let go. `pack` takes a slot off the free list for a live
+        // descriptor and moves it only if the cache it names is unlocked; the
+        // caller holds this cache's lock until the new slab is linked.
+        // SAFETY: the descriptor is off the free list and this cache's alone.
+        unsafe { ptr::addr_of_mut!((*one[0].cast::<Slab>()).cache).write(self) };
         match backing.take_page(wait) {
             Ok(page) => {
                 drop(held);
