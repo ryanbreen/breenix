@@ -1498,9 +1498,11 @@ fn free_all(arena: &mut SpanArena, blocks: &[(NonNull<u8>, usize)], world: &Worl
 /// grew in one arena on the R240, and the verdict counted the moved screen
 /// once in the arena that took it and did not give it back in the one it
 /// left. A reading release now gives back an arena's slack past one span,
-/// so the verdict's own arithmetic (`counted`) over both arenas counts the
-/// live pages the suite gained, not the screen that moved, and no arena's
-/// slack grows by more than a span.
+/// so no arena's slack grows by more than a span, and when the stale
+/// arena's slack passes a span, as here, the verdict's own arithmetic
+/// (`counted`) over both arenas counts the live pages the suite gained,
+/// not the screen that moved. A stale arena left under a span of slack
+/// keeps those pages mapped, and the verdict counts the moved screen.
 #[test]
 fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     let world = World::new(WindowId::Span, 304, 24 * 512);
