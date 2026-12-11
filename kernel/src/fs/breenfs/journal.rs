@@ -369,7 +369,7 @@ impl Flushed {
 }
 
 /// The place reserved for one entry: its first device block, its sequence
-/// number and its length. Only `JournalState::reserve` makes one.
+/// number and its length. Only `JournalState::reserve_entry` makes one.
 #[derive(Debug)]
 #[must_use = "a reserved entry must be completed"]
 pub struct Slot {
@@ -450,7 +450,7 @@ impl JournalState {
     /// `next_seq`. Refused while another entry is in flight or when the
     /// entry does not fit. The caller then writes it without the mount lock
     /// (`write`) and ends it with `complete`.
-    pub fn reserve(&mut self, blocks: u64) -> Option<Slot> {
+    pub fn reserve_entry(&mut self, blocks: u64) -> Option<Slot> {
         if self.writing || !self.fits(blocks) {
             return None;
         }

@@ -3119,6 +3119,20 @@ const INODES_PER_CHUNK: usize = 64;
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 static INODE_HEAP: CacheBudget = CacheBudget::new();
 
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+static HOST_INODE_HEAPS: Mutex<Vec<(u64, Weak<CacheBudget>)>> = Mutex::new(Vec::new());
+
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+fn forget_inode_heap(budget: &CacheBudget) {
+    let mut heaps = HOST_INODE_HEAPS.lock();
+    // A concurrent charge may already have installed a new budget for the
+    // same thread. Remove only the reference to the one being destroyed.
+    heaps.retain(|(_, weak)| !core::ptr::eq(weak.as_ptr(), budget));
+    if heaps.is_empty() {
+        *heaps = Vec::new();
+    }
+}
+
 /// The system-wide inode-cache budget. A host test thread has one of its own,
 /// as the decoded-node budget does, so a check's mount caches its inodes
 /// whatever the mounts of the checks beside it hold (#3624).
@@ -3129,24 +3143,27 @@ fn charge_inode_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
 #[cfg(not(any(target_os = "none", target_os = "breenix")))]
 fn charge_inode_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
     extern crate std;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     std::thread_local! {
-        static BUDGET: Cell<Option<&'static CacheBudget>> = const { Cell::new(None) };
+        static OWNER: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
     }
-    let budget = match BUDGET.with(Cell::get) {
-        Some(budget) => budget,
-        None => {
-            // A fallible allocation, so a refused one leaves the inode
-            // uncached as a refused charge does. The budget outlives the
-            // thread for the charges it handed out.
-            let mut slot = Vec::new();
-            slot.try_reserve_exact(1).ok()?;
-            slot.push(CacheBudget::new());
-            let budget: &'static CacheBudget = &Vec::leak(slot)[0];
-            BUDGET.with(|cell| cell.set(Some(budget)));
-            budget
-        }
+    let owner = OWNER.with(|id| *id);
+    let existing = HOST_INODE_HEAPS.lock().iter()
+        .filter(|(id, _)| *id == owner)
+        .find_map(|(_, budget)| budget.upgrade());
+    let budget = if let Some(budget) = existing {
+        budget
+    } else {
+        // No TLS destructor to register: that can allocate infallibly in an
+        // OOM sweep. Only this thread can create a budget for its owner ID.
+        // Allocate outside the lock: an Arc refusal drops its argument.
+        let budget = Arc::try_new(CacheBudget::new(Some(forget_inode_heap))).ok()?;
+        let mut heaps = HOST_INODE_HEAPS.lock();
+        heaps.try_reserve(1).ok()?;
+        heaps.push((owner, Arc::downgrade(&budget)));
+        budget
     };
-    budget.charge(bytes, limit)
+    CacheCharge::shared(&budget, bytes, limit)
 }
 
 type InodeSlot = Option<(u64, Inode)>;
@@ -10083,7 +10100,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let Some(entry) = journal::encode_entry(durable.fs_uuid, first_record, journal.next_seq(),
             self.inner.root_id, (named + pages, pages), &payload, run_blocks) else { return fallback(state, reason::ALLOCATION) };
-        let Some(slot) = journal.reserve(journal::entry_blocks(payload.len()) + run_blocks) else {
+        let Some(slot) = journal.reserve_entry(journal::entry_blocks(payload.len()) + run_blocks) else {
             return fallback(state, reason::REGION_FULL);
         };
         if only.is_none() { journal.frozen_logged = true; }
@@ -11374,7 +11391,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         cookie: u64,
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
-        self.readdir_names(dir, cookie, &mut |entry, next| sink(entry.to_owned()?, next))
+        self.readdir_names(dir, cookie, &mut |entry, next| sink(entry.try_to_owned()?, next))
     }
     fn readdir_names(
         &self,
@@ -12456,7 +12473,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         cookie: u64,
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
-        self.readdir_names(dir, cookie, &mut |entry, next| sink(entry.to_owned()?, next))
+        self.readdir_names(dir, cookie, &mut |entry, next| sink(entry.try_to_owned()?, next))
     }
     fn readdir_names(
         &self,

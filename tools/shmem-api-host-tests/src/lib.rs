@@ -646,6 +646,10 @@ pub mod ipc {
     }
 }
 pub use ipc::shmem as object;
+
+#[path = "../../test-support/shm_mmap.rs"]
+mod shm_mmap;
+use shm_mmap::mmap_fd;
 thread_local! { static CURRENT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
 thread_local! { static REFUSE_MUNMAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
 pub mod sysv;
@@ -932,7 +936,7 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
     ));
     ipc_file(fd).truncate(8192).unwrap();
     let readonly = fd_number(object::open_path("/dev/shm/private-regression", 0, 0));
-    let private = match object::mmap_fd(
+    let private = match mmap_fd(
         readonly,
         0,
         8192,
@@ -1017,7 +1021,7 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
         Some(Failure(20))
     );
     let ro = fd_number(object::open_path(path, 0, 0));
-    let addr = match object::mmap_fd(
+    let addr = match mmap_fd(
         ro,
         0,
         8192,
@@ -1091,6 +1095,15 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
 
 #[test]
 fn unpublished_fork_stays_visible_until_child_publication() {
+    use memory::fork_copy::CopyChecked;
+
+    struct ParentTable;
+    impl CopyChecked for ParentTable {
+        fn copy_root(&self) -> u64 {
+            0x1000
+        }
+    }
+
     let _lock = kernel_fixture();
     let mut claim = memory::fork_copy::CopyClaim::take(0x1000, 0x2000);
     assert!(memory::fork_copy::claimed(0x1000));
@@ -1098,12 +1111,12 @@ fn unpublished_fork_stays_visible_until_child_publication() {
     assert!(memory::fork_copy::forming(0x2000));
     assert!(memory::fork_copy::any_forming());
     // A claim alone refuses no mutator; the copy, inside it, does.
-    memory::fork_copy::assert_no_copy(0x1000);
+    ParentTable.assert_not_copying();
     claim.begin_copy();
     assert!(memory::fork_copy::copying(0x1000));
     claim.finish_copy();
     assert!(!memory::fork_copy::copying(0x1000));
-    memory::fork_copy::wait_for_copy(0x1000);
+    ParentTable.await_copy();
     assert!(memory::fork_copy::claimed(0x1000));
     claim.end_copy();
     memory::fork_copy::wait_for_claim(0x1000);
@@ -1153,7 +1166,7 @@ fn a_refused_shrink_discards_no_private_copy() {
         let file = ipc_file(fd);
         file.truncate(PAGES * 4096).unwrap();
         let prot = Protection::from_bits(3).unwrap();
-        let private = match object::mmap_fd(fd, 0, PAGES * 4096, prot, MmapFlags::PRIVATE, 0).unwrap() {
+        let private = match mmap_fd(fd, 0, PAGES * 4096, prot, MmapFlags::PRIVATE, 0).unwrap() {
             syscall::SyscallResult::Ok(a) => a,
             other => panic!("{other:?}"),
         };
@@ -1314,7 +1327,7 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
     ));
     ipc_file(fd).truncate(4096).unwrap();
     let ro = fd_number(object::open_path("/dev/shm/private-ro-upgrade", 0, 0));
-    let base = match object::mmap_fd(ro, 0, 4096, Protection::READ, MmapFlags::PRIVATE, 0).unwrap()
+    let base = match mmap_fd(ro, 0, 4096, Protection::READ, MmapFlags::PRIVATE, 0).unwrap()
     {
         syscall::SyscallResult::Ok(a) => a,
         r => panic!("{r:?}"),
@@ -1500,7 +1513,7 @@ fn shrinking_above_lowered_fsize_limit_and_offset_overflow() {
     assert!(!FSIZE_SIGNAL.with(|f| f.get()));
     FSIZE_LIMIT.with(|f| f.set(u64::MAX));
     assert_eq!(
-        object::mmap_fd(
+        mmap_fd(
             fd,
             0,
             4096,
@@ -1585,7 +1598,7 @@ fn validated_shared_mappings_recognize_legacy_hints_and_refuse_file_growth() {
     ipc_file(fd).truncate(4096).unwrap();
     for hint in [0x800, 0x1000, 0x10000, 0x20000] {
         assert!(matches!(
-            object::mmap_fd(
+            mmap_fd(
                 fd,
                 0,
                 4096,
@@ -1597,7 +1610,7 @@ fn validated_shared_mappings_recognize_legacy_hints_and_refuse_file_growth() {
         ));
     }
     assert_eq!(
-        object::mmap_fd(
+        mmap_fd(
             fd,
             0,
             4096,
@@ -1608,7 +1621,7 @@ fn validated_shared_mappings_recognize_legacy_hints_and_refuse_file_growth() {
         Some(syscall::SyscallResult::Err(22))
     );
     assert_eq!(
-        object::mmap_fd(
+        mmap_fd(
             fd,
             0,
             4096,
@@ -1618,7 +1631,7 @@ fn validated_shared_mappings_recognize_legacy_hints_and_refuse_file_growth() {
         ),
         Some(syscall::SyscallResult::Err(95))
     );
-    let mapped = match object::mmap_fd(
+    let mapped = match mmap_fd(
         fd,
         0,
         4096,

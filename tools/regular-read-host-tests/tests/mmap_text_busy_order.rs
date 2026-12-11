@@ -39,154 +39,56 @@ fn a_running_image_is_refused_before_the_destination_is_cleared() {
     );
 }
 
-/// The method that starts at `start`, through its closing brace in an `impl`.
-fn method<'a>(source: &'a str, start: &str) -> &'a str {
-    let from = source.find(start).unwrap_or_else(|| panic!("missing {start}"));
-    let rest = &source[from..];
-    &rest[..rest.find("\n    }\n").unwrap_or_else(|| panic!("unclosed {start}")) + 6]
-}
-
-/// The statement of `source` that contains `at`: from after the `;`, `{` or
-/// `}` before it through the next `;` outside brackets.
-fn statement(source: &str, at: usize) -> &str {
-    let start = source[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
-    let mut depth = 0i32;
-    for (i, c) in source[start..].char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            ';' if depth == 0 => return &source[start..start + i + 1],
-            _ => {}
-        }
-    }
-    &source[start..]
-}
-
-/// The name `let <name> = <call>?;` or `let <name> = <call>.map_err(..)?;`
-/// binds, when the only statement of `source` naming `call` has that form:
-/// the bound value is the call's own success value, untouched.
-fn bound_to(source: &str, call: &str) -> Option<String> {
-    let at = source.find(call)?;
-    if source[at + call.len()..].contains(call) {
-        return None;
-    }
-    let statement = statement(source, at).trim();
-    let (name, value) = statement.strip_prefix("let ")?.split_once('=')?;
-    let name = name.trim();
-    let value: String = value.chars().filter(|c| !c.is_whitespace()).collect();
-    let tail = value.strip_prefix(call)?.strip_suffix(";")?;
-    let plain = tail == "?";
-    let mapped = tail.strip_prefix(".map_err(").is_some_and(|rest| {
-        // The argument's closing parenthesis is followed only by `?`.
-        let mut depth = 1;
-        rest.char_indices()
-            .find(|&(_, c)| {
-                depth += i32::from(c == '(') - i32::from(c == ')');
-                depth == 0
-            })
-            .is_some_and(|(i, _)| &rest[i + 1..] == "?")
-    });
-    let identifier = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
-    ((plain || mapped) && identifier).then(|| name.to_string())
-}
-
-/// How many `let` statements in `source` bind `name`.
-fn bindings(source: &str, name: &str) -> usize {
-    identifiers(source, name)
-        .filter(|at| {
-            let before = source[..*at].trim_end();
-            let before = before.strip_suffix("mut").map_or(before, str::trim_end);
-            before.strip_suffix("let").is_some_and(|rest| {
-                !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_')
-            })
-        })
-        .count()
+fn compact(source: &str) -> String {
+    source.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 #[test]
 fn the_request_keeps_its_open_description_through_publication() {
-    // A descriptor copy holds the open description, and with it the
-    // description's write access, only if it shares the description's `Arc`:
-    // the writer count lives in the description and drops with its last
-    // holder. Descriptors are copied through `try_snapshot` since #3345, which
-    // replaced the derived `Clone` that `descriptor.clone()` used.
-    let file_mapping = code(item(MMAP, "fn file_mapping("));
-    let signature = &file_mapping[..file_mapping.find('{').unwrap()];
-    assert!(
-        signature.contains("Result<(crate::ipc::fd::FileDescriptor,"),
-        "file_mapping returns only the VNode and a snapshot of write access, not the open description",
-    );
-    // The descriptor is the request's own: it is bound once, from the
-    // process's table, so no rebinding can put a fresh one in its place.
-    let lookup = statement(&file_mapping, file_mapping.find("let descriptor").unwrap());
-    assert!(
-        bindings(&file_mapping, "descriptor") == 1
-            && lookup.contains(".fd_table")
-            && lookup.contains(".get(fd)"),
-        "file_mapping does not copy the request's own descriptor, so the open description is not held",
-    );
-    // The snapshot itself is what file_mapping returns. Its binding holds the
-    // call's success value as it is, and the name appears once more after
-    // the binding, in the returned tuple. A shadowing, consuming or
-    // rebuilding step (such as `FileDescriptor::new(snapshot.kind)`, which
-    // has a fresh description) in the initializer or after it fails this.
-    let snapshot = "descriptor.try_snapshot()";
-    let returned = bound_to(&file_mapping, snapshot).is_some_and(|name| {
-        let at = file_mapping.find(snapshot).unwrap();
-        let after = &file_mapping[at + statement(&file_mapping[at..], 0).len()..];
-        identifiers(after, &name).count() == 1 && after.contains(&format!("Ok(({name},"))
-    });
-    assert!(
-        returned,
-        "file_mapping does not return a copy of the request's descriptor, so the open description is not held",
-    );
-
+    // The writer claim belongs to the shared open description. The request
+    // takes a strong reference to exactly that description under the fd lookup.
     let fd = code(FD);
-    let description = code(item(&fd, "pub(crate) struct OpenFileDescription {"));
-    assert!(
-        description.contains("writer: spin::Once<crate::memory::file_map::WriteOpen>"),
-        "the open description no longer holds its file's write access",
+    let description = compact(item(&fd, "pub(crate) struct OpenFileDescription {"));
+    assert!(description.contains("writer:spin::Once<crate::memory::file_map::WriteOpen>"));
+    let open_description = compact(
+        fd.split_once("fn open_description(&self)").unwrap().1
+            .split_once("\n    }").unwrap().0,
     );
-    let try_snapshot = code(method(
-        &fd,
-        "    pub(crate) fn try_snapshot(&self) -> Result<Self, i32> {\n        Ok(self.prepare_copy()",
+    assert_eq!(open_description, "->Arc<OpenFileDescription>{self.description.clone()");
+
+    let mapping = code(item(MMAP, "struct FileMapping {"));
+    assert!(compact(&mapping).contains("_description:Arc<OpenFileDescription>,"));
+    let resolve = code(item(MMAP, "fn mapping_source("));
+    assert_eq!(identifiers(&resolve, "descriptor").count(), 3);
+    let resolve = compact(&resolve);
+    assert!(resolve.contains("letdescriptor=process.fd_table.get(fd).ok_or(bad_fd)?;"));
+    assert!(resolve.ends_with(
+        "letsource=file_mapping(&descriptor,length,prot,flags,offset)?;mark(3);Ok(MappingSource::Regular(source))}",
+    ), "the regular source must come from the request's fd lookup");
+
+    let file_mapping = code(item(MMAP, "fn file_mapping("));
+    assert_eq!(identifiers(&file_mapping, "descriptor").count(), 5);
+    assert_eq!(identifiers(&file_mapping, "_description").count(), 1);
+    let file_mapping = compact(&file_mapping);
+    assert!(file_mapping.starts_with("fnfile_mapping(descriptor:&FileDescriptor,"));
+    assert!(file_mapping.ends_with(
+        "Ok(FileMapping{_description:descriptor.open_description(),file:file.clone(),may_write,})}",
+    ), "file_mapping must return the live writer claim from its own descriptor");
+
+    // The syscall hands the resolved FileMapping to map_file by shared
+    // reference. map_file cannot move or replace the claim while publishing.
+    let syscall = code(item(MMAP, "pub fn sys_mmap("));
+    let syscall = compact(&syscall);
+    assert_eq!(syscall.matches("mapping_source(").count(), 1);
+    assert_eq!(syscall.matches("letfile=").count(), 1);
+    assert!(syscall.contains(
+        "matchmapping_source(fdasi32,length,prot,flags,offset){Ok(MappingSource::Regular(file))=>Some(file),",
     ));
-    assert!(
-        try_snapshot.contains("self.prepare_copy()?.snapshot()"),
-        "FileDescriptor::try_snapshot is not the prepared snapshot",
-    );
-    let prepared_snapshot = code(method(&fd, "    fn snapshot(self) -> FileDescriptor {"));
-    assert!(
-        prepared_snapshot.contains("description: source.description.clone(),"),
-        "a descriptor snapshot does not share the source's open description",
-    );
+    assert_eq!(syscall.matches("map_file(").count(), 1);
+    assert!(syscall.contains("ifletSome(file)=file{returnmatchmap_file(&file,"));
     let map_file = code(item(MMAP, "fn map_file("));
-    let parameters = &map_file[..map_file.find('{').unwrap()];
-    assert!(
-        parameters.contains("FileDescriptor"),
-        "map_file does not hold the descriptor's open description while it publishes the binding",
-    );
-    // It keeps the descriptor to the end: the body takes only shared borrows
-    // of it, so no drop, move or `&mut` replacement ends the description's
-    // hold before the binding is published or refused.
-    let held = parameters
-        .split(',')
-        .find(|parameter| parameter.contains("FileDescriptor"))
-        .and_then(|parameter| parameter.split_once(':'))
-        .and_then(|(name, _)| name.rsplit('(').next())
-        .map(|name| name.trim())
-        .map(|name| name.strip_prefix("mut ").unwrap_or(name).trim().to_string())
-        .unwrap();
-    let body = &map_file[parameters.len()..];
-    let uses: Vec<usize> = identifiers(body, &held).collect();
-    assert!(
-        !uses.is_empty()
-            && uses.iter().all(|at| {
-                let before = body[..*at].trim_end();
-                before.ends_with('&') && !before.ends_with("&&")
-            }),
-        "map_file releases the descriptor before it publishes the binding",
-    );
+    assert!(compact(&map_file).starts_with("fnmap_file(source:&FileMapping,"));
+    assert_eq!(identifiers(&map_file, "_description").count(), 0);
 }
 
 /// Where `name` appears in `source` as a whole identifier.

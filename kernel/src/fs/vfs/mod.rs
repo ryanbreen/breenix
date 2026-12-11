@@ -288,7 +288,7 @@ pub struct DirName<'a> {
 }
 
 impl DirName<'_> {
-    pub fn to_owned(self) -> Result<DirEnt, Errno> {
+    pub fn try_to_owned(self) -> Result<DirEnt, Errno> {
         let mut name = Vec::new();
         name.try_reserve_exact(self.name.len()).map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
         name.extend_from_slice(self.name);
