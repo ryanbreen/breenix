@@ -1201,8 +1201,21 @@ impl SignalState {
 
     /// A mask change left a pending signal unblocked: the next return to
     /// user mode must check it.
-    fn note_unblocked_pending(&self) {
-        if self.pending & !self.blocked() != 0 {
+    ///
+    /// A pending signal is ignored only when it was generated blocked with
+    /// ignoring as its default action (`discards`). Unblocked, it is
+    /// delivered, which has no effect, so it is discarded here: delivery skips
+    /// ignored signals (`next_deliverable_signal`), and one left pending kept
+    /// `clear_quiet_return_hint` from clearing the hint, so each return to
+    /// user mode came straight back to deliver it and the thread ran no user
+    /// code again (a SIGCONT `timeout` forwarded to a shell blocking it).
+    fn note_unblocked_pending(&mut self) {
+        let unblocked = self.pending & !self.blocked();
+        let ignored = unblocked & self.ignored;
+        if ignored != 0 {
+            self.discard_pending(ignored);
+        }
+        if unblocked & !ignored != 0 {
             self.thread.return_work.store(true, Ordering::Release);
         }
     }

@@ -20,7 +20,7 @@ DIAGNOSTIC = re.compile(
     r"|BP (?:handler|from_userspace)|BP_HANDLER_ENTRY|(?:About to call|Called) preempt_disable"
     r"|breenix>\s*$)", re.I)
 ANNOUNCEMENT = re.compile(r"(?:kernel::test_exec:|Userspace will emit|will (?:print|emit)|expected marker|Missing marker|checkHint)", re.I)
-USER = re.compile(r"^(?:SUITE |SUITE_SEQUENCE |PROBE |RUN \S+ |TEST_TALLY:|[A-Z][A-Z0-9_]*(?:_TEST|_PASSED|_START|_COMPLETE)\b)")
+USER = re.compile(r"^(?:SUITE |SUITE_SEQUENCE |SUITE_REPEAT |PROBE |RUN \S+ |TEST_TALLY:|[A-Z][A-Z0-9_]*(?:_TEST|_PASSED|_START|_COMPLETE)\b)")
 TAG = re.compile(r"^\[([A-Za-z][A-Za-z0-9_-]*)\]")
 SUITE_START = re.compile(r"^SUITE (\S+) START cases=")
 SELF_HOST_CARGO_PROGRESS = re.compile(r"SELF_HOST Cargo elapsed_ms=([1-9][0-9]{0,5})")

@@ -1997,6 +1997,45 @@ fn nonblocking(fd: Fd) {
     }
 }
 
+/// Before a case's program is killed at its deadline, write to the console the state of
+/// that program, `child`, and of the processes with a higher PID, so the record says which
+/// process the run was waiting on: from `/proc/<pid>/stat` the state, parent, process
+/// group, pending and blocked signals and exit status, from `/proc/<pid>/status` the
+/// scheduler's state, and then the start of the standard output collected so far. Case
+/// output is silenced and a FAIL message is one short line, hence the console. Written
+/// only for a run that reached its deadline.
+fn snapshot_processes(child: i32, stdout: &[u8]) {
+    let mut pids: Vec<i32> = std::fs::read_dir("/proc")
+        .map(|dir| dir.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect())
+        .unwrap_or_default();
+    pids.retain(|&pid| pid >= child);
+    pids.sort_unstable();
+    let mut text = String::new();
+    for pid in pids {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+        let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+        let comm = head.split_once('(').map_or("", |(_, comm)| comm);
+        // proc_pid_stat(5): field 3 onward, so field n is at n - 3.
+        let field: Vec<&str> = rest.split_whitespace().collect();
+        let at = |n: usize| field.get(n - 3).copied().unwrap_or("?");
+        let hex = |n: usize| at(n).parse::<u64>().map_or_else(|_| String::from("?"), |v| format!("{v:#x}"));
+        let sched = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|status| status.lines().find_map(|line| line.strip_prefix("State:").map(|s| s.trim().replace(' ', "_"))))
+            .unwrap_or_default();
+        text.push_str(&format!(
+            "\nSUITE_DIAG utilities pid={pid} comm={comm} state={} sched={sched} ppid={} pgrp={} pending={} blocked={} caught={} exit={}",
+            at(3), at(4), at(5), hex(31), hex(32), hex(34), at(52),
+        ));
+    }
+    let shown = &stdout[..stdout.len().min(120)];
+    text.push_str(&format!("\nSUITE_DIAG utilities stdout={:?}\n", String::from_utf8_lossy(shown)));
+    if let Ok(console) = fs::open("/dev/console", fs::O_WRONLY) {
+        let _ = io::write(console, text.as_bytes());
+        let _ = io::close(console);
+    }
+}
+
 /// Run `path` with `argv` in `dir` under umask 022 with default signal actions, feeding it
 /// `input` and collecting its stdout and stderr until it exits, or killing it 1.5 seconds
 /// before the case's limit.
@@ -2132,6 +2171,7 @@ fn run(path: &str, argv: &[&str], dir: &str, input: &[u8], env: &[&str]) -> Resu
                 return Ok(Ran { status: s, stdout, stderr });
             }
         } else if now_ms() > deadline {
+            snapshot_processes(child, &readers[0].1);
             let _ = signal::kill(child, signal::SIGKILL);
             let mut s = 0;
             let _ = process::waitpid(child, &mut s, 0);
