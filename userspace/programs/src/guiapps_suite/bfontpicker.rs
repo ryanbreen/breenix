@@ -85,7 +85,10 @@ pub fn live_bterm() -> CaseResult {
     t.launch_next(&[b"/usr/bin/bterm"], "Terminal")?;
     t.type_line("echo Font comparison 12345")?;
     t.expect_text("Font comparison 12345")?;
-    t.wait_node("grid", |v| v["font"]["path"] == FIRST && v["font"]["size"].as_f64() == Some(14.0))?;
+    // The shell draws its next prompt after the echo's line; the baseline captures wait
+    // for it, so they cannot fall on either side of that redraw.
+    t.wait_node("grid", |v| v["font"]["path"] == FIRST && v["font"]["size"].as_f64() == Some(14.0)
+        && at_prompt_after(v, "Font comparison 12345"))?;
     let terminal = t.window();
     let first = pixels(terminal)?;
     let second = pixels(terminal)?;
@@ -97,6 +100,17 @@ pub fn live_bterm() -> CaseResult {
     t.wait_node("grid", |v| v["font"]["path"] == PLAIN && v["font"]["size"].as_f64() == Some(14.0))?;
     if pixels(terminal)? == first { return Err("terminal pixels did not change".into()); }
     Ok(t.finish()?)
+}
+
+/// Whether a terminal node's value (`terminal_value`) shows the shell at a prompt drawn
+/// after the row `output`: the cursor on a later row, past its non-empty text (a row
+/// reads without its trailing blanks).
+fn at_prompt_after(value: &serde_json::Value, output: &str) -> bool {
+    let Some(lines) = value["lines"].as_array() else { return false };
+    let (Some(x), Some(y)) = (value["cursor"][0].as_u64(), value["cursor"][1].as_u64()) else { return false };
+    let Some(row) = lines.iter().rposition(|line| line.as_str().is_some_and(|line| line.trim() == output)) else { return false };
+    let prompt = lines.get(y as usize).and_then(|line| line.as_str()).unwrap_or("");
+    y as usize > row && !prompt.is_empty() && x as usize >= prompt.chars().count()
 }
 
 pub fn save_fails_cleanly() -> CaseResult {
