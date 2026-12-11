@@ -1278,6 +1278,12 @@ impl Suite {
                 }
             }
             screen.judged = None;
+            // A line per 10 runs keeps the boot driver's inactivity
+            // deadline (`scripts/boot_progress.py`) from ending a long repeat of
+            // passing runs.
+            if run % 10 == 0 && run < runs {
+                emit(&std::format!("{prefix} progress run={run} passed={passed} failed={failed} skipped={skipped}"));
+            }
         }
         emit(&std::format!("{prefix} runs={runs} passed={passed} failed={failed} skipped={skipped}"));
     }

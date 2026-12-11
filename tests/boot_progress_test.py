@@ -126,6 +126,14 @@ class ProgressTest(unittest.TestCase):
             self.feed(line + '\n', 110, line, userspace=True)
             self.assertFalse(self.progress.stalled(now=229))
 
+    def test_case_repeat_progress_counts_and_its_snapshot_does_not(self):
+        # A build-time case repeat (libbreenix suite.rs) reports once per 10 runs.
+        self.feed('SUITE_REPEAT utilities process-utils/timeout-forward progress run=10 passed=10 failed=0 skipped=0\n',
+                  110, userspace=True)
+        self.assertFalse(self.progress.stalled(now=229))
+        self.feed('SUITE_DIAG utilities pid=12 comm=sh state=R\n', 200, userspace=True)
+        self.assertTrue(self.progress.stalled(now=230))
+
     def test_kernel_diagnostics_do_not_count_on_either_serial(self):
         for source in ('mixed', 'user', 'kernel'):
             self.feed('[ INFO] kernel::task: thread count=100\n[CPU_CENSUS:seq=23]\n'
