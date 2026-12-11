@@ -387,6 +387,22 @@ pub(crate) fn vm_size() -> Result<u64, String> {
     proc_kb(&format!("/proc/{pid}/status"), "VmSize").map(|kb| kb * 1024)
 }
 
+/// This process's VmSize, VmHeap and VmStack from one read of its status, in kB: VmSize
+/// as [`vm_size`] reads it, and two of its parts, so a check that VmSize held still can
+/// name the part that moved when it did not.
+pub(crate) fn vm_parts() -> Result<[u64; 3], String> {
+    let pid = process::getpid().map(|p| p.raw()).unwrap_or(0);
+    let path = format!("/proc/{pid}/status");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+    let kb = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name).map(|rest| rest.trim_start_matches(':').trim().trim_end_matches("kB").trim()))
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| format!("{path} has no {name} line"))
+    };
+    Ok([kb("VmSize")?, kb("VmHeap")?, kb("VmStack")?])
+}
+
 /// Free physical memory (`/proc/meminfo` MemFree), in kB.
 pub(crate) fn mem_free_kb() -> Result<u64, String> {
     proc_kb("/proc/meminfo", "MemFree")
