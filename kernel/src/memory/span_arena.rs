@@ -112,6 +112,11 @@ impl<T> Span<T> {
         let stop = (start..end).find(|&page| !is_marked(page)).unwrap_or(end);
         Some((start, stop))
     }
+
+    /// Whether each page of `[first, end)` is marked.
+    fn all_marked(&self, first: usize, end: usize) -> bool {
+        (first..end).all(|page| self.marks[page / 64] & (1 << (page % 64)) != 0)
+    }
 }
 
 /// The page, counted from the span's base, at byte `offset` of its heap.
@@ -191,24 +196,57 @@ fn bin_of(largest: u32) -> usize {
 /// links, when a remainder of at least `MIN_BLOCK` stays free before the
 /// run, and the header and links of the remainder after it.
 fn run_in(region: *mut u8, offset: u32, size: u32) -> Option<(u32, u32)> {
+    let start = run_start(region, offset);
+    let end = run_end(region, offset + size)?;
+    (end >= start + HEADER + PAGE_BYTES as u32).then_some((start, end))
+}
+
+/// `run_in`'s start for a free extent from `offset`: the offset of the
+/// header 8 bytes before its first whole page that leaves 0 or at least
+/// `MIN_BLOCK` bytes before the header.
+fn run_start(region: *mut u8, offset: u32) -> u32 {
     let (header, least) = (HEADER as usize, MIN_BLOCK as usize);
     let base = region as usize;
     let low = base + offset as usize;
-    let high = low + size as usize;
     let mut first = (low + header).next_multiple_of(PAGE_BYTES);
     let before = first - header - low;
     if before != 0 && before < least {
         first += PAGE_BYTES;
     }
+    (first - header - base) as u32
+}
+
+/// `run_in`'s end for a free extent ending at offset `high`: its last whole
+/// page's end that leaves 0 or at least `MIN_BLOCK` bytes after it.
+fn run_end(region: *mut u8, high: u32) -> Option<u32> {
+    let base = region as usize;
+    let high = base + high as usize;
     let mut end = high & !(PAGE_BYTES - 1);
     let after = high - end;
-    if after != 0 && after < least {
+    if after != 0 && after < MIN_BLOCK as usize {
         end = end.checked_sub(PAGE_BYTES)?;
     }
-    if end < first + PAGE_BYTES {
+    end.checked_sub(base).map(|end| end as u32)
+}
+
+/// The held run a purge makes when it joins the free extent `free` to the
+/// held blocks directly before and after it, `before` and `after`, at least
+/// one of them: its start and end offsets, and the first and the end page
+/// (counted from the span's base) of the pages it newly holds, which were
+/// mapped: the extent's whole pages and the pages of the held headers and
+/// remainders between them; no run when it would newly hold no page.
+fn joined_run(region: *mut u8, before: Option<Block>, free: Block, after: Option<Block>) -> Option<(u32, u32, usize, usize)> {
+    if before.is_none() && after.is_none() {
         return None;
     }
-    Some(((first - header - base) as u32, (end - base) as u32))
+    let start = before.map_or_else(|| run_start(region, free.offset), |held| held.offset);
+    let end = match after {
+        Some(held) => held.offset + held.size,
+        None => run_end(region, free.offset + free.size)?,
+    };
+    let first = before.map_or(start + HEADER, |held| held.offset + held.size);
+    let last = after.map_or(end, |held| held.offset + HEADER);
+    (last >= first + PAGE_BYTES as u32).then(|| (start, end, page_at(first), page_at(last)))
 }
 
 /// The pages of a held block of `size` bytes: its data is whole pages.
@@ -584,6 +622,7 @@ impl<T: Copy> Arena<T> {
             // headers are in mapped pages.
             unsafe {
                 let mut offset = 0;
+                let mut previous: Option<Block> = None;
                 while runs < max_runs {
                     let excess = self.slack_pages().saturating_sub(keep);
                     if excess == 0 && (*span).marked == 0 {
@@ -591,7 +630,35 @@ impl<T: Copy> Arena<T> {
                     }
                     let Some(block) = (*span).heap.block(offset) else { break };
                     offset = block.offset + block.size;
+                    let before = previous.replace(block).filter(|held| held.held);
                     if !block.free {
+                        continue;
+                    }
+                    // A free extent beside a held run joins it, so the page
+                    // that run's header or this extent's remainder kept
+                    // mapped between them goes back too (the review of
+                    // 04ec90518: a page a reading for each block size).
+                    let after = (*span).heap.block(offset).filter(|held| held.held);
+                    let joined = joined_run((*span).heap.region(), before, block, after)
+                        .filter(|&(_, _, first, last)| last - first <= excess || (*span).all_marked(first, last));
+                    if let Some((start, end, first, last)) = joined {
+                        (*span)
+                            .heap
+                            .hold_joined(before.map(|held| held.offset), block.offset, after.map(|held| held.offset), start, end)
+                            .expect("a free extent and the held runs beside it can be held as one");
+                        let old = before.map_or(0, |held| held.size) + after.map_or(0, |held| held.size);
+                        let size = (end - start) as usize;
+                        let pages = last - first;
+                        self.marked -= (*span).unmark(first, last);
+                        (*span).held = (*span).held + size - old as usize;
+                        (*span).held_pages += pages;
+                        self.held = self.held + size - old as usize;
+                        self.held_pages += pages;
+                        self.link_held(span);
+                        each(&(*span).token, first * PAGE_BYTES, pages * PAGE_BYTES);
+                        runs += 1;
+                        offset = end;
+                        previous = (*span).heap.block(start);
                         continue;
                     }
                     let Some((start, end)) = run_in((*span).heap.region(), block.offset, block.size) else { continue };
@@ -621,6 +688,7 @@ impl<T: Copy> Arena<T> {
                     each(&(*span).token, data - span as usize, pages * PAGE_BYTES);
                     runs += 1;
                     offset = end;
+                    previous = (*span).heap.block(start);
                 }
                 self.link(span);
             }

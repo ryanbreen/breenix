@@ -1685,20 +1685,61 @@ fn a_reading_release_gives_back_the_pages_a_recommit_mapped_once_they_are_free()
     assert!(pages >= (big.size() / PAGE as usize) as i64, "the verdict counts {pages} pages for a live {}-byte block", big.size());
     assert!(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), big.size()) }.iter().all(|&b| b == 0x5a));
     // The reading held the run's free pages past the block, and that held
-    // run's header sits in the block's last page, so after the free that one
-    // page stays mapped: the rest of the run goes back.
+    // run's header sits in the block's last page; after the free, the purge
+    // joins the freed pages to that held run, so the header's page goes back
+    // with the rest.
     free_all(&mut arena, &[(ptr, big.size())], &world);
     let end = (reading_release(&world, &mut arena), world.frames_held());
-    assert_eq!((end.0.spans, end.1), (before.0.spans, end.0.mapped));
-    assert!(end.0.mapped <= before.0.mapped + 1, "a reading after the live block's free keeps its run's pages: {end:?} against {before:?}");
-    // The next run mapped there is whole again with that page, and goes back whole.
+    assert_eq!(end, before, "a reading after the live block's free keeps pages of its run");
+    // The next run mapped there goes back whole.
     let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
     free_all(&mut arena, &[(ptr, big.size())], &world);
     let again = (reading_release(&world, &mut arena), world.frames_held());
-    assert!(again.0.mapped <= end.0.mapped, "a later run kept more pages: {again:?} against {end:?}");
+    assert_eq!(again, before, "a later run kept pages");
 
     let live: Vec<_> = live.into_iter().map(|(_, &block)| block).collect();
     free_all(&mut arena, &live, &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
+/// The review of 04ec90518: a block live across a reading leaves the run
+/// held past it with its header in the block's last page, and the free
+/// extent the block leaves ends at that header. A purge that held only the
+/// extent's own whole pages kept the header's page mapped; a smaller block
+/// next time split the run at a lower page and kept another, a page for
+/// each size (49 pages for sizes from 400 KiB down to 16 KiB by 8 KiB, with
+/// one 5,000-byte block live). A purge now joins a free extent to the held
+/// runs beside it, so the pages between them go back with it.
+#[test]
+fn held_run_headers_do_not_pin_a_page_a_reading() {
+    // Each block maps the whole held run again, about a span of frames,
+    // which the fixture does not reuse: 17 sizes, 24 KiB apart.
+    let world = World::new(WindowId::Span, 304, 20 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let anchor = (span_alloc(&world, &mut arena, small, &mut mapped), small.size());
+    let rest: Vec<(NonNull<u8>, usize)> =
+        (0..300).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    assert_eq!(arena.spans(), 1);
+    free_all(&mut arena, &rest, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    let before = (reading_release(&world, &mut arena), world.frames_held());
+    assert!(before.0.mapped <= 3, "the drain left {before:?} with one 5,000-byte block live");
+
+    for kib in (16..=400).rev().step_by(24) {
+        let layout = Layout::from_size_align(kib << 10, 8).unwrap();
+        let ptr = span_alloc_recommitting(&world, &mut arena, layout, &mut mapped);
+        reading_release(&world, &mut arena);
+        free_all(&mut arena, &[(ptr, layout.size())], &world);
+        let after = (reading_release(&world, &mut arena), world.frames_held());
+        assert_eq!(after, before, "a {kib} KiB block live across a reading kept pages after its free");
+    }
+    assert_eq!(mapped, 1);
+
+    free_all(&mut arena, &[anchor], &world);
     reading_release(&world, &mut arena);
     assert_eq!((arena.spans(), world.frames_held()), (0, 0));
 }
