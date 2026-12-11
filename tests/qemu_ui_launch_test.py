@@ -146,6 +146,17 @@ class LauncherTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+    def assert_launcher_pid_kept(self, values, pid):
+        # An ordinary launch execs in place. Under an inherited nice value the launcher
+        # cannot return to 0 without privilege and takes its fresh-task path instead
+        # (scripts/qemu-ui-launch.c), so the in-place pid exists only for a parent at nice 0.
+        niceness = os.getpriority(os.PRIO_PROCESS, 0)
+        if niceness > 0:
+            message = f"process id kept: this test runs at nice {niceness}; an ordinary launch needs nice 0"
+            print(f"SKIP: {self.id()}: {message}", file=sys.stderr)
+            self.skipTest(message)
+        self.assertEqual(values["pid"], str(pid))
+
     def run_probe(self, *prefix):
         process = subprocess.Popen([*prefix, str(self.probe)], stdout=subprocess.PIPE, text=True)
         out, _ = process.communicate(timeout=30)
@@ -266,7 +277,7 @@ int main(void) {
         pid, values = self.run_probe("taskpolicy", "-b", self.launcher)
         for name in ("main", "child", "grandchild"):
             self.assertEqual(values[name], "46", name)
-        self.assertEqual(values["pid"], str(pid))
+        self.assert_launcher_pid_kept(values, pid)
 
     def test_clamped_parent_does_not_clamp_the_boot(self):
         for clamp in ("utility", "background", "maintenance"):
@@ -343,14 +354,14 @@ int main(void) {
 
     def test_the_program_keeps_the_launcher_process_id(self):
         pid, values = self.run_probe(self.launcher)
-        self.assertEqual(values["pid"], str(pid))
+        self.assert_launcher_pid_kept(values, pid)
 
     def test_accelerator_wrapper_keeps_qos_on_payload_threads(self):
         pid, values = self.run_probe(sys.executable, str(ROOT / "scripts/qemu-arm64.py"),
                                      "--launcher", self.launcher)
         for name in ("main", "child", "grandchild"):
             self.assertEqual(values[name], "46", name)
-        self.assertEqual(values["pid"], str(pid))
+        self.assert_launcher_pid_kept(values, pid)
 
     def test_accelerator_wrapper_uses_exported_qos_launcher(self):
         process = subprocess.Popen([sys.executable, str(ROOT / "scripts/qemu-arm64.py"), str(self.probe)],
@@ -361,8 +372,8 @@ int main(void) {
         values = dict(line.split("=", 1) for line in out.splitlines())
         for name in ("main", "child", "grandchild"):
             self.assertEqual(values[name], "46", name)
-        self.assertEqual(values["pid"], str(process.pid))
         self.assertEqual(values["inserted"], "")
+        self.assert_launcher_pid_kept(values, process.pid)
 
     def test_the_program_does_not_pass_the_library_on(self):
         _, values = self.run_probe(self.launcher)
@@ -421,9 +432,9 @@ int main(void) {
 
     def test_the_helper_runs_a_command_through_the_launcher(self):
         pid, values = self.run_probe(str(HELPER))
-        self.assertEqual(values["pid"], str(pid))
         for name in ("main", "child", "grandchild"):
             self.assertEqual(values[name], "46", name)
+        self.assert_launcher_pid_kept(values, pid)
 
     def test_the_off_switch_runs_a_command_unchanged(self):
         process = subprocess.Popen([str(HELPER), str(self.probe)], stdout=subprocess.PIPE, text=True,

@@ -523,17 +523,24 @@ def supervise_worker(argv, parent):
             done.add(group)
 
     def stop_qemu(timeouts=LOOP_PS_TIMEOUTS):
+        # Each refresh reads the whole host's process table, so read it only while a
+        # QEMU is left to wait for: a release with no VM costs one read, not four.
         targets = {pid for pid, row in refresh(timeouts).items() if Path(row[3].split()[0]).name.startswith('qemu-system')}
+        remaining = targets
         for number in (signal.SIGTERM, signal.SIGKILL):
-            for pid in targets:
+            if not remaining:
+                return
+            for pid in remaining:
                 try:
                     os.kill(pid, number)
                 except ProcessLookupError:
                     pass
             deadline = time.monotonic() + 5
-            while targets.intersection(refresh(timeouts)) and time.monotonic() < deadline:
+            remaining = targets.intersection(refresh(timeouts))
+            while remaining and time.monotonic() < deadline:
                 time.sleep(0.05)
-        if targets.intersection(refresh(timeouts)):
+                remaining = targets.intersection(refresh(timeouts))
+        if remaining:
             raise RuntimeError('QEMU did not stop; keeping boot lease until cleanup')
 
     records = []
