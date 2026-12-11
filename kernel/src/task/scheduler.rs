@@ -10325,6 +10325,21 @@ pub fn set_user_affinity(tid: u64, pin: Option<super::thread::CpuPin>) -> bool {
     .unwrap_or(false)
 }
 
+/// Switch the calling thread out until it runs on a CPU of `mask`, which
+/// reads its affinity mask now (`placement::leave_for_mask`). For
+/// sched_setaffinity's caller, after its pin is set. Each switch releases the
+/// syscall's preemption level as a sleep does, and takes it back after. The
+/// caller holds no lock and is not blocked, so each switch is `schedule`'s:
+/// deferred reclamation, then the inline switch.
+#[cfg(target_arch = "aarch64")]
+pub fn leave_for_affinity(mask: impl FnMut() -> u64) -> u32 {
+    placement::leave_for_mask(mask, current_cpu, || {
+        let released = super::park::release_for_sleep();
+        schedule();
+        super::park::retake_after_sleep(released);
+    })
+}
+
 /// Register `timers`, which count `cpu`, after a timer syscall or exec changed
 /// them, so the scheduler's timer pass expires them. x86_64: in the timer
 /// table (`timer_groups`), which no scheduler lock covers (#1649); in the
