@@ -269,6 +269,16 @@ pub(super) fn live_bytes() -> usize {
     spans + VMAP_BYTES.load(Ordering::Relaxed) as usize
 }
 
+/// The frames the arenas' kept empty spans map, for the frames census
+/// (`frame_allocator::frame_census`). A kept span holds no block; a reading
+/// gives it back (`release_kept_spans`), and a block allocated into it makes
+/// it a span like any other. The reads that follow a release keep one again
+/// when their own buffers were the first blocks of a span they mapped, on
+/// whichever CPU's arena they ran.
+pub(super) fn kept_span_frames() -> usize {
+    arena_ids().map(|id| with_arena(id, true, |arena| arena.retained_mapped_pages()).unwrap_or(0)).sum()
+}
+
 /// The spans mapped now and the live vmap blocks, for the OOM record.
 pub(super) fn block_counts() -> (u64, u64) {
     let spans = SPANS_MAPPED.load(Ordering::Relaxed).saturating_sub(SPANS_UNMAPPED.load(Ordering::Relaxed));

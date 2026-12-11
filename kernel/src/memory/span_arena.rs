@@ -371,6 +371,13 @@ impl<T: Copy> Arena<T> {
         !self.retained.is_null()
     }
 
+    /// The pages the kept empty span maps: its pages but its held runs'. 0
+    /// with no kept span.
+    pub fn retained_mapped_pages(&self) -> usize {
+        // SAFETY: a kept span is this arena's and mapped.
+        unsafe { self.retained.as_ref() }.map_or(0, |span| SPAN_PAGES - span.held_pages)
+    }
+
     unsafe fn link(&mut self, span: *mut Span<T>) {
         unsafe {
             let bin = bin_of((*span).heap.free_shape().1);

@@ -1458,13 +1458,23 @@ fn windows_churn() -> CaseResult {
     // op 6, a copy taken during it failed a clean run at the midpoint and credited a kept
     // frame at the end (the review of 519f1a4c1, Major). A frame at that site beyond
     // those copies, or a frame at any other site, still fails.
+    // The span site (`span_site`) is judged less the frames each point's census read in
+    // kept empty spans (`kept_span_frames`): a kept span holds no block, and the reads
+    // that follow a point's releases map and keep one when their own buffers were the
+    // first blocks of a span, on whichever CPU's arena they ran (sweep 1 at e4a4b4f10:
+    // 7114, 7626, 7114 and 7626 frames there at the four points). A block the cycles keep
+    // in a kept span makes it a span like any other, whose frames then count.
+    // claim-lint:ok: tests/breengel_churn_reading_test.py a_block_kept_in_a_kept_span_fails.
+    let kept_frames: Vec<i64> = (0..4).map(|p| kept_span_frames(&sites[p][..points[p].1])).collect();
+    let held_at = |p: usize, site: &str, pages: i64| if span_site(site) { pages - kept_frames[p] } else { pages };
     let kept: Vec<(&String, [i64; 3], i64, i64)> = site_rows[end].iter().filter(|(site, _)| !slab_site(site))
         .filter_map(|(site, pages)| {
-            let at = [warm, base, mid].map(|p| count(&site_rows[p], site));
+            let at = [warm, base, mid].map(|p| held_at(p, site, count(&site_rows[p], site)));
             let fewest = at.iter().copied().min().unwrap_or(0);
             let from = [mid, base, warm].into_iter().find(|&p| at[p] == fewest).unwrap_or(warm);
             let copied = if cow_site(site) { (copies[end] - copies[from]).max(0) } else { 0 };
-            (*pages > fewest + copied).then_some((site, at, *pages, copied))
+            let pages = held_at(end, site, *pages);
+            (pages > fewest + copied).then_some((site, at, pages, copied))
         }).collect();
     let held: Vec<String> = kept.iter().map(|(site, at, pages, copied)| {
         let fewest = at.iter().copied().min().unwrap_or(0);
@@ -1589,6 +1599,18 @@ fn windows_churn() -> CaseResult {
 /// kernel/src/memory/kmem.rs, the only frame site in that file.
 fn slab_site(site: &str) -> bool {
     site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/kmem.rs"))
+}
+
+/// Whether a frames report site is the span arenas' page source, `Frames::take` in
+/// kernel/src/memory/large.rs, the frame site there that holds frames past boot.
+fn span_site(site: &str) -> bool {
+    site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/large.rs"))
+}
+
+/// The span site's frames a frames report read in kept empty spans (its
+/// `kept_span_frames` row); 0 for a report without the row.
+fn kept_span_frames(report: &[u8]) -> i64 {
+    String::from_utf8_lossy(report).lines().find_map(|line| line.strip_prefix("kept_span_frames ")?.trim().parse().ok()).unwrap_or(0)
 }
 
 /// Whether a frames report site is the copy-on-write copy, `cow_stats::allocate_copy` in
@@ -1939,9 +1961,11 @@ fn same_frame_sites(first: &[u8], second: &[u8]) -> bool {
     }
 }
 
-/// The frames and the location of each `site` row of a frames report.
+/// The frames and the location of each `site` row of a frames report, and its
+/// `kept_span_frames` row, which a block allocated into a kept span moves with no site
+/// row moving.
 fn site_frame_words(report: &str) -> impl Iterator<Item = (Option<&str>, Option<&str>)> + '_ {
-    report.lines().filter(|line| line.starts_with("site ")).map(|line| {
+    report.lines().filter(|line| line.starts_with("site ") || line.starts_with("kept_span_frames ")).map(|line| {
         let mut words = line.split_whitespace();
         (words.nth(1), words.last())
     })
