@@ -1329,7 +1329,13 @@ fn windows_churn() -> CaseResult {
     let _ = (list(), counter("window_buffer_allocs"), vm_parts(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
-    let vm_before = vm_parts().cite("17.2")?;
+    // VmSize's baseline follows the warm-up point and its end reading the end point, before
+    // any record is made: every path between the two then ran before the baseline too, and
+    // allocates there from slots libc already mapped. A path first run between them could
+    // find its size class with no free slot, map an arena and keep it as the class's empty
+    // one, VmSize growing with no window left behind (#3709).
+    // claim-lint:ok: tests/breengel_churn_reading_test.py an_arena_a_reading_path_maps_on_its_first_run_moves_no_vmsize.
+    let mut vm_before = [0; 3];
     let (warm, base, mid, end) = (0, 1, 2, 3);
     let mut points = [(0, 0, 0, 0); 4];
     let mut tries = [0; 4];
@@ -1346,7 +1352,11 @@ fn windows_churn() -> CaseResult {
             &mut incomplete,
         )
         .cite("17.2")?;
+        if point == warm {
+            vm_before = vm_parts().cite("17.2")?;
+        }
     }
+    let vm_after = vm_parts().cite("17.2")?;
     // Diagnostics, recorded on each run: the incomplete releases the points waited out,
     // the tries each point took to read its reports twice alike (DEV-166(5)), and the
     // kernel's reading releases whose slab stamp was taken again or did not hold still in
@@ -1361,7 +1371,6 @@ fn windows_churn() -> CaseResult {
     for (name, count) in release_stamp_counts(&stamps[end][..points[end].3]) {
         value(name, count, "", None);
     }
-    let vm_after = vm_parts().cite("17.2")?;
     let (free_before, free_after) = (points[base].2, points[end].2);
     let site_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| frame_sites(&sites[p][..points[p].1])).collect();
     let class_rows = (0..4).map(|p| slab_stamps(&stamps[p][..points[p].3])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
