@@ -971,7 +971,7 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "span_recommits {}", RECOMMITS.load(Ordering::Relaxed))?;
     writeln!(out, "span_recommitted_frames {}", RECOMMITTED_FRAMES.load(Ordering::Relaxed))?;
     for id in arena_ids() {
-        // Read before writing: `out` allocates, and may need this arena.
+        // Read before writing: a writer that allocates may need this arena.
         let (spans, kept, used, held, marked) = arena_shape(id);
         let kept = u8::from(kept);
         if id == SHARED {

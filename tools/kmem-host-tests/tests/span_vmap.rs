@@ -2049,7 +2049,8 @@ fn kmem_lines(out: &mut dyn std::fmt::Write) -> std::fmt::Result {
 /// first, duplicate locations merged and dependency paths shortened.
 #[test]
 fn the_frames_census_keeps_its_text() {
-    let reports = report::Reports::new();
+    static REPORTS: report::Reports = report::Reports::new();
+    let reports = &REPORTS;
     assert!(reports.reserve());
     let source = census();
     let content = reports
@@ -2069,7 +2070,8 @@ fn the_frames_census_keeps_its_text() {
 fn a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was() {
     let world = World::new(WindowId::Span, 305, 8 * 512);
     // Boot: the reports' room is reserved before any reading.
-    let reports = report::Reports::new();
+    static REPORTS: report::Reports = report::Reports::new();
+    let reports = &REPORTS;
     assert!(reports.reserve());
     let source = census();
     let mut kmem_text = String::new();

@@ -52,18 +52,16 @@ pub trait Source {
 /// The census text: `used`, `allocated`, `lost` and `free_list`, an `owner`
 /// row per owner and a `site` row per allocation site holding frames, most
 /// frames first. A location's statics may be duplicated across codegen
-/// units, so rows merge by file and line.
-pub fn write(source: &impl Source, out: &mut dyn Write, _scratch: &mut Scratch<'_>) -> core::fmt::Result {
-    use alloc::vec::Vec;
-
+/// units, so rows merge by file and line. Its counts are in `scratch`, so it
+/// allocates nothing from the heap it counts (#3714); it fails with
+/// `fmt::Error` when they do not fit there or the text does not fit `out`.
+pub fn write(source: &impl Source, out: &mut dyn Write, scratch: &mut Scratch<'_>) -> core::fmt::Result {
     // Per site (index 0 = unknown): frames, of which mapped by a process page
     // table (owned leaf references) and registered external leaves.
-    let mut frames: Vec<[usize; 3]> = Vec::new();
-    frames.try_reserve_exact(SITES + 1).map_err(|_| core::fmt::Error)?;
-    frames.resize(SITES + 1, [0; 3]);
+    let frames = scratch.take(SITES + 1, [0usize; 3]).ok_or(core::fmt::Error)?;
     // Per site, the owner of its frames that no process page table maps and
     // of those one does.
-    let mut site_owners = [[0u8; 2]; SITES + 1];
+    let site_owners = scratch.take(SITES + 1, [0u8; 2]).ok_or(core::fmt::Error)?;
     for (index, owners) in site_owners.iter_mut().enumerate() {
         let file = index.checked_sub(1).map(|slot| source.site(slot).map_or("unknown", |(file, _)| short_source_path(file)));
         for (mapped, owner) in owners.iter_mut().enumerate() {
@@ -71,7 +69,7 @@ pub fn write(source: &impl Source, out: &mut dyn Write, _scratch: &mut Scratch<'
         }
     }
     let owners = source.owners();
-    let mut by_owner = [0usize; 256];
+    let by_owner = scratch.take(256, 0usize).ok_or(core::fmt::Error)?;
     let mut allocated = 0usize;
     source.walk(&mut |frame| {
         allocated += 1;
@@ -91,25 +89,37 @@ pub fn write(source: &impl Source, out: &mut dyn Write, _scratch: &mut Scratch<'
     });
     let (used, free_list) = source.used_and_free();
 
-    let mut rows: Vec<(&'static str, u32, [usize; 3])> = Vec::new();
-    rows.try_reserve_exact(SITES + 1).map_err(|_| core::fmt::Error)?;
-    for (index, counts) in frames.iter().enumerate() {
-        if counts[0] == 0 {
+    // One row per location: a site's counts go to the first site with the
+    // same file and line, and the rows are the sites left holding frames.
+    let location = |index: usize| index.checked_sub(1).and_then(|slot| source.site(slot)).unwrap_or(("unknown", 0));
+    let rows = scratch.take(SITES + 1, 0u16).ok_or(core::fmt::Error)?;
+    let mut count = 0;
+    for index in 0..frames.len() {
+        if frames[index][0] == 0 {
             continue;
         }
-        let (file, line) = index.checked_sub(1).and_then(|slot| source.site(slot)).unwrap_or(("unknown", 0));
-        match rows.iter_mut().find(|row| row.0 == file && row.1 == line) {
-            Some(row) => (0..3).for_each(|i| row.2[i] += counts[i]),
-            None => rows.push((file, line, *counts)),
+        let here = location(index);
+        match rows[..count].iter().find(|&&row| location(row as usize) == here) {
+            Some(&row) => {
+                let counts = frames[index];
+                (0..3).for_each(|i| frames[row as usize][i] += counts[i]);
+            }
+            None => {
+                rows[count] = index as u16;
+                count += 1;
+            }
         }
     }
-    rows.sort_unstable_by(|a, b| b.2[0].cmp(&a.2[0]));
+    let rows = &mut rows[..count];
+    rows.sort_unstable_by(|&a, &b| frames[b as usize][0].cmp(&frames[a as usize][0]));
 
     write!(out, "used {}\nallocated {}\nlost {}\nfree_list {}\n", used, allocated, used.saturating_sub(allocated), free_list)?;
     for &(tag, name) in owners {
         writeln!(out, "owner {} {}", name, by_owner[tag as usize])?;
     }
-    for (file, line, counts) in rows {
+    for &row in rows.iter() {
+        let (file, line) = location(row as usize);
+        let counts = frames[row as usize];
         writeln!(out, "site {} mapped={} external={} {}:{}", counts[0], counts[1], counts[2], short_source_path(file), line)?;
     }
     Ok(())

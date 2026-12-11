@@ -383,44 +383,51 @@ pub fn release_spare() -> bool {
 /// process-manager acquisition happens while it is held.
 pub static REGISTRY: IrqSafeMutex<Registry> = IrqSafeMutex::new(Registry::new());
 
-/// Cold metadata snapshot; copy identities/counts without cloning pixel owners.
-pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i32> {
-    use breengel_abi::errno::ENOMEM;
-    use core::fmt::Write;
+/// The most buffer and remnant rows `/proc/breenix/frames` lists; the rest count as omitted.
+const CENSUS_BUFFERS: usize = 256;
+const CENSUS_REMNANTS: usize = 128;
+
+/// Cold metadata snapshot; copy identities/counts without cloning pixel owners. The rows
+/// are copied under the registry into `scratch` and written after it, so the frames
+/// report allocates nothing (#3714).
+pub(crate) fn write_ownership_census(
+    text: &mut dyn core::fmt::Write,
+    scratch: &mut crate::fs::procfs::report::Scratch<'_>,
+) -> core::fmt::Result {
     let (buffer_capacity, remnant_capacity) = {
         let reg = REGISTRY.lock();
-        (reg.windows.values().map(|w| w.buffers.len()).sum::<usize>().min(4096), reg.remnants.len().min(4096))
+        (reg.windows.values().map(|w| w.buffers.len()).sum::<usize>().min(CENSUS_BUFFERS), reg.remnants.len().min(CENSUS_REMNANTS))
     };
-    let mut buffers = Vec::new();
-    let mut remnants = Vec::new();
-    buffers.try_reserve_exact(buffer_capacity).map_err(|_| ENOMEM)?;
-    remnants.try_reserve_exact(remnant_capacity).map_err(|_| ENOMEM)?;
+    let mut buffers = scratch.rows(buffer_capacity);
+    let mut remnants = scratch.rows(remnant_capacity);
     let counts = {
         let reg = REGISTRY.lock();
-        for (&id, w) in reg.windows.iter() {
+        'windows: for (&id, w) in reg.windows.iter() {
             for b in &w.buffers {
-                if buffers.len() == buffers.capacity() { break; }
-                buffers.push((id, w.owner, b.uid, b.mem.handle(), Arc::strong_count(&b.mem), b.pins, b.state));
+                if !buffers.push((id, w.owner, b.uid, b.mem.handle(), Arc::strong_count(&b.mem), b.pins, b.state)) {
+                    break 'windows;
+                }
             }
         }
-        for (&id, r) in reg.remnants.iter().take(remnants.capacity()) {
-            remnants.push((id, r.holder, r.pixels.as_ref().map_or(0, |p| p.handle()),
-                r.pixels.as_ref().map_or(0, Arc::strong_count)));
+        for (&id, r) in reg.remnants.iter() {
+            if !remnants.push((id, r.holder, r.pixels.as_ref().map_or(0, |p| p.handle()),
+                r.pixels.as_ref().map_or(0, Arc::strong_count))) {
+                break;
+            }
         }
         (reg.windows.len(), reg.remnants.len(), reg.claim.map(|c| c.holder),
             reg.windows.values().map(|w| w.buffers.len()).sum::<usize>())
     };
-    let mut text = alloc::string::String::new();
-    text.try_reserve_exact(224 + buffers.len() * 224 + remnants.len() * 144).map_err(|_| ENOMEM)?;
-    let _ = writeln!(text, "window-owners counts={counts:?} omitted_buffers={} omitted_remnants={}",
-        counts.3.saturating_sub(buffers.len()), counts.1.saturating_sub(remnants.len()));
-    for (id, owner, uid, handle, refs, pins, state) in buffers {
-        let _ = writeln!(text, "window-buffer window={id} owner={owner} uid={uid} handle={handle} refs={refs} pins={pins} state={state:?}");
+    let (buffers, remnants) = (buffers.as_slice(), remnants.as_slice());
+    writeln!(text, "window-owners counts={counts:?} omitted_buffers={} omitted_remnants={}",
+        counts.3.saturating_sub(buffers.len()), counts.1.saturating_sub(remnants.len()))?;
+    for &(id, owner, uid, handle, refs, pins, state) in buffers {
+        writeln!(text, "window-buffer window={id} owner={owner} uid={uid} handle={handle} refs={refs} pins={pins} state={state:?}")?;
     }
-    for (id, holder, handle, refs) in remnants {
-        let _ = writeln!(text, "window-remnant window={id} holder={holder} handle={handle} refs={refs}");
+    for &(id, holder, handle, refs) in remnants {
+        writeln!(text, "window-remnant window={id} holder={holder} handle={handle} refs={refs}")?;
     }
-    Ok(text)
+    Ok(())
 }
 
 /// The authority rules of section 17.4, as `allow` arguments of `Registry::window`.

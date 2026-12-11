@@ -41,9 +41,9 @@ if not CENSUS.exists():
 procfs = (ROOT / "kernel/src/fs/procfs/mod.rs").read_text()
 frames = procfs[procfs.index("fn generate_frames("):]
 frames = frames[:frames.index("\n}\n")]
-if "reclaim_receipt_census()" not in frames:
+if "reclaim_receipt_census(" not in frames:
     sys.exit("FAIL: /proc/breenix/frames does not write the receipt census")
-if frames.index("receipts pending=") > frames.index("reclaim_receipt_census()"):
+if frames.index("receipts pending=") > frames.index("reclaim_receipt_census("):
     sys.exit("FAIL: the receipt rows come before the receipts count row")
 suite = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
 detail = suite[suite.index("fn memory_failure_detail("):]

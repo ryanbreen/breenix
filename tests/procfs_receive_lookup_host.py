@@ -43,7 +43,8 @@ static PROCFS: ProcFs = ProcFs {
 fn lookup_pid_path(_: &str) -> Option<ProcEntry> { None }
 fn lookup_pid_relative(_: &str) -> Option<ProcEntry> { None }
 fn lookup_trace_teardown_path(_: &str) -> Option<ProcEntry> { None }
-fn read_entry(_: ProcEntryType) -> Result<Vec<u8>, i32> { Ok(vec![42]) }
+type Content = Vec<u8>;
+fn open_entry(_: ProcEntryType) -> Result<Content, i32> { Ok(vec![42]) }
 
 #[test]
 fn receive_counters_require_the_registered_path() {

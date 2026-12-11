@@ -1402,23 +1402,24 @@ fn generate_version() -> Result<String, i32> {
 
 /// Generate /proc/breenix/frames: the frame census, then what became of process
 /// page tables (`teardown` counters), the reclaim receipts still queued, and
-/// whether boot's own work is over (`boot::settled`).
+/// whether boot's own work is over (`boot::settled`). Each part writes into
+/// the report's slot and copies its rows into `scratch`: the report allocates
+/// nothing from the heap it counts (#3714).
 fn generate_frames(text: &mut dyn core::fmt::Write, scratch: &mut report::Scratch<'_>) -> Result<(), report::Fail> {
     use crate::tracing::providers::teardown;
-    use report::Fail;
 
     crate::memory::frame_allocator::write_frame_census(text, scratch)?;
-    text.write_str(&crate::gpu::try_ownership_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
-    text.write_str(&crate::window::try_ownership_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
+    crate::gpu::write_ownership_census(text, scratch)?;
+    crate::window::write_ownership_census(text, scratch)?;
     #[cfg(target_arch = "x86_64")]
     {
-        text.write_str(&crate::gpu::dma_owner::try_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
-        text.write_str(&crate::gk208::resource::try_ownership_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
+        crate::gpu::dma_owner::write_census(text, scratch)?;
+        crate::gk208::resource::write_ownership_census(text)?;
     }
     let (pending, parked) = crate::task::process_task::reclaim_queue_lengths();
     let outstanding = crate::process::with_process_manager(|manager| {
         manager.outstanding_retirement_receipts()
-    }).ok_or(Fail::Errno(-3))?;
+    }).ok_or(report::Fail::Errno(-3))?;
     write!(
         text,
         "tables recorded={} returned={} lost={}\n\
@@ -1442,28 +1443,26 @@ fn generate_frames(text: &mut dyn core::fmt::Write, scratch: &mut report::Scratc
     )?;
     // Each queued or parked receipt, with the retirement leg that holds it: a
     // failing suite reading copies these rows into its detail (DEV-141(2)(4)).
-    let receipts = crate::task::process_task::reclaim_receipt_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?;
-    for receipt in &receipts {
-        writeln!(text, "{receipt}")?;
-    }
+    crate::task::process_task::reclaim_receipt_census(text, scratch)?;
     Ok(())
 }
 
 /// Generate /proc/breenix/kmem: on ARM64 the frame pool's exclusions and the
-/// frames above the boot direct map, then the allocator's lines.
-fn generate_kmem(report: &mut dyn core::fmt::Write, _scratch: &mut report::Scratch<'_>) -> Result<(), report::Fail> {
+/// frames above the boot direct map, then the allocator's lines, written into
+/// the report's slot (#3714).
+fn generate_kmem(text: &mut dyn core::fmt::Write, _scratch: &mut report::Scratch<'_>) -> Result<(), report::Fail> {
     #[cfg(target_arch = "aarch64")]
     {
         let pool = crate::platform_config::frame_pool();
-        writeln!(report, "excluded_pa_bytes {}", pool.stats.excluded_pa_bytes)?;
-        writeln!(report, "excluded_va_bytes {}", pool.stats.excluded_va_bytes)?;
-        writeln!(report, "allocated_high_frames {}", crate::memory::frame_allocator::allocated_high_frames())?;
+        writeln!(text, "excluded_pa_bytes {}", pool.stats.excluded_pa_bytes)?;
+        writeln!(text, "excluded_va_bytes {}", pool.stats.excluded_va_bytes)?;
+        writeln!(text, "allocated_high_frames {}", crate::memory::frame_allocator::allocated_high_frames())?;
     }
-    crate::memory::kmem::write_stats(&mut &mut *report)?;
+    crate::memory::kmem::write_stats(&mut &mut *text)?;
     Ok(())
 }
 
-/// The frames and kmem reports' room, reserved by `init`.
+/// The frames and kmem reports' slots, whose room `init` reserves.
 static REPORTS: report::Reports = report::Reports::new();
 
 /// Generate /proc/meminfo content

@@ -1487,17 +1487,15 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let content = content.clone();
             let pos = *position;
             drop(manager_guard);
-            let bytes = content.as_slice();
-            if pos >= bytes.len() {
-                return SyscallResult::Ok(0);
-            }
-            let remaining = &bytes[pos..];
-            let to_copy = remaining.len().min(count as usize);
-            if to_copy > 0 {
-                if copy_to_user(buf_ptr, remaining.as_ptr() as u64, to_copy).is_err() {
-                    return SyscallResult::Err(14); // EFAULT
-                }
-            }
+            // Copied in bounded chunks (`procfs::report::READ_CHUNK`).
+            let copied = content.read_with(pos, count as usize, |offset, chunk| {
+                copy_to_user(buf_ptr + offset as u64, chunk.as_ptr() as u64, chunk.len())
+            });
+            let to_copy = match copied {
+                Ok(0) => return SyscallResult::Ok(0),
+                Ok(copied) => copied,
+                Err(_) => return SyscallResult::Err(14), // EFAULT
+            };
             // Update position - re-acquire the manager lock
             let mut mg = crate::process::manager();
             if let Some(manager) = &mut *mg {

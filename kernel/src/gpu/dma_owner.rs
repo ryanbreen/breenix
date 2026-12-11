@@ -1,7 +1,6 @@
 // Live native DMA ownership. Metadata holds no reference to the allocation.
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use core::fmt::Write;
-use gpu_abi::errno::ENOMEM;
 use core::panic::Location;
 
 #[derive(Clone, Copy)]
@@ -13,7 +12,8 @@ struct Record {
     pages: usize,
 }
 
-const CENSUS_ROWS: usize = 4096;
+/// The most records `write_census` copies out of the registry.
+const CENSUS_RECORDS: usize = 256;
 struct Registry {
     slots: Vec<Option<Record>>,
     free: Vec<usize>,
@@ -55,39 +55,36 @@ impl Drop for Allocation {
     }
 }
 
-pub fn try_census() -> Result<String, i64> {
-    // Copy metadata, then aggregate and format outside the lock. The snapshot
-    // neither clones backing Arcs nor changes the DMA lifetime it observes.
-    let mut snapshot = Vec::new();
+/// `/proc/breenix/frames`' `gpu-dma` rows: the live allocations grouped by site, owner,
+/// resource and context. The first `CENSUS_RECORDS` records are copied under the
+/// registry into `scratch` and grouped after it, so the frames report allocates nothing
+/// (#3714); the pages of the records past them count as `omitted_pages`.
+pub fn write_census(text: &mut dyn Write, scratch: &mut crate::fs::procfs::report::Scratch<'_>) -> core::fmt::Result {
+    let capacity = LIVE.lock().slots.len().min(CENSUS_RECORDS);
+    let mut snapshot = scratch.rows(capacity);
+    let (mut pages, mut count, mut omitted_pages) = (0, 0, 0);
     {
         let live = LIVE.lock();
-        snapshot.try_reserve_exact(live.slots.len()).map_err(|_| ENOMEM)?;
-        snapshot.extend(live.slots.iter().flatten().copied());
-    }
-    let pages: usize = snapshot.iter().map(|r| r.pages).sum();
-    let count = snapshot.iter().count();
-    let key = |r: &Record| (r.site.file(), r.site.line(), r.site.column(), r.owner, r.resource, r.context);
-    snapshot.sort_unstable_by_key(key);
-    let mut groups: Vec<Record> = Vec::new();
-    groups.try_reserve_exact(count.min(CENSUS_ROWS)).map_err(|_| ENOMEM)?;
-    let mut omitted_pages = 0;
-    for r in snapshot {
-        if let Some(last) = groups.last_mut().filter(|last| key(last) == key(&r)) {
-            last.pages += r.pages;
-        } else if groups.len() < CENSUS_ROWS {
-            groups.push(r);
-        } else {
-            omitted_pages += r.pages;
+        for r in live.slots.iter().flatten() {
+            pages += r.pages;
+            count += 1;
+            if !snapshot.push(*r) {
+                omitted_pages += r.pages;
+            }
         }
     }
-    let mut text = String::new();
-    text.try_reserve(128).map_err(|_| ENOMEM)?;
-    let _ = writeln!(text, "gpu-dma pages={pages} allocations={count} omitted_pages={omitted_pages}");
-    for r in groups {
-        let file = r.site.file().strip_prefix("kernel/src/").unwrap_or(r.site.file());
-        text.try_reserve(128 + r.owner.len() + file.len()).map_err(|_| ENOMEM)?;
-        let _ = writeln!(text, "gpu-dma owner={} resource={} context={} pages={} site={}:{}",
-            r.owner, r.resource, r.context, r.pages, file, r.site.line());
+    let key = |r: &Record| (r.site.file(), r.site.line(), r.site.column(), r.owner, r.resource, r.context);
+    let snapshot = snapshot.as_mut_slice();
+    snapshot.sort_unstable_by_key(key);
+    writeln!(text, "gpu-dma pages={pages} allocations={count} omitted_pages={omitted_pages}")?;
+    let mut rest = &snapshot[..];
+    while let Some(first) = rest.first() {
+        let same = rest.iter().take_while(|r| key(r) == key(first)).count();
+        let group_pages: usize = rest[..same].iter().map(|r| r.pages).sum();
+        let file = first.site.file().strip_prefix("kernel/src/").unwrap_or(first.site.file());
+        writeln!(text, "gpu-dma owner={} resource={} context={} pages={} site={}:{}",
+            first.owner, first.resource, first.context, group_pages, file, first.site.line())?;
+        rest = &rest[same..];
     }
-    Ok(text)
+    Ok(())
 }

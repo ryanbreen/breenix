@@ -242,19 +242,28 @@ pub fn release_table_spare() -> bool {
     core && native
 }
 
-/// Cold ownership metadata, without pumping requests or retiring sampling pins.
-pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i64> {
-    use core::fmt::Write;
+/// The most resource rows `/proc/breenix/frames` lists; the rest count as `omitted`.
+const CENSUS_ROWS: usize = 128;
+
+/// Cold ownership metadata, without pumping requests or retiring sampling pins: the
+/// resources' rows are copied under the core lock into `scratch` and written after it,
+/// so the frames report allocates nothing (#3714).
+pub(crate) fn write_ownership_census(
+    text: &mut dyn core::fmt::Write,
+    scratch: &mut crate::fs::procfs::report::Scratch<'_>,
+) -> core::fmt::Result {
     crate::per_cpu::preempt_disable();
-    let capacity = panic::lock(&CORE).as_ref().map_or(0, |c| c.resources.len().min(4096));
+    let capacity = panic::lock(&CORE).as_ref().map_or(0, |c| c.resources.len().min(CENSUS_ROWS));
     crate::per_cpu::preempt_enable();
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(capacity).map_err(|_| ENOMEM)?;
+    let mut rows = scratch.rows(capacity);
     crate::per_cpu::preempt_disable();
     let counts = {
         let core = panic::lock(&CORE);
         core.as_ref().map(|c| {
-            for (&id, r) in c.resources.iter().take(rows.capacity()) {
+            for (&id, r) in c.resources.iter() {
+                if rows.is_full() {
+                    break;
+                }
                 let handle = c.procs.get(&r.owner).and_then(|p| p.resources.iter()
                     .find_map(|(&handle, &resource)| (resource == id).then_some(handle))).unwrap_or(0);
                 let sync_holds: usize = c.syncs.values().map(|s| s.holds.iter().filter(|&&rid| rid == id).count()).sum();
@@ -273,14 +282,13 @@ pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i64> {
         })
     };
     crate::per_cpu::preempt_enable();
-    let mut text = alloc::string::String::new();
-    text.try_reserve_exact(192 + rows.len() * 768).map_err(|_| ENOMEM)?;
-    let _ = writeln!(text, "gpu-core counts={counts:?} omitted={}",
-        counts.map_or(0, |c| c.0.saturating_sub(rows.len())));
-    for (id, owner, handle, owner_present, pages, refs, holds, writers, dropped, reading, cpu_reading, width, height, ctx, window_hold, sync_holds, submit_holds, display_holds, context_holds, lost, invalid, epoch) in rows {
-        let _ = writeln!(text, "gpu-core resource={id} owner={owner} handle={handle} owner_present={owner_present} pages={pages} backing_refs={refs} holds={holds} writers={writers} dropped={dropped} reading={reading} cpu_reading={cpu_reading} width={width} height={height} last_ctx={ctx} window_hold={window_hold} sync_holds={sync_holds} submit_holds={submit_holds} display_holds={display_holds} context_holds={context_holds} lost={lost} invalid={invalid} epoch={epoch}");
+    let rows = rows.as_slice();
+    writeln!(text, "gpu-core counts={counts:?} omitted={}",
+        counts.map_or(0, |c| c.0.saturating_sub(rows.len())))?;
+    for &(id, owner, handle, owner_present, pages, refs, holds, writers, dropped, reading, cpu_reading, width, height, ctx, window_hold, sync_holds, submit_holds, display_holds, context_holds, lost, invalid, epoch) in rows {
+        writeln!(text, "gpu-core resource={id} owner={owner} handle={handle} owner_present={owner_present} pages={pages} backing_refs={refs} holds={holds} writers={writers} dropped={dropped} reading={reading} cpu_reading={cpu_reading} width={width} height={height} last_ctx={ctx} window_hold={window_hold} sync_holds={sync_holds} submit_holds={submit_holds} display_holds={display_holds} context_holds={context_holds} lost={lost} invalid={invalid} epoch={epoch}")?;
     }
-    Ok(text)
+    Ok(())
 }
 
 /// Notify the device of the requests [`Core::flush`] made available, after the core's lock
