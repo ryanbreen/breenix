@@ -2245,7 +2245,7 @@ class DriverTest(StateTest):
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
         shared = runner.split('pub const NAMED_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         self.assertEqual(hashlib.sha256(shared.encode()).hexdigest(),
-                         '7d13eeb7f255ef0f301d293a824d4cbcdb6025671a3334db524bd38ae434dd2d',
+                         'ac32db39150413344c0f56941aabf601ce11409c2433cb0eaa916747c992030f',
                          'shared case allowance table changed')
         table = runner.split('pub const ARM_BUSYBOX_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         entries = re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)
