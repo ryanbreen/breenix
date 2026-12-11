@@ -135,7 +135,10 @@ fn main() {{
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             subprocess.run(priority + ['cargo', 'run', '--offline', '--quiet', '--manifest-path',
                            str(path / 'app/Cargo.toml'), '--bin', 'check'], check=True,
-                           env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings'))
+                           # This build's own target directory rather than an inherited shared one, and no
+                           # incremental session directory: the build is thrown away with the scratch tree.
+                           env=dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
+                                    CARGO_TARGET_DIR=str(path / 'target'), CARGO_INCREMENTAL='0'))
 
 
 if __name__ == '__main__':

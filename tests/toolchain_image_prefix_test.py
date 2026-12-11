@@ -14,6 +14,19 @@ sys.path.insert(0, str(ROOT / "scripts/metal"))
 from metal_root import require_e2fsprogs
 
 
+def e6_libc_archive():
+    """A System V ar archive whose symbol table names E6's libc marker (toolchain-image install checks it)."""
+    def member(name, body):
+        header = f"{name:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(body):<10}`\n".encode()
+        return header + body + (b"\n" if len(body) % 2 else b"")
+    obj = member("auxv.o/", b"\x7fELF object")
+    names = b"__breenix_init_auxv\0"
+    symtab_size = 4 + 4 + len(names)
+    offset = 8 + 60 + symtab_size + symtab_size % 2
+    symtab = (1).to_bytes(4, "big") + offset.to_bytes(4, "big") + names
+    return b"!<arch>\n" + member("/", symtab) + obj
+
+
 class ToolchainImagePrefixTest(unittest.TestCase):
     def only_declared_paths_differ(self):
         mkfs, debugfs = require_e2fsprogs("mke2fs", "debugfs")
@@ -35,6 +48,7 @@ class ToolchainImagePrefixTest(unittest.TestCase):
                 "opt/breenix-dev/25.2/bin/cc": b"\x7fELF compiler driver",
                 "opt/breenix-dev/25.2/bin/as": b"\x7fELF assembler",
                 "opt/breenix-dev/25.2/bin/ld": b"\x7fELF linker",
+                "opt/breenix-dev/25.2/lib/libc.a": e6_libc_archive(),
                 "usr/share/breenix/toolchain/assembler/sse-exit.link.json": b"link receipt\n",
                 "usr/share/breenix/toolchain/objs/return.o": b"\x7fELF object",
                 "usr/share/breenix/toolchain/return.elf": b"\x7fELF reference",
@@ -69,6 +83,10 @@ class ToolchainImagePrefixTest(unittest.TestCase):
             )
             # Ordinary images get this shared parent from install-ui-references.
             (base / "usr/share/breenix").mkdir()
+            # create_ext2_disk.sh records the seed's checked generation; the bundle is E6 x86-64.
+            generation = base / "usr/lib/breenix/userspace-generation.json"
+            generation.parent.mkdir(parents=True, exist_ok=True)
+            generation.write_text(json.dumps({"arch": "x86_64", "generation": {"name": "e6"}}))
             seed = scratch / "ext2.img"
             subprocess.run([mkfs, "-q", "-t", "ext2", "-F", "-d", str(base), str(seed), "8192"],
                            check=True, capture_output=True)

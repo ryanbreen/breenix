@@ -84,6 +84,11 @@ class RustcImageStageTest(unittest.TestCase):
                   'hosted_link': {'driver': driver.name, 'libc_sha256': digest(libc)},
                   'sysroot': {'files_sha256': files}}
             kd_record = {'ld-breenix.so': digest(loader), 'libc.so': digest(libc)}
+            # The tool target's rlibs and target specs are pinned by the E6 record (45df1f391).
+            e6 = {'files_sha256': {f'sysroot/{p}': h for p, h in files.items()
+                                   if p.startswith('lib/rustlib/x86_64-breenix/')},
+                  'targets': {f'targets/{p.name}': digest(p) for p in targets.iterdir()}}
+            write(root / 'e6/x86_64.json', json.dumps(e6).encode())
             before = image.stat().st_size
             with patch.object(STAGE, 'ROOT', targets):
                 record = STAGE.stage_hosted_toolchain(

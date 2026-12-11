@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,9 +57,17 @@ def root_image_matches_the_ext2_image():
                      hashlib.sha256(b'setid').hexdigest(), '-'),
         }
         actual = {path: tuple(row[1:6] + row[9:11]) for path, row in rows.items()}
-        assert actual == expected, (actual, expected)
+        return actual, expected
 
 
+class RootImage(unittest.TestCase):
+    def test_root_image_matches_the_ext2_image(self):
+        # create-breenfs-root.sh builds mkfs and check; the manifest reader is this check's own.
+        run('cargo', 'build', '--manifest-path', str(ROOT / 'tools/breenfs/Cargo.toml'),
+            '--bin', 'breenfs-extract')
+        actual, expected = root_image_matches_the_ext2_image()
+        self.assertEqual(actual, expected)
 
-def test_root_image_matches_the_ext2_image():
-    root_image_matches_the_ext2_image()
+
+if __name__ == '__main__':
+    unittest.main()
