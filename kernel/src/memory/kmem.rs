@@ -671,8 +671,8 @@ pub fn release_slab_caches() -> bool {
     #[cfg(target_arch = "aarch64")]
     return with_freeze(&KMEM, FreezeKind::Release, |_| {
         super::slab::release_empty();
-        KMEM.shrink(usize::MAX);
-        KMEM.reclaimable() == 0 && super::slab::reclaimable() == 0
+        KMEM.shrink_for_reading();
+        KMEM.reclaimable_for_reading() == 0 && super::slab::reclaimable() == 0
     })
     .unwrap_or(false);
     #[cfg(target_arch = "x86_64")]
