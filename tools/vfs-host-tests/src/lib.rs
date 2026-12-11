@@ -196,6 +196,8 @@ mod write_conformance;
 
 #[path = "../tests/model.rs"]
 mod model;
+#[path = "../tests/metal_flash_journal.rs"]
+mod metal_flash_journal;
 
 mod trait_adapter;
 
