@@ -177,9 +177,17 @@ pub fn launch_each() -> CaseResult {
             if name == "System Check" {
                 // Opening bcheck starts its runner. Observe the result before
                 // closing, since a close during a check truthfully cancels it.
-                t.wait_node("rows", |v| v["rows"].as_array().is_some_and(|rows|
-                    !rows.is_empty() && rows.iter().all(|row|
-                        row["state"] == "done" && row["verdict"] == "pass")))?;
+                // The rows must finish and pass; a row that finished with
+                // another verdict is named at once, not waited out to the
+                // hang watchdog.
+                let tree = t.wait_tree(|tree| tree.root.key == "rows" && tree.root.value["rows"].as_array()
+                    .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| row["state"] == "done")))?;
+                let rows = tree.root.value["rows"].as_array().ok_or("System Check rows missing")?;
+                let failed: Vec<String> = rows.iter().filter(|row| row["verdict"] != "pass")
+                    .map(|row| format!("{}: {}", row["name"], row["verdict"])).collect();
+                if !failed.is_empty() {
+                    return Err(format!("System Check rows did not pass: {}", failed.join(", ")));
+                }
             }
             match outcome {
                 "exit" => t.expect_text("[exited 0]")?,
