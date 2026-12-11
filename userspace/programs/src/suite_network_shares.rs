@@ -43,7 +43,7 @@ static SUITE: Suite = suite("network-shares", "Network shares", &[
         case("mount-list", "List and unmount configured shares", shares_mount_list),
         case("ls-cp", "List and copy files with shell applets", shares_ls_cp),
     ]),
-]).case_limit_ms(30_000);
+]);
 
 fn main() {
     if let Ok(fd) = sysio::fcntl(Fd::STDOUT, sysio::fcntl_cmd::F_DUPFD_CLOEXEC, 3) {

@@ -622,34 +622,22 @@ pub const NAMED_CASE_ALLOWANCES: &[(&str, &str, u64)] = &[
     ("window-manager", "performance/clipboard-latency", 20_000),
     ("window-manager", "liveness/stress-animation", 30_000),
     ("window-manager", "liveness/memory-bounded", 40_000),
-    // GUI plan section 19: scenario and repeated session cleanup allowances.
-    ("ui-testing", "proof/clean-passes", 20_000),
-    ("ui-testing", "proof/fault-off-by-one", 20_000),
+    // GUI plan section 19: scenario and repeated session cleanup allowances. The 17 other
+    // proof/ cases left the manifest in 829d39d8 (docs/gui/plan.md section 17 catalog).
     ("ui-testing", "proof/fault-wrong-color", 20_000),
-    ("ui-testing", "proof/fault-drain-no-render", 20_000),
     ("ui-testing", "proof/fault-stale-pixels", 20_000),
     ("ui-testing", "proof/fault-drop-key", 20_000),
-    ("ui-testing", "proof/fault-misroute", 20_000),
-    ("ui-testing", "proof/fault-chrome-offset", 20_000),
-    ("ui-testing", "proof/fault-keymap-swap", 20_000),
-    ("ui-testing", "proof/fault-lie-bounds", 20_000),
-    ("ui-testing", "proof/fault-lie-text", 20_000),
-    ("ui-testing", "proof/fault-slow-commit", 20_000),
-    ("ui-testing", "proof/fault-wallclock", 20_000),
     ("ui-testing", "proof/fault-hang", 20_000),
-    ("ui-testing", "proof/fault-crash", 20_000),
-    ("ui-testing", "proof/fault-trail", 20_000),
-    ("ui-testing", "proof/fault-lost-disposition", 20_000),
-    ("ui-testing", "proof/fault-real-input", 20_000),
     ("ui-testing", "proof/form-scenario", 20_000),
     ("ui-testing", "proof/menu-scenario", 20_000),
     ("ui-testing", "proof/list-scenario", 20_000),
-    ("ui-testing", "proof/animation-scenario", 20_000),
     ("ui-testing", "proof/wm-focus-scenario", 20_000),
     ("ui-testing", "proof/wm-stack-scenario", 20_000),
-    ("ui-testing", "proof/wm-resize-scenario", 20_000),
-    ("ui-testing", "proof/wm-clipboard-scenario", 20_000),
     ("ui-testing", "sessions/twenty-sessions", 60_000),
+    // Three 4 MiB atomic saves, one per writable SMB share: 8.3-8.7 s on the R240
+    // (20261113T133935Z-metal, 20261115T040604Z-metal) and 9.8-10.2 s on ARM64 QEMU
+    // (20261113T092835Z-qemu, 20261113T092052Z-qemu). Twice the R240 time, rounded up.
+    ("network-shares", "smb/atomic-save", 20_000),
     // Two authenticated logins, host-injected keys and init's respawn delay.
     ("console", "getty/logout-reacquires", 30_000),
     ("console", "getty/independent-sessions", 30_000),
