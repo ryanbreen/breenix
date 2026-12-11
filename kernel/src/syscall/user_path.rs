@@ -83,7 +83,16 @@ pub fn copy_path_inline<'a>(
     }
     let mut bytes = Vec::new();
     bytes.try_reserve(RUN).map_err(|_| ENOMEM)?;
-    bytes.extend_from_slice(&inline[..got]);
+    // SAFETY: the reservation left RUN spare bytes and read_run initialized
+    // got <= RUN bytes in the distinct caller buffer.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            inline.as_ptr(),
+            bytes.spare_capacity_mut().as_mut_ptr().cast::<u8>(),
+            got,
+        );
+        bytes.set_len(got);
+    }
     copy_rest(source, ptr, max, bytes).map(Cow::Owned)
 }
 
