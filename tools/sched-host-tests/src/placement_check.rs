@@ -1,6 +1,8 @@
-//! Fork-child placement (`kernel/src/task/scheduler/placement.rs`, DEV-328(3)).
+//! Fork-child placement (`kernel/src/task/scheduler/placement.rs`, DEV-328(3)),
+//! and where sched_setaffinity's caller stands when the call returns.
 
-use crate::placement::{fork_child, Spot};
+use crate::placement::{fork_child, leave_for_mask, Spot};
+use std::cell::Cell;
 
 /// The parent is the only thread its CPU has to run, as when it forks and then waits:
 /// the child is queued behind it there, and no CPU is interrupted for it, so
@@ -37,4 +39,33 @@ fn fork_child_spreads_from_a_ranked_parent() {
         Spot { cpu: 0, announce: true },
         "a ranked parent kept its fork child behind it"
     );
+}
+
+/// sched_setaffinity pins its caller, running on CPU 1, to CPU 0. The first
+/// switch is refused, as an exception return's is when its run-queue lock is
+/// busy (`check_need_resched_and_switch_arm64` returns to user mode on the old
+/// CPU); the second moves it. The call returns only once the caller runs on a
+/// CPU of its mask, as getcpu right after it observes (time clocks/counter-cpus).
+#[test]
+fn affinity_caller_returns_only_on_a_cpu_of_its_mask() {
+    let cpu = Cell::new(1usize);
+    let refused = Cell::new(1u32);
+    let switches = leave_for_mask(|| 0b1, || cpu.get(), || {
+        if refused.get() == 0 {
+            cpu.set(0);
+        } else {
+            refused.set(refused.get() - 1);
+        }
+    });
+    assert_eq!(cpu.get(), 0, "sched_setaffinity returned with its caller on CPU 1, outside mask 0b1");
+    assert_eq!(switches, 2);
+}
+
+/// Another thread widens the caller's mask to include the CPU it runs on
+/// while it waits to move: the wait ends there, with no further switch.
+#[test]
+fn affinity_caller_stops_moving_once_its_mask_allows_its_cpu() {
+    let mask = Cell::new(0b1u64);
+    let switches = leave_for_mask(|| mask.get(), || 1, || mask.set(0b11));
+    assert_eq!(switches, 1);
 }

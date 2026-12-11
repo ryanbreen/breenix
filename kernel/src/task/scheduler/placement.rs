@@ -42,3 +42,22 @@ pub(crate) fn fork_child(
         Spot { cpu: least_loaded(), announce: true }
     }
 }
+
+/// The caller of sched_setaffinity after its pin is set: `mask` reads the
+/// CPUs it may run on now, `here` the CPU it runs on, and `switch_out` asks
+/// the scheduler to switch it out. Returns the switches asked for.
+///
+/// One request, carried out at the syscall's exit.
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) fn leave_for_mask(
+    mut mask: impl FnMut() -> u64,
+    mut here: impl FnMut() -> usize,
+    mut switch_out: impl FnMut(),
+) -> u32 {
+    if mask() & (1 << here()) == 0 {
+        switch_out();
+        1
+    } else {
+        0
+    }
+}
