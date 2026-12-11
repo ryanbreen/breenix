@@ -4065,6 +4065,17 @@
    "reason": "Heap::hold inserts the remaining free fragments into the arena's in-place index. The held portion goes back via release_hold or is recommitted and later freed; it creates no heap metadata."
   },
   {
+   "file": "kernel/src/memory/heap_index.rs",
+   "owner": "E1-12",
+   "error": "Return None when the free block and the held blocks beside it cannot be held as one.",
+   "rollback": "Check the blocks' adjacency and the remainders before unlinking the free block.",
+   "functions": [
+    "Heap::hold_joined"
+   ],
+   "status": "converted",
+   "reason": "Heap::hold_joined rewrites the joined held block's header and inserts the free remainders into the arena's in-place index. The held block goes back via release_hold after a recommit maps it; it creates no heap metadata."
+  },
+  {
    "file": "kernel/src/memory/kernel_stack.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
