@@ -24,6 +24,11 @@ Host checks never boot a machine or reach another host. The runner puts a guard 
 first on PATH whose qemu-system-*, prlctl, vmrun, ssh, scp, sftp, gh, open, osascript and
 vigil-cli refuse to run (QEMU's --version still answers) and logs each refusal to
 guard.log in the results directory. A check that needs one of them is not a host check.
+
+The one exception is the qemu-images group: checks that run a few instructions of boot code
+as a bare-metal image on QEMU TCG, with no OS, disk or network. A run includes that group
+only when --group or --check names it, and only its checks may start the QEMU binary they
+declare; every other guarded command still refuses them.
 """
 from __future__ import annotations
 
@@ -59,6 +64,7 @@ GROUPS = {
     "python-userland": "Python tests in userland/",
     "python-sdk": "Python tests in sdk/tests",
     "python-tools": "Python fixture harnesses under tools/",
+    "qemu-images": "Bare-metal test images run on QEMU TCG (no OS, disk or network); run only when named",
     "shell-tests": "Shell checks in tests/",
     "rust-root-tests": "Integration targets declared in the root Cargo.toml",
     "rust-root-units": "Unit and integration tests of the root workspace's other members",
@@ -200,6 +206,21 @@ EXCLUDED = {
     "libs/libc/libc-test": "the vendored rust-lang libc crate's binding test against the host's C headers; tests macOS's C library, not Breenix's",
 }
 
+# Groups a run includes only when --group or --check names them.
+OPT_IN_GROUPS = {"qemu-images"}
+
+# Python checks that run a bare-metal image on QEMU TCG, with the QEMU binary each may start.
+QEMU_IMAGE_CHECKS = {
+    "tests/arm64_el2_handoff_test.py": ("qemu-system-aarch64",),
+}
+
+# The launchers and helpers scripts/build-host-test-tools.sh builds, and the checks that run them.
+HOST_TEST_TOOLS = "inputs:host-test-tools"
+HOST_TEST_TOOL_USERS = {
+    "tests/effort_target_guard_test.py", "tests/metal_console_test.py",
+    "tests/metal_tools_test.py", "tests/x86_qemu_policy_test.py",
+}
+
 TOOLCHAIN_DRIVER = "toolchain/tests/host-check.py"
 TOOLCHAIN_INPUT_CHECKS = {
     "tests/bld_allocation_budget.py", "tests/e6_abi_test.py", "tests/e6_runtime_test.py",
@@ -233,6 +254,7 @@ class Check:
     counted: bool = True
     note: str = ""
     required_files: tuple[str, ...] = ()
+    guard_allow: tuple[str, ...] = ()
 
     def command(self):
         prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in sorted(self.env.items()))
@@ -310,10 +332,17 @@ def python_check(root, group, path, timeout=900):
         "tests/arm64_breenfs_boot_stack_test.py": "cargo:kernel-arm64",
         "tests/arm64_breenfs_point_lookup_test.py": "cargo:kernel-arm64",
         "tests/arm64_copy_loop_alignment_test.py": "cargo:kernel-arm64",
+        # Each builds tools/breenfs binaries in that crate's own target directory.
+        "tests/breenfs_corrupt_fixture_test.py": "cargo:tools/breenfs",
+        "tests/breenfs_root_image_test.py": "cargo:tools/breenfs",
         "tests/i6300esb_mmio_test.py": "cargo:kernel-arm64",
         "tests/rust_link_suite_test.py": "cargo:toolchain",
     }.get(rel)
-    return Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=timeout, lock=lock, note=kind)
+    after = [HOST_TEST_TOOLS] if rel in HOST_TEST_TOOL_USERS else []
+    if rel in QEMU_IMAGE_CHECKS:
+        group = "qemu-images"
+    return Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=timeout, lock=lock, after=after, note=kind,
+                 guard_allow=QEMU_IMAGE_CHECKS.get(rel, ()))
 
 
 def _python_group(root, group, paths, exclusions):
@@ -407,6 +436,11 @@ def discover(root=ROOT):
                         argv=["python3", TOOLCHAIN_DRIVER, "arm64-test-programs"], timeout=3600,
                         lock="inputs", after=["inputs:rust-fork-verify"],
                         note="simple_exit.elf and hello_time.elf, which ARM64 boot_tests kernels include"))
+    # The root test build already makes the debug launchers; this adds xtask, the run
+    # inspector CLI and the console hash helper the policy and metal checks run.
+    checks.append(Check(id=HOST_TEST_TOOLS, group="inputs", argv=["bash", "scripts/build-host-test-tools.sh"],
+                        timeout=2400, lock="cargo:root", after=["rust-root-tests:build-all-targets"],
+                        note="the retired launchers, xtask, breenix-runs and sha512-crypt"))
 
     # python
     tests_py = [p for p in sorted((root / "tests").glob("*.py"))]
@@ -596,7 +630,8 @@ def uncovered_features(root=ROOT):
 
 
 def select(checks, groups=(), ids=(), failed_only=False, results=None, with_deps=False):
-    chosen = [c for c in checks if (not groups or c.group in groups) and (not ids or c.id in ids)]
+    chosen = [c for c in checks if (not groups or c.group in groups) and (not ids or c.id in ids)
+              and (groups or ids or c.group not in OPT_IN_GROUPS)]
     if failed_only:
         records = load_records(results) if results else {}
         chosen = [c for c in chosen if c.counted and records.get(c.id, {}).get("status") not in ("pass",)]
@@ -770,6 +805,18 @@ def run_one(check, root, results, env):
     child_env = dict(env, **check.env, HOST_CHECK_ID=check.id)
     if "CARGO_TARGET_DIR" in check.env:
         child_env["CARGO_TARGET_DIR"] = str((Path(root) / check.env["CARGO_TARGET_DIR"]).resolve())
+    if check.guard_allow:
+        # Ahead of the guard on PATH: the binaries this check declares in guard_allow.
+        allowed = (Path(results) / "allow-bin" / _safe(check.id)).resolve()
+        allowed.mkdir(parents=True, exist_ok=True)
+        for name in check.guard_allow:
+            real = shutil.which(name, path=env.get("HOST_CHECKS_PATH", ""))
+            link = allowed / name
+            if link.is_symlink():
+                link.unlink()
+            if real:
+                link.symlink_to(real)
+        child_env["PATH"] = f"{allowed}:{child_env['PATH']}"
     started = time.time()
     timed_out = False
     leftovers = False

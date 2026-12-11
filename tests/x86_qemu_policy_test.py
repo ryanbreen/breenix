@@ -14,7 +14,7 @@ class X86QemuPolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         defaults = (
-            'target/release/qemu-uefi', 'target/release/qemu-bios',
+            'target/debug/qemu-uefi', 'target/debug/qemu-bios',
             'target/debug/xtask', 'tools/breenix-runs/.build/debug/breenix-runs',
         )
         if not all((ROOT / path).is_file() for path in defaults):
@@ -58,7 +58,7 @@ class X86QemuPolicyTests(unittest.TestCase):
         commands += [('GDBSession.start', ['python3', '-c', controller,
                      str(ROOT / 'tools/gdb-chat/scripts')])]
         commands += [('scripts/test_timer_preemption.exp', ['expect', str(ROOT / 'scripts/test_timer_preemption.exp')])]
-        binaries = Path(os.environ.get('BREENIX_POLICY_BIN_DIR', str(ROOT / 'target/release')))
+        binaries = Path(os.environ.get('BREENIX_POLICY_BIN_DIR', str(ROOT / 'target/debug')))
         commands += [(name, [self.require_binary(binaries / name)]) for name in ('qemu-uefi', 'qemu-bios')]
         xtask = Path(os.environ.get('BREENIX_POLICY_XTASK', str(ROOT / 'target/debug/xtask')))
         commands += [('xtask ' + ' '.join(args), [self.require_binary(xtask), *args]) for args in (
