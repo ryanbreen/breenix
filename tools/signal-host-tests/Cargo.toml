@@ -1,0 +1,18 @@
+[package]
+name = "signal-host-tests"
+version = "0.1.0"
+edition = "2021"
+
+# Host model of a row's signal state. It compiles kernel/src/signal/constants.rs
+# and types.rs unchanged, with stand-ins for the kernel items types.rs names
+# (the handler-table slab, the POSIX timers, the clock), and drives
+# SignalState's generation, mask and return-hint rules.
+# Run: cargo test --manifest-path tools/signal-host-tests/Cargo.toml
+
+[workspace]
+
+[dependencies]
+spin = "0.9.8"
+
+[lib]
+doctest = false

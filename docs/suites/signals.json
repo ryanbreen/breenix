@@ -137,6 +137,10 @@
           "title": "Unblocking two pending signals delivers both"
         },
         {
+          "id": "default-ignored-unblocked",
+          "title": "SIGCONT and SIGCHLD left at their default actions, pending while blocked, are discarded once unblocked and the process runs on"
+        },
+        {
           "id": "per-thread",
           "title": "pthread_sigmask in one thread leaves another thread's mask alone"
         },

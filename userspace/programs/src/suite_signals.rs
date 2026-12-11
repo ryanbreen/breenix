@@ -1447,6 +1447,35 @@ fn mask_unblock_all() -> CaseResult {
         &format!("after unblocking both, SIGUSR1 ran {} and SIGUSR2 {} times, expected once each", count(SIGUSR1), count(SIGUSR2)))
 }
 
+/// A signal whose default action ignores it stays pending while blocked
+/// (POSIX 2.4.1), and once unblocked is delivered, which has no effect. The
+/// kernel used to keep it pending after the unblock while its return-to-user
+/// hint stayed set, so each return to user mode went back to deliver it and
+/// the process ran no user code again (utilities process-utils/timeout-forward: the
+/// SIGCONT `timeout` forwards after SIGTERM). Run in a child, which the
+/// bounded wait then reports.
+fn mask_default_ignored_unblocked() -> CaseResult {
+    in_child(|| {
+        let both = bit(SIGCONT) | bit(SIGCHLD);
+        setmask(!0)?;
+        for sig in [SIGCONT, SIGCHLD] {
+            ok(&format!("raise({})", name(sig)), raise(sig))?;
+        }
+        let set = pending()?;
+        if set & both != both {
+            return Err(format!("sigpending reports {set:#x} while blocked, expected SIGCONT and SIGCHLD"));
+        }
+        unblock(bit(SIGCONT))?;
+        setmask(0)?;
+        let _ = pid();
+        let set = pending()?;
+        if set != 0 {
+            return Err(format!("sigpending reports {set:#x} once SIGCONT and SIGCHLD were unblocked, expected none"));
+        }
+        Ok(())
+    })
+}
+
 static THREAD_TID: AtomicI32 = AtomicI32::new(0);
 
 fn join<T>(handle: std::thread::JoinHandle<Result<T, String>>) -> Result<T, CaseError> {
@@ -4127,6 +4156,7 @@ static SUITE: Suite = suite(
             case("unblockable", "SIGKILL and SIGSTOP cannot be blocked and still kill and stop", mask_unblockable),
             case("sigpending", "sigpending reports exactly the blocked signals that are pending", mask_sigpending),
             case("unblock-all", "Unblocking two pending signals delivers both", mask_unblock_all),
+            case("default-ignored-unblocked", "SIGCONT and SIGCHLD left at their default actions, pending while blocked, are discarded once unblocked and the process runs on", mask_default_ignored_unblocked),
             case("per-thread", "pthread_sigmask in one thread leaves another thread's mask alone", mask_per_thread),
             case("thread-inherits", "A new thread starts with its creator's signal mask", mask_thread_inherits),
             case("process-directed", "A signal sent to the process is delivered to a thread that does not block it", mask_process_directed),
