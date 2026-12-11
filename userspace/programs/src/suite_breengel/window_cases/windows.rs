@@ -1055,10 +1055,22 @@ fn windows_capture_across_destroy() -> CaseResult {
     let mut sites = [(); 2].map(|_| vec![0xA5u8; 1 << 16]);
     let mut slabs = [(); 2].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut moved = String::with_capacity(160);
+    // The copy-on-write copies this process and the runner that forked it take, read
+    // inside the MemFree reads (`measurer_copies`): the runner redraws its strip at 66 ms
+    // intervals while it waits for the case (libbreenix suite `FRAME_MS`), and its first
+    // redraw after the fork copies each page it writes that the two still share, which
+    // can fall in the rounds (sweep 1 at 3b3cd6554: 136 kB fewer free, 34 of 34 moved
+    // pages at the copy site). The paths and the buffer are made, and read through once,
+    // before the baseline.
+    // claim-lint:ok: tests/breengel_capture_copies_test.py the_recorded_run_passes.
+    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
+    let mut status = vec![0xA5u8; 4096];
+    let _ = measurer_copies(&status_paths, &mut status);
     let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
     let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
     let _ = mem_free_kb();
     let free_before = mem_free_kb().cite("17.3")?;
+    let copies_before = measurer_copies(&status_paths, &mut status).cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
     for r in 0..20 {
         outcome_of_rounds = round(r);
@@ -1066,6 +1078,7 @@ fn windows_capture_across_destroy() -> CaseResult {
             break;
         }
     }
+    let copies_after = measurer_copies(&status_paths, &mut status).cite("17.3")?;
     let free_after = mem_free_kb().cite("17.3")?;
     let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
     let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
@@ -1074,14 +1087,34 @@ fn windows_capture_across_destroy() -> CaseResult {
     let _ = reader.join();
     outcome_of_rounds?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
-    if free_after + 64 < free_before {
+    let copied = copies_held(copies_after - copies_before, &sites[0][..sites_before], &sites[1][..sites_after]);
+    let freed = rounds_freed(free_before, free_after, copied);
+    if !freed {
         note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
         note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
     }
-    ensure(free_after + 64 >= free_before, "17.3", format!(
-        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free (first moved:{moved}); the buffers \
-         are freed when the copy ends", free_before.saturating_sub(free_after)))?;
+    ensure(freed, "17.3", format!(
+        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free, {copied} pages of them copies the \
+         case and its runner took (first moved:{moved}); the buffers are freed when the copy ends",
+        free_before.saturating_sub(free_after)))?;
     capture_across_resize()
+}
+
+/// Whether the capture rounds gave back what they took: MemFree fell from `free_before`
+/// to `free_after` (kB) by at most 64 kB beyond `copied` pages, the copy-on-write copies
+/// the measuring processes took in the rounds (`copies_held`).
+fn rounds_freed(free_before: u64, free_after: u64, copied: i64) -> bool {
+    free_after as i64 + 64 + 4 * copied >= free_before as i64
+}
+
+/// The copy-on-write copies an interval may lose MemFree to: `copies`, those this
+/// process and its runner counted inside it (`measurer_copies`), no more than the frames
+/// the copy site (`cow_site`) gained between the frames reports `before` and `after`
+/// around it, so each one is a copy's frame still held. A frame elsewhere earns nothing.
+/// claim-lint:ok: tests/breengel_capture_copies_test.py copies_whose_frames_went_back_earn_nothing.
+fn copies_held(copies: i64, before: &[u8], after: &[u8]) -> i64 {
+    let at = |report: &[u8]| frame_sites(report).iter().filter(|(site, _)| cow_site(site)).map(|(_, pages)| pages).sum::<i64>();
+    copies.min(at(after) - at(before)).max(0)
 }
 
 /// A capture with a tree destination, paused half way by `capture-stall`, while its window is
