@@ -104,7 +104,7 @@ class WindowLifetimes(unittest.TestCase):
         drain = churn[churn.index('    let drain ='):churn.index('    drain()?;')]
         fixture = fixture.replace('// B12_DRAIN', drain)
         entry_points = '\n'.join(item(native, m) for m in ('    pub fn ctx_create(', '    pub fn ctx_destroy(', '    pub fn resource_create(',
-            '    pub fn attach_backing(', '    pub fn resource_unref(', '    pub(crate) fn try_ownership_census('))
+            '    pub fn attach_backing(', '    pub fn resource_unref(', '    pub(crate) fn write_ownership_census('))
         with tempfile.TemporaryDirectory(prefix='gt710-lifetime-') as tmp:
             p = Path(tmp)
             resource = native.replace('#[path = "present.rs"]', f'#[path = "{ROOT / "kernel/src/gpu/gk208/present.rs"}"]')

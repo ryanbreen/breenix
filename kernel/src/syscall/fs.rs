@@ -2168,10 +2168,6 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
         Ok(c) => c,
         Err(errno) => return SyscallResult::Err(errno.unsigned_abs() as u64),
     };
-    let content = match alloc::sync::Arc::try_new(content) {
-        Ok(content) => content,
-        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
-    };
 
     let fd_kind = FdKind::ProcfsFile {
         mode: match attrs {

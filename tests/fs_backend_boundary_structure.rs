@@ -449,8 +449,6 @@ fn no_ext2_error_strings_above_ext2() {
         ("gpu/mod.rs", "submit_stream", "native crossing allocation"),
         ("drivers/virtio/block_mmio.rs", "test_invalid_sector", "Sector out of range"),
         ("gpu/gk208/gr/channel.rs", "issue_words", "GR control stream not consumed; backing retained"),
-        // The census's own text-allocation failure, kept apart from registry errors (#3354).
-        ("gpu/gk208/resource.rs", "try_ownership_census", "native ownership census allocation"),
     ];
 
     fn error_value(expr: &syn::Expr) -> bool {

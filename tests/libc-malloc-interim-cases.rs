@@ -308,3 +308,99 @@ fn f9_cross_thread_frees_preserve_contents_and_alignment() {
     unsafe { __breenix_malloc_release_cached() };
     assert!(MAPPINGS.lock().unwrap().is_empty());
 }
+
+/// The pages a block of `len` bytes at `p` covers, its 16-byte header included.
+fn block_pages(p: *mut u8, len: usize, pages: &mut std::collections::BTreeSet<usize>) {
+    pages.extend((p.addr() - 16) / 4096..=(p.addr() + len - 1) / 4096);
+}
+
+/// One breengel capture round's decode of its 256x256 RGB input, as libimg runs it: the
+/// file (3869 bytes), its IDAT data (3800), and the decoded rows, which the inflater
+/// grows by realloc from 4096 bytes, doubling, to 196,864 (`Inflater::byte`); the rows
+/// go first, then the data, then the file. Adds the pages the blocks covered.
+unsafe fn decode_round(pages: &mut std::collections::BTreeSet<usize>) {
+    use stdlib::malloc::*;
+    let file = malloc(3869);
+    file.write_bytes(1, 3869);
+    block_pages(file, 3869, pages);
+    let data = malloc(3800);
+    data.write_bytes(2, 3800);
+    block_pages(data, 3800, pages);
+    let mut len = 4096;
+    let mut rows = malloc(len);
+    rows.write_bytes(3, len);
+    block_pages(rows, len, pages);
+    while len < 196_864 {
+        let next = (2 * len).min(196_864);
+        rows = realloc(rows, next);
+        assert!(!rows.is_null());
+        rows.add(len).write_bytes(3, next - len);
+        len = next;
+        block_pages(rows, len, pages);
+    }
+    free(rows);
+    free(data);
+    free(file);
+}
+
+/// The pages three measured decode rounds cover that three warm-up rounds did not, with
+/// a 4096-byte block (the case's status buffer) taken before the warm-up or between
+/// the warm-up and the measured rounds, on a fresh thread over a 4096-byte class whose
+/// arena holds live blocks of another thread at `held` slots.
+fn new_pages_in_measured_rounds(held: &'static [usize], between: bool) -> usize {
+    use stdlib::malloc::*;
+    // The live blocks a runner left in the class when it forked the case.
+    let runner = std::thread::spawn(move || unsafe {
+        let blocks: Vec<usize> = (0..64).map(|_| malloc(4096).expose_provenance()).collect();
+        let mut order = blocks.clone();
+        order.sort();
+        for &block in &blocks {
+            let slot = order.iter().position(|&b| b == block).unwrap();
+            if !held.contains(&slot) {
+                free(std::ptr::with_exposed_provenance_mut(block));
+            }
+        }
+        held.iter().map(|&slot| order[slot]).collect::<Vec<usize>>()
+    }).join().unwrap();
+    let new = std::thread::spawn(move || unsafe {
+        let mut warm = std::collections::BTreeSet::new();
+        let mut measured = std::collections::BTreeSet::new();
+        let status_first = if between { None } else { Some(malloc(4096)) };
+        for _ in 0..3 {
+            decode_round(&mut warm);
+        }
+        let status = status_first.unwrap_or_else(|| malloc(4096));
+        for _ in 0..3 {
+            decode_round(&mut measured);
+        }
+        free(status);
+        measured.difference(&warm).count()
+    }).join().unwrap();
+    // Freed on a thread of their own, whose exit returns its cache, so the release
+    // leaves no mapping for the next check.
+    std::thread::spawn(move || unsafe {
+        for block in runner {
+            free(std::ptr::with_exposed_provenance_mut(block));
+        }
+    }).join().unwrap();
+    unsafe { __breenix_malloc_release_cached() };
+    assert!(MAPPINGS.lock().unwrap().is_empty());
+    new
+}
+
+/// breengel windows/capture-across-destroy on the R240 at 8090eef3c: 212 kB fewer free
+/// after the rounds, the case's own 53 copies. The case took its 4096-byte status buffer
+/// after its warm-up rounds; this shows, with libc's allocator, that a block taken
+/// between identical rounds moves their decode's 48-slot growth run onto pages the
+/// earlier rounds did not cover (48 or more), and that the same block taken before them moves
+/// nothing.
+/// claim-lint:ok: the assertions below, run by tests/libc_malloc_interim_host.py.
+#[test]
+fn a_block_taken_between_identical_rounds_moves_their_growth_onto_new_pages() {
+    // A runner block 48 slots past the warm-up's run start: the run fits beside it until
+    // the status buffer takes the slot the run began at.
+    let moved = new_pages_in_measured_rounds(&[50], true);
+    assert!(moved >= 48, "the run moved onto {moved} new pages");
+    assert_eq!(new_pages_in_measured_rounds(&[50], false), 0);
+    assert_eq!(new_pages_in_measured_rounds(&[], false), 0);
+}

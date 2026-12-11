@@ -173,7 +173,11 @@ fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     if let Some(shared) = CACHE_ALIAS.with(|alias| alias.get()) {
         return std::ptr::with_exposed_provenance(shared);
     }
-    CACHE.with(|cache| &raw const cache.0)
+    // A thread's cache closes in its TLS destructor, and a contended central lock there
+    // looks the cache up again (`Guard::acquire`). Host TLS is gone by then, where
+    // libc's thread pointer still reaches the descriptor; the call then registers as
+    // a thread with no cache, which `Guard::acquire` also handles.
+    CACHE.try_with(|cache| &raw const cache.0).unwrap_or(std::ptr::null())
 }
 const MAP_ANONYMOUS: i32 = 1;
 const MAP_PRIVATE: i32 = 2;

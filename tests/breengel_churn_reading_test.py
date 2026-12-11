@@ -148,7 +148,7 @@ names = ["windows_churn", "frame_sites", "moved_sites"]
 names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "moved_slabs", "slab_stamps",
                       "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
-                      "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies",
+                      "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies", "status_row",
                       "measurer_copies", "moved_note", "note_moved", "reclaim_settled"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
@@ -221,6 +221,9 @@ thread_local! {
     static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The VALUE records the case made, by name, in order.
     static VALUES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// kB of VmSize past the case's own mappings: libc arenas the scenario maps, and window
+    /// memory the cycles keep charged.
+    static VM_EXTRA: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Record one thing the case read of memory.
@@ -317,6 +320,7 @@ struct Scenario {
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
     teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
     copies_kept: i64, copies_counted: i64, copy_at_release: u32, reclaiming: u32,
+    arena_at_first_release: bool, arena_at_first_value: bool, vm_kept_by_cycles: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -328,6 +332,7 @@ impl Scenario {
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
         teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
         copies_kept: 0, copies_counted: 0, copy_at_release: u32::MAX, reclaiming: 0,
+        arena_at_first_release: false, arena_at_first_value: false, vm_kept_by_cycles: false,
     };
 }
 
@@ -390,6 +395,11 @@ fn want_ok(ret: i64, section: &str, what: &str) -> Result<i64, CaseError> {
 /// A VALUE record, as libbreenix::suite::value records it: its name, kept in order.
 fn value(name: &str, _v: i64, _unit: &str, _range: Option<(i64, i64)>) {
     let tracking = TRACKING.with(|t| t.replace(false));
+    // `arena_at_first_value`: the first record's formatting finds its size class with no
+    // free slot, and libc maps an arena it then keeps as the class's empty one.
+    if SCENARIO.with(|s| s.get()).arena_at_first_value && VALUES.with(|v| v.borrow().is_empty()) {
+        VM_EXTRA.with(|v| v.set(v.get() + 256));
+    }
     VALUES.with(|v| v.borrow_mut().push(name.to_string()));
     TRACKING.with(|t| t.set(tracking));
 }
@@ -407,6 +417,11 @@ mod libbreenix {
         pub fn release_caches() -> Result<u64, String> {
             let call = super::super::RELEASES.with(|c| { let n = c.get(); c.set(n + 1); n });
             let scenario = super::super::SCENARIO.with(|s| s.get());
+            // `arena_at_first_release`: the case's first op 6, its first sample point's,
+            // allocates from a size class with no free slot, and libc maps an arena it keeps.
+            if scenario.arena_at_first_release && call == 0 {
+                super::super::VM_EXTRA.with(|v| v.set(v.get() + 256));
+            }
             if call < scenario.eagain_calls || call == scenario.eagain_once_at {
                 super::super::observe(String::from("op 6 EAGAIN"));
                 return Err(String::from("EAGAIN"));
@@ -447,7 +462,10 @@ fn counter(name: &str) -> Result<u64, String> {
     assert_eq!(name, "window_buffer_allocs");
     Ok(BUFFER_ALLOCS.with(|c| c.get()))
 }
-fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
+/// VmSize, VmHeap and VmStack in kB, as `vm_parts` reads them from the case's status.
+fn vm_parts() -> Result<[u64; 3], String> {
+    Ok([(1 << 20) + VM_EXTRA.with(|v| v.get()), 1024, 132])
+}
 /// A file of the stand-in's procfs at `path`, read into `buf`: the case process's own
 /// status (`/proc/self/status`, 5 copies of its own) and its runner's
 /// (`/proc/<parent pid>/status`, 2 plus the scenario's counted copies), each with its
@@ -617,6 +635,10 @@ impl W {
         if n == 60 && s.leak_once {
             leak_one(1);
         }
+        // `vm_kept_by_cycles`: one measured cycle's window memory stays charged.
+        if n == 60 && s.vm_kept_by_cycles {
+            VM_EXTRA.with(|v| v.set(v.get() + 64));
+        }
         // 63 of the 192-byte class's baseline objects freed, three full slabs given back.
         if (n == 60 && s.free_baseline) || (n == 85 && s.free_baseline_late) {
             LIVE.with(|c| { let mut v = c.get(); v[1] -= 63; c.set(v) });
@@ -685,6 +707,7 @@ fn run(s: Scenario) -> CaseResult {
     TORN_COPIES.with(|c| c.set(0));
     OBSERVED.with(|o| o.borrow_mut().clear());
     VALUES.with(|v| v.borrow_mut().clear());
+    VM_EXTRA.with(|v| v.set(0));
     // A `slab_return_before_report` slab is held from the start.
     if s.slab_return_before_report {
         SLABS.with(|c| c.set([0, 1, 0, 0]));
@@ -1152,6 +1175,31 @@ fn objects_kept_after_the_end_stamp_fail() {
     };
     assert!(LIVE.with(|c| c.get())[2] == 50 && SLABS.with(|c| c.get())[2] == 3, "the class kept 50 objects in 3 slabs");
     assert!(msg.contains("slab_256 +50"), "the failure report does not name the class: {msg}");
+}
+
+/// #3709: VmSize moved once on ARM64 with no window left behind. The case's own reading
+/// paths allocate, and libc maps an arena for a size class with no free slot and keeps
+/// one empty arena per class (libs/libbreenix-libc alloc_cache `keep_or_retire`), so a
+/// path first run between VmSize's two reads can grow VmSize by an arena. The first
+/// sample point's op 6 and the first VALUE record each did, after the baseline. VmSize is
+/// now read after the warm-up point and before any record, and both scenarios pass.
+#[test]
+fn an_arena_a_reading_path_maps_on_its_first_run_moves_no_vmsize() {
+    for s in [Scenario { arena_at_first_release: true, ..Scenario::CLEAN },
+              Scenario { arena_at_first_value: true, ..Scenario::CLEAN }] {
+        if let Err(e) = run(s) {
+            panic!("an arena the case's first reading or record mapped failed the case: {e:?}");
+        }
+        assert_eq!(VM_EXTRA.with(|v| v.get()), 256, "the scenario mapped no arena");
+    }
+}
+
+/// The control: window memory one measured cycle keeps charged still fails the VmSize check.
+#[test]
+fn window_memory_the_cycles_keep_fails_vmsize() {
+    let s = Scenario { vm_kept_by_cycles: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else { panic!("64 kB of window memory kept by the cycles passed the case") };
+    assert!(msg.contains("VmSize differs"), "the failure does not name VmSize: {msg}");
 }
 '''
 

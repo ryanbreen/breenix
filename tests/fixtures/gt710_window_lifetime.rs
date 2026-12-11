@@ -442,9 +442,10 @@ fn end_gpu_owner(){with_core(|c|c.reclaim(7));space_of(7).unwrap().write().vmas.
 fn counts()->(usize,usize){(CONTEXT_DROPS.with(Cell::get),RESOURCE_DROPS.with(Cell::get))}
 fn drain_receipts(){CLOCK.with(|c|c.set(COMPLETE_AT.with(Cell::get)));advance_device();}
 fn stop_peer(){PROCESS.with(|p|p.borrow_mut().rows.get_mut(&9).unwrap().terminated=true);}
+fn native_census()->String{let mut text=String::new();gk208::resource::write_ownership_census(&mut text).unwrap();text}
 #[test]
 fn last_thread_exit_and_kill_hooks_clean_handles_once(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     let (_,front,tree)=add_window(1,None);
     // First thread exits with a live peer: neither windows nor GPU handles end.
     window::thread_exit(7);
@@ -458,11 +459,11 @@ fn last_thread_exit_and_kill_hooks_clean_handles_once(){
     assert!(front.upgrade().is_none() && tree.upgrade().is_none());
     assert!(window::REGISTRY.lock().windows.is_empty());
     assert!(with_core(|c|c.procs.is_empty()&&c.resources.is_empty()&&c.contexts.is_empty()).unwrap());
-    drain_receipts();assert_eq!(usage(7),0);assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    drain_receipts();assert_eq!(usage(7),0);assert_eq!(native_census(),baseline);
 }
 #[test]
 fn exec_creates_no_remnant_and_new_image_has_independent_accounting(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     let (_,front,tree)=add_window(1,Some(8));
     // Exec commits its new address space before these production cleanup hooks.
     let old_space=space_of(7).unwrap();
@@ -479,11 +480,11 @@ fn exec_creates_no_remnant_and_new_image_has_independent_accounting(){
     drain_receipts();assert_eq!(old_limits.gpu_bytes.load(Ordering::Acquire),0);
     assert_eq!(usage(7),32_768,"old receipts must not debit the new incarnation");
     drop(target);targets::release_context(7);end_gpu_owner();drain_receipts();
-    assert_eq!(usage(7),0);assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    assert_eq!(usage(7),0);assert_eq!(native_census(),baseline);
 }
 #[test]
 fn sixteen_remnants_keep_only_published_front_and_release_all_charges(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     let mut weak:Vec<_>=(1..=16).map(|id|add_window(id,Some(8))).collect();
     stop_peer();window::row_exit(process::ProcessId::new(7));end_gpu_owner();drain_receipts();
     // A new owner incarnation reaches the per-holder remnant cap without
@@ -504,24 +505,24 @@ fn sixteen_remnants_keep_only_published_front_and_release_all_charges(){
     let holder=window::Caller{tgid:8};
     for id in 1..=16 {window::ops::release_remnant(&holder,id).unwrap();}
     assert_eq!(usage(8),0);assert_eq!(counts(),(2,51));
-    drain_receipts();assert_eq!(usage(7),0);assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    drain_receipts();assert_eq!(usage(7),0);assert_eq!(native_census(),baseline);
     assert!(weak.iter().all(|(_,f,t)|f.upgrade().is_none()&&t.upgrade().is_none()));
 }
 #[test]
 fn holder_exit_releases_retained_targets(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();add_window(1,Some(8));stop_peer();
+    let baseline=native_census();add_window(1,Some(8));stop_peer();
     window::thread_exit(7);end_gpu_owner();drain_receipts();
     assert_eq!(window::REGISTRY.lock().remnants.len(),1);
     window::ops::group_gone(8,true);
     assert!(window::REGISTRY.lock().remnants.is_empty());drain_receipts();
-    assert_eq!(usage(8),0);assert_eq!(usage(7),0);assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    assert_eq!(usage(8),0);assert_eq!(usage(7),0);assert_eq!(native_census(),baseline);
 }
 #[test]
 fn hundred_native_window_destroys_use_b12_bounded_wait(){
     // Match the suite's warmup before taking its baseline: the process's
     // reusable private context survives window churn.
     let warm=Target::new(7,128,64);drop(warm);drain_receipts();
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     COMPLETE_AT.with(|t|t.set(50));
     let quota=with_core(|c|c.create_proc(7).unwrap().quota.clone()).unwrap();
     let gpu_baseline=gpu_checks::counters().unwrap();
@@ -539,7 +540,7 @@ fn hundred_native_window_destroys_use_b12_bounded_wait(){
     b12_drain(gpu_baseline).unwrap();
     assert_eq!(now_ms(),50,"must poll real delayed receipts through the shared B12 loop");
     assert_eq!(usage(7),0);assert_eq!(quota.resource_bytes(),0);
-    assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    assert_eq!(native_census(),baseline);
     targets::release_context(7);end_gpu_owner();
 }
 #[test]
@@ -555,12 +556,12 @@ fn b12_timeout_does_not_forge_completion_or_drop_charge(){
 
 #[test]
 fn native_device_holds_outlive_window_and_unref_receipt(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     let target=Target::new(7,128,64);let id=target.resource();
     let hold=gk208::ce::with_resources(|r,_,_|r.hold(id)).unwrap();
     drop(target);drain_receipts();
     assert_eq!(usage(7),32_768,"native queued access must keep backing after the core unref receipt");
-    let held=gk208::resource::try_ownership_census().unwrap();
+    let held=native_census();
     assert!(held.contains("entries=1"));assert!(held.contains("device_refs=2"));
     assert!(held.contains("backing_refs=1"));assert!(held.contains("dropped=true"));
     drop(hold);
@@ -568,12 +569,12 @@ fn native_device_holds_outlive_window_and_unref_receipt(){
     gk208::ce::with_resources(|r,a,io|r.reclaim(a,io)).unwrap();
     assert_eq!(usage(7),0);
     targets::release_context(7);end_gpu_owner();drain_receipts();
-    assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    assert_eq!(native_census(),baseline);
 }
 
 #[test]
 fn owner_exit_retires_front_after_capture_ends_before_normal_replay_completion(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     let (id,front,tree)=add_window_sized(1,None,240,160);
     let backing=with_core(|c|c.resources[&id].backing.clone()).unwrap();
     assert_eq!(backing.count(),38);
@@ -593,8 +594,8 @@ fn owner_exit_retires_front_after_capture_ends_before_normal_replay_completion()
     assert!(!UNREFS.with(|seen|seen.borrow().contains(&id)),"live window target was unref'd before owner exit");
     stop_peer();window::row_exit(process::ProcessId::new(7));end_gpu_owner();
     let retained=with_core(|c|c.resources.get(&id).map(|r|(r.holds,r.writers,r.reading,r.dropped))).unwrap();
-    assert!(retained.is_none(),"owner exit retained front {id}: {retained:?}; {}",gk208::resource::try_ownership_census().unwrap());
+    assert!(retained.is_none(),"owner exit retained front {id}: {retained:?}; {}",native_census());
     assert_eq!(UNREFS.with(|seen|seen.borrow().iter().filter(|&&rid|rid==id).count()),1,"owner exit must issue the real native unref exactly once");
     assert!(front.upgrade().is_none()&&tree.upgrade().is_none());
-    drain_receipts();assert_eq!(usage(7),0);assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline);
+    drain_receipts();assert_eq!(usage(7),0);assert_eq!(native_census(),baseline);
 }

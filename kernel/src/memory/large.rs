@@ -189,6 +189,17 @@ pub(super) fn init_cpu_arenas(cpus: usize) {
     ARENAS.store(table, Ordering::Release);
 }
 
+/// The most bytes `write_stats` writes for one arena: its `span_arena_` and
+/// `span_slack_` rows with the id and each number at `u64::MAX`'s 20 digits,
+/// 169 and 145 bytes.
+const REPORT_ARENA_BYTES: usize = 314;
+
+/// The most bytes `write_stats` writes for the installed arenas' rows, the
+/// shared arena's included: the room the kmem report adds for them.
+pub fn report_row_bytes() -> usize {
+    REPORT_ARENA_BYTES * arena_ids().count()
+}
+
 /// The installed arena ids, the shared one last.
 fn arena_ids() -> impl Iterator<Item = usize> {
     let count = if ARENAS.load(Ordering::Acquire).is_null() { 0 } else { ARENA_COUNT.load(Ordering::Relaxed) };
@@ -376,7 +387,11 @@ static RECOMMITTED_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// a suite's verdict lets an arena's slack grow (`SPAN_SLACK_GROWTH_LIMIT_PAGES`
 /// in libs/libbreenix/src/suite_memory.rs). An arena at or under it keeps its
 /// pages mapped as before; one over it, which holds spans its live blocks no
-/// longer fill, gives the excess back (#3705).
+/// longer fill, gives the excess back (#3705). Either way the release gives
+/// back each whole free page a recommit mapped (`SpanArena::purge`): with a
+/// span or less of slack, a held run mapped again for a block since freed
+/// would otherwise stay mapped, and a reading counts it (sweep 1 at
+/// 3b3cd6554: 342 such pages in ui-testing on the R240).
 const READING_SLACK_PAGES: usize = SPAN_FRAMES as usize;
 
 /// Give whole free pages inside `arena`'s spans back to the frame allocator
@@ -536,8 +551,8 @@ pub fn release_kept_spans() -> bool {
                 try_unmap_kept(span).map(|_| ())
             });
             // The free pages past one span's slack inside the spans that
-            // stay, in the same hold as the stamp: their frames are free
-            // before the free count.
+            // stay, and the whole free pages a recommit mapped, in the same
+            // hold as the stamp: their frames are free before the free count.
             purge_arena(&mut locked.arena, READING_SLACK_PAGES);
             if done {
                 let arena = &locked.arena;
@@ -939,15 +954,16 @@ pub fn self_check() -> Result<SelfCheck, &'static str> {
 
 /// One arena's spans, whether it keeps an empty one, and its blocks' bytes,
 /// read under its lock, which is waited for with interrupts masked.
-fn arena_shape(id: usize) -> (usize, bool, usize, usize) {
-    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes(), arena.held_pages()))
-        .unwrap_or((0, false, 0, 0))
+fn arena_shape(id: usize) -> (usize, bool, usize, usize, usize) {
+    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes(), arena.held_pages(), arena.recommitted_pages()))
+        .unwrap_or((0, false, 0, 0, 0))
 }
 
 /// The layers' counts as `name value` lines for `/proc/breenix/kmem`, then a
 /// `span_arena_<cpu>` or `span_arena_shared` row per installed arena: its
-/// spans, whether one of them is its kept empty span, its blocks' bytes, and
-/// the pages of its spans a purge gave back that are not mapped again.
+/// spans, whether one of them is its kept empty span, its blocks' bytes,
+/// the pages of its spans a purge gave back that are not mapped again, and
+/// the pages a recommit mapped that no purge has held since.
 /// A suite's memory readings print these on both sides, so a span mapped,
 /// kept or filled between them is named by arena (DEV-141(3)). Last, the
 /// reading release's epochs and the free count the last complete one
@@ -966,13 +982,13 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "span_recommits {}", RECOMMITS.load(Ordering::Relaxed))?;
     writeln!(out, "span_recommitted_frames {}", RECOMMITTED_FRAMES.load(Ordering::Relaxed))?;
     for id in arena_ids() {
-        // Read before writing: `out` allocates, and may need this arena.
-        let (spans, kept, used, held) = arena_shape(id);
+        // Read before writing: a writer that allocates may need this arena.
+        let (spans, kept, used, held, marked) = arena_shape(id);
         let kept = u8::from(kept);
         if id == SHARED {
-            writeln!(out, "span_arena_shared spans={spans} kept={kept} used_bytes={used} held_pages={held}")?;
+            writeln!(out, "span_arena_shared spans={spans} kept={kept} used_bytes={used} held_pages={held} recommitted_pages={marked}")?;
         } else {
-            writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used} held_pages={held}")?;
+            writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used} held_pages={held} recommitted_pages={marked}")?;
         }
     }
     // One release runs at a time (`ReleaseTurn`). It counts its epoch, then

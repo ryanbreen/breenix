@@ -4,7 +4,10 @@
 //! window code over simulated page tables, frames and per-CPU TLBs.
 //!
 //! The CPUs are simulated under a fixed schedule: no threads, no timing.
-use std::alloc::Layout;
+//! The frames and kmem reports (#3714) run with this thread's heap served by
+//! these layers, so a test sees what a report read leaves allocated.
+#![feature(allocator_api)]
+use std::alloc::{GlobalAlloc as _, Layout};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
@@ -44,6 +47,19 @@ mod vmap;
 mod slab_cache;
 #[path = "kmem_front/sim.rs"]
 mod sim;
+#[path = "../../../kernel/src/memory/frame_census.rs"]
+mod frame_census;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/fs/procfs/report.rs"]
+mod report;
+/// `crate::fs::procfs::report`, as the kernel's census names it.
+mod fs {
+    pub mod procfs {
+        pub(crate) use crate::report;
+    }
+}
+
+extern crate alloc;
 
 use kmem_core::{AllocError, Cpu, Ctx, Drain, Front, Large, Layer, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
 use kva_extent::Allocation;
@@ -1631,4 +1647,498 @@ fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
     assert!(!problem && pages <= 0, "the verdict counts {pages} pages for blocks freed");
     let kept: Vec<_> = kept.into_iter().map(|(_, &block)| block).collect();
     free_all(&mut arena, &kept, &world);
+}
+
+/// Sweep 1 at 3b3cd6554 on the R240: ui-testing counted 360 pages against 48,
+/// 342 of them arena 1's. The arena had one span and 342 held pages before
+/// the suite; a block no free extent fitted mapped a held run again, whole,
+/// and was freed, and the after reading kept the run's pages mapped, because
+/// an arena with one span has at most a span of slack, so the
+/// reading release purged nothing. The verdict credits slack growth only
+/// against spans newly mapped, so it counted the run's pages. A
+/// reading release now gives back each whole free page a recommit mapped,
+/// whatever the arena's slack, so the arena maps what it mapped before the
+/// block and the verdict counts nothing for it. A block still live at a
+/// reading keeps its pages, which the verdict counts, and gives them back
+/// at the first reading after its free.
+/// claim-lint:ok: the assertions below, and the R240 sweep report for 3b3cd6554 (342 of 360 counted).
+#[test]
+fn a_reading_release_gives_back_the_pages_a_recommit_mapped_once_they_are_free() {
+    let world = World::new(WindowId::Span, 304, 8 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    // One span of 5,000-byte blocks; four stay live, so its free extents are
+    // about 100 blocks long, and the reclaim drain holds their whole pages.
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let blocks: Vec<(NonNull<u8>, usize)> =
+        (0..300).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    assert_eq!(arena.spans(), 1);
+    let (live, freed): (Vec<_>, Vec<_>) = blocks.iter().enumerate().partition(|(i, _)| [0, 100, 200, 299].contains(i));
+    let freed: Vec<_> = freed.into_iter().map(|(_, &block)| block).collect();
+    free_all(&mut arena, &freed, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    assert!(arena.held_pages() > 200, "the drain held {} pages", arena.held_pages());
+    let before = (reading_release(&world, &mut arena), world.frames_held());
+
+    // A transient no free extent fits maps a held run whole, and is freed.
+    let big = Layout::from_size_align(300 << 10, 8).unwrap();
+    assert!(arena.allocate(big).is_err(), "the fixture left a free extent that fits the block");
+    let run = arena.recommit_pages(big).expect("no held run is long enough for the block");
+    let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
+    assert_eq!((arena.spans(), world.frames_held()), (1, before.1 + run));
+    free_all(&mut arena, &[(ptr, big.size())], &world);
+    let after = (reading_release(&world, &mut arena), world.frames_held());
+    assert_eq!(after, before, "a reading after a {run}-page run mapped for a freed block keeps its pages");
+    let (pages, problem) = counted(before.0, after.0);
+    assert!(!problem && pages <= 0, "the verdict counts {pages} pages for a block allocated and freed");
+
+    // Live across a reading, the block's pages stay and count; freed, they go.
+    let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
+    unsafe { ptr.as_ptr().write_bytes(0x5a, big.size()) };
+    let during = reading_release(&world, &mut arena);
+    let (pages, _) = counted(before.0, during);
+    assert!(pages >= (big.size() / PAGE as usize) as i64, "the verdict counts {pages} pages for a live {}-byte block", big.size());
+    assert!(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), big.size()) }.iter().all(|&b| b == 0x5a));
+    // The reading held the run's free pages past the block, and that held
+    // run's header sits in the block's last page; after the free, the purge
+    // joins the freed pages to that held run, so the header's page goes back
+    // with the rest.
+    free_all(&mut arena, &[(ptr, big.size())], &world);
+    let end = (reading_release(&world, &mut arena), world.frames_held());
+    assert_eq!(end, before, "a reading after the live block's free keeps pages of its run");
+    // The next run mapped there goes back whole.
+    let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
+    free_all(&mut arena, &[(ptr, big.size())], &world);
+    let again = (reading_release(&world, &mut arena), world.frames_held());
+    assert_eq!(again, before, "a later run kept pages");
+
+    let live: Vec<_> = live.into_iter().map(|(_, &block)| block).collect();
+    free_all(&mut arena, &live, &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
+/// The review of 31ea13990: a purge joins held runs into longer ones, and a
+/// recommit mapped its run whole, so a small request needed the frames of
+/// the whole run (an 8 KiB request, 500 pages) and could fail where the
+/// shorter run it found before would have fitted. A recommit now maps the
+/// request's pages from the run's front and keeps the rest held (the review
+/// of f9aa98137: a page more than the request failed it when exactly its
+/// pages were free); a reading after the block's free joins the front back
+/// to the rest.
+#[test]
+fn a_request_recommits_its_own_pages_from_a_long_held_run() {
+    let world = World::new(WindowId::Span, 304, 4 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let anchor = (span_alloc(&world, &mut arena, small, &mut mapped), small.size());
+    let rest: Vec<(NonNull<u8>, usize)> =
+        (0..300).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    free_all(&mut arena, &rest, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    let before = (reading_release(&world, &mut arena), world.frames_held());
+    let run = arena.held_pages();
+    assert!(run > 400, "the drain held {run} pages");
+
+    for kib in [8, 16, 64, 8, 200, 8] {
+        let layout = Layout::from_size_align(kib << 10, 8).unwrap();
+        assert!(arena.allocate(layout).is_err(), "the fixture left a free extent that fits {kib} KiB");
+        let pages = arena.recommit_pages(layout).expect("the held run is long enough");
+        // The request's bytes and its 8-byte header, in whole pages: no more.
+        assert_eq!(pages, ((kib << 10) + 8).div_ceil(PAGE as usize), "a {kib} KiB request maps {pages} pages of a {run}-page run");
+        let ptr = span_alloc_recommitting(&world, &mut arena, layout, &mut mapped);
+        assert_eq!(world.frames_held(), before.1 + pages);
+        unsafe { ptr.as_ptr().write_bytes(0x5a, layout.size()) };
+        assert!(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), layout.size()) }.iter().all(|&b| b == 0x5a));
+        free_all(&mut arena, &[(ptr, layout.size())], &world);
+        let after = (reading_release(&world, &mut arena), world.frames_held());
+        assert_eq!(after, before, "a reading after a {kib} KiB block's free kept pages");
+        assert_eq!(arena.held_pages(), run);
+    }
+    assert_eq!(mapped, 1);
+
+    free_all(&mut arena, &[anchor], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
+/// The review of 04ec90518: a block live across a reading leaves the run
+/// held past it with its header in the block's last page, and the free
+/// extent the block leaves ends at that header. A purge that held only the
+/// extent's own whole pages kept the header's page mapped; a smaller block
+/// next time split the run at a lower page and kept another, a page for
+/// each size (49 pages for sizes from 400 KiB down to 16 KiB by 8 KiB, with
+/// one 5,000-byte block live). A purge now joins a free extent to the held
+/// runs beside it, so the pages between them go back with it.
+#[test]
+fn held_run_headers_do_not_pin_a_page_a_reading() {
+    // Each block maps the whole held run again, about a span of frames,
+    // which the fixture does not reuse: 17 sizes, 24 KiB apart.
+    let world = World::new(WindowId::Span, 304, 20 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let anchor = (span_alloc(&world, &mut arena, small, &mut mapped), small.size());
+    let rest: Vec<(NonNull<u8>, usize)> =
+        (0..300).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    assert_eq!(arena.spans(), 1);
+    free_all(&mut arena, &rest, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    let before = (reading_release(&world, &mut arena), world.frames_held());
+    assert!(before.0.mapped <= 3, "the drain left {before:?} with one 5,000-byte block live");
+
+    for kib in (16..=400).rev().step_by(24) {
+        let layout = Layout::from_size_align(kib << 10, 8).unwrap();
+        let ptr = span_alloc_recommitting(&world, &mut arena, layout, &mut mapped);
+        reading_release(&world, &mut arena);
+        free_all(&mut arena, &[(ptr, layout.size())], &world);
+        let after = (reading_release(&world, &mut arena), world.frames_held());
+        assert_eq!(after, before, "a {kib} KiB block live across a reading kept pages after its free");
+    }
+    assert_eq!(mapped, 1);
+
+    free_all(&mut arena, &[anchor], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// #3714: the frames and kmem reports leave the allocator as they found it.
+//
+// While a test arms it, this thread's heap is the kernel's, as the kernel's
+// layers serve a layout (`kmem_core::route`): a size class (pages held until
+// a reading release gives back empty slabs), this file's span arena over the
+// simulated window (with `large.rs`'s recommit before a new span), or a vmap
+// block. A report run with the heap armed shows in the arena's spans, its
+// kept span, its recommitted pages and each layer's frames.
+
+/// The kernel heap one armed test thread allocates from.
+struct KernelHeap {
+    world: *const World,
+    arena: SpanArena,
+    mapped: usize,
+    /// Per size class: live objects and pages held.
+    slabs: [(usize, usize); slab_cache::CLASS_COUNT],
+    vmap_frames: usize,
+    /// Each block the armed heap handed out: its layer and size.
+    blocks: HashMap<usize, (Layer, usize)>,
+}
+
+/// What a report read may not move: the span arena's spans, whether it keeps
+/// an empty one, its recommitted and held pages, and each layer's frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeapState {
+    spans: usize,
+    kept: bool,
+    recommitted: usize,
+    held: usize,
+    span_frames: usize,
+    slab_pages: [usize; slab_cache::CLASS_COUNT],
+    vmap_frames: usize,
+}
+
+impl KernelHeap {
+    fn new(world: &World) -> KernelHeap {
+        KernelHeap {
+            world,
+            arena: SpanArena::new(0),
+            mapped: 0,
+            slabs: [(0, 0); slab_cache::CLASS_COUNT],
+            vmap_frames: 0,
+            blocks: HashMap::new(),
+        }
+    }
+
+    fn world(&self) -> &World {
+        // SAFETY: the world outlives the heap (`KernelHeap::new`'s caller keeps both).
+        unsafe { &*self.world }
+    }
+
+    fn allocate(&mut self, layout: Layout) -> *mut u8 {
+        let layer = kmem_core::route(layout, 1 << 30).expect("a layout the kernel heap serves");
+        let ptr = match layer {
+            Layer::Slab => {
+                let class = slab_cache::class_of(layout.size(), layout.align()).unwrap();
+                let per_page = 4096 / slab_cache::CLASSES[class];
+                let (live, pages) = &mut self.slabs[class];
+                if *live == *pages * per_page {
+                    *pages += 1;
+                }
+                *live += 1;
+                unsafe { std::alloc::System.alloc(layout) }
+            }
+            Layer::Span => {
+                // SAFETY: as `world`; the arena is this heap's own.
+                let world = unsafe { &*self.world };
+                span_alloc_recommitting(world, &mut self.arena, layout, &mut self.mapped).as_ptr()
+            }
+            Layer::Vmap => {
+                self.vmap_frames += layout.size().div_ceil(4096);
+                unsafe { std::alloc::System.alloc(layout) }
+            }
+        };
+        self.blocks.insert(ptr as usize, (layer, layout.size()));
+        ptr
+    }
+
+    /// Free `ptr` when this heap handed it out; false when it did not.
+    fn free(&mut self, ptr: *mut u8, layout: Layout) -> bool {
+        let Some((layer, size)) = self.blocks.remove(&(ptr as usize)) else { return false };
+        match layer {
+            Layer::Slab => {
+                let class = slab_cache::class_of(layout.size(), layout.align()).unwrap();
+                self.slabs[class].0 -= 1;
+                unsafe { std::alloc::System.dealloc(ptr, layout) };
+            }
+            Layer::Span => {
+                if let Some(span) = unsafe { self.arena.free(NonNull::new(ptr).unwrap(), size) }.unwrap() {
+                    self.world().unmap_span(span);
+                }
+            }
+            Layer::Vmap => {
+                self.vmap_frames -= size.div_ceil(4096);
+                unsafe { std::alloc::System.dealloc(ptr, layout) };
+            }
+        }
+        true
+    }
+
+    /// A suite's reading release: the arena's (`reading_release`), and each
+    /// size class gives back its empty slabs.
+    fn reading_release(&mut self) {
+        // SAFETY: as `world`.
+        let world = unsafe { &*self.world };
+        reading_release(world, &mut self.arena);
+        for (class, (live, pages)) in self.slabs.iter_mut().enumerate() {
+            *pages = live.div_ceil(4096 / slab_cache::CLASSES[class]);
+        }
+    }
+
+    fn state(&self) -> HeapState {
+        HeapState {
+            spans: self.arena.spans(),
+            kept: self.arena.has_retained(),
+            recommitted: self.arena.recommitted_pages(),
+            held: self.arena.held_pages(),
+            span_frames: self.world().frames_held(),
+            slab_pages: self.slabs.map(|(_, pages)| pages),
+            vmap_frames: self.vmap_frames,
+        }
+    }
+}
+
+thread_local! {
+    /// The armed heap of this thread, or null. Taken while the heap itself
+    /// runs, so the fixture's own allocations go to the host.
+    static ARMED: Cell<*mut KernelHeap> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+struct TestHeap;
+
+unsafe impl std::alloc::GlobalAlloc for TestHeap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let heap = ARMED.with(|armed| armed.replace(std::ptr::null_mut()));
+        if heap.is_null() {
+            return unsafe { std::alloc::System.alloc(layout) };
+        }
+        let ptr = unsafe { (*heap).allocate(layout) };
+        ARMED.with(|armed| armed.set(heap));
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let heap = ARMED.with(|armed| armed.replace(std::ptr::null_mut()));
+        let freed = !heap.is_null() && unsafe { (*heap).free(ptr, layout) };
+        if !heap.is_null() {
+            ARMED.with(|armed| armed.set(heap));
+        }
+        if !freed {
+            unsafe { std::alloc::System.dealloc(ptr, layout) };
+        }
+    }
+}
+
+#[global_allocator]
+static TEST_HEAP: TestHeap = TestHeap;
+
+/// Run `f` with this thread's heap armed as `heap`. Each block the armed heap
+/// handed out must be freed inside `f`.
+fn armed<R>(heap: &mut KernelHeap, f: impl FnOnce() -> R) -> R {
+    ARMED.with(|armed| armed.set(heap));
+    let result = f();
+    ARMED.with(|armed| armed.set(std::ptr::null_mut()));
+    assert!(heap.blocks.is_empty(), "{} blocks of the armed heap outlived it", heap.blocks.len());
+    result
+}
+
+/// A frame metadata of `frames` allocated frames over the sites in `SITES`,
+/// for the census to walk.
+struct Census {
+    frames: Vec<frame_census::Frame>,
+}
+
+const CENSUS_SITES: [(&str, u32); 6] = [
+    ("kernel/src/memory/large.rs", 294),
+    ("kernel/src/memory/anon_map.rs", 158),
+    ("kernel/src/memory/process_memory.rs", 77),
+    ("kernel/src/memory/kernel_stack.rs", 40),
+    // The same location twice, as codegen units can duplicate it.
+    ("kernel/src/memory/anon_map.rs", 158),
+    ("/build/registry/src/x86_64-0.15.4/src/structures/paging/mapper.rs", 12),
+];
+
+impl frame_census::Source for Census {
+    fn walk(&self, visit: &mut dyn FnMut(frame_census::Frame)) {
+        self.frames.iter().for_each(|&frame| visit(frame));
+    }
+    fn site(&self, slot: usize) -> Option<(&'static str, u32)> {
+        CENSUS_SITES.get(slot).copied()
+    }
+    fn site_owner(&self, file: Option<&'static str>, mapped: bool) -> u8 {
+        match file {
+            None => 7,
+            Some(file) if file.contains("process_memory") => 3,
+            Some(file) if file.contains("kernel_stack") => 5,
+            Some(_) if mapped => 2,
+            Some(_) => 7,
+        }
+    }
+    fn owners(&self) -> &[(u8, &'static str)] {
+        &[(1, "user_stacks"), (2, "user_pages"), (3, "page_tables"), (4, "page_cache"), (5, "kernel_stacks"), (6, "buffers"), (7, "other")]
+    }
+    fn used_and_free(&self) -> (usize, usize) {
+        (self.frames.len() + 3, 9000)
+    }
+}
+
+fn census() -> Census {
+    use frame_census::{Frame, Refs};
+    let mut frames = Vec::new();
+    for (site, count, refs) in [(1u16, 512, Refs::None), (2, 40, Refs::Owned), (3, 9, Refs::None), (4, 4, Refs::None), (5, 6, Refs::Owned), (6, 2, Refs::External), (0, 1, Refs::None)] {
+        frames.extend((0..count).map(|_| Frame { site, refs, owner: 0 }));
+    }
+    frames.push(Frame { site: 3, refs: Refs::None, owner: 1 });
+    Census { frames }
+}
+
+/// The census text, the format `/proc/breenix/frames` begins with: totals,
+/// an owner row per owner, and a site row per location, most frames first,
+/// with a location's duplicate statics merged.
+const CENSUS_TEXT: &str = "used 578\nallocated 575\nlost 3\nfree_list 9000\n\
+owner user_stacks 1\nowner user_pages 48\nowner page_tables 9\nowner page_cache 0\nowner kernel_stacks 4\nowner buffers 0\nowner other 513\n\
+site 512 mapped=0 external=0 memory/large.rs:294\n\
+site 46 mapped=46 external=0 memory/anon_map.rs:158\n\
+site 10 mapped=0 external=0 memory/process_memory.rs:77\n\
+site 4 mapped=0 external=0 memory/kernel_stack.rs:40\n\
+site 2 mapped=0 external=2 x86_64-0.15.4/src/structures/paging/mapper.rs:12\n\
+site 1 mapped=0 external=0 unknown:0\n";
+
+/// A kmem report about as long as the kernel's: 120 lines.
+fn kmem_lines(out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    for line in 0..120 {
+        writeln!(out, "span_arena_{line} spans=1 kept=0 used_bytes=123456 held_pages=17 recommitted_pages=0 epoch={line}")?;
+    }
+    Ok(())
+}
+
+/// The census text keeps its format: totals, owners, then sites most frames
+/// first, duplicate locations merged and dependency paths shortened.
+#[test]
+fn the_frames_census_keeps_its_text() {
+    static REPORTS: report::Reports = report::Reports::new();
+    let reports = &REPORTS;
+    assert!(reports.reserve_room(report::KMEM_TEXT));
+    let source = census();
+    let content = reports
+        .open(report::Report::Frames, true, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
+        .unwrap();
+    assert_eq!(std::str::from_utf8(content.as_slice()).unwrap(), CENSUS_TEXT);
+}
+
+/// #3714: breengel windows/churn's held rule failed at the span site because
+/// the frames and kmem reads it takes after a reading release mapped a span
+/// (or recommitted pages) for their own text, which stayed after the read
+/// for the next census to count. Each report, opened and read twice over and
+/// closed after a reading release emptied the arena, leaves the arena's
+/// spans, kept span, recommitted and held pages and each layer's frames as
+/// they were.
+#[test]
+fn a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was() {
+    let world = World::new(WindowId::Span, 305, 8 * 512);
+    // Boot: the reports' room is reserved before any reading.
+    static REPORTS: report::Reports = report::Reports::new();
+    let reports = &REPORTS;
+    assert!(reports.reserve_room(report::KMEM_TEXT));
+    let source = census();
+    let mut kmem_text = String::new();
+    kmem_lines(&mut kmem_text).unwrap();
+    let mut heap = KernelHeap::new(&world);
+
+    // Work before the reading leaves the arena a span, empty and kept; the
+    // reading release gives it back.
+    armed(&mut heap, || drop(Vec::<u8>::with_capacity(96 << 10)));
+    assert!(heap.arena.has_retained());
+    heap.reading_release();
+    let before = heap.state();
+    assert_eq!((before.spans, before.span_frames), (0, 0), "the reading release emptied the arena");
+
+    let mut copy = vec![0u8; 64 << 10];
+    let read = |report: report::Report, heap: &mut KernelHeap, copy: &mut [u8]| -> usize {
+        armed(heap, || {
+            let mut copied = 0;
+            for _ in 0..2 {
+                let content = match report {
+                    report::Report::Frames => {
+                        reports.open(report, true, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
+                    }
+                    report::Report::Kmem => reports.open(report, true, |out, _| Ok(kmem_lines(out)?)),
+                }
+                .unwrap();
+                // A second descriptor on the same open, as dup and fork make.
+                let shared = content.clone();
+                copied = shared.len();
+                copy[..copied].copy_from_slice(shared.as_slice());
+                drop(content);
+                assert_eq!(&copy[..copied], shared.as_slice(), "a copy's text moved when the other was closed");
+            }
+            copied
+        })
+    };
+
+    let frames = read(report::Report::Frames, &mut heap, &mut copy);
+    assert_eq!(std::str::from_utf8(&copy[..frames]).unwrap(), CENSUS_TEXT);
+    assert_eq!(heap.state(), before, "the frames report moved the allocator it measures");
+
+    let kmem = read(report::Report::Kmem, &mut heap, &mut copy);
+    assert_eq!(&copy[..kmem], kmem_text.as_bytes());
+    assert_eq!(heap.state(), before, "the kmem report moved the allocator it measures");
+}
+
+/// #3713 review: a slot is held until its last descriptor closes, and anyone
+/// may open the reports, so an unprivileged process that kept descriptors
+/// open could hold the 3 slots of a report and make root's readings (the
+/// suites' memory records) EBUSY. However many unprivileged opens are held, root's open still
+/// renders; only the unprivileged open that finds its slots held is EBUSY.
+#[test]
+fn descriptors_an_unprivileged_process_holds_leave_root_a_report_slot() {
+    static REPORTS: report::Reports = report::Reports::new();
+    assert!(REPORTS.reserve_room(report::KMEM_TEXT));
+    for kind in [report::Report::Frames, report::Report::Kmem] {
+        let open = |privileged| REPORTS.open(kind, privileged, |out, _| Ok(write!(out, "snapshot")?));
+        let mut held = Vec::new();
+        while let Ok(content) = open(false) {
+            held.push(content);
+            assert!(held.len() < report::SLOTS, "{kind:?}: unprivileged opens held every slot");
+        }
+        assert_eq!(open(false).err(), Some(-16), "{kind:?}: an unprivileged open past its slots");
+        let root = open(true);
+        assert_eq!(root.as_ref().map(|content| content.as_slice()).ok(), Some(&b"snapshot"[..]), "{kind:?}: root's open");
+        drop(root);
+        drop(held);
+        assert!(open(false).is_ok(), "{kind:?}: a slot is free again once its descriptors close");
+    }
 }

@@ -14,6 +14,7 @@ pub mod dirty_limit;
 pub mod file_map;
 pub mod fork_copy;
 pub mod frame_allocator;
+pub mod frame_census;
 pub mod frame_meta;
 pub mod frame_metadata;
 #[cfg(feature = "boot_tests")]

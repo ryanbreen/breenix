@@ -1027,6 +1027,8 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     // published and no secondary CPU or scheduler runs yet (DEV-244(3)).
     #[cfg(feature = "boot_tests")]
     kernel::memory::frame_allocator::run_aarch64_frame_custody_gate();
+    // The frames and kmem reports' room, sized for the arenas just installed.
+    kernel::fs::procfs::reserve_reports();
     // Store the boot TTBR0 as the kernel page table for this CPU.
     // Without this, exception handlers fall back to a wrong hardcoded address.
     let boot_ttbr0: u64;

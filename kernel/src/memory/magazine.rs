@@ -45,6 +45,9 @@ const TRIM_BATCH: usize = 8;
 /// Magazines one shrinker call may retire beyond its target in pages, as
 /// 7.2's fixed batch (the allocator's `RECLAIM_BATCH_FRAMES`).
 const SHRINK_BATCH: usize = 8;
+/// Empty slabs each magazine cache keeps through a reading release
+/// (`Kmem::shrink_for_reading`).
+const READING_KEEP: usize = 1;
 
 const fn magazine_bytes(rounds: usize) -> usize {
     HEADER + rounds * core::mem::size_of::<*mut u8>()
@@ -724,8 +727,8 @@ impl<B: Backing> Kmem<B> {
         for cpu in 0..self.slot_count() {
             drained &= self.drain(cpu, false);
         }
-        let pages = self.shrink(usize::MAX);
-        (pages, drained && self.reclaimable() == 0)
+        let pages = self.shrink_for_reading();
+        (pages, drained && self.reclaimable_for_reading() == 0)
     }
 
     /// Hold class `class`'s depot lock, as another CPU inside it holds it.
@@ -835,6 +838,24 @@ impl<B: Backing> Kmem<B> {
     /// depot is skipped. Returns the pages given back, including the slabs
     /// that emptied while the rounds went back.
     pub fn shrink(&self, target: usize) -> usize {
+        self.shrink_keeping(target, 0)
+    }
+
+    /// The shrinker with no target, for a reading release: as `shrink`, but
+    /// each magazine cache keeps one empty slab (`READING_KEEP`). A CPU's
+    /// first allocation of a class after a reading release builds a magazine,
+    /// and on a page of its own that would move the magazines' pages by which
+    /// CPU allocated first (breengel windows/churn on the R240 at 8090eef3c,
+    /// "kinds magazines +1"; tools/kmem-host-tests
+    /// `a_magazine_built_after_a_reading_release_takes_no_page`). Reclaim
+    /// under memory pressure goes through `shrink`, which keeps no slab
+    /// (claim-lint:ok: tools/kmem-host-tests/tests/slab_magazine.rs
+    /// objects_are_conserved_and_never_handed_out_twice_seed_5eede106).
+    pub fn shrink_for_reading(&self) -> usize {
+        self.shrink_keeping(usize::MAX, READING_KEEP)
+    }
+
+    fn shrink_keeping(&self, target: usize, keep: usize) -> usize {
         let mut budget = target.saturating_add(SHRINK_BATCH);
         let mut pages = 0;
         for class in 0..CLASS_COUNT {
@@ -858,7 +879,7 @@ impl<B: Backing> Kmem<B> {
             }
         }
         for cache in &self.magazines {
-            pages += cache.release_empty(&self.backing, &self.descriptors);
+            pages += cache.release_empty_past(keep, &self.backing, &self.descriptors);
         }
         pages + self.descriptors.release_empty(&self.backing, &self.descriptors)
     }
@@ -866,9 +887,19 @@ impl<B: Backing> Kmem<B> {
     /// Pages the shrinker could give back now, at most: the empty slabs, and
     /// the slabs the depots' rounds occupy.
     pub fn reclaimable(&self) -> usize {
+        self.reclaimable_past(0)
+    }
+
+    /// What a reading release (`shrink_for_reading`) leaves that a later one
+    /// could give back: `reclaimable` less the slab each magazine cache keeps.
+    pub fn reclaimable_for_reading(&self) -> usize {
+        self.reclaimable_past(READING_KEEP)
+    }
+
+    fn reclaimable_past(&self, keep: usize) -> usize {
         let mut pages = self.descriptors.stats().empty;
         for cache in &self.magazines {
-            pages += cache.stats().empty;
+            pages += cache.stats().empty.saturating_sub(keep);
         }
         for (cache, depot) in self.classes.iter().zip(&self.depots) {
             let stats = cache.stats();

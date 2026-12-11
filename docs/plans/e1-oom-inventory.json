@@ -2226,17 +2226,6 @@
    ]
   },
   {
-   "file": "kernel/src/gpu/dma_owner.rs",
-   "owner": "E1-19",
-   "error": "a counted drop, or the call's errno",
-   "rollback": "before the driver publishes the unit of work",
-   "functions": [
-    "Allocation::drop",
-    "Allocation::new",
-    "try_census"
-   ]
-  },
-  {
    "file": "kernel/src/gpu/framebuffer.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2943,7 +2932,6 @@
     "Resources::vacant_va",
     "native::attach_backing",
     "native::ctx_create",
-    "native::try_ownership_census",
     "native::resource_unref",
     "retire_blend_staging",
     "span_staging"
@@ -3083,8 +3071,7 @@
    "rollback": "reserve the map entries before publishing the resource and its retirement receipt",
    "functions": [
     "Core::background_receipt",
-    "Core::insert_resources",
-    "try_ownership_census"
+    "Core::insert_resources"
    ]
   },
   {
@@ -4016,18 +4003,6 @@
    "reason": "No allocating call remains in return_lease."
   },
   {
-   "file": "kernel/src/memory/frame_allocator.rs",
-   "owner": "E1-12",
-   "error": "ENOMEM",
-   "rollback": "discard the unpublished diagnostic output",
-   "functions": [
-    "CensusText::write_str",
-    "frame_census"
-   ],
-   "reason": "The census writes through CensusText, which reserves before each append, so text past the size estimate is ENOMEM.",
-   "status": "converted"
-  },
-  {
    "file": "kernel/src/memory/heap_index.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -4063,6 +4038,28 @@
    ],
    "status": "converted",
    "reason": "Heap::hold inserts the remaining free fragments into the arena's in-place index. The held portion goes back via release_hold or is recommitted and later freed; it creates no heap metadata."
+  },
+  {
+   "file": "kernel/src/memory/heap_index.rs",
+   "owner": "E1-12",
+   "error": "Return None when the free block and the held blocks beside it cannot be held as one.",
+   "rollback": "Check the blocks' adjacency and the remainders before unlinking the free block.",
+   "functions": [
+    "Heap::hold_joined"
+   ],
+   "status": "converted",
+   "reason": "Heap::hold_joined rewrites the joined held block's header and inserts the free remainders into the arena's in-place index. The held block goes back via release_hold after a recommit maps it; it creates no heap metadata."
+  },
+  {
+   "file": "kernel/src/memory/heap_index.rs",
+   "owner": "E1-12",
+   "error": "Return None when the split leaves a part smaller than MIN_BLOCK.",
+   "rollback": "Check the split point before changing the held block's header.",
+   "functions": [
+    "Heap::release_hold_front"
+   ],
+   "status": "converted",
+   "reason": "Heap::release_hold_front turns the mapped front of a held block into a free extent in the arena's in-place index and rewrites the held rest's header in the front's last page. The rest goes back via release_hold or release_hold_front after a recommit maps it; it creates no heap metadata."
   },
   {
    "file": "kernel/src/memory/kernel_stack.rs",
@@ -5693,8 +5690,7 @@
     "Damage::add",
     "Damage::rects",
     "Damage::try_add",
-    "ownership_census",
-    "try_ownership_census"
+    "ownership_census"
    ]
   },
   {
@@ -6309,15 +6305,15 @@
   {
    "file": "kernel/src/task/process_task.rs",
    "owner": "E1-13",
-   "error": "ENOMEM from the /proc/breenix/frames read",
-   "rollback": "before the read returns any bytes: the queues are only copied",
+   "error": "EOVERFLOW from the /proc/breenix/frames open when the receipts or their roots do not fit",
+   "rollback": "before the open returns a descriptor: the queues are only copied, and the slot goes back free",
    "functions": [
     "PendingProcessReclaim::census_snapshot",
     "census_queue",
     "reclaim_receipt_census"
    ],
    "status": "converted",
-   "reason": "census_queue reserves the queue's length before its pushes, census_snapshot reserves its exact root count before extend, and reclaim_receipt_census reserves the snapshot count before its pushes."
+   "reason": "census_queue and census_snapshot copy receipts and roots with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push and the report is EOVERFLOW (#3714)."
   },
   {
    "file": "kernel/src/task/reclaim_busy_oracle.rs",
@@ -6356,6 +6352,60 @@
     "run_coordinator"
    ],
    "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
+   "error": "EOVERFLOW from the /proc/breenix/frames open when the text does not fit",
+   "rollback": "before the open returns a descriptor: the slot goes back free",
+   "functions": [
+    "write_ownership_census"
+   ],
+   "status": "converted",
+   "reason": "write_ownership_census copies its rows under its lock with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714)."
+  },
+  {
+   "file": "kernel/src/window/mod.rs",
+   "owner": "E1-19",
+   "error": "EOVERFLOW from the /proc/breenix/frames open when the text does not fit",
+   "rollback": "before the open returns a descriptor: the slot goes back free",
+   "functions": [
+    "write_ownership_census"
+   ],
+   "status": "converted",
+   "reason": "write_ownership_census copies its rows under its lock with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714)."
+  },
+  {
+   "file": "kernel/src/gpu/dma_owner.rs",
+   "owner": "E1-19",
+   "error": "a counted drop, or the call's errno",
+   "rollback": "before the driver publishes the unit of work",
+   "functions": [
+    "Allocation::drop",
+    "Allocation::new"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/dma_owner.rs",
+   "owner": "E1-19",
+   "error": "EOVERFLOW from the /proc/breenix/frames open when the text does not fit",
+   "rollback": "before the open returns a descriptor: the slot goes back free",
+   "functions": [
+    "write_census"
+   ],
+   "status": "converted",
+   "reason": "write_census copies at most CENSUS_RECORDS records under the registry with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714); the pages of the rest are omitted_pages."
+  },
+  {
+   "file": "kernel/src/fs/procfs/report.rs",
+   "owner": "E1-20",
+   "error": "false: the frames and kmem reports are ENOMEM",
+   "rollback": "nothing is published: the slots keep no room",
+   "functions": [
+    "Reports::reserve_room"
+   ],
+   "status": "converted",
+   "reason": "Reports::reserve_room reserves the slots' room once at boot, after the span arenas are installed, with try_reserve_exact, then resizes within it; the block is never freed, so every reading's baseline holds it (#3714)."
   }
  ]
 }

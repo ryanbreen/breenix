@@ -136,6 +136,7 @@ mod gk208 {
         }
     }
 }
+fn native_census()->String{let mut text=String::new();gk208::resource::write_ownership_census(&mut text).unwrap();text}
 fn usage()->(u64,u64){
     (SPACE.with(|s|s.mapped_bytes()),with_core(|c|c.procs.get(&7).map_or(0,|p|p.quota.resource_bytes())).unwrap())
 }
@@ -145,7 +146,7 @@ fn unref(id:u32)->Option<gk208::adapter::Request>{
 }
 #[test]
 fn hundred_window_cycles_return_native_census_and_charges_after_unref(){
-    let baseline=gk208::resource::try_ownership_census().unwrap();
+    let baseline=native_census();
     let baseline_usage=usage();
     for cycle in 0..100 {
         SPACE.with(|s|s.tree.set(3*64*1024));
@@ -158,7 +159,7 @@ fn hundred_window_cycles_return_native_census_and_charges_after_unref(){
         drop(holds);
         gk208::ce::with_resources(|r,a,io|r.reclaim(a,io)).unwrap();
         assert_eq!(usage(),baseline_usage,"cycle {cycle}: charges did not return");
-        assert_eq!(gk208::resource::try_ownership_census().unwrap(),baseline,"cycle {cycle}: native registry did not return");
+        assert_eq!(native_census(),baseline,"cycle {cycle}: native registry did not return");
     }
 }
 #[test]
@@ -168,7 +169,7 @@ fn b12_split_and_native_census_keep_vram_out_of_vmsize(){
     assert_eq!(usage(),(294_912,98_304));
     let vram=gk208::ce::with_resources(|r,a,_|{assert_eq!(r.vram_bytes(),a.stats().charged);Ok(r.vram_bytes())}).unwrap();
     assert!(vram>=98_304,"native images and their page tables must be counted additionally");
-    let census=gk208::resource::try_ownership_census().unwrap();
+    let census=native_census();
     let receipts:Vec<_>=ids.into_iter().map(|id|unref(id).unwrap()).collect();
     SPACE.with(|s|s.tree.set(0));
     assert_eq!(usage(),(98_304,98_304),"unreaped unref receipts still own guest backing");

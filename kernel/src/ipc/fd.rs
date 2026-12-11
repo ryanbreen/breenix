@@ -135,10 +135,12 @@ pub enum FdKind {
     FifoWrite(alloc::string::String, Arc<Mutex<super::pipe::PipeBuffer>>, Arc<Mutex<super::fifo::FifoEntry>>),
     /// Linux O_RDWR FIFO endpoint: one reader and one writer reference.
     FifoReadWrite(alloc::string::String, Arc<Mutex<super::pipe::PipeBuffer>>, Arc<Mutex<super::fifo::FifoEntry>>),
-    /// Procfs virtual file (content generated at open time, shared by reads)
+    /// Procfs virtual file (content generated at open time, shared by reads;
+    /// the frames and kmem reports hold a boot-reserved slot until the last
+    /// descriptor on it is closed, `procfs::report`)
     ProcfsFile {
         mode: u32,
-        content: Arc<alloc::vec::Vec<u8>>,
+        content: crate::fs::procfs::Content,
         position: usize,
         /// The entry's user and group (`procfs::owner`).
         owner: (u32, u32),

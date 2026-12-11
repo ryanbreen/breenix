@@ -566,11 +566,17 @@ impl SlabCache {
     /// Give each empty slab back, the one kept included (the shrinker, 6.2),
     /// if the cache's lock is free now. Returns the pages given back.
     pub fn release_empty<B: Backing>(&self, backing: &B, descriptors: &SlabCache) -> usize {
+        self.release_empty_past(0, backing, descriptors)
+    }
+
+    /// Give each empty slab back but the last `keep`, if the cache's lock is
+    /// free now. Returns the pages given back.
+    pub fn release_empty_past<B: Backing>(&self, keep: usize, backing: &B, descriptors: &SlabCache) -> usize {
         let Some(mut lists) = self.lists.try_lock() else {
             return 0;
         };
         let mut pages = 0;
-        while !lists.empty.head.is_null() {
+        while lists.empty.len > keep {
             let slab = lists.empty.head;
             // SAFETY: the slab is on the empty list, which the lock guards.
             unsafe {

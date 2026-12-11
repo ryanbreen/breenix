@@ -1044,21 +1044,48 @@ fn windows_capture_across_destroy() -> CaseResult {
             }
         }
     };
-    // Rounds first, so the page tables the rounds need exist before the baseline; the
-    // measured rounds must then return to it.
-    for r in 0..3 {
-        round(r)?;
-    }
+    // Every block the readings use is taken here, before the warm-up rounds, and nothing
+    // between the warm-up and the end reading takes another, so the measured rounds
+    // start from the heap the warm-up left. Each round decodes its input PNG, and libimg
+    // grows the decoded rows (196,864 bytes) by realloc from 4096 bytes. libc grows that
+    // block in place over free slots of its size class, to a 48-slot run of 49 pages, or
+    // moves it when a slot is taken. A block taken between the warm-up and the rounds
+    // (the 4096-byte status buffer, a MemFree read's string) moved the run onto pages the
+    // warm-up never wrote, shared with the runner or never mapped, and they stayed in the
+    // case's arenas: on the R240 at 8090eef3c 212 kB fewer free, the case's own 53 copies.
+    // claim-lint:ok: tests/libc-malloc-interim-cases.rs a_block_taken_between_identical_rounds_moves_their_growth_onto_new_pages.
     // The frames and kmem reports just outside the MemFree reads, for a failure to say
-    // what moved; their buffers are reserved before both.
+    // what moved.
     let kmem_bytes = report_bytes(kmem_into).cite("17.3")?;
     let mut sites = [(); 2].map(|_| vec![0xA5u8; 1 << 16]);
     let mut slabs = [(); 2].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut moved = String::with_capacity(160);
+    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
+    let mut status = vec![0xA5u8; 4096];
+    let mut meminfo = vec![0xA5u8; 8192];
+    // Rounds first, so the page tables and heap the rounds need exist before the
+    // baseline; the measured rounds must then return to it.
+    for r in 0..3 {
+        round(r)?;
+    }
+    // The copy-on-write copies this process and the runner that forked it take
+    // (`measurer_copies`): the runner redraws its strip at 66 ms intervals while it waits
+    // for the case (libbreenix suite `FRAME_MS`), and its first redraw after the fork
+    // copies each page it writes that the two still share, which fell in the rounds once
+    // (sweep 1 at 3b3cd6554: 136 kB fewer free, 34 of 34 moved pages at the copy site).
+    // The baseline waits until four 50 ms samples have shown the runner ran with the
+    // copies unchanged (`settle_copies`), so that redraw lands before it even when the
+    // runner was not scheduled for a while; the rounds are judged on MemFree alone, and
+    // the copies taken in them are named when they fail.
+    // claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_descheduled_after_setup_redraws_before_the_baseline.
+    let settled = settle_copies(|| measurer_state(&status_paths, &mut status), |ms| {
+        let _ = time::sleep_ms(ms);
+    }, now_ms).cite("17.3")?;
     let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
     let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
-    let _ = mem_free_kb();
-    let free_before = mem_free_kb().cite("17.3")?;
+    let _ = mem_free_into(&mut meminfo);
+    let free_before = mem_free_into(&mut meminfo).cite("17.3")?;
+    let rows_before = measurer_rows(&status_paths, &mut status).cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
     for r in 0..20 {
         outcome_of_rounds = round(r);
@@ -1066,7 +1093,8 @@ fn windows_capture_across_destroy() -> CaseResult {
             break;
         }
     }
-    let free_after = mem_free_kb().cite("17.3")?;
+    let rows_after = measurer_rows(&status_paths, &mut status).cite("17.3")?;
+    let free_after = mem_free_into(&mut meminfo).cite("17.3")?;
     let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
     let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
     let _ = libbreenix::test_control::disarm_all();
@@ -1074,14 +1102,86 @@ fn windows_capture_across_destroy() -> CaseResult {
     let _ = reader.join();
     outcome_of_rounds?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
-    if free_after + 64 < free_before {
+    let freed = rounds_freed(free_before, free_after);
+    if !freed {
         note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
         note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
+        // Whose the frames are, past the message's 160 bytes: each measurer's copies and
+        // resident memory across the rounds.
+        for (who, (before, after)) in ["case", "runner"].into_iter().zip(rows_before.iter().zip(&rows_after)) {
+            value(&format!("{who}-copies"), after.0 - before.0, "pages", None);
+            value(&format!("{who}-rss-change"), after.1 - before.1, "kb", None);
+        }
     }
-    ensure(free_after + 64 >= free_before, "17.3", format!(
-        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free (first moved:{moved}); the buffers \
-         are freed when the copy ends", free_before.saturating_sub(free_after)))?;
+    let copies = |rows: &[(i64, i64); 2]| rows[0].0 + rows[1].0;
+    // A case message keeps its first 160 bytes (libbreenix suite `MSG_MAX`), so the
+    // frames that moved come first, as numbers: the copy site's gain beside the copies
+    // the case and its runner counted, then the other site that gained most.
+    let unsettled = if settled { "" } else { " unsettled" };
+    let (copy_site, other) = rounds_moved(&sites[0][..sites_before], &sites[1][..sites_after]);
+    let other = other.map_or_else(String::new, |(site, pages)| format!("; most other {site} {pages:+}"));
+    ensure(freed, "17.3", format!(
+        "{} kB fewer free after 20 2 MiB windows destroyed under captures; copy site {copy_site:+}, case+runner {}{unsettled}{other};{moved}",
+        free_before.saturating_sub(free_after), copies(&rows_after) - copies(&rows_before)))?;
     capture_across_resize()
+}
+
+/// The frames the capture rounds moved, from the frames reports `before` and `after`
+/// them: the copy site's (`cow_site`) change, and the other site whose frames grew most,
+/// with its growth, when one grew.
+fn rounds_moved(before: &[u8], after: &[u8]) -> (i64, Option<(String, i64)>) {
+    let moved = moved_sites(&frame_sites(before), &frame_sites(after));
+    let copy_site = moved.iter().filter(|(site, _)| cow_site(site)).map(|(_, pages)| pages).sum();
+    let other = moved.into_iter().filter(|(site, pages)| !cow_site(site) && *pages > 0).max_by_key(|(_, pages)| *pages);
+    (copy_site, other)
+}
+
+/// Whether the capture rounds gave back what they took: MemFree fell from `free_before`
+/// to `free_after` (kB) by at most 64 kB.
+fn rounds_freed(free_before: u64, free_after: u64) -> bool {
+    free_after + 64 >= free_before
+}
+
+/// How often a baseline samples the measurers' copies and the runner's CPU time.
+const SETTLE_SAMPLE_MS: u64 = 50;
+/// The samples that must show the runner ran, with the copies unchanged since the first:
+/// a runner in its wait loop wakes at least once a 66 ms frame (libbreenix suite
+/// `FRAME_MS`) and redraws on the first wake a frame after it entered, so it shows in at
+/// most two samples before that redraw; the burst of work it does between the fork and
+/// the loop shows in one (the review of f9aa98137).
+const SETTLE_WAKES: u32 = 4;
+/// How long a baseline waits for them.
+const SETTLE_LIMIT_MS: u64 = 3_000;
+
+/// Wait until `SETTLE_WAKES` samples have shown the runner ran since the measurers'
+/// copies last changed, sampling `state` (`measurer_state`: the copies, and the runner's
+/// CPU microseconds) every `SETTLE_SAMPLE_MS` with `sleep`, timing with `now`, for at
+/// most `SETTLE_LIMIT_MS`; returns whether they did. Equal copies alone do not show the
+/// runner redrew: one not scheduled since the fork copies nothing until it runs. A redraw
+/// the runner owes after the fork then lands before the reading that follows.
+/// claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_descheduled_after_setup_redraws_before_the_baseline.
+fn settle_copies(mut state: impl FnMut() -> Result<(i64, i64), String>, mut sleep: impl FnMut(u64), mut now: impl FnMut() -> u64) -> Result<bool, String> {
+    let start = now();
+    let (mut copies, mut cpu) = state()?;
+    let mut wakes = 0;
+    loop {
+        sleep(SETTLE_SAMPLE_MS);
+        let (current, used) = state()?;
+        let at = now();
+        if current != copies {
+            copies = current;
+            wakes = 0;
+        } else if used != cpu {
+            wakes += 1;
+        }
+        cpu = used;
+        if wakes >= SETTLE_WAKES {
+            return Ok(true);
+        }
+        if at.saturating_sub(start) >= SETTLE_LIMIT_MS {
+            return Ok(false);
+        }
+    }
 }
 
 /// A capture with a tree destination, paused half way by `capture-stall`, while its window is
@@ -1296,7 +1396,13 @@ fn windows_churn() -> CaseResult {
     let _ = (list(), counter("window_buffer_allocs"), vm_parts(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
-    let vm_before = vm_parts().cite("17.2")?;
+    // VmSize's baseline follows the warm-up point and its end reading the end point, before
+    // any record is made: every path between the two then ran before the baseline too, and
+    // allocates there from slots libc already mapped. A path first run between them could
+    // find its size class with no free slot, map an arena and keep it as the class's empty
+    // one, VmSize growing with no window left behind (#3709).
+    // claim-lint:ok: tests/breengel_churn_reading_test.py an_arena_a_reading_path_maps_on_its_first_run_moves_no_vmsize.
+    let mut vm_before = [0; 3];
     let (warm, base, mid, end) = (0, 1, 2, 3);
     let mut points = [(0, 0, 0, 0); 4];
     let mut tries = [0; 4];
@@ -1313,7 +1419,11 @@ fn windows_churn() -> CaseResult {
             &mut incomplete,
         )
         .cite("17.2")?;
+        if point == warm {
+            vm_before = vm_parts().cite("17.2")?;
+        }
     }
+    let vm_after = vm_parts().cite("17.2")?;
     // Diagnostics, recorded on each run: the incomplete releases the points waited out,
     // the tries each point took to read its reports twice alike (DEV-166(5)), and the
     // kernel's reading releases whose slab stamp was taken again or did not hold still in
@@ -1328,7 +1438,6 @@ fn windows_churn() -> CaseResult {
     for (name, count) in release_stamp_counts(&stamps[end][..points[end].3]) {
         value(name, count, "", None);
     }
-    let vm_after = vm_parts().cite("17.2")?;
     let (free_before, free_after) = (points[base].2, points[end].2);
     let site_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| frame_sites(&sites[p][..points[p].1])).collect();
     let class_rows = (0..4).map(|p| slab_stamps(&stamps[p][..points[p].3])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
@@ -1511,9 +1620,55 @@ fn measurer_copies(paths: &[String; 2], buf: &mut [u8]) -> Result<i64, String> {
     Ok(total)
 }
 
+/// The copy-on-write copies and resident kB of this process and of the runner that forked
+/// it, in that order: the `CowCopies:` and `VmRSS:` rows of their `/proc/<pid>/status`
+/// files at `paths`, each read into `buf`, which is not grown.
+fn measurer_rows(paths: &[String; 2], buf: &mut [u8]) -> Result<[(i64, i64); 2], String> {
+    let mut rows = [(0, 0); 2];
+    for (row, path) in rows.iter_mut().zip(paths) {
+        let n = proc_into(path, buf)?;
+        let copies = status_cow_copies(&buf[..n]).ok_or_else(|| format!("{path} has no CowCopies row"))?;
+        let resident = status_kb(&buf[..n], "VmRSS:").ok_or_else(|| format!("{path} has no VmRSS row"))?;
+        *row = (copies, resident);
+    }
+    Ok(rows)
+}
+
+/// Free physical memory (`/proc/meminfo` MemFree), in kB, read into `buf`, which is not
+/// grown: `mem_free_kb` without its heap string.
+fn mem_free_into(buf: &mut [u8]) -> Result<u64, String> {
+    let n = proc_into("/proc/meminfo", buf)?;
+    status_kb(&buf[..n], "MemFree:").and_then(|kb| u64::try_from(kb).ok()).ok_or_else(|| String::from("/proc/meminfo has no MemFree row"))
+}
+
+/// The kB on the `name` row of a `/proc/<pid>/status` file (`VmRSS:\t<n> kB`).
+fn status_kb(status: &[u8], name: &str) -> Option<i64> {
+    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix(name)?.trim().strip_suffix("kB")?.trim().parse().ok())
+}
+
+/// `measurer_copies`, and the CPU microseconds of the runner at `paths[1]` (its
+/// `CpuTimeUs:` row), from one read of each file into `buf`, which is not grown.
+fn measurer_state(paths: &[String; 2], buf: &mut [u8]) -> Result<(i64, i64), String> {
+    let mut total = 0;
+    let mut runner = 0;
+    for (i, path) in paths.iter().enumerate() {
+        let n = proc_into(path, buf)?;
+        total += status_cow_copies(&buf[..n]).ok_or_else(|| format!("{path} has no CowCopies row"))?;
+        if i == 1 {
+            runner = status_row(&buf[..n], "CpuTimeUs:").ok_or_else(|| format!("{path} has no CpuTimeUs row"))?;
+        }
+    }
+    Ok((total, runner))
+}
+
 /// The `CowCopies:` row of a `/proc/<pid>/status` file.
 fn status_cow_copies(status: &[u8]) -> Option<i64> {
-    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix("CowCopies:")?.trim().parse().ok())
+    status_row(status, "CowCopies:")
+}
+
+/// The number on the `name` row of a `/proc/<pid>/status` file.
+fn status_row(status: &[u8], name: &str) -> Option<i64> {
+    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
 }
 
 /// The pages each kind of slab page outside the size classes holds as `/proc/breenix/kmem`

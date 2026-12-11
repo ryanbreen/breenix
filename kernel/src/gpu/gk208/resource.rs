@@ -769,25 +769,28 @@ mod native {
             u32::try_from(r.channel).map_err(|_| "native channel identity overflow")
         }).ok()
     }
-    pub(crate) fn try_ownership_census() -> Result<alloc::string::String, &'static str> {
-        use crate::gpu::text::{Text, render};
-        use core::fmt::Write;
-        const OOM: &str = "native ownership census allocation";
-        ce::with_resources(|r, _, _| {
-            let mut text = Text::default();
-            writeln!(text, "native-registry entries={} contexts={} channel={} vram_bytes={}",
-                r.entries.len(), r.contexts.len(), r.channel, r.vram_bytes()).map_err(|_| OOM)?;
-            for &(id, ref e) in r.entries.iter().take(4096) {
-                writeln!(text, "native-registry resource={} role={} pages={} backing_refs={} device_refs={} dropped={} mapped={} backing_mapped={}",
-                    id, e.role, e.backing.as_ref().map_or(0, |b| b.count()),
-                    e.backing.as_ref().map_or(0, Arc::strong_count),
-                    Arc::strong_count(&e.reference), e.dropped, e.mapped, e.backing_mapped).map_err(|_| OOM)?;
-            }
-            Ok(text.finish())
-        }).or_else(|e| {
-            if e == OOM { return Err(e); }
-            render(format_args!("native-registry unavailable={}\n", e))
-        })
+    /// The native registry's rows for `/proc/breenix/frames`, written into `text` under the
+    /// session lock, at most `CENSUS_ROWS` of them (the `entries` count is the total), so
+    /// the frames report takes no heap block (#3714).
+    pub(crate) fn write_ownership_census(text: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        const CENSUS_ROWS: usize = 256;
+        let written = ce::with_resources(|r, _, _| {
+            Ok((|| {
+                writeln!(text, "native-registry entries={} contexts={} channel={} vram_bytes={}",
+                    r.entries.len(), r.contexts.len(), r.channel, r.vram_bytes())?;
+                for &(id, ref e) in r.entries.iter().take(CENSUS_ROWS) {
+                    writeln!(text, "native-registry resource={} role={} pages={} backing_refs={} device_refs={} dropped={} mapped={} backing_mapped={}",
+                        id, e.role, e.backing.as_ref().map_or(0, |b| b.count()),
+                        e.backing.as_ref().map_or(0, Arc::strong_count),
+                        Arc::strong_count(&e.reference), e.dropped, e.mapped, e.backing_mapped)?;
+                }
+                Ok(())
+            })())
+        });
+        match written {
+            Ok(result) => result,
+            Err(e) => writeln!(text, "native-registry unavailable={}", e),
+        }
     }
     pub fn resource_id(id: u32) -> Option<u32> {
         ce::with_resources(|r, _, _| {
@@ -826,7 +829,7 @@ mod native {
 pub use native::{resource_create, attach_backing, resource_unref, ctx_create, ctx_destroy, ctx_attach, context_id, resource_id};
 
 #[cfg(target_os = "none")]
-pub(crate) use native::try_ownership_census;
+pub(crate) use native::write_ownership_census;
 
 /// Provision a caller-charged destination snapshot through the native owner.
 #[cfg(target_os = "none")]

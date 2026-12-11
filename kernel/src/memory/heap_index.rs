@@ -261,6 +261,110 @@ impl Heap {
         Some(unsafe { NonNull::new_unchecked(self.base.add((start + HEADER) as usize)) })
     }
 
+    /// `hold` over the free block at `block` joined to the held blocks
+    /// directly before it, `before`, and directly after it, `after`, given
+    /// by offset: one held block `[start, end)` where `start` is `before`'s
+    /// offset, or inside the free block as `hold` takes it, and `end` is the
+    /// end of `after`, or inside the free block. Returns the held block's
+    /// pointer, or leaves the heap unchanged and answers no pointer when the
+    /// blocks are not so, or `hold` would refuse the range in the free block.
+    ///
+    /// Like `hold` it writes only headers, links and previous-size words in
+    /// the free block and around it: the held block's header at `start`,
+    /// which is `before`'s own header word when there is one. It leaves
+    /// `before`'s and `after`'s data alone, which a span arena unmapped.
+    /// claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs held_run_headers_do_not_pin_a_page_a_reading poisons the held pages and checks them at each recommit.
+    pub(super) fn hold_joined(&mut self, before: Option<u32>, block: u32, after: Option<u32>, start: u32, end: u32) -> Option<NonNull<u8>> {
+        let free = self.block(block)?;
+        let free_end = block + free.size;
+        if !free.free || start % ALIGN != 0 || end % ALIGN != 0 {
+            return None;
+        }
+        let before = match before {
+            Some(offset) => {
+                let held = self.block(offset)?;
+                (held.held && offset + held.size == block && start == offset).then_some(held)?;
+                Some(held)
+            }
+            None => None,
+        };
+        let after = match after {
+            Some(offset) => {
+                let held = self.block(offset)?;
+                (held.held && offset == free_end && end == offset + held.size).then_some(held)?;
+                Some(held)
+            }
+            None => None,
+        };
+        let prefix = if before.is_some() { 0 } else { start.checked_sub(block)? };
+        let suffix = if after.is_some() { 0 } else { free_end.checked_sub(end)? };
+        let size = end.checked_sub(start)?;
+        if size < MIN_BLOCK || (prefix != 0 && prefix < MIN_BLOCK) || (suffix != 0 && suffix < MIN_BLOCK) {
+            return None;
+        }
+        let previous_size = self.header(start.min(block)).previous_size;
+        self.remove(block, free.size);
+        let previous = if prefix == 0 {
+            previous_size
+        } else {
+            self.write_header(block, prefix | FREE, previous_size);
+            self.insert(block, prefix);
+            prefix
+        };
+        self.write_header(start, size | HELD, previous);
+        if suffix != 0 {
+            self.write_header(end, suffix | FREE, size);
+            self.insert(end, suffix);
+        }
+        let joined_end = end.max(free_end);
+        self.set_previous(joined_end, if suffix == 0 { size } else { suffix });
+        self.used = self.used + size - before.map_or(0, |held| held.size) - after.map_or(0, |held| held.size);
+        // SAFETY: `start + HEADER` is inside the region, which `base` begins.
+        Some(unsafe { NonNull::new_unchecked(self.base.add((start + HEADER) as usize)) })
+    }
+
+    /// Free the front of the held block at `ptr`, up to offset `rest`, joined
+    /// to a free block before it, and keep `[rest, end)` held. Returns the
+    /// pointer of the block still held, or leaves the heap unchanged and
+    /// answers no pointer when `rest` is not aligned or leaves either part
+    /// smaller than `MIN_BLOCK`.
+    ///
+    /// It writes the free block's header and links at its start, the held
+    /// block's header at `rest` and the previous-size word after it, so the
+    /// caller maps the held block's data up to `rest + HEADER` first; it
+    /// leaves the data after that alone.
+    ///
+    /// Safety: `ptr` came from `hold` or `hold_joined` and is still held.
+    pub(super) unsafe fn release_hold_front(&mut self, ptr: NonNull<u8>, rest: u32) -> Option<NonNull<u8>> {
+        let start = (ptr.addr().get() - self.base.addr()) as u32 - HEADER;
+        let held = self.header(start);
+        debug_assert!(held.is_held());
+        let end = start + held.size();
+        let front = rest.checked_sub(start)?;
+        let back = end.checked_sub(rest)?;
+        if rest % ALIGN != 0 || front < MIN_BLOCK || back < MIN_BLOCK {
+            return None;
+        }
+        self.used -= front;
+        let (mut free, mut previous_size) = (start, held.previous_size);
+        if previous_size != 0 {
+            let previous = start - previous_size;
+            let header = self.header(previous);
+            if header.is_free() {
+                self.remove(previous, previous_size);
+                free = previous;
+                previous_size = header.previous_size;
+            }
+        }
+        let size = rest - free;
+        self.write_header(free, size | FREE, previous_size);
+        self.insert(free, size);
+        self.write_header(rest, back | HELD, size);
+        self.set_previous(end, back);
+        // SAFETY: `rest + HEADER` is inside the region, which `base` begins.
+        Some(unsafe { NonNull::new_unchecked(self.base.add((rest + HEADER) as usize)) })
+    }
+
     /// Free the held block at `ptr`, joining it to the free blocks beside
     /// it, as `deallocate` does, and return the free block it is now part
     /// of. Like `hold`, it writes only headers and links: the joined
