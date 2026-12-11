@@ -6313,7 +6313,7 @@
     "reclaim_receipt_census"
    ],
    "status": "converted",
-   "reason": "census_queue and census_snapshot copy receipts and roots with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve reserved at boot; a full Rows refuses the push and the report is EOVERFLOW (#3714)."
+   "reason": "census_queue and census_snapshot copy receipts and roots with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push and the report is EOVERFLOW (#3714)."
   },
   {
    "file": "kernel/src/task/reclaim_busy_oracle.rs",
@@ -6362,7 +6362,7 @@
     "write_ownership_census"
    ],
    "status": "converted",
-   "reason": "write_ownership_census copies its rows under its lock with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714)."
+   "reason": "write_ownership_census copies its rows under its lock with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714)."
   },
   {
    "file": "kernel/src/window/mod.rs",
@@ -6373,7 +6373,7 @@
     "write_ownership_census"
    ],
    "status": "converted",
-   "reason": "write_ownership_census copies its rows under its lock with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714)."
+   "reason": "write_ownership_census copies its rows under its lock with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714)."
   },
   {
    "file": "kernel/src/gpu/dma_owner.rs",
@@ -6394,7 +6394,7 @@
     "write_census"
    ],
    "status": "converted",
-   "reason": "write_census copies at most CENSUS_RECORDS records under the registry with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714); the pages of the rest are omitted_pages."
+   "reason": "write_census copies at most CENSUS_RECORDS records under the registry with Rows::push, which pushes into a frames slot's scratch, which Reports::reserve_room reserved at boot; a full Rows refuses the push, and the rows past it are counted as omitted (#3714); the pages of the rest are omitted_pages."
   },
   {
    "file": "kernel/src/fs/procfs/report.rs",
@@ -6402,10 +6402,10 @@
    "error": "false: the frames and kmem reports are ENOMEM",
    "rollback": "nothing is published: the slots keep no room",
    "functions": [
-    "Reports::reserve"
+    "Reports::reserve_room"
    ],
    "status": "converted",
-   "reason": "Reports::reserve reserves the slots' room once at procfs init with try_reserve_exact, then resizes within it; the block is never freed, so every reading's baseline holds it (#3714)."
+   "reason": "Reports::reserve_room reserves the slots' room once at boot, after the span arenas are installed, with try_reserve_exact, then resizes within it; the block is never freed, so every reading's baseline holds it (#3714)."
   }
  ]
 }

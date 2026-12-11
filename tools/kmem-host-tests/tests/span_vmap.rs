@@ -2051,7 +2051,7 @@ fn kmem_lines(out: &mut dyn std::fmt::Write) -> std::fmt::Result {
 fn the_frames_census_keeps_its_text() {
     static REPORTS: report::Reports = report::Reports::new();
     let reports = &REPORTS;
-    assert!(reports.reserve());
+    assert!(reports.reserve_room(report::KMEM_TEXT));
     let source = census();
     let content = reports
         .open(report::Report::Frames, |out, scratch| Ok(frame_census::write(&source, out, scratch)?))
@@ -2072,7 +2072,7 @@ fn a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was() {
     // Boot: the reports' room is reserved before any reading.
     static REPORTS: report::Reports = report::Reports::new();
     let reports = &REPORTS;
-    assert!(reports.reserve());
+    assert!(reports.reserve_room(report::KMEM_TEXT));
     let source = census();
     let mut kmem_text = String::new();
     kmem_lines(&mut kmem_text).unwrap();

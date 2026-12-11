@@ -3,7 +3,7 @@
 //! file as it is (tools/kmem-host-tests span_vmap).
 //!
 //! A report takes no block from the heap it measures, before, during or
-//! after its walk. Its room is reserved once, at boot (`Reports::reserve`),
+//! after its walk. Its room is reserved once, at boot (`Reports::reserve_room`),
 //! so it is in the baseline of every reading: per report, `SLOTS` slots, each
 //! a text buffer and a scratch area its parts copy their rows into. An open
 //! claims a free slot, which is the report's lock: the render writes into the
@@ -15,6 +15,7 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 const ENOMEM: i32 = -12;
@@ -29,7 +30,9 @@ pub const SLOTS: usize = 3;
 /// other parts' rows (`Scratch::take_up_to` caps those).
 pub const FRAMES_TEXT: usize = 128 << 10;
 pub const FRAMES_SCRATCH: usize = 96 << 10;
-/// A kmem slot's text: about 130 lines of at most 96 bytes, and the per-arena rows.
+/// A kmem slot's text but its per-CPU arenas' rows: about 130 lines of at
+/// most 96 bytes. `Reports::reserve_room` adds room for the arenas' rows, whose
+/// count the firmware's CPU count sets.
 pub const KMEM_TEXT: usize = 32 << 10;
 
 /// The most bytes one read copies at a time.
@@ -50,12 +53,6 @@ impl Report {
         }
     }
 
-    fn room(self) -> (usize, usize) {
-        match self {
-            Report::Frames => (FRAMES_TEXT, FRAMES_SCRATCH),
-            Report::Kmem => (KMEM_TEXT, 0),
-        }
-    }
 }
 
 /// Why a report was not rendered.
@@ -163,9 +160,11 @@ impl Drop for Held {
 }
 
 /// Room a report's parts copy their rows into while it renders: a slot's
-/// scratch, handed out front to back and reset for each render.
+/// scratch, handed out front to back and reset for each render. It is
+/// `MaybeUninit` bytes, as a render leaves unwritten rows and row padding in
+/// it that the next render's room starts from.
 pub struct Scratch<'a> {
-    rest: &'a mut [u8],
+    rest: &'a mut [MaybeUninit<u8>],
 }
 
 impl<'a> Scratch<'a> {
@@ -174,7 +173,7 @@ impl<'a> Scratch<'a> {
     }
 
     /// Scratch over `room`.
-    pub fn new(room: &'a mut [u8]) -> Scratch<'a> {
+    pub fn new(room: &'a mut [MaybeUninit<u8>]) -> Scratch<'a> {
         Scratch { rest: room }
     }
 
@@ -210,13 +209,13 @@ impl<'a> Scratch<'a> {
 
     /// Room for up to `n` rows of `T`, as many as fit.
     pub fn rows<T: Copy>(&mut self, n: usize) -> Rows<'a, T> {
-        Rows { slots: self.take_up_to(n, core::mem::MaybeUninit::uninit()), len: 0 }
+        Rows { slots: self.take_up_to(n, MaybeUninit::uninit()), len: 0 }
     }
 }
 
 /// Rows a report's part copies out under its own lock and writes after it.
 pub struct Rows<'a, T: Copy> {
-    slots: &'a mut [core::mem::MaybeUninit<T>],
+    slots: &'a mut [MaybeUninit<T>],
     len: usize,
 }
 
@@ -262,19 +261,30 @@ impl Write for Fixed<'_> {
 /// The reports' slots.
 pub struct Reports {
     slots: [[Slot; SLOTS]; 2],
+    /// A kmem slot's text bytes, set by `reserve_room`.
+    kmem_text: AtomicUsize,
 }
 
 impl Reports {
     pub const fn new() -> Reports {
-        Reports { slots: [const { [const { Slot::new() }; SLOTS] }; 2] }
+        Reports { slots: [const { [const { Slot::new() }; SLOTS] }; 2], kmem_text: AtomicUsize::new(0) }
+    }
+
+    /// A report's text and scratch bytes per slot.
+    fn room(&self, report: Report) -> (usize, usize) {
+        match report {
+            Report::Frames => (FRAMES_TEXT, FRAMES_SCRATCH),
+            Report::Kmem => (self.kmem_text.load(Ordering::Acquire), 0),
+        }
     }
 
     /// Reserve the room of each slot, once, at boot, as one block that is not
-    /// freed: false when it cannot be had, and the reports then fail with
-    /// ENOMEM.
-    pub fn reserve(&self) -> bool {
-        let total: usize = [Report::Frames, Report::Kmem].iter().map(|report| {
-            let (text, scratch) = report.room();
+    /// freed, with `kmem_text` bytes for each kmem slot's text: false when it
+    /// cannot be had, and the reports then fail with ENOMEM.
+    pub fn reserve_room(&self, kmem_text: usize) -> bool {
+        self.kmem_text.store(kmem_text, Ordering::Release);
+        let total: usize = [Report::Frames, Report::Kmem].iter().map(|&report| {
+            let (text, scratch) = self.room(report);
             (text + scratch) * SLOTS
         }).sum();
         let mut room: Vec<u8> = Vec::new();
@@ -284,7 +294,7 @@ impl Reports {
         room.resize(total, 0);
         let mut rest: &'static mut [u8] = room.leak();
         for report in [Report::Frames, Report::Kmem] {
-            let (text, scratch) = report.room();
+            let (text, scratch) = self.room(report);
             for slot in &self.slots[report.index()] {
                 let (taken, left) = rest.split_at_mut(text);
                 slot.text.store(taken.as_mut_ptr(), Ordering::Release);
@@ -303,7 +313,7 @@ impl Reports {
         report: Report,
         render: impl FnOnce(&mut dyn Write, &mut Scratch<'_>) -> Result<(), Fail>,
     ) -> Result<Content, i32> {
-        let (text, scratch) = report.room();
+        let (text, scratch) = self.room(report);
         let slots = &self.slots[report.index()];
         if slots[0].text.load(Ordering::Acquire).is_null() {
             return Err(ENOMEM);
@@ -313,12 +323,12 @@ impl Reports {
             .find(|slot| slot.state.compare_exchange(FREE, RENDERING, Ordering::AcqRel, Ordering::Relaxed).is_ok())
             .ok_or(EBUSY)?;
         // SAFETY: `RENDERING` gives this open the slot's room alone until it
-        // stores the descriptors' count; `reserve` made it `text + scratch`
-        // bytes that `reserve` does not free.
+        // stores the descriptors' count; `reserve_room` made it `text + scratch`
+        // bytes that `reserve_room` does not free.
         let (buf, room) = unsafe {
             (
                 core::slice::from_raw_parts_mut(slot.text.load(Ordering::Acquire), text),
-                core::slice::from_raw_parts_mut(slot.scratch.load(Ordering::Acquire), scratch),
+                core::slice::from_raw_parts_mut(slot.scratch.load(Ordering::Acquire).cast::<MaybeUninit<u8>>(), scratch),
             )
         };
         let mut out = Fixed { buf, len: 0 };

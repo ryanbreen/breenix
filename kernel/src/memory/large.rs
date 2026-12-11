@@ -189,6 +189,17 @@ pub(super) fn init_cpu_arenas(cpus: usize) {
     ARENAS.store(table, Ordering::Release);
 }
 
+/// The most bytes `write_stats` writes for one arena: its `span_arena_` and
+/// `span_slack_` rows with the id and each number at `u64::MAX`'s 20 digits,
+/// 169 and 145 bytes.
+const REPORT_ARENA_BYTES: usize = 314;
+
+/// The most bytes `write_stats` writes for the installed arenas' rows, the
+/// shared arena's included: the room the kmem report adds for them.
+pub fn report_row_bytes() -> usize {
+    REPORT_ARENA_BYTES * arena_ids().count()
+}
+
 /// The installed arena ids, the shared one last.
 fn arena_ids() -> impl Iterator<Item = usize> {
     let count = if ARENAS.load(Ordering::Acquire).is_null() { 0 } else { ARENA_COUNT.load(Ordering::Relaxed) };

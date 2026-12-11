@@ -705,9 +705,6 @@ pub fn init() {
     ];
     procfs.entries.try_reserve_exact(entries.len()).expect("boot: procfs entries");
     procfs.entries.extend(entries.into_iter().map(ProcEntry::new));
-    if !REPORTS.reserve() {
-        log::warn!("procfs: no room for the frames and kmem reports; reading them fails with ENOMEM");
-    }
 
     procfs.initialized = true;
     log::info!("procfs: initialized with {} entries", procfs.entries.len());
@@ -1462,8 +1459,18 @@ fn generate_kmem(text: &mut dyn core::fmt::Write, _scratch: &mut report::Scratch
     Ok(())
 }
 
-/// The frames and kmem reports' slots, whose room `init` reserves.
+/// The frames and kmem reports' slots, whose room `reserve_reports` reserves.
 static REPORTS: report::Reports = report::Reports::new();
+
+/// Reserve the frames and kmem reports' room (#3714), once, at boot, after
+/// the slab layer's per-CPU table and the span arenas are installed
+/// (`kmem::init_cpu_slots`): a kmem slot holds the rows of each arena.
+pub fn reserve_reports() {
+    let kmem_text = report::KMEM_TEXT + crate::memory::large::report_row_bytes();
+    if !REPORTS.reserve_room(kmem_text) {
+        log::warn!("procfs: no room for the frames and kmem reports; reading them fails with ENOMEM");
+    }
+}
 
 /// Generate /proc/meminfo content
 fn generate_meminfo() -> Result<String, i32> {
