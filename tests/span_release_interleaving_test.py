@@ -588,6 +588,9 @@ impl SimArena {
     pub fn held_pages(&self) -> usize {
         0
     }
+    pub fn recommitted_pages(&self) -> usize {
+        0
+    }
     pub fn purge(&mut self, _: usize, _: usize, _: impl FnMut(&Allocation, usize, usize)) -> usize {
         0
     }
@@ -638,9 +641,9 @@ fn with_arena<R>(id: usize, wait: bool, f: impl FnOnce(&mut SimArena) -> R) -> O
     with_locked(id, wait, |locked| f(&mut locked.arena))
 }
 
-fn arena_shape(id: usize) -> (usize, bool, usize, usize) {
-    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes(), arena.held_pages()))
-        .unwrap_or((0, false, 0, 0))
+fn arena_shape(id: usize) -> (usize, bool, usize, usize, usize) {
+    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes(), arena.held_pages(), arena.recommitted_pages()))
+        .unwrap_or((0, false, 0, 0, 0))
 }
 
 // ---- large.rs

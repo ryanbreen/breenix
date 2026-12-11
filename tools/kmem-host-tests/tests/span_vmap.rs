@@ -1632,3 +1632,73 @@ fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
     let kept: Vec<_> = kept.into_iter().map(|(_, &block)| block).collect();
     free_all(&mut arena, &kept, &world);
 }
+
+/// Sweep 1 at 3b3cd6554 on the R240: ui-testing counted 360 pages against 48,
+/// 342 of them arena 1's. The arena had one span and 342 held pages before
+/// the suite; a block no free extent fitted mapped a held run again, whole,
+/// and was freed, and the after reading kept the run's pages mapped, because
+/// an arena with one span has at most a span of slack, so the
+/// reading release purged nothing. The verdict credits slack growth only
+/// against spans newly mapped, so it counted the run's pages. A
+/// reading release now gives back each whole free page a recommit mapped,
+/// whatever the arena's slack, so the arena maps what it mapped before the
+/// block and the verdict counts nothing for it. A block still live at a
+/// reading keeps its pages, which the verdict counts, and gives them back
+/// at the first reading after its free.
+/// claim-lint:ok: the assertions below, and the R240 sweep report for 3b3cd6554 (342 of 360 counted).
+#[test]
+fn a_reading_release_gives_back_the_pages_a_recommit_mapped_once_they_are_free() {
+    let world = World::new(WindowId::Span, 304, 8 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    // One span of 5,000-byte blocks; four stay live, so its free extents are
+    // about 100 blocks long, and the reclaim drain holds their whole pages.
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let blocks: Vec<(NonNull<u8>, usize)> =
+        (0..300).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    assert_eq!(arena.spans(), 1);
+    let (live, freed): (Vec<_>, Vec<_>) = blocks.iter().enumerate().partition(|(i, _)| [0, 100, 200, 299].contains(i));
+    let freed: Vec<_> = freed.into_iter().map(|(_, &block)| block).collect();
+    free_all(&mut arena, &freed, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    assert!(arena.held_pages() > 200, "the drain held {} pages", arena.held_pages());
+    let before = (reading_release(&world, &mut arena), world.frames_held());
+
+    // A transient no free extent fits maps a held run whole, and is freed.
+    let big = Layout::from_size_align(300 << 10, 8).unwrap();
+    assert!(arena.allocate(big).is_err(), "the fixture left a free extent that fits the block");
+    let run = arena.recommit_pages(big).expect("no held run is long enough for the block");
+    let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
+    assert_eq!((arena.spans(), world.frames_held()), (1, before.1 + run));
+    free_all(&mut arena, &[(ptr, big.size())], &world);
+    let after = (reading_release(&world, &mut arena), world.frames_held());
+    assert_eq!(after, before, "a reading after a {run}-page run mapped for a freed block keeps its pages");
+    let (pages, problem) = counted(before.0, after.0);
+    assert!(!problem && pages <= 0, "the verdict counts {pages} pages for a block allocated and freed");
+
+    // Live across a reading, the block's pages stay and count; freed, they go.
+    let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
+    unsafe { ptr.as_ptr().write_bytes(0x5a, big.size()) };
+    let during = reading_release(&world, &mut arena);
+    let (pages, _) = counted(before.0, during);
+    assert!(pages >= (big.size() / PAGE as usize) as i64, "the verdict counts {pages} pages for a live {}-byte block", big.size());
+    assert!(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), big.size()) }.iter().all(|&b| b == 0x5a));
+    // The reading held the run's free pages past the block, and that held
+    // run's header sits in the block's last page, so after the free that one
+    // page stays mapped: the rest of the run goes back.
+    free_all(&mut arena, &[(ptr, big.size())], &world);
+    let end = (reading_release(&world, &mut arena), world.frames_held());
+    assert_eq!((end.0.spans, end.1), (before.0.spans, end.0.mapped));
+    assert!(end.0.mapped <= before.0.mapped + 1, "a reading after the live block's free keeps its run's pages: {end:?} against {before:?}");
+    // The next run mapped there is whole again with that page, and goes back whole.
+    let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
+    free_all(&mut arena, &[(ptr, big.size())], &world);
+    let again = (reading_release(&world, &mut arena), world.frames_held());
+    assert!(again.0.mapped <= end.0.mapped, "a later run kept more pages: {again:?} against {end:?}");
+
+    let live: Vec<_> = live.into_iter().map(|(_, &block)| block).collect();
+    free_all(&mut arena, &live, &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
