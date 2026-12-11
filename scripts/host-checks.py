@@ -308,6 +308,7 @@ def python_check(root, group, path, timeout=900):
         argv = ["python3", rel]
     lock = {
         "tests/arm64_breenfs_boot_stack_test.py": "cargo:kernel-arm64",
+        "tests/arm64_breenfs_point_lookup_test.py": "cargo:kernel-arm64",
         "tests/arm64_copy_loop_alignment_test.py": "cargo:kernel-arm64",
         "tests/i6300esb_mmio_test.py": "cargo:kernel-arm64",
         "tests/rust_link_suite_test.py": "cargo:toolchain",

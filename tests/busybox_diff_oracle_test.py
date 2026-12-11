@@ -50,7 +50,9 @@ def diff_command(work):
     if native:
         return [Path(native).resolve(), "diff"]
     if not BUSYBOX.is_file():
-        sys.exit(f"Missing {BUSYBOX}. Stage the ARM64 libc BusyBox or set BREENIX_BUSYBOX_BIN.")
+        # The host-check runner records exit 77 with a SKIP line as a skipped check.
+        print(f"SKIP: missing {BUSYBOX}; stage the ARM64 libc BusyBox or set BREENIX_BUSYBOX_BIN")
+        sys.exit(77)
     return [
         "docker", "run", "--rm", "--pull", "never", "--platform", "linux/arm64",
         "--network", "none", "--read-only", "--cap-drop", "ALL", "--user", "65534:65534",

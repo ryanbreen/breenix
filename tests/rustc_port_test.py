@@ -265,6 +265,7 @@ class RustcPort(unittest.TestCase):
         cache = Path.home() / 'Library/Caches/breenix-e25/k5/twin'
         mac_rustc = Path(os.environ.get('BREENIX_K5_MAC_RUSTC', cache / 'mac/bin/rustc'))
         sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        require_paths(self, mac_rustc, sysroot)
         verbose = subprocess.check_output([mac_rustc, '-vV'], text=True, timeout=5,
                                           env=guest_environment(ROOT))
         banner, *fields = verbose.splitlines()
@@ -393,6 +394,7 @@ class RustcPort(unittest.TestCase):
         cache = Path.home() / 'Library/Caches/breenix-e25/ak5'
         mac_rustc = Path(os.environ.get('BREENIX_K5_MAC_RUSTC', cache / 'build/aarch64-apple-darwin/stage1/bin/rustc'))
         sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        require_paths(self, mac_rustc, sysroot)
         verbose = subprocess.check_output([mac_rustc, '-vV'], text=True, timeout=5,
                                           env=guest_environment(ROOT))
         banner, *fields = verbose.splitlines()
@@ -564,6 +566,7 @@ class RustcPort(unittest.TestCase):
         self.assertTrue(patch.is_file(), f'{crate} port patch is missing')
         cargo = Path(os.environ.get('BREENIX_X2_CARGO_HOME', Path.home() /
                                     'Library/Caches/breenix-e25/k5/x2b/cargo'))
+        require_paths(self, cargo / 'registry/src')
         sources = list(cargo.glob(f'registry/src/*/{crate}'))
         self.assertEqual(len(sources), 1, sources)
         source = sources[0].resolve()
@@ -621,6 +624,7 @@ class RustcPort(unittest.TestCase):
 
     def check_x2_one_process_state(self, stage, record, arch):
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
+        require_paths(self, stage / 'lib')
         drivers = sorted((stage / 'lib').glob('librustc_driver-*.so'))
         self.assertEqual(len(drivers), 1, drivers)
         executable = stage / 'bin/rustc'
