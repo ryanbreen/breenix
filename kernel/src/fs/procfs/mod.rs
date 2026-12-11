@@ -1403,8 +1403,8 @@ fn generate_version() -> Result<String, i32> {
 /// Generate /proc/breenix/frames: the frame census, then what became of process
 /// page tables (`teardown` counters), the reclaim receipts still queued, and
 /// whether boot's own work is over (`boot::settled`). Each part writes into
-/// the report's slot and copies its rows into `scratch`: the report allocates
-/// nothing from the heap it counts (#3714).
+/// the report's slot and copies its rows into `scratch`: the report takes no
+/// block from the heap it counts (#3714).
 fn generate_frames(text: &mut dyn core::fmt::Write, scratch: &mut report::Scratch<'_>) -> Result<(), report::Fail> {
     use crate::tracing::providers::teardown;
 

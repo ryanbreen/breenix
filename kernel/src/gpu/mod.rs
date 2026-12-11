@@ -247,7 +247,7 @@ const CENSUS_ROWS: usize = 128;
 
 /// Cold ownership metadata, without pumping requests or retiring sampling pins: the
 /// resources' rows are copied under the core lock into `scratch` and written after it,
-/// so the frames report allocates nothing (#3714).
+/// so the frames report takes no heap block (#3714).
 pub(crate) fn write_ownership_census(
     text: &mut dyn core::fmt::Write,
     scratch: &mut crate::fs::procfs::report::Scratch<'_>,

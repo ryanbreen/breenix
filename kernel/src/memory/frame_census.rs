@@ -28,7 +28,7 @@ pub struct Frame {
     /// Its allocation site, 0 when the site table was full.
     pub site: u16,
     pub refs: Refs,
-    /// The owner the allocating call tagged, 0 when it tagged none.
+    /// The owner the allocating call tagged, 0 when it tagged no owner.
     pub owner: u8,
 }
 
@@ -40,7 +40,7 @@ pub trait Source {
     fn site(&self, slot: usize) -> Option<(&'static str, u32)>;
     /// The owner of the frames allocated in `file` (as `short_source_path`
     /// names it) that a process page table maps (`mapped`) or does not;
-    /// `None` is the unknown site, whose frames no site names.
+    /// a missing file is the unknown site, whose frames no site names.
     fn site_owner(&self, file: Option<&'static str>, mapped: bool) -> u8;
     /// Each owner's tag and name, in the order the census writes them.
     fn owners(&self) -> &[(u8, &'static str)];
@@ -53,7 +53,7 @@ pub trait Source {
 /// row per owner and a `site` row per allocation site holding frames, most
 /// frames first. A location's statics may be duplicated across codegen
 /// units, so rows merge by file and line. Its counts are in `scratch`, so it
-/// allocates nothing from the heap it counts (#3714); it fails with
+/// takes no block from the heap it counts (#3714); it fails with
 /// `fmt::Error` when they do not fit there or the text does not fit `out`.
 pub fn write(source: &impl Source, out: &mut dyn Write, scratch: &mut Scratch<'_>) -> core::fmt::Result {
     // Per site (index 0 = unknown): frames, of which mapped by a process page

@@ -770,8 +770,8 @@ mod native {
         }).ok()
     }
     /// The native registry's rows for `/proc/breenix/frames`, written into `text` under the
-    /// session lock, at most `CENSUS_ROWS` of them (the `entries` count names them all), so
-    /// the frames report allocates nothing (#3714).
+    /// session lock, at most `CENSUS_ROWS` of them (the `entries` count is the total), so
+    /// the frames report takes no heap block (#3714).
     pub(crate) fn write_ownership_census(text: &mut dyn core::fmt::Write) -> core::fmt::Result {
         const CENSUS_ROWS: usize = 256;
         let written = ce::with_resources(|r, _, _| {

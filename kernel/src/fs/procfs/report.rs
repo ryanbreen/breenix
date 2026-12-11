@@ -2,7 +2,7 @@
 //! a suite's memory readings take (#3714). The kmem host tests compile this
 //! file as it is (tools/kmem-host-tests span_vmap).
 //!
-//! A report allocates nothing from the heap it measures, before, during or
+//! A report takes no block from the heap it measures, before, during or
 //! after its walk. Its room is reserved once, at boot (`Reports::reserve`),
 //! so it is in the baseline of every reading: per report, `SLOTS` slots, each
 //! a text buffer and a scratch area its parts copy their rows into. An open
@@ -10,7 +10,7 @@
 //! slot's room alone. The descriptors of that open share the slot
 //! (`Content::Report`), read it in bounded chunks, and free it when the last
 //! of them is closed. An open that finds every slot of its report held is
-//! EBUSY; a slot is held from an open to the close of its last descriptor.
+//! EBUSY; a slot is held from an open to the close of its last descriptor. claim-lint:ok: tools/kmem-host-tests/tests/span_vmap.rs a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -269,7 +269,7 @@ impl Reports {
         Reports { slots: [const { [const { Slot::new() }; SLOTS] }; 2] }
     }
 
-    /// Reserve every slot's room, once, at boot, as one block that is never
+    /// Reserve the room of each slot, once, at boot, as one block that is not
     /// freed: false when it cannot be had, and the reports then fail with
     /// ENOMEM.
     pub fn reserve(&self) -> bool {
@@ -314,7 +314,7 @@ impl Reports {
             .ok_or(EBUSY)?;
         // SAFETY: `RENDERING` gives this open the slot's room alone until it
         // stores the descriptors' count; `reserve` made it `text + scratch`
-        // bytes that are never freed.
+        // bytes that `reserve` does not free.
         let (buf, room) = unsafe {
             (
                 core::slice::from_raw_parts_mut(slot.text.load(Ordering::Acquire), text),

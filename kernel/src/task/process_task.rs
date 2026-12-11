@@ -2258,7 +2258,7 @@ const CENSUS_ROOTS: usize = 512;
 /// scheduler's and the process manager's locks are asked after both are
 /// released, as the drain asks them after its scan. A receipt the drain has
 /// taken out of the queue at that moment is in neither copy. The copies are
-/// in `scratch`, so the frames report allocates nothing (#3714): more
+/// in `scratch`, so the frames report takes no heap block (#3714): more
 /// receipts than `CENSUS_RECEIPTS`, or roots than `CENSUS_ROOTS`, do not fit
 /// and fail the report with `fmt::Error`, as a row that does not fit its
 /// text does.

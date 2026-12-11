@@ -2064,7 +2064,7 @@ fn the_frames_census_keeps_its_text() {
 /// (or recommitted pages) for their own text, which stayed after the read
 /// for the next census to count. Each report, opened and read twice over and
 /// closed after a reading release emptied the arena, leaves the arena's
-/// spans, kept span, recommitted and held pages and every layer's frames as
+/// spans, kept span, recommitted and held pages and each layer's frames as
 /// they were.
 #[test]
 fn a_report_read_after_a_reading_release_leaves_the_allocator_as_it_was() {

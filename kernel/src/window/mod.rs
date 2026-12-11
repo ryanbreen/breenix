@@ -389,7 +389,7 @@ const CENSUS_REMNANTS: usize = 128;
 
 /// Cold metadata snapshot; copy identities/counts without cloning pixel owners. The rows
 /// are copied under the registry into `scratch` and written after it, so the frames
-/// report allocates nothing (#3714).
+/// report takes no heap block (#3714).
 pub(crate) fn write_ownership_census(
     text: &mut dyn core::fmt::Write,
     scratch: &mut crate::fs::procfs::report::Scratch<'_>,

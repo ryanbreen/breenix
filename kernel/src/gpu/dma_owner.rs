@@ -57,7 +57,7 @@ impl Drop for Allocation {
 
 /// `/proc/breenix/frames`' `gpu-dma` rows: the live allocations grouped by site, owner,
 /// resource and context. The first `CENSUS_RECORDS` records are copied under the
-/// registry into `scratch` and grouped after it, so the frames report allocates nothing
+/// registry into `scratch` and grouped after it, so the frames report takes no heap block
 /// (#3714); the pages of the records past them count as `omitted_pages`.
 pub fn write_census(text: &mut dyn Write, scratch: &mut crate::fs::procfs::report::Scratch<'_>) -> core::fmt::Result {
     let capacity = LIVE.lock().slots.len().min(CENSUS_RECORDS);
