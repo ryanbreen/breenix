@@ -1226,7 +1226,7 @@ impl Suite {
 
     /// Prepare the suite before any case starts. A failed setup has its own record.
     pub fn setup(&self, prepare: impl FnOnce() -> Result<(), String>) {
-        // The census image prepares nothing: breengel's setup opens the display.
+        // The census image skips the suite's preparation: breengel's opens the display.
         if exited_census_requested() { exited_census(self.id); }
         if let Err(error) = prepare() {
             std::println!("SUITE {} SETUP FAIL reason={}", self.id, error.escape_default());
