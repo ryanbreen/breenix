@@ -47,17 +47,25 @@ pub(crate) fn fork_child(
 /// CPUs it may run on now, `here` the CPU it runs on, and `switch_out` asks
 /// the scheduler to switch it out. Returns the switches asked for.
 ///
-/// One request, carried out at the syscall's exit.
+/// The call returns only once its caller runs on a CPU of its mask, so a
+/// getcpu right after it names one. Leaving the move to the syscall's exit
+/// was not enough on ARM64: the exit only tries its CPU's run-queue lock and
+/// returns to user mode on the old CPU when the lock is busy, which another
+/// CPU's whole-scheduler section (a concurrent sched_setaffinity's among them)
+/// or a peer's steal makes it (time clocks/counter-cpus, sweep 1 at
+/// 3b3cd6554). A switch from here waits for the lock, and the pin places the
+/// switched-out caller on its home CPU only. Ends too when another thread
+/// widens the mask to the CPU the caller is on.
 #[cfg(any(target_arch = "aarch64", test))]
 pub(crate) fn leave_for_mask(
     mut mask: impl FnMut() -> u64,
     mut here: impl FnMut() -> usize,
     mut switch_out: impl FnMut(),
 ) -> u32 {
-    if mask() & (1 << here()) == 0 {
+    let mut switches = 0;
+    while mask() & (1u64 << here()) == 0 {
         switch_out();
-        1
-    } else {
-        0
+        switches += 1;
     }
+    switches
 }

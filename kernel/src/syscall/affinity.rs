@@ -109,6 +109,12 @@ fn set_affinity(pid: i64, len: u64, mask_ptr: u64) -> Result<(), u64> {
     if !apply_pin(tid, pin) {
         return Err(ESRCH as u64);
     }
+    // The caller leaves the call on a CPU of its mask. x86-64's syscall exit
+    // waits for its run-queue lock and switches there; ARM64's only tries it.
+    #[cfg(target_arch = "aarch64")]
+    if pid_is_caller(tid) {
+        crate::task::scheduler::leave_for_affinity(|| self::allowed(tid).unwrap_or(u64::MAX));
+    }
     Ok(())
 }
 
