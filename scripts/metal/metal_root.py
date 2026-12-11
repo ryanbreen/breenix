@@ -70,6 +70,31 @@ def root_record(boot_id, size, digest):
     return line + bytes(SECTOR - len(line))
 
 
+# The BreenFS incompat masks the boot manager's reader supports
+# (scripts/metal/efi-stub/src/breenfs_files.rs): BASE, and BASE|JOURNAL,
+# whose committed journal records it applies before reading files
+# (docs/plans/breenfs-v2/design.md 2).
+BREENFS_INCOMPAT_READABLE = (1, 3)
+
+
+def breenfs_incompat(source):
+    """The incompat mask a kernel's kernel/src/fs/breenfs/format.rs writes and accepts, or None if the source
+    declares no mask this parser recognizes. v1 writes exactly BASE; v2 names INCOMPAT_KNOWN and refuses a slot
+    without BASE or with a bit beyond it."""
+    known = re.search(r'(?m)^pub const INCOMPAT_KNOWN: u64 = ([A-Z_ |]+);$', source)
+    bits = dict(re.findall(r'(?m)^pub const (INCOMPAT_[A-Z]+): u64 = (\d+);$', source))
+    names = known.group(1).split(' | ') if known else []
+    if (names and all(name in bits for name in names)
+            and 's.incompat & INCOMPAT_BASE == 0' in source and 's.incompat & !INCOMPAT_KNOWN != 0' in source):
+        mask = 0
+        for name in names:
+            mask |= int(bits[name])
+        return mask
+    if re.findall(r'(?m)^\s*incompat: (\d+),$', source) == ['1'] and 's.incompat == 1' in source:
+        return 1
+    return None
+
+
 def newest_breenfs_ring_a(handle, size):
     """Identify the newest structurally valid ring A superblock."""
     valid = []
@@ -89,7 +114,7 @@ def newest_breenfs_ring_a(handle, size):
                 or not generation or generation % 4 != slot or data[40:42] != bytes((0, slot))
                 or struct.unpack_from('<II', data, 44) != (4096, 16384)
                 or not 24 <= struct.unpack_from('<Q', data, 56)[0] <= size // 4096
-                or struct.unpack_from('<Q', data, 80)[0] & ~1):
+                or struct.unpack_from('<Q', data, 80)[0] not in BREENFS_INCOMPAT_READABLE):
             continue
         valid.append(generation)
     return max(valid, default=None)

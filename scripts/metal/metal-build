@@ -52,7 +52,7 @@ import tempfile
 import time
 import tomllib
 
-from metal_root import require_e2fsprogs
+from metal_root import breenfs_incompat, require_e2fsprogs
 import transfer_fixture
 
 STUB_TARGET = 'x86_64-unknown-uefi'
@@ -651,13 +651,14 @@ def inner(args):
         breenfs_vfs = clone / 'kernel/src/fs/breenfs/vfs.rs'
         build['writablePersistentRoot'] = (
             breenfs_vfs.is_file() and 'fn mount_persistent_cached' in breenfs_vfs.read_text())
-        # The paired writer can only deploy a kernel that still uses the
-        # supported v1 on-disk incompatibility mask.
+        # The paired writer can only deploy a kernel whose on-disk
+        # incompatibility mask the boot manager's BreenFS reader supports:
+        # record the mask the kernel's format source declares.
         format_source = clone / 'kernel/src/fs/breenfs/format.rs'
         if format_source.is_file():
-            source = format_source.read_text()
-            if re.findall(r'(?m)^\s*incompat: (\d+),$', source) == ['1'] and 's.incompat == 1' in source:
-                build['breenfsIncompat'] = 1
+            mask = breenfs_incompat(format_source.read_text())
+            if mask is not None:
+                build['breenfsIncompat'] = mask
         if kernel_only:
             build['kernelOnly'] = True
         else:
