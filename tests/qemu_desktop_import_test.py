@@ -13,7 +13,7 @@ class DesktopImportTest(unittest.TestCase):
         environment = dict(os.environ, ROOT=str(ROOT), SUITE='gui-apps', ONLY='bterm/launch')
         environment.pop('PYTHONPATH', None)
         source = (ROOT / 'scripts/boot-interactive.sh').read_text()
-        selection = re.search(r"    SMB_INSTANCE=\$\(.*?^PYSMB\n\)", source, re.S | re.M)
+        selection = re.search(r"    SMB_SELECTED=\$\(.*?^PYSMB\n\)", source, re.S | re.M)
         self.assertIsNotNone(selection)
         commands = (
             ['python3', str(ROOT / 'scripts/qemu-desktop-stage.py'), '--help'],
