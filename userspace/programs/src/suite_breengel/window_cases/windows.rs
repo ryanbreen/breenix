@@ -1293,10 +1293,10 @@ fn windows_churn() -> CaseResult {
     let mut status = vec![0xA5u8; 4096];
     let _ = measurer_copies(&status_paths, &mut status);
     let mut copies = [0; 4];
-    let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
+    let _ = (list(), counter("window_buffer_allocs"), vm_parts(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
-    let vm_before = vm_size().cite("17.2")?;
+    let vm_before = vm_parts().cite("17.2")?;
     let (warm, base, mid, end) = (0, 1, 2, 3);
     let mut points = [(0, 0, 0, 0); 4];
     let mut tries = [0; 4];
@@ -1328,7 +1328,7 @@ fn windows_churn() -> CaseResult {
     for (name, count) in release_stamp_counts(&stamps[end][..points[end].3]) {
         value(name, count, "", None);
     }
-    let vm_after = vm_size().cite("17.2")?;
+    let vm_after = vm_parts().cite("17.2")?;
     let (free_before, free_after) = (points[base].2, points[end].2);
     let site_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| frame_sites(&sites[p][..points[p].1])).collect();
     let class_rows = (0..4).map(|p| slab_stamps(&stamps[p][..points[p].3])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
@@ -1338,7 +1338,10 @@ fn windows_churn() -> CaseResult {
     // a case prints at most 12 records (`RECORDS_PER_CASE`), which the diagnostics fill.
     ensure(allocs == 200, "18", format!("100 two-buffer windows counted {allocs} buffer allocations; each counts 2"))?;
     ensure(list().cite("17.2")?.len() == listed_before, "17.2", "after 100 create and destroy cycles the registry lists a different number of windows")?;
-    ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
+    // VmSize alone is the check; VmHeap and VmStack name the part that moved.
+    ensure(vm_after[0] == vm_before[0], "17.2", format!(
+        "after 100 create and destroy cycles VmSize differs from its baseline: VmSize {} to {} kB, VmHeap {} to {} kB, VmStack {} to {} kB",
+        vm_before[0], vm_after[0], vm_before[1], vm_after[1], vm_before[2], vm_after[2]))?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
     let count = |rows: &[(String, i64)], name: &str| rows.iter().find(|(n, _)| n == name).map_or(0, |(_, n)| *n);
     // The frames each site gained from the baseline to the end, and the classes that moved.

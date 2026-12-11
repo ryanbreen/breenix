@@ -732,6 +732,14 @@ pub(crate) fn heap_footprint() -> [usize; 8] {
     values
 }
 
+/// Op 6's release of the native registry's and the upload rows' spare room. A registry
+/// whose session the core does not own (`with_resources` refuses) is left as it is.
+#[cfg(target_os="none")]
+pub(crate) fn release_spare() -> bool {
+    let registry = ce::with_resources(|r, _, _| Ok(r.release_spare())).unwrap_or(true);
+    bulk::release_spare() && registry
+}
+
 /// Physical scheduling hints. ARM's virtual counterpart completes its present
 /// through the completion-driven branch of gpu::dev::presentation_schedule.
 pub(crate) fn presentation_schedule() -> Result<(u64,u64), &'static str> {

@@ -85,11 +85,11 @@ if not any(name == "RELEASE_LAST" for name, _, _ in statics):
     sys.exit("large.rs no longer counts release epochs in RELEASE_LAST; revisit this test")
 declared = "\n".join(f'static {name}: {kind} = {kind}::named("{name}", {init});' for name, kind, init in statics)
 reset = "\n".join(f"    {name}.reset({init});" for name, _, init in statics)
-consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES|SLAB_SETTLE_SPINS): [^;]+;$", large_rs, re.M))
+consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES|SLAB_SETTLE_SPINS|PURGE_RUNS|READING_SLACK_PAGES): [^;]+;$", large_rs, re.M))
 released = "#[derive(Clone, Copy)]\n" + item(large_rs, "struct Released {")
 functions = "\n\n".join(function(name) for name in [
     "map_span", "unmap_span", "try_unmap_kept", "drain_retained", "release_kept_spans",
-    "span_allocate", "span_free", "write_stats",
+    "span_allocate", "span_free", "write_stats", "mapped_frames", "purge_arena", "recommit_allocate",
 ])
 
 harness = r'''
@@ -345,6 +345,9 @@ impl Ctx {
     pub fn may_wait(self) -> bool {
         true
     }
+    pub fn may_map(self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -361,6 +364,7 @@ pub enum Miss {
 pub struct Unmapped<T> {
     pub base: NonNull<u8>,
     pub token: T,
+    pub unmapped_pages: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -423,6 +427,15 @@ mod kva {
         FREE.fetch_add(SPAN_PAGES, Ordering::SeqCst);
         step();
         Ok(SPAN_PAGES as usize)
+    }
+    /// The arena model holds no run (`SimArena::purge`), so no purge
+    /// reaches this; a page mapped again would be one of its runs.
+    pub fn purge(runs: &[(u64, u64)]) -> usize {
+        assert!(runs.is_empty(), "the arena model held a run");
+        0
+    }
+    pub fn map_at(_: &Allocation, _: u64, _: u64, _: impl FnMut(u64) -> u64, _: Ctx) -> Result<(), AllocError> {
+        unreachable!("the arena model has no held run to map again")
     }
     pub fn flush(_: WindowId) -> usize {
         step();
@@ -534,12 +547,12 @@ impl SimArena {
             return Ok(None);
         }
         let span = self.spans.remove(at);
-        Ok(Some(Unmapped { base: NonNull::new(span.base as *mut u8).unwrap(), token: span.token }))
+        Ok(Some(Unmapped { base: NonNull::new(span.base as *mut u8).unwrap(), token: span.token, unmapped_pages: 0 }))
     }
     pub fn take_retained(&mut self) -> Option<Unmapped<Allocation>> {
         let at = self.spans.iter().position(|span| span.kept)?;
         let span = self.spans.remove(at);
-        Some(Unmapped { base: NonNull::new(span.base as *mut u8).unwrap(), token: span.token })
+        Some(Unmapped { base: NonNull::new(span.base as *mut u8).unwrap(), token: span.token, unmapped_pages: 0 })
     }
     pub unsafe fn restore(&mut self, span: Unmapped<Allocation>) {
         let kept = !self.spans.iter().any(|span| span.kept);
@@ -565,8 +578,33 @@ impl SimArena {
         self.spans.iter().any(|span| span.kept)
     }
     pub fn slack_pages(&self) -> usize {
-        self.spans() * 512 - self.used_bytes().div_ceil(4096)
+        self.spans() * 512 - self.block_bytes().div_ceil(4096)
     }
+    /// The model's spans are mapped whole: it never holds a run, so its
+    /// block bytes are its used bytes and no page is held.
+    pub fn block_bytes(&self) -> usize {
+        self.used_bytes()
+    }
+    pub fn held_pages(&self) -> usize {
+        0
+    }
+    pub fn purge(&mut self, _: usize, _: usize, _: impl FnMut(&Allocation, usize, usize)) -> usize {
+        0
+    }
+    pub fn recommit_pages(&self, _: Layout) -> Option<usize> {
+        None
+    }
+    pub fn recommit(&mut self, _: Layout, _: usize, _: impl FnOnce(&Allocation, usize, usize) -> bool) -> Option<usize> {
+        None
+    }
+}
+
+type SpanArena = SimArena;
+
+/// The cache residency stamp a release takes with its free count: no
+/// kernel VA tables or cache workers here, so it is constant and taken.
+fn cache_stamp() -> Option<((u64, u64), (u64, u64))> {
+    Some(((0, 0), (0, 0)))
 }
 
 struct Locked {
@@ -600,8 +638,9 @@ fn with_arena<R>(id: usize, wait: bool, f: impl FnOnce(&mut SimArena) -> R) -> O
     with_locked(id, wait, |locked| f(&mut locked.arena))
 }
 
-fn arena_shape(id: usize) -> (usize, bool, usize) {
-    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes())).unwrap_or((0, false, 0))
+fn arena_shape(id: usize) -> (usize, bool, usize, usize) {
+    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes(), arena.held_pages()))
+        .unwrap_or((0, false, 0, 0))
 }
 
 // ---- large.rs

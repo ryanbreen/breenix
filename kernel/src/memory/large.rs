@@ -347,32 +347,88 @@ fn map_span(ctx: Ctx) -> Result<Unmapped<Allocation>, AllocError> {
     kmem::note_heap_frames(SPAN_FRAMES);
     // SAFETY: the span window hands out 2 MiB-aligned spans.
     let base = unsafe { NonNull::new_unchecked(allocation.start as *mut u8) };
-    Ok(Unmapped { base, token: allocation })
+    Ok(Unmapped { base, token: allocation, unmapped_pages: 0 })
+}
+
+/// The frames a span given back still maps: those its purged runs did not
+/// already give back.
+fn mapped_frames(span: &Unmapped<Allocation>) -> isize {
+    SPAN_FRAMES - span.unmapped_pages as isize
 }
 
 /// Give a span back to the span window; its frames return after the flush.
 fn unmap_span(span: Unmapped<Allocation>, ctx: Ctx) {
     SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
-    kmem::note_heap_frames(-SPAN_FRAMES);
+    kmem::note_heap_frames(-mapped_frames(&span));
     kva::release(WindowId::Span, span.token, ctx);
 }
 
+/// The runs one `purge_arena` pass holds and unmaps before its flush.
+const PURGE_RUNS: usize = 32;
+/// Purges and the frames they gave back, and recommits and the frames they
+/// mapped, for `/proc/breenix/kmem`.
+static PURGES: AtomicU64 = AtomicU64::new(0);
+static PURGED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static RECOMMITS: AtomicU64 = AtomicU64::new(0);
+static RECOMMITTED_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// The slack a reading release leaves an arena: one span's pages, the most
+/// a suite's verdict lets an arena's slack grow (`SPAN_SLACK_GROWTH_LIMIT_PAGES`
+/// in libs/libbreenix/src/suite_memory.rs). An arena at or under it keeps its
+/// pages mapped as before; one over it, which holds spans its live blocks no
+/// longer fill, gives the excess back (#3705).
+const READING_SLACK_PAGES: usize = SPAN_FRAMES as usize;
+
+/// Give whole free pages inside `arena`'s spans back to the frame allocator
+/// until its slack is at most `keep` pages (`SpanArena::purge`), under the
+/// arena's lock, which the caller holds until this returns: each pass holds
+/// up to `PURGE_RUNS` runs, then unmaps and flushes them and frees their
+/// frames (`kva::purge`) before the next pass or the lock's release, so no
+/// allocation reaches a run whose frame is gone and no recommit maps over a
+/// leaf still awaiting its flush. Returns the frames freed.
+fn purge_arena(arena: &mut SpanArena, keep: usize) -> usize {
+    let mut freed = 0;
+    loop {
+        let mut runs = [(0u64, 0u64); PURGE_RUNS];
+        let mut listed = 0;
+        let held = arena.purge(PURGE_RUNS, keep, |token, offset, len| {
+            runs[listed] = (token.start + offset as u64, len as u64);
+            listed += 1;
+        });
+        if held == 0 {
+            break;
+        }
+        let frames = kva::purge(&runs[..listed]);
+        kmem::note_heap_frames(-(frames as isize));
+        PURGES.fetch_add(1, Ordering::Relaxed);
+        PURGED_FRAMES.fetch_add(frames as u64, Ordering::Relaxed);
+        freed += frames;
+        if held < PURGE_RUNS {
+            break;
+        }
+    }
+    freed
+}
+
 /// 7.2 step 2 for the span arenas: each arena's kept empty span back to the
-/// span window, with `try_lock` on the arena and the window, so a busy one
-/// is skipped. Returns the frames free now.
+/// span window, and the free pages inside its other spans back to the frame
+/// allocator, with `try_lock` on the arena and the window, so a busy one is
+/// skipped. Returns the frames free now.
 fn drain_retained() -> usize {
     let mut freed = 0;
     for id in arena_ids() {
         freed += with_arena(id, false, |arena| {
-            let Some(span) = arena.take_retained() else { return 0 };
-            match try_unmap_kept(span) {
-                Ok(frames) => frames,
-                Err(span) => {
+            let kept = match arena.take_retained().map(try_unmap_kept) {
+                Some(Ok(frames)) => frames,
+                Some(Err(span)) => {
                     // SAFETY: the span is still mapped and its record intact.
                     unsafe { arena.restore(span) };
                     0
                 }
-            }
+                None => 0,
+            };
+            let _op = SpanOp::begin();
+            kept + purge_arena(arena, 0)
         })
         .unwrap_or(0);
     }
@@ -383,15 +439,44 @@ fn drain_retained() -> usize {
 /// Returns the frames free now; a busy window returns the span.
 fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocation>> {
     let _op = SpanOp::begin();
-    let base = span.base;
+    let (base, unmapped_pages, frames) = (span.base, span.unmapped_pages, mapped_frames(&span));
     match kva::try_release(WindowId::Span, span.token) {
-        Ok(frames) => {
+        Ok(freed) => {
             SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
-            kmem::note_heap_frames(-SPAN_FRAMES);
-            Ok(frames)
+            kmem::note_heap_frames(-frames);
+            Ok(freed)
         }
-        Err(token) => Err(Unmapped { base, token }),
+        Err(token) => Err(Unmapped { base, token, unmapped_pages }),
     }
+}
+
+/// Serve `layout` from pages of one of arena `id`'s held runs mapped again
+/// (`SpanArena::recommit`), when the arena has a run long enough. Without
+/// one, or after another CPU took it, the caller maps a new span. The frames are taken before the arena's lock and the leftover
+/// given back after it.
+fn recommit_allocate(id: usize, layout: Layout, ctx: Ctx) -> Result<Option<NonNull<u8>>, AllocError> {
+    let Some(pages) = with_arena(id, ctx.may_wait(), |arena| arena.recommit_pages(layout)).flatten() else {
+        return Ok(None);
+    };
+    if !ctx.may_map() {
+        return Ok(None);
+    }
+    let _op = SpanOp::begin();
+    let mut frames = Frames::take(pages as u64)?;
+    let served = with_arena(id, true, |arena| {
+        let mapped = arena.recommit(layout, pages, |token, offset, len| {
+            kva::map_at(token, offset as u64, len as u64, |_| frames.pop(), ctx).is_ok()
+        });
+        mapped.map(|mapped| (mapped, arena.allocate(layout).ok()))
+    })
+    .expect("a waiting arena lock is always taken");
+    if let Some((mapped, _)) = served {
+        kmem::note_heap_frames(mapped as isize);
+        RECOMMITS.fetch_add(1, Ordering::Relaxed);
+        RECOMMITTED_FRAMES.fetch_add(mapped as u64, Ordering::Relaxed);
+    }
+    frames.give_back();
+    Ok(served.and_then(|(_, block)| block))
 }
 
 /// Each arena's kept empty span back to the span window, and the window's
@@ -400,7 +485,10 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
 /// whose peak needed one more span on a CPU leaves it kept: 512 pages short
 /// with no retained object. An arena's only span goes too when it is empty
 /// (`release_retained`): kept, it is capacity a leak fills unseen. Spans
-/// holding a live block stay and count.
+/// holding a live block stay and count, less the whole free pages inside
+/// them, which `purge_arena` gives back to the frame allocator (#3705): a
+/// span stays mapped for its live blocks only, wherever the transients
+/// beside them were freed.
 ///
 /// The arenas' locks and the window's are taken with `try_lock`, as the
 /// drain takes them. Returns whether the release was complete: false when
@@ -408,7 +496,8 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
 /// would offset a leak between two readings (#3421's rule).
 ///
 /// Each arena whose release was complete records, in the same lock hold,
-/// its spans, block bytes and slack with this release's epoch, and a
+/// its spans, block bytes (held runs included, `SpanArena::block_bytes`)
+/// and slack with this release's epoch, and a
 /// complete release publishes its epoch (`write_stats`'s `span_release`
 /// and `span_slack_<arena>` rows). A reading counts span blocks by those
 /// bytes (DEV-144(2)). They are taken here rather than when the reader asks
@@ -446,9 +535,13 @@ pub fn release_kept_spans() -> bool {
                 own += 1;
                 try_unmap_kept(span).map(|_| ())
             });
+            // The free pages past one span's slack inside the spans that
+            // stay, in the same hold as the stamp: their frames are free
+            // before the free count.
+            purge_arena(&mut locked.arena, READING_SLACK_PAGES);
             if done {
                 let arena = &locked.arena;
-                locked.released = Released { epoch, spans: arena.spans(), used: arena.used_bytes(), slack: arena.slack_pages() };
+                locked.released = Released { epoch, spans: arena.spans(), used: arena.block_bytes(), slack: arena.slack_pages() };
             }
             done
         })
@@ -534,6 +627,10 @@ fn span_allocate(layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
         Some(Err(Miss::TooLarge)) => return Err(AllocError::Refused),
         Some(Err(Miss::NeedSpan)) => {}
         None => return Err(kmem::STATS.refuse(ctx)),
+    }
+    // Pages a purge gave back come before a new span's 512.
+    if let Some(ptr) = recommit_allocate(id, layout, ctx)? {
+        return Ok(ptr);
     }
     // Held through the adopt, or the unmap of a span it refused.
     let _op = SpanOp::begin();
@@ -842,13 +939,15 @@ pub fn self_check() -> Result<SelfCheck, &'static str> {
 
 /// One arena's spans, whether it keeps an empty one, and its blocks' bytes,
 /// read under its lock, which is waited for with interrupts masked.
-fn arena_shape(id: usize) -> (usize, bool, usize) {
-    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes())).unwrap_or((0, false, 0))
+fn arena_shape(id: usize) -> (usize, bool, usize, usize) {
+    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes(), arena.held_pages()))
+        .unwrap_or((0, false, 0, 0))
 }
 
 /// The layers' counts as `name value` lines for `/proc/breenix/kmem`, then a
 /// `span_arena_<cpu>` or `span_arena_shared` row per installed arena: its
-/// spans, whether one of them is its kept empty span, and its blocks' bytes.
+/// spans, whether one of them is its kept empty span, its blocks' bytes, and
+/// the pages of its spans a purge gave back that are not mapped again.
 /// A suite's memory readings print these on both sides, so a span mapped,
 /// kept or filled between them is named by arena (DEV-141(3)). Last, the
 /// reading release's epochs and the free count the last complete one
@@ -862,14 +961,18 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "vmap_live {}", VMAP_LIVE.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_bytes {}", VMAP_BYTES.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_moves {}", VMAP_MOVES.load(Ordering::Relaxed))?;
+    writeln!(out, "span_purges {}", PURGES.load(Ordering::Relaxed))?;
+    writeln!(out, "span_purged_frames {}", PURGED_FRAMES.load(Ordering::Relaxed))?;
+    writeln!(out, "span_recommits {}", RECOMMITS.load(Ordering::Relaxed))?;
+    writeln!(out, "span_recommitted_frames {}", RECOMMITTED_FRAMES.load(Ordering::Relaxed))?;
     for id in arena_ids() {
         // Read before writing: `out` allocates, and may need this arena.
-        let (spans, kept, used) = arena_shape(id);
+        let (spans, kept, used, held) = arena_shape(id);
         let kept = u8::from(kept);
         if id == SHARED {
-            writeln!(out, "span_arena_shared spans={spans} kept={kept} used_bytes={used}")?;
+            writeln!(out, "span_arena_shared spans={spans} kept={kept} used_bytes={used} held_pages={held}")?;
         } else {
-            writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used}")?;
+            writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used} held_pages={held}")?;
         }
     }
     // One release runs at a time (`ReleaseTurn`). It counts its epoch, then

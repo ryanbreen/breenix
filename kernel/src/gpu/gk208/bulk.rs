@@ -42,6 +42,22 @@ pub(super) fn take(trailer: Option<&str>) -> Result<Vec<u8>, i32> {
     Ok(core::mem::take(&mut *rows))
 }
 
+/// Op 6 (RELEASE_CACHES): keep room for the retained rows and no more. `line_text` reserves
+/// a line's room in the call that writes it, so op 6 takes back only unused room. False
+/// when the smaller allocation fails; the rows then keep their storage.
+#[cfg(target_os="none")]
+pub(super) fn release_spare() -> bool {
+    let mut rows = ROWS.lock();
+    if rows.capacity() == rows.len() { return true; }
+    let mut exact = Vec::new();
+    if exact.try_reserve_exact(rows.len()).is_err() { return false; }
+    exact.extend_from_slice(&rows);
+    let old = core::mem::replace(&mut *rows, exact);
+    drop(rows);
+    drop(old);
+    true
+}
+
 pub(super) fn used() -> usize { ROWS.lock().len() }
 
 #[cfg(target_os="none")]

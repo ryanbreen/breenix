@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 #[path = "../../../kernel/src/memory/heap_index.rs"]
 mod indexed;
 
