@@ -1234,6 +1234,54 @@ impl Suite {
 
     fn total(&self) -> usize { self.categories.iter().map(|category| category.cases.len()).sum() }
 
+    /// The time limit of case `name` (`category/case`): its named allowance, else the suite's.
+    fn limit_ms(&self, name: &str) -> u64 {
+        let shared_allowances = NAMED_CASE_ALLOWANCES.iter();
+        #[cfg(target_arch = "aarch64")]
+        let mut allowances = ARM_BUSYBOX_CASE_ALLOWANCES.iter().chain(shared_allowances);
+        #[cfg(not(target_arch = "aarch64"))]
+        let mut allowances = shared_allowances;
+        allowances
+            .find(|&&(suite, case, _)| suite == self.id && case == name)
+            .map_or(self.case_limit_ms, |&(_, _, limit)| limit)
+    }
+
+    /// Run the case `repeat_request` names its number of times before the suite starts,
+    /// each run isolated and limited as the suite runs it, and report them on
+    /// `SUITE_REPEAT <suite> <category>/<case>` lines, outside the suite's own records:
+    /// each run that does not pass, then the totals. It measures how often an
+    /// intermittent failure reproduces. A case whose runs emit suite records
+    /// (VALUE and the like) is not one to repeat: those records would fall outside
+    /// START..DONE.
+    fn repeat(&self, name: &str, runs: u32, screen: &mut Screen, feed: &mut Feed) {
+        let prefix = std::format!("SUITE_REPEAT {} {}", self.id, name);
+        let Some(case) = self.categories.iter()
+            .flat_map(|category| category.cases.iter().map(move |case| (category, case)))
+            .find(|(category, case)| std::format!("{}/{}", category.id, case.id) == name)
+            .map(|(_, case)| case)
+        else {
+            emit(&std::format!("{prefix} ERROR no such case"));
+            return;
+        };
+        let limit_ms = self.limit_ms(name);
+        let (mut passed, mut failed, mut skipped) = (0u32, 0u32, 0u32);
+        for run in 1..=runs {
+            match run_case(case, limit_ms, self.id, name, self.gui, screen, feed) {
+                Outcome::Pass { .. } => passed += 1,
+                Outcome::Fail { ms, msg } => {
+                    failed += 1;
+                    emit(&std::format!("{prefix} run={run} FAIL ms={ms} msg={msg}"));
+                }
+                Outcome::Skip { msg } => {
+                    skipped += 1;
+                    emit(&std::format!("{prefix} run={run} SKIP msg={msg}"));
+                }
+            }
+            screen.judged = None;
+        }
+        emit(&std::format!("{prefix} runs={runs} passed={passed} failed={failed} skipped={skipped}"));
+    }
+
     /// Run the cases in manifest order, or argv's `--case category[/case]`,
     /// then leave the final panel up and idle. One-case START/DONE carry `only=`;
     /// a one-case run stops before any suite sequence and is not full-suite
@@ -1326,6 +1374,9 @@ impl Suite {
         if let Some((ids, index)) = &place {
             sequence::prepare(ids, *index, total);
         }
+        if let Some((name, runs)) = repeat_request(option_env!("BREENIX_SUITE_REPEAT"), self.id).filter(|_| error.is_none()) {
+            self.repeat(name, runs, &mut screen, &mut feed);
+        }
         let suite_start = monotonic_ns();
 
         let pace_suffix = if pace_ms > 0 { std::format!(" pace_ms={pace_ms}") } else { String::new() };
@@ -1401,14 +1452,7 @@ impl Suite {
                 feed.start(&name);
                 screen.draw(self, &title, &subtitle, &states, Verdict::Running(&progress), &feed, only);
 
-                let shared_allowances = NAMED_CASE_ALLOWANCES.iter();
-                #[cfg(target_arch = "aarch64")]
-                let mut allowances = ARM_BUSYBOX_CASE_ALLOWANCES.iter().chain(shared_allowances);
-                #[cfg(not(target_arch = "aarch64"))]
-                let mut allowances = shared_allowances;
-                let limit_ms = allowances
-                    .find(|&&(suite, case, _)| suite == self.id && case == name)
-                    .map_or(self.case_limit_ms, |&(_, _, limit)| limit);
+                let limit_ms = self.limit_ms(&name);
                 let mut outcome = run_case(case, limit_ms, self.id, &name, self.gui, &mut screen, &mut feed);
                 if let Some(error) = screen.stage_error.take() { outcome = with_note(outcome, &error); }
                 let picture_hash = frame_hash(screen.judged.as_deref());
@@ -1984,6 +2028,33 @@ fn plain(msg: &str) -> String {
     }
     if out.is_empty() { out.push_str("no reason given"); }
     out
+}
+
+/// The case of suite `suite` that a build-time repeat names, and how many times to
+/// run it: `spec` is `BREENIX_SUITE_REPEAT`, `<suite>:<category>/<case>:<runs>`.
+/// Another suite's case, an absent or malformed spec, or a count below one asks
+/// for no repeat.
+fn repeat_request<'a>(spec: Option<&'a str>, suite: &str) -> Option<(&'a str, u32)> {
+    let mut parts = spec?.split(':');
+    let (id, name, runs) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
+    (parts.next().is_none() && id == suite && name.contains('/') && runs > 0).then_some((name, runs))
+}
+
+#[cfg(test)]
+mod repeat_request_tests {
+    use super::repeat_request;
+
+    #[test]
+    fn names_its_own_suites_case_only() {
+        let spec = Some("utilities:process-utils/timeout-forward:200");
+        assert_eq!(repeat_request(spec, "utilities"), Some(("process-utils/timeout-forward", 200)));
+        assert_eq!(repeat_request(spec, "signals"), None);
+        assert_eq!(repeat_request(None, "utilities"), None);
+        for bad in ["utilities:process-utils/timeout-forward:0", "utilities:process-utils:5",
+                    "utilities:process-utils/timeout-forward", "utilities:a/b:5:6", "utilities:a/b:x"] {
+            assert_eq!(repeat_request(Some(bad), "utilities"), None, "{bad}");
+        }
+    }
 }
 
 // The final panel's bounded reason slots are initialized before the baseline,
