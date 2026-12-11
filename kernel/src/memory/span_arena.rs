@@ -165,6 +165,9 @@ pub struct Arena<T: Copy> {
     held_spans: *mut Span<T>,
     /// The spans' marked pages: mapped by `recommit` and not held since.
     marked: usize,
+    /// The slack and mapped pages at the last reading release
+    /// (`note_reading`), which `reading_keep` holds the next one to.
+    reading: Option<(usize, usize)>,
     /// The `heap_index` class heads the allocations visited since the last
     /// `take_walk`, for the heap's suite-case counts.
     walk: u32,
@@ -302,6 +305,7 @@ impl<T: Copy> Arena<T> {
             held_pages: 0,
             held_spans: null_mut(),
             marked: 0,
+            reading: None,
             walk: 0,
         }
     }
@@ -343,6 +347,33 @@ impl<T: Copy> Arena<T> {
     /// for page.
     pub fn slack_pages(&self) -> usize {
         self.spans * (SPAN_BYTES / PAGE_BYTES) - self.block_bytes().div_ceil(PAGE_BYTES)
+    }
+
+    /// The spans' pages less those their held runs keep unmapped.
+    pub fn mapped_pages(&self) -> usize {
+        self.spans * SPAN_PAGES - self.held_pages
+    }
+
+    /// The slack a reading release purges this arena down to (`purge`'s
+    /// `keep`), at most `most`. An arena that maps more pages than at its
+    /// last reading release (`note_reading`) gives back whole free pages,
+    /// as many as it mapped since, until its slack is what it was then:
+    /// pages it mapped since and no longer needs, wherever they sit, as
+    /// `recommit`'s marks give back a held run's. A span that empties and
+    /// is given back takes its held runs with it, so a span mapped in its
+    /// place maps those pages whole again (breengel on the R240 at
+    /// 0d14d4630: arena 3's held pages 293 to 279 with the same live bytes
+    /// and no mark left, slack 498 to 512, 14 pages counted). With no
+    /// growth, or no reading yet, the arena keeps up to `most`, as before.
+    pub fn reading_keep(&self, most: usize) -> usize {
+        let Some((slack, mapped)) = self.reading else { return most };        let grown = self.mapped_pages().saturating_sub(mapped);
+        most.min(slack.max(self.slack_pages().saturating_sub(grown)))
+    }
+
+    /// Record this arena's slack and mapped pages after a complete reading
+    /// release, for the next one's `reading_keep`.
+    pub fn note_reading(&mut self) {
+        self.reading = Some((self.slack_pages(), self.mapped_pages()));
     }
 
     /// The class heads visited since the last call, and start again at 0.

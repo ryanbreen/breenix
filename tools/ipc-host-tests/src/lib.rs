@@ -31,7 +31,15 @@ pub mod attrs;
 pub mod fs_errno;
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod syscall_errno;
+// The production procfs content a descriptor holds (`FdKind::ProcfsFile`);
+// the descriptor tests open no report, so its slots go unused here.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/fs/procfs/report.rs"]
+pub mod procfs_report;
 pub mod fs {
+    pub mod procfs {
+        pub use crate::procfs_report::Content;
+    }
     pub use crate::attrs;
     pub use crate::fs_errno as errno;
     pub use crate::permissions;

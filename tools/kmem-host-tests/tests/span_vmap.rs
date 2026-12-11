@@ -1438,14 +1438,17 @@ const READING_SLACK: usize = 512;
 
 /// A suite's reading release as `large.rs` runs it on one arena: the kept
 /// empty span goes, then the free pages past one span's slack inside the
-/// spans that stay, then the window's flush. Returns the arena's stamp:
-/// its spans, slack and mapped pages.
+/// spans that stay, and those the arena mapped since its last reading
+/// release past the slack it had then (`reading_keep`), then the window's
+/// flush. Returns the arena's stamp: its spans, slack and mapped pages.
 fn reading_release(world: &World, arena: &mut SpanArena) -> Stamp {
     assert!(arena.release_retained(|span| {
         world.unmap_span(span);
         Ok(())
     }));
-    world.purge(arena, READING_SLACK);
+    let keep = arena.reading_keep(READING_SLACK);
+    world.purge(arena, keep);
+    arena.note_reading();
     world.flush();
     Stamp { spans: arena.spans(), slack: arena.slack_pages(), mapped: arena.spans() * 512 - arena.held_pages() }
 }
@@ -1802,6 +1805,68 @@ fn held_run_headers_do_not_pin_a_page_a_reading() {
     assert_eq!(mapped, 1);
 
     free_all(&mut arena, &[anchor], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
+/// Sweep 2 at 0d14d4630 on the R240: breengel counted 56 pages against 48,
+/// 14 of them arena 3's, whose live bytes were the same at both readings
+/// (950,256) while its held pages fell from 293 to 279 with no recommitted
+/// page left and its slack rose from 498 to 512. A span holding purged runs
+/// emptied during the suite, a reading inside it gave the span back with
+/// its held runs, and the blocks allocated again mapped a new span whole;
+/// the arena then had under a span of slack, so the after reading kept the
+/// new span's free pages mapped. A reading release now gives back the free pages an arena mapped
+/// since its last reading, down to the slack it had then, so the same live
+/// blocks map no more pages than before.
+/// claim-lint:ok: the assertions below, and the R240 sweep report for 0d14d4630 (breengel 56 counted, arena 3 rows).
+#[test]
+fn a_span_given_back_with_held_runs_and_mapped_again_keeps_no_pages() {
+    let world = World::new(WindowId::Span, 304, 8 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let anchor = Layout::from_size_align(200 << 10, 8).unwrap();
+    // Span A full of live 5,000-byte blocks; the first block that does not
+    // fit it maps span B.
+    let mut full = Vec::new();
+    while arena.spans() < 2 {
+        full.push((span_alloc(&world, &mut arena, small, &mut mapped), small.size()));
+    }
+    let first_b = full.pop().unwrap();
+    // B: that block and a 200 KiB one stay; transients beside them go, and
+    // the drain holds their whole pages.
+    let anchor_b = (span_alloc(&world, &mut arena, anchor, &mut mapped), anchor.size());
+    let transients: Vec<(NonNull<u8>, usize)> =
+        (0..250).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    assert_eq!((arena.spans(), mapped), (2, 2));
+    free_all(&mut arena, &transients, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    let before = (reading_release(&world, &mut arena), arena.held_pages());
+    assert!(before.0.slack <= READING_SLACK && before.1 > 300, "the fixture's before reading: {before:?}");
+
+    // The suite: B's blocks are freed, B empties and is kept, and a reading
+    // gives it back with its held runs.
+    free_all(&mut arena, &[first_b, anchor_b], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), arena.held_pages()), (1, 0), "the reading did not give back the emptied span");
+    // The same blocks again: A has no room and no held run, so a new span.
+    let again = [
+        (span_alloc_recommitting(&world, &mut arena, small, &mut mapped), small.size()),
+        (span_alloc_recommitting(&world, &mut arena, anchor, &mut mapped), anchor.size()),
+    ];
+    assert_eq!((arena.spans(), mapped), (2, 3), "the blocks did not map a new span");
+
+    let after = (reading_release(&world, &mut arena), arena.held_pages());
+    assert_eq!(arena.recommitted_pages(), 0);
+    let (pages, problem) = counted(before.0, after.0);
+    assert!(!problem && after.0.mapped <= before.0.mapped && pages <= 0,
+        "the same live blocks map {} pages after, {} before ({before:?} to {after:?}): the verdict counts {pages}",
+        after.0.mapped, before.0.mapped);
+
+    free_all(&mut arena, &again, &world);
+    free_all(&mut arena, &full, &world);
     reading_release(&world, &mut arena);
     assert_eq!((arena.spans(), world.frames_held()), (0, 0));
 }

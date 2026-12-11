@@ -391,7 +391,10 @@ static RECOMMITTED_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// back each whole free page a recommit mapped (`SpanArena::purge`): with a
 /// span or less of slack, a held run mapped again for a block since freed
 /// would otherwise stay mapped, and a reading counts it (sweep 1 at
-/// 3b3cd6554: 342 such pages in ui-testing on the R240).
+/// 3b3cd6554: 342 such pages in ui-testing on the R240). An arena that
+/// maps more pages than at its last reading release also gives back the
+/// free ones it mapped since, down to the slack it had then
+/// (`SpanArena::reading_keep`).
 const READING_SLACK_PAGES: usize = SPAN_FRAMES as usize;
 
 /// Give whole free pages inside `arena`'s spans back to the frame allocator
@@ -551,10 +554,14 @@ pub fn release_kept_spans() -> bool {
                 try_unmap_kept(span).map(|_| ())
             });
             // The free pages past one span's slack inside the spans that
-            // stay, and the whole free pages a recommit mapped, in the same
-            // hold as the stamp: their frames are free before the free count.
-            purge_arena(&mut locked.arena, READING_SLACK_PAGES);
+            // stay, those the arena mapped since its last reading release
+            // past the slack it had then (`SpanArena::reading_keep`), and
+            // the whole free pages a recommit mapped, in the same hold as
+            // the stamp: their frames are free before the free count.
+            let keep = locked.arena.reading_keep(READING_SLACK_PAGES);
+            purge_arena(&mut locked.arena, keep);
             if done {
+                locked.arena.note_reading();
                 let arena = &locked.arena;
                 locked.released = Released { epoch, spans: arena.spans(), used: arena.block_bytes(), slack: arena.slack_pages() };
             }

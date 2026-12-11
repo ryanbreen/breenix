@@ -370,7 +370,13 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   page, and slack past the cap counts as pages. No class fails a reading on its own; a
   differing class set does. The before reading counts each class at the closing release's
   slabs and its fewest live objects among the releases it held still across. The named
-  caches, descriptors and magazines have no class row and count page for page. The scorer
+  caches, descriptors and magazines have no class row and count page for page. So the release
+  packs the slab descriptors into as few pages as hold them (DEV-351, `SlabCache::pack`), and is
+  incomplete while a pack could still empty one. A slab takes its descriptor from whichever
+  descriptor page has room when it is made, so the descriptors of slabs that stay were spread
+  over the pages of slabs a suite made and gave back: breengel run alone on the R240 ended with
+  13 to 17 more descriptor and magazine pages than it began with, for 52 to 56 more slabs,
+  whose descriptors fit in one page. The scorer
   recomputes the rows, the totals, the class set and the credit.
 - The complete release also stamps the table pages installed in the fixed kernel VA
   windows and the stacks of the global page daemon and readahead worker. Kernel VA

@@ -862,6 +862,55 @@ fn a_magazine_built_after_a_reading_release_takes_no_page() {
     assert_eq!(world.kmem.magazine_pages(), released);
 }
 
+/// DEV-351: a suite's memory reading counts the descriptor cache page for page, so a
+/// reading release must leave it holding only as many slabs as its descriptors need.
+/// A slab takes its descriptor from whichever descriptor slab has room when it is made,
+/// so slabs made in a burst and mostly given back leave their survivors' descriptors
+/// spread over the burst's descriptor pages. Here 630 slabs of the 4096-byte class and
+/// 250 of the 1024-byte class take their descriptors page after page; 1 slab in 21 of
+/// the first and 1 object in 32 of the second stay (slabs on their caches' full and
+/// partial lists). Before the pack, the release left 63 descriptors on 15 pages. After
+/// it, the descriptor cache holds ceil(descriptors / 63) pages, `reclaimable_for_reading`
+/// is 0, and each moved descriptor still serves its slab: the 62 surviving objects free
+/// through it (`check` and `put`), and both classes' slabs go back.
+#[test]
+fn a_reading_release_packs_the_descriptors_of_the_slabs_that_stay() {
+    let world = World::registered(1);
+    world.on(0);
+    let room = PAGE / 64 - 1;
+    let (page, quarter) = (bytes(4096), bytes(1024));
+    let pages: Vec<_> = (0..630).map(|_| world.alloc(page)).collect();
+    let quarters: Vec<_> = (0..1000).map(|_| world.alloc(quarter)).collect();
+    let mut kept = Vec::new();
+    for (index, &object) in pages.iter().enumerate() {
+        if index % 21 == 0 { kept.push((object, page)) } else { world.free(object, page) }
+    }
+    for (index, &object) in quarters.iter().enumerate() {
+        if index % 32 == 0 { kept.push((object, quarter)) } else { world.free(object, quarter) }
+    }
+    let (_, complete) = world.kmem.release_cached();
+    assert!(complete, "a release with every lock free reported itself incomplete");
+    assert_eq!(world.kmem.reclaimable_for_reading(), 0, "the release left pages a later one could give back");
+    let descriptors = world.kmem.descriptors().stats().objects;
+    assert!(descriptors >= 60, "the fixture's 60 slabs that stay hold {descriptors} descriptors");
+    assert_eq!(
+        world.kmem.descriptor_pages(),
+        descriptors.div_ceil(room),
+        "{descriptors} descriptors after a reading release are not on the fewest pages that hold them"
+    );
+    for (object, layout) in kept {
+        world.free(object, layout);
+    }
+    let (_, complete) = world.kmem.release_cached();
+    assert!(complete);
+    for class in [class_of(4096, 8).unwrap(), class_of(1024, 8).unwrap()] {
+        assert_eq!(world.kmem.class_stats(class).slabs.slabs, 0, "class {}'s slabs stayed", CLASSES[class]);
+    }
+    let descriptors = world.kmem.descriptors().stats().objects;
+    assert_eq!(world.kmem.descriptor_pages(), descriptors.div_ceil(room));
+    world.assert_conserved(&HashMap::new());
+}
+
 /// A suite's memory reading (DEV-139) counts only after a release that
 /// reached the cached objects (the review of #3421): what it skipped, a
 /// later release could give back and so offset a leak. With the 64-byte class's depot
