@@ -254,14 +254,13 @@ fn run_pages(size: u32) -> usize {
     (size - HEADER) as usize / PAGE_BYTES
 }
 
-/// The pages `recommit` maps from the front of the held run `block` for
-/// `layout`: the request's worst case in pages and one more, a free extent
-/// of that many pages' bytes, or the whole run when it is no longer, so a
-/// held rest keeps at least a page.
-fn front_pages(layout: Layout, block: Block) -> usize {
-    let front = worst_case(layout).div_ceil(PAGE_BYTES) + 1;
-    let run = run_pages(block.size);
-    if run > front { front } else { run }
+/// The pages `recommit` maps from the front of a held run for `layout`: the
+/// request's worst case in pages, the fewest a run `held_run` chooses has, so
+/// the count does not depend on which run is chosen. Freed, they make a free
+/// extent of that many pages' bytes, at least the worst case (the review of
+/// f9aa98137: one more page failed a request when exactly its pages were free).
+fn front_pages(layout: Layout) -> usize {
+    worst_case(layout).div_ceil(PAGE_BYTES)
 }
 
 /// The block bytes, header and worst-case alignment padding included: a free
@@ -706,16 +705,14 @@ impl<T: Copy> Arena<T> {
         runs
     }
 
-    /// The pages `recommit` maps for `layout`, from the shortest held run long
-    /// enough for a free extent that fits the request at any address: the
-    /// request's pages and one more, from the run's front, or the whole run
-    /// when it is no longer than that. Without a run that long the caller
-    /// maps a new span.
+    /// The pages `recommit` maps for `layout` (`front_pages`), when a held run
+    /// is long enough for a free extent that fits the request at any address.
+    /// Without a run that long the caller maps a new span.
     pub fn recommit_pages(&self, layout: Layout) -> Option<usize> {
         if !serves(layout) {
             return None;
         }
-        self.held_run(worst_case(layout).div_ceil(PAGE_BYTES)).map(|(_, block)| front_pages(layout, block))
+        self.held_run(front_pages(layout)).map(|_| front_pages(layout))
     }
 
     /// The span and held block of the shortest held run with at least
@@ -752,14 +749,14 @@ impl<T: Copy> Arena<T> {
     /// `map` maps the span token's pages at an offset from the span's base
     /// for a length, and returns whether it did; when it did not, the run
     /// stays held. Returns the pages mapped; it declines when they are more
-    /// than `budget` pages (the arena changed since `recommit_pages`) or
-    /// `map` failed.
+    /// than `budget` pages (a caller's count for another layout), no held
+    /// run is long enough any more, or `map` failed.
     pub fn recommit(&mut self, layout: Layout, budget: usize, map: impl FnOnce(&T, usize, usize) -> bool) -> Option<usize> {
         if !serves(layout) {
             return None;
         }
-        let (span, block) = self.held_run(worst_case(layout).div_ceil(PAGE_BYTES))?;
-        let pages = front_pages(layout, block);
+        let pages = front_pages(layout);
+        let (span, block) = self.held_run(pages)?;
         if pages > budget {
             return None;
         }

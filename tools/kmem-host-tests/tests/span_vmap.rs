@@ -1707,8 +1707,10 @@ fn a_reading_release_gives_back_the_pages_a_recommit_mapped_once_they_are_free()
 /// recommit mapped its run whole, so a small request needed the frames of
 /// the whole run (an 8 KiB request, 500 pages) and could fail where the
 /// shorter run it found before would have fitted. A recommit now maps the
-/// request's pages and one more from the run's front and keeps the rest
-/// held; a reading after the block's free joins the front back to the rest.
+/// request's pages from the run's front and keeps the rest held (the review
+/// of f9aa98137: a page more than the request failed it when exactly its
+/// pages were free); a reading after the block's free joins the front back
+/// to the rest.
 #[test]
 fn a_request_recommits_its_own_pages_from_a_long_held_run() {
     let world = World::new(WindowId::Span, 304, 4 * 512);
@@ -1729,7 +1731,8 @@ fn a_request_recommits_its_own_pages_from_a_long_held_run() {
         let layout = Layout::from_size_align(kib << 10, 8).unwrap();
         assert!(arena.allocate(layout).is_err(), "the fixture left a free extent that fits {kib} KiB");
         let pages = arena.recommit_pages(layout).expect("the held run is long enough");
-        assert!(pages <= (kib << 10) / PAGE as usize + 2, "a {kib} KiB request maps {pages} pages of a {run}-page run");
+        // The request's bytes and its 8-byte header, in whole pages: no more.
+        assert_eq!(pages, ((kib << 10) + 8).div_ceil(PAGE as usize), "a {kib} KiB request maps {pages} pages of a {run}-page run");
         let ptr = span_alloc_recommitting(&world, &mut arena, layout, &mut mapped);
         assert_eq!(world.frames_held(), before.1 + pages);
         unsafe { ptr.as_ptr().write_bytes(0x5a, layout.size()) };
