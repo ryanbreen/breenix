@@ -38,9 +38,9 @@ fn charge_decoded_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
 fn charge_decoded_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
     extern crate std;
     std::thread_local! {
-        static BUDGET: Arc<CacheBudget> = Arc::new(CacheBudget::new());
+        static BUDGET: Arc<CacheBudget> = Arc::new(CacheBudget::new(None));
     }
-    BUDGET.with(|budget| CacheCharge::new(BudgetRef::Shared(Arc::clone(budget)), bytes, limit))
+    BUDGET.with(|budget| CacheCharge::shared(budget, bytes, limit))
 }
 
 pub(super) fn metadata_ram_bytes() -> usize {
@@ -56,22 +56,40 @@ pub(super) fn metadata_ram_bytes() -> usize {
     }
 }
 
-pub(super) struct CacheBudget(AtomicUsize);
+pub(super) struct CacheBudget {
+    used: AtomicUsize,
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    on_drop: Option<fn(&Self)>,
+}
 
 impl CacheBudget {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
     pub(super) const fn new() -> Self {
-        Self(AtomicUsize::new(0))
+        Self { used: AtomicUsize::new(0) }
     }
 
-    // The host core library does not compile the VFS inode cache.
-    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    pub(super) fn new(on_drop: Option<fn(&Self)>) -> Self {
+        Self { used: AtomicUsize::new(0), on_drop }
+    }
+
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
     pub(super) fn charge(&'static self, bytes: usize, limit: usize) -> Option<CacheCharge> {
         CacheCharge::new(BudgetRef::Static(self), bytes, limit)
     }
 }
 
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+impl Drop for CacheBudget {
+    fn drop(&mut self) {
+        if let Some(on_drop) = self.on_drop {
+            on_drop(self);
+        }
+    }
+}
+
 enum BudgetRef {
-    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
     Static(&'static CacheBudget),
     #[cfg(not(any(target_os = "none", target_os = "breenix")))]
     Shared(Arc<CacheBudget>),
@@ -80,10 +98,10 @@ enum BudgetRef {
 impl BudgetRef {
     fn counter(&self) -> &AtomicUsize {
         match self {
-            #[cfg(any(test, target_os = "none", target_os = "breenix"))]
-            Self::Static(budget) => &budget.0,
+            #[cfg(any(target_os = "none", target_os = "breenix"))]
+            Self::Static(budget) => &budget.used,
             #[cfg(not(any(target_os = "none", target_os = "breenix")))]
-            Self::Shared(budget) => &budget.0,
+            Self::Shared(budget) => &budget.used,
         }
     }
 }
@@ -94,6 +112,11 @@ pub(super) struct CacheCharge {
 }
 
 impl CacheCharge {
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    pub(super) fn shared(budget: &Arc<CacheBudget>, bytes: usize, limit: usize) -> Option<Self> {
+        Self::new(BudgetRef::Shared(Arc::clone(budget)), bytes, limit)
+    }
+
     fn new(budget: BudgetRef, bytes: usize, limit: usize) -> Option<Self> {
         budget.counter()
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {

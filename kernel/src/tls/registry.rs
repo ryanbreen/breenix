@@ -36,7 +36,7 @@ impl Registry {
 
     /// Place `thread_id`'s entry, with no block yet, so `register` for it
     /// does not allocate.
-    pub fn reserve(&mut self, thread_id: u64) -> Result<(), NoRoom> {
+    pub fn try_reserve_thread(&mut self, thread_id: u64) -> Result<(), NoRoom> {
         match self.position(thread_id) {
             Ok(_) => Ok(()),
             Err(at) => self.insert(at, (thread_id, 0)),

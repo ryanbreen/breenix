@@ -221,18 +221,40 @@ pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<VirtAdd
     })
 }
 
+/// Own the TLS slot until the child becomes a published thread. A failed fork
+/// never reaches scheduler reclaim, so its preparation drops the slot itself.
+pub(crate) struct ThreadTlsReservation {
+    thread_id: u64,
+    published: bool,
+}
+
+impl ThreadTlsReservation {
+    pub(crate) fn publish(mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for ThreadTlsReservation {
+    fn drop(&mut self) {
+        if !self.published {
+            forget_thread_tls(core::iter::once(self.thread_id));
+        }
+    }
+}
+
 /// Place thread `thread_id`'s entry, so that `register_thread_tls` for it
 /// does not allocate: fork reserves before it publishes the child and
 /// registers after (E1-13). No logging, so it may be called under
 /// PROCESS_MANAGER.
-pub fn reserve_thread_tls(thread_id: u64) -> Result<(), &'static str> {
+pub(crate) fn reserve_thread_tls(thread_id: u64) -> Result<ThreadTlsReservation, &'static str> {
     x86_64::instructions::interrupts::without_interrupts(|| {
         let mut manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
         manager
             .blocks
-            .reserve(thread_id)
-            .map_err(|_| "TLS registration allocation failed")
+            .try_reserve_thread(thread_id)
+            .map_err(|_| "TLS registration allocation failed")?;
+        Ok(ThreadTlsReservation { thread_id, published: false })
     })
 }
 
