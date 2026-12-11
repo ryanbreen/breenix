@@ -31,6 +31,16 @@ userspace/programs/src/suite_breengel/window_cases/windows.rs and checks:
   - a runner that never runs, or keeps copying, ends the wait at its limit, unsettled;
   - 136 kB fewer free fails the rounds, and 64 kB passes, as before the copies.
 At 3b3cd6554 the case has no settle_copies, and this test fails.
+
+The R240 at 8090eef3c then failed the case at 212 kB fewer free with the case's own 53
+copies and none of the runner's. Each round decodes its input PNG, whose decoded rows
+libimg grows by realloc from 4096 to 196,864 bytes; libc grows that block in place over
+free slots of its size class, a 48-slot run of 49 pages. The case took its reading
+buffers (a 4096-byte status buffer among them) and read MemFree into a heap string after
+its warm-up rounds, so the measured rounds started from another heap and their run landed
+on pages the warm-up never wrote. This test checks the case takes no heap block between
+the end of its warm-up and its first measured round, or between its measured rounds and
+its end MemFree read; at 8090eef3c it does, and this test fails.
 """
 
 from pathlib import Path
@@ -64,11 +74,36 @@ if missing:
 # The case settles the copies, with the runner's CPU time, before its MemFree reads, and
 # judges the rounds on them alone.
 case = block(windows_rs, "fn windows_capture_across_destroy(")
-order = ["settle_copies(|| measurer_state(", "let free_before = mem_free_kb()", "outcome_of_rounds = round(r)",
-         "let free_after = mem_free_kb()", "rounds_freed(free_before, free_after)"]
+order = ["settle_copies(|| measurer_state(", "let free_before = mem_free", "outcome_of_rounds = round(r)",
+         "let free_after = mem_free", "rounds_freed(free_before, free_after)"]
 at = [case.find(step) for step in order]
 if -1 in at or at != sorted(at):
     sys.exit(f"FAIL: capture-across-destroy does not settle the copies before its MemFree reads: {list(zip(order, at))}")
+
+# The readings take the heap blocks they use before the warm-up rounds: from the end of
+# the warm-up to the first measured round, and from the measured rounds to the end
+# MemFree read, the case takes none. A block taken there moves the decode's growth run
+# onto pages the warm-up never wrote (tests/libc-malloc-interim-cases.rs
+# a_block_taken_between_identical_rounds_moves_their_growth_onto_new_pages).
+# claim-lint:ok: tests/breengel_capture_copies_test.py (this span check fails at 8090eef3c).
+ALLOCATING = ["vec![", "Vec::", "String::", "format!(", ".to_vec(", ".to_string(", ".to_owned(", "Box::new(",
+              "mem_free_kb(", "report_bytes(", "read_to_string", "fs::read(", "vm_size(", "vm_parts("]
+
+
+def code(text):
+    """`text` without its `//` comments."""
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+
+
+warm_up = case.index("for r in 0..3 {")
+measured = case.index("for r in 0..20 {")
+end_read = case.index("let free_after")
+spans = {"between the warm-up and the measured rounds": case[case.index("}", warm_up):measured],
+         "between the measured rounds and the end MemFree read": case[measured:case.index("\n", end_read)]}
+for where, span in spans.items():
+    taken = [pattern for pattern in ALLOCATING if pattern in code(span)]
+    if taken:
+        sys.exit(f"FAIL: capture-across-destroy takes heap blocks {where}: {taken}")
 
 harness = r'''
 #![allow(dead_code)]

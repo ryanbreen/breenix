@@ -1044,17 +1044,30 @@ fn windows_capture_across_destroy() -> CaseResult {
             }
         }
     };
-    // Rounds first, so the page tables the rounds need exist before the baseline; the
-    // measured rounds must then return to it.
-    for r in 0..3 {
-        round(r)?;
-    }
+    // Every block the readings use is taken here, before the warm-up rounds, and nothing
+    // between the warm-up and the end reading takes another, so the measured rounds
+    // start from the heap the warm-up left. Each round decodes its input PNG, and libimg
+    // grows the decoded rows (196,864 bytes) by realloc from 4096 bytes. libc grows that
+    // block in place over free slots of its size class, to a 48-slot run of 49 pages, or
+    // moves it when a slot is taken. A block taken between the warm-up and the rounds
+    // (the 4096-byte status buffer, a MemFree read's string) moved the run onto pages the
+    // warm-up never wrote, shared with the runner or never mapped, and they stayed in the
+    // case's arenas: on the R240 at 8090eef3c 212 kB fewer free, the case's own 53 copies.
+    // claim-lint:ok: tests/libc-malloc-interim-cases.rs a_block_taken_between_identical_rounds_moves_their_growth_onto_new_pages.
     // The frames and kmem reports just outside the MemFree reads, for a failure to say
-    // what moved; their buffers are reserved before both.
+    // what moved.
     let kmem_bytes = report_bytes(kmem_into).cite("17.3")?;
     let mut sites = [(); 2].map(|_| vec![0xA5u8; 1 << 16]);
     let mut slabs = [(); 2].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut moved = String::with_capacity(160);
+    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
+    let mut status = vec![0xA5u8; 4096];
+    let mut meminfo = vec![0xA5u8; 8192];
+    // Rounds first, so the page tables and heap the rounds need exist before the
+    // baseline; the measured rounds must then return to it.
+    for r in 0..3 {
+        round(r)?;
+    }
     // The copy-on-write copies this process and the runner that forked it take
     // (`measurer_copies`): the runner redraws its strip at 66 ms intervals while it waits
     // for the case (libbreenix suite `FRAME_MS`), and its first redraw after the fork
@@ -1065,15 +1078,13 @@ fn windows_capture_across_destroy() -> CaseResult {
     // runner was not scheduled for a while; the rounds are judged on MemFree alone, and
     // the copies taken in them are named when they fail.
     // claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_descheduled_after_setup_redraws_before_the_baseline.
-    let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
-    let mut status = vec![0xA5u8; 4096];
     let settled = settle_copies(|| measurer_state(&status_paths, &mut status), |ms| {
         let _ = time::sleep_ms(ms);
     }, now_ms).cite("17.3")?;
     let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
     let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
-    let _ = mem_free_kb();
-    let free_before = mem_free_kb().cite("17.3")?;
+    let _ = mem_free_into(&mut meminfo);
+    let free_before = mem_free_into(&mut meminfo).cite("17.3")?;
     let rows_before = measurer_rows(&status_paths, &mut status).cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
     for r in 0..20 {
@@ -1083,7 +1094,7 @@ fn windows_capture_across_destroy() -> CaseResult {
         }
     }
     let rows_after = measurer_rows(&status_paths, &mut status).cite("17.3")?;
-    let free_after = mem_free_kb().cite("17.3")?;
+    let free_after = mem_free_into(&mut meminfo).cite("17.3")?;
     let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
     let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
     let _ = libbreenix::test_control::disarm_all();
@@ -1621,6 +1632,13 @@ fn measurer_rows(paths: &[String; 2], buf: &mut [u8]) -> Result<[(i64, i64); 2],
         *row = (copies, resident);
     }
     Ok(rows)
+}
+
+/// Free physical memory (`/proc/meminfo` MemFree), in kB, read into `buf`, which is not
+/// grown: `mem_free_kb` without its heap string.
+fn mem_free_into(buf: &mut [u8]) -> Result<u64, String> {
+    let n = proc_into("/proc/meminfo", buf)?;
+    status_kb(&buf[..n], "MemFree:").and_then(|kb| u64::try_from(kb).ok()).ok_or_else(|| String::from("/proc/meminfo has no MemFree row"))
 }
 
 /// The kB on the `name` row of a `/proc/<pid>/status` file (`VmRSS:\t<n> kB`).
