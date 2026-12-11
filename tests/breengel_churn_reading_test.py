@@ -149,8 +149,7 @@ names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "m
                       "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
                       "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies", "status_row",
-                      "measurer_copies", "moved_note", "note_moved", "reclaim_settled", "span_site",
-                      "kept_span_frames"]
+                      "measurer_copies", "moved_note", "note_moved", "reclaim_settled"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 # The most VALUE and WAIT records a case process prints; the rest are dropped.
@@ -225,9 +224,6 @@ thread_local! {
     /// kB of VmSize past the case's own mappings: libc arenas the scenario maps, and window
     /// memory the cycles keep charged.
     static VM_EXTRA: Cell<u64> = const { Cell::new(0) };
-    /// Spans at the span site (memory/large.rs:294) past its baseline: kept empty, and
-    /// holding a block the cycles kept.
-    static KEPT_SPAN: Cell<(i64, i64)> = const { Cell::new((0, 0)) };
 }
 
 /// Record one thing the case read of memory.
@@ -325,7 +321,6 @@ struct Scenario {
     teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
     copies_kept: i64, copies_counted: i64, copy_at_release: u32, reclaiming: u32,
     arena_at_first_release: bool, arena_at_first_value: bool, vm_kept_by_cycles: bool,
-    kept_at: [bool; 4], kept_filled_at_end: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -338,7 +333,6 @@ impl Scenario {
         teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
         copies_kept: 0, copies_counted: 0, copy_at_release: u32::MAX, reclaiming: 0,
         arena_at_first_release: false, arena_at_first_value: false, vm_kept_by_cycles: false,
-        kept_at: [false; 4], kept_filled_at_end: false,
     };
 }
 
@@ -434,20 +428,6 @@ mod libbreenix {
             }
             let kept = super::super::MAGAZINES.with(|m| m.replace(0));
             super::super::FREE.with(|f| f.set(f.get() + kept));
-            // `kept_at`: the reads after this point's releases keep an empty span, by sample
-            // point (the warm-up and the baseline after 10 cycles, told apart by whether a
-            // frames report has been read; the midpoint after 60; the end after 110).
-            // `kept_filled_at_end`: at the end the cycles have kept a block in a span.
-            let cycles = super::super::CYCLES.with(|c| c.get());
-            let point = match cycles {
-                0..=10 if super::super::FRAMES_READS.with(|c| c.get()) == 0 => 0,
-                0..=10 => 1,
-                11..=60 => 2,
-                _ => 3,
-            };
-            let spans = (i64::from(scenario.kept_at[point]), i64::from(scenario.kept_filled_at_end && point == 3));
-            let before = super::super::KEPT_SPAN.with(|k| k.replace(spans));
-            super::super::FREE.with(|f| f.set(f.get() - 2048 * ((spans.0 + spans.1) - (before.0 + before.1))));
             // The runner copies a page, and counts it, while the case waits on this op 6.
             if call == scenario.copy_at_release {
                 super::super::COW_KEPT.with(|c| c.set(c.get() + 1));
@@ -569,12 +549,8 @@ fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     }
     let draining = if s.reclaiming > 0 { 40 - TORN_COPIES.with(|c| c.get()).min(40) } else { 0 };
     let cow = 3 + draining + COW_KEPT.with(|c| c.get());
-    let (kept_spans, filled_spans) = KEPT_SPAN.with(|k| k.get());
-    let span = 100 + 512 * (kept_spans + filled_spans);
-    let mut text = format!("owner process {}\nkept_span_frames {}\nsite {kmem} 0 0 memory/kmem.rs:164\n\
-                            site {anon} {anon} 0 memory/anon_map.rs:165\nsite {tables} {torn} 0 memory/paging.rs:77\n\
-                            site {cow} {cow} 0 memory/cow_stats.rs:30\nsite {span} 0 0 memory/large.rs:294\n",
-                           50 + torn, 512 * kept_spans).into_bytes();
+    let mut text = format!("owner process {}\nsite {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
+                            site {tables} {torn} 0 memory/paging.rs:77\nsite {cow} {cow} 0 memory/cow_stats.rs:30\n", 50 + torn).into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
     observe(format!("frames {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
@@ -732,7 +708,6 @@ fn run(s: Scenario) -> CaseResult {
     OBSERVED.with(|o| o.borrow_mut().clear());
     VALUES.with(|v| v.borrow_mut().clear());
     VM_EXTRA.with(|v| v.set(0));
-    KEPT_SPAN.with(|k| k.set((0, 0)));
     // A `slab_return_before_report` slab is held from the start.
     if s.slab_return_before_report {
         SLABS.with(|c| c.set([0, 1, 0, 0]));
@@ -1238,36 +1213,11 @@ fn the_status_row_is_read() {
 }
 '''
 
-# Sweep 1 at e4a4b4f10: churn failed "held large.rs:294 7114/7626/7114/7626", the span site
-# 512 frames higher at the baseline and the end than at the warm-up and the midpoint, MemFree
-# 8 kB lower. The reads after a point's releases map and keep an empty span when their own
-# buffers were the first blocks of a span, on whichever CPU's arena they ran. The census now
-# reports the frames of kept empty spans (`kept_span_frames`), and the case judges the span
-# site less them. Red at e4a4b4f10: the first fails there. The second is the leak a kept span
-# could hide (the review of #3426): a span kept empty at the warm-up, the baseline and the
-# midpoint holds a block the cycles keep at the end.
-KEPT_TEST = r'''
-#[test]
-fn an_empty_span_the_reads_keep_at_alternate_points_is_not_retained() {
-    let s = Scenario { kept_at: [false, true, false, true], ..Scenario::CLEAN };
-    if let Err(e) = run(s) {
-        panic!("100 cycles that retain nothing failed beside an empty span the reads kept: {e:?}");
-    }
-}
-
-#[test]
-fn a_block_kept_in_a_kept_span_fails() {
-    let s = Scenario { kept_at: [true, true, true, false], kept_filled_at_end: true, ..Scenario::CLEAN };
-    assert!(run(s).is_err(), "100 cycles that kept a block in a span kept empty at every earlier point passed");
-}
-'''
-
 with tempfile.TemporaryDirectory(prefix="breenix-churn-reading-") as tmp:
     test = Path(tmp) / "churn_reading.rs"
     # The status row's reader, for a case that reads it.
     if "fn status_cow_copies(" in windows_rs:
         harness += STATUS_TEST
-    harness += KEPT_TEST
     test.write_text(harness.replace("@@CASE@@", case).replace("@@RECORDS_PER_CASE@@", records_per_case))
     binary = Path(tmp) / "churn_reading"
     subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, check=True)

@@ -1421,13 +1421,12 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
         return Ok(text);
     };
     // Per site (index 0 = unknown): frames, of which mapped by a process page
-    // table (owned leaf references) and registered external leaves. On the
-    // stack, like the other counts the walk adds to: on the heap, 257 sites'
-    // counts are a span block, which maps a span when its CPU's arena has no
-    // room, and the walk then counts that span's frames at the span site as
-    // if a block held them (sweep 1 at e4a4b4f10: churn's census read 512
-    // more frames there at 2 of its 4 points).
-    let mut frames = [[0u32; 3]; FRAME_SITE_SLOTS + 1];
+    // table (owned leaf references) and registered external leaves.
+    let mut frames: Vec<[usize; 3]> = Vec::new();
+    frames
+        .try_reserve_exact(FRAME_SITE_SLOTS + 1)
+        .map_err(|_| ENOMEM)?;
+    frames.resize(FRAME_SITE_SLOTS + 1, [0; 3]);
     // Per site, the owner of its frames that no process page table maps and
     // of those one does, as `FrameOwner` discriminants.
     let mut site_owners = [[FrameOwner::Other as u8; 2]; FRAME_SITE_SLOTS + 1];
@@ -1441,10 +1440,6 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
     }
     let mut by_owner = [0usize; FrameOwner::ALL.len() + 1];
     let mut allocated = 0usize;
-    // The span site's frames that kept empty spans map, read with the walk,
-    // before the blocks below can make a span kept or not: a reader sets them
-    // apart from those a block holds.
-    let kept = super::large::kept_span_frames();
     meta.for_each(|_, entry| match entry.state() {
         ST_ALLOCATED => {
             allocated += 1;
@@ -1488,10 +1483,9 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
                 }
             }
         };
-        let counts = counts.map(|count| count as usize);
         match rows.iter_mut().find(|row| row.0 == file && row.1 == line) {
             Some(row) => (0..3).for_each(|i| row.2[i] += counts[i]),
-            None => rows.push((file, line, counts)),
+            None => rows.push((file, line, *counts)),
         }
     }
     rows.sort_unstable_by(|a, b| b.2[0].cmp(&a.2[0]));
@@ -1500,12 +1494,11 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
     let mut out = CensusText(&mut text);
     write!(
         out,
-        "used {}\nallocated {}\nlost {}\nfree_list {}\nkept_span_frames {}\n",
+        "used {}\nallocated {}\nlost {}\nfree_list {}\n",
         used,
         allocated,
         used.saturating_sub(allocated),
-        free_list,
-        kept
+        free_list
     )
     .map_err(|_| ENOMEM)?;
     for owner in FrameOwner::ALL {

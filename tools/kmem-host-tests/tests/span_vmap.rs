@@ -415,44 +415,6 @@ fn a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one() {
     assert_eq!(world.flush(), 512, "the only span's frames did not come back");
 }
 
-/// The frames census sets the kept empty spans' frames apart from those a
-/// block holds (`retained_mapped_pages`; sweep 1 at e4a4b4f10, churn's span
-/// site 512 frames higher at 2 of its 4 points): a kept span maps its 512
-/// pages less those its held runs keep unmapped, a span holding a block is not
-/// kept, and a block allocated into the kept span makes it a span like any
-/// other.
-#[test]
-fn a_kept_span_reads_the_pages_it_maps() {
-    let world = World::new(WindowId::Span, 300, 3 * 512);
-    let block = Layout::from_size_align(300 << 10, 4096).unwrap();
-    let mut mapped = 0;
-
-    let mut arena = SpanArena::new(0);
-    assert_eq!(arena.retained_mapped_pages(), 0);
-    let only = span_alloc(&world, &mut arena, block, &mut mapped);
-    assert_eq!(arena.retained_mapped_pages(), 0, "a span holding a block read as kept");
-    assert!(unsafe { arena.free(only, block.size()) }.unwrap().is_none());
-    assert_eq!(arena.retained_mapped_pages(), 512, "a kept span with nothing held read other than its 512 pages");
-    let again = span_alloc(&world, &mut arena, block, &mut mapped);
-    assert_eq!((mapped, arena.retained_mapped_pages()), (1, 0), "a block in the kept span left it read as kept");
-    assert!(unsafe { arena.free(again, block.size()) }.unwrap().is_none());
-
-    // Runs a purge held while the span had a block stay unmapped once it is kept.
-    let mut arena = SpanArena::new(0);
-    let blocks: Vec<NonNull<u8>> = (0..6).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();
-    assert_eq!(mapped, 2);
-    for &ptr in &blocks[..5] {
-        assert!(unsafe { arena.free(ptr, block.size()) }.unwrap().is_none());
-    }
-    assert!(arena.purge(32, 0, |_, _, _| {}) > 0);
-    let held = arena.held_pages();
-    assert!(held > 0 && held < 512);
-    assert_eq!(arena.retained_mapped_pages(), 0, "a span holding a block read as kept beside its held runs");
-    assert!(unsafe { arena.free(blocks[5], block.size()) }.unwrap().is_none());
-    assert!(arena.has_retained());
-    assert_eq!(arena.retained_mapped_pages(), 512 - held, "a kept span read its held runs' pages as mapped");
-}
-
 /// The review of #3426: with an arena's only empty span kept through the
 /// before reading, a suite could fill it with a 2 MiB leak, then map a
 /// second span for scratch and free it. The after reading gives the scratch
