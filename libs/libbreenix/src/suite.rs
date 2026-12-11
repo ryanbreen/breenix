@@ -1226,8 +1226,6 @@ impl Suite {
 
     /// Prepare the suite before any case starts. A failed setup has its own record.
     pub fn setup(&self, prepare: impl FnOnce() -> Result<(), String>) {
-        // The census image skips the suite's preparation: breengel's opens the display.
-        if exited_census_requested() { exited_census(self.id); }
         if let Err(error) = prepare() {
             std::println!("SUITE {} SETUP FAIL reason={}", self.id, error.escape_default());
             std::process::exit(1);
@@ -1249,7 +1247,6 @@ impl Suite {
     /// Finish a suite-owned evidence producer after the cases and memory verdict,
     /// before publishing readiness to the boot driver or replacing this process.
     pub fn run_with_finalizer(&self, finalize: impl FnOnce()) -> ! {
-        if exited_census_requested() { exited_census(self.id); }
         let scoped = scoped_gui(self.gui);
         let mut result_table_error = None;
         if scoped { result_table_error = start_scoped_runner().err(); }
@@ -1557,11 +1554,6 @@ impl Suite {
             emit(&std::format!("SUITE {} ERROR display handoff: {}", self.id, error));
             idle(&mut screen, &feed);
         }
-        // DIAGNOSTIC (DEV-351(3)(ii)): a failed reading of the boot's last suite is read
-        // once more with the runner gone; the census prints READY itself.
-        if !reclaimed && place.as_ref().is_none_or(|(ids, index)| *index + 1 == ids.len()) {
-            sequence::exec_exited_census(self.id, place.as_ref().map_or(0, |(ids, _)| ids.len()));
-        }
         emit(&std::format!("SUITE_SEQUENCE READY {}", self.id));
         // In a sequence the next suite replaces this one as PID 1 (`sequence::finish`);
         // the last keeps its final panel, as a suite booted alone does.
@@ -1820,51 +1812,6 @@ fn memory_failure_detail(id: &str) {
             }
         }
         Err(error) => emit(&std::format!("SUITE_MEMORY_DETAIL {id} after kmem unavailable={error}")),
-    }
-}
-
-/// DIAGNOSTIC (DEV-351(3)(ii)): PID 1 exec'd by `sequence::exec_exited_census` once the
-/// last suite's memory verdict failed. Takes a settled reading as the verdict's after
-/// reading is taken, now with the runner's image gone, and prints it with the frame
-/// owners, sites and heap rows as `SUITE_MEMORY_EXITED <id> VALUE` lines, which no
-/// verdict reads: once at once (`exited`), and once more after the TCP connections
-/// drain as a next suite's RESET waits for them (`drained`). Then READY (and the
-/// sequence's DONE), and PID 1 stays, reaping.
-fn exited_census_requested() -> bool {
-    process::getpid().is_ok_and(|pid| pid.raw() == 1)
-        && std::env::args().nth(1).as_deref() == Some(sequence::EXITED_CENSUS_ARG)
-}
-
-fn exited_census(id: &str) -> ! {
-    let detail = std::format!("SUITE_MEMORY_DETAIL {id} after ");
-    for stage in ["exited", "drained"] {
-        let tag = std::format!("SUITE_MEMORY_EXITED {id} VALUE {stage}");
-        if stage == "drained" { emit(&std::format!("{tag} wait{}", sequence::drain_tcp())); }
-        match memory_record::settled() {
-            Ok(sample) => {
-                let record = sample.record(id, "after");
-                let fields = record.split_once(" MEMORY after ").map_or(record.as_str(), |(_, rest)| rest);
-                emit(&std::format!("{tag} reading {fields}"));
-                for line in sample.slack_records(id, "after") {
-                    emit(&std::format!("{tag} {}", line.strip_prefix(&detail).unwrap_or(&line)));
-                }
-            }
-            Err(why) => emit(&std::format!("{tag} reading unavailable={}", plain(&why))),
-        }
-        for (name, path) in [("frames", "/proc/breenix/frames"), ("kmem", "/proc/breenix/kmem"), ("tcp", "/proc/net/tcp")] {
-            match std::fs::read_to_string(path) {
-                Ok(text) => for line in text.lines() { emit(&std::format!("{tag} {name} {line}")); },
-                Err(error) => emit(&std::format!("{tag} {name} unavailable={error}")),
-            }
-        }
-    }
-    emit(&std::format!("SUITE_SEQUENCE READY {id}"));
-    let suites = std::env::args().nth(2).and_then(|count| count.parse::<usize>().ok()).unwrap_or(0);
-    if suites > 0 { emit(&std::format!("SUITE_SEQUENCE DONE suites={suites}")); }
-    loop {
-        let mut status = 0;
-        while process::waitpid(-1, &mut status, WNOHANG).is_ok_and(|pid| pid.raw() != 0) {}
-        let _ = time::sleep_ms(250);
     }
 }
 
