@@ -451,6 +451,37 @@ fn hand_off() {
     line.emit();
 }
 
+/// The argument that starts a suite binary as the exited-runner census (DEV-351(3)(ii)).
+pub(super) const EXITED_CENSUS_ARG: &str = "--memory-exited-census";
+
+/// DIAGNOSTIC (DEV-351(3)(ii)): after the last suite's failed memory verdict, replace
+/// PID 1's image with the suite binary in its census mode, cleaned as [`hand_off`]
+/// cleans PID 1 for a next suite, so the census reads memory with the runner's image,
+/// threads and descriptors gone. `suites` is the sequence's length, 0 for a suite booted
+/// alone. Returns only when exec fails.
+pub(super) fn exec_exited_census(id: &str, suites: usize) {
+    arm(0);
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = reap_all();
+    let default = Sigaction::default();
+    for sig in 1..=64 {
+        if sig != SIGKILL && sig != SIGSTOP {
+            let _ = signal::sigaction(sig, Some(&default), None);
+        }
+    }
+    for fd in 3..MAX_FDS {
+        let _ = io::close(Fd::from_raw(fd));
+    }
+    let none = 0u64;
+    let _ = signal::sigprocmask(SIG_SETMASK, Some(&none), None);
+    let path = std::format!("{}/suite-{id}\0", sequence_paths().executables.display()).into_bytes();
+    let flag = std::format!("{EXITED_CENSUS_ARG}\0").into_bytes();
+    let count = std::format!("{suites}\0").into_bytes();
+    let argv = [path.as_ptr(), flag.as_ptr(), count.as_ptr(), core::ptr::null()];
+    let _ = process::execv(&path, argv.as_ptr());
+    emit(&std::format!("SUITE_MEMORY_EXITED {id} VALUE exec_failed=1"));
+}
+
 /// Kill each process but PID 1 and reap them; false when some outlived SIGKILL.
 fn reap_all() -> bool {
     if process::getpid().is_ok_and(|pid| pid.raw() != 1) {
