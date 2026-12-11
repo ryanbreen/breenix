@@ -83,12 +83,12 @@ pub fn live_bterm() -> CaseResult {
     let mut t = launch()?;
     seed(&mut t, &format!("mono.font={FIRST}\nmono.size=14\ndisplay.font={FAKE}\ndisplay.size=17\n"))?;
     t.launch_next(&[b"/usr/bin/bterm"], "Terminal")?;
-    t.type_line("echo Font comparison 12345")?;
+    t.type_line(COMMAND)?;
     t.expect_text("Font comparison 12345")?;
     // The shell draws its next prompt after the echo's line; the baseline captures wait
-    // for it, so they cannot fall on either side of that redraw.
+    // for the whole prompt, so they cannot fall on either side of that redraw.
     t.wait_node("grid", |v| v["font"]["path"] == FIRST && v["font"]["size"].as_f64() == Some(14.0)
-        && at_prompt_after(v, "Font comparison 12345"))?;
+        && at_prompt_after(v, COMMAND, "Font comparison 12345"))?;
     let terminal = t.window();
     let first = pixels(terminal)?;
     let second = pixels(terminal)?;
@@ -102,15 +102,21 @@ pub fn live_bterm() -> CaseResult {
     Ok(t.finish()?)
 }
 
-/// Whether a terminal node's value (`terminal_value`) shows the shell at a prompt drawn
-/// after the row `output`: the cursor on a later row, past its non-empty text (a row
-/// reads without its trailing blanks).
-fn at_prompt_after(value: &serde_json::Value, output: &str) -> bool {
+const COMMAND: &str = "echo Font comparison 12345";
+
+/// Whether a terminal node's value (`terminal_value`) shows the shell's whole prompt
+/// drawn after the row `output`: the prompt is the text before `command` on the row
+/// above `output`, the cursor's row reads as that prompt (a row reads without its
+/// trailing blanks), and the cursor stands just past it.
+fn at_prompt_after(value: &serde_json::Value, command: &str, output: &str) -> bool {
     let Some(lines) = value["lines"].as_array() else { return false };
     let (Some(x), Some(y)) = (value["cursor"][0].as_u64(), value["cursor"][1].as_u64()) else { return false };
     let Some(row) = lines.iter().rposition(|line| line.as_str().is_some_and(|line| line.trim() == output)) else { return false };
-    let prompt = lines.get(y as usize).and_then(|line| line.as_str()).unwrap_or("");
-    y as usize > row && !prompt.is_empty() && x as usize >= prompt.chars().count()
+    let Some(prompt) = row.checked_sub(1).and_then(|above| lines[above].as_str()).and_then(|line| line.strip_suffix(command)) else {
+        return false;
+    };
+    let at = lines.get(y as usize).and_then(|line| line.as_str());
+    y as usize > row && !prompt.is_empty() && at == Some(prompt.trim_end()) && x as usize == prompt.chars().count()
 }
 
 pub fn save_fails_cleanly() -> CaseResult {
