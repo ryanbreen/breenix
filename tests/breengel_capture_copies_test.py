@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""breengel windows/capture-across-destroy judges MemFree net of the measurers' copies.
+"""breengel windows/capture-across-destroy takes its baseline after the runner's copies.
 
 Sweep 1 at 3b3cd6554 on ARM64 QEMU: "after 20 windows of 2 MiB were destroyed under
 captures, 136 kB fewer are free (first moved: site 4365 memory/cow_stats.rs:31 -> 4399
@@ -10,18 +10,17 @@ writes that it still shares with the case. When that redraw falls inside the rou
 copies count against the windows' buffers. Over the boots in Vigil's store the case read
 0 to -16 kB on a clean run; this one read -136 kB.
 
-The case now reads the copies the case process and its runner counted (`CowCopies:` in
-each one's /proc status) inside its two MemFree reads, and credits no more of them than
-the frames the copy site gained between its frames reports (`copies_held`): a copy whose
-frame was given back earns nothing, and a frame at any other site counts in full. This
-test compiles the case's judgment (`rounds_freed`, `copies_held` and the report parsers
-they use) from userspace/programs/src/suite_breengel/window_cases/windows.rs, and checks
-that the case reads the copies inside the MemFree reads:
-  - the recorded run, 34 copies at the copy site and 136 kB fewer free: PASS;
-  - the same drop with no copies counted: FAIL;
-  - 34 copies counted but none held at the copy site: FAIL;
-  - 17 more pages kept elsewhere beside the 34 copies: FAIL.
-At 3b3cd6554 the case has no such judgment, and this test fails.
+The case now waits, before its baseline, until the copies the case process and its
+runner counted (`CowCopies:` in each one's /proc status) read the same across 200 ms,
+three of the runner's frames (`settle_copies`), and judges the rounds on MemFree alone
+with the 64 kB allowance it had (`rounds_freed`). This test compiles both from
+userspace/programs/src/suite_breengel/window_cases/windows.rs and checks:
+  - the case settles the copies before its first MemFree read;
+  - a runner whose first redraw comes 66 ms after the fork, 26 ms after a 40 ms warm-up,
+    copies its 34 pages before the baseline, and the rounds see none of them;
+  - a runner that keeps copying ends the wait at its limit, unsettled;
+  - 136 kB fewer free fails the rounds, and 64 kB passes, as before the copies.
+At 3b3cd6554 the case has no settle_copies, and this test fails.
 """
 
 from pathlib import Path
@@ -34,8 +33,10 @@ windows_rs = (ROOT / "userspace/programs/src/suite_breengel/window_cases/windows
 
 
 def block(source, marker):
-    """The item that starts at `marker`, through its closing brace."""
+    """The item that starts at `marker`, through its closing brace or semicolon."""
     start = source.index(marker)
+    if marker.startswith("const "):
+        return source[start:source.index(";", start) + 1]
     brace = source.index("{", start)
     depth, pos = 1, brace + 1
     while depth:
@@ -44,61 +45,82 @@ def block(source, marker):
     return source[start:pos]
 
 
-names = ["rounds_freed", "copies_held", "frame_sites", "cow_site"]
-missing = [n for n in names if "fn " + n + "(" not in windows_rs]
+items = ["fn rounds_freed(", "fn settle_copies(", "const SETTLE_MS:", "const SETTLE_LIMIT_MS:"]
+missing = [item for item in items if item not in windows_rs]
 if missing:
-    sys.exit(f"FAIL: windows.rs defines no {', '.join(missing)}: capture-across-destroy does not judge the copies")
+    sys.exit(f"FAIL: windows.rs defines no {', '.join(missing)}: capture-across-destroy does not settle the copies")
 
-# The case reads the copies inside its MemFree reads, so a copy counted is in the drop.
+# The case settles the copies before its MemFree reads, and judges the rounds on them alone.
 case = block(windows_rs, "fn windows_capture_across_destroy(")
-order = ["let free_before = mem_free_kb()", "let copies_before = measurer_copies(", "outcome_of_rounds = round(r)",
-         "let copies_after = measurer_copies(", "let free_after = mem_free_kb()", "rounds_freed("]
+order = ["settle_copies(", "let free_before = mem_free_kb()", "outcome_of_rounds = round(r)",
+         "let free_after = mem_free_kb()", "rounds_freed(free_before, free_after)"]
 at = [case.find(step) for step in order]
 if -1 in at or at != sorted(at):
-    sys.exit(f"FAIL: capture-across-destroy does not read the copies inside its MemFree reads: {list(zip(order, at))}")
+    sys.exit(f"FAIL: capture-across-destroy does not settle the copies before its MemFree reads: {list(zip(order, at))}")
 
 harness = r'''
 #![allow(dead_code)]
+use std::cell::Cell;
 @@CASE@@
 
-/// A frames report with the copy site at `cow` frames and the page-table site at `tables`.
-fn report(cow: i64, tables: i64) -> Vec<u8> {
-    format!("owner process 50\nsite {tables} 0 0 memory/paging.rs:77\nsite {cow} {cow} 0 memory/cow_stats.rs:31\n").into_bytes()
+/// A runner that forked the case at time 0 and copies `pages` on its redraws at
+/// `copying` (ms after the fork), as the clock `now` reads it.
+fn runner<'a>(now: &'a Cell<u64>, copying: &[u64], pages: i64) -> impl FnMut() -> Result<i64, String> + 'a {
+    let copying = copying.to_vec();
+    move || Ok(copying.iter().filter(|&&at| at <= now.get()).count() as i64 * pages)
 }
 
 #[test]
-fn the_recorded_run_passes() {
-    let copied = copies_held(34, &report(4365, 900), &report(4399, 900));
-    assert_eq!(copied, 34);
-    assert!(rounds_freed(90_000, 90_000 - 136, copied), "34 copies at the copy site and 136 kB fewer free failed");
+fn a_redraw_after_the_warm_up_lands_before_the_baseline() {
+    // The warm-up rounds end 40 ms after the fork; the first redraw copies at 66 ms.
+    let now = Cell::new(40);
+    let settled = settle_copies(runner(&now, &[66], 34), |ms| now.set(now.get() + ms), || now.get()).unwrap();
+    assert!(settled);
+    let baseline = now.get();
+    assert!(baseline > 66, "the baseline at {baseline} ms came before the redraw at 66 ms");
+    // MemFree before the baseline already lost the 34 copies; the rounds lose none.
+    let free = |at: u64| 90_000 - if at >= 66 { 136 } else { 0 };
+    assert!(rounds_freed(free(baseline), free(baseline + 500)), "the rounds after the baseline counted the copies");
+    // The baseline the case took right after its warm-up counted them in the rounds.
+    assert!(!rounds_freed(free(40), free(540)), "a baseline before the redraw passed");
 }
 
 #[test]
-fn the_drop_with_no_copies_counted_fails() {
-    let copied = copies_held(0, &report(4365, 900), &report(4399, 900));
-    assert_eq!(copied, 0);
-    assert!(!rounds_freed(90_000, 90_000 - 136, copied), "136 kB fewer free with no copies counted passed");
+fn copies_that_hold_still_settle_at_once() {
+    let now = Cell::new(500);
+    let settled = settle_copies(runner(&now, &[66], 34), |ms| now.set(now.get() + ms), || now.get()).unwrap();
+    assert!(settled);
+    assert_eq!(now.get(), 500 + SETTLE_MS);
 }
 
 #[test]
-fn copies_whose_frames_went_back_earn_nothing() {
-    let copied = copies_held(34, &report(4365, 934), &report(4365, 934));
-    assert_eq!(copied, 0);
-    assert!(!rounds_freed(90_000, 90_000 - 136, copied), "34 frames kept elsewhere passed as copies");
+fn a_runner_that_keeps_copying_does_not_settle() {
+    let now = Cell::new(40);
+    let frames: Vec<u64> = (1..100).map(|frame| frame * 66).collect();
+    let settled = settle_copies(runner(&now, &frames, 2), |ms| now.set(now.get() + ms), || now.get()).unwrap();
+    assert!(!settled);
+    assert!(now.get() >= 40 + SETTLE_LIMIT_MS && now.get() < 40 + SETTLE_LIMIT_MS + SETTLE_MS);
 }
 
 #[test]
-fn pages_kept_beside_the_copies_fail() {
-    let copied = copies_held(34, &report(4365, 900), &report(4399, 917));
-    assert_eq!(copied, 34);
-    assert!(!rounds_freed(90_000, 90_000 - 136 - 68, copied), "17 pages kept beside 34 copies passed");
-    assert!(rounds_freed(90_000, 90_000 - 64 - 136, copied), "the 64 kB allowance beside the copies failed");
+fn a_failed_read_ends_the_wait() {
+    let now = Cell::new(0);
+    let got = settle_copies(|| Err(String::from("no CowCopies row")), |ms| now.set(now.get() + ms), || now.get());
+    assert_eq!(got, Err(String::from("no CowCopies row")));
+}
+
+#[test]
+fn the_rounds_keep_their_64_kb_allowance() {
+    assert!(!rounds_freed(90_000, 90_000 - 136), "136 kB fewer free passed");
+    assert!(!rounds_freed(90_000, 90_000 - 68), "68 kB fewer free passed");
+    assert!(rounds_freed(90_000, 90_000 - 64), "64 kB fewer free failed");
+    assert!(rounds_freed(90_000, 90_100), "more free failed");
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix="breenix-capture-copies-") as tmp:
     source = Path(tmp) / "capture_copies.rs"
-    source.write_text(harness.replace("@@CASE@@", "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)))
+    source.write_text(harness.replace("@@CASE@@", "\n\n".join(block(windows_rs, item) for item in items)))
     binary = Path(tmp) / "capture_copies"
     subprocess.run(["rustc", "--edition=2021", "--test", str(source), "-o", str(binary)], check=True)
     sys.exit(subprocess.run([str(binary), "--test-threads=1", *sys.argv[1:]]).returncode)
