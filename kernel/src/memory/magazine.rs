@@ -828,9 +828,14 @@ impl<B: Backing> Kmem<B> {
     }
 
     /// The slab shrinker (7.3, first): return depot magazines to the slabs
-    /// and empty slabs to the page layer, the one kept per cache included,
-    /// until `target` pages are back. It runs with interrupts masked, so its
-    /// work is bounded (7.2): it retires at most `target` plus
+    /// and empty slabs to the page layer, the one kept per class cache
+    /// included, until `target` pages are back. A magazine cache keeps its
+    /// one empty slab: a CPU's first allocation of a class after a reading
+    /// release builds a magazine, and on a page of its own that would move the
+    /// magazines' pages by which CPU allocated first (breengel windows/churn on
+    /// the R240 at 8090eef3c, "kinds magazines +1"; tools/kmem-host-tests
+    /// `a_magazine_built_after_a_reading_release_takes_no_page`). It runs with
+    /// interrupts masked, so its work is bounded (7.2): it retires at most `target` plus
     /// `SHRINK_BATCH` magazines, `TRIM_BATCH` per depot lock hold. A busy
     /// depot is skipped. Returns the pages given back, including the slabs
     /// that emptied while the rounds went back.
@@ -858,17 +863,18 @@ impl<B: Backing> Kmem<B> {
             }
         }
         for cache in &self.magazines {
-            pages += cache.release_empty(&self.backing, &self.descriptors);
+            pages += cache.release_empty_past(1, &self.backing, &self.descriptors);
         }
         pages + self.descriptors.release_empty(&self.backing, &self.descriptors)
     }
 
-    /// Pages the shrinker could give back now, at most: the empty slabs, and
-    /// the slabs the depots' rounds occupy.
+    /// Pages the shrinker could give back now, at most: the empty slabs but
+    /// the one each magazine cache keeps, and the slabs the depots' rounds
+    /// occupy.
     pub fn reclaimable(&self) -> usize {
         let mut pages = self.descriptors.stats().empty;
         for cache in &self.magazines {
-            pages += cache.stats().empty;
+            pages += cache.stats().empty.saturating_sub(1);
         }
         for (cache, depot) in self.classes.iter().zip(&self.depots) {
             let stats = cache.stats();

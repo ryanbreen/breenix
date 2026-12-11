@@ -476,7 +476,13 @@ fn objects_are_conserved_and_never_handed_out_twice_seed_5eede106() {
         assert!(world.kmem.drain(cpu, true));
     }
     world.kmem.shrink(usize::MAX);
-    assert_eq!(world.pages_in_use(), 0, "pages stayed held after every object was freed and the layer shrunk");
+    // Only each magazine cache's one empty slab stays, with the descriptor slab that
+    // describes them (`a_magazine_built_after_a_reading_release_takes_no_page`).
+    let kept = world.kmem.magazine_pages();
+    assert!(kept <= magazine::ROUNDS.len(), "the magazine caches kept {kept} slabs");
+    assert_eq!(world.pages_in_use(), kept + world.kmem.descriptor_pages(),
+               "pages stayed held after every object was freed and the layer shrunk");
+    assert_eq!(world.kmem.reclaimable(), 0);
 }
 
 #[test]
@@ -828,6 +834,34 @@ fn a_frame_request_with_no_frame_gets_back_pages_other_cpus_magazines_hold() {
     let returned = before - world.pages_in_use();
     assert!(returned >= 1, "the slow path gave back {returned} pages");
     assert!(freed >= 1, "the slow path reported {freed} frames, so the frame allocator would not retry");
+}
+
+/// The R240 at 8090eef3c, breengel windows/churn: "kinds magazines +1". A reading
+/// release retires the CPUs' magazines and gave back each magazine cache's last slab, so
+/// the first allocation of a class on a CPU after it built a magazine on a new page;
+/// which CPU allocated first between the release and the reports decided the magazines'
+/// pages at a point. Before #3714 the reports' own allocations rebuilt magazines before
+/// each read. A magazine cache now keeps its one empty slab, as `put` keeps one in each
+/// cache, and a magazine built after a release takes no page.
+#[test]
+fn a_magazine_built_after_a_reading_release_takes_no_page() {
+    let world = World::registered(2);
+    let layout = bytes(64);
+    world.on(1);
+    let object = world.alloc(layout);
+    world.free(object, layout);
+    let (_, complete) = world.kmem.release_cached();
+    assert!(complete, "a release with every lock free reported itself incomplete");
+    assert_eq!(world.kmem.reclaimable(), 0, "the release left pages the shrinker could give back");
+    let released = world.kmem.magazine_pages();
+    for cpu in [0, 1] {
+        world.on(cpu);
+        let object = world.alloc(layout);
+        world.free(object, layout);
+        assert_eq!(world.kmem.magazine_pages(), released, "CPU {cpu}'s magazine after the release took a page");
+    }
+    assert!(world.kmem.release_cached().1);
+    assert_eq!(world.kmem.magazine_pages(), released);
 }
 
 /// A suite's memory reading (DEV-139) counts only after a release that
