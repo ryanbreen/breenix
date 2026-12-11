@@ -1060,13 +1060,14 @@ fn windows_capture_across_destroy() -> CaseResult {
     // for the case (libbreenix suite `FRAME_MS`), and its first redraw after the fork
     // copies each page it writes that the two still share, which fell in the rounds once
     // (sweep 1 at 3b3cd6554: 136 kB fewer free, 34 of 34 moved pages at the copy site).
-    // The baseline waits until the copies hold still across three of those frames
-    // (`settle_copies`), so that redraw lands before it; the rounds are judged on MemFree
-    // alone, and the copies taken in them are named when they fail.
-    // claim-lint:ok: tests/breengel_capture_copies_test.py a_redraw_after_the_warm_up_lands_before_the_baseline.
+    // The baseline waits until the runner has been seen running since the copies last
+    // changed and they then hold still for 200 ms (`settle_copies`), so that redraw lands
+    // before it even when the runner was not scheduled for a while; the rounds are judged
+    // on MemFree alone, and the copies taken in them are named when they fail.
+    // claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_scheduled_late_redraws_before_the_baseline.
     let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
     let mut status = vec![0xA5u8; 4096];
-    let settled = settle_copies(|| measurer_copies(&status_paths, &mut status), |ms| {
+    let settled = settle_copies(|| measurer_state(&status_paths, &mut status), |ms| {
         let _ = time::sleep_ms(ms);
     }, now_ms).cite("17.3")?;
     let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
@@ -1095,7 +1096,7 @@ fn windows_capture_across_destroy() -> CaseResult {
         note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
         note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
     }
-    let unsettled = if settled { "" } else { ", which did not hold still before the baseline" };
+    let unsettled = if settled { "" } else { ", which did not hold still after the runner ran before the baseline" };
     ensure(freed, "17.3", format!(
         "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free, with {} copy-on-write copies \
          the case and its runner took in the rounds{unsettled} (first moved:{moved}); the buffers are freed when the copy ends",
@@ -1109,29 +1110,44 @@ fn rounds_freed(free_before: u64, free_after: u64) -> bool {
     free_after + 64 >= free_before
 }
 
-/// How long the measurers' copies must hold still before a baseline: three of the
-/// runner's 66 ms frames (libbreenix suite `FRAME_MS`).
+/// How often a baseline samples the measurers' copies and the runner's CPU time.
+const SETTLE_SAMPLE_MS: u64 = 50;
+/// How long the copies must hold still after a sample shows the runner ran: a runner in
+/// its wait loop redraws within one 66 ms frame (libbreenix suite `FRAME_MS`), and the
+/// run fell somewhere in the sample interval before it.
 const SETTLE_MS: u64 = 200;
 /// How long a baseline waits for them.
 const SETTLE_LIMIT_MS: u64 = 3_000;
 
-/// Wait until `copies` (`measurer_copies`) reads the same across `SETTLE_MS`, sleeping
-/// with `sleep` and timing with `now`, for at most `SETTLE_LIMIT_MS`; returns whether it did.
-/// A redraw the runner owes after the fork then lands before the reading that follows.
-/// claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_that_keeps_copying_does_not_settle.
-fn settle_copies(mut copies: impl FnMut() -> Result<i64, String>, mut sleep: impl FnMut(u64), mut now: impl FnMut() -> u64) -> Result<bool, String> {
+/// Wait until the runner has been seen running since the measurers' copies last changed,
+/// and the copies then hold still for `SETTLE_MS`, sampling `state` (`measurer_state`:
+/// the copies, and the runner's CPU microseconds) every `SETTLE_SAMPLE_MS` with `sleep`,
+/// timing with `now`, for at most `SETTLE_LIMIT_MS`; returns whether they did. Equal
+/// copies alone do not show the runner redrew: one not scheduled since the fork copies
+/// nothing until it runs. A redraw the runner owes after the fork then lands before the
+/// reading that follows.
+/// claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_scheduled_late_redraws_before_the_baseline.
+fn settle_copies(mut state: impl FnMut() -> Result<(i64, i64), String>, mut sleep: impl FnMut(u64), mut now: impl FnMut() -> u64) -> Result<bool, String> {
     let start = now();
-    let mut last = copies()?;
+    let (mut copies, mut cpu) = state()?;
+    let mut ran_at: Option<u64> = None;
     loop {
-        sleep(SETTLE_MS);
-        let current = copies()?;
-        if current == last {
+        sleep(SETTLE_SAMPLE_MS);
+        let (current, used) = state()?;
+        let at = now();
+        if current != copies {
+            copies = current;
+            ran_at = None;
+        } else if used != cpu && ran_at.is_none() {
+            ran_at = Some(at);
+        }
+        cpu = used;
+        if ran_at.is_some_and(|ran| at.saturating_sub(ran) >= SETTLE_MS) {
             return Ok(true);
         }
-        if now().saturating_sub(start) >= SETTLE_LIMIT_MS {
+        if at.saturating_sub(start) >= SETTLE_LIMIT_MS {
             return Ok(false);
         }
-        last = current;
     }
 }
 
@@ -1571,9 +1587,29 @@ fn measurer_copies(paths: &[String; 2], buf: &mut [u8]) -> Result<i64, String> {
     Ok(total)
 }
 
+/// `measurer_copies`, and the CPU microseconds of the runner at `paths[1]` (its
+/// `CpuTimeUs:` row), from one read of each file into `buf`, which is not grown.
+fn measurer_state(paths: &[String; 2], buf: &mut [u8]) -> Result<(i64, i64), String> {
+    let mut total = 0;
+    let mut runner = 0;
+    for (i, path) in paths.iter().enumerate() {
+        let n = proc_into(path, buf)?;
+        total += status_cow_copies(&buf[..n]).ok_or_else(|| format!("{path} has no CowCopies row"))?;
+        if i == 1 {
+            runner = status_row(&buf[..n], "CpuTimeUs:").ok_or_else(|| format!("{path} has no CpuTimeUs row"))?;
+        }
+    }
+    Ok((total, runner))
+}
+
 /// The `CowCopies:` row of a `/proc/<pid>/status` file.
 fn status_cow_copies(status: &[u8]) -> Option<i64> {
-    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix("CowCopies:")?.trim().parse().ok())
+    status_row(status, "CowCopies:")
+}
+
+/// The number on the `name` row of a `/proc/<pid>/status` file.
+fn status_row(status: &[u8], name: &str) -> Option<i64> {
+    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix(name)?.trim().parse().ok())
 }
 
 /// The pages each kind of slab page outside the size classes holds as `/proc/breenix/kmem`

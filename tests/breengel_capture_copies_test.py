@@ -10,15 +10,21 @@ writes that it still shares with the case. When that redraw falls inside the rou
 copies count against the windows' buffers. Over the boots in Vigil's store the case read
 0 to -16 kB on a clean run; this one read -136 kB.
 
-The case now waits, before its baseline, until the copies the case process and its
-runner counted (`CowCopies:` in each one's /proc status) read the same across 200 ms,
-three of the runner's frames (`settle_copies`), and judges the rounds on MemFree alone
-with the 64 kB allowance it had (`rounds_freed`). This test compiles both from
-userspace/programs/src/suite_breengel/window_cases/windows.rs and checks:
+The case now waits, before its baseline, until the runner has been seen running (its
+`CpuTimeUs:` advanced) since the copies the case process and its runner counted
+(`CowCopies:` in each one's /proc status) last changed, and the copies then read the same
+for 200 ms (`settle_copies`); it judges the rounds on MemFree alone with the 64 kB
+allowance it had (`rounds_freed`). Equal copies alone do not show the runner redrew: the
+review of ed13a3440 found a runner not scheduled from 40 to 260 ms reads equal copies at
+40 and 240 ms, and its redraw at 260 ms then fell in the rounds. This test compiles both
+from userspace/programs/src/suite_breengel/window_cases/windows.rs and checks:
   - the case settles the copies before its first MemFree read;
   - a runner whose first redraw comes 66 ms after the fork, 26 ms after a 40 ms warm-up,
     copies its 34 pages before the baseline, and the rounds see none of them;
-  - a runner that keeps copying ends the wait at its limit, unsettled;
+  - a runner not scheduled until 260 ms copies before the baseline (at ed13a3440 the
+    baseline came at 240 ms, before it);
+  - a runner seen running at 230 ms that redraws at 296 ms copies before the baseline;
+  - a runner that never runs, or keeps copying, ends the wait at its limit, unsettled;
   - 136 kB fewer free fails the rounds, and 64 kB passes, as before the copies.
 At 3b3cd6554 the case has no settle_copies, and this test fails.
 """
@@ -45,14 +51,16 @@ def block(source, marker):
     return source[start:pos]
 
 
-items = ["fn rounds_freed(", "fn settle_copies(", "const SETTLE_MS:", "const SETTLE_LIMIT_MS:"]
+items = ["fn rounds_freed(", "fn settle_copies(", "const SETTLE_SAMPLE_MS:", "const SETTLE_MS:",
+         "const SETTLE_LIMIT_MS:"]
 missing = [item for item in items if item not in windows_rs]
 if missing:
     sys.exit(f"FAIL: windows.rs defines no {', '.join(missing)}: capture-across-destroy does not settle the copies")
 
-# The case settles the copies before its MemFree reads, and judges the rounds on them alone.
+# The case settles the copies, with the runner's CPU time, before its MemFree reads, and
+# judges the rounds on them alone.
 case = block(windows_rs, "fn windows_capture_across_destroy(")
-order = ["settle_copies(", "let free_before = mem_free_kb()", "outcome_of_rounds = round(r)",
+order = ["settle_copies(|| measurer_state(", "let free_before = mem_free_kb()", "outcome_of_rounds = round(r)",
          "let free_after = mem_free_kb()", "rounds_freed(free_before, free_after)"]
 at = [case.find(step) for step in order]
 if -1 in at or at != sorted(at):
@@ -63,43 +71,92 @@ harness = r'''
 use std::cell::Cell;
 @@CASE@@
 
-/// A runner that forked the case at time 0 and copies `pages` on its redraws at
-/// `copying` (ms after the fork), as the clock `now` reads it.
-fn runner<'a>(now: &'a Cell<u64>, copying: &[u64], pages: i64) -> impl FnMut() -> Result<i64, String> + 'a {
-    let copying = copying.to_vec();
-    move || Ok(copying.iter().filter(|&&at| at <= now.get()).count() as i64 * pages)
+/// A runner that forked the case at time 0, as the clock `now` reads it: it is
+/// dispatched at each of `runs` (ms after the fork), each adding 30 us of CPU time, and
+/// copies the pages of each `(at, pages)` of `copying` on a redraw it is dispatched for.
+/// Returns its reader: the copies and the runner's CPU microseconds.
+fn runner<'a>(now: &'a Cell<u64>, runs: &[u64], copying: &[(u64, i64)]) -> impl FnMut() -> Result<(i64, i64), String> + 'a {
+    let (runs, copying) = (runs.to_vec(), copying.to_vec());
+    move || {
+        let t = now.get();
+        let copies = copying.iter().filter(|(at, _)| *at <= t).map(|(_, pages)| pages).sum();
+        let dispatched = runs.iter().filter(|&&at| at <= t).count() + copying.iter().filter(|(at, _)| *at <= t).count();
+        Ok((copies, 30 * dispatched as i64))
+    }
+}
+
+/// A runner's wakes every 66 ms from `first` up to 5 s.
+fn frames(first: u64) -> Vec<u64> {
+    (0..).map(|n| first + 66 * n).take_while(|&at| at < 5_000).collect()
+}
+
+fn settle(now: &Cell<u64>, runs: &[u64], copying: &[(u64, i64)]) -> bool {
+    settle_copies(runner(now, runs, copying), |ms| now.set(now.get() + ms), || now.get()).unwrap()
+}
+
+/// MemFree at `at` ms when the runner's 34 copies land at `copied` ms.
+fn free(at: u64, copied: u64) -> u64 {
+    90_000 - if at >= copied { 136 } else { 0 }
 }
 
 #[test]
 fn a_redraw_after_the_warm_up_lands_before_the_baseline() {
     // The warm-up rounds end 40 ms after the fork; the first redraw copies at 66 ms.
     let now = Cell::new(40);
-    let settled = settle_copies(runner(&now, &[66], 34), |ms| now.set(now.get() + ms), || now.get()).unwrap();
-    assert!(settled);
+    assert!(settle(&now, &frames(132), &[(66, 34)]));
     let baseline = now.get();
     assert!(baseline > 66, "the baseline at {baseline} ms came before the redraw at 66 ms");
-    // MemFree before the baseline already lost the 34 copies; the rounds lose none.
-    let free = |at: u64| 90_000 - if at >= 66 { 136 } else { 0 };
-    assert!(rounds_freed(free(baseline), free(baseline + 500)), "the rounds after the baseline counted the copies");
+    assert!(rounds_freed(free(baseline, 66), free(baseline + 500, 66)), "the rounds after the baseline counted the copies");
     // The baseline the case took right after its warm-up counted them in the rounds.
-    assert!(!rounds_freed(free(40), free(540)), "a baseline before the redraw passed");
+    assert!(!rounds_freed(free(40, 66), free(540, 66)), "a baseline before the redraw passed");
 }
 
 #[test]
-fn copies_that_hold_still_settle_at_once() {
+fn a_runner_scheduled_late_redraws_before_the_baseline() {
+    // Not scheduled from the fork until 260 ms, when it redraws and copies.
+    let now = Cell::new(40);
+    let mut reader = runner(&now, &frames(326), &[(260, 34)]);
+    let at_40 = reader().unwrap();
+    now.set(240);
+    assert_eq!(reader().unwrap(), at_40, "the copies and CPU time moved before 260 ms");
+    now.set(40);
+    assert!(settle(&now, &frames(326), &[(260, 34)]));
+    let baseline = now.get();
+    assert!(baseline > 260, "the baseline at {baseline} ms came before the redraw at 260 ms");
+    assert!(rounds_freed(free(baseline, 260), free(baseline + 500, 260)), "the rounds after the baseline counted the copies");
+}
+
+#[test]
+fn a_runner_seen_running_before_its_redraw_waits_for_it() {
+    // Dispatched at 230 ms without redrawing, then redrawing at 296 ms.
+    let now = Cell::new(40);
+    let runs: Vec<u64> = std::iter::once(230).chain(frames(362)).collect();
+    assert!(settle(&now, &runs, &[(296, 34)]));
+    let baseline = now.get();
+    assert!(baseline > 296, "the baseline at {baseline} ms came before the redraw at 296 ms");
+}
+
+#[test]
+fn copies_that_hold_still_settle_after_the_runner_runs() {
     let now = Cell::new(500);
-    let settled = settle_copies(runner(&now, &[66], 34), |ms| now.set(now.get() + ms), || now.get()).unwrap();
-    assert!(settled);
-    assert_eq!(now.get(), 500 + SETTLE_MS);
+    assert!(settle(&now, &frames(132), &[(66, 34)]));
+    // The first sample at 550 ms shows the wake at 528 ms; 200 ms on, it settles.
+    assert_eq!(now.get(), 500 + SETTLE_SAMPLE_MS + SETTLE_MS);
+}
+
+#[test]
+fn a_runner_that_never_runs_does_not_settle() {
+    let now = Cell::new(40);
+    assert!(!settle(&now, &[], &[]));
+    assert!(now.get() >= 40 + SETTLE_LIMIT_MS && now.get() < 40 + SETTLE_LIMIT_MS + SETTLE_SAMPLE_MS);
 }
 
 #[test]
 fn a_runner_that_keeps_copying_does_not_settle() {
     let now = Cell::new(40);
-    let frames: Vec<u64> = (1..100).map(|frame| frame * 66).collect();
-    let settled = settle_copies(runner(&now, &frames, 2), |ms| now.set(now.get() + ms), || now.get()).unwrap();
-    assert!(!settled);
-    assert!(now.get() >= 40 + SETTLE_LIMIT_MS && now.get() < 40 + SETTLE_LIMIT_MS + SETTLE_MS);
+    let copying: Vec<(u64, i64)> = frames(66).into_iter().map(|at| (at, 2)).collect();
+    assert!(!settle(&now, &[], &copying));
+    assert!(now.get() >= 40 + SETTLE_LIMIT_MS && now.get() < 40 + SETTLE_LIMIT_MS + SETTLE_SAMPLE_MS);
 }
 
 #[test]
