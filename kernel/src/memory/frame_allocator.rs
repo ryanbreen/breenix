@@ -6,7 +6,6 @@
 //! the leases, and the census.
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::{FrameAllocator, PhysAddr, PhysFrame, Size4KiB};
-use alloc::vec::Vec;
 use super::boot_ranges::RangeSet;
 use super::buddy::Mobility;
 use super::frame_meta::{BlockLease, ClaimError, Decref, FrameMeta, FrameMetaMap, LEAF_EXTERNAL, ST_ALLOCATED};
@@ -1311,7 +1310,7 @@ impl FrameOwner {
         FrameOwner::Other,
     ];
 
-    fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             FrameOwner::UserStacks => "user_stacks",
             FrameOwner::UserPages => "user_pages",
@@ -1411,141 +1410,69 @@ pub(crate) fn allocated_high_frames() -> usize {
 /// of a block return its second pass refused (4.3). The walk is
 /// not atomic against concurrent allocation, so the parts can disagree by the
 /// frames allocated or returned while it ran.
-pub fn frame_census() -> Result<alloc::string::String, i32> {
-    use core::fmt::Write;
-    const ENOMEM: i32 = -12;
-
-    let mut text = alloc::string::String::new();
+pub fn write_frame_census(
+    out: &mut dyn core::fmt::Write,
+    scratch: &mut crate::fs::procfs::report::Scratch<'_>,
+) -> core::fmt::Result {
     let Some(meta) = frame_meta() else {
-        CensusText(&mut text).write_str("ledger 0\n").map_err(|_| ENOMEM)?;
-        return Ok(text);
+        return out.write_str("ledger 0\n");
     };
-    // Per site (index 0 = unknown): frames, of which mapped by a process page
-    // table (owned leaf references) and registered external leaves.
-    let mut frames: Vec<[usize; 3]> = Vec::new();
-    frames
-        .try_reserve_exact(FRAME_SITE_SLOTS + 1)
-        .map_err(|_| ENOMEM)?;
-    frames.resize(FRAME_SITE_SLOTS + 1, [0; 3]);
-    // Per site, the owner of its frames that no process page table maps and
-    // of those one does, as `FrameOwner` discriminants.
-    let mut site_owners = [[FrameOwner::Other as u8; 2]; FRAME_SITE_SLOTS + 1];
-    for (slot, owners) in site_owners.iter_mut().enumerate().skip(1) {
-        let location = FRAME_SITES[slot - 1].load(Ordering::Acquire);
-        // SAFETY: entries are only ever set to `&'static Location`s.
-        let file = unsafe { location.as_ref() }.map_or("unknown", |location| short_source_path(location.file()));
-        for (mapped, owner) in owners.iter_mut().enumerate() {
-            *owner = FrameOwner::of_site(file, mapped == 1) as u8;
-        }
-    }
-    let mut by_owner = [0usize; FrameOwner::ALL.len() + 1];
-    let mut allocated = 0usize;
-    meta.for_each(|_, entry| match entry.state() {
-        ST_ALLOCATED => {
-            allocated += 1;
-            let index = entry.site() as usize;
-            let site = &mut frames[index];
-            site[0] += 1;
-            let refs = entry.leaf_refs();
-            match refs {
-                0 => {}
-                LEAF_EXTERNAL => site[2] += 1,
-                _ => site[1] += 1,
-            }
-            let owner = match entry.owner() {
-                0 => site_owners[index][usize::from(refs != 0)],
-                tagged => tagged,
-            };
-            by_owner[owner as usize] += 1;
-        }
-        _ => {}
-    });
-    let stats = memory_stats();
-    let (free_list, used) = (stats.free_frames, stats.managed_frames.saturating_sub(stats.free_frames));
-
-    // One row per source location; a location's statics may be duplicated
-    // across codegen units, so rows merge by file and line.
-    let mut rows: Vec<(&'static str, u32, [usize; 3])> = Vec::new();
-    rows.try_reserve_exact(FRAME_SITE_SLOTS + 1)
-        .map_err(|_| ENOMEM)?;
-    for (index, counts) in frames.iter().enumerate() {
-        if counts[0] == 0 {
-            continue;
-        }
-        let (file, line) = match index.checked_sub(1) {
-            None => ("unknown", 0),
-            Some(slot) => {
-                let location = FRAME_SITES[slot].load(Ordering::Acquire);
-                // SAFETY: entries are only ever set to `&'static Location`s.
-                match unsafe { location.as_ref() } {
-                    Some(location) => (location.file(), location.line()),
-                    None => ("unknown", 0),
-                }
-            }
-        };
-        match rows.iter_mut().find(|row| row.0 == file && row.1 == line) {
-            Some(row) => (0..3).for_each(|i| row.2[i] += counts[i]),
-            None => rows.push((file, line, *counts)),
-        }
-    }
-    rows.sort_unstable_by(|a, b| b.2[0].cmp(&a.2[0]));
-
-    text.try_reserve(64 + rows.len() * 80).map_err(|_| ENOMEM)?;
-    let mut out = CensusText(&mut text);
-    write!(
-        out,
-        "used {}\nallocated {}\nlost {}\nfree_list {}\n",
-        used,
-        allocated,
-        used.saturating_sub(allocated),
-        free_list
-    )
-    .map_err(|_| ENOMEM)?;
-    for owner in FrameOwner::ALL {
-        writeln!(out, "owner {} {}", owner.name(), by_owner[owner as usize]).map_err(|_| ENOMEM)?;
-    }
-    for (file, line, counts) in rows {
-        writeln!(
-            out,
-            "site {} mapped={} external={} {}:{}",
-            counts[0],
-            counts[1],
-            counts[2],
-            short_source_path(file),
-            line
-        )
-        .map_err(|_| ENOMEM)?;
-    }
-    Ok(text)
+    super::frame_census::write(&CensusSource(meta), out, scratch)
 }
 
-/// The census text, grown only by fallible reservations: a refused one is a
-/// `fmt::Error`, which `frame_census` reports as ENOMEM. The reservation above
-/// is an estimate; a long source path can need more.
-struct CensusText<'a>(&'a mut alloc::string::String);
+/// The frame metadata and the site table, as the census reads them.
+struct CensusSource(&'static FrameMetaMap);
 
-impl core::fmt::Write for CensusText<'_> {
-    fn write_str(&mut self, part: &str) -> core::fmt::Result {
-        self.0.try_reserve(part.len()).map_err(|_| core::fmt::Error)?;
-        self.0.push_str(part);
-        Ok(())
+/// The census's owner rows, in their order.
+const CENSUS_OWNERS: [(u8, &str); FrameOwner::ALL.len()] = {
+    let mut owners = [(0u8, ""); FrameOwner::ALL.len()];
+    let mut i = 0;
+    while i < owners.len() {
+        owners[i] = (FrameOwner::ALL[i] as u8, FrameOwner::ALL[i].name());
+        i += 1;
+    }
+    owners
+};
+
+impl super::frame_census::Source for CensusSource {
+    fn walk(&self, visit: &mut dyn FnMut(super::frame_census::Frame)) {
+        use super::frame_census::{Frame, Refs};
+        self.0.for_each(|_, entry| {
+            if entry.state() == ST_ALLOCATED {
+                let refs = match entry.leaf_refs() {
+                    0 => Refs::None,
+                    LEAF_EXTERNAL => Refs::External,
+                    _ => Refs::Owned,
+                };
+                visit(Frame { site: entry.site(), refs, owner: entry.owner() });
+            }
+        });
+    }
+
+    fn site(&self, slot: usize) -> Option<(&'static str, u32)> {
+        let location = FRAME_SITES.get(slot)?.load(Ordering::Acquire);
+        // SAFETY: entries are only ever set to `&'static Location`s.
+        unsafe { location.as_ref() }.map(|location| (location.file(), location.line()))
+    }
+
+    fn site_owner(&self, file: Option<&'static str>, mapped: bool) -> u8 {
+        file.map_or(FrameOwner::Other, |file| FrameOwner::of_site(file, mapped)) as u8
+    }
+
+    fn owners(&self) -> &[(u8, &'static str)] {
+        &CENSUS_OWNERS
+    }
+
+    fn used_and_free(&self) -> (usize, usize) {
+        let stats = memory_stats();
+        (stats.managed_frames.saturating_sub(stats.free_frames), stats.free_frames)
     }
 }
 
 /// A kernel source path without `kernel/src/`, and a dependency's (absolute,
 /// on the build host) as `<crate directory>/src/...`.
 fn short_source_path(file: &'static str) -> &'static str {
-    if let Some(kernel) = file.strip_prefix("kernel/src/") {
-        return kernel;
-    }
-    if !file.starts_with('/') {
-        return file;
-    }
-    let Some(src) = file.rfind("/src/") else {
-        return file.rsplit('/').next().unwrap_or(file);
-    };
-    let crate_start = file[..src].rfind('/').map_or(0, |slash| slash + 1);
-    &file[crate_start..]
+    super::frame_census::short_source_path(file)
 }
 
 /// A wrapper that allows using the global frame allocator with the mapper

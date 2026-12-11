@@ -138,7 +138,7 @@ pub enum FdKind {
     /// Procfs virtual file (content generated at open time, shared by reads)
     ProcfsFile {
         mode: u32,
-        content: Arc<alloc::vec::Vec<u8>>,
+        content: crate::fs::procfs::Content,
         position: usize,
         /// The entry's user and group (`procfs::owner`).
         owner: (u32, u32),

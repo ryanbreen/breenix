@@ -43,6 +43,7 @@
 
 mod net;
 mod pid_stat;
+pub mod report;
 mod pid_path;
 mod receive_counters;
 mod status_memory;
@@ -57,6 +58,7 @@ mod trace;
 mod xhci;
 
 pub use receive_counters::receive_counters_attrs;
+pub use report::Content;
 
 /// Procfs entry types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -703,6 +705,9 @@ pub fn init() {
     ];
     procfs.entries.try_reserve_exact(entries.len()).expect("boot: procfs entries");
     procfs.entries.extend(entries.into_iter().map(ProcEntry::new));
+    if !REPORTS.reserve() {
+        log::warn!("procfs: no room for the frames and kmem reports; reading them fails with ENOMEM");
+    }
 
     procfs.initialized = true;
     log::info!("procfs: initialized with {} entries", procfs.entries.len());
@@ -1179,7 +1184,6 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             fs.report_mapping_cache(&mut report).map_err(|error| -error.0)?;
             Ok(report.into_bytes())
         }
-        ProcEntryType::Frames => generate_frames().map(String::into_bytes),
         // One atomic load: a waiter can poll it without PM or the frame
         // census (bbench fork-exec, RIG.md).
         ProcEntryType::Reclaim => render(format_args!(
@@ -1240,21 +1244,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             }
             Ok(report.into_bytes())
         }
-        ProcEntryType::Kmem => {
-            // 3 frame-pool lines and the allocator's lines, each at most 96 bytes.
-            let mut report = Text::with_capacity((3 + crate::memory::kmem::STATS_LINES) * 96)?;
-            #[cfg(target_arch = "aarch64")]
-            {
-                use core::fmt::Write;
-
-                let pool = crate::platform_config::frame_pool();
-                writeln!(report, "excluded_pa_bytes {}", pool.stats.excluded_pa_bytes).map_err(oom)?;
-                writeln!(report, "excluded_va_bytes {}", pool.stats.excluded_va_bytes).map_err(oom)?;
-                writeln!(report, "allocated_high_frames {}", crate::memory::frame_allocator::allocated_high_frames()).map_err(oom)?;
-            }
-            crate::memory::kmem::write_stats(&mut report).map_err(oom)?;
-            Ok(report.finish().into_bytes())
-        }
+        // Rendered into the reports' room by `open_entry`.
+        ProcEntryType::Frames | ProcEntryType::Kmem => Err(-22),
         ProcEntryType::InputLedger => text(crate::input::stream::try_ledger().map_err(|e| -e.abs())),
         // syscall/fs.rs opens the live input::control descriptor for I/O.
         ProcEntryType::InputReplay => Err(-38),
@@ -1350,20 +1341,31 @@ fn report_errno(error: crate::fs::errno::Errno) -> i32 {
 /// * `path` - Full path like "/proc/uptime" or relative like "uptime"
 ///
 /// # Returns
-/// The content's bytes, or an error code
-pub fn read_file(path: &str) -> Result<Vec<u8>, i32> {
+/// The content an open descriptor reads, or an error code
+pub fn read_file(path: &str) -> Result<Content, i32> {
     // Try full path first
     if let Some(entry) = lookup_by_path(path) {
-        return read_entry(entry.entry_type);
+        return open_entry(entry.entry_type);
     }
 
     // Try relative path
     let relative = path.trim_start_matches("/proc/").trim_start_matches('/');
     if let Some(entry) = lookup(relative) {
-        return read_entry(entry.entry_type);
+        return open_entry(entry.entry_type);
     }
 
     Err(-2) // ENOENT
+}
+
+/// An entry's content as an open descriptor reads it. The frames and kmem
+/// reports render into the reports' room (`report.rs`); the others are their
+/// bytes.
+fn open_entry(entry_type: ProcEntryType) -> Result<Content, i32> {
+    match entry_type {
+        ProcEntryType::Frames => REPORTS.open(report::Report::Frames, generate_frames),
+        ProcEntryType::Kmem => REPORTS.open(report::Report::Kmem, generate_kmem),
+        other => Content::bytes(read_entry(other)?),
+    }
 }
 
 // =============================================================================
@@ -1401,22 +1403,22 @@ fn generate_version() -> Result<String, i32> {
 /// Generate /proc/breenix/frames: the frame census, then what became of process
 /// page tables (`teardown` counters), the reclaim receipts still queued, and
 /// whether boot's own work is over (`boot::settled`).
-fn generate_frames() -> Result<String, i32> {
+fn generate_frames(text: &mut dyn core::fmt::Write, scratch: &mut report::Scratch<'_>) -> Result<(), report::Fail> {
     use crate::tracing::providers::teardown;
-    use core::fmt::Write;
+    use report::Fail;
 
-    let mut text = Text::from_string(crate::memory::frame_allocator::frame_census()?);
-    text.append(&crate::gpu::try_ownership_census().map_err(oom)?)?;
-    text.append(&crate::window::try_ownership_census().map_err(oom)?)?;
+    crate::memory::frame_allocator::write_frame_census(text, scratch)?;
+    text.write_str(&crate::gpu::try_ownership_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
+    text.write_str(&crate::window::try_ownership_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
     #[cfg(target_arch = "x86_64")]
     {
-        text.append(&crate::gpu::dma_owner::try_census().map_err(oom)?)?;
-        text.append(&crate::gk208::resource::try_ownership_census().map_err(oom)?)?;
+        text.write_str(&crate::gpu::dma_owner::try_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
+        text.write_str(&crate::gk208::resource::try_ownership_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?)?;
     }
     let (pending, parked) = crate::task::process_task::reclaim_queue_lengths();
     let outstanding = crate::process::with_process_manager(|manager| {
         manager.outstanding_retirement_receipts()
-    }).ok_or(-3)?;
+    }).ok_or(Fail::Errno(-3))?;
     write!(
         text,
         "tables recorded={} returned={} lost={}\n\
@@ -1437,15 +1439,32 @@ fn generate_frames() -> Result<String, i32> {
         parked,
         outstanding,
         crate::boot::settled::settled() as u8
-    ).map_err(oom)?;
+    )?;
     // Each queued or parked receipt, with the retirement leg that holds it: a
     // failing suite reading copies these rows into its detail (DEV-141(2)(4)).
-    let receipts = crate::task::process_task::reclaim_receipt_census().map_err(|_| OUT_OF_MEMORY)?;
+    let receipts = crate::task::process_task::reclaim_receipt_census().map_err(|_| Fail::Errno(OUT_OF_MEMORY))?;
     for receipt in &receipts {
-        writeln!(text, "{receipt}").map_err(oom)?;
+        writeln!(text, "{receipt}")?;
     }
-    Ok(text.finish())
+    Ok(())
 }
+
+/// Generate /proc/breenix/kmem: on ARM64 the frame pool's exclusions and the
+/// frames above the boot direct map, then the allocator's lines.
+fn generate_kmem(report: &mut dyn core::fmt::Write, _scratch: &mut report::Scratch<'_>) -> Result<(), report::Fail> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let pool = crate::platform_config::frame_pool();
+        writeln!(report, "excluded_pa_bytes {}", pool.stats.excluded_pa_bytes)?;
+        writeln!(report, "excluded_va_bytes {}", pool.stats.excluded_va_bytes)?;
+        writeln!(report, "allocated_high_frames {}", crate::memory::frame_allocator::allocated_high_frames())?;
+    }
+    crate::memory::kmem::write_stats(&mut &mut *report)?;
+    Ok(())
+}
+
+/// The frames and kmem reports' room, reserved by `init`.
+static REPORTS: report::Reports = report::Reports::new();
 
 /// Generate /proc/meminfo content
 fn generate_meminfo() -> Result<String, i32> {
