@@ -1060,11 +1060,11 @@ fn windows_capture_across_destroy() -> CaseResult {
     // for the case (libbreenix suite `FRAME_MS`), and its first redraw after the fork
     // copies each page it writes that the two still share, which fell in the rounds once
     // (sweep 1 at 3b3cd6554: 136 kB fewer free, 34 of 34 moved pages at the copy site).
-    // The baseline waits until the runner has been seen running since the copies last
-    // changed and they then hold still for 200 ms (`settle_copies`), so that redraw lands
-    // before it even when the runner was not scheduled for a while; the rounds are judged
-    // on MemFree alone, and the copies taken in them are named when they fail.
-    // claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_scheduled_late_redraws_before_the_baseline.
+    // The baseline waits until four 50 ms samples have shown the runner ran with the
+    // copies unchanged (`settle_copies`), so that redraw lands before it even when the
+    // runner was not scheduled for a while; the rounds are judged on MemFree alone, and
+    // the copies taken in them are named when they fail.
+    // claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_descheduled_after_setup_redraws_before_the_baseline.
     let status_paths = [String::from("/proc/self/status"), format!("/proc/{}/status", std::os::unix::process::parent_id())];
     let mut status = vec![0xA5u8; 4096];
     let settled = settle_copies(|| measurer_state(&status_paths, &mut status), |ms| {
@@ -1126,37 +1126,38 @@ fn rounds_freed(free_before: u64, free_after: u64) -> bool {
 
 /// How often a baseline samples the measurers' copies and the runner's CPU time.
 const SETTLE_SAMPLE_MS: u64 = 50;
-/// How long the copies must hold still after a sample shows the runner ran: a runner in
-/// its wait loop redraws within one 66 ms frame (libbreenix suite `FRAME_MS`), and the
-/// run fell somewhere in the sample interval before it.
-const SETTLE_MS: u64 = 200;
+/// The samples that must show the runner ran, with the copies unchanged since the first:
+/// a runner in its wait loop wakes at least once a 66 ms frame (libbreenix suite
+/// `FRAME_MS`) and redraws on the first wake a frame after it entered, so it shows in at
+/// most two samples before that redraw; the burst of work it does between the fork and
+/// the loop shows in one (the review of f9aa98137).
+const SETTLE_WAKES: u32 = 4;
 /// How long a baseline waits for them.
 const SETTLE_LIMIT_MS: u64 = 3_000;
 
-/// Wait until the runner has been seen running since the measurers' copies last changed,
-/// and the copies then hold still for `SETTLE_MS`, sampling `state` (`measurer_state`:
-/// the copies, and the runner's CPU microseconds) every `SETTLE_SAMPLE_MS` with `sleep`,
-/// timing with `now`, for at most `SETTLE_LIMIT_MS`; returns whether they did. Equal
-/// copies alone do not show the runner redrew: one not scheduled since the fork copies
-/// nothing until it runs. A redraw the runner owes after the fork then lands before the
-/// reading that follows.
-/// claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_scheduled_late_redraws_before_the_baseline.
+/// Wait until `SETTLE_WAKES` samples have shown the runner ran since the measurers'
+/// copies last changed, sampling `state` (`measurer_state`: the copies, and the runner's
+/// CPU microseconds) every `SETTLE_SAMPLE_MS` with `sleep`, timing with `now`, for at
+/// most `SETTLE_LIMIT_MS`; returns whether they did. Equal copies alone do not show the
+/// runner redrew: one not scheduled since the fork copies nothing until it runs. A redraw
+/// the runner owes after the fork then lands before the reading that follows.
+/// claim-lint:ok: tests/breengel_capture_copies_test.py a_runner_descheduled_after_setup_redraws_before_the_baseline.
 fn settle_copies(mut state: impl FnMut() -> Result<(i64, i64), String>, mut sleep: impl FnMut(u64), mut now: impl FnMut() -> u64) -> Result<bool, String> {
     let start = now();
     let (mut copies, mut cpu) = state()?;
-    let mut ran_at: Option<u64> = None;
+    let mut wakes = 0;
     loop {
         sleep(SETTLE_SAMPLE_MS);
         let (current, used) = state()?;
         let at = now();
         if current != copies {
             copies = current;
-            ran_at = None;
-        } else if used != cpu && ran_at.is_none() {
-            ran_at = Some(at);
+            wakes = 0;
+        } else if used != cpu {
+            wakes += 1;
         }
         cpu = used;
-        if ran_at.is_some_and(|ran| at.saturating_sub(ran) >= SETTLE_MS) {
+        if wakes >= SETTLE_WAKES {
             return Ok(true);
         }
         if at.saturating_sub(start) >= SETTLE_LIMIT_MS {

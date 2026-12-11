@@ -10,20 +10,24 @@ writes that it still shares with the case. When that redraw falls inside the rou
 copies count against the windows' buffers. Over the boots in Vigil's store the case read
 0 to -16 kB on a clean run; this one read -136 kB.
 
-The case now waits, before its baseline, until the runner has been seen running (its
-`CpuTimeUs:` advanced) since the copies the case process and its runner counted
-(`CowCopies:` in each one's /proc status) last changed, and the copies then read the same
-for 200 ms (`settle_copies`); it judges the rounds on MemFree alone with the 64 kB
-allowance it had (`rounds_freed`). Equal copies alone do not show the runner redrew: the
-review of ed13a3440 found a runner not scheduled from 40 to 260 ms reads equal copies at
-40 and 240 ms, and its redraw at 260 ms then fell in the rounds. This test compiles both
-from userspace/programs/src/suite_breengel/window_cases/windows.rs and checks:
+The case now waits, before its baseline, until four 50 ms samples have shown the runner
+ran (its `CpuTimeUs:` advanced) with the copies the case process and its runner counted
+(`CowCopies:` in each one's /proc status) unchanged since the first of them
+(`settle_copies`); it judges the rounds on MemFree alone with the 64 kB allowance it had
+(`rounds_freed`). Equal copies alone do not show the runner redrew: the review of
+ed13a3440 found a runner not scheduled from 40 to 260 ms reads equal copies at 40 and
+240 ms, and its redraw at 260 ms then fell in the rounds; the review of f9aa98137 found
+one sample of the runner's work after the fork, followed by a long wait before its loop,
+settled the copies before its redraw. This test compiles both from
+userspace/programs/src/suite_breengel/window_cases/windows.rs and checks:
   - the case settles the copies before its first MemFree read;
   - a runner whose first redraw comes 66 ms after the fork, 26 ms after a 40 ms warm-up,
     copies its 34 pages before the baseline, and the rounds see none of them;
   - a runner not scheduled until 260 ms copies before the baseline (at ed13a3440 the
     baseline came at 240 ms, before it);
   - a runner seen running at 230 ms that redraws at 296 ms copies before the baseline;
+  - a runner that works at 230 ms, enters its loop at 800 ms and redraws at 866 ms copies
+    before the baseline (at f9aa98137 the baseline came at 450 ms, before it);
   - a runner that never runs, or keeps copying, ends the wait at its limit, unsettled;
   - 136 kB fewer free fails the rounds, and 64 kB passes, as before the copies.
 At 3b3cd6554 the case has no settle_copies, and this test fails.
@@ -51,7 +55,7 @@ def block(source, marker):
     return source[start:pos]
 
 
-items = ["fn rounds_freed(", "fn settle_copies(", "const SETTLE_SAMPLE_MS:", "const SETTLE_MS:",
+items = ["fn rounds_freed(", "fn settle_copies(", "const SETTLE_SAMPLE_MS:", "const SETTLE_WAKES:",
          "const SETTLE_LIMIT_MS:", "fn rounds_moved(", "fn moved_sites(", "fn frame_sites(", "fn cow_site("]
 missing = [item for item in items if item not in windows_rs]
 if missing:
@@ -137,11 +141,24 @@ fn a_runner_seen_running_before_its_redraw_waits_for_it() {
 }
 
 #[test]
+fn a_runner_descheduled_after_setup_redraws_before_the_baseline() {
+    // The review of f9aa98137: work after the fork at 230 ms, then not scheduled until it
+    // enters its wait loop at 800 ms; its first redraw, a frame later at 866 ms, copies.
+    // At f9aa98137 one sample showing that work settled the copies at 450 ms.
+    let now = Cell::new(40);
+    let runs: Vec<u64> = [230, 800].into_iter().chain(frames(932)).collect();
+    assert!(settle(&now, &runs, &[(866, 34)]));
+    let baseline = now.get();
+    assert!(baseline > 866, "the baseline at {baseline} ms came before the redraw at 866 ms");
+    assert!(rounds_freed(free(baseline, 866), free(baseline + 500, 866)), "the rounds after the baseline counted the copies");
+}
+
+#[test]
 fn copies_that_hold_still_settle_after_the_runner_runs() {
     let now = Cell::new(500);
     assert!(settle(&now, &frames(132), &[(66, 34)]));
-    // The first sample at 550 ms shows the wake at 528 ms; 200 ms on, it settles.
-    assert_eq!(now.get(), 500 + SETTLE_SAMPLE_MS + SETTLE_MS);
+    // Wakes at 528, 594, 660 and 726 ms show in the samples at 550, 600, 700 and 750 ms.
+    assert_eq!(now.get(), 750);
 }
 
 #[test]
