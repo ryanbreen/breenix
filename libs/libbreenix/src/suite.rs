@@ -1226,6 +1226,8 @@ impl Suite {
 
     /// Prepare the suite before any case starts. A failed setup has its own record.
     pub fn setup(&self, prepare: impl FnOnce() -> Result<(), String>) {
+        // The census image prepares nothing: breengel's setup opens the display.
+        if exited_census_requested() { exited_census(self.id); }
         if let Err(error) = prepare() {
             std::println!("SUITE {} SETUP FAIL reason={}", self.id, error.escape_default());
             std::process::exit(1);
@@ -1247,10 +1249,7 @@ impl Suite {
     /// Finish a suite-owned evidence producer after the cases and memory verdict,
     /// before publishing readiness to the boot driver or replacing this process.
     pub fn run_with_finalizer(&self, finalize: impl FnOnce()) -> ! {
-        if process::getpid().is_ok_and(|pid| pid.raw() == 1)
-            && std::env::args().nth(1).as_deref() == Some(sequence::EXITED_CENSUS_ARG) {
-            exited_census(self.id);
-        }
+        if exited_census_requested() { exited_census(self.id); }
         let scoped = scoped_gui(self.gui);
         let mut result_table_error = None;
         if scoped { result_table_error = start_scoped_runner().err(); }
@@ -1831,6 +1830,11 @@ fn memory_failure_detail(id: &str) {
 /// verdict reads: once at once (`exited`), and once more after the TCP connections
 /// drain as a next suite's RESET waits for them (`drained`). Then READY (and the
 /// sequence's DONE), and PID 1 stays, reaping.
+fn exited_census_requested() -> bool {
+    process::getpid().is_ok_and(|pid| pid.raw() == 1)
+        && std::env::args().nth(1).as_deref() == Some(sequence::EXITED_CENSUS_ARG)
+}
+
 fn exited_census(id: &str) -> ! {
     let detail = std::format!("SUITE_MEMORY_DETAIL {id} after ");
     for stage in ["exited", "drained"] {
