@@ -1074,7 +1074,7 @@ fn windows_capture_across_destroy() -> CaseResult {
     let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
     let _ = mem_free_kb();
     let free_before = mem_free_kb().cite("17.3")?;
-    let copies_before = measurer_copies(&status_paths, &mut status).cite("17.3")?;
+    let rows_before = measurer_rows(&status_paths, &mut status).cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
     for r in 0..20 {
         outcome_of_rounds = round(r);
@@ -1082,7 +1082,7 @@ fn windows_capture_across_destroy() -> CaseResult {
             break;
         }
     }
-    let copies_after = measurer_copies(&status_paths, &mut status).cite("17.3")?;
+    let rows_after = measurer_rows(&status_paths, &mut status).cite("17.3")?;
     let free_after = mem_free_kb().cite("17.3")?;
     let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
     let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
@@ -1095,7 +1095,14 @@ fn windows_capture_across_destroy() -> CaseResult {
     if !freed {
         note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
         note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
+        // Whose the frames are, past the message's 160 bytes: each measurer's copies and
+        // resident memory across the rounds.
+        for (who, (before, after)) in ["case", "runner"].into_iter().zip(rows_before.iter().zip(&rows_after)) {
+            value(&format!("{who}-copies"), after.0 - before.0, "pages", None);
+            value(&format!("{who}-rss-change"), after.1 - before.1, "kb", None);
+        }
     }
+    let copies = |rows: &[(i64, i64); 2]| rows[0].0 + rows[1].0;
     // A case message keeps its first 160 bytes (libbreenix suite `MSG_MAX`), so the
     // frames that moved come first, as numbers: the copy site's gain beside the copies
     // the case and its runner counted, then the other site that gained most.
@@ -1104,7 +1111,7 @@ fn windows_capture_across_destroy() -> CaseResult {
     let other = other.map_or_else(String::new, |(site, pages)| format!("; most other {site} {pages:+}"));
     ensure(freed, "17.3", format!(
         "{} kB fewer free after 20 2 MiB windows destroyed under captures; copy site {copy_site:+}, case+runner {}{unsettled}{other};{moved}",
-        free_before.saturating_sub(free_after), copies_after - copies_before))?;
+        free_before.saturating_sub(free_after), copies(&rows_after) - copies(&rows_before)))?;
     capture_across_resize()
 }
 
@@ -1600,6 +1607,25 @@ fn measurer_copies(paths: &[String; 2], buf: &mut [u8]) -> Result<i64, String> {
         total += status_cow_copies(&buf[..n]).ok_or_else(|| format!("{path} has no CowCopies row"))?;
     }
     Ok(total)
+}
+
+/// The copy-on-write copies and resident kB of this process and of the runner that forked
+/// it, in that order: the `CowCopies:` and `VmRSS:` rows of their `/proc/<pid>/status`
+/// files at `paths`, each read into `buf`, which is not grown.
+fn measurer_rows(paths: &[String; 2], buf: &mut [u8]) -> Result<[(i64, i64); 2], String> {
+    let mut rows = [(0, 0); 2];
+    for (row, path) in rows.iter_mut().zip(paths) {
+        let n = proc_into(path, buf)?;
+        let copies = status_cow_copies(&buf[..n]).ok_or_else(|| format!("{path} has no CowCopies row"))?;
+        let resident = status_kb(&buf[..n], "VmRSS:").ok_or_else(|| format!("{path} has no VmRSS row"))?;
+        *row = (copies, resident);
+    }
+    Ok(rows)
+}
+
+/// The kB on the `name` row of a `/proc/<pid>/status` file (`VmRSS:\t<n> kB`).
+fn status_kb(status: &[u8], name: &str) -> Option<i64> {
+    core::str::from_utf8(status).ok()?.lines().find_map(|line| line.strip_prefix(name)?.trim().strip_suffix("kB")?.trim().parse().ok())
 }
 
 /// `measurer_copies`, and the CPU microseconds of the runner at `paths[1]` (its
