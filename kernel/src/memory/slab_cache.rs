@@ -442,7 +442,11 @@ impl SlabCache {
     fn grow<B: Backing>(&self, wait: bool, backing: &B, descriptors: &SlabCache) -> Result<*mut Slab, Short> {
         if self.reserved == 1 {
             let page = backing.take_page(wait)?;
-            return Ok(self.format(page, page.as_ptr().cast(), backing));
+            let slab = page.as_ptr().cast::<Slab>();
+            // SAFETY: the page is this cache's alone, and its descriptor is
+            // at its start; no slab records it until `format` does.
+            unsafe { ptr::addr_of_mut!((*slab).cache).write(self) };
+            return Ok(self.format(page, slab, backing));
         }
         let mut held = descriptors.lists.lock_if(wait).ok_or(Short::Busy)?;
         let mut one = [ptr::null_mut(); 1];
@@ -466,10 +470,15 @@ impl SlabCache {
     }
 
     /// Lay `page`'s objects out on a free list under the descriptor `slab`,
-    /// and record the slab for the page.
+    /// and record the slab for the page. The caller has already written the
+    /// descriptor's `cache` (`grow`), and this writes the other fields only:
+    /// a descriptor taken from the descriptor cache can be read by `pack`
+    /// once that cache's lock is let go, and `pack` reads `cache` to decide
+    /// whether it may move the descriptor (#3716).
     fn format<B: Backing>(&self, page: NonNull<u8>, slab: *mut Slab, backing: &B) -> *mut Slab {
         let base = page.as_ptr();
-        // SAFETY: the page and the descriptor are this cache's alone.
+        // SAFETY: the page and the descriptor are this cache's alone; `pack`
+        // reads only the descriptor's `cache` word, which is left as it is.
         unsafe {
             let mut free = ptr::null_mut();
             for index in (self.reserved as usize..self.per_slab).rev() {
@@ -477,16 +486,13 @@ impl SlabCache {
                 object.cast::<*mut u8>().write(free);
                 free = object;
             }
-            slab.write(Slab {
-                cache: self,
-                base,
-                free,
-                inuse: self.reserved,
-                capacity: self.per_slab as u32,
-                prev: ptr::null_mut(),
-                next: ptr::null_mut(),
-                on: PARTIAL,
-            });
+            ptr::addr_of_mut!((*slab).base).write(base);
+            ptr::addr_of_mut!((*slab).free).write(free);
+            ptr::addr_of_mut!((*slab).inuse).write(self.reserved);
+            ptr::addr_of_mut!((*slab).capacity).write(self.per_slab as u32);
+            ptr::addr_of_mut!((*slab).prev).write(ptr::null_mut());
+            ptr::addr_of_mut!((*slab).next).write(ptr::null_mut());
+            ptr::addr_of_mut!((*slab).on).write(PARTIAL);
         }
         backing.set_slab(page, slab);
         self.slabs.fetch_add(1, Ordering::Relaxed);
