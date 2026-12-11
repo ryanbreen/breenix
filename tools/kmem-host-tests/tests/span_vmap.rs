@@ -1703,6 +1703,49 @@ fn a_reading_release_gives_back_the_pages_a_recommit_mapped_once_they_are_free()
     assert_eq!((arena.spans(), world.frames_held()), (0, 0));
 }
 
+/// The review of 31ea13990: a purge joins held runs into longer ones, and a
+/// recommit mapped its run whole, so a small request needed the frames of
+/// the whole run (an 8 KiB request, 500 pages) and could fail where the
+/// shorter run it found before would have fitted. A recommit now maps the
+/// request's pages and one more from the run's front and keeps the rest
+/// held; a reading after the block's free joins the front back to the rest.
+#[test]
+fn a_request_recommits_its_own_pages_from_a_long_held_run() {
+    let world = World::new(WindowId::Span, 304, 4 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let small = Layout::from_size_align(5000, 8).unwrap();
+    let anchor = (span_alloc(&world, &mut arena, small, &mut mapped), small.size());
+    let rest: Vec<(NonNull<u8>, usize)> =
+        (0..300).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    free_all(&mut arena, &rest, &world);
+    world.purge(&mut arena, 0);
+    world.flush();
+    let before = (reading_release(&world, &mut arena), world.frames_held());
+    let run = arena.held_pages();
+    assert!(run > 400, "the drain held {run} pages");
+
+    for kib in [8, 16, 64, 8, 200, 8] {
+        let layout = Layout::from_size_align(kib << 10, 8).unwrap();
+        assert!(arena.allocate(layout).is_err(), "the fixture left a free extent that fits {kib} KiB");
+        let pages = arena.recommit_pages(layout).expect("the held run is long enough");
+        assert!(pages <= (kib << 10) / PAGE as usize + 2, "a {kib} KiB request maps {pages} pages of a {run}-page run");
+        let ptr = span_alloc_recommitting(&world, &mut arena, layout, &mut mapped);
+        assert_eq!(world.frames_held(), before.1 + pages);
+        unsafe { ptr.as_ptr().write_bytes(0x5a, layout.size()) };
+        assert!(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), layout.size()) }.iter().all(|&b| b == 0x5a));
+        free_all(&mut arena, &[(ptr, layout.size())], &world);
+        let after = (reading_release(&world, &mut arena), world.frames_held());
+        assert_eq!(after, before, "a reading after a {kib} KiB block's free kept pages");
+        assert_eq!(arena.held_pages(), run);
+    }
+    assert_eq!(mapped, 1);
+
+    free_all(&mut arena, &[anchor], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
 /// The review of 04ec90518: a block live across a reading leaves the run
 /// held past it with its header in the block's last page, and the free
 /// extent the block leaves ends at that header. A purge that held only the

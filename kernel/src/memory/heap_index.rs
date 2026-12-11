@@ -323,6 +323,48 @@ impl Heap {
         Some(unsafe { NonNull::new_unchecked(self.base.add((start + HEADER) as usize)) })
     }
 
+    /// Free the front of the held block at `ptr`, up to offset `rest`, joined
+    /// to a free block before it, and keep `[rest, end)` held. Returns the
+    /// pointer of the block still held, or leaves the heap unchanged and
+    /// answers no pointer when `rest` is not aligned or leaves either part
+    /// smaller than `MIN_BLOCK`.
+    ///
+    /// It writes the free block's header and links at its start, the held
+    /// block's header at `rest` and the previous-size word after it, so the
+    /// caller maps the held block's data up to `rest + HEADER` first; it
+    /// leaves the data after that alone.
+    ///
+    /// Safety: `ptr` came from `hold` or `hold_joined` and is still held.
+    pub(super) unsafe fn release_hold_front(&mut self, ptr: NonNull<u8>, rest: u32) -> Option<NonNull<u8>> {
+        let start = (ptr.addr().get() - self.base.addr()) as u32 - HEADER;
+        let held = self.header(start);
+        debug_assert!(held.is_held());
+        let end = start + held.size();
+        let front = rest.checked_sub(start)?;
+        let back = end.checked_sub(rest)?;
+        if rest % ALIGN != 0 || front < MIN_BLOCK || back < MIN_BLOCK {
+            return None;
+        }
+        self.used -= front;
+        let (mut free, mut previous_size) = (start, held.previous_size);
+        if previous_size != 0 {
+            let previous = start - previous_size;
+            let header = self.header(previous);
+            if header.is_free() {
+                self.remove(previous, previous_size);
+                free = previous;
+                previous_size = header.previous_size;
+            }
+        }
+        let size = rest - free;
+        self.write_header(free, size | FREE, previous_size);
+        self.insert(free, size);
+        self.write_header(rest, back | HELD, size);
+        self.set_previous(end, back);
+        // SAFETY: `rest + HEADER` is inside the region, which `base` begins.
+        Some(unsafe { NonNull::new_unchecked(self.base.add((rest + HEADER) as usize)) })
+    }
+
     /// Free the held block at `ptr`, joining it to the free blocks beside
     /// it, as `deallocate` does, and return the free block it is now part
     /// of. Like `hold`, it writes only headers and links: the joined

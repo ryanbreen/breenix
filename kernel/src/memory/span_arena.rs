@@ -254,6 +254,16 @@ fn run_pages(size: u32) -> usize {
     (size - HEADER) as usize / PAGE_BYTES
 }
 
+/// The pages `recommit` maps from the front of the held run `block` for
+/// `layout`: the request's worst case in pages and one more, a free extent
+/// of that many pages' bytes, or the whole run when it is no longer, so a
+/// held rest keeps at least a page.
+fn front_pages(layout: Layout, block: Block) -> usize {
+    let front = worst_case(layout).div_ceil(PAGE_BYTES) + 1;
+    let run = run_pages(block.size);
+    if run > front { front } else { run }
+}
+
 /// The block bytes, header and worst-case alignment padding included: a free
 /// extent of at least that size fits `layout` at any address.
 fn worst_case(layout: Layout) -> usize {
@@ -696,14 +706,16 @@ impl<T: Copy> Arena<T> {
         runs
     }
 
-    /// The pages `recommit` maps for `layout`: the whole of the shortest held
-    /// run long enough for a free extent that fits the request at any
-    /// address. Without a run that long the caller maps a new span.
+    /// The pages `recommit` maps for `layout`, from the shortest held run long
+    /// enough for a free extent that fits the request at any address: the
+    /// request's pages and one more, from the run's front, or the whole run
+    /// when it is no longer than that. Without a run that long the caller
+    /// maps a new span.
     pub fn recommit_pages(&self, layout: Layout) -> Option<usize> {
         if !serves(layout) {
             return None;
         }
-        self.held_run(worst_case(layout).div_ceil(PAGE_BYTES)).map(|(_, block)| run_pages(block.size))
+        self.held_run(worst_case(layout).div_ceil(PAGE_BYTES)).map(|(_, block)| front_pages(layout, block))
     }
 
     /// The span and held block of the shortest held run with at least
@@ -726,25 +738,28 @@ impl<T: Copy> Arena<T> {
         best
     }
 
-    /// Map the whole of the held run `recommit_pages` names for `layout`
-    /// and free it, so the span's free extent around it is whole again as
-    /// it was before the purge. A run is mapped whole, not in part: a
-    /// part's freed pages could not join the rest still held, and the next
-    /// purge would keep one more page mapped for the second run's header,
-    /// a page each time (the R240's readings moved by one frame a release).
-    /// The run's pages are marked, so a purge gives back the ones the
-    /// request leaves free, and the rest once it is freed.
+    /// Map the pages `recommit_pages` names for `layout` from the front of
+    /// the held run it names, and free them: the whole run when they are
+    /// the run's length, so the span's free extent around it is whole again as it
+    /// was before the purge; otherwise the front, joined to a free extent
+    /// before the run, with the rest held under a header in the front's
+    /// last page. A long run joined by a purge (`hold_joined`) so costs a
+    /// request its own pages, not the run's (the review of 31ea13990: an
+    /// 8 KiB request mapped a 500-page run), and the next purge joins the
+    /// front's freed pages back to the rest, so no header page stays mapped.
+    /// The pages are marked, so a purge gives back the ones the request
+    /// leaves free, and the rest once it is freed.
     /// `map` maps the span token's pages at an offset from the span's base
     /// for a length, and returns whether it did; when it did not, the run
-    /// stays held. Returns the pages mapped; it declines when the run is
-    /// longer than `budget` pages (the arena changed since
-    /// `recommit_pages`) or `map` failed.
+    /// stays held. Returns the pages mapped; it declines when they are more
+    /// than `budget` pages (the arena changed since `recommit_pages`) or
+    /// `map` failed.
     pub fn recommit(&mut self, layout: Layout, budget: usize, map: impl FnOnce(&T, usize, usize) -> bool) -> Option<usize> {
         if !serves(layout) {
             return None;
         }
         let (span, block) = self.held_run(worst_case(layout).div_ceil(PAGE_BYTES))?;
-        let pages = run_pages(block.size);
+        let pages = front_pages(layout, block);
         if pages > budget {
             return None;
         }
@@ -759,10 +774,20 @@ impl<T: Copy> Arena<T> {
             let first = (data as usize - span as usize) / PAGE_BYTES;
             (*span).mark(first, first + pages);
             self.marked += pages;
-            (*span).heap.release_hold(NonNull::new_unchecked(data));
-            (*span).held -= block.size as usize;
+            let freed = if pages == run_pages(block.size) {
+                (*span).heap.release_hold(NonNull::new_unchecked(data));
+                block.size as usize
+            } else {
+                let rest = offset_of(first + pages) - HEADER;
+                (*span)
+                    .heap
+                    .release_hold_front(NonNull::new_unchecked(data), rest)
+                    .expect("a held run longer than its front keeps a held rest");
+                (rest - block.offset) as usize
+            };
+            (*span).held -= freed;
             (*span).held_pages -= pages;
-            self.held -= block.size as usize;
+            self.held -= freed;
             self.held_pages -= pages;
             if (*span).held_pages == 0 {
                 self.unlink_held(span);

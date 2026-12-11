@@ -4076,6 +4076,17 @@
    "reason": "Heap::hold_joined rewrites the joined held block's header and inserts the free remainders into the arena's in-place index. The held block goes back via release_hold after a recommit maps it; it creates no heap metadata."
   },
   {
+   "file": "kernel/src/memory/heap_index.rs",
+   "owner": "E1-12",
+   "error": "Return None when the split leaves a part smaller than MIN_BLOCK.",
+   "rollback": "Check the split point before changing the held block's header.",
+   "functions": [
+    "Heap::release_hold_front"
+   ],
+   "status": "converted",
+   "reason": "Heap::release_hold_front turns the mapped front of a held block into a free extent in the arena's in-place index and rewrites the held rest's header in the front's last page. The rest goes back via release_hold or release_hold_front after a recommit maps it; it creates no heap metadata."
+  },
+  {
    "file": "kernel/src/memory/kernel_stack.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
