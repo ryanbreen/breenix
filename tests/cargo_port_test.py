@@ -356,6 +356,7 @@ class CargoPort(unittest.TestCase):
 
     def _check_x1_licenses_recorded(self, arch):
         cargo = CACHE / 'cargo'
+        require_paths(self, cargo / '.git', CACHE / 'cargo-home')
         commit = subprocess.check_output(
             ['git', '-C', str(cargo), 'rev-parse', 'HEAD'], text=True).strip()
         self.assertEqual(commit, PIN)

@@ -143,6 +143,7 @@ class RustLinkImageStageTest(unittest.TestCase):
     def test_stage_rust_link_matches_records_aarch64(self):
         arm_fixture = Path(os.environ.get(
             'BREENIX_K6_AARCH64_FIXTURE', Path.home() / 'Library/Caches/breenix-e25/k6/aarch64'))
+        require_paths(self, arm_fixture)
         image = self.image('rust-link-arm.img')
         artifacts = self.root / 'userspace/programs/target/rust-link/aarch64'
         files = {name: write(artifacts, name, b'\x7fELF' + name.encode())

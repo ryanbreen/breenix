@@ -26,6 +26,7 @@ class K6LinkRecord(unittest.TestCase):
         key = "BREENIX_K6_AARCH64_FIXTURE"
         default = Path.home() / "Library/Caches/breenix-e25/k6/aarch64"
         fixture = Path(os.environ.get(key, default)).expanduser().resolve()
+        require_paths(self, fixture)
         checker = [sys.executable, ROOT / "scripts/rust-host/check-k6-fixture.py", "--arch", "aarch64"]
         with tempfile.TemporaryDirectory() as directory:
             projected = Path(directory)

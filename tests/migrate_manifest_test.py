@@ -14,6 +14,7 @@ METAL = REPO / "scripts" / "metal"
 TOOLS = Path(os.environ.get("BREENFS_TOOLS_DIR", REPO / "tools/breenfs/target/debug"))
 sys.path.insert(0, str(METAL))
 from metal_root import require_e2fsprogs
+from host_check_inputs import require_paths
 
 TIME = 1234567890
 
@@ -37,6 +38,8 @@ class MigrationManifestTest(unittest.TestCase):
 
     def test_ext2_and_breenfs_compare_logical_trees(self):
         mke2fs, debugfs = require_e2fsprogs("mke2fs", "debugfs")
+        # tools/breenfs builds these; the host-check runner has no ordering for Python checks.
+        require_paths(self, TOOLS / "breenfs-mkfs", TOOLS / "breenfs-extract")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             source = base / "tree"
