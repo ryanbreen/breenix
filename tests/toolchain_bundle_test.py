@@ -65,6 +65,26 @@ class BusyBoxStagingTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, b"toolchain/busybox-on-box\n")
 
+    def test_scratch_gives_the_build_the_space_it_last_passed_in(self):
+        # R240 boot 20261123T234655Z-metal built BusyBox in a 64 MiB scratch
+        # that carried no journal. The v2 journal (DEFAULT_REGION_BLOCKS,
+        # default since 346bfdb05) then took its region from the same 64 MiB,
+        # and boot 20261211T225032Z-metal ran out of space in build-applets-2.
+        journal = (ROOT / "kernel/src/fs/breenfs/journal.rs").read_text()
+        blocks = int(journal.split("pub const DEFAULT_REGION_BLOCKS: u64 = ", 1)[1].split(";", 1)[0])
+        self.assertEqual(self.image.BUSYBOX_SCRATCH_BYTES, (64 << 20) + blocks * 4096)
+        scratch = self.directory / "sized.img"
+        self.image.format_busybox_scratch(scratch)
+        self.assertEqual(scratch.stat().st_size, self.image.BUSYBOX_SCRATCH_BYTES)
+        dump = subprocess.run([ROOT / "tools/breenfs/target/release/breenfs-extract", scratch, "dump"],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(dump.returncode, 0, dump.stderr)
+        superblock = dict(field.split("=", 1) for field in dump.stdout.splitlines()[0].split()[1:])
+        # What the 64 MiB volume without a journal left the build: its free
+        # blocks less the global reserve (design 2.8).
+        reserve = max(4096, min(int(superblock["total_blocks"]) // 200, 262_144))
+        self.assertGreaterEqual(int(superblock["free_blocks"]) - reserve, (64 << 20) // 4096 - 4096 - 64)
+
     def busybox_inputs_staged_with_digests(self):
         record = json.loads((self.bundle / "build.json").read_text())
         vendor = ROOT / "vendor/busybox"
@@ -87,9 +107,9 @@ class BusyBoxStagingTest(unittest.TestCase):
             self.assertEqual(digest(tree / path), sha256, path)
             self.assertEqual(manifest.get(path), sha256, path)
         scratch = self.bundle / "toolchain-scratch.img"
-        self.assertEqual(scratch.stat().st_size, 64 << 20)
+        self.assertEqual(scratch.stat().st_size, self.image.BUSYBOX_SCRATCH_BYTES)
         self.assertEqual(record.get("busyboxScratch"),
-                         {"size": 64 << 20, "sha256": digest(scratch)})
+                         {"size": self.image.BUSYBOX_SCRATCH_BYTES, "sha256": digest(scratch)})
         _, result = self.stage(self.bundle, "toolchain,libc,utilities", self.milestone)
         self.assertEqual(result.returncode, 0, result.stderr)
 
