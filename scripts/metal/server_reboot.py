@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import select
 import shlex
 import subprocess
 import tempfile
@@ -33,9 +32,10 @@ def run(api, args):
         if result.returncode: raise ValueError('cannot save reboot evidence')
     def ended(boot):
         return machine.ended(boot)
-    def await_end(boot, seconds=120):
+    def await_end(boot, seconds=120, watch=None):
         deadline = time.monotonic() + seconds
         while not ended(boot):
+            if watch is not None: watch()
             if time.monotonic() >= deadline: raise ValueError('requested shutdown did not end the boot')
             time.sleep(1)
     site = machine.reboot_site()
@@ -95,26 +95,17 @@ def run(api, args):
                     _, before = api['parse_state'](state.stdout)
                     console.run('chmod 600 /etc/breenix/power-token')
                     console.logout()
-                    process = subprocess.Popen(probe.common + ['-i', str(identity), '-tt', probe.user + '@' + probe.host,
-                                               'sudo /sbin/reboot'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                    output = b''
-                    deadline = time.monotonic() + 25
+                    # The operator's wheel rule needs no password (#3196).
+                    request = api['PowerRequest'](probe, 'reboot')
                     try:
-                        while b'[sudo] password for ' not in output:
-                            if time.monotonic() >= deadline: raise ValueError('refusal sudo prompt missing')
-                            if select.select([process.stdout], [], [], .2)[0]:
-                                chunk = os.read(process.stdout.fileno(), 4096)
-                                if not chunk: raise ValueError('refusal sudo ended before authentication')
-                                output += chunk
-                        process.stdin.write(site['OPERATOR_PASSWORD'].encode() + b'\n'); process.stdin.flush()
                         deadline = time.monotonic() + 120
                         while '[shutdown] refused; resuming services' not in read(current, 'serial.txt')[offset:]:
+                            request.check()
                             if ended(current) or time.monotonic() >= deadline:
                                 raise ValueError('shutdown refusal did not resume services')
                             time.sleep(1)
                     finally:
-                        if process.poll() is None: process.terminate()
-                        process.wait(timeout=10)
+                        request.close()
                     console = connect()
                     console.run('chmod 400 /etc/breenix/power-token')
                     probe.require(probe.ssh('echo refusal-reconnected'), 'refusal-reconnected')
@@ -173,31 +164,22 @@ def run(api, args):
                     if not all(re.search(r'^' + m + r' mounted=dirty\r?$', before, re.M) for m in ('root', 'home')):
                         raise ValueError('writable mounts did not clear the on-disk clean state')
                     console.logout()
-                    process = subprocess.Popen(probe.common + ['-i', str(identity), '-tt', probe.user + '@' + probe.host,
-                                               'sudo /sbin/' + name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                    output = b''
-                    deadline = time.monotonic() + 25
+                    # The operator's wheel rule needs no password (#3196).
+                    request = api['PowerRequest'](probe, name)
                     try:
-                        while b'[sudo] password for ' not in output:
-                            if time.monotonic() >= deadline: raise ValueError('sudo did not ask for the operator password')
-                            if select.select([process.stdout], [], [], .2)[0]:
-                                chunk = os.read(process.stdout.fileno(), 4096)
-                                if not chunk: raise ValueError('sudo ended before authentication')
-                                output += chunk
-                        process.stdin.write(site['OPERATOR_PASSWORD'].encode() + b'\n'); process.stdin.flush()
                         if name == 'reboot':
                             deadline = time.monotonic() + 650
                             while True:
                                 successor = machine.reboot_successor(args.sha)
                                 if successor is not None: break
+                                request.check()
                                 if time.monotonic() >= deadline:
                                     raise ValueError('requested reboot did not return autonomously to SSH')
                                 time.sleep(2)
                         else:
-                            await_end(current)
+                            await_end(current, watch=request.check)
                     finally:
-                        if process.poll() is None: process.terminate()
-                        process.wait(timeout=10)
+                        request.close()
                     previous = current
                     old = read(previous, 'serial.txt')[transition_offset:]
                     events = [json.loads(line) for line in read(previous, 'events.jsonl').splitlines()]

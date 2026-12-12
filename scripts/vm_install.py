@@ -32,8 +32,10 @@ def console_answer(console, data):
 
 
 class InstallProtocol:
-    def __init__(self, current, previous, next_slot):
-        self.answer = f'BREENIX-SLOTS-1 {current} {previous} {next_slot}\n'.encode('ascii')
+    def __init__(self, current, previous, next_slot, *options):
+        if options not in ((), ('carry-local',)):
+            raise ValueError('unknown install option')
+        self.answer = ' '.join(('BREENIX-SLOTS-1', current, previous, next_slot) + options).encode('ascii') + b'\n'
         self.answered = False
         self.outcome = None
 
@@ -62,12 +64,26 @@ def prepare(run):
     record = vm_slots.read(run)
     if record is None:
         record = dict(current=None, previous=None, next=None)
+    # The installer retains the recovered CURRENT, PREVIOUS and NEXT and reclaims
+    # the other generations (persistent_install.rs). A recorded NEXT would be reclaimed while
+    # this record still named it, so it is promoted or rolled back first.
+    if record['next'] is not None:
+        raise ValueError('NEXT is already staged; promote or roll it back before another install')
     refs = []
-    for key in ('current', 'previous', 'next'):
+    for key in ('current', 'previous'):
         value = record[key]
         refs.append(vm_slots.entry(value)['userland'] if value is not None else ('flat' if key == 'current' else 'empty'))
     if generation in refs:
         raise ValueError('candidate is already referenced')
+    # The host plays the firmware's part: on metal the stub writes the NEXT slot
+    # before the installer runs, so the recovered NEXT names the generation
+    # being installed (persistent_install.rs refuses any other).
+    refs.append(generation)
+    # The flat build root has no image baseline, and the installer seeds shared state from
+    # the new image rather than from a flat root. It refuses that install until told to keep
+    # the flat root's paths under .breenix-carried (persistent_install/local.rs).
+    if refs[0] == 'flat':
+        refs.append('carry-local')
     intent = f'BREENIX-BOOT 2\ntarget persistent-install\nuserland {generation}\n'
     if record['current'] is not None:
         intent += f'previous-userland {refs[0]}\n'

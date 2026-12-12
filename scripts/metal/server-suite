@@ -6,7 +6,7 @@ Run after install-persistent and `metal-run boot --persistent`:
 Site fields: SERVER_SSH_HOST, OPERATOR_USER, OPERATOR_SSH_PUBLIC_KEY, and CONSOLE_USER and
 CONSOLE_PASSWORD, the console account, to act as root on the SOL console. The users suite's
 operator category also uses OPERATOR_UID and OPERATOR_PASSWORD, the operator's own password,
-for sudo and the operator's console login. The boot stays leased until the caller stops it
+for the operator's console login. The boot stays leased until the caller stops it
 through metal-run.
 """
 import argparse
@@ -59,7 +59,7 @@ SERVICES = (
 )
 
 LOGS = (
-    ('table', 'Every table service has a protected size-bounded log headed with this boot ID'),
+    ('table', 'Each table service init supervises this boot has a protected size-bounded log headed with this boot ID'),
     ('streams', 'A supervised service records stdout and stderr in its own file'),
     ('rotation', 'A service log rotates at its size bound and retains complete records'),
     ('loss', 'An oversized line is counted as lost and the following line is retained'),
@@ -82,14 +82,18 @@ WATCHDOG = (
 )
 
 # The users suite's host-run category (docs/users/design.md, section 5): the persistent install's operator account.
+# The password cases run as a non-wheel account the runner gives a password rule: the operator's wheel rule asks
+# for none (#3196).
 OPERATOR = (
     ('account', "The persistent install's operator account has the site's name and uid, its own group, home and /bin/bsh, and the site key"),
-    ('ssh-id', "OpenSSH pinning this boot's host key logs in as the operator, and id shows its uid, its group and wheel"),
-    ('sudo-n-refused', "sudo -n true is refused because the operator's own password is required"),
-    ('sudo-password-root', "sudo id with the operator's password runs as uid 0"),
+    ('ssh-id', "OpenSSH pinning this boot's host key logs in as the operator, id shows its uid, its group and wheel, "
+               "and the shipped wheel rule runs sudo -n id -u as 0"),
+    ('sudo-n-refused', "sudo -n true is refused for an account whose sudo rule requires its own password"),
+    ('sudo-password-root', "sudo id asks a password-rule account for its password and then runs as uid 0"),
     ('root-ssh-refused', "OpenSSH as root is refused with the operator's key, and root has no authorized keys"),
-    ('console-challenge', 'The SOL console challenge passes as the operator: a wrong password refused, the answer computed and '
-                          'read back from the screen through sudo, and getty back after logout'),
+    ('console-challenge', 'The SOL console challenge passes: the operator logs in and reads the screen check through its '
+                          'passwordless sudo; then, as the password-rule account, a wrong password refused, the answer '
+                          'computed and read back from the screen through sudo with its password, and getty back after logout'),
 )
 
 CONSOLE_INPUT = (
@@ -616,6 +620,10 @@ class Probe:
             self.transcript.append(dict(command=args, exit=result.returncode, stdout=result.stdout, stderr=result.stderr))
         return result
 
+    def session(self, user=None, identity=None, secrets=()):
+        """An interactive OpenSSH session with a remote terminal (-tt), for programs that prompt on /dev/tty."""
+        return Session(self, user or self.user, identity or self.identity, secrets)
+
     def require(self, result, output=None):
         if result.returncode != 0:
             raise ValueError('OpenSSH failed (exit ' + str(result.returncode) + ')')
@@ -899,6 +907,78 @@ def parse_state(text):
     if supervisor is None:
         raise ValueError('the published service state has no supervisor line')
     return supervisor, services
+
+
+class Session:
+    """One interactive OpenSSH session (`ssh -tt`). `until` waits for a pattern in the output since the last
+    match; the transcript keeps the whole session with each secret replaced, although echo is off when one is typed."""
+
+    def __init__(self, probe, user, identity, secrets):
+        self.probe, self.secrets = probe, [s.encode() for s in secrets]
+        self.process = subprocess.Popen(probe.common + ['-i', str(identity), '-tt', user + '@' + probe.host],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.seen, self.log = b'', b''
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, failure, *_):
+        log = self.log
+        for secret in self.secrets:
+            log = log.replace(secret, b'<password>')
+        self.probe.transcript.append(dict(interactive=log.decode(errors='replace')))
+        if failure is None:
+            try:
+                self.process.wait(timeout=10)  # The session was told to exit.
+            except subprocess.TimeoutExpired:
+                pass
+        if self.process.poll() is None:
+            self.process.terminate()  # Only this exact child, started above.
+        self.process.wait(timeout=10)
+        return False
+
+    def until(self, pattern, what, timeout=20):
+        import select
+        deadline = time.monotonic() + timeout
+        while not (found := re.search(pattern, self.seen)):
+            if time.monotonic() >= deadline: raise ValueError('the SSH session did not show ' + what)
+            if select.select([self.process.stdout], [], [], 0.2)[0]:
+                data = os.read(self.process.stdout.fileno(), 4096)
+                if not data: raise ValueError('the SSH session ended before ' + what)
+                self.seen += data
+                self.log += data
+        self.seen = self.seen[found.end():]
+        return found
+
+    def send(self, data):
+        self.process.stdin.write(data)
+        self.process.stdin.flush()
+
+
+class PowerRequest:
+    """`sudo -n /sbin/ACTION` as the operator over OpenSSH. The shipped `permit %wheel as root nopass` rule (#3196)
+    runs it without a password, so nothing waits for a prompt; -n makes a policy that wants one refuse at once.
+    The shutdown ends the session; only sudo's own refusal is an error."""
+
+    def __init__(self, probe, action):
+        self.process = subprocess.Popen(probe.common + ['-i', str(probe.identity), '-tt', probe.user + '@' + probe.host,
+                                         'sudo -n /sbin/' + action],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.output = b''
+
+    def check(self):
+        import select
+        while select.select([self.process.stdout], [], [], 0)[0]:
+            chunk = os.read(self.process.stdout.fileno(), 4096)
+            if not chunk: break
+            self.output += chunk
+        if self.process.poll() is not None and re.search(rb'(?m)^sudo: ', self.output):
+            raise ValueError('sudo refused the request: ' + self.output.decode(errors='replace').strip())
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()  # Only this exact child, started above.
+        self.process.wait(timeout=10)
 
 
 class Console:
@@ -1525,7 +1605,13 @@ class Logs:
     def case_table(self):
         result = self.probe.ssh('cat /etc/breenix/services')
         self.probe.require(result)
-        names = re.findall(r'^\[([a-z0-9-]+)\]', result.stdout, re.M)
+        table = re.findall(r'^\[([a-z0-9-]+)\]', result.stdout, re.M)
+        # Console-mode init supervises the table except bwm (Scope::All in init_services.rs), so only
+        # the services init publishes for this boot have this boot's log; any other omission fails.
+        supervised = self.state()
+        missing = [name for name in table if name not in supervised and name != 'bwm']
+        if missing: raise ValueError('init does not supervise table services: ' + ', '.join(missing))
+        names = [name for name in table if name in supervised]
         for name in names:
             header = f'BREENIX-LOG 1 boot={self.boot_id} source={name} limit=262144 archives=4'
             self.root_check('test "$(head -n 1 /var/log/' + name + '.log)" = ' + shlex.quote(header))
@@ -1907,11 +1993,19 @@ class TimeCases:
 class Operator:
     """The users suite's operator category: the account install-persistent staged from the site, seen from the boot
     host's OpenSSH with strict host-key checking and on the SOL console (docs/users/design.md, section 5). Root
-    checks use the root console; the operator's console session follows once root has logged out."""
+    checks use the root console; the console sessions follow once root has logged out.
 
-    def __init__(self, probe, root, console, uid, password, key):
-        self.probe, self.root, self.console = probe, root, console
+    The operator is in wheel, and the shipped `permit %wheel as root nopass` rule (#3196) runs its sudo without a
+    password. The password prompt, sudo -n's refusal and the console challenge's sudo step therefore run as a
+    non-wheel account that a password rule governs, which the operator creates through that rule and cleanup
+    removes."""
+
+    PROMPT = rb'bsh [^>\r\n]*> '
+
+    def __init__(self, probe, root, console, uid, password, key, console_for):
+        self.probe, self.root, self.console, self.console_for = probe, root, console, console_for
         self.name, self.uid, self.password = probe.user, uid, password
+        self.rule, self.rule_console = None, None
         self.key_digests = []
         for line in key.splitlines():
             kind, blob = line.split()[:2]
@@ -1919,6 +2013,53 @@ class Operator:
 
     def run_case(self, name):
         getattr(self, 'case_' + name.replace('-', '_'))()
+
+    def write_policy(self, text):
+        # Replace the policy in one rename, root:root 0440 with one link, as sudo requires.
+        script = ('set -e; p=/etc/sudo.policy; cat > "$p.' + FIXTURE_MARK + '"; chown 0:0 "$p.' + FIXTURE_MARK
+                  + '"; chmod 0440 "$p.' + FIXTURE_MARK + '"; mv -f "$p.' + FIXTURE_MARK + '" "$p"')
+        self.probe.require(self.probe.ssh('sudo -n /bin/sh -c ' + shlex.quote(script), input=text))
+        read = self.probe.ssh('sudo -n /bin/cat /etc/sudo.policy')
+        self.probe.require(read)
+        if read.stdout != text:
+            raise ValueError('the sudo policy reads back differently')
+
+    def rule_account(self):
+        """The non-wheel account and its rule, `permit NAME as root` (no nopass), created on first use."""
+        if self.rule is not None:
+            return self.rule
+        import secrets
+        policy = self.probe.ssh('sudo -n /bin/cat /etc/sudo.policy')
+        self.probe.require(policy)
+        if FIXTURE_MARK in policy.stdout:
+            raise ValueError('the sudo policy holds a rule an earlier run left behind')
+        # 24 characters from [A-Za-z0-9_-]; it reaches the guest only through passwd's terminal prompt.
+        rule = dict(name='pwrule' + secrets.token_hex(3), password=secrets.token_urlsafe(18),
+                    policy=policy.stdout, created=False, ruled=False)
+        self.rule = rule
+        self.probe.require(self.probe.ssh('sudo -n /usr/sbin/useradd -m ' + rule['name']))
+        rule['created'] = True
+        ssh = '/home/' + rule['name'] + '/.ssh'
+        keys = ('set -e; mkdir -m 700 ' + ssh + '; cat > ' + ssh + '/authorized_keys; chmod 600 ' + ssh
+                + '/authorized_keys; chown -R ' + rule['name'] + ':' + rule['name'] + ' ' + ssh)
+        self.probe.require(self.probe.ssh('sudo -n /bin/sh -c ' + shlex.quote(keys),
+                                          input=self.probe.edkey.with_suffix('.pub').read_text()))
+        with self.probe.session(secrets=[rule['password']]) as session:
+            session.until(self.PROMPT, 'a bsh prompt')
+            session.send(('sudo -n /usr/bin/passwd ' + rule['name'] + '\n').encode())
+            for prompt in ('New password: ', 'Retype new password: '):
+                session.until(re.escape(prompt.encode()), "passwd's prompt " + prompt.strip())
+                session.send(rule['password'].encode() + b'\n')
+            session.until(re.escape(('passwd: password updated for ' + rule['name']).encode()), "passwd's update")
+            session.until(self.PROMPT, 'a bsh prompt after passwd')
+            session.send(b'exit\n')
+        base = rule['policy'] if rule['policy'].endswith('\n') or not rule['policy'] else rule['policy'] + '\n'
+        rule['ruled'] = True
+        self.write_policy(base + '# ' + FIXTURE_MARK + '\npermit ' + rule['name'] + ' as root\n')
+        return rule
+
+    def rule_ssh(self, script):
+        return self.probe.ssh(script, user=self.rule_account()['name'], identity=self.probe.edkey)
 
     def case_account(self):
         # Public key lines are compared by digest, so no key reaches the transcript.
@@ -1952,49 +2093,26 @@ class Operator:
         found = re.fullmatch(r'uid=(\S+) gid=(\S+) groups=(\S+)', result.stdout.strip())
         if not found or found.group(1, 2) != (own, own) or sorted(found.group(3).split(',')) != sorted([own, '10(wheel)']):
             raise ValueError('id does not show the operator\'s uid, its group and wheel')
+        # The shipped wheel rule: root without a password, so -n does not refuse.
+        self.probe.require(self.probe.ssh('sudo -n id -u'), '0')
 
     def case_sudo_n_refused(self):
-        result = self.probe.ssh('sudo -n true; echo "sudo-status=$?"')
+        result = self.rule_ssh('sudo -n true; echo "sudo-status=$?"')
         output = result.stdout + result.stderr
         if result.returncode != 0 or 'sudo-status=1' not in output or 'sudo: a password is required' not in output:
             raise ValueError('sudo -n true was not refused for want of a password')
 
     def case_sudo_password_root(self):
-        import select
-        args = self.probe.common + ['-i', str(self.probe.identity), '-tt', self.name + '@' + self.probe.host]
-        process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        seen = b''
-        def until(pattern, what):
-            nonlocal seen
-            deadline = time.monotonic() + 20
-            while not (found := re.search(pattern, seen)):
-                if time.monotonic() >= deadline: raise ValueError('the SSH session did not show ' + what)
-                if select.select([process.stdout], [], [], 0.2)[0]:
-                    data = os.read(process.stdout.fileno(), 4096)
-                    if not data: raise ValueError('the SSH session ended before ' + what)
-                    seen += data
-            return found
-        def send(data):
-            process.stdin.write(data); process.stdin.flush()
-        prompt = rb'bsh [^>\r\n]*> '
-        try:
-            until(prompt, 'a bsh prompt')
-            seen = b''
-            send(b'sudo id\n')
-            until(re.escape(('[sudo] password for ' + self.name + ': ').encode()), "sudo's password prompt")
-            seen = b''
-            send(self.password.encode() + b'\n')
-            found = until(rb'(?m)^(uid=[^\r\n]*)\r?\n' + prompt, 'the output of id')
+        rule = self.rule_account()
+        with self.probe.session(rule['name'], self.probe.edkey, [rule['password']]) as session:
+            session.until(self.PROMPT, 'a bsh prompt')
+            session.send(b'sudo id\n')
+            session.until(re.escape(('[sudo] password for ' + rule['name'] + ': ').encode()), "sudo's password prompt")
+            session.send(rule['password'].encode() + b'\n')
+            found = session.until(rb'(?m)^(uid=[^\r\n]*)\r?\n' + self.PROMPT, 'the output of id')
             if not re.match(rb'uid=0\(root\) gid=0\(root\)', found.group(1)):
                 raise ValueError('sudo id did not run as uid 0')
-            send(b'exit\n')
-            process.wait(timeout=10)
-        finally:
-            # The password is typed with echo off; it is kept out of the transcript all the same.
-            self.probe.transcript.append(dict(interactive=seen.replace(self.password.encode(), b'<password>').decode(errors='replace')))
-            if process.poll() is None:
-                process.terminate()  # Only this exact child, started above.
-                process.wait(timeout=5)
+            session.send(b'exit\n')
 
     def case_root_ssh_refused(self):
         self.probe.refusal(self.probe.ssh('true', user='root'))
@@ -2004,15 +2122,30 @@ class Operator:
         if re.search(r' authorized_keys2?(?: -> [^\r\n]*)?\r?$', text, re.M):
             raise ValueError('root still has an authorized_keys file')
 
+    @staticmethod
+    def screen_check(text):
+        if 'fbcon check: shadow and screen identical' not in text or not re.search(r'^fbcon row: metal-login-ok 42\r?$', text, re.M):
+            raise ValueError('the screen check through sudo does not show the answer on an identical screen')
+
     def case_console_challenge(self):
         # One session on the SOL console at a time: root's ends first.
         self.root.logout()
+        rule = self.rule_account()
+        # The operator logs in with the site's password, and the shipped wheel rule reads the root-only screen
+        # check without asking for one.
         console = self.console
+        console.login()
+        if not re.search(r'^metal-login-ok 42\r?$', console.run('print("metal-login-ok", 6*7)'), re.M):
+            raise ValueError("the operator's computation was not answered")
+        self.screen_check(console.run('sudo -n cat /proc/fbcon/check'))
+        console.logout()
+        # The challenge proper, as the account a password rule governs.
+        console = self.rule_console = self.console_for(rule['name'], rule['password'])
         offset = console.size()
         console.send('')
         console.wait(offset, re.escape(console.LOGIN), 'a login prompt')
         offset = console.size()
-        console.send(self.name)
+        console.send(rule['name'])
         console.wait(offset, 'Password: ', 'the password prompt')
         offset = console.size()
         console.send('deliberately-wrong-password')
@@ -2023,12 +2156,11 @@ class Operator:
             raise ValueError('the logged-in computation was not answered')
         offset = console.size()
         console.type_line('sudo cat /proc/fbcon/check')
-        console.wait(offset, re.escape('[sudo] password for ' + self.name + ': '), "sudo's password prompt")
+        console.wait(offset, re.escape('[sudo] password for ' + rule['name'] + ': '), "sudo's password prompt")
         offset = console.size()
-        console.send(self.password)
+        console.send(rule['password'])
         text, _ = console.wait(offset, r'fbcon check: [^\n]*\n(?:[^\n]*\n)*?' + console.PROMPT, 'the screen check')
-        if 'fbcon check: shadow and screen identical' not in text or not re.search(r'^fbcon row: metal-login-ok 42\r?$', text, re.M):
-            raise ValueError('the screen check through sudo does not show the answer on an identical screen')
+        self.screen_check(text)
         console.logout()
         offset = console.size()
         console.send('')
@@ -2036,11 +2168,21 @@ class Operator:
 
     def cleanup(self):
         errors = []
-        for step in (self.console.logout, self.root.logout):
+        def step(action):
             try:
-                step()
-            except Exception as error:  # Every session is ended; the first failure is reported.
+                action()
+            except Exception as error:  # Every step runs; each failure is reported.
                 errors.append(type(error).__name__ + ': ' + str(error))
+        for console in (self.rule_console, self.console, self.root):
+            if console is not None:
+                step(console.logout)
+        rule = self.rule
+        if rule is not None:
+            # The policy first, so a failed removal never leaves the account its rule.
+            if rule['ruled']:
+                step(lambda: self.write_policy(rule['policy']))
+            if rule['created']:
+                step(lambda: self.probe.require(self.probe.ssh('sudo -n /usr/sbin/userdel -r ' + rule['name'])))
         if errors: raise ValueError('; '.join(errors))
 
 
@@ -2409,7 +2551,7 @@ def main():
             elif category == 'operator':
                 own = machine.console(site['OPERATOR_USER'], site['OPERATOR_PASSWORD'])
                 target = Operator(probe, console, own, int(site['OPERATOR_UID']), site['OPERATOR_PASSWORD'],
-                                  '\n'.join(site['operatorKeys']))
+                                  '\n'.join(site['operatorKeys']), machine.console)
             else:
                 target = Services(probe, console, capture) if category == 'services' \
                     else TimeCases(probe, console, previous, capture, site,

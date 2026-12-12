@@ -262,6 +262,9 @@ class QemuUpgrade(UpgradeSuite):
     def install(self, inject=None):
         refs = self.ops.references()
         candidate = self.ops.stage(inject)
+        # vm_install.prepare answers the installer with the candidate as NEXT,
+        # as the firmware's staged NEXT slot does on metal.
+        refs['NEXT'] = candidate['generation']
         self.select(self.ops.install())
         result = dict(install=self.active, toolsCommit=self.args.sha, candidateGeneration=candidate['generation'],
                       previousGeneration=refs['CURRENT'], recoveredReferences=refs)

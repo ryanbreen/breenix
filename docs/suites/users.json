@@ -535,15 +535,15 @@
         },
         {
           "id": "ssh-id",
-          "title": "OpenSSH pinning this boot's host key logs in as the operator, and id shows its uid, its group and wheel"
+          "title": "OpenSSH pinning this boot's host key logs in as the operator, id shows its uid, its group and wheel, and the shipped wheel rule runs sudo -n id -u as 0"
         },
         {
           "id": "sudo-n-refused",
-          "title": "sudo -n true is refused because the operator's own password is required"
+          "title": "sudo -n true is refused for an account whose sudo rule requires its own password"
         },
         {
           "id": "sudo-password-root",
-          "title": "sudo id with the operator's password runs as uid 0"
+          "title": "sudo id asks a password-rule account for its password and then runs as uid 0"
         },
         {
           "id": "root-ssh-refused",
@@ -551,7 +551,7 @@
         },
         {
           "id": "console-challenge",
-          "title": "The SOL console challenge passes as the operator: a wrong password refused, the answer computed and read back from the screen through sudo, and getty back after logout"
+          "title": "The SOL console challenge passes: the operator logs in and reads the screen check through its passwordless sudo; then, as the password-rule account, a wrong password refused, the answer computed and read back from the screen through sudo with its password, and getty back after logout"
         }
       ]
     }
