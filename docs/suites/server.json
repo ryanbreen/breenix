@@ -141,7 +141,7 @@
       "cases": [
         {
           "id": "table",
-          "title": "Every table service has a protected size-bounded log headed with this boot ID"
+          "title": "Each table service init supervises this boot has a protected size-bounded log headed with this boot ID"
         },
         {
           "id": "streams",

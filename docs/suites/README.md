@@ -1710,7 +1710,8 @@ server-suite --boot SECOND --sha SHA --milestone server/logs --previous-boot FIR
 
 The preparation stores the service log's SHA-256 and guest boot ID in the first
 boot's private store. The runner refuses a previous boot that is still live or
-booted a different commit. Its six cases check the shipped table services' log headers
+booted a different commit. Its six cases check the log headers of the shipped table services
+init supervises that boot (a console boot leaves bwm out, and any other omission fails the case)
 and root:adm 0640 ownership, separate stdout/stderr records (including root daemon output kept off the console), rotation at 256 KiB,
 a counted oversized-line loss followed by intact output, blogd's live kernel
 records and ring-overrun report, and the previous boot's exact bytes before and

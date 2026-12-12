@@ -59,7 +59,7 @@ SERVICES = (
 )
 
 LOGS = (
-    ('table', 'Every table service has a protected size-bounded log headed with this boot ID'),
+    ('table', 'Each table service init supervises this boot has a protected size-bounded log headed with this boot ID'),
     ('streams', 'A supervised service records stdout and stderr in its own file'),
     ('rotation', 'A service log rotates at its size bound and retains complete records'),
     ('loss', 'An oversized line is counted as lost and the following line is retained'),
@@ -1605,7 +1605,13 @@ class Logs:
     def case_table(self):
         result = self.probe.ssh('cat /etc/breenix/services')
         self.probe.require(result)
-        names = re.findall(r'^\[([a-z0-9-]+)\]', result.stdout, re.M)
+        table = re.findall(r'^\[([a-z0-9-]+)\]', result.stdout, re.M)
+        # Console-mode init supervises the table except bwm (Scope::All in init_services.rs), so only
+        # the services init publishes for this boot have this boot's log; any other omission fails.
+        supervised = self.state()
+        missing = [name for name in table if name not in supervised and name != 'bwm']
+        if missing: raise ValueError('init does not supervise table services: ' + ', '.join(missing))
+        names = [name for name in table if name in supervised]
         for name in names:
             header = f'BREENIX-LOG 1 boot={self.boot_id} source={name} limit=262144 archives=4'
             self.root_check('test "$(head -n 1 /var/log/' + name + '.log)" = ' + shlex.quote(header))
