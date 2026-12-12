@@ -37,7 +37,7 @@ class FreeCountDifferential(unittest.TestCase):
         self.assertIn('free_blocks={} pending_blocks={}', report)
 
     def test_files_io_cases_get_the_fork_shared_scope(self):
-        source = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
+        source = (ROOT / 'libs/libbreenix/src/suite_run_case.rs').read_text()
         scope = source.split('    let controls = if ', 1)[1].split('control::Scope::new()', 1)[0]
         self.assertIn('suite == "files-io"', scope)
         for case in ('descriptors/unlink-reclaim', 'metadata/ftruncate-large', 'metadata/ftruncate-large-open'):

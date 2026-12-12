@@ -152,10 +152,22 @@ else:
         valid = self.score('replay', trigger + b'\n', record(1), aimed=True)
         self.assertEqual(valid.returncode, 0, valid.stderr)
         for tail in (b'[breenfs] commit-window first-flush released\n',
-                     b'[breenfs] commit-window between-rings\n', ack(2)):
+                     b'[breenfs] commit-window between-rings\n'):
             result = self.score('replay', trigger + b'\n' + tail, record(1) + record(2), aimed=True)
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('advanced past the cut trigger', result.stderr)
+
+    def test_aimed_replay_accepts_journal_receipts_while_the_checkpoint_is_held(self):
+        # On v2 an fsync is a journal entry (DEV-357(3d)): receipts after
+        # the trigger are writes the held checkpoint does not carry, and the
+        # cold readback (journal replayed) must still hold each of them.
+        trigger = START + ack(1) + b'[breenfs] commit-window first-flush\n' + ack(2)
+        result = self.score('replay', trigger, record(1) + record(2), aimed=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2 records, 2 acknowledged', result.stdout)
+        result = self.score('replay', trigger, record(1), aimed=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('acknowledged sequence 2 is missing', result.stderr)
 
     def test_replay_requires_an_acknowledged_write(self):
         result = self.score('replay', START, record(1))

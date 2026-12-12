@@ -7,7 +7,7 @@
 //! unspent is the charged blocks the open transaction has not yet taken from
 //! FREE. Any other volume reports free - reserve - charged. Each subtraction
 //! here is checked: a count below its reserve, hold or charge is a failure,
-//! not a zero.
+//! not a clamped count.
 
 /// The state row's inputs to statfs's available count.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

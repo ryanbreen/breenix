@@ -333,7 +333,21 @@ fn power_cut_writer(root: filesystem_root::RootFs) -> CaseResult {
         match result {
             0 | -25 => Ok(false), // ENOTTY on production kernels.
             1 => {
+                // posix_fadvise (kernel/src/syscall/fs.rs) and its DONTNEED advice.
+                #[cfg(target_arch = "x86_64")] const FADVISE: u64 = 221;
+                #[cfg(target_arch = "aarch64")] const FADVISE: u64 = 223;
+                const POSIX_FADV_DONTNEED: u64 = 4;
+                let raw_result = |result: i64| match result {
+                    0 => Ok(()),
+                    error => Err(std::io::Error::from_raw_os_error((-error) as i32)),
+                };
                 filesystem_power_cut::probe_record(log, nonce, seq + 1, File::sync_all,
+                    // SAFETY: sync takes no arguments and touches no user memory.
+                    |_| raw_result(unsafe { raw::syscall0(nr::SYNC) } as i64),
+                    // SAFETY: posix_fadvise takes four integers and touches no user memory.
+                    |file, offset, len| raw_result(unsafe {
+                        raw::syscall4(FADVISE, file.as_raw_fd() as u64, offset, len, POSIX_FADV_DONTNEED)
+                    } as i64),
                     |file, offset, buf| file.read_at(buf, offset))?;
                 Ok(true)
             }

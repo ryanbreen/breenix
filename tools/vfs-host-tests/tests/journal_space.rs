@@ -7,7 +7,8 @@
 use crate::{
     attrs::InodeAttrs,
     block::cache::BufferCache,
-    breenfs::{abi::*, commit::{Committer, DeviceStore}, format::Superblock, ops::Files, recover, vfs::BreenFs},
+    breenfs::{abi::*, commit::{Committer, DeviceStore}, format::Superblock, ops::Files, recover,
+        vfs::{measurement, BreenFs}},
     read_conformance::{Disk, NoWait},
     vfs::*,
 };
@@ -122,6 +123,40 @@ fn released_caches_leave_no_heap_per_file() {
     (250..1250).for_each(cycle);
     let after = retained();
     assert!(after <= before, "a thousand files left {} heap bytes after the release", after - before);
+}
+
+/// DEV-357(3f): what files-io's memory check counted on a BreenFS root after
+/// the cache release, held by the mount itself. The journal record buffer
+/// keeps its high-water capacity after a checkpoint retires its records,
+/// the short-write join buffer stays allocated after its first use, and a
+/// closed file's NodeState stays until a later operation prunes it. The
+/// release gives back each one that holds no live state.
+#[test]
+fn released_caches_give_back_the_mounts_buffers_and_closed_node_states() {
+    let device = journalled();
+    let fs = writer(&device, 199);
+    let (nodes, _) = measurement::node_states(&fs);
+    // Records accumulate with no fsync to take them; the sync's checkpoint
+    // retires them.
+    for i in 0..200 {
+        let name = format!("d{i}");
+        let dir = fs.create(2, name.as_bytes(), NewNode::Directory { attrs: InodeAttrs::new(0o700, 0, 0) }).unwrap();
+        fs.remove(2, name.as_bytes(), Remove { directory: true, expected: dir, owner: 0,
+            parent: fs.getattr(2).unwrap().attrs }).unwrap();
+    }
+    for i in 0..6 {
+        file(&fs, format!("kept{i}").as_bytes(), &[0x5a; 3000]);
+    }
+    FileSystem::sync(fs.as_ref()).unwrap();
+    let (join, journal) = measurement::kept_buffers(&fs);
+    assert!(join != 0 && journal != 0, "the fixture must leave both buffers allocated: {join} {journal}");
+    FileSystem::release_caches(fs.as_ref()).unwrap();
+    assert_eq!(measurement::kept_buffers(&fs), (0, 0));
+    // Neither their entries nor the spare storage the inserts reserved.
+    assert_eq!(measurement::node_states(&fs), (nodes, 0), "closed files' NodeStates outlived the release");
+    // Both buffers come back on demand.
+    file(&fs, b"later", &[0x5b; 3000]);
+    assert_eq!(read(&fs, b"later"), vec![0x5b; 3000]);
 }
 
 /// files-io leaves 65-page writeback fixtures on a BreenFS root for the

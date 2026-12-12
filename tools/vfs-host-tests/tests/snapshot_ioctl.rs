@@ -613,7 +613,7 @@ fn snapshot_on_a_quiet_mount_waits_through_trims() {
 // fails with ENOMEM). Its steps are refused for four publications, which
 // install as fences. The snapshot request's first sync
 // takes a step; its second finds the next step unfunded, as a FREE the
-// quarantine has not refilled yet does, and changes nothing. The request
+// quarantine has not refilled yet does, and leaves the volume as it was. The request
 // waits, since that step's releases are PENDING and due, and creates the
 // snapshot with the file gone. Before the fix it returned ENOSPC there.
 #[test]

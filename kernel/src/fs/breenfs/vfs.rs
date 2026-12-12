@@ -411,6 +411,18 @@ pub mod measurement {
     /// Fix the frames `fs`'s dirty limit is relative to (docs/plans/
     /// e3-page-cache.md 11.4): `limit` is a fifth of them and `background` a
     /// tenth.
+    /// The capacities of the mount's reusable buffers: the short-write join
+    /// buffer and the journal record buffer (DEV-357(3f)).
+    pub fn kept_buffers<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> (usize, usize) {
+        let state = fs.inner.state.lock();
+        (state.write_join.capacity(), state.files.journal.as_ref().map_or(0, |journal| journal.bytes.capacity()))
+    }
+    /// The NodeState entries the mount keeps, and the spare chunks its map
+    /// keeps for later inserts.
+    pub fn node_states<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> (usize, usize) {
+        let state = fs.inner.state.lock();
+        (state.nodes.len(), state.nodes.spare_chunks())
+    }
     pub fn fix_dirtyable<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, frames: u64) {
         fs.inner.state.lock().dirty_charge.pool().fix_dirtyable(frames);
     }
@@ -10778,8 +10790,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // can find the next step unfunded while the following one
                 // funds it. So the request ends with ENOSPC when the volume
                 // has stayed as it was for as many publications as that
-                // quarantine lasts: nothing the service released is still
-                // to arrive, and on a quiet mount no later publication
+                // quarantine lasts: by then the service's releases have
+                // reached FREE, and on a quiet mount no later publication
                 // would step either (the volume is at its floor). Space a
                 // reader's pin holds stays PENDING past that wait; it waits
                 // on the reader, not the service. Otherwise the request
@@ -11532,11 +11544,32 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // allocated after their slots empty, the decoded nodes stay within
         // their budget, and file pages stay for the next read or open
         // (e3-page-cache 4.2), until this release.
+        // The mount's reusable buffers keep their high-water capacity: the
+        // short-write join buffer after its first use, and the journal
+        // record buffer after a checkpoint retires its records (DEV-357(3f)).
+        // An empty one holds no live bytes and is allocated again on demand;
+        // a frozen generation borrowing the join buffer leaves it empty here.
         let mut reached = Vec::new();
         {
             let mut state = self.inner.state.lock();
             state.inodes.release();
             state.release_kept_caches(&mut reached);
+            if state.write_join.is_empty() {
+                state.write_join = Vec::new();
+            }
+            // A closed file's NodeState stays until a later operation on it
+            // prunes it; prune each entry `prune_node` finds unused, then the
+            // map's spare chunks (its inserts allocate again, fallibly).
+            let mut next = 0;
+            while let Some(ino) = state.nodes.range(next..).next().map(|(&ino, _)| ino) {
+                preemption_point();
+                state.prune_node(ino);
+                next = ino + 1;
+            }
+            state.nodes.release_spare();
+            if let Some(journal) = state.files.journal.as_mut().filter(|journal| journal.bytes.is_empty()) {
+                journal.bytes = Vec::new();
+            }
         }
         drop(reached);
         self.inner.decoded.clear();

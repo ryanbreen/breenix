@@ -62,7 +62,7 @@ impl Expectations {
     }
 
     /// The global reserve G a BreenFS volume of `total` blocks holds back
-    /// from f_bavail; ext2 holds none (its f_bavail is f_bfree).
+    /// from f_bavail; on ext2 it is 0 blocks (its f_bavail is f_bfree).
     pub fn reserve_blocks(self, total: u64) -> u64 {
         if self.reuses_inode_numbers { return 0; }
         // Design 2.8: total/200, clamped to 16 MiB..1 GiB, in 4096-byte blocks.

@@ -46,18 +46,28 @@ pub(super) fn write_records<W: Write>(
     }
 }
 
+/// Append record `seq` and read it back from the device, where the armed
+/// fault flipped its block. The kernel flips the block in a checkpoint's
+/// data write, and on BreenFS v2 an fsync is a journal entry, so `checkpoint`
+/// (sync(2)) publishes it; `drop_cached` (POSIX_FADV_DONTNEED over the
+/// record) then drops the page cache's clean copy, so the read reaches the
+/// device (DEV-357(3d)).
 pub(super) fn probe_record<W: Write>(
     log: &mut W,
     nonce: u64,
     seq: u64,
     sync: impl FnOnce(&W) -> io::Result<()>,
+    checkpoint: impl FnOnce(&W) -> io::Result<()>,
+    drop_cached: impl FnOnce(&W, u64, u64) -> io::Result<()>,
     read: impl FnOnce(&W, u64, &mut [u8]) -> io::Result<usize>,
 ) -> io::Result<()> {
     let (record, _) = record(nonce, seq);
     log.write_all(&record)?;
     sync(log)?;
+    checkpoint(log)?;
     let mut bytes = [0; RECORD_BYTES];
     let offset = (seq - 1) * RECORD_BYTES as u64;
+    drop_cached(log, offset, RECORD_BYTES as u64)?;
     match read(log, offset, &mut bytes) {
         Err(error) if error.raw_os_error() == Some(5) => Ok(()),
         Err(error) => Err(error),
