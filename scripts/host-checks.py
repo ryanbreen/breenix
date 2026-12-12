@@ -963,8 +963,8 @@ def run_checks(checks, root, results, jobs, progress=None):
 
         while pending or futures:
             with lock:
-                # An exclusive check runs alone: nothing starts beside it, and it starts only
-                # once every running check has ended and no parallel check is ready.
+                # An exclusive check runs alone: no other check starts while it runs, and it
+                # starts once the running checks have ended and no parallel check is ready.
                 if not any(check.exclusive for check in futures.values()):
                     for check in _priority_order(pending):
                         if len(futures) >= jobs:

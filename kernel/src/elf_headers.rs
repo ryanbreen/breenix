@@ -71,8 +71,7 @@ fn program_header_offset(
     Ok(start)
 }
 
-/// The file header at the start of `data`, or `None` when `data` is shorter
-/// than one.
+/// The file header read from the first 64 bytes of `data`, if `data` has them.
 pub(super) fn read_header(data: &[u8]) -> Option<Elf64Header> {
     if data.len() < mem::size_of::<Elf64Header>() {
         return None;

@@ -141,7 +141,7 @@ class SchedulingTests(unittest.TestCase):
 
     def test_an_exclusive_check_runs_alone(self):
         # The exclusive check comes first in discovery order and a later check depends on it:
-        # it still overlaps nothing, and its dependent still runs.
+        # it overlaps no other check, and its dependent still runs.
         checks = [self.sleeper("alone", seconds=0.3, exclusive=True), self.sleeper("a"), self.sleeper("b"),
                   self.sleeper("c", lock="x"), self.sleeper("d", lock="x"), self.sleeper("after", after=["g:alone"])]
         records = hc.run_checks(checks, self.root, self.results, jobs=4)

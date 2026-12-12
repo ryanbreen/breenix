@@ -1,7 +1,7 @@
 //! The span layer's map, unmap, drain and reading-release paths and the
 //! `/proc/breenix/kmem` rows they keep, moved verbatim from large.rs
-//! (DEV-359(4)(b)). Every name they use comes from large.rs through
-//! `use super::*`, so tests/span_release_interleaving_test.py builds this
+//! (DEV-359(4)(b)). The names they use from outside this file come from
+//! large.rs through `use super::*`, so tests/span_release_interleaving_test.py builds this
 //! file whole against its own frames, windows, arena and atomics.
 
 use super::*;
