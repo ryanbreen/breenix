@@ -47,6 +47,13 @@ class GrowExt2Test(unittest.TestCase):
 
 
 class RustcImageStageTest(unittest.TestCase):
+    def test_directory_probe_rejects_an_unreadable_filesystem(self):
+        with tempfile.TemporaryDirectory() as temp:
+            image = Path(temp) / 'root.img'
+            image.write_bytes(bytes(4096))
+            with self.assertRaisesRegex(ValueError, r'cannot inspect directory /usr'):
+                STAGE.missing_directories(image, ['/usr'])
+
     def test_two_staging_groups_share_existing_directories(self):
         mke2fs, debugfs, e2fsck = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'e2fsck')
         with tempfile.TemporaryDirectory() as temp:
