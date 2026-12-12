@@ -72,6 +72,26 @@ def grow_ext2(image, blocks=None):
     subprocess.run(command, check=True, capture_output=True)
 
 
+def missing_directories(image, paths):
+    """Return the directories in `paths` that `image` lacks, in order and without repeats.
+
+    debugfs's mkdir of an existing name reports "already exists" but leaves its new
+    directory inode and block written and unmarked in the bitmaps, so a later allocation
+    in the same batch can take that block while the stray inode still names it. Staging
+    therefore creates only the directories that are missing.
+    """
+    debugfs, = require_e2fsprogs('debugfs')
+    missing = []
+    for path in dict.fromkeys(paths):
+        stat = subprocess.run([debugfs, '-R', f'stat {path}', image], capture_output=True, text=True,
+                              env={**os.environ, 'LC_ALL': 'C'})
+        if 'Inode:' not in stat.stdout:
+            missing.append(path)
+        elif 'Type: directory' not in stat.stdout:
+            raise ValueError(f'{path} on {image} is not a directory')
+    return missing
+
+
 def stage(image, selection, suite, probe, process_probe, unwind_probe):
     probe = probe_for_suite(selection, probe)
     if probe is None:
@@ -91,9 +111,9 @@ def stage(image, selection, suite, probe, process_probe, unwind_probe):
         fixture = directory / 'mmap-fixture'
         write_mmap_fixture(fixture)
         commands = directory / 'commands'
+        directories = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix', '/usr/libexec/breenix/rust-host']
         commands.write_text(
-            'mkdir /sbin\nmkdir /usr\nmkdir /usr/libexec\nmkdir /usr/libexec/breenix\n'
-            'mkdir /usr/libexec/breenix/rust-host\n'
+            ''.join(f'mkdir {path}\n' for path in missing_directories(image, directories))
             + ''.join(f'rm {path}\nwrite "{elf.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 0100755\n'
                       f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'
@@ -327,7 +347,7 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
         commands = Path(temporary) / 'commands'
         parents = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix']
         commands.write_text(
-            ''.join(f'mkdir {path}\n' for path in parents + directories)
+            ''.join(f'mkdir {path}\n' for path in missing_directories(image, parents + directories))
             + ''.join(f'rm {path}\nwrite "{source.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 010{mode}\n'
                       f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'
