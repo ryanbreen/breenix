@@ -1238,8 +1238,10 @@ struct MountState<W: Wait + 'static> {
     replay_seed: Option<FilesView<W>>,
     // The copy of the seed the replay applies N+1's record to. Each holder
     // of the exclusion replays a bounded share (x11c M2). A refusal drops
-    // it; the replay starts again from the seed once memory frees.
-    next_files: Option<FilesView<W>>,
+    // it; the replay starts again from the seed once memory frees. Boxed:
+    // a view moved by value costs the commit worker's frames 5 KiB a copy
+    // (tests/arm64_breenfs_boot_stack_test.py).
+    next_files: Option<Box<FilesView<W>>>,
     // A preparation trim keeps st_blocks uncached until the scratch-view swap.
     publication_trim: Option<u64>,
     // The next record of the log the replay applies to `next_files`.
@@ -3723,7 +3725,7 @@ impl<W: Wait> MountState<W> {
                         if let (Some(generation), Some(namespace)) = (self.files.front_installed.take(), self.files.front.as_mut()) {
                             namespace.installed(generation);
                         }
-                        let scratch = core::mem::replace(&mut self.files.files, next);
+                        let scratch = core::mem::replace(&mut self.files.files, *next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
                         self.front_landed();
@@ -3773,7 +3775,7 @@ impl<W: Wait> MountState<W> {
     /// view contains only the replay prefix that succeeded.
     fn replay_failed(&mut self, error: ops::Error) {
         self.publication_trim = None;
-        if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
+        if let Some(next) = self.next_files.take().map(|next| *next).or_else(|| self.replay_seed.take()) {
             self.path_cache.invalidate_view();
             let scratch = core::mem::replace(&mut self.files.files, next);
             self.files.log = None;
@@ -3795,7 +3797,7 @@ impl<W: Wait> MountState<W> {
             // installed view once memory freed, rather than at each hold.
             if !memory::ready(self.memory_wait) { return Replayed::More; }
             let Some(seed) = self.replay_seed.as_ref() else { return Replayed::More; };
-            match seed.restart_copy(seed.store().sibling()) {
+            match seed.restart_copy(seed.store().sibling()).and_then(|copy| Box::try_new(copy).map_err(|_| ops::Error::ENOMEM)) {
                 Ok(copy) => {
                     self.next_files = Some(copy);
                     self.replay_cursor = ReplayCursor::default();
@@ -3816,7 +3818,7 @@ impl<W: Wait> MountState<W> {
             preemption_point();
             if log.get(self.replay_cursor).is_none() { return Replayed::Done; }
             // A run of removals goes as one batch, within the share's steps.
-            match replay_next(next, log.iter_from(self.replay_cursor).take(MATERIALIZE_STEPS - *steps)) {
+            match replay_next(&mut **next, log.iter_from(self.replay_cursor).take(MATERIALIZE_STEPS - *steps)) {
                 Ok(replayed) => {
                     *steps += replayed;
                     #[cfg(test)] for _ in 0..replayed { measurement::materialized(); }
@@ -3830,7 +3832,7 @@ impl<W: Wait> MountState<W> {
                     let copy = self.next_files.take();
                     self.wait_for_memory();
                     if self.stale_views.is_none() {
-                        self.stale_views = copy.map(|copy| (copy, None, None));
+                        self.stale_views = copy.map(|copy| (*copy, None, None));
                     }
                     return Replayed::More;
                 }
@@ -3843,9 +3845,15 @@ impl<W: Wait> MountState<W> {
         let Some(seed) = self.replay_seed.as_mut() else { return Replayed::Done };
         let mut attempt = match self.next_files.take() {
             Some(attempt) => attempt,
-            None => match seed.restart_journaled(seed.store().sibling()) {
-                Ok(attempt) => attempt,
-                Err(error) => return Replayed::Failed(error),
+            // The box comes first: restart_journaled moves the seed's
+            // transaction state into the attempt, which only
+            // restore_journal gives back.
+            None => match Box::try_new_uninit() {
+                Ok(slot) => match seed.restart_journaled(seed.store().sibling()) {
+                    Ok(attempt) => Box::write(slot, attempt),
+                    Err(error) => return Replayed::Failed(error),
+                },
+                Err(_) => return Replayed::Failed(ops::Error::ENOMEM),
             },
         };
         let Some(log) = self.files.log.as_ref() else { return Replayed::Done };
@@ -3856,13 +3864,13 @@ impl<W: Wait> MountState<W> {
             }
             preemption_point();
             // A run of removals goes as one batch, within the share's steps.
-            match replay_next(&mut attempt, log.iter_from(self.replay_cursor).take(MATERIALIZE_STEPS - *steps)) {
+            match replay_next(&mut *attempt, log.iter_from(self.replay_cursor).take(MATERIALIZE_STEPS - *steps)) {
                 Ok(replayed) => {
                     *steps += replayed;
                     self.replay_cursor = log.advance(self.replay_cursor, replayed);
                 }
                 Err(error) => {
-                    if let Err(restore) = seed.restore_journal(&mut attempt) { return Replayed::Failed(restore); }
+                    if let Err(restore) = seed.restore_journal(&mut *attempt) { return Replayed::Failed(restore); }
                     return Replayed::Failed(error);
                 }
             }
@@ -5390,7 +5398,7 @@ struct Preparation<W: Wait + 'static> {
     touched: Vec<u64>,
     trimmed: Option<u64>,
     // A copy of the next view for N+1's replay, when N+1 had changes (DEV-88(3)).
-    replay: Option<FilesView<W>>,
+    replay: Option<Box<FilesView<W>>>,
 }
 /// The step a preparation stopped at, and why.
 type PreparationError = (&'static str, Errno);
@@ -9136,7 +9144,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                         return Err(Errno(ENOMEM));
                     }
                     let restarted = match state.replay_seed.as_ref() {
-                        Some(seed) => seed.restart_copy(seed.store().sibling()),
+                        Some(seed) => seed.restart_copy(seed.store().sibling())
+                            .and_then(|copy| Box::try_new(copy).map_err(|_| ops::Error::ENOMEM)),
                         None => Err(ops::Error::EIO),
                     };
                     match restarted {
@@ -9161,7 +9170,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         // Segments a refused attempt parked are applied again first.
         for index in 0..used {
-            if let Err(error) = Self::replay_records(&segments[index], &mut copy) {
+            if let Err(error) = Self::replay_records(&segments[index], &mut *copy) {
                 return self.replay_refused(copy, segments, error).map(|()| None);
             }
         }
@@ -9184,7 +9193,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 drop(guard);
                 used += 1;
-                if let Err(error) = Self::replay_records(&segments[used - 1], &mut copy) {
+                if let Err(error) = Self::replay_records(&segments[used - 1], &mut *copy) {
                     return self.replay_refused(copy, segments, error).map(|()| None);
                 }
                 continue;
@@ -9199,7 +9208,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     while steps < REPLAY_TAIL && log.get(at).is_some() {
                         preemption_point();
                         // A run of removals goes as one batch, within the tail.
-                        match replay_next(&mut copy, log.iter_from(at).take(REPLAY_TAIL - steps)) {
+                        match replay_next(&mut *copy, log.iter_from(at).take(REPLAY_TAIL - steps)) {
                             Ok(replayed) => {
                                 steps += replayed;
                                 #[cfg(test)] for _ in 0..replayed { measurement::materialized(); }
@@ -9259,7 +9268,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// An off-lock round failed. For memory: drop the copy and park the
     /// segments, so the next pass restarts from N's installed view and
     /// applies the record again from its start (DEV-88(3)). Otherwise as `fail_away`.
-    fn replay_refused(&self, copy: FilesView<W>, segments: [ReplayLog; REPLAY_ROUNDS], error: ops::Error) -> Result<(), Errno> {
+    fn replay_refused(&self, copy: Box<FilesView<W>>, segments: [ReplayLog; REPLAY_ROUNDS], error: ops::Error) -> Result<(), Errno> {
         if errno(error) != Errno(ENOMEM) {
             self.fail_away(self.inner.state.lock(), Some(copy), segments, Some(error));
             return Ok(());
@@ -9283,7 +9292,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn fail_away(
         &self,
         mut guard: MountGuard<'_, MountState<W>>,
-        copy: Option<FilesView<W>>,
+        copy: Option<Box<FilesView<W>>>,
         segments: [ReplayLog; REPLAY_ROUNDS],
         error: Option<ops::Error>,
     ) {
@@ -9533,6 +9542,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let replay = frozen.recorded.load(Ordering::Acquire);
             let replay_copy = if replay && frozen.credits.is_none() {
                 Some(files.restart_copy(files.store().sibling())
+                    .and_then(|copy| Box::try_new(copy).map_err(|_| ops::Error::ENOMEM))
                     .map_err(|error| ("open-next-generation", errno(error)))?)
             } else { None };
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]

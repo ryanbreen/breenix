@@ -224,9 +224,11 @@ def prepare(m, inputs_id, token, commit, lease_id, broken, acknowledged, paired=
         files['efi/boot/bootx64.efi'] = loader
     metal_persist.slot_image(slot, files, layout, stage, generation, writable_root=True, compact=True)
     if paired:
-        # BreenFS v1 admits only BASE. Require source evidence for this kernel
-        # format before the running system is frozen.
-        if build.get('breenfsIncompat') != 1:
+        # The manager reads the staged files from the volume this kernel
+        # writes: require source evidence that its incompat mask is one the
+        # manager's reader supports before the running system is frozen.
+        import metal_root
+        if build.get('breenfsIncompat') not in metal_root.BREENFS_INCOMPAT_READABLE:
             raise ValueError('paired candidate does not declare the supported BreenFS incompatibility mask')
         prepare_inventory(stage, inputs)
     record = dict(metal_persist.file_facts(slot), commit=commit, installedBy=token, liveFlash=token,

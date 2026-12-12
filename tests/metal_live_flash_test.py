@@ -155,7 +155,22 @@ class PairedFlashTest(unittest.TestCase):
                         self.flash['prepare_inventory'](stage, inputs)
                     self.assertFalse((stage / 'inventory.tsv').exists())
 
+    def test_the_kernel_format_source_declares_a_mask_the_manager_reads(self):
+        import metal_root
+        source = (Path(__file__).resolve().parents[1] / 'kernel/src/fs/breenfs/format.rs').read_text()
+        self.assertEqual(metal_root.breenfs_incompat(source), 3)
+        self.assertIsNone(metal_root.breenfs_incompat(source.replace('s.incompat & !INCOMPAT_KNOWN != 0', '')))
+
     def test_prepare_seals_the_new_root_for_both_manager_versions(self):
+        for mask in (1, 3, 7, None):
+            with self.subTest(mask=mask):
+                if mask in (1, 3):
+                    self.prepare_paired(mask)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'supported BreenFS incompatibility mask'):
+                        self.prepare_paired(mask)
+
+    def prepare_paired(self, mask):
         globals_ = self.flash['prepare'].__globals__
         import metal_image
         import metal_persist
@@ -166,7 +181,7 @@ class PairedFlashTest(unittest.TestCase):
 
             def read_json(self, path):
                 return dict(profile='production', commit='2' * 40, writablePersistentRoot=True,
-                            breenfsIncompat=1) if path.name == 'build.json' else {}
+                            **({} if mask is None else {'breenfsIncompat': mask})) if path.name == 'build.json' else {}
 
             def write_json(self, path, value):
                 path.write_text(json.dumps(value))

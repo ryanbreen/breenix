@@ -836,7 +836,7 @@ fn fixture_root_flags(name: &[u8], flags: Option<u32>) -> Result<Option<u32>, St
     stamp(&mut superblock);
 
     let mut scratch = [0; NODE];
-    let mut reader = Reader::open(128, &mut scratch, |block, out| {
+    let mut reader = Reader::open(128, &mut scratch, &mut [], |block, out| {
         let bytes = match block {
             16 => superblock.as_slice(),
             20 => space.as_slice(),

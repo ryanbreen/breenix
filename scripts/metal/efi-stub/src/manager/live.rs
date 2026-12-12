@@ -2,7 +2,7 @@
 //! partition. Only the firmware writes the ESP, including its attempt record.
 use core::ptr::{null, null_mut};
 
-use metal_efi::breenfs_files::{Reader, BLOCK, NODE};
+use metal_efi::breenfs_files::{self, Reader, BLOCK, NODE};
 use metal_efi::files::{self, Root};
 use metal_efi::live_sequence::{self, Media, Outcome};
 use metal_efi::say;
@@ -101,7 +101,7 @@ unsafe fn process<'boot>(
     let ratio = BLOCK as u64 / sector;
     let total = media.last_block.checked_add(1).ok_or(VOLUME_CORRUPTED)? / ratio;
     let mut scratch = Aligned([0; NODE]);
-    let fs = Reader::open(total, &mut scratch.0, |block, output| {
+    let mut read = |block: u64, output: &mut [u8]| {
         ok(((*io).read_blocks)(
             io,
             media.media_id,
@@ -110,8 +110,20 @@ unsafe fn process<'boot>(
             output.as_mut_ptr().cast(),
         ))
         .map_err(|_| ())
-    })
-    .map_err(|_| VOLUME_CORRUPTED)?;
+    };
+    let refused = |error: breenfs_files::Error| {
+        say!("live flash: system BreenFS refused ({})", error.name());
+        VOLUME_CORRUPTED
+    };
+    // BreenFS v2: the reader applies the journal's committed entries, so an
+    // acknowledged fsync of a staged file is read even before a checkpoint.
+    let bytes = Reader::journal_bytes(total, &mut scratch.0, &mut read).map_err(refused)?;
+    let mut journal = if bytes == 0 { None } else { Some(ImagePages::allocate(boot, bytes)?) };
+    let memory: &mut [u8] = match journal.as_mut() {
+        Some(pages) => pages.page_bytes(),
+        None => &mut [],
+    };
+    let fs = Reader::open(total, &mut scratch.0, memory, &mut read).map_err(refused)?;
     let mut media = FirmwareMedia { boot, fs };
     let esp = Esp::new(root, boot, files::own_device(boot, image)?);
     let outcome = live_sequence::process(&esp, records, &mut media, try_new)?;
