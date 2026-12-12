@@ -143,7 +143,7 @@ class CxxRuntimeTest(unittest.TestCase):
                         support = (ROOT / 'toolchain/include' if source.parts[0] == 'toolchain'
                                    else Path(resource) / 'include')
                         result = subprocess.run(
-                            ['taskpolicy', '-b', clang, '--no-default-config',
+                            [clang, '--no-default-config',
                              f'--target={arch}-unknown-linux-gnu', arch_flag,
                              '-Ulinux', '-U__linux', '-U__linux__', '-U__gnu_linux__', '-D__breenix__=1',
                              '-std=c17', '-O2', '-fno-builtin', '-frounding-math', *flags,

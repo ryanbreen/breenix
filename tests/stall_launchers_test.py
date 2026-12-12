@@ -124,10 +124,15 @@ delete_vmware_bundle() { :; }
         for mode in ('shell', 'desktop', 'program'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp); serial = out / 'serial'
-                text = ('[clock] UTC epoch=%d source=UEFI\n' % time.time() +
-                        'RUN /usr/bin/true DONE PASS exit 0; no FAIL output\n') if mode == 'program' else '[init] Starting shell\n'
+                text = ('RUN /usr/bin/true DONE PASS exit 0; no FAIL output\n'
+                        if mode == 'program' else '[init] Starting shell\n')
                 guest = [sys.executable, '-c',
-                         'from pathlib import Path;import sys,time;Path(sys.argv[1]).write_text(sys.argv[2]);time.sleep(4 if sys.argv[3] == "program" else 1.5)',
+                         'from pathlib import Path\n'
+                         'import sys, time\n'
+                         'program = sys.argv[3] == "program"\n'
+                         'clock = f"[clock] UTC epoch={int(time.time())} source=UEFI\\n" if program else ""\n'
+                         'Path(sys.argv[1]).write_text(clock + sys.argv[2])\n'
+                         'time.sleep(4 if program else 1.5)\n',
                          str(serial), text, mode]
                 result = subprocess.run([sys.executable, '-c', INJECT, str(ROOT/'scripts/watch-qemu.py'),
                                          '--serial', str(serial), '--mode', mode, '--idle-exit', '0',

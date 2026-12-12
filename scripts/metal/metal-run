@@ -592,8 +592,8 @@ def boot(args):
         print(json.dumps({'id': boot_id, 'build': 'started', 'commit': sha}), flush=True)
         if toolchain_ssh:
             with (logs / f'{boot_id}-toolchain-hostssh.log').open('w') as log:
-                subprocess.Popen([sys.executable, str(HERE / 'transfer-hostssh'), '--toolchain',
-                                  '--boot', boot_id, '--sha', sha], stdin=subprocess.DEVNULL,
+                subprocess.Popen([sys.executable, str(HERE / 'metal-run'), '_toolchain-ssh',
+                                  boot_id, sha], stdin=subprocess.DEVNULL,
                                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     if not needs_build and not migration and '"status": "waiting"' in result.stdout:
         try:
@@ -835,6 +835,21 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
     return 0
 
 
+def respond_to_powered_toolchain_boot(env, boot_id, sha):
+    """Queue and build time are outside the responder's serial-readiness deadline."""
+    events = f'{STATE}/boots/{validate_id(boot_id)}/events.jsonl'
+    while True:
+        result = in_metal(env, 'cat', events, capture_output=True, text=True, check=True)
+        kinds = {json.loads(line)['event'] for line in result.stdout.splitlines(keepends=True)
+                 if line.endswith('\n')}
+        if 'closed' in kinds:
+            return 0
+        if 'power-on' in kinds:
+            return subprocess.call([sys.executable, str(HERE / 'transfer-hostssh'), '--toolchain',
+                                    '--boot', boot_id, '--sha', sha])
+        time.sleep(1)
+
+
 def follow(env, boot_id):
     validate_id(boot_id)
     directory = f'{STATE}/boots/{boot_id}'
@@ -962,6 +977,9 @@ def argument_parser(automatic=False):
     p = sub.add_parser('_resume')
     p.add_argument('options')
     p.add_argument('id')
+    p = sub.add_parser('_toolchain-ssh')
+    p.add_argument('id')
+    p.add_argument('sha')
     return parser
 
 
@@ -1009,6 +1027,8 @@ def main():
     if args.command == '_prebuilt':
         return deliver_prebuilt(args.id, args.sha, args.prebuilt, args.mode, args.features, args.suite, args.catchup, args.smb_helper)
     env = host_env()
+    if args.command == '_toolchain-ssh':
+        return respond_to_powered_toolchain_boot(env, args.id, args.sha)
     if args.command == 'follow':
         return follow(env, args.id)
     if args.command == 'stop':
