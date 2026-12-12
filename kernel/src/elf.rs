@@ -5,6 +5,11 @@
 #![cfg(target_arch = "x86_64")]
 
 use core::mem;
+
+#[path = "elf_headers.rs"]
+mod elf_headers;
+use elf_headers::{read_header, read_program_header};
+pub use elf_headers::{Elf64Header, Elf64ProgramHeader};
 use x86_64::{
     structures::paging::{Mapper, Page, PageTableFlags, Size4KiB},
     VirtAddr,
@@ -21,32 +26,6 @@ pub const ELFDATA2LSB: u8 = 1;
 
 /// ELF machine type (x86-64)
 pub const EM_X86_64: u16 = 62;
-
-/// ELF file header
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Elf64Header {
-    pub magic: [u8; 4],
-    pub class: u8,
-    pub data: u8,
-    pub version: u8,
-    pub osabi: u8,
-    pub abiversion: u8,
-    pub _pad: [u8; 7],
-    pub elf_type: u16,
-    pub machine: u16,
-    pub version2: u32,
-    pub entry: u64,
-    pub phoff: u64,
-    pub shoff: u64,
-    pub flags: u32,
-    pub ehsize: u16,
-    pub phentsize: u16,
-    pub phnum: u16,
-    pub shentsize: u16,
-    pub shnum: u16,
-    pub shstrndx: u16,
-}
 
 /// Program header types
 #[repr(u32)]
@@ -67,20 +46,6 @@ pub enum SegmentType {
     Phdr = 6,
     #[allow(dead_code)]
     Tls = 7,
-}
-
-/// Program header
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Elf64ProgramHeader {
-    pub p_type: u32,
-    pub p_flags: u32,
-    pub p_offset: u64,
-    pub p_vaddr: u64,
-    pub p_paddr: u64,
-    pub p_filesz: u64,
-    pub p_memsz: u64,
-    pub p_align: u64,
 }
 
 /// ELF loader result
@@ -118,31 +83,6 @@ fn biased_address(address: u64, base: VirtAddr) -> Result<VirtAddr, &'static str
             .ok_or("ELF address overflow")?
     };
     user_address(address)
-}
-
-fn program_header_offset(
-    header: &Elf64Header,
-    index: usize,
-    len: usize,
-) -> Result<usize, &'static str> {
-    if header.phentsize as usize != mem::size_of::<Elf64ProgramHeader>() {
-        return Err("Invalid program header size");
-    }
-    let start = (header.phoff as usize)
-        .checked_add(
-            index
-                .checked_mul(header.phentsize as usize)
-                .ok_or("Program header overflow")?,
-        )
-        .ok_or("Program header overflow")?;
-    if start
-        .checked_add(mem::size_of::<Elf64ProgramHeader>())
-        .ok_or("Program header overflow")?
-        > len
-    {
-        return Err("Program header out of bounds");
-    }
-    Ok(start)
 }
 
 fn mapped_program_headers(
@@ -185,19 +125,14 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
     );
 
     // Verify ELF header
-    if data.len() < mem::size_of::<Elf64Header>() {
+    let Some(header) = read_header(data) else {
         log::error!(
             "ELF file too small: {} < {}",
             data.len(),
             mem::size_of::<Elf64Header>()
         );
         return Err("ELF file too small");
-    }
-
-    // SAFETY: The length check above covers the header. Its fields are
-    // integers, so any bit pattern is a valid value, and read_unaligned
-    // accepts a byte slice with alignment 1.
-    let header = unsafe { data.as_ptr().cast::<Elf64Header>().read_unaligned() };
+    };
 
     log::trace!("ELF header loaded");
 
@@ -249,12 +184,7 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
     let mut mapped_phdr_vaddr: Option<u64> = None;
 
     for i in 0..ph_count {
-        let ph_start = program_header_offset(&header, i, data.len())?;
-
-        // SAFETY: program_header_offset checked the full record. Its fields
-        // are integers, and read_unaligned copies out an owned value without
-        // borrowing the bytes as a header.
-        let ph = unsafe { data[ph_start..].as_ptr().cast::<Elf64ProgramHeader>().read_unaligned() };
+        let ph = read_program_header(data, &header, i)?;
 
         // Check for PT_PHDR segment
         if ph.p_type == SegmentType::Phdr as u32 {
@@ -454,14 +384,9 @@ pub fn load_elf_into_page_table(
     data: &[u8],
     page_table: &mut crate::memory::process_memory::ProcessPageTable,
 ) -> Result<LoadedElf, &'static str> {
-    if data.len() < mem::size_of::<Elf64Header>() {
+    let Some(header) = read_header(data) else {
         return Err("Data too small for ELF header");
-    }
-
-    // SAFETY: The length check above covers the header. Its fields are
-    // integers, so any bit pattern is a valid value, and read_unaligned
-    // accepts a byte slice with alignment 1.
-    let header = unsafe { data.as_ptr().cast::<Elf64Header>().read_unaligned() };
+    };
 
     // Validate ELF header
     if header.magic != ELF_MAGIC {
@@ -488,12 +413,7 @@ pub fn load_elf_into_page_table(
 
     // Load program segments
     for i in 0..header.phnum {
-        let ph_start = program_header_offset(&header, i as usize, data.len())?;
-
-        // SAFETY: program_header_offset checked the full record. Its fields
-        // are integers, and read_unaligned copies out an owned value without
-        // borrowing the bytes as a header.
-        let ph = unsafe { data[ph_start..].as_ptr().cast::<Elf64ProgramHeader>().read_unaligned() };
+        let ph = read_program_header(data, &header, i as usize)?;
 
         // Check for PT_PHDR segment
         if ph.p_type == SegmentType::Phdr as u32 {
