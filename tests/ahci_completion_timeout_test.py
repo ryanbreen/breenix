@@ -29,6 +29,8 @@ class AhciCompletion(unittest.TestCase):
                  "wait_cmd_slot0_inner", "slot0_can_retire", "save_command_errors",
                  "command_receipt", "port_quiescent", "link_ready", "wait_for_recovery",
                  "ensure_port_ready", "recover_stopped_port", "recover_failed_command"]
+        registers.append(re.search(r"#\[derive\([^)]*\)\]\nenum WaitBy \{[^}]+\}", source)[0])
+        registers.append(re.search(r"struct CmdToken \{[^}]+\}", source)[0])
         receipt = re.search(r"struct CommandReceipt \{[^}]+\}", source)[0]
         registers.append(receipt + "\nimpl CommandReceipt { " + function(source, "validate") + " }")
         # The baseline has an inline timeout error. The new helper, when present,
