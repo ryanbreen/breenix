@@ -4,8 +4,8 @@
 //! pins a live inode; this one names inode `key.inode` on `MOUNT`.
 use super::{Ext2Fs, Ext2Inode, Ext2Superblock};
 use crate::block::{BlockDevice, BlockError};
-// Declared here, not at the crate root, so every crate that includes ext2.rs
-// (vfs-host-tests, ipc-host-tests) builds the same stand-in.
+// Declared here, not at the crate root, so the two other crates that include
+// ext2.rs (vfs-host-tests, ipc-host-tests) build the same stand-in.
 #[path = "file_map_host.rs"]
 pub mod file_map_host;
 use file_map_host::MapState;

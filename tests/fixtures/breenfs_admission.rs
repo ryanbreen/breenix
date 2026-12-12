@@ -4,7 +4,7 @@
 //! Only the mount, the dirty limit's pool and the device surroundings are
 //! modeled (docs/plans/e3-page-cache.md 11.4, 11.5): the worker past the limit
 //! publishes its own generation, and a foreground writer waits for the
-//! limit's progress and never publishes, with or without a worker running.
+//! limit's progress without publishing, with or without a worker running.
 use std::cell::{Cell, RefCell, RefMut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -172,8 +172,8 @@ fn worker_stops_when_another_publisher_owns_the_generation() {
 }
 
 fn foreground_writer_waits_for_progress_and_never_publishes() {
-    // With a worker running, and with none: it waits for the dirty limit's
-    // progress, once, and never publishes. Foreground admission settles the
+    // With a worker running, and without one: it waits for the dirty limit's
+    // progress once, without publishing. Foreground admission settles the
     // front end; data writes and fsync take the exclusion unsettled.
     for cost in [CostOp::Foreground, CostOp::Write, CostOp::Fsync] {
         for worker in [CALLER + 1, 0] {

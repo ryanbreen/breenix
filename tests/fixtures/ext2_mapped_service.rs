@@ -24,7 +24,7 @@ mod task {
     }
     pub mod waitqueue {
         use super::thread::ThreadState;
-        // writeback.rs matches every outcome; the stand-in returns only one.
+        // writeback.rs matches the other outcomes; the stand-in returns one.
         #[allow(dead_code)]
         pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
         pub struct WaitQueueHead;
@@ -78,7 +78,7 @@ mod ext2 {
     pub static ROOT: MountSlot = RwLock::new(Some(Ext2Fs));
     static HOME: MountSlot = RwLock::new(None);
 
-    // writeback.rs matches every result; this pass's stand-ins are idle.
+    // writeback.rs matches these results too; this pass's stand-ins are idle.
     #[allow(dead_code)]
     pub enum Finalize { Idle, More, Retry }
 

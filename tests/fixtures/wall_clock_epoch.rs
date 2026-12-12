@@ -133,7 +133,7 @@ pub mod arch_impl {
 }
 
 // The façade also builds its user clock. Refuse the frame allocation so
-// the fixture never maps a page.
+// the fixture maps no page.
 pub struct VirtAddr;
 impl VirtAddr {
     pub fn new(_: u64) -> Self {

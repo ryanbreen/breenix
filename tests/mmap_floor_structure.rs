@@ -356,7 +356,7 @@ fn census_diff(actual: &Census, anchors: &[(&str, &str, usize)]) -> Vec<String> 
 
 // MAP_FIXED still checks its own floor. Allocation moved to
 // memory_common::place_below_hint in 6d795512 (now in its child module
-// mmap_placement.rs); every former producer must
+// mmap_placement.rs); the former producers (the 3 DESCENT_ANCHORS sites)
 // delegate to that helper. It places top-down in the highest free gap and
 // falls back to the descent `place_below`; both floor refusals are checked
 // below.
