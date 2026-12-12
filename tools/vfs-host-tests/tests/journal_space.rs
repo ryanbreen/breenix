@@ -128,14 +128,13 @@ fn released_caches_leave_no_heap_per_file() {
 /// DEV-357(3f): what files-io's memory check counted on a BreenFS root after
 /// the cache release, held by the mount itself. The journal record buffer
 /// keeps its high-water capacity after a checkpoint retires its records,
-/// the short-write join buffer stays allocated after its first use, and a
-/// closed file's NodeState stays until a later operation prunes it. The
-/// release gives back each one that holds no live state.
+/// the short-write join buffer stays allocated after its first use, and the
+/// NodeState map keeps the spare chunks its inserts reserved. The release
+/// gives back each buffer that holds no live bytes, and the spare chunks.
 #[test]
-fn released_caches_give_back_the_mounts_buffers_and_closed_node_states() {
+fn released_caches_give_back_the_mounts_buffers_and_spare_node_storage() {
     let device = journalled();
     let fs = writer(&device, 199);
-    let (nodes, _) = measurement::node_states(&fs);
     // Records accumulate with no fsync to take them; the sync's checkpoint
     // retires them.
     for i in 0..200 {
@@ -152,8 +151,7 @@ fn released_caches_give_back_the_mounts_buffers_and_closed_node_states() {
     assert!(join != 0 && journal != 0, "the fixture must leave both buffers allocated: {join} {journal}");
     FileSystem::release_caches(fs.as_ref()).unwrap();
     assert_eq!(measurement::kept_buffers(&fs), (0, 0));
-    // Neither their entries nor the spare storage the inserts reserved.
-    assert_eq!(measurement::node_states(&fs), (nodes, 0), "closed files' NodeStates outlived the release");
+    assert_eq!(measurement::node_states(&fs).1, 0, "the NodeState map kept spare chunks");
     // Both buffers come back on demand.
     file(&fs, b"later", &[0x5b; 3000]);
     assert_eq!(read(&fs, b"later"), vec![0x5b; 3000]);
