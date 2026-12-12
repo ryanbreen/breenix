@@ -190,9 +190,19 @@ class SchedulingTests(unittest.TestCase):
         fake = tools / "qemu-system-aarch64"
         fake.write_text("#!/bin/sh\necho ran-qemu \"$@\"\n")
         fake.chmod(0o755)
-        probe = [sys.executable, "-c", "import subprocess; subprocess.run(['qemu-system-aarch64', '-M', 'virt'], check=True)"]
+        image = ['qemu-system-aarch64', '-M', 'virt,virtualization=on', '-accel', 'tcg',
+                 '-cpu', 'max', '-m', '128M', '-nodefaults', '-no-user-config', '-nic', 'none',
+                 '-display', 'none', '-serial', 'null', '-monitor', 'none',
+                 '-semihosting-config', 'enable=on,target=native', '-kernel', 'image.elf']
+        probe = [sys.executable, "-c", f"import subprocess, sys; sys.exit(subprocess.call({image!r}))"]
         checks = [hc.Check(id="q:image", group="qemu-images", argv=probe, guard_allow=("qemu-system-aarch64",)),
                   hc.Check(id="g:other", group="g", argv=probe),
+                  hc.Check(id="q:disk", group="qemu-images", argv=[sys.executable, "-c",
+                           f"import subprocess, sys; sys.exit(subprocess.call({image + ['-drive', 'file=fixture.img']!r}))"],
+                           guard_allow=("qemu-system-aarch64",)),
+                  hc.Check(id="q:descendant", group="qemu-images", argv=[sys.executable, "-c",
+                           f"import subprocess, sys; sys.exit(subprocess.call({probe!r}))"],
+                           guard_allow=("qemu-system-aarch64",)),
                   hc.Check(id="q:x86", group="qemu-images", argv=[sys.executable, "-c",
                            "import subprocess; subprocess.run(['qemu-system-x86_64'], check=True)"],
                            guard_allow=("qemu-system-aarch64",))]
@@ -204,6 +214,8 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(records["q:x86"]["status"], "fail")
         guard = (self.results / "guard.log").read_text()
         self.assertIn("g:other\tqemu-system-aarch64\t-M virt", guard)
+        self.assertEqual(records["q:disk"]["exit"], 97)
+        self.assertEqual(records["q:descendant"]["exit"], 97)
         self.assertIn("q:x86\tqemu-system-x86_64", guard)
         self.assertNotIn("q:image", guard)
 

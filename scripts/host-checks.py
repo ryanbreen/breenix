@@ -773,13 +773,33 @@ def write_guard(results):
     log = (Path(results) / "guard.log").resolve()
     for name in GUARDED:
         script = guard / name
-        version_pass = name.startswith("qemu-system")
+        passthrough = ""
+        if name.startswith("qemu-system"):
+            passthrough += 'if [ "$#" -eq 1 ] && { [ "$1" = --version ] || [ "$1" = -version ]; }; then\n'
+            passthrough += '  pass=1\nfi\n'
+        if name == "qemu-system-aarch64":
+            # Match the whole argv and only accept it from the declared check itself.
+            # A disk/network option or an invocation by a descendant hits the ordinary guard.
+            arguments = ('-accel tcg -cpu max -m 128M -nodefaults -no-user-config -nic none '
+                         '-display none -serial null -monitor none -semihosting-config '
+                         'enable=on,target=native -kernel image.elf').split()
+            exact = " && ".join(f'[ "${{{i}}}" = {shlex.quote(arg)} ]'
+                                for i, arg in enumerate(arguments, 3))
+            passthrough += (
+                'if [ -n "${HOST_CHECK_QEMU_PARENT:-}" ] && [ "$PPID" = "$HOST_CHECK_QEMU_PARENT" ]\n'
+                'then\n'
+                '  case "$2" in virt,virtualization=on|virt,virtualization=on,secure=on)\n'
+                f'    if [ "$#" -eq {len(arguments) + 2} ] && [ "$1" = -M ] && {exact}; then pass=1; fi;;\n'
+                '  esac\nfi\n'
+            )
         script.write_text(
             "#!/bin/sh\n"
-            + ("case \"$1\" in --version|-version)\n"
-               "  for d in $(printf %s \"$HOST_CHECKS_PATH\" | tr : ' '); do\n"
-               f"    [ -x \"$d/{name}\" ] && exec \"$d/{name}\" \"$@\"\n"
-               "  done ;;\nesac\n" if version_pass else "")
+            + ("pass=0\n" + passthrough +
+               'if [ "$pass" = 1 ]; then\n'
+               '  IFS=:\n'
+               '  for d in $HOST_CHECKS_PATH; do\n'
+               f'    [ -x "$d/{name}" ] && exec "$d/{name}" "$@"\n'
+               '  done\nfi\n' if passthrough else "")
             + f"printf '%s\\t%s\\t%s\\n' \"${{HOST_CHECK_ID:-?}}\" {name} \"$*\" >> {shlex.quote(str(log))}\n"
             + f"echo 'host-checks: refused {name}: host checks never boot a machine or reach another host' >&2\n"
             + "exit 97\n")
@@ -805,18 +825,7 @@ def run_one(check, root, results, env):
     child_env = dict(env, **check.env, HOST_CHECK_ID=check.id)
     if "CARGO_TARGET_DIR" in check.env:
         child_env["CARGO_TARGET_DIR"] = str((Path(root) / check.env["CARGO_TARGET_DIR"]).resolve())
-    if check.guard_allow:
-        # Ahead of the guard on PATH: the binaries this check declares in guard_allow.
-        allowed = (Path(results) / "allow-bin" / _safe(check.id)).resolve()
-        allowed.mkdir(parents=True, exist_ok=True)
-        for name in check.guard_allow:
-            real = shutil.which(name, path=env.get("HOST_CHECKS_PATH", ""))
-            link = allowed / name
-            if link.is_symlink():
-                link.unlink()
-            if real:
-                link.symlink_to(real)
-        child_env["PATH"] = f"{allowed}:{child_env['PATH']}"
+    child_env.pop("HOST_CHECK_QEMU_PARENT", None)
     started = time.time()
     timed_out = False
     leftovers = False
@@ -825,6 +834,8 @@ def run_one(check, root, results, env):
     if missing:
         message = "SKIP: missing " + ", ".join(missing)
         argv = [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.exit(77)", message]
+    elif "qemu-system-aarch64" in check.guard_allow:
+        argv = ["/bin/sh", "-c", 'export HOST_CHECK_QEMU_PARENT=$$; exec "$@"', "--", *argv]
     with open(log_path, "w") as log:
         log.write(f"$ {check.command()}\n")
         log.flush()

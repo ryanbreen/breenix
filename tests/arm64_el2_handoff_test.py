@@ -18,6 +18,7 @@ clear (`secure=on`): there an EL2 access to HCRX_EL2 traps to EL3, so the
 handoff must reach EL1 without one.
 """
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -28,7 +29,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = ROOT / "kernel/src/arch_impl/aarch64/boot.S"
-QEMU = shutil.which("qemu-system-aarch64")
+QEMU = shutil.which("qemu-system-aarch64", path=os.environ.get("HOST_CHECKS_PATH"))
+if QEMU and os.environ.get("HOST_CHECK_QEMU_PARENT"):
+    QEMU = "qemu-system-aarch64"
 
 # Exit statuses the image reports.
 PASS = 0
@@ -259,7 +262,8 @@ class El2Handoff(unittest.TestCase):
             subprocess.run([str(lld), "-flavor", "gnu", "-Ttext=0x40080000", "-e", "_start",
                             "-o", "image.elf", "image.o"], cwd=root, check=True, timeout=60)
             run = subprocess.run(
-                [QEMU, "-M", machine, "-cpu", "max", "-m", "128M",
+                [QEMU, "-M", machine, "-accel", "tcg", "-cpu", "max", "-m", "128M",
+                 "-nodefaults", "-no-user-config", "-nic", "none",
                  "-display", "none", "-serial", "null", "-monitor", "none",
                  "-semihosting-config", "enable=on,target=native", "-kernel", "image.elf"],
                 cwd=root, timeout=60, capture_output=True, text=True)

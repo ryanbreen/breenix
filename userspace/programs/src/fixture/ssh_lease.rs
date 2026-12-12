@@ -6,12 +6,51 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::{chown, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use breenix_suite::suite::{case_diagnostic, case_ms_left, CaseResult};
 use libbreenix::accounts::{self, Account, UserAdd};
+use libbreenix::syscall::{nr, raw};
+use libbreenix::{errno::Errno, error::Error, process, signal};
 
 const SETTINGS: &str = "/etc/breenix/test-ssh/transfer";
+
+fn drain_lease_children() -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(case_ms_left().saturating_sub(250).min(1250));
+    let child_exit = signal::sigmask(signal::SIGCHLD);
+    let mut previous = 0;
+    // Block before waitpid checks for a live child, so an exit before
+    // sigtimedwait stays pending and wakes it immediately.
+    signal::sigprocmask(signal::SIG_BLOCK, Some(&child_exit), Some(&mut previous))
+        .map_err(|error| format!("block SSH child-exit signal: {error}"))?;
+    let result = loop {
+        match process::waitpid(-1, core::ptr::null_mut(), process::WNOHANG) {
+            Err(Error::Os(Errno::ECHILD)) => break Ok(()),
+            Err(Error::Os(Errno::EINTR)) => continue,
+            Err(error) => break Err(format!("reap SSH lease child: {error}")),
+            Ok(pid) if pid.raw() != 0 => continue,
+            Ok(_) => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Err("SSH lease descendants did not exit before account removal".into());
+        }
+        // Breenix's rt_sigtimedwait takes a pair of signed 64-bit timespec fields.
+        let timeout = [left.as_secs() as i64, i64::from(left.subsec_nanos())];
+        let ret = unsafe {
+            raw::syscall4(nr::SIGTIMEDWAIT, &child_exit as *const u64 as u64, 0,
+                          timeout.as_ptr() as u64, 8)
+        };
+        match Error::from_syscall(ret as i64) {
+            // On timeout, do a final reap in case the exit met the deadline.
+            Ok(_) | Err(Error::Os(Errno::EINTR | Errno::EAGAIN)) => {}
+            Err(error) => break Err(format!("wait for SSH child-exit signal: {error}")),
+        }
+    };
+    let restore = signal::sigprocmask(signal::SIG_SETMASK, Some(&previous), None)
+        .map_err(|error| format!("restore signal mask after SSH lease: {error}"));
+    result.and(restore)
+}
 
 fn field<'a>(settings: &'a str, prefix: &str) -> Result<&'a str, String> {
     settings
@@ -145,7 +184,6 @@ fn lease(
         );
         if result.is_err() && child.try_wait().ok().flatten().is_none() {
             let _ = child.kill();
-            let _ = child.wait();
         }
         result
     })();
@@ -171,26 +209,36 @@ pub fn with_listener(
         .filter(|uid| (1000..=60000).contains(uid))
         .ok_or("invalid transfer uid")?;
     let nonce = nonce()?;
-    let account = accounts::useradd(
-        root,
-        user,
-        &UserAdd {
-            uid: Some(uid),
-            shell: Some("/bin/bsh".into()),
-            create_home: true,
-            ..UserAdd::default()
-        },
-    )?;
-    let result = (|| {
-        authorize(&account, key).map_err(|error| error.to_string())?;
-        lease(&account, peer, &nonce, ready_record, end_record)?;
-        verify(&account, &nonce)
+    // A connection process can exit on disconnect before its unprivileged
+    // channel child. Adopt those children here, before launching the listener.
+    let was_subreaper = process::get_child_subreaper()
+        .map_err(|error| format!("read SSH lease reaper setting: {error}"))?;
+    process::set_child_subreaper(true)
+        .map_err(|error| format!("adopt SSH lease descendants: {error}"))?;
+    let result = (|| -> CaseResult {
+        let account = accounts::useradd(
+            root,
+            user,
+            &UserAdd {
+                uid: Some(uid),
+                shell: Some("/bin/bsh".into()),
+                create_home: true,
+                ..UserAdd::default()
+            },
+        )?;
+        let served = authorize(&account, key)
+            .map_err(|error| error.to_string())
+            .and_then(|()| lease(&account, peer, &nonce, ready_record, end_record));
+        let revoked = fs::remove_file(Path::new(&account.home).join(".ssh/authorized_keys"))
+            .map_err(|error| format!("revoke transfer key: {error}"));
+        drain_lease_children()?;
+        let result = served.map_err(Into::into).and_then(|()| verify(&account, &nonce));
+        let cleanup = accounts::userdel(root, user, true);
+        result
+            .and(revoked.map_err(Into::into))
+            .and(cleanup.map_err(Into::into))
     })();
-    // Revoke the key before account removal, which can refuse a live process.
-    let revoked = fs::remove_file(Path::new(&account.home).join(".ssh/authorized_keys"))
-        .map_err(|error| format!("revoke transfer key: {error}"));
-    let cleanup = accounts::userdel(root, user, true);
-    result
-        .and(revoked.map_err(Into::into))
-        .and(cleanup.map_err(Into::into))
+    let restore = process::set_child_subreaper(was_subreaper)
+        .map_err(|error| format!("restore SSH lease reaper setting: {error}"));
+    result.and(restore.map_err(Into::into))
 }
