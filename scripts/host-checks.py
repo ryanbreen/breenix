@@ -18,7 +18,10 @@ Checks that share a Cargo target directory hold the same lock and run one at a t
 other check runs in parallel, at most --jobs at once. A check also waits for the checks it
 depends on (the ARM64 kernel profiles wait for their staged test programs, and each Cargo
 test target waits for the one build of all targets) when those are selected in the same
-run; --with-deps adds them to a selection.
+run; --with-deps adds them to a selection. A check that runs Miri (a Python file that
+starts `cargo miri`) is exclusive: it starts only when no other check is running, and
+nothing else starts until it ends. Exclusive checks run after the parallel checks, or
+between them when a parallel check depends on one.
 
 Host checks never boot a machine or reach another host. The runner puts a guard directory
 first on PATH whose qemu-system-*, prlctl, vmrun, ssh, scp, sftp, gh, open, osascript and
@@ -255,6 +258,7 @@ class Check:
     note: str = ""
     required_files: tuple[str, ...] = ()
     guard_allow: tuple[str, ...] = ()
+    exclusive: bool = False
 
     def command(self):
         prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in sorted(self.env.items()))
@@ -342,7 +346,19 @@ def python_check(root, group, path, timeout=900):
     if rel in QEMU_IMAGE_CHECKS:
         group = "qemu-images"
     return Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=timeout, lock=lock, after=after, note=kind,
-                 guard_allow=QEMU_IMAGE_CHECKS.get(rel, ()))
+                 guard_allow=QEMU_IMAGE_CHECKS.get(rel, ()), exclusive=runs_miri(path))
+
+
+_MIRI = re.compile(r"""["']cargo["']\s*,\s*["']miri["']""")
+
+
+def runs_miri(path):
+    """Whether a Python check starts `cargo miri`. Miri's interpreter is slow and its cases carry
+    wall-clock bounds measured on an otherwise idle host, so such a check runs alone."""
+    try:
+        return bool(_MIRI.search(path.read_text(errors="replace")))
+    except OSError:
+        return False
 
 
 def _python_group(root, group, paths, exclusions):
@@ -935,19 +951,31 @@ def run_checks(checks, root, results, jobs, progress=None):
     lock = threading.Lock()
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = {}
+        def ready(check):
+            return (not (check.lock and check.lock in running_locks)
+                    and not any(dep in selected and dep not in done for dep in check.after))
+
+        def start(check):
+            pending.remove(check)
+            if check.lock:
+                running_locks.add(check.lock)
+            futures[pool.submit(run_one, check, root, results, env)] = check
+
         while pending or futures:
             with lock:
-                for check in _priority_order(pending):
-                    if len(futures) >= jobs:
-                        break
-                    if check.lock and check.lock in running_locks:
-                        continue
-                    if any(dep in selected and dep not in done for dep in check.after):
-                        continue
-                    pending.remove(check)
-                    if check.lock:
-                        running_locks.add(check.lock)
-                    futures[pool.submit(run_one, check, root, results, env)] = check
+                # An exclusive check runs alone: nothing starts beside it, and it starts only
+                # once every running check has ended and no parallel check is ready.
+                if not any(check.exclusive for check in futures.values()):
+                    for check in _priority_order(pending):
+                        if len(futures) >= jobs:
+                            break
+                        if not check.exclusive and ready(check):
+                            start(check)
+                    if not futures:
+                        alone = next((check for check in _priority_order(pending)
+                                      if check.exclusive and ready(check)), None)
+                        if alone is not None:
+                            start(alone)
             if not futures:
                 raise RuntimeError("host-checks: unsatisfiable dependencies among " + ", ".join(c.id for c in pending))
             finished, _ = concurrent.futures.wait(futures, return_when=concurrent.futures.FIRST_COMPLETED)
