@@ -216,8 +216,10 @@ def stage(directory, inputs, boot_id, commit, site, build, mode='console', suite
             request.write_bytes(config_3(size + scratch['scratchBytes'], partition, root, size, wire_bytes))
         else:
             if use_fixtures:
+                # Slot four keeps its recorded length: the toolchain sizes its scratch.
+                scratch_bytes = built_fixtures.get('breenfs-scratch.img', {}).get('size', FIXTURE_BYTES)
                 size, slices = append_fixtures(image, size, test_partition_bytes(the_layout, partition),
-                                               inputs, built_fixtures)
+                                               inputs, built_fixtures, scratch_bytes=scratch_bytes)
                 facts.update(fixtureSlices=slices, stagedBytes=size)
             request.write_bytes(config_2(1, size, partition, bytes(512), root))
         facts['partition'] = partition
