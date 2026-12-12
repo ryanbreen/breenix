@@ -1,5 +1,6 @@
 """Verify the converted root against an ext2 image with varied metadata."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -14,7 +15,7 @@ def run(*args, **kwargs):
                           capture_output=True, **kwargs)
 
 
-def root_image_matches_the_ext2_image():
+def root_image_matches_the_ext2_image(extract):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         tree = tmp / 'tree'
@@ -37,7 +38,6 @@ def root_image_matches_the_ext2_image():
                        input=b'ln /setid /raw-\xff\nset_inode_field /setid links_count 3\n',
                        check=True, capture_output=True)
         run('bash', str(ROOT / 'scripts/create-breenfs-root.sh'), str(image), str(result))
-        extract = ROOT / 'tools/breenfs/target/debug/breenfs-extract'
         lines = run(str(extract), str(result), 'manifest').stdout.splitlines()
         rows = {bytes.fromhex(c[0]).decode(errors='surrogateescape'): c
                 for c in (line.split('\t') for line in lines)}
@@ -63,9 +63,13 @@ def root_image_matches_the_ext2_image():
 class RootImage(unittest.TestCase):
     def test_root_image_matches_the_ext2_image(self):
         # create-breenfs-root.sh builds mkfs and check; the manifest reader is this check's own.
-        run('cargo', 'build', '--manifest-path', str(ROOT / 'tools/breenfs/Cargo.toml'),
-            '--bin', 'breenfs-extract')
-        actual, expected = root_image_matches_the_ext2_image()
+        build = run('cargo', 'build', '--manifest-path', str(ROOT / 'tools/breenfs/Cargo.toml'),
+                    '--bin', 'breenfs-extract', '--message-format=json')
+        artifacts = map(json.loads, build.stdout.splitlines())
+        extract = next(artifact['executable'] for artifact in artifacts
+                       if artifact['reason'] == 'compiler-artifact'
+                       and artifact['target']['name'] == 'breenfs-extract' and artifact['executable'])
+        actual, expected = root_image_matches_the_ext2_image(extract)
         self.assertEqual(actual, expected)
 
 

@@ -720,13 +720,13 @@ sys.stdin.readline()
         self.assertEqual(calls, [10, 30])
         self.assertIn(os.getpid(), table)
 
-    def slow_ps_prelude(self, log, slow_while=None):
+    def slow_ps_prelude(self, log, slow_while=None, whole_host_only=False):
         # A 10 s-bound ps "times out" after 0.2 s (while the flag file exists, if one is
         # given); the cleanup bounds take 2 s each, so a loop that used them would show.
         return f'''real = m.subprocess.check_output
 import os as _os, time as _time
 def slow(argv, **kwargs):
-    if argv[0] == 'ps':
+    if argv[0] == 'ps' and (not {whole_host_only!r} or '-p' not in argv):
         with open({str(log)!r}, 'a') as stream:
             stream.write('%d\\n' % kwargs['timeout'])
         if kwargs['timeout'] == 10 and ({str(slow_while)!r} == 'None' or _os.path.exists({str(slow_while)!r})):
@@ -738,26 +738,18 @@ def slow(argv, **kwargs):
 m.subprocess.check_output = slow'''
 
     def test_a_slow_ps_does_not_hold_the_supervisor_loop(self):
-        # Every ps read bounded at 10 s times out. The loop keeps turning on that one
-        # bound, forwards the interrupt to the launcher at once, and leaves the longer
-        # bounds to cleanup after the launcher has exited.
+        # A whole-host scan can block. The supervisor discovers its own children
+        # and delivers the interrupt before any cleanup-only scans.
         log = self.root / 'ps-timeouts'
         process = self.launch(self.request('acquire', 'mac-boot') +
-                              f"; trap 'echo EXIT >> {log}; exit 0' INT; echo READY; while :; do sleep 0.1; done",
-                              prelude=self.slow_ps_prelude(log))
+                              f"; trap 'echo EXIT >> {log}; echo EXIT; exit 0' INT; echo READY; while :; do sleep 0.1; done",
+                              prelude=self.slow_ps_prelude(log, whole_host_only=True))
         self.line_matching(process, 'READY')
-        time.sleep(1)
-        interrupted = time.monotonic()
         process.send_signal(signal.SIGINT)
-        deadline = time.monotonic() + 5
-        while 'EXIT' not in log.read_text().split() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertLess(time.monotonic() - interrupted, 2)
+        self.line_matching(process, 'EXIT', timeout=1)
         self.assertEqual(process.wait(timeout=20), 0)
         reads = log.read_text().split()
-        in_loop = reads[:reads.index('EXIT')]
-        self.assertGreater(len(in_loop), 2)
-        self.assertEqual(set(in_loop), {'10'})
+        self.assertEqual(reads[0], 'EXIT')
         self.assertIn('30', reads[reads.index('EXIT'):])
 
     def test_a_release_waits_out_a_slow_ps(self):
