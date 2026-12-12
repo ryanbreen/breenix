@@ -261,3 +261,37 @@ fn the_state_row_reports_statfs_inputs() {
     let fs = remount(&device, fs, 200);
     check(&fs, "after a clean remount", true);
 }
+
+/// DEV-357(3e): filesystem's snapshots/readonly-snapshot-frozen on ARM64
+/// returned ENOSPC after 32 ms. It runs on the scratch volume that
+/// enospc/bavail-excludes-reserve has just filled, emptied and unmounted, so
+/// the remount finds the fill's blocks PENDING in the reuse quarantine,
+/// FREE only two checkpoints on. A metadata admission waits through that
+/// quarantine (`reserve_with_pressure`); the snapshot request's ROOT grant
+/// returned the first refusal instead.
+#[test]
+fn a_snapshot_waits_for_space_the_reuse_quarantine_holds() {
+    let device = journalled();
+    let fs = writer(&device, 189);
+    let regular = || NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) };
+    let ino = fs.create(2, b"fill", regular()).unwrap();
+    let node = fs.open(ino).unwrap();
+    let mut at = 0u64;
+    while fs.write(&node, WriteReq { at: WriteAt::Offset(at), limit: u64::MAX, clear_setid: false }, &[0x5a; 4096])
+        .is_ok_and(|written| written.bytes == 4096)
+    {
+        at += 4096;
+    }
+    drop(node);
+    fs.remove(2, b"fill", Remove { directory: false, expected: ino, owner: 0,
+        parent: fs.getattr(2).unwrap().attrs }).unwrap();
+    let fs = remount(&device, fs, 188);
+    let (_, available, _, pending) = space(&fs);
+    assert!(at >= 32 << 20 && pending.parse::<u64>().unwrap() * 4096 >= at / 2,
+        "the fixture must leave the fill's blocks quarantined: {at} bytes written, {pending} pending, {available} available");
+    file(&fs, b"data", b"original snapshot bytes\n");
+    let dir = fs.open(2).unwrap();
+    let mut request = SnapshotRequest { flags: SNAPSHOT_READ_ONLY, name_len: 6, name: [0; 256] };
+    request.name[..6].copy_from_slice(b"frozen");
+    assert_eq!(fs.ioctl(&dir, SNAPSHOT_CREATE, &request as *const _ as u64), Ok(0));
+}

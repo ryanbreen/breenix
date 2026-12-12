@@ -10819,7 +10819,30 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // before the change (review C6).
                 let owned = format::copied(name).map_err(|_| Errno(ENOMEM))?;
                 state.roots.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
-                let grant = state.reserve_metadata(&[2], if empty { 2 } else { 1 }, false, false, Operation::CreateRoot)?;
+                let edits = if empty { 2 } else { 1 };
+                let grant = match state.reserve_metadata(&[2], edits, false, false, Operation::CreateRoot) {
+                    Ok(grant) => grant,
+                    // Space the reuse quarantine holds reaches FREE at a later
+                    // checkpoint. Wait for it as any metadata admission does,
+                    // with the same publication bound (DEV-357(3e)); the wait
+                    // unlocks the mount, so the request starts over unless
+                    // what it checked above still holds.
+                    Err(AdmissionError::Denied(_)) => {
+                        let (relocked, grant) = self.reserve_with_pressure(CostOp::Create, state,
+                            || self.mutation_admission_lock(CostOp::Create),
+                            |state| state.reserve_metadata(&[2], edits, false, false, Operation::CreateRoot))?;
+                        state = relocked;
+                        while next < list.len() && !state.files.owes_orphan(list[next]) { next += 1; }
+                        if !state.fresh || state.pending.is_some() || state.replaying() || next < list.len() {
+                            state.reservations.release(grant);
+                            drop(state);
+                            continue;
+                        }
+                        state.roots.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
+                        grant
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 let result = if empty {
                     state.files.create_empty_root(name, now())
                 } else {
