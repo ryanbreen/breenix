@@ -2053,10 +2053,31 @@ class Operator:
             session.until(re.escape(('passwd: password updated for ' + rule['name']).encode()), "passwd's update")
             session.until(self.PROMPT, 'a bsh prompt after passwd')
             session.send(b'exit\n')
-        base = rule['policy'] if rule['policy'].endswith('\n') or not rule['policy'] else rule['policy'] + '\n'
         rule['ruled'] = True
-        self.write_policy(base + '# ' + FIXTURE_MARK + '\npermit ' + rule['name'] + ' as root\n')
+        self.write_policy(self.rule_base(rule) + self.rule_lines(rule))
         return rule
+
+    @staticmethod
+    def rule_base(rule):
+        policy = rule['policy']
+        return policy if policy.endswith('\n') or not policy else policy + '\n'
+
+    @staticmethod
+    def rule_lines(rule):
+        return '# ' + FIXTURE_MARK + '\npermit ' + rule['name'] + ' as root\n'
+
+    def remove_rule(self, rule):
+        # Remove only the fixture's own lines from the live policy, so an edit made during the run survives.
+        live = self.probe.ssh('sudo -n /bin/cat /etc/sudo.policy')
+        self.probe.require(live)
+        lines = self.rule_lines(rule)
+        if live.stdout.count(lines) != 1:
+            if rule['name'] in live.stdout:
+                raise ValueError("the fixture's sudo rule was changed during the run and is left in place")
+            return
+        policy = live.stdout.replace(lines, '', 1)
+        # Unchanged apart from the fixture: restore the snapshot itself, including a missing final newline.
+        self.write_policy(rule['policy'] if policy == self.rule_base(rule) else policy)
 
     def rule_ssh(self, script):
         return self.probe.ssh(script, user=self.rule_account()['name'], identity=self.probe.edkey)
@@ -2180,7 +2201,7 @@ class Operator:
         if rule is not None:
             # The policy first, so a failed removal never leaves the account its rule.
             if rule['ruled']:
-                step(lambda: self.write_policy(rule['policy']))
+                step(lambda: self.remove_rule(rule))
             if rule['created']:
                 step(lambda: self.probe.require(self.probe.ssh('sudo -n /usr/sbin/userdel -r ' + rule['name'])))
         if errors: raise ValueError('; '.join(errors))

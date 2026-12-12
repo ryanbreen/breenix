@@ -186,6 +186,15 @@ class OperatorSudoTest(unittest.TestCase):
         self.assertEqual(guest.policy, SHIPPED)
         self.assertNotIn(name, guest.passwords)
 
+    def test_cleanup_removes_only_its_rule_and_keeps_edits_made_during_the_run(self):
+        guest = Guest()
+        with tempfile.TemporaryDirectory() as directory:
+            operator = self.operator(guest, Path(directory))
+            operator.run_case('sudo-n-refused')
+            guest.policy += 'permit alice as root cmd /usr/bin/id\n'
+            operator.cleanup()
+        self.assertEqual(guest.policy, SHIPPED + 'permit alice as root cmd /usr/bin/id\n')
+
     def test_operator_must_hold_the_shipped_passwordless_rule(self):
         # A policy that still asks wheel for a password fails ssh-id instead of passing.
         guest = Guest(policy='permit %wheel as root\n')
