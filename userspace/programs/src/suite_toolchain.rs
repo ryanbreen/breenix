@@ -356,9 +356,14 @@ fn main() {
     if getrandom_bytes(&mut nonce) == Ok(nonce.len()) {
         let _ = LIBC_NONCE.set(nonce);
     }
-    // Sequence reset records foreign mounts before the first case and
-    // preserves their contents when exec hands off to libc and utilities.
-    if busybox_fixture().join("busybox.sh").is_file() {
+    // A later suite that reads the record published on the scratch (libc,
+    // utilities) needs it mounted before the sequence records its baseline:
+    // the reset then keeps the mount's contents when exec hands off to it.
+    // Otherwise the build mounts it at first use (`busybox_scratch`), after the
+    // baseline and the before reading, and the teardown unmounts it.
+    let consumed = breenix_suite::suite::sequence::read(SUITE.id)
+        .is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index));
+    if consumed && busybox_fixture().join("busybox.sh").is_file() {
         let _ = BUSYBOX_SCRATCH.set(busybox_mount());
     }
     SUITE.run()
@@ -1882,8 +1887,7 @@ int main(void) {
     run_expected(&binary, &expect)
 }
 
-/// The scratch companion's device, once it is mounted at `BUSYBOX_MOUNT`.
-static BUSYBOX_SCRATCH: OnceLock<Result<String, String>> = OnceLock::new();
+static BUSYBOX_SCRATCH: OnceLock<Result<(), String>> = OnceLock::new();
 const BUSYBOX_MOUNT: &str = "/mnt/breenix-toolchain";
 const BUSYBOX_RECORD: &str = "/mnt/breenix-toolchain/busybox-under-test";
 
@@ -1896,7 +1900,7 @@ fn busybox_run() -> Result<PathBuf, String> {
     Ok(Path::new(BUSYBOX_MOUNT).join(hex(nonce)))
 }
 
-fn busybox_mount() -> Result<String, String> {
+fn busybox_mount() -> Result<(), String> {
     use libbreenix::fs as sysfs;
 
     io_at(Path::new(BUSYBOX_MOUNT), fs::create_dir_all(BUSYBOX_MOUNT))?;
@@ -1928,32 +1932,50 @@ fn busybox_mount() -> Result<String, String> {
     let device = disk.to_str().ok_or("invalid scratch disk path")?;
     unsafe { sysfs::mount(device, BUSYBOX_MOUNT, "breenfs", 0, std::ptr::null()) }
         .map_err(|error| format!("mount {device} at {BUSYBOX_MOUNT}: {error}"))?;
-    Ok(device.to_string())
+    Ok(())
 }
 
-/// Release the BusyBox scratch's cached state after the last case, unless a
-/// later suite in this boot's sequence reads the record published on it (libc,
-/// utilities). The build tree's cached pages and the mount's own state are this
-/// suite's fixture, not memory it retained: left mounted, they were held at the
-/// after reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945
-/// pages, kernel heap live bytes 10.9 MB to 39.9 MB). The unmount drops them,
-/// and the same device is mounted again, as the before reading saw it: the
-/// sequence baseline records the scratch as a mount point, and the next suite's
-/// reset reports one no longer mounted as changed.
+/// The scratch, mounted at its first use when `main` left it for the build.
+/// The unpack case runs in a forked child, so only that child's record is set;
+/// the mount itself is the kernel's, and the teardown reads it from there.
+fn busybox_scratch() -> Result<(), String> {
+    BUSYBOX_SCRATCH.get_or_init(busybox_mount).clone()
+}
+
+/// Whether a filesystem is mounted at `BUSYBOX_MOUNT`: its device differs from
+/// its parent directory's.
+fn busybox_scratch_mounted() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let parent = Path::new(BUSYBOX_MOUNT).parent().unwrap_or(Path::new("/"));
+    match (fs::metadata(BUSYBOX_MOUNT), fs::metadata(parent)) {
+        (Ok(mount), Ok(parent)) => mount.dev() != parent.dev(),
+        _ => false,
+    }
+}
+
+/// Unmount the BusyBox scratch after the last case, unless a later suite in
+/// this boot's sequence reads the record published on it (libc, utilities).
+/// The build tree's cached pages and the mount's own state are this suite's
+/// fixture, not memory it retained: left mounted, they were held at the after
+/// reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945 pages,
+/// kernel heap live bytes 10.9 MB to 39.9 MB). The build mounted it after the
+/// sequence baseline (`main`), so the next suite's reset finds the mount point
+/// as the baseline recorded it. Mounting the same device again kept a mount
+/// whose state grew through the later suites (boot 20261212T015903Z-metal: the
+/// kernel heap's live bytes up 151 to 497 kB in each of processes, signals and
+/// time).
 fn release_busybox_scratch() -> Result<(), String> {
     use libbreenix::fs as sysfs;
 
-    let Some(Ok(device)) = BUSYBOX_SCRATCH.get() else {
-        return Ok(());
-    };
     let place = breenix_suite::suite::sequence::read(SUITE.id);
     if place.is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index)) {
         return Ok(());
     }
+    if !busybox_scratch_mounted() {
+        return Ok(());
+    }
     sysfs::umount2(BUSYBOX_MOUNT, 0)
-        .map_err(|error| format!("unmount the BusyBox scratch at {BUSYBOX_MOUNT}: {error}"))?;
-    unsafe { sysfs::mount(device, BUSYBOX_MOUNT, "breenfs", 0, std::ptr::null()) }
-        .map_err(|error| format!("mount {device} at {BUSYBOX_MOUNT} again: {error}"))
+        .map_err(|error| format!("unmount the BusyBox scratch at {BUSYBOX_MOUNT}: {error}"))
 }
 
 fn busybox_driver(phase: &str, run: &Path) -> CaseResult {
@@ -1963,8 +1985,7 @@ fn busybox_driver(phase: &str, run: &Path) -> CaseResult {
         return Err(format!("{} is required for toolchain/busybox-on-box", driver.display()).into());
     }
     if phase == "unpack" {
-        BUSYBOX_SCRATCH.get().ok_or("BusyBox scratch mount was not prepared")?
-            .as_ref().map_err(Clone::clone)?;
+        busybox_scratch()?;
         io_at(run, fs::create_dir(run))?;
     }
     let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };

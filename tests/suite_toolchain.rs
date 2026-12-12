@@ -95,23 +95,46 @@ fn the_busybox_scratch_stays_mounted_only_for_a_later_consumer() {
 #[test]
 fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     let toolchain = include_str!("../userspace/programs/src/suite_toolchain.rs");
+    let body = |name: &str| {
+        let (_, rest) = toolchain.split_once(&format!("fn {name}(")).unwrap();
+        rest.split_once("\n}\n").unwrap().0.to_string()
+    };
+    // Only a later consumer's sequence mounts the scratch before the suite runs:
+    // the baseline then records it as a mount point, and the reset before libc
+    // or utilities keeps its contents.
+    let main = body("main");
+    assert!(main.contains("busybox_record::consumed_after("), "{main}");
+    assert!(main.contains("BUSYBOX_SCRATCH.set(busybox_mount())"), "{main}");
+    // Otherwise the build mounts it at first use, after the baseline and the
+    // before reading.
+    let scratch = body("busybox_scratch");
+    assert!(scratch.contains("BUSYBOX_SCRATCH.get_or_init(busybox_mount)"), "{scratch}");
+    assert!(body("busybox_driver").contains("busybox_scratch()"));
+    // The teardown unmounts it and leaves it unmounted. R240 boot
+    // 20261212T015903Z-metal mounted the same device again: the kernel heap's
+    // live bytes then grew 151 to 497 kB in 3 of 3 later suites (slab classes
+    // 48 and 112 in each, as the mount's state did in toolchain itself in boot
+    // 20261211T225032Z-metal), and processes and time failed memory.
     assert!(toolchain.contains(".with_teardown(release_busybox_scratch)"));
-    let (_, release) = toolchain.split_once("fn release_busybox_scratch(").unwrap();
-    let (release, _) = release.split_once("\n}\n").unwrap();
+    let release = body("release_busybox_scratch");
     assert!(release.contains("busybox_record::consumed_after("), "{release}");
-    // The sequence baseline records the scratch as a mount point, and the next
-    // suite's reset reports a recorded mount point that is no longer mounted as
-    // changed (NOT-ISOLATED). The teardown mounts the same device again after
-    // the unmount has dropped the tree's cached pages and the mount's state.
-    let unmount = release.find("umount2(BUSYBOX_MOUNT").expect("the teardown unmounts the scratch");
-    let remount = release.find("sysfs::mount(device, BUSYBOX_MOUNT, \"breenfs\", 0,")
-        .expect("the teardown mounts the scratch again");
-    assert!(unmount < remount, "{release}");
+    // Each case runs in a forked child, so the parent's record of the mount
+    // stays empty when a case mounted it: the teardown asks the filesystem.
+    assert!(!release.contains("BUSYBOX_SCRATCH"), "the teardown reads a record a case child set: {release}");
+    assert!(release.contains("busybox_scratch_mounted()"), "{release}");
+    assert!(body("busybox_scratch_mounted").contains(".dev()"));
+    assert!(release.contains("umount2(BUSYBOX_MOUNT"), "the teardown unmounts the scratch: {release}");
+    assert!(!release.contains("sysfs::mount("), "the teardown mounts the scratch again: {release}");
+    // A recorded mount point no longer mounted is a changed path, so the
+    // teardown leaves a scratch that was mounted at the baseline in place.
     let sequence = include_str!("../libs/libbreenix/src/suite_sequence.rs");
     assert!(sequence.contains("Entry { kind: 'm', ..describe(Path::new(path), meta) }"));
     let runner = include_str!("../libs/libbreenix/src/suite.rs");
+    let prepare = runner.find("sequence::prepare(ids, *index, total)").unwrap();
+    let before = runner.find("memory_sample(self.id, \"before\"").unwrap();
     let teardown = runner.find("if let Some(teardown) = self.teardown").expect("the runner calls the suite's teardown");
     let done = runner.find("\"SUITE {} DONE passed={} failed={}").unwrap();
     let after = runner.find("memory_sample(self.id, \"after\"").unwrap();
+    assert!(prepare < before, "the baseline or reset comes before the before reading");
     assert!(teardown < done && done < after, "the teardown runs after the last case and before DONE and the after reading");
 }
