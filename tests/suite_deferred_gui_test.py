@@ -8,8 +8,8 @@ SOURCE = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
 RUN = SOURCE.split('pub fn run_with_finalizer(', 1)[1].split('// Launcher-supplied HTTP route.', 1)[0]
 
 
-def condition_before(fragment):
-    return re.search(r'if ([^\{]+)\{' + re.escape(fragment), RUN).group(1).strip()
+def condition_before(fragment, source=RUN):
+    return re.search(r'if ([^\{]+)\{' + re.escape(fragment), source).group(1).strip()
 
 
 def selected(condition, gui, display):
@@ -34,7 +34,9 @@ class DeferredGui(unittest.TestCase):
                 self.assertFalse(selected(condition, False, False))
 
     def test_final_text_panel_uses_the_active_screen(self):
-        condition = condition_before(' screen.draw(self, &title, &subtitle, &states, verdict, &feed, only); ')
+        finish = (ROOT / 'libs/libbreenix/src/suite_finish.rs').read_text()
+        self.assertIn('self.finish_run(', RUN)
+        condition = condition_before(' screen.draw(self, title, subtitle, states, verdict, feed, only); ', finish)
         self.assertTrue(selected(condition, True, False), 'deferred GUI final panel was omitted')
         self.assertFalse(selected(condition, True, True))
         # GUI metadata still enables the result pipe, including with no live display.

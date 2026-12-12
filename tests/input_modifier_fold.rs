@@ -3,7 +3,7 @@ use std::{fs, process::Command};
 
 #[test]
 fn modifier_fold_respects_the_grab_selection() {
-    let source = include_str!("../kernel/src/input/stream.rs");
+    let source = concat!(include_str!("../kernel/src/input/stream_state.rs"), include_str!("../kernel/src/input/stream.rs"));
     let fold = if let Some(start) = source.find("fn fold_modifiers(") {
         let brace = start + source[start..].find('{').unwrap();
         let mut depth = 0;

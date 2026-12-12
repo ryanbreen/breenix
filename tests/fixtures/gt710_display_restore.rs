@@ -192,7 +192,7 @@ fn events()->Vec<(&'static str,u32)>{HOST.with(|h|h.borrow().events.clone())}
  assert_eq!(HOST.with(|h|h.borrow().mode),1);
 }
 #[derive(PartialEq)] enum Observer{Window,Owner}
-enum Refused{Errno(i64)}impl From<i64> for Refused{fn from(e:i64)->Self{Self::Errno(e)}}
+enum Refused{Errno(i64), Eio(u32,u64)}impl From<i64> for Refused{fn from(e:i64)->Self{Self::Errno(e)}}
 fn present_denied(tgid:u64)->Result<(),i64>{// PRESENT_PERMISSION
  panic!("non-owner reached device work")}
 fn mode_denied()->Result<(),i64>{// MODE_PERMISSION

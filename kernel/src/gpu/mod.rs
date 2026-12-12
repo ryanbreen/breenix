@@ -6349,6 +6349,8 @@ impl Observer {
     }
 }
 
+include!("readback_binding.rs");
+
 /// Why an observation was refused: an errno, or EIO with its reason and, for reason 4,
 /// the invalidating submission.
 enum Refused {
@@ -6424,11 +6426,7 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
         .unwrap_or(false) {
         return Err(Refused::Errno(abi::screen::NO_CASE));
     }
-    if a.target == 0
-        && !with_core(|c| c.display.known && c.display.binding.is_some()).unwrap_or(false)
-    {
-        return Err(Refused::Eio(readback_reason::BINDING_UNKNOWN, 0));
-    }
+    require_readback_binding(a.target)?;
     let (id, fmt, tw, th, pitch, backing) = {
         #[cfg(target_arch = "x86_64")]
         let native_scanout = if observer == Observer::Window && a.target == 0 && dev::backend() == abi::backend::GK208 {

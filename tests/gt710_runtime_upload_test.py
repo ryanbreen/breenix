@@ -16,7 +16,10 @@ class RuntimeUpload(unittest.TestCase):
         transport = (ROOT / 'userspace/programs/src/gt710_artifacts.rs').read_text()
         self.assertIn('.with_finalizer(final_upload)', source)
         run = item(runner, 'pub fn run_with_finalizer(')
-        self.assertLess(run.index('memory_record::verdict('), run.index('finalize();'))
+        finalizer_call = 'self.finish_run(suite_start, scoped, place.is_some(), counts.failed, reclaimed, finalize,'
+        self.assertLess(run.index('memory_record::verdict('), run.index(finalizer_call))
+        finish = item((ROOT / 'libs/libbreenix/src/suite_finish.rs').read_text(), 'fn finish_run(')
+        self.assertIn('finalize();', finish)
         fixture = r'''
 use std::sync::Mutex;
 static EVENTS: Mutex<Vec<&str>> = Mutex::new(Vec::new());

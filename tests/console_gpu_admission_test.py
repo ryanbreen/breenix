@@ -89,7 +89,8 @@ mod core {pub mod screen{pub fn describe()->(u64,u64){(0,0)}}pub mod console{use
 
     def test_update_errors_and_decisive_case_lines_survive(self):
         console=(ROOT/'kernel/src/console/mod.rs').read_text()
-        self.assertTrue('last_failure' in item(console,'    fn update('),'update failure is discarded')
+        update=(ROOT/'kernel/src/console/screen_update.rs').read_text()
+        self.assertTrue('last_failure' in item(update,'    fn update('),'update failure is discarded')
         self.assertIn('console last failure:',item(console,'pub fn proc_console_check('))
         render=item(console,'fn render_thread(')
         self.assertIn('screen.last_failure.is_some()',render,'a never-completed frame strands proc checks')

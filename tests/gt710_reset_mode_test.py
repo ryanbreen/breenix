@@ -12,11 +12,11 @@ from gt710_gr_live_unwind_test import item
 class ResetMode(unittest.TestCase):
     def test_reset_restore_take_display_keeps_the_requested_mode(self):
         display = (ROOT / 'kernel/src/gpu/display.rs').read_text()
-        stage = (ROOT / 'libs/libbreenix/src/suite_stage.rs').read_text()
+        stage = (ROOT / 'libs/libbreenix/src/suite_stage/display_custody.rs').read_text()
         fixture = fixture_source()
         methods = item(display, 'pub(super) fn display_reset(').replace('pub(super)', 'pub(crate)')
         fixture = fixture.replace('impl Core {', 'impl Core {\n' + methods)
-        take = item(display, 'pub(super) fn take(')
+        take = item((ROOT / 'kernel/src/gpu/display_take.rs').read_text(), 'pub(super) fn take(')
         fixture = fixture.replace('mod display {\n use super::*;', 'mod display {\n use super::*;\n' + take)
         fixture = fixture.replace('const EIO:i64=5;', 'const EBUSY:i64=16;const ENOMEM:i64=12;const EINVAL:i64=22;const EIO:i64=5;')
         fixture = fixture.replace('fn acquire(_:Option<u64>)->Result<Self,i64>{Ok(Self)}',

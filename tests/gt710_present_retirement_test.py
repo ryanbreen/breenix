@@ -105,7 +105,7 @@ fn main(){
     def test_return_to_console_releases_copy_sources_but_preserves_pending_count(self):
         source=(ROOT/'kernel/src/gpu/display.rs').read_text()
         method=item(source,'fn native_console_restored(')
-        restore=item(source,'pub(super) fn restore()')
+        restore=item((ROOT/'kernel/src/gpu/display_restore.rs').read_text(),'pub(super) fn restore()')
         self.assertLess(restore.index('activate_mode(mode)?;'),
                         restore.index('None => super::screen::restore(),'))
         activate=item(source,'pub(super) fn activate_mode(')

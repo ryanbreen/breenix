@@ -14,9 +14,10 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
 
 
-def fixture_source():
+def fixture_source(scripted_modes=False):
     display = (ROOT / 'kernel/src/gpu/display.rs').read_text()
     screen = (ROOT / 'kernel/src/gpu/screen.rs').read_text()
+    screen += (ROOT / 'kernel/src/gpu/screen_bind.rs').read_text()
     device = (ROOT / 'kernel/src/gpu/dev.rs').read_text()
     source = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
     linear = (ROOT / 'kernel/src/console/display/linear.rs').read_text()
@@ -33,11 +34,14 @@ def fixture_source():
     ] if marker in display)
     methods = methods.replace('map_err(|_| ENOMEM)', 'map_err(|_| abi::errno::ENOMEM)')
     functions = '\n'.join(item(display, marker) for marker in [
-        'pub(super) fn owner(', 'fn publish_owner(', 'pub(super) fn back(',
-        'pub(super) fn ended(', 'pub(super) fn restore()', 'pub(super) fn restored(',
+        'pub(super) fn owner(', 'fn publish_owner(', 'pub(super) fn restored(',
         'pub(super) fn readable(', 'pub(super) fn binding(',
         'pub(super) fn activate_mode(',
     ])
+    functions += f'\ninclude!("{ROOT / "kernel/src/gpu/display_restore.rs"}");'
+    if scripted_modes:
+        functions += f'\ninclude!("{ROOT / "kernel/src/gpu/display_take.rs"}");'
+        functions += '\n' + item(display, 'pub(super) fn set_mode(')
     if 'fn activate_mode_report(' in display:
         functions += '\n' + item(display, 'fn activate_mode_report(')
         functions = functions.replace('    { activate_mode_report(mode).map(|_| ()).map_err(|report| report.errno) }',
@@ -104,6 +108,19 @@ def fixture_source():
     fixture = fixture.replace('    #[cfg(target_arch = "aarch64")]\n    { with_core(|c| c.display.mode = mode).ok_or(ENODEV) }', '')
     fixture = fixture.replace('#[cfg(target_arch = "aarch64")]\n        { true }', '')
     fixture = fixture.replace('{ !self.disabled.load(Ordering::Acquire) }', '!self.disabled.load(Ordering::Acquire)')
+    if scripted_modes:
+        fixture = fixture.replace('fn caller()->Result<u64,i64>{Ok(99)}',
+                                  'fn caller()->Result<u64,i64>{Ok(GROUP.with(|g|g.get()))}')
+        fixture = fixture.replace('impl Transition {',
+                                  'impl Transition {fn for_mutation(_:u64)->Result<Self,i64>{Ok(Self)}')
+        fixture = fixture.replace('pub(super) struct Transition;', 'pub(super) struct Transition;'
+                                  'impl Drop for Transition{fn drop(&mut self){with_core(|c|c.display.changing=false);}}')
+        fixture = fixture.replace('pub struct Presentation;',
+                                  'pub fn take_display(_:u64,_:usize)->Result<(),i64>{Ok(())}\n'
+                                  'pub fn take_display_nested(_:u64,_:usize)->Result<(),i64>{Ok(())}\n'
+                                  'pub struct Presentation;')
+        fixture = fixture.replace('c.native_console_restored();',
+                                  'if NATIVE.with(|n|n.get()) { c.native_console_restored(); }')
     return fixture
 
 

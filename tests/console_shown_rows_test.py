@@ -40,7 +40,7 @@ def block(source, marker):
     line_start = source.rindex("\n", 0, start) + 1
     while True:
         prev_end = line_start - 1
-        prev_start = source.rindex("\n", 0, prev_end) + 1
+        prev_start = source.rfind("\n", 0, prev_end) + 1
         if source[prev_start:prev_end].strip().startswith("#["):
             line_start = prev_start
         else:
@@ -49,13 +49,15 @@ def block(source, marker):
 
 
 console_rs = (ROOT / "kernel/src/console/mod.rs").read_text()
-items = [block(console_rs, "struct Shown"), block(console_rs, "struct Screen {"),
+screen_update_rs = (ROOT / "kernel/src/console/screen_update.rs").read_text()
+shown_rows_rs = (ROOT / "kernel/src/console/shown_rows.rs").read_text()
+items = [block(shown_rows_rs, "struct Shown"), block(console_rs, "struct Screen {"),
          block(console_rs, "struct Snapshot {"),
          "impl Snapshot {\n" + block(console_rs, "    fn row(&self, row: usize)") + "\n}",
-         "impl Screen {\n" + block(console_rs, "    fn update(&mut self, snapshot: &Snapshot)") + "\n}"]
-has_rows = "struct ShownRows" in console_rs
+         "impl Screen {\n" + block(screen_update_rs, "    fn update(&mut self, snapshot: &Snapshot)") + "\n}"]
+has_rows = "struct ShownRows" in shown_rows_rs
 if has_rows:
-    items += [block(console_rs, "struct ShownRows"), block(console_rs, "impl ShownRows")]
+    items += [block(shown_rows_rs, "struct ShownRows"), block(shown_rows_rs, "impl ShownRows")]
     new_shown = "ShownRows::new(ROWS, COLS).expect(\"row record\")"
 else:
     new_shown = "{ let mut v = Vec::new(); v.resize_with(ROWS, || None); v }"
