@@ -355,13 +355,14 @@ fn census_diff(actual: &Census, anchors: &[(&str, &str, usize)]) -> Vec<String> 
 }
 
 // MAP_FIXED still checks its own floor. Allocation moved to
-// memory_common::place_below_hint in 6d795512; every former producer must
+// memory_common::place_below_hint in 6d795512 (now in its child module
+// mmap_placement.rs); every former producer must
 // delegate to that helper. It places top-down in the highest free gap and
 // falls back to the descent `place_below`; both floor refusals are checked
 // below.
 const FLOOR_ANCHORS: &[(&str, &str, usize)] = &[
     ("kernel/src/syscall/mmap.rs", "sys_mmap", 1),
-    ("kernel/src/syscall/memory_common.rs", "place_below", 1),
+    ("kernel/src/syscall/mmap_placement.rs", "place_below", 1),
 ];
 // B42/B43 retire the four v1 window/compositor mapping handlers. The
 // surviving x86-64 fbmmap producer stays pinned alongside ordinary mmap.
@@ -409,7 +410,7 @@ fn floor_census() -> Census {
     for path in PRODUCER_FILES {
         census.extend(file_census(path, &[FLOOR_NEEDLE]));
     }
-    census.extend(file_census("kernel/src/syscall/memory_common.rs", &[FLOOR_NEEDLE]));
+    census.extend(file_census("kernel/src/syscall/mmap_placement.rs", &[FLOOR_NEEDLE]));
     census
 }
 
@@ -427,7 +428,7 @@ fn mmap_floor_producers_match_the_pinned_census() {
         descent.extend(file_census(path, &["place_below_hint("]));
     }
     assert_eq!(census_diff(&descent, DESCENT_ANCHORS), Vec::<String>::new());
-    let common = repo_text("kernel/src/syscall/memory_common.rs");
+    let common = repo_text("kernel/src/syscall/mmap_placement.rs");
     assert!(shared_descent_refuses_below_floor(&common));
     let mmap = repo_text("kernel/src/syscall/mmap.rs");
     let bodies = module_function_bodies(&mmap);
@@ -477,7 +478,7 @@ fn neither_census_is_empty() {
 
 #[test]
 fn a_reintroduced_literal_floor_reddens_the_census() {
-    let common = repo_text("kernel/src/syscall/memory_common.rs");
+    let common = repo_text("kernel/src/syscall/mmap_placement.rs");
     let mutated = common.replace("crate::memory::vma::MMAP_REGION_START", "0x1000_0000");
     assert_ne!(mutated, common);
     assert!(!shared_descent_refuses_below_floor(&mutated));
@@ -506,7 +507,7 @@ pub fn sys_mmap(addr: u64, length: u64) -> SyscallResult {
 
 #[test]
 fn a_deleted_floor_check_reddens_the_census() {
-    let common = repo_text("kernel/src/syscall/memory_common.rs");
+    let common = repo_text("kernel/src/syscall/mmap_placement.rs");
     let mutated = common.replace("return None;", "return Some(start);");
     assert_ne!(mutated, common);
     assert!(!shared_descent_refuses_below_floor(&mutated));

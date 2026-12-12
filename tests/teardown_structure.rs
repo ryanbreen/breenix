@@ -20,6 +20,12 @@ fn repo_text(relative: &str) -> String {
         .unwrap_or_else(|_| panic!("read repository file {relative}"))
 }
 
+/// `process_task.rs` followed by `reclaim_queue.rs`, the child module that
+/// holds the reclaim queues' publisher, enqueue and unpark sweep.
+fn process_task_and_reclaim_queue() -> String {
+    repo_text("kernel/src/task/process_task.rs") + "\n" + &repo_text("kernel/src/task/reclaim_queue.rs")
+}
+
 /// Parse a `const NAME: u64 = 1_234;`-shaped declaration's numeric value out
 /// of source text. #522 C5 fix pass (V-6): a prior ratchet asserted a
 /// relationship between two `u64` literals bound directly in the TEST body
@@ -11167,7 +11173,10 @@ fn phase_one_retirement_fence_and_lock_domains_are_structural() {
     assert!(park.contains("let snapshot_at_park = scheduler::RetirementSnapshot::capture();"));
     assert!(park.contains("let fence_at_park = snapshot_at_park.as_fence();"));
     assert!(!park.contains("reclaim.after_epoch"));
-    let unpark = function_body(process, "unpark_sweep_with_snapshot");
+    let unpark = function_body(
+        source(&sources, "kernel/src/task/reclaim_queue.rs"),
+        "unpark_sweep_with_snapshot",
+    );
     // The sweep holds only the parked queue, and hands each ended park to the
     // pending queue's publisher after that hold (#3385 review).
     assert!(!unpark.contains("PENDING_PROCESS_RECLAIMS"));
@@ -14501,16 +14510,14 @@ fn validate_nonowning_reclaim_queue_acquisitions(process_task: &str) -> Result<(
 #[test]
 fn nonowning_reclaim_queue_paths_are_bounded_and_fail_closed() {
     assert_eq!(
-        validate_nonowning_reclaim_queue_acquisitions(&repo_text(
-            "kernel/src/task/process_task.rs"
-        )),
+        validate_nonowning_reclaim_queue_acquisitions(&process_task_and_reclaim_queue()),
         Ok(())
     );
 }
 
 #[test]
 fn reclaim_queue_validator_rejects_contention_abandonment() {
-    let process_task = repo_text("kernel/src/task/process_task.rs");
+    let process_task = process_task_and_reclaim_queue();
     let mutate = |from: &str, to: &str| {
         let mutated = process_task.replacen(from, to, 1);
         assert_ne!(mutated, process_task, "mutation anchor: {from}");
@@ -16359,7 +16366,8 @@ fn p6a_retire_arm_stays_outside_masked_and_queue_held_windows() {
         abandon.contains("retire_row") && abandon.contains("drop(evicted);"),
         "the abandon-path settle must use the retire arm and drop the row outside PM"
     );
-    let push = function_body(&process_task, "push_pending_or_abandon");
+    let reclaim_queue = repo_text("kernel/src/task/reclaim_queue.rs");
+    let push = function_body(&reclaim_queue, "push_pending_or_abandon");
     assert!(
         push.contains("RECLAIM_ABANDONED_UNQUEUED") && push.contains("settle_abandoned_retirement"),
         "an abandoned reclaim must be counted and must settle its row"

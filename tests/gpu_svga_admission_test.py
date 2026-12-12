@@ -6,6 +6,8 @@ import re
 import subprocess
 import tempfile
 
+from gpu_core_source import gpu_core_source
+
 
 ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT / "kernel/src/gpu"
@@ -13,7 +15,7 @@ HOST = ROOT / "tools/gpu-host-tests"
 
 
 def method(file, signature):
-    source = (GPU / file).read_text()
+    source = gpu_core_source() if file == "mod.rs" else (GPU / file).read_text()
     start = source.index(signature)
     end = source.index("\n    }", start) + len("\n    }")
     return source[start:end]

@@ -10,13 +10,14 @@ import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
+from gpu_core_source import gpu_core_source, progress_module
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class IconsAdmission(unittest.TestCase):
     def test_one_admission_per_step_across_the_measured_icon_prefix(self):
-        core = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
+        core = gpu_core_source()
         submit = item(core, 'fn submit_stream(')
         start = submit.index('    let mut waited = false;')
         end = submit.index('    #[cfg(target_arch = "x86_64")]\n    { drop(phase.take());', start)
@@ -165,6 +166,7 @@ fn main(){
 }
 '''.replace('// WAIT', wait).replace('// NATIVE_PAUSE',item((ROOT/'kernel/src/gpu/arch.rs').read_text(),'pub(super) fn poll_pause(')).replace('// ADMISSION', admission).replace('// CALLER', caller).replace('// RESERVE_FENCE', reserve_fence).replace(
             'ROWS', str(ROOT/'kernel/src/gpu/rows.rs'))
+        fixture += progress_module('    type Rows<K, V> = BTreeMap<K, V>;\n    type Res = Resource;')
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='gt710-icons-admission-') as directory:
             folder = Path(directory)

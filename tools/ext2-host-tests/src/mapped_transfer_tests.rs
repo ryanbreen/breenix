@@ -6,7 +6,7 @@
 use crate::block::{BlockDevice, BlockError};
 use crate::ext2::mapped_io::{DataFile, PinnedDevice, MOUNT};
 use crate::ext2::*;
-use crate::file_map_host::MapState;
+use crate::ext2::mapped_io::file_map_host::MapState;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
