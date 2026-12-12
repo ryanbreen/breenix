@@ -11557,6 +11557,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             if state.write_join.is_empty() {
                 state.write_join = Vec::new();
             }
+            // A closed file's NodeState stays until a later pass prunes it:
+            // the close finds its pages dirty, and the refresh after the
+            // second checkpoint prunes it. Its Weak<VNode> keeps the closed
+            // VNode's allocation. Prune each entry `prune_node` finds unused.
+            let mut next = Some(0);
+            while let Some(ino) = next.and_then(|from| state.nodes.range(from..).next().map(|(&ino, _)| ino)) {
+                preemption_point();
+                state.prune_node(ino);
+                next = ino.checked_add(1);
+            }
             // The NodeState map keeps spare chunks for later inserts, which
             // allocate again (fallibly) once they are gone.
             state.nodes.release_spare();
