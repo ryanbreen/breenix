@@ -165,9 +165,9 @@ pub struct Arena<T: Copy> {
     held_spans: *mut Span<T>,
     /// The spans' marked pages: mapped by `recommit` and not held since.
     marked: usize,
-    /// The slack and mapped pages at the last reading release
-    /// (`note_reading`), which `reading_keep` holds the next one to.
-    reading: Option<(usize, usize)>,
+    /// The slack at the last reading release (`note_reading`), which
+    /// `reading_keep` holds the next one to.
+    reading: Option<usize>,
     /// The `heap_index` class heads the allocations visited since the last
     /// `take_walk`, for the heap's suite-case counts.
     walk: u32,
@@ -349,31 +349,31 @@ impl<T: Copy> Arena<T> {
         self.spans * (SPAN_BYTES / PAGE_BYTES) - self.block_bytes().div_ceil(PAGE_BYTES)
     }
 
-    /// The spans' pages less those their held runs keep unmapped.
-    pub fn mapped_pages(&self) -> usize {
-        self.spans * SPAN_PAGES - self.held_pages
-    }
-
     /// The slack a reading release purges this arena down to (`purge`'s
-    /// `keep`), at most `most`. An arena that maps more pages than at its
-    /// last reading release (`note_reading`) gives back whole free pages,
-    /// as many as it mapped since, until its slack is what it was then:
-    /// pages it mapped since and no longer needs, wherever they sit, as
-    /// `recommit`'s marks give back a held run's. A span that empties and
-    /// is given back takes its held runs with it, so a span mapped in its
-    /// place maps those pages whole again (breengel on the R240 at
-    /// 0d14d4630: arena 3's held pages 293 to 279 with the same live bytes
-    /// and no mark left, slack 498 to 512, 14 pages counted). With no
-    /// growth, or no reading yet, the arena keeps up to `most`, as before.
+    /// `keep`), at most `most`: the slack it had at its last reading
+    /// release (`note_reading`), so the whole free pages its slack gained
+    /// since go back, whether the arena mapped them since or its blocks
+    /// were freed inside spans it already held. Pages it mapped since and
+    /// no longer needs go back wherever they sit, as `recommit`'s marks give
+    /// back a held run's; a span that empties and is given back takes its
+    /// held runs with it, so a span mapped in its place maps those pages
+    /// whole again (breengel on the R240 at 0d14d4630: arena 3's held pages
+    /// 293 to 279 with the same live bytes and no mark left, slack 498 to
+    /// 512, 14 pages counted). Blocks freed inside a span that stays give
+    /// back their whole pages too: kept mapped under a span of slack, they
+    /// moved no free page, while live blocks another arena placed in slack
+    /// it already mapped count page for page, so a block moved between
+    /// arenas counted as a leak (boot 20261211T225032Z-metal: signals 123
+    /// pages counted with 40 more pages free, time 141 with 32 fewer). With
+    /// no reading yet, the arena keeps up to `most`.
     pub fn reading_keep(&self, most: usize) -> usize {
-        let Some((slack, mapped)) = self.reading else { return most };        let grown = self.mapped_pages().saturating_sub(mapped);
-        most.min(slack.max(self.slack_pages().saturating_sub(grown)))
+        self.reading.map_or(most, |slack| most.min(slack))
     }
 
-    /// Record this arena's slack and mapped pages after a complete reading
-    /// release, for the next one's `reading_keep`.
+    /// Record this arena's slack after a complete reading release, for the
+    /// next one's `reading_keep`.
     pub fn note_reading(&mut self) {
-        self.reading = Some((self.slack_pages(), self.mapped_pages()));
+        self.reading = Some(self.slack_pages());
     }
 
     /// The class heads visited since the last call, and start again at 0.

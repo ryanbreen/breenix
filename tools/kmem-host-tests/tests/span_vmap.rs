@@ -1437,10 +1437,9 @@ fn span_alloc_recommitting(world: &World, arena: &mut SpanArena, layout: Layout,
 const READING_SLACK: usize = 512;
 
 /// A suite's reading release as `large.rs` runs it on one arena: the kept
-/// empty span goes, then the free pages past one span's slack inside the
-/// spans that stay, and those the arena mapped since its last reading
-/// release past the slack it had then (`reading_keep`), then the window's
-/// flush. Returns the arena's stamp: its spans, slack and mapped pages.
+/// empty span goes, then the whole free pages past the slack the arena had
+/// at its last reading release, at most one span's (`reading_keep`), then
+/// the window's flush. Returns the arena's stamp: its spans, slack and mapped pages.
 fn reading_release(world: &World, arena: &mut SpanArena) -> Stamp {
     assert!(arena.release_retained(|span| {
         world.unmap_span(span);
@@ -1521,7 +1520,8 @@ fn free_all(arena: &mut SpanArena, blocks: &[(NonNull<u8>, usize)], world: &Worl
 /// arena's slack passes a span, as here, the verdict's own arithmetic
 /// (`counted`) over both arenas counts the live pages the suite gained,
 /// not the screen that moved. A stale arena left under a span of slack
-/// keeps those pages mapped, and the verdict counts the moved screen.
+/// gives the freed screen's whole pages back too, down to the slack it had
+/// at its last reading (`blocks_moved_between_arenas_under_a_span_of_slack_count_no_pages`).
 #[test]
 fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     let world = World::new(WindowId::Span, 304, 24 * 512);
@@ -1583,6 +1583,60 @@ fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     assert_eq!(world.frames_held(), 0, "a frame of a purged or given-back span was not offered back");
 }
 
+/// R240 boot 20261211T225032Z-metal, signals and time after toolchain:
+/// long-lived blocks a suite frees in one arena and allocates in another,
+/// each arena under a span of slack. The freeing arena kept its freed pages
+/// mapped (its slack stayed under a span), so the free count did not rise,
+/// while the other arena's live bytes filled slack it already mapped, which
+/// the verdict counts page for page: signals counted 123 pages and time 141
+/// with free pages risen by 40 and fallen by 32. A reading release now
+/// gives back the pages an arena freed since its last reading, down to the
+/// slack it had then, so the verdict counts the live pages the suite
+/// gained, here 0.
+/// claim-lint:ok: the assertions below, and the R240 boot 20261211T225032Z-metal memory records (signals 123, time 141 counted).
+#[test]
+fn blocks_moved_between_arenas_under_a_span_of_slack_count_no_pages() {
+    let world = World::new(WindowId::Span, 304, 24 * 512);
+    let mut taking = SpanArena::new(0);
+    let mut giving = SpanArena::new(1);
+    let mut mapped = 0;
+    let block = Layout::from_size_align(40 << 10, 8).unwrap();
+    let live = |a: &SpanArena, b: &SpanArena| (a.used_bytes() + b.used_bytes()).div_ceil(PAGE as usize) as i64;
+    // Each arena holds 30 blocks of 10 pages in one span: about 210 pages of slack.
+    let mut held = |arena: &mut SpanArena| (0..30)
+        .map(|_| (span_alloc(&world, arena, block, &mut mapped), block.size()))
+        .collect::<Vec<_>>();
+    let taken = held(&mut taking);
+    let given = held(&mut giving);
+    let before = [reading_release(&world, &mut taking), reading_release(&world, &mut giving)];
+    assert!(before.iter().all(|stamp| stamp.spans == 1 && stamp.slack > 100 && stamp.slack < READING_SLACK),
+        "the fixture needs one span under a span of slack in each arena: {before:?}");
+    let live_before = live(&taking, &giving);
+
+    // The suite frees ten of one arena's blocks and allocates ten in the other.
+    free_all(&mut giving, &given[..10], &world);
+    let moved: Vec<_> = (0..10).map(|_| (span_alloc_recommitting(&world, &mut taking, block, &mut mapped), block.size())).collect();
+    let after = [reading_release(&world, &mut taking), reading_release(&world, &mut giving)];
+    let gained = live(&taking, &giving) - live_before;
+    assert_eq!(after[0].spans, 1, "the moved blocks needed a new span in the taking arena");
+
+    let total: i64 = before.iter().zip(&after).map(|(&b, &a)| {
+        let (pages, problem) = counted(b, a);
+        assert!(!problem, "an arena's slack grew by more than a span: {b:?} to {a:?}");
+        pages
+    }).sum();
+    assert!(total <= gained + 4, "the verdict counts {total} pages for {gained} live pages gained");
+    let mapped_pages = |arena: &SpanArena| arena.spans() * 512 - arena.held_pages();
+    assert_eq!(world.frames_held(), mapped_pages(&taking) + mapped_pages(&giving));
+
+    free_all(&mut taking, &taken, &world);
+    free_all(&mut taking, &moved, &world);
+    free_all(&mut giving, &given[10..], &world);
+    reading_release(&world, &mut taking);
+    reading_release(&world, &mut giving);
+    assert_eq!(world.frames_held(), 0, "a frame of a purged or given-back span was not offered back");
+}
+
 /// The R240 boot of the first version of this change (20261210T232412Z):
 /// a reading needs the free count to hold still across releases, and each
 /// release moved it by one frame, because a recommit mapped part of a held
@@ -1624,14 +1678,16 @@ fn readings_hold_still_when_transients_map_held_runs_between_them() {
     assert_eq!((arena.spans(), world.frames_held()), (0, 0));
 }
 
-/// The ARM64 QEMU boot of the first version of this change: an arena whose
-/// slack is at most one span keeps its pages mapped across a reading
-/// release, so where its blocks sit in its spans moves no frame and the
-/// verdict counts its live bytes alone, as before the purge. Purging such an
-/// arena too counted its fragmentation (slack 7 to 21 pages with the same
-/// span and fewer live bytes).
+/// The ARM64 QEMU boot of the first version of this change: a purge down to
+/// no slack put an arena's fragmentation in the free count (slack 7 to 21
+/// pages with the same span and fewer live bytes), so a reading release
+/// keeps the slack an arena had at its last reading, its reserve, and gives
+/// back only the whole free pages its slack gained since. Blocks freed
+/// between readings, in scattered holes, then count no pages, and blocks
+/// allocated into those holes again count no fragmentation: the reserve
+/// the arena kept still serves them.
 #[test]
-fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
+fn an_arena_within_one_span_of_slack_counts_its_live_bytes_alone() {
     let world = World::new(WindowId::Span, 304, 8 * 512);
     let mut arena = SpanArena::new(0);
     let mut mapped = 0;
@@ -1645,11 +1701,23 @@ fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
     let freed: Vec<_> = freed.into_iter().map(|(_, &block)| block).collect();
     free_all(&mut arena, &freed, &world);
     let after = reading_release(&world, &mut arena);
-    assert_eq!((after.spans, after.mapped, arena.held_pages()), (before.spans, before.mapped, 0));
+    assert_eq!(after.spans, before.spans);
+    assert!(after.mapped <= before.mapped, "a reading release mapped pages: {before:?} to {after:?}");
     let (pages, problem) = counted(before, after);
     assert!(!problem && pages <= 0, "the verdict counts {pages} pages for blocks freed");
+    // The same blocks again, as a churning suite allocates them: its live
+    // bytes are back where they were, and the verdict counts no more.
+    let again: Vec<_> = (0..freed.len())
+        .map(|_| (span_alloc_recommitting(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    let refilled = reading_release(&world, &mut arena);
+    assert_eq!(refilled.spans, before.spans);
+    let (pages, problem) = counted(before, refilled);
+    assert!(!problem && pages <= 1, "the verdict counts {pages} pages for the same live bytes");
     let kept: Vec<_> = kept.into_iter().map(|(_, &block)| block).collect();
     free_all(&mut arena, &kept, &world);
+    free_all(&mut arena, &again, &world);
+    reading_release(&world, &mut arena);
+    assert_eq!(world.frames_held(), 0, "a frame of a purged or given-back span was not offered back");
 }
 
 /// Sweep 1 at 3b3cd6554 on the R240: ui-testing counted 360 pages against 48,
