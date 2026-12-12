@@ -72,7 +72,8 @@
 //!   with positive credit capped at each frame owner's net growth. Worker
 //!   credits are in whole kernel stacks.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
-//!   (each arena's slack growth, at most the span pages it newly mapped) and
+//!   (the arenas' summed slack growth, at most the span pages each newly
+//!   mapped, summed) and
 //!   the slab and cache residency credits, is at most
 //!   [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no arena's slack grew by more than
 //!   [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So live span and slab bytes count
@@ -658,24 +659,32 @@ pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
     (!grown.is_empty()).then(|| grown.join("; "))
 }
 
-/// The pages the span arenas' slack takes off the free count's shortfall:
-/// per arena, its slack growth, but no more than the span pages it newly
-/// mapped. A fresh span's unused pages are what the free count lost to
-/// mapping it whole, so they come off; blocks freed inside a span that
+/// The pages the span arenas' slack takes off the free count's shortfall,
+/// one aggregate credit as the slab classes' is ([`slab_credit`]): the
+/// arenas' summed slack growth, but no more than the span pages they newly
+/// mapped, summed. A fresh span's unused pages are what the free count lost
+/// to mapping it whole, so they come off; blocks freed inside a span that
 /// stays mapped give back no frame, so they earn no credit against a leak
 /// the free count saw (the review of e2542277f). A fall in slack, live
-/// bytes filling mapped spans, is credited in full, so it adds. 0 when the
+/// bytes filling mapped spans, is credited in full, so it adds. Summed, a
+/// block a suite frees in one arena and allocates in another's mapped slack
+/// counts no page: per arena, the second arena's fall counted page for page
+/// while the first's growth earned 0 pages (R240 boot
+/// 20261211T225032Z-metal: signals 123 and time 141 pages counted, with 40
+/// more and 32 fewer pages free). Each arena's newly mapped pages are summed
+/// at 0 or above, so a span given back earns the credit it earned per
+/// arena, and the sum is at least the per-arena credits summed. 0 when the
 /// arenas differ between the readings, which fails the verdict anyway.
 fn span_credit(before: &Sample, after: &Sample) -> i64 {
     let (Some(old), Some(new)) = (before.counted("before"), after.counted("after")) else { return 0 };
     if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
         return 0;
     }
-    old.iter().zip(new).map(|(old, new)| {
-        let grown = new.slack as i64 - old.slack as i64;
-        let mapped = (new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64;
-        grown.min(mapped.max(0))
-    }).sum()
+    let (grown, mapped) = old.iter().zip(new).fold((0, 0), |(grown, mapped), (old, new)| (
+        grown + new.slack as i64 - old.slack as i64,
+        mapped + ((new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64).max(0),
+    ));
+    grown.min(mapped)
 }
 
 /// Why the slab classes fail a reading pair: two readings with different
