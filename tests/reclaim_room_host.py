@@ -7,9 +7,9 @@ abandons the receipt, and its page tables leak (E1 plan, E1-13c). The queue's
 room (`ReclaimRoom`, `RECLAIM_ROOM_RESERVED`, `reserve_process_reclaim`) and its
 queueing (`push_pending_or_abandon`, `enqueue_process_reclaim`, and what
 the drain does with a receipt it takes, `taken_from_queue`, where it exists)
-are copied out of
-kernel/src/task/process_task.rs as they are and compiled against a stand-in
-receipt, with an allocator that refuses every allocation while an exit runs.
+live in kernel/src/task/reclaim_queue.rs, which this harness compiles as
+process_task.rs does (`use super::*`) against a stand-in receipt, with an
+allocator that refuses every allocation while an exit runs.
 
 A row is created as the creation paths create one: its room is reserved
 before it is published and kept on the row (`exit_reclaim_room`); its exit's
@@ -33,40 +33,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
-def block(source, marker):
-    """The item that starts at `marker`, through its closing brace."""
-    start = source.index(marker)
-    brace = source.index("{", start)
-    depth, pos = 1, brace + 1
-    while depth:
-        depth += (source[pos] == "{") - (source[pos] == "}")
-        pos += 1
-    return source[start:pos]
-
-
-def function(source, name):
-    return block(source, "fn " + name + "(")
-
-
-source = (ROOT / "kernel/src/task/process_task.rs").read_text()
-
-reserved = re.search(r"static RECLAIM_ROOM_RESERVED:[^;]*;", source).group(0)
-items = [reserved, "pub(crate) " + block(source, "struct ReclaimRoom {"), block(source, "impl ReclaimRoom {"),
-         block(source, "impl Drop for ReclaimRoom {")]
-FNS = ["reserve_process_reclaim", "enqueue_reserved_process_reclaim", "push_pending_or_abandon",
-       "enqueue_process_reclaim", "unpark_sweep_with_snapshot"]
-# Both trees size a queueing with `room_needed`; this tree's drain holds a
-# taken receipt's room again (`taken_from_queue`).
-for name in ["room_needed", "taken_from_queue"]:
-    if "fn " + name + "(" in source:
-        FNS.append(name)
-items += ["pub(crate) " + function(source, name) for name in FNS]
-
-if "fn taken_from_queue(" in source:
-    take = "process_task::taken_from_queue(pending.swap_remove(0))"
-else:
-    take = "pending.swap_remove(0)"
 
 harness = r'''
 #![feature(allocator_api)]
@@ -194,10 +160,31 @@ pub mod task {
         fn settle_abandoned_retirement(_pid: u64) {}
 
         pub(crate) fn held_rooms() -> usize {
-            RECLAIM_ROOM_RESERVED.load(Ordering::Acquire)
+            reclaim_queue::RECLAIM_ROOM_RESERVED.load(Ordering::Acquire)
         }
 
-@@ITEMS@@
+        static RECLAIM_QUEUED_TOTAL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+        static RECLAIM_FIRST_QUEUED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+        #[path = "@@ROOT@@/kernel/src/task/reclaim_queue.rs"]
+        mod reclaim_queue;
+        pub use reclaim_queue::{reserve_process_reclaim, ReclaimRoom};
+        pub(crate) use reclaim_queue::enqueue_process_reclaim;
+        use reclaim_queue::{push_pending_or_abandon, taken_from_queue, unpark_sweep_with_snapshot};
+
+        /// The drain's removal from the queue (`reclaim_drain.rs`), in the queue's hold.
+        pub(crate) fn take_from(pending: &mut alloc::vec::Vec<PendingProcessReclaim>) -> PendingProcessReclaim {
+            taken_from_queue(pending.swap_remove(0))
+        }
+
+        /// A drain's requeue of a receipt whose proof is still blocked.
+        pub(crate) fn requeue(receipt: PendingProcessReclaim) -> bool {
+            push_pending_or_abandon(receipt, None)
+        }
+
+        pub(crate) fn sweep(snapshot: scheduler::RetirementSnapshot, row_epoch: u64) {
+            unpark_sweep_with_snapshot(snapshot, row_epoch);
+        }
     }
 }
 
@@ -227,12 +214,12 @@ fn exit(row: &mut Row) -> bool {
 /// The drain takes the receipt at the head of the queue.
 fn take() -> PendingProcessReclaim {
     let mut pending = process_task::PENDING_PROCESS_RECLAIMS.lock();
-    @@TAKE@@
+    process_task::take_from(&mut pending)
 }
 
 /// A receipt the drain took and could not reclaim yet goes back.
 fn requeue(receipt: PendingProcessReclaim) -> bool {
-    refusing(|| process_task::push_pending_or_abandon(receipt, None))
+    refusing(|| process_task::requeue(receipt))
 }
 
 fn refused() -> usize {
@@ -295,7 +282,7 @@ fn unpark_under_a_refusing_allocator_queues_each_ended_park() {
         process_task::PARKED_PROCESS_RECLAIMS.lock().push(receipt);
     }
     let refused_before = refused();
-    refusing(|| process_task::unpark_sweep_with_snapshot(process_task::scheduler::RetirementSnapshot, 0));
+    refusing(|| process_task::sweep(process_task::scheduler::RetirementSnapshot, 0));
     let parked: Vec<PendingProcessReclaim> = core::mem::take(&mut *process_task::PARKED_PROCESS_RECLAIMS.lock());
     let still: Vec<u64> = parked.iter().map(|receipt| receipt.pid).collect();
     assert_eq!(still.len(), 1, "receipts whose park ended stayed parked: {still:?}");
@@ -313,7 +300,7 @@ fn unpark_under_a_refusing_allocator_queues_each_ended_park() {
 }
 '''
 
-harness = harness.replace("@@ITEMS@@", "\n".join(items)).replace("@@TAKE@@", take)
+harness = harness.replace("@@ROOT@@", str(ROOT))
 
 with tempfile.TemporaryDirectory(prefix="breenix-reclaim-room-") as tmp:
     test = Path(tmp) / "reclaim_room.rs"

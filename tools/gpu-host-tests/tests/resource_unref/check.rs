@@ -5,9 +5,7 @@ use crate::gpu::dma::refuse_frames;
 fn submit_refuses_each_missing_dma_buffer_before_queueing() {
     use crate::gpu::dma::{frame_attempts, refuse_frame_at};
 
-    let build = || -> Option<Request> {
-        submit(Tag::Sync(3), 7, Some(5), WordBuf::new()).into()
-    };
+    let build = || -> Option<Request> { submit(Tag::Sync(3), 7, Some(5), WordBuf::new()).into() };
     refuse_frame_at(0);
     let accepted = build().unwrap();
     let count = frame_attempts();
@@ -36,12 +34,10 @@ fn context_destroy_uses_storage_reserved_before_frame_refusal() {
     assert_eq!(request.segment_count(), 2);
 }
 
-#[test]
-fn resource_unref_retires_backing_with_no_free_frames() {
+fn device() -> Device {
     let queue = Queue::new(32).unwrap();
-    let (desc, avail, used) = (queue.desc_addr(), queue.avail_addr(), queue.used_addr());
     let size = usize::from(queue.size());
-    let mut dev = Device {
+    Device {
         pci: VirtioPciDevice,
         queue,
         inflight: (0..size).map(|_| None).collect(),
@@ -57,7 +53,85 @@ fn resource_unref_retires_backing_with_no_free_frames() {
         },
         irq: Irq::Intx(0),
         isr: 0,
-    };
+    }
+}
+
+#[test]
+fn native_fence_follows_queue_order() {
+    let mut dev = device();
+    let tokens = [Some(44), None, Some(9), Some(88)];
+    for (context, token) in tokens.into_iter().enumerate() {
+        let req = submit(
+            Tag::Sync(context as u64),
+            context as u32,
+            token,
+            WordBuf::new(),
+        )
+        .unwrap();
+        assert!(dev.send(req).is_ok());
+    }
+    let avail = dev.queue.avail_addr();
+    for (position, token) in tokens.into_iter().enumerate() {
+        // The PCI double reads each available-ring head in the order the
+        // renderer sees it. Each head indexes the request retained by send.
+        let head = unsafe { ((avail as *const u16).add(2 + position)).read() } as usize;
+        let request = dev.inflight[head].as_ref().unwrap();
+        let issued = position as u64 + 1;
+        assert_eq!(
+            request.hdr.u64_at(wire::HDR_FENCE),
+            token.map_or(0, |_| issued)
+        );
+        assert_eq!(
+            request.fence, token,
+            "native numbering changed the admission identity"
+        );
+        assert_eq!(dev.made_at[head], issued);
+    }
+    assert_eq!(dev.made(), 4);
+}
+
+#[test]
+fn native_fence_backpressure_keeps_the_request_unchanged() {
+    let mut dev = device();
+    let filler = submit(Tag::Background, 0, None, WordBuf::new()).unwrap();
+    let head = dev.queue.add(filler.segments()).unwrap();
+    while dev.has_room(filler.segment_count()) {
+        dev.queue.add(filler.segments()).unwrap();
+    }
+    let request = submit(Tag::Sync(90), 7, Some(90), WordBuf::new()).unwrap();
+    let request = dev
+        .send(request)
+        .err()
+        .expect("a full queue accepted the request");
+    assert_eq!(dev.made(), 0);
+    assert_eq!(request.hdr.u64_at(wire::HDR_FENCE), 90);
+    assert_eq!(request.fence, Some(90));
+
+    let used = dev.queue.used_addr();
+    // Return the first two-descriptor fixture chain to make space for a retry.
+    unsafe {
+        ((used + 4) as *mut u32).write(u32::from(head));
+        ((used + 8) as *mut u32).write(wire::HDR as u32);
+        ((used + 2) as *mut u16).write(1);
+    }
+    assert_eq!(dev.queue.pop_used(), Ok(Some((head, wire::HDR as u32))));
+    assert!(dev.send(request).is_ok());
+    assert_eq!(dev.made(), 1);
+    let mut sent = dev.inflight.iter().flatten();
+    let accepted = sent.next().unwrap();
+    assert_eq!(accepted.hdr.u64_at(wire::HDR_FENCE), 1);
+    assert_eq!(accepted.fence, Some(90));
+    assert!(sent.next().is_none());
+}
+
+#[test]
+fn resource_unref_retires_backing_with_no_free_frames() {
+    let mut dev = device();
+    let (desc, avail, used) = (
+        dev.queue.desc_addr(),
+        dev.queue.avail_addr(),
+        dev.queue.used_addr(),
+    );
     let id = 73;
     let backing = Arc::new(Pages::new(1).unwrap());
     let pinned = Arc::downgrade(&backing);

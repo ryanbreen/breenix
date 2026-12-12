@@ -13,6 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+from gpu_core_source import gpu_core_source
 
 
 class WindowFronts(unittest.TestCase):
@@ -22,7 +23,7 @@ class WindowFronts(unittest.TestCase):
         window = (ROOT / 'kernel/src/window/mod.rs').read_text()
         present = (ROOT / 'kernel/src/window/present.rs').read_text()
         fixture = (ROOT / 'tests/fixtures/gt710_window_front.rs').read_text()
-        core = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
+        core = gpu_core_source()
         fixture = fixture.replace('// CORE_READ_LIFETIME', '\n'.join(item(core, m) for m in (
             '    fn unhold(', '    fn end_reading(', '    fn sync_ended(')))
         releases = item(core, 'fn release_other(')

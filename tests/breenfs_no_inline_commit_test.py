@@ -20,8 +20,13 @@ WRITER_PATH = ('write', 'write_part', 'write_parts', 'admit_data', 'admit', 'awa
 COMMITS = re.compile(r'\b(commit_generation(_up_to)?|commit_due)\s*\(')
 
 
+def read_source():
+    """vfs.rs and the admission methods it includes from vfs_admission.rs."""
+    return SOURCE.read_text() + '\n' + SOURCE.with_name('vfs_admission.rs').read_text()
+
+
 def method(source, name):
-    start = source.index(f'    fn {name}(')
+    start = re.search(rf'    (?:pub\(super\) )?fn {name}\(', source).start()
     brace = source.index('{', source.index(')', start))
     depth, end = 1, brace + 1
     while depth:
@@ -53,14 +58,14 @@ def kernel_lines(body):
 
 class NoInlineCommit(unittest.TestCase):
     def test_the_writer_path_never_commits(self):
-        source = SOURCE.read_text()
+        source = read_source()
         for name in WRITER_PATH:
             body = kernel_lines(method(source, name))
             calls = [match.group(0) for match in COMMITS.finditer(body)]
             self.assertEqual(calls, [], f'{name} commits in the kernel build: {calls}')
 
     def test_admission_publishes_only_on_the_worker(self):
-        body = kernel_lines(method(SOURCE.read_text(), 'admit'))
+        body = kernel_lines(method(read_source(), 'admit'))
         self.assertIn('let worker = self.is_worker();', body)
         calls = [line.strip() for line in body.split('\n') if 'worker_publish(' in line]
         self.assertEqual(calls, ['if self.worker_publish(cost)? {'])

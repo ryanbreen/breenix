@@ -39,7 +39,8 @@ fn production_completion_observes_pending_sigkill() {
                  "uncollected_sigkill_interrupts_before_sleep",
                  "sigkill_between_preemption_release_and_block_interrupts",
                  "sigkill_after_block_interrupts_and_retires_waiter",
-                 "sigterm_does_not_interrupt_a_killable_completion"] {
+                 "sigterm_does_not_interrupt_a_killable_completion",
+                 "observed_uninterruptible_wait_records_its_boundaries_without_deciding"] {
         let run = Command::new(&binary).args(["--exact", case]).output().unwrap();
         assert!(run.status.success(), "{case}: {}{}",
             String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));

@@ -748,7 +748,8 @@ fn a_fatal_exec_hands_its_reclaim_room_to_the_exit() {
     let handlers = code("kernel/src/syscall/handlers.rs");
     let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
     let exec = code("kernel/src/syscall/exec.rs");
-    let reclaim = code("kernel/src/task/process_task.rs");
+    // The reclaim queue's enqueue lives in process_task.rs's child module.
+    let reclaim = code("kernel/src/task/process_task.rs") + "\n" + &code("kernel/src/task/reclaim_queue.rs");
     let mut failures = Vec::new();
     for (label, body, arms) in [
         ("x86 sys_execv_with_frame", flat(function(&handlers, "sys_execv_with_frame")), 2),

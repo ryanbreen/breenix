@@ -30,6 +30,7 @@ struct Device {
     issued_after_receipt: bool,
     timeouts: usize,
     recovered: usize,
+    revalidations: usize,
     notices: Vec<String>,
 }
 
@@ -70,7 +71,7 @@ thread_local! {
         force_timeout: false, interrupts_enabled: false, reset_started: None,
         reset_finished: false, counter: 0,
         hba_is: 0, irr: false, isr: false, step: 0, events: Vec::new(),
-        receipts: Vec::new(), issued_after_receipt: false, timeouts: 0, recovered: 0,
+        receipts: Vec::new(), issued_after_receipt: false, timeouts: 0, recovered: 0, revalidations: 0,
         notices: Vec::new(),
     }) };
 }
@@ -160,14 +161,12 @@ impl Completion {
     }
 }
 
-struct CmdToken {
-    port: usize,
-    cmd_num: u32,
-    dma_index: usize,
-    expected_bytes: u32,
-    has_irq: bool,
-    scheduler_running: bool,
-    polled: bool,
+// CmdToken and WaitBy are the driver's own (driver.rs).
+/// The recovery path's post-reset IDENTIFY revalidation (`revalidate_after_reset`)
+/// issues a command through the controller; the model's port keeps its disk.
+fn revalidate_after_reset(_: u64, _: usize) -> Result<(), &'static str> {
+    MODEL.with_borrow_mut(|device| device.revalidations += 1);
+    Ok(())
 }
 enum WaitStage {}
 enum EventKind { IsrEntry, ReceiptDeferred, ReceiptRecorded, Timeout }
@@ -270,7 +269,7 @@ fn reset() {
         force_timeout: false, interrupts_enabled: false, reset_started: None,
         reset_finished: false, counter: 0,
         hba_is: 0, irr: false, isr: false, step: 0, events: Vec::new(),
-            receipts: Vec::new(), issued_after_receipt: false, timeouts: 0, recovered: 0,
+            receipts: Vec::new(), issued_after_receipt: false, timeouts: 0, recovered: 0, revalidations: 0,
             notices: Vec::new(),
         };
     });
@@ -356,7 +355,7 @@ fn same_vector_can_be_pending_before_previous_eoi() {
 fn wait_for_first() -> Result<(), &'static str> {
     wait_cmd_slot0(CmdToken {
         port: 0, cmd_num: FIRST, dma_index: 0, expected_bytes: 512,
-        has_irq: true, scheduler_running: true, polled: false,
+        has_irq: true, wait_by: WaitBy::Interrupt,
     })
 }
 

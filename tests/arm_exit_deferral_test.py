@@ -1,4 +1,4 @@
-"""A dead ARM address space must not be walked before publishing its zombie."""
+"""A dead address space must not be walked before publishing its zombie."""
 from pathlib import Path
 import unittest
 
@@ -8,64 +8,52 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ArmExitDeferral(unittest.TestCase):
-    def test_exit_hands_large_unmapped_root_to_bounded_reclaimer(self):
-        self.check_exit_receipt('aarch64', 'x86_64')
-
-    def test_x86_repeat_exit_does_not_issue_another_retirement_receipt(self):
-        self.check_exit_receipt('x86_64', 'aarch64')
-
-    def check_exit_receipt(self, arch, other_arch):
+    def test_exit_hook_takes_its_receipt_from_the_choice(self):
         source = (ROOT / 'kernel/src/task/process_task.rs').read_text()
-        start = source.index('                    let retirement_receipt: Option<')
-        end = source.index('                    // Keep termination after release/deferral.', start)
-        branch = source[start:end].replace(
-            f'#[cfg(target_arch = "{arch}")]', '#[cfg(all())]'
-        ).replace(f'#[cfg(target_arch = "{other_arch}")]', '#[cfg(any())]')
+        self.assertIn('#[cfg(target_arch = "aarch64")]\n                    let tables_only = true;', source)
+        self.assertIn('#[cfg(target_arch = "x86_64")]\n                    let tables_only = own_space_taken;', source)
+        self.assertIn('exit_receipt::exit_reclaim(process, already_terminated, deferred_release, tables_only)', source)
+
+    def test_exit_hands_large_unmapped_root_to_bounded_reclaimer(self):
         run_rust(self, r'''
-use std::sync::atomic::{AtomicUsize, Ordering};
-static WALKED: AtomicUsize = AtomicUsize::new(0);
-struct Process { live_root: bool, pages: usize, receipts: usize }
+#[path = "@ROOT@/kernel/src/task/exit_receipt.rs"]
+mod exit_receipt;
+use exit_receipt::{exit_reclaim, ExitTables};
+struct Process { pages: usize, receipts: usize }
 struct Pending { pages: usize }
-mod process {
-    pub struct RetirementReceipt(pub super::Pending);
-    impl RetirementReceipt {
-        pub fn from_reclaim(pending: super::Pending) -> Self { Self(pending) }
+impl ExitTables for Process {
+    type Pending = Pending;
+    fn defer_remaining_tables(&mut self) -> Option<Pending> {
+        (self.pages != 0).then(|| self.defer_process_resources())
+    }
+    fn defer_process_resources(&mut self) -> Pending {
+        self.receipts += 1;
+        Pending { pages: std::mem::take(&mut self.pages) }
     }
 }
-fn defer_process_resources(process: &mut Process) -> Pending {
-    process.receipts += 1;
-    Pending { pages: std::mem::take(&mut process.pages) }
-}
-fn defer_remaining_tables(process: &mut Process) -> Option<Pending> {
-    (process.pages != 0).then(|| defer_process_resources(process))
-}
-fn defer_live_process_resources(process: &mut Process) -> Option<Pending> {
-    process.live_root.then(|| defer_process_resources(process))
-}
-fn release_process_leaves(process: &mut Process) {
-    WALKED.fetch_add(process.pages, Ordering::Relaxed);
-}
-fn exit(process: &mut Process, already_terminated: bool, deferred_release: bool)
-    -> Option<process::RetirementReceipt> {
-    @BRANCH@
-    retirement_receipt
-}
 #[test]
-fn zombie_publication_does_not_wait_for_leaf_release() {
-    // Keep historical helpers type-checked when the production branch stops using them.
-    let _ = (defer_live_process_resources, release_process_leaves);
-    for live_root in [false, true] {
-        let mut process = Process { live_root, pages: 32768, receipts: 0 };
-        let pending = exit(&mut process, false, false).expect("lost retirement receipt").0;
-        assert_eq!(WALKED.load(Ordering::Relaxed), 0,
-            "exit walked mapped leaves before its row became waitable");
+fn zombie_publication_hands_every_leaf_to_one_receipt() {
+    // ARM64 passes true; x86_64 passes whether Phase 0 took the row's own space.
+    for tables_only in [true, false] {
+        let mut process = Process { pages: 32768, receipts: 0 };
+        let pending = exit_reclaim(&mut process, false, false, tables_only)
+            .expect("lost retirement receipt");
         assert_eq!((process.pages, process.receipts, pending.pages), (0, 1, 32768),
             "receipt must retain the leaf custody for the existing bounded drain");
-        assert!(exit(&mut process, true, false).is_none(), "repeat exit issued another receipt");
+        assert!(exit_reclaim(&mut process, true, false, tables_only).is_none(),
+            "repeat exit issued another receipt");
         assert_eq!(process.receipts, 1);
     }
 }
-'''.replace('@BRANCH@', branch))
+#[test]
+fn a_deferred_release_still_gets_its_receipt() {
+    for tables_only in [true, false] {
+        let mut process = Process { pages: 7, receipts: 0 };
+        let pending = exit_reclaim(&mut process, true, true, tables_only).expect("lost deferred receipt");
+        assert_eq!((process.receipts, pending.pages), (1, 7));
+    }
+}
+'''.replace('@ROOT@', str(ROOT)))
 
 
 if __name__ == '__main__':

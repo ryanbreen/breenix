@@ -79,6 +79,9 @@ pub mod userptr {
     use write as breenix_uaccess_copy;
     #[cfg(target_arch = "aarch64")]
     use write as breenix_uaccess_write;
+    #[cfg(target_arch = "aarch64")]
+    use write as breenix_uaccess_write_mops;
+    // MOPS_STANDIN
 
     // CHECKED_COPY
 }
@@ -92,6 +95,12 @@ WRITE_COPY = (
     "pub fn write_user_prefix(",
     "pub fn copy_to_user<",
 )
+
+
+# userptr.rs picks the FEAT_MOPS routine by `use_mops`; the host's simulated
+# routine stands in for both, so either choice copies the same bytes.
+MOPS_STANDIN = """#[cfg(target_arch = "aarch64")]
+    fn use_mops(_len: usize) -> bool { false }"""
 
 
 def checked_copy(functions):
@@ -153,7 +162,7 @@ fn sigpending_output_respects_mapping() {
     assert_eq!(return_pending(kernel_addr, 0x400), SyscallResult::Err(14));
 }
 """
-        fixture = fixture.replace("// CHECKED_COPY", checked_copy(WRITE_COPY))
+        fixture = fixture.replace("// CHECKED_COPY", checked_copy(WRITE_COPY)).replace("// MOPS_STANDIN", MOPS_STANDIN)
         fixture = fixture.replace("// SIGNAL_TAIL", tail)
         run_test(fixture, "sigpending_output_respects_mapping")
 
@@ -204,7 +213,7 @@ fn cow_stats_checks_all_output_bytes() {
 """
         # Keep the production handler and ABI struct intact. The test supplies
         # only the counters and the simulated user-copy backend.
-        fixture = fixture.replace("// CHECKED_COPY", checked_copy(WRITE_COPY))
+        fixture = fixture.replace("// CHECKED_COPY", checked_copy(WRITE_COPY)).replace("// MOPS_STANDIN", MOPS_STANDIN)
         fixture = fixture.replace("// COW_STATS", types + "\n" + handler)
         run_test(fixture, "cow_stats_checks_all_output_bytes")
 
@@ -244,6 +253,16 @@ mod audio {
     // AUDIO_WRITE
 }
 
+mod errno {
+    pub const EFAULT: i32 = 14;
+    pub const ENOMEM: i32 = 12;
+}
+
+mod handlers {
+    use alloc::vec::Vec;
+    // COPY_FROM_USER
+}
+
 pub mod userptr {
     use crate::memory::layout::mapped_prefix;
 
@@ -259,6 +278,9 @@ pub mod userptr {
     use read as breenix_uaccess_copy;
     #[cfg(target_arch = "aarch64")]
     use read as breenix_uaccess_read;
+    #[cfg(target_arch = "aarch64")]
+    use read as breenix_uaccess_read_mops;
+    // MOPS_STANDIN
 
     // CHECKED_COPY
 }
@@ -314,6 +336,9 @@ fn audio_short_write_checks_only_the_pcm_prefix() {
         imports = source[source.index("use ") : source.index("/// sys_audio_init")]
         fixture = fixture.replace("// AUDIO_WRITE", imports + handler)
         fixture = fixture.replace("// CHECKED_COPY", checked_copy(("pub fn read_user_bytes(",)))
+        fixture = fixture.replace("// COPY_FROM_USER",
+                                  item((SYSCALL / "handlers.rs").read_text(), "pub(super) fn copy_from_user("))
+        fixture = fixture.replace("// MOPS_STANDIN", MOPS_STANDIN)
         run_test(fixture)
 
 

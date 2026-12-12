@@ -10,25 +10,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DmaOwner(unittest.TestCase):
     def test_live_owner_follows_the_allocation(self):
-        source = (ROOT / 'kernel/src/gpu/dma_owner.rs').read_text()
-        report = (ROOT / 'kernel/src/fs/procfs/report.rs').read_text()
         harness = r'''
 #![feature(allocator_api)]
 extern crate alloc;
-extern crate self as spin;
-pub struct Mutex<T>(std::sync::Mutex<T>);
-impl<T> Mutex<T> {
- pub const fn new(v:T)->Self {Self(std::sync::Mutex::new(v))}
- pub fn lock(&self)->std::sync::MutexGuard<'_,T>{self.0.lock().unwrap()}
+mod irq_safe_mutex {
+    pub struct IrqSafeMutex<T>(std::sync::Mutex<T>);
+    impl<T> IrqSafeMutex<T> {
+        pub const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+    }
 }
-mod irq_safe_mutex { pub use crate::Mutex as IrqSafeMutex; }
-mod fs { pub mod procfs { #[allow(dead_code)] pub mod report { REPORT } } }
-mod owner { SOURCE }
+mod fs { pub mod procfs {
+ #[path = "@ROOT@/kernel/src/fs/procfs/report.rs"]
+ #[allow(dead_code)] // Drive the report's scratch interface only.
+ pub mod report;
+} }
+#[path = "@ROOT@/kernel/src/gpu/dma_owner.rs"]
+mod owner;
 // The frames report's gpu-dma rows, written as the kernel writes them: into a
 // frames slot's scratch room (fs/procfs/report.rs).
 mod owner_census {
  pub fn census()->String{
-  let mut room=vec![0u8;crate::fs::procfs::report::FRAMES_SCRATCH];
+  let mut room=vec![std::mem::MaybeUninit::uninit();crate::fs::procfs::report::FRAMES_SCRATCH];
   let mut text=String::new();
   crate::owner::write_census(&mut text,&mut crate::fs::procfs::report::Scratch::new(&mut room)).unwrap();
   text
@@ -66,7 +69,7 @@ fn main() {
  drop(live);
  assert!(owner::census().contains("pages=0 allocations=0"));
 }
-'''.replace('REPORT', report).replace('SOURCE', source)
+'''.replace('@ROOT@', str(ROOT))
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)

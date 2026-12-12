@@ -1,6 +1,8 @@
 //! Native timings and physical DMA objects are encoded independently of POST.
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/edid.rs"] mod edid;
+// The complete module is included; try_clone_scripts is driven by gpu-host-tests.
+#[allow(dead_code)]
 #[path = "../kernel/src/gpu/gk208/modeset.rs"] pub mod modeset;
 use edid::Timing;
 fn preferred() -> Timing {

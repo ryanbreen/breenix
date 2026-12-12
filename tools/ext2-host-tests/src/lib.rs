@@ -57,3 +57,5 @@ mod namespace;
 #[cfg(test)]
 #[path = "../../../tests/fixtures/ext2_create_io.rs"]
 mod create_io;
+
+mod mapped_transfer_tests;

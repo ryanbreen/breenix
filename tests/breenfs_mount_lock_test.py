@@ -232,7 +232,7 @@ class MountLockMechanism(unittest.TestCase):
             mount = re.search(r'\bstruct\s+Mount<[^{}]*>\s*\{([^{}]*)\}', source)
             self.assertIsNotNone(mount)
             self.assertRegex(mount[1], state, 'Mount.state must use the sleeping MountLock')
-            self.assertRegex(function(source, 'mount_with'),
+            self.assertRegex(function(source, 'mount_recovered'),
                              r'\bstate\s*:\s*MountLock::new\(MountState\s*\{')
 
         assert_sleeping_state(self.vfs)
@@ -280,14 +280,17 @@ class MountLockMechanism(unittest.TestCase):
         self.assertRegex(self.lock, r'\binner\s*:\s*SleepGuard<\'a,\s*T>\s*,')
 
     def test_x86_can_sleep_does_not_require_interrupts(self):
-        # x86 syscalls run with IF=0; requiring interrupts would make the park
-        # unreachable there (ext2 #728 review finding B1). Under the park
-        # contract an x86 syscall's baseline masks interrupts, and a masked
-        # context is refused only when its baseline does not mask them;
-        # tools/park-host-tests checks the decision over its whole input space.
+        # x86 syscalls ran with IF=0, where requiring interrupts made the park
+        # unreachable (ext2 #728 review finding B1). Since E2.7 (design §4.3,
+        # 2ce6ca5ce) syscalls run with interrupts enabled on both
+        # architectures, so no syscall baseline masks them and a park with
+        # them masked inside a syscall is refused. A masked context is refused
+        # only when its baseline does not mask them; tools/park-host-tests
+        # drives the production classifier over its whole input space.
         park = (ROOT / 'kernel/src/task/park.rs').read_text()
-        self.assertIn('baseline_irqs_masked.store(cfg!(target_arch = "x86_64"), Ordering::Relaxed)',
+        self.assertIn('baseline_irqs_masked.store(false, Ordering::Relaxed)',
                       function(park, 'enter_syscall'))
+        self.assertNotIn('cfg!(target_arch', function(park, 'enter_syscall'))
         core = (ROOT / 'kernel/src/task/park_core.rs').read_text()
         self.assertRegex(function(core, 'classify'),
                          r'if inputs\.irqs_masked && !inputs\.baseline_irqs_masked \{\s*'
