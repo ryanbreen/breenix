@@ -159,14 +159,7 @@ pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u6
     Ok(streams)
 }
 
-struct Frame { context: Option<bgl::Context>, texture: u64, target: u64, display: bool, stage: bool }
-impl Drop for Frame {
-    fn drop(&mut self) {
-        if self.display { let _ = graphics::give_back_display(); }
-        if self.target != 0 { let _ = gpu::resource_destroy(self.target); }
-        if self.texture != 0 { let _ = gpu::resource_destroy(self.texture); }
-    }
-}
+include!("suite_intent_frame.rs");
 
 impl Frame {
     fn present(&mut self, image: libimg::Decoded<'_>, mode: abi::Mode, layout: Layout) -> Result<(), &'static str> {
@@ -194,13 +187,7 @@ impl Frame {
             if r != 0 { return Err("intent-submit"); }
             if gpu::wait(handle, submitted.fence, 10_000_000_000).0 != 0 { return Err("intent-wait"); }
         }
-        if self.stage {
-            // Each page's giveback may have restored the kernel mode.
-            crate::suite_stage::take_display().map_err(|_| "intent-display")?;
-        } else {
-            graphics::take_over_display().map_err(|_| "intent-display")?;
-        }
-        self.display = true;
+        self.takeover()?;
         let (r, presented) = gpu::present(handle, self.target);
         let success = crate::suite_gpu_backend::backend_values(gpu::caps().1.backend).ok_or("intent-backend")?.success;
         if r != 0 || presented.answer != success { return Err("intent-present"); }
@@ -247,7 +234,7 @@ pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: 
         let count = plans.len();
         for (i, plan) in plans.into_iter().enumerate() {
             let checkpoint = if count == 1 { "intent".into() } else { std::format!("intent-p{}", i+1) };
-            let mut frame = Frame { context: None, texture: 0, target: 0, display: false, stage: suite == "breengel" };
+            let mut frame = Frame::new(suite);
             let captured = frame.present(image.clone(), mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
             if frame.display && time::sleep_ms(pace).is_err() {

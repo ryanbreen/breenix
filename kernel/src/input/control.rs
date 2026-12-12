@@ -17,12 +17,7 @@ pub trait Replay: Sync {
 }
 static BOUND: spin::Mutex<[Option<&'static dyn Replay>; 2]> = spin::Mutex::new([None, None]);
 
-/// First bound keyboard/pointer wins; the driver revalidates its instance on each replay.
-pub fn register(driver: &'static dyn Replay, pointer: bool) {
-    crate::arch_without_interrupts(|| {
-        BOUND.lock()[usize::from(pointer)].get_or_insert(driver);
-    })
-}
+include!("replay_register.rs");
 fn authorize() -> Result<(), u64> {
     if !crate::test_control::enabled() { return Err(ENOSYS as u64); }
     if !crate::window::Caller::current().map_err(|e| e as u64)?.is_root() {
