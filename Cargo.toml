@@ -634,6 +634,9 @@ name = "guskit_node"
 name = "i6300esb_test"
 
 [[test]]
+name = "idle_reclaim"
+
+[[test]]
 name = "init_bwm_environment"
 
 [[test]]
