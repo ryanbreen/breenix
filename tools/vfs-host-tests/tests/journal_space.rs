@@ -94,6 +94,55 @@ fn space_reported_after_a_journalled_fsync_equals_a_clean_remount() {
     assert_eq!(space(&fs), removed, "after an fsynced unlink");
 }
 
+/// files-io's memory check on a BreenFS root: once the mount's caches are
+/// released (test control's RELEASE_CACHES, DEV-139), a thousand more files
+/// created, fsynced and unlinked leave no heap behind. Before the release
+/// existed, the inode cache's chunks and the decoded nodes stayed allocated
+/// up to their budgets, a few hundred bytes for each new inode number.
+#[test]
+fn released_caches_leave_no_heap_per_file() {
+    let device = journalled();
+    let cache = Arc::new(BufferCache::new(NoWait));
+    let fs = BreenFs::mount_writable(device.clone(), cache.clone(), 197, 1).unwrap();
+    let cycle = |i: usize| {
+        let name = format!("f{i}");
+        let ino = file(&fs, name.as_bytes(), &[0x5a; 16384]);
+        fs.remove(2, name.as_bytes(), Remove { directory: false, expected: ino, owner: 0,
+            parent: fs.getattr(2).unwrap().attrs }).unwrap();
+        fs.fsync(&fs.open(2).unwrap(), false).unwrap();
+    };
+    let retained = || {
+        FileSystem::sync(fs.as_ref()).unwrap();
+        FileSystem::release_caches(fs.as_ref()).unwrap();
+        cache.release_clean();
+        crate::breenfs::vfs::measurement::heap_live() - cache.resident_bytes() as isize
+    };
+    (0..250).for_each(cycle);
+    let before = retained();
+    (250..1250).for_each(cycle);
+    let after = retained();
+    assert!(after <= before, "a thousand files left {} heap bytes after the release", after - before);
+}
+
+/// files-io leaves 65-page writeback fixtures on a BreenFS root for the
+/// host to read back. A closed file's clean pages stay in the mount's cache
+/// index for its next open (e3-page-cache 4.2), as an inactive ext2 inode's
+/// stay until its finalize pass. The cache release gives them back, and the
+/// next read refills them from storage.
+#[test]
+fn released_caches_drop_a_closed_files_clean_pages() {
+    use crate::memory::file_map::live_host_frames;
+    let device = journalled();
+    let fs = writer(&device, 198);
+    let frames = live_host_frames();
+    file(&fs, b"kept", &[0x5a; 65 * 4096]);
+    FileSystem::sync(fs.as_ref()).unwrap();
+    assert!(live_host_frames() - frames >= 65, "the closed file's pages were not kept for its next open");
+    FileSystem::release_caches(fs.as_ref()).unwrap();
+    assert_eq!(live_host_frames() - frames, 0, "the release kept the closed file's clean pages");
+    assert_eq!(read(&fs, b"kept"), vec![0x5a; 64 * 1024]);
+}
+
 #[test]
 fn a_read_only_mount_beside_the_writer_reads_its_fsynced_state() {
     let device = journalled();

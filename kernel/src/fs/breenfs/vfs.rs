@@ -3286,6 +3286,13 @@ impl InodeCache {
         self.pages.fill_with(|| None);
     }
 
+    /// Give back the chunks and their table; the next insert sizes the
+    /// table again.
+    fn release(&mut self) {
+        self.pages = Vec::new();
+        self.table_charge = None;
+    }
+
     fn any(&self, matches: impl Fn(u64) -> bool) -> bool {
         self.pages.iter().flatten().flat_map(|page| page.slots.iter())
             .any(|slot| slot.is_some_and(|(ino, _)| matches(ino)))
@@ -3687,6 +3694,38 @@ impl<W: Wait> MountState<W> {
     /// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs sweep_caches, MapState::idle and MapState::holders.
     fn sweep_caches(&mut self, from: u64, budget: usize) -> u64 {
         self.with_caches_mut(|caches| Self::sweep_cache_index(caches, from, budget))
+    }
+
+    /// Test control's cache release (`release_caches`): file pages are a
+    /// cache of storage, kept for a closed file's next open (4.2) as an
+    /// inactive ext2 inode's are until its finalize pass evicts them. Evict
+    /// the clean pages that no binding or population holds, the pages
+    /// reclaim may take, from each node's cache and each kept cache, then
+    /// drop the index entries left idle. Called with the mount lock, which
+    /// population and mutation take before a cache's own lock. The VNodes
+    /// it reached go to `reached`, for the caller to drop after the lock.
+    fn release_kept_caches(&mut self, reached: &mut Vec<Arc<VNode>>) {
+        let mut budget = usize::MAX;
+        if reached.try_reserve(self.nodes.len()).is_ok() {
+            for entry in self.nodes.values() {
+                preemption_point();
+                if let Some(node) = entry.vnode(self.overlay.as_deref()) {
+                    node.map.evict(&mut budget);
+                    reached.push(node);
+                }
+            }
+        }
+        self.with_caches_mut(|caches| {
+            for (_, kept) in caches.from(0) {
+                preemption_point();
+                kept.map.evict(&mut budget);
+            }
+            let mut next = 0;
+            loop {
+                next = Self::sweep_cache_index(caches, next, CACHE_SWEEP);
+                if next == 0 { break; }
+            }
+        });
     }
 
     fn sweep_cache_index(caches: &mut CacheIndex, from: u64, budget: usize) -> u64 {
@@ -11425,6 +11464,21 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 !state.retained_events.is_empty() || !state.events.is_empty()
             } {}
         }
+        Ok(())
+    }
+    fn release_caches(&self) -> Result<(), Errno> {
+        // Each is a cache of what storage holds: the inode chunks stay
+        // allocated after their slots empty, the decoded nodes stay within
+        // their budget, and file pages stay for the next read or open
+        // (e3-page-cache 4.2), until this release.
+        let mut reached = Vec::new();
+        {
+            let mut state = self.inner.state.lock();
+            state.inodes.release();
+            state.release_kept_caches(&mut reached);
+        }
+        drop(reached);
+        self.inner.decoded.clear();
         Ok(())
     }
     fn touch(&self, node: &VNode, read: bool) {
