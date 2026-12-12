@@ -2,7 +2,7 @@
 use std::{fs, process::Command};
 #[test]
 fn uinput_is_tagged_and_hardware_keeps_only_derived_modifiers() {
-    let source = include_str!("../kernel/src/input/stream.rs");
+    let source = concat!(include_str!("../kernel/src/input/stream_state.rs"), include_str!("../kernel/src/input/stream.rs"));
     let start = source
         .find("fn publication_flags(")
         .expect("kernel flag function");

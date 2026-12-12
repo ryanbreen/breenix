@@ -8,7 +8,7 @@ import tempfile
 from gt710_gr_live_unwind_test import item
 
 root = Path(__file__).resolve().parents[1]
-refresh = item((root / 'kernel/src/console/mod.rs').read_text(), '    fn refresh_panel(')
+refresh = item((root / 'kernel/src/console/screen_refresh.rs').read_text(), '    fn refresh_panel(')
 with tempfile.TemporaryDirectory(prefix='console-panel-capture-') as tmp:
     path = Path(tmp)
     (path / 'src').mkdir()

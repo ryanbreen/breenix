@@ -182,6 +182,7 @@ fn close_survives_overflow_and_retries_until_the_client_drains() {
 fn core_serials_survive_delivery_retries_and_discarded_events_are_accounted_for() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let input = std::fs::read_to_string(root.join("userspace/programs/src/bwm/input.rs")).unwrap();
+    let input = input + &std::fs::read_to_string(root.join("userspace/programs/src/bwm/input_source.rs")).unwrap();
     for required in ["Reader::open(true)", ".grab(&[])", ".read(", ".dispose(", "event.serial", "event.time_ns", "take_discarded()",
                      "outcome::DELIVERED", "outcome::LOST", "outcome::WM_HANDLED", "outcome::REJECTED"] {
         assert!(input.contains(required), "input reader missing {required}");

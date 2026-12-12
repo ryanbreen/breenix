@@ -622,9 +622,7 @@ fn main() {
             if event.kind == kind::SYN && event.code == libbreenix::input::syn::DROPPED {
                 timing.key(event, stack.focus(), false, libbreenix::ui_clock::now_ns());
             }
-            if event.kind == kind::KEY && event.value == 2
-                && !timing.key(event, stack.focus(), false, libbreenix::ui_clock::now_ns()) {
-                input::finish();
+            if input::suppress_device_repeat(event, &mut timing, || stack.focus()) {
                 continue;
             }
             let current_mods = event.flags as u8;

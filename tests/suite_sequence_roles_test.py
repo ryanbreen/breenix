@@ -244,7 +244,9 @@ fn mount_fixture() -> Result<PathBuf, String> {
         from suite_runner_roles_test import item
         source = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
         run = item(source, 'pub fn run_with_finalizer(')
-        completion = run[run.index('        if scoped {', run.index('        feed.finish(')):run.index('        // A one-case boot')]
+        self.assertIn('self.finish_run(suite_start, scoped, place.is_some(), counts.failed, reclaimed, finalize,', run)
+        finish = (ROOT / 'libs/libbreenix/src/suite_finish.rs').read_text()
+        completion = item(finish, 'if scoped {\n')
         setup = item(source, 'fn start_scoped_runner(')
         harness = r'''#![allow(dead_code, unused_variables)]
 use std::sync::{Mutex, atomic::{AtomicI32, Ordering}};
@@ -271,9 +273,7 @@ fn emit(line:&str) {EVENTS.lock().unwrap().push(line.into());}
 struct Counts { failed:usize }
 struct Suite { id:&'static str }
 impl Suite { fn complete(&self) {
-    let scoped=true; let counts=Counts{failed:0}; let reclaimed=true;
-    let place=Some(());
-    let _ = (&place,self.id,emit as fn(&str),sequence::finish as fn()); // Inputs also exist in the old early-exit branch.
+    let scoped=true; let failed=0; let reclaimed=true; let sequenced=true;
     let finalize=|| EVENTS.lock().unwrap().push("finalize".into());
 finalize();
 ''' + completion + r'''

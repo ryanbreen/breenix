@@ -91,7 +91,7 @@ fn pointer_ranges_come_from_the_shared_input_descriptor() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let input = fs::read_to_string(root.join("userspace/programs/src/bwm/input.rs")).unwrap();
     let reader = fs::read_to_string(root.join("libs/libbreenix/src/input.rs")).unwrap();
-    let producer = fs::read_to_string(root.join("kernel/src/input/stream.rs")).unwrap();
+    let producer = fs::read_to_string(root.join("kernel/src/input/stream_ioctl.rs")).unwrap();
     assert!(input.contains(".capabilities("));
     assert!(reader.contains("abi::ioctl::CAPABILITIES"));
     assert!(producer.contains("ioctl::CAPABILITIES"));
