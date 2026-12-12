@@ -21,6 +21,7 @@
 //! Process lifecycle paths (fork, exec, exit) write no record to the UART at
 //! the default log level (F4, [`lifecycle_diagnostic`], [`census_due`]).
 use crate::serial_writer::Writer;
+#[cfg(any(not(test), target_os = "breenix", target_os = "none"))]
 #[path = "serial_producer.rs"]
 mod producer;
 use crate::uart_owner::{self, Kind, Port};
