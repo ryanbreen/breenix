@@ -75,3 +75,34 @@ fn staged_consumers_require_record_and_prefer_new_applets() {
     fs::remove_dir_all(root).unwrap();
     result.unwrap();
 }
+
+// R240 boot 20261211T225032Z-metal: toolchain/kernel-assembly left the
+// BusyBox build tree on its mounted scratch, so the mount's cached file
+// pages (page_cache 477 to 8,945) and its kernel heap (live bytes 10.9 MB
+// to 39.9 MB) were still held at the after reading. The scratch stays
+// mounted for the suites that read the record published on it, and only
+// when one of them runs after toolchain in the same sequence.
+#[test]
+fn the_busybox_scratch_stays_mounted_only_for_a_later_consumer() {
+    let ids = |list: &str| list.split(',').map(String::from).collect::<Vec<_>>();
+    assert!(!busybox_record::consumed_after(&ids("toolchain,processes,signals,time"), 0));
+    assert!(!busybox_record::consumed_after(&ids("toolchain"), 0));
+    assert!(!busybox_record::consumed_after(&ids("libc,utilities,toolchain"), 2));
+    assert!(busybox_record::consumed_after(&ids("toolchain,libc,utilities"), 0));
+    assert!(busybox_record::consumed_after(&ids("toolchain,processes,utilities"), 0));
+}
+
+#[test]
+fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
+    let toolchain = include_str!("../userspace/programs/src/suite_toolchain.rs");
+    assert!(toolchain.contains(".with_teardown(release_busybox_scratch)"));
+    let (_, release) = toolchain.split_once("fn release_busybox_scratch(").unwrap();
+    let (release, _) = release.split_once("\n}\n").unwrap();
+    assert!(release.contains("busybox_record::consumed_after("), "{release}");
+    assert!(release.contains("umount2(BUSYBOX_MOUNT"), "{release}");
+    let runner = include_str!("../libs/libbreenix/src/suite.rs");
+    let teardown = runner.find("if let Some(teardown) = self.teardown").expect("the runner calls the suite's teardown");
+    let done = runner.find("\"SUITE {} DONE passed={} failed={}").unwrap();
+    let after = runner.find("memory_sample(self.id, \"after\"").unwrap();
+    assert!(teardown < done && done < after, "the teardown runs after the last case and before DONE and the after reading");
+}

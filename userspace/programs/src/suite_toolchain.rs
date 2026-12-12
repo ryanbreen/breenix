@@ -348,7 +348,8 @@ static SUITE: Suite = suite(
             ],
         ),
     ],
-);
+)
+.with_teardown(release_busybox_scratch);
 
 fn main() {
     let mut nonce = [0; 16];
@@ -1927,6 +1928,24 @@ fn busybox_mount() -> Result<(), String> {
     unsafe { sysfs::mount(device, BUSYBOX_MOUNT, "breenfs", 0, std::ptr::null()) }
         .map_err(|error| format!("mount {device} at {BUSYBOX_MOUNT}: {error}"))?;
     Ok(())
+}
+
+/// Unmount the BusyBox scratch after the last case, unless a later suite in
+/// this boot's sequence reads the record published on it (libc, utilities).
+/// The build tree's cached pages and the mount's own state are this suite's
+/// fixture, not memory it retained: left mounted, they were held at the
+/// after reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945
+/// pages, kernel heap live bytes 10.9 MB to 39.9 MB).
+fn release_busybox_scratch() -> Result<(), String> {
+    if !BUSYBOX_SCRATCH.get().is_some_and(Result::is_ok) {
+        return Ok(());
+    }
+    let place = breenix_suite::suite::sequence::read(SUITE.id);
+    if place.is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index)) {
+        return Ok(());
+    }
+    libbreenix::fs::umount2(BUSYBOX_MOUNT, 0)
+        .map_err(|error| format!("unmount the BusyBox scratch at {BUSYBOX_MOUNT}: {error}"))
 }
 
 fn busybox_driver(phase: &str, run: &Path) -> CaseResult {

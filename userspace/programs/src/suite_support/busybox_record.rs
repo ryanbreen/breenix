@@ -38,3 +38,12 @@ pub(super) fn publish(record: &Path, binary: &Path, applets: &[&str]) -> Result<
     };
     install().map_err(location)
 }
+
+/// The suites that read the record `publish` writes (`under_test.rs`).
+const CONSUMERS: [&str; 2] = ["libc", "utilities"];
+
+/// Whether a suite after `ids[index]` in the boot's sequence reads the
+/// published record, so its scratch must stay mounted past this suite.
+pub(super) fn consumed_after(ids: &[String], index: usize) -> bool {
+    ids.iter().skip(index + 1).any(|id| CONSUMERS.contains(&id.as_str()))
+}

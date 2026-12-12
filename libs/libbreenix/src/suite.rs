@@ -1162,13 +1162,14 @@ pub struct Suite {
     defer_display: bool,
     evidence_upload: bool,
     finalizer: Option<fn()>,
+    teardown: Option<fn() -> Result<(), String>>,
     case_observer: Option<fn(usize, usize, &str)>,
     #[cfg(target_arch = "x86_64")]
     judged_observer: Option<fn(&str, &JudgedFrame, bool)>,
 }
 
 pub const fn suite(id: &'static str, title: &'static str, categories: &'static [Category]) -> Suite {
-    Suite { id, title, categories, case_limit_ms: DEFAULT_CASE_LIMIT_MS, gui: false, defer_display: false, evidence_upload: false, finalizer: None, case_observer: None,
+    Suite { id, title, categories, case_limit_ms: DEFAULT_CASE_LIMIT_MS, gui: false, defer_display: false, evidence_upload: false, finalizer: None, teardown: None, case_observer: None,
         #[cfg(target_arch = "x86_64")]
         judged_observer: None,
     }
@@ -1178,6 +1179,14 @@ impl Suite {
     /// Upload suite-owned evidence after cases and reclamation, before readiness.
     pub const fn with_finalizer(self, finalize: fn()) -> Suite {
         Suite { finalizer: Some(finalize), ..self }
+    }
+
+    /// Release suite-owned fixtures after the last case, before DONE and the
+    /// after memory reading: what a suite set up before its before reading
+    /// and keeps for its cases is not memory it retained. A failure is a
+    /// `SUITE <id> ERROR teardown` line, which fails the suite.
+    pub const fn with_teardown(self, teardown: fn() -> Result<(), String>) -> Suite {
+        Suite { teardown: Some(teardown), ..self }
     }
 
     /// Observe the parent at the initial boundary and after each completed case.
@@ -1503,6 +1512,11 @@ impl Suite {
                 }
                 if let Some(observe) = self.case_observer { observe(done, total, &name); }
                 if place.is_some() { sequence::progress_after(done); }
+            }
+        }
+        if let Some(teardown) = self.teardown {
+            if let Err(error) = teardown() {
+                emit(&std::format!("SUITE {} ERROR teardown {}", self.id, error));
             }
         }
         emit(&std::format!("SUITE {} DONE passed={} failed={} skipped={} total={}{}",
