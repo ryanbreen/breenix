@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-wide flock leases for Breenix launchers; no VM is needed to test them."""
 import argparse
+import ctypes
 import fcntl
 import json
 import os
@@ -452,10 +453,39 @@ def ps_output(argv, timeouts):
     return subprocess.check_output(argv, text=True, errors='replace', timeout=timeouts[-1])
 
 
-def process_table(timeouts):
+def child_pids(pid):
+    if sys.platform == 'darwin':
+        children = (ctypes.c_int * 32)()
+        while True:
+            count = _libproc.proc_listchildpids(pid, children, ctypes.sizeof(children))
+            if count < len(children):
+                return children[:max(0, count)]
+            children = (ctypes.c_int * (2 * len(children)))()
+    children = []
+    for path in Path(f'/proc/{pid}/task').glob('*/children'):
+        try:
+            children.extend(int(item) for item in path.read_text().split())
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return children
+
+
+if sys.platform == 'darwin':
+    _libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+
+
+def process_table(timeouts, pids=None):
     # Environment ownership survives double-fork and setsid on Darwin as well
     # as Linux; never print the process environment.
-    rows = ps_output(['ps', 'axeww', '-o', 'pid=,ppid=,pgid=,stat=,command='], timeouts)
+    args = ['axeww'] if pids is None else ['eww', '-p', ','.join(map(str, sorted(pids)))]
+    if pids is not None and not pids:
+        return {}
+    try:
+        rows = ps_output(['ps', *args, '-o', 'pid=,ppid=,pgid=,stat=,command='], timeouts)
+    except subprocess.CalledProcessError as error:
+        if pids is None or error.returncode != 1 or error.output:
+            raise
+        return {}  # all targeted processes have exited
     result = {}
     for row in rows.splitlines():
         fields = row.split(None, 4)
@@ -503,29 +533,42 @@ def supervise_worker(argv, parent):
     known = set()
     cargo_homes = []
 
-    def refresh(timeouts=LOOP_PS_TIMEOUTS):
-        table = process_table(timeouts)
-        known.update(pid for pid, row in table.items() if f'BREENIX_SLOT_SESSION={session}' in row[3].split())
-        if child is not None:
-            known.add(child.pid)
-        changed = True
-        while changed:
-            found = {pid for pid, row in table.items() if row[0] in known}
-            changed = not found.issubset(known)
-            known.update(found)
-        known.intersection_update(table)
-        return {pid: row for pid, row in table.items() if pid in known and not row[2].startswith('Z')}
+    def descendants():
+        if child.returncode is not None:
+            return set()
+        pending = [child.pid]
+        found = set(pending)
+        while pending:
+            new = set(child_pids(pending.pop())) - found
+            found.update(new)
+            pending.extend(new)
+        return found
 
-    def signal_tree(number, timeouts=LOOP_PS_TIMEOUTS, done=None):
+    def refresh(timeouts=LOOP_PS_TIMEOUTS, detached=False, qemu=False):
+        owned = descendants()
+        known.update(owned)
+        candidates = known.copy()
+        if qemu:
+            # A launchd unclamp detaches QEMU from this tree. Inspect just the
+            # emulator candidates and verify the inherited session token.
+            candidates.update(int(pid) for pid in command_output(
+                ['pgrep', '-f', r'^([^ ]*/)?qemu-system-[^ ]+( |$)']).splitlines())
+        table = process_table(timeouts, None if detached else candidates)
+        rows = {pid: row for pid, row in table.items()
+                if pid in owned or f'BREENIX_SLOT_SESSION={session}' in row[3].split()}
+        known.clear()
+        known.update(rows)
+        return {pid: row for pid, row in rows.items() if not row[2].startswith('Z')}
+
+    def signal_tree(number, timeouts=LOOP_PS_TIMEOUTS, done=None, detached=False):
         done = set() if done is None else done
-        for group in {row[1] for row in refresh(timeouts).values()} - done:
+        for group in {row[1] for row in refresh(timeouts, detached=detached).values()} - done:
             signal_process_group(group, number, timeouts)
             done.add(group)
 
     def stop_qemu(timeouts=LOOP_PS_TIMEOUTS):
-        # Each refresh reads the whole host's process table, so read it only while a
-        # QEMU is left to wait for: a release with no VM costs one read, not four.
-        targets = {pid for pid, row in refresh(timeouts).items() if Path(row[3].split()[0]).name.startswith('qemu-system')}
+        targets = {pid for pid, row in refresh(timeouts, qemu=True).items()
+                   if Path(row[3].split()[0]).name.startswith('qemu-system')}
         remaining = targets
         for number in (signal.SIGTERM, signal.SIGKILL):
             if not remaining:
@@ -699,7 +742,6 @@ def supervise_worker(argv, parent):
                 forwarding = forwarded_signal = None
                 signaled = set()
                 stop_deadline = None
-                owned = {}
 
                 def requests():
                     # A release or quiesce whose QEMU stop met a slow ps waits here for the next turn.
@@ -717,14 +759,17 @@ def supervise_worker(argv, parent):
                         yield client, json.loads(data)
 
                 while child.poll() is None:
-                    try:
-                        owned = refresh()
-                    except subprocess.TimeoutExpired:
-                        pass
                     # Older QEMU launchers use the shared lease but do not send
                     # boot-start or serial requests. Enroll their owned VM's
                     # file-backed serials at launch when the caller opts in.
-                    if (os.environ.get('BREENIX_WATCH_HISTORICAL') == '1' and open_boot() is not None
+                    if os.environ.get('BREENIX_WATCH_HISTORICAL') == '1' and open_boot() is not None:
+                        try:
+                            owned = refresh(qemu=True)
+                        except subprocess.TimeoutExpired:
+                            owned = {}
+                    else:
+                        owned = {}
+                    if (owned
                             and not any(re.search(r'/(?:watch-boot|watch-qemu|x86-gate-boot|x86-suite-boot)\.py\b', row[3])
                                         for row in owned.values())):
                         for row in owned.values():
@@ -753,18 +798,18 @@ def supervise_worker(argv, parent):
                         if received_signal != forwarding:
                             forwarding, signaled = received_signal, set()
                             stop_deadline = time.monotonic() + 120
+                            # The launcher is our direct child and starts a new
+                            # group. Forward without waiting for ps.
+                            try:
+                                os.killpg(child.pid, received_signal)
+                            except (ProcessLookupError, PermissionError):
+                                pass
+                            signaled.add(child.pid)
                         try:
                             signal_tree(received_signal, done=signaled)
                             forwarded_signal = received_signal
                         except subprocess.TimeoutExpired:
-                            # The launcher's own group needs no ps: signal it now, and the
-                            # rest of the tree, once each, on a later turn.
-                            if child.pid not in signaled:
-                                try:
-                                    os.killpg(child.pid, received_signal)
-                                except (ProcessLookupError, PermissionError):
-                                    pass
-                                signaled.add(child.pid)
+                            pass  # Try forwarding to the other owned groups on the next turn.
                     if stop_deadline is not None and time.monotonic() >= stop_deadline:
                         try:
                             signal_tree(signal.SIGKILL)
@@ -912,7 +957,7 @@ def supervise_worker(argv, parent):
             finally:
                 # Clean descendants before releasing any lease, even if the shell was killed.
                 if child is not None:
-                    signal_tree(signal.SIGTERM, CLEANUP_PS_TIMEOUTS)
+                    signal_tree(signal.SIGTERM, CLEANUP_PS_TIMEOUTS, detached=True)
                 for command in stop_commands:
                     try:
                         subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)

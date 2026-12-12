@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import metal_tools_test as existing
@@ -134,6 +135,30 @@ class BootQueueTest(existing.StateTest):
             args.wait = invalid
             with self.assertRaises(SystemExit):
                 run.boot(args)
+
+    def test_queued_toolchain_boot_only_starts_a_power_on_waiter(self):
+        args = run.argument_parser().parse_args(['boot', '--mode', 'suite', '--suite', 'toolchain'])
+        args.single_attempt = True
+        sha = 'a' * 40
+        launch = SimpleNamespace(returncode=0, stdout='{"status": "waiting"}', stderr='')
+        with patch.object(run, 'host_env', return_value={}), \
+             patch.object(run, 'resolve', return_value=sha), \
+             patch.object(run, 'resolve_suites', return_value='toolchain'), \
+             patch.object(run, 'in_metal', return_value=launch), \
+             patch.object(run.Path, 'home', return_value=Path(self.temporary.name)), \
+             patch.object(run.subprocess, 'Popen') as spawn:
+            self.assertEqual(run.boot(args), 0)
+        command = spawn.call_args.args[0]
+        self.assertEqual(command[2:], ['_toolchain-ssh', args.boot_id, sha])
+        waiting = SimpleNamespace(stdout='{"event":"queue"}\n')
+        powered = SimpleNamespace(stdout='{"event":"power-on"}\n')
+        closed = SimpleNamespace(stdout='{"event":"closed"}\n')
+        with patch.object(run, 'in_metal', side_effect=[waiting, waiting, powered, closed]), \
+             patch.object(run.time, 'sleep'), patch.object(run.subprocess, 'call', return_value=0) as answer:
+            self.assertEqual(run.respond_to_powered_toolchain_boot({}, args.boot_id, sha), 0)
+            self.assertEqual(run.respond_to_powered_toolchain_boot({}, args.boot_id, sha), 0)
+        self.assertEqual(answer.call_count, 1)
+        self.assertEqual(answer.call_args.args[0][2:], ['--toolchain', '--boot', args.boot_id, '--sha', sha])
 
 
 if __name__ == '__main__':

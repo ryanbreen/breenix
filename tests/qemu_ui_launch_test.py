@@ -115,6 +115,13 @@ int main(int argc, char **argv) {
         }
         usleep(1000);
     }
+    struct proc_bsdinfo parent;
+    pid_t fresh_task_pid = 0;
+    pid_t child_pids[2];
+    if (proc_pidinfo(getppid(), PROC_PIDTBSDINFO, 0, &parent, sizeof parent) == sizeof parent &&
+        parent.pbi_ppid == 1 && proc_listchildpids(getppid(), child_pids, sizeof child_pids) == 1)
+        fresh_task_pid = child_pids[0];
+    printf("fresh_task_pid=%d\n", fresh_task_pid);
     printf("pid=%d\ninserted=%s\nmain=%d\nchild=%d\ngrandchild=%d\nutility=0x%x\n", getpid(),
            inserted ? inserted : "",
            base_priority(atomic_load_explicit(&ids[0], memory_order_relaxed)),
@@ -147,15 +154,13 @@ class LauncherTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def assert_launcher_pid_kept(self, values, pid):
-        # An ordinary launch execs in place. Under an inherited nice value the launcher
-        # cannot return to 0 without privilege and takes its fresh-task path instead
-        # (scripts/qemu-ui-launch.c), so the in-place pid exists only for a parent at nice 0.
-        niceness = os.getpriority(os.PRIO_PROCESS, 0)
-        if niceness > 0:
-            message = f"process id kept: this test runs at nice {niceness}; an ordinary launch needs nice 0"
-            print(f"SKIP: {self.id()}: {message}", file=sys.stderr)
-            self.skipTest(message)
-        self.assertEqual(values["pid"], str(pid))
+        if os.getpriority(os.PRIO_PROCESS, 0) > 0:
+            # The native payload must exec in the PID of the launchd helper's
+            # direct child.
+            self.assertNotEqual(values["pid"], str(pid))
+            self.assertEqual(values["pid"], values["fresh_task_pid"])
+        else:
+            self.assertEqual(values["pid"], str(pid))
 
     def run_probe(self, *prefix):
         process = subprocess.Popen([*prefix, str(self.probe)], stdout=subprocess.PIPE, text=True)
