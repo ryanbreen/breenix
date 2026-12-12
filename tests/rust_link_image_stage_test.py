@@ -204,7 +204,10 @@ class RustLinkImageStageTest(unittest.TestCase):
     def test_arm_launcher_builds_and_stages_rust_link(self):
         launcher = (ROOT / 'scripts/boot-interactive.sh').read_text()
         build = launcher.split('if [ "$BUILD" -eq 1 ]; then', 1)[1].split('echo "==> Building the ext2 disk"', 1)[0]
-        stage = launcher.split('    SEQUENCE=\n', 1)[1].split('"$ROOT/scripts/write-boot-target.sh"', 1)[0]
+        # The launcher's suite staging is `root_fs_stage_suite` in scripts/lib/root-fs.sh.
+        self.assertIn('\nroot_fs_stage_suite\n', launcher)
+        root_fs = (ROOT / 'scripts/lib/root-fs.sh').read_text()
+        stage = root_fs.split('    SEQUENCE=\n', 1)[1].split('"$ROOT/scripts/write-boot-target.sh"', 1)[0]
         for selection in ('rust-link', 'llvm,rust-link'):
             script = 'MODE=suite\nSUITE="$1"\nROOT=/probe\nrun_build() { printf "build %s\\n" "$*"; }\npython3() { printf "stage %s\\n" "$*"; }\n' + build + '\nSEQUENCE=\n' + stage + '\n'
             result = subprocess.run(['bash', '-c', script, 'test', selection], capture_output=True, text=True, check=True)
