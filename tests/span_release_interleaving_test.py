@@ -594,6 +594,13 @@ impl SimArena {
     pub fn purge(&mut self, _: usize, _: usize, _: impl FnMut(&Allocation, usize, usize)) -> usize {
         0
     }
+    /// `SpanArena::reading_keep` bounds what `purge` keeps; the model's
+    /// purge holds no run whatever it keeps, so the bound is `most`.
+    pub fn reading_keep(&self, most: usize) -> usize {
+        most
+    }
+    /// `SpanArena::note_reading` feeds only the next `reading_keep`.
+    pub fn note_reading(&mut self) {}
     pub fn recommit_pages(&self, _: Layout) -> Option<usize> {
         None
     }

@@ -8,6 +8,9 @@ mod mutation_cost;
 #[path = "dirty_pool.rs"]
 mod dirty_pool;
 use dirty_pool::{DirtyMount, DirtyPool, QueueTicket};
+#[path = "vfs_admission.rs"]
+mod admission;
+use admission::reaches_background;
 
 // Host checks: the default fixture's `limit` and write part, in bytes.
 #[cfg(test)]
@@ -6340,23 +6343,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _wait = self.inner.costs.span(CostOp::Foreground, CostPhase::MountExclusion);
         self.materialized(self.inner.state.lock())
     }
-    fn mutation_admission_lock(&self, op: CostOp) -> Result<MountGuard<'_, MountState<W>>, Errno> {
-        let _wait = self.inner.costs.span(op, CostPhase::Wait);
-        if matches!(op, CostOp::Writeback) {
-            return Ok(self.materialized(self.inner.state.lock_interruptible()?));
-        }
-        // Data writes and fsync read inodes through the overlay (design 7).
-        if matches!(op, CostOp::Write | CostOp::Fsync) {
-            return self.foreground_lock_raw();
-        }
-        self.foreground_lock()
-    }
-    /// The foreground exclusion with the front end settled: the open view's
-    /// tree holds each change the overlay shows.
-    fn foreground_lock(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
-        let state = self.foreground_lock_raw()?;
-        self.front_settled(state)
-    }
     /// Settle the front end (design 7) before a tree edit or read that needs
     /// the tree to hold the deferred changes: apply a frozen generation's changes to
     /// the scratch fork, then the open generation's own (`front_materialize`).
@@ -6400,19 +6386,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::FrontFull);
         self.await_publication(cost, observed)
     }
-    fn foreground_lock_raw(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
-        let _wait = self.inner.costs.span(CostOp::Foreground, CostPhase::MountExclusion);
-        #[cfg(any(test, feature = "profile"))]
-        let wait = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundLockWait);
-        let guard = self.inner.state.lock_interruptible();
-        #[cfg(any(test, feature = "profile"))]
-        drop(wait);
-        let guard = guard?;
-        #[cfg(any(test, feature = "profile"))]
-        let _materialize = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundMaterialize);
-        Ok(self.materialized(guard))
-    }
-
     /// Run a read-only operation in no-wait passes (design 7.2). Each pass
     /// runs under the state lock with the mount's stores in no-wait mode. A
     /// pass that needed the device pins the durable generation, releases the
@@ -7496,101 +7469,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         let state = self.inner.state.lock();
         state.charged()
     }
-    /// Admit `incoming` dirty bytes (docs/plans/e3-page-cache.md 11.4, 11.5).
-    /// The pages are charged to the dirty limit before they become dirty, by
-    /// one compare-and-add that fails past `limit`, and the exclusion returned
-    /// holds the charge until the write publishes them. When the open
-    /// generation passes this mount's share of `background` the caller asks
-    /// for a commit. A charge that does not fit parks the caller, holding no
-    /// mount lock, on the dirty limit's progress channel in arrival order,
-    /// after asking each mount that holds dirty pages to freeze: a writer
-    /// does not commit (11.4). A part past the limit is admitted alone, once its
-    /// mount holds no other charge and the global count is within the limit;
-    /// write splits its calls at `limit / 2`.
-    fn admit(&self, incoming: u64, cost: CostOp) -> Result<MountGuard<'_, MountState<W>>, Errno> {
-        let pages = incoming.div_ceil(BLOCK_SIZE as u64);
-        let mut ticket: Option<QueueTicket> = None;
-        let mut parked = false;
-        loop {
-            let mut state = self.mutation_admission_lock(cost)?;
-            state.writable()?;
-            let dirty = state.dirty_charge.clone();
-            let pool = dirty.pool();
-            // Before the charge: a release after it wakes this caller's wait.
-            let progress = pool.progress.epoch();
-            // A charge an earlier holder took and did not publish ends here.
-            state.settle_dirty(false);
-            let limits = pool.limits();
-            // The worker's own threshold, so the write that makes its pass
-            // due wakes it (#3408 review).
-            if reaches_background(state.dirty_bytes + incoming, limits.mount_background(pool.writers())) {
-                self.inner.signal.pressure.store(true, Ordering::Release);
-                self.inner.signal.worker.wake();
-            }
-            if pages == 0 {
-                return Ok(state);
-            }
-            // The commit worker charges past the queue: the writers in it
-            // wait for the worker's progress.
-            let worker = self.is_worker();
-            let may_charge = worker || ticket.as_ref().map_or_else(|| pool.queue.idle(), QueueTicket::turn);
-            if may_charge && pool.try_charge(&dirty, pages, limits.limit) {
-                state.dirty_in_flight = pages;
-                if let Some(ticket) = ticket.take() {
-                    ticket.depart();
-                }
-                return Ok(state);
-            }
-            drop(state);
-            if worker {
-                if self.worker_publish(cost)? {
-                    continue;
-                }
-                return Err(Errno(EAGAIN));
-            }
-            if ticket.is_none() {
-                ticket = QueueTicket::enter(pool);
-            }
-            if !core::mem::replace(&mut parked, true) {
-                pool.note_throttle();
-            }
-            pool.ask_all();
-            // The host runs no worker thread unless a check runs one; stand
-            // in for it, as sync_generation does.
-            #[cfg(test)]
-            if !self.host_worker_runs() {
-                cause_count(cause::RQ_PUBLISH, 1);
-                self.inner.signal.requested.store(true, Ordering::Release);
-                let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-                if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
-                    continue;
-                }
-            }
-            let _wait = self.inner.costs.span(cost, CostPhase::Wait);
-            #[cfg(feature = "profile")]
-            let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Dirty);
-            pool.progress.wait(progress, None)?;
-        }
-    }
-    /// Admission on the commit worker, which stages mappings through it
-    /// (design 7.3): past the limit it publishes the open generation itself,
-    /// without servicing mappings recursively, since waiting would ask this
-    /// same worker for that generation. Returns false when another publisher
-    /// owns the detached generation: the worker does not park on progress it
-    /// might be the one to make; it stops staging, its pass keeps the
-    /// remaining mappings dirty, and that publisher's completion wakes its loop.
-    fn worker_publish(&self, cost: CostOp) -> Result<bool, Errno> {
-        cause_count(cause::RQ_PUBLISH, 1);
-        self.inner.signal.requested.store(true, Ordering::Release);
-        let published = {
-            let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-            self.commit_generation(monotonic_ns())?
-        };
-        if !published {
-            self.inner.worker_deferred.store(true, Ordering::Release);
-        }
-        Ok(published)
-    }
     /// Host checks: whether a commit worker serves this mount, a pass in
     /// progress or a check's worker thread (`measurement::host_worker`).
     #[cfg(test)]
@@ -7610,11 +7488,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(state);
         self.inner.signal.wake_waiters();
         Err(Errno(ENOMEM))
-    }
-    /// Whether the caller is this mount's commit worker (design 7.3).
-    fn is_worker(&self) -> bool {
-        let worker = self.inner.worker.load(Ordering::Acquire);
-        worker != 0 && worker == thread_token()
     }
     /// A foreground caller that needs a publication asks the commit worker
     /// for one and parks on commit progress with no lock held (design 7.3).
@@ -12912,12 +12785,6 @@ enum Split {
     No,
     Take,
     Held,
-}
-// Whether an open generation of `dirty_bytes` has reached a mount's `share`
-// of `background` pages (docs/plans/e3-page-cache.md 11.4). The worker
-// freezes at this threshold and admission wakes it at the same one.
-fn reaches_background(dirty_bytes: u64, share: u64) -> bool {
-    dirty_bytes != 0 && dirty_bytes.div_ceil(BLOCK_SIZE as u64) >= share
 }
 // The most dirty bytes a call over `len` bytes can add: the pages it spans at
 // its worst alignment.
