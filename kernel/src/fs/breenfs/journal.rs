@@ -86,9 +86,12 @@ pub mod fallback {
     pub const TOO_LARGE: usize = 8;
     pub const REGION_FULL: usize = 9;
     pub const ALLOCATION: usize = 10;
-    pub const NAMES: [&str; 11] = ["mapped-dirty", "failed", "frozen", "overlay", "stale-base",
-        "pending-times", "committer", "records-failed", "too-large", "region-full", "allocation"];
-    pub static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+    /// A read-only mount of the device is live beside the writer: it reads
+    /// checkpoints, so the fsync publishes one (DEV-356(4)(ii)).
+    pub const READERS: usize = 11;
+    pub const NAMES: [&str; 12] = ["mapped-dirty", "failed", "frozen", "overlay", "stale-base",
+        "pending-times", "committer", "records-failed", "too-large", "region-full", "allocation", "readers"];
+    pub static COUNTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
     pub fn note(reason: usize) {
         COUNTS[reason].fetch_add(1, Ordering::Relaxed);
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -440,6 +443,11 @@ impl JournalState {
         let used = self.head - self.tail + entry_blocks(pending);
         let half = self.blocks * CHECKPOINT_AT_PERMILLE / 1000;
         used >= half.max(self.blocks.saturating_sub(CHECKPOINT_ROOM_BLOCKS))
+    }
+    /// Whether the region holds entries that no installed checkpoint
+    /// contains: their changes are durable, and a remount would replay them.
+    pub fn holds_entries(&self) -> bool {
+        self.head != self.tail
     }
     /// Whether an entry is in flight: an fsync with changes waits for it and
     /// then writes the next entry, which holds the changes made meanwhile.

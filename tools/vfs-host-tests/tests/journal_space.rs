@@ -1,0 +1,126 @@
+//! DEV-356(4)(i)-(ii): a journalled volume's space report and its readers
+//! beside the writer. On BreenFS v2 an fsync is a journal entry, not a
+//! checkpoint (design 3.2). What statfs and the state report show after an
+//! acknowledged fsync must equal what a clean remount of that same durable
+//! state shows, and a read-only mount beside the writer must read that state
+//! and see each of the writer's later fsyncs.
+use crate::{
+    attrs::InodeAttrs,
+    block::cache::BufferCache,
+    breenfs::{abi::*, commit::{Committer, DeviceStore}, format::Superblock, ops::Files, recover, vfs::BreenFs},
+    read_conformance::{Disk, NoWait},
+    vfs::*,
+};
+use std::sync::{Arc, Mutex};
+
+const TOTAL: u64 = 16384;
+
+/// An empty checkpoint, converted to a journalled volume as breenfs-convert does.
+fn journalled() -> Arc<Disk> {
+    let device = Arc::new(Disk { bytes: Mutex::new(vec![0; TOTAL as usize * 4096]), writable: true });
+    let sb = Superblock { fs_uuid: [0x6b; 16], generation: 1, slot: 1, total_blocks: TOTAL, global_reserve: 4096,
+        next_root_id: 2, dirhash_key: [0x31; 16], ..Superblock::default() };
+    let mut files = Files::format(DeviceStore(device.as_ref()), &sb).unwrap();
+    files.fsync(device.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(files);
+    let chosen = recover::recover(device.as_ref(), true).unwrap();
+    crate::breenfs::journal_apply::add_region(device.as_ref(), chosen, 2048).unwrap().unwrap();
+    device
+}
+
+fn writer(device: &Arc<Disk>, id: usize) -> Arc<BreenFs<NoWait>> {
+    BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(NoWait)), id, 1).unwrap()
+}
+
+/// The newest checkpoint's generation on the media.
+fn checkpoint(device: &Arc<Disk>) -> u64 {
+    recover::recover(device.as_ref(), false).unwrap().generation
+}
+
+fn file(fs: &BreenFs<NoWait>, name: &[u8], bytes: &[u8]) -> u64 {
+    let ino = fs.create(2, name, NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&node, request, bytes).unwrap().bytes, bytes.len());
+    fs.fsync(&node, false).unwrap();
+    ino
+}
+
+fn read(fs: &BreenFs<NoWait>, name: &[u8]) -> Vec<u8> {
+    let node = fs.open(fs.lookup(2, name).unwrap()).unwrap();
+    let mut bytes = vec![0; 64 * 1024];
+    let n = fs.read(&node, 0, &mut bytes).unwrap();
+    bytes.truncate(n);
+    bytes
+}
+
+/// statfs's free and available blocks, and the state row's free and
+/// pending blocks (what the files-io markers sample).
+fn space(fs: &BreenFs<NoWait>) -> (u64, u64, String, String) {
+    let stats = fs.statfs().unwrap();
+    let mut text = String::new();
+    fs.report(Report::State, "home", &mut text).unwrap();
+    let row = text.lines().next().unwrap();
+    let field = |name: &str| row.split_whitespace().find_map(|f| f.strip_prefix(name)).unwrap().to_string();
+    (stats.free_blocks, stats.available_blocks, field("free_blocks="), field("pending_blocks="))
+}
+
+/// A clean unmount and a new writable mount of the same device.
+fn remount(device: &Arc<Disk>, fs: Arc<BreenFs<NoWait>>, id: usize) -> Arc<BreenFs<NoWait>> {
+    fs.shutdown("home", u64::MAX).unwrap();
+    drop(fs);
+    writer(device, id)
+}
+
+#[test]
+fn space_reported_after_a_journalled_fsync_equals_a_clean_remount() {
+    let device = journalled();
+    let fs = writer(&device, 191);
+    let base = checkpoint(&device);
+    file(&fs, b"kept", &[0x5a; 8192]);
+    let gone = file(&fs, b"gone", &[0xa5; 12288]);
+    assert_eq!(checkpoint(&device), base, "the fsyncs were journal entries, not checkpoints");
+    let written = space(&fs);
+    let fs = remount(&device, fs, 192);
+    assert_eq!(space(&fs), written, "after fsyncs of two new files");
+
+    let base = checkpoint(&device);
+    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: 0,
+        parent: fs.getattr(2).unwrap().attrs }).unwrap();
+    fs.fsync(&fs.open(2).unwrap(), false).unwrap();
+    assert_eq!(checkpoint(&device), base, "the directory fsync was a journal entry");
+    let removed = space(&fs);
+    let fs = remount(&device, fs, 193);
+    assert_eq!(space(&fs), removed, "after an fsynced unlink");
+}
+
+#[test]
+fn a_read_only_mount_beside_the_writer_reads_its_fsynced_state() {
+    let device = journalled();
+    let fs = writer(&device, 194);
+    let base = checkpoint(&device);
+    file(&fs, b"data", b"original bytes\n");
+    assert_eq!(checkpoint(&device), base, "the fsync was a journal entry");
+    let cache = || Arc::new(BufferCache::new(NoWait));
+    let reader = BreenFs::mount(device.clone(), cache(), 195, 1).unwrap();
+    assert_eq!(read(&reader, b"data"), b"original bytes\n");
+    // The writer's next fsync must reach the reader, which runs no replay
+    // of its own.
+    file(&fs, b"later", b"after the reader mounted\n");
+    assert_eq!(read(&reader, b"later"), b"after the reader mounted\n");
+    drop(reader);
+
+    // A read-only snapshot root beside the writer (filesystem suite
+    // snapshots/readonly-snapshot-frozen).
+    let mut request = SnapshotRequest { flags: SNAPSHOT_READ_ONLY, name_len: 6, name: [0; 256] };
+    request.name[..6].copy_from_slice(b"frozen");
+    fs.ioctl(&fs.open(2).unwrap(), SNAPSHOT_CREATE, &request as *const _ as u64).unwrap();
+    let node = fs.open(fs.lookup(2, b"data").unwrap()).unwrap();
+    let rewrite = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    fs.write(&node, rewrite, b"changed bytes!!\n").unwrap();
+    fs.fsync(&node, false).unwrap();
+    let snapshot = BreenFs::mount_named(device.clone(), cache(), 196, Some(b"root=frozen"), false).unwrap();
+    assert_eq!(read(&snapshot, b"data"), b"original bytes\n");
+    drop(snapshot);
+    assert_eq!(read(&fs, b"data"), b"changed bytes!!\n");
+}

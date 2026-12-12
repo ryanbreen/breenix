@@ -198,6 +198,8 @@ mod write_conformance;
 mod model;
 #[path = "../tests/metal_flash_journal.rs"]
 mod metal_flash_journal;
+#[path = "../tests/journal_space.rs"]
+mod journal_space;
 
 mod trait_adapter;
 
