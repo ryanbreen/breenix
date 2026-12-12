@@ -1,28 +1,31 @@
 #!/usr/bin/env python3
 """Exercise production byte components and getcwd with explicit directory-frame shims."""
 from pathlib import Path
-import os
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 harness = r'''
 extern crate alloc;
+use std::borrow::Cow;
 #[path = "@ROOT@/kernel/src/syscall/errno.rs"]
 pub mod errno;
 mod syscall { pub use crate::errno; }
 #[path = "@ROOT@/kernel/src/fs/path_bytes.rs"]
+#[allow(dead_code)] // This fixture uses the pathname entry points, not the readlink entry point.
 mod path_bytes;
 use path_bytes::{Frame, push_components, relative_path, text_path};
 
-fn frame(name: Vec<u8>, node: u64) -> Frame<u64, ()> { Frame { name, node, pin: () } }
-fn jail() -> Frame<u64, ()> { frame(b"jail".to_vec(), 2) }
+fn frame(name: Cow<'_, [u8]>, node: u64) -> Frame<'_, u64, ()> {
+    Frame { name, node, pin: () }
+}
+fn jail() -> Frame<'static, u64, ()> { frame(Cow::Borrowed(b"jail"), 2) }
 #[test]
 fn non_utf8_components_and_cwd_remain_exact() {
     let mut pending = vec![];
     push_components(&mut pending, b"/jail/child\xff").unwrap();
-    assert_eq!(pending.pop().unwrap(), b"jail");
+    assert_eq!(pending.pop().unwrap().as_ref(), b"jail");
     let name = pending.pop().unwrap();
-    assert_eq!(name, b"child\xff");
+    assert_eq!(name.as_ref(), b"child\xff");
     let dir = [jail(), frame(name, 3)];
     assert_eq!(relative_path(&dir, &[jail()]).unwrap(), b"/child\xff");
     let Frame { pin: (), .. } = dir[0];
@@ -30,10 +33,10 @@ fn non_utf8_components_and_cwd_remain_exact() {
 #[test]
 fn cwd_outside_root_returns_enoent() {
     assert_eq!(relative_path(&[], &[jail()]).unwrap_err(), 2);
-    let other = [frame(b"other".to_vec(), 4)];
+    let other = [frame(Cow::Borrowed(b"other"), 4)];
     assert_eq!(relative_path(&other, &[jail()]).unwrap_err(), 2);
     // A same-spelled directory with a different inode is also outside.
-    let different = [frame(b"jail".to_vec(), 5)];
+    let different = [frame(Cow::Borrowed(b"jail"), 5)];
     assert_eq!(relative_path(&different, &[jail()]).unwrap_err(), 2);
 }
 #[test]
@@ -56,6 +59,6 @@ with tempfile.TemporaryDirectory(prefix="breenix-namei-path-") as tmp:
     test = Path(tmp) / "tests.rs"
     test.write_text(harness.replace("@ROOT@", str(ROOT)))
     binary = Path(tmp) / "tests"
-    env = dict(os.environ, CARGO_BUILD_JOBS="6")
-    subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, env=env, check=True)
-    subprocess.run([str(binary)], check=True)
+    subprocess.run(["rustc", "--edition=2021", "--test", "-Dwarnings",
+                    str(test), "-o", str(binary)], cwd=ROOT, check=True)
+    subprocess.run([str(binary), "--test-threads=8"], check=True)

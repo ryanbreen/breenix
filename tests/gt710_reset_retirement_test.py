@@ -8,11 +8,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+from gpu_core_source import gpu_core_source
 
 
 class ResetRetirement(unittest.TestCase):
     def test_lost_native_resource_releases_its_registry_pin(self):
-        retire = item((ROOT / 'kernel/src/gpu/mod.rs').read_text(), '    fn retire_if_unused(').replace('#[cfg(target_arch = "x86_64")]', '')
+        retire = item(gpu_core_source(), '    fn retire_if_unused(').replace('#[cfg(target_arch = "x86_64")]', '')
         harness = r'''
 use std::{collections::BTreeMap,sync::{Arc,Mutex,atomic::{AtomicU32,Ordering}}};
 mod abi {pub mod backend {pub const GK208:u32=6;}}
@@ -77,7 +78,7 @@ fn main(){
 
 
     def test_retired_native_context_drops_registry_after_reset(self):
-        settle=item((ROOT/'kernel/src/gpu/mod.rs').read_text(),'    fn settle(').replace('#[cfg(target_arch = "x86_64")]','')
+        settle=item(gpu_core_source(),'    fn settle(').replace('#[cfg(target_arch = "x86_64")]','')
         harness=r'''
 use std::{collections::{BTreeMap,BTreeSet},sync::{Mutex,atomic::{AtomicU32,Ordering}}};
 static BACKEND:AtomicU32=AtomicU32::new(6);static REGISTRY:Mutex<BTreeSet<u32>>=Mutex::new(BTreeSet::new());

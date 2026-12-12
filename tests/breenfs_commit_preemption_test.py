@@ -25,30 +25,33 @@ LOOPS = {
         'mapped_nodes': ('for entry in state.nodes.values()',),
         # drain_dirty's walk (DEV-312(3) moved it into drain_each).
         'drain_each': ('for &ino in &self.dirty_nodes',),
-        'commit_generation_up_to': ('for ino in touched',
-                                    'for grant in grants'),
+        # commit_generation_up_to runs each attempt here (0dc9c767f).
+        'commit_generation_attempt': ('for ino in touched',
+                                      'for grant in core::mem::take(&mut frozen.grants)'),
         'abandon': ('for grant in frozen.grants',),
         # The refresh walk; the replay walk is replay_share's (E1-15b).
         'materialize': ('while steps < MATERIALIZE_STEPS',),
         'replay_share': ('while *steps < MATERIALIZE_STEPS',),
     },
-    # Preparation drains pages in place (write_runs_shared); write_runs is
-    # that walk followed by a clear.
-    'dirty.rs': {'write_runs_shared': ('while let Some((&first, page)) = pages.next()',)},
+    # Preparation stages runs in place (stage_runs_shared, which
+    # write_runs_shared wraps); write_runs is that walk followed by a clear.
+    'dirty.rs': {'stage_runs_shared': ('while let Some((&first, _)) = pages.next()',)},
     'txn.rs': {'settle_changes': ('loop',)},
     'commit.rs': {
         'wake': ('for waiter in &self.waiters',),
-        'prepare': ('for (chunk, crc) in bytes.chunks_exact(BLOCK_SIZE).zip(r.crcs)',
+        # One live data extent (at most 256 blocks) per point.
+        'prepare': ('for (start, length) in txn.live_data()',
                     'for (addr, len) in ranges'),
         # Nodes are staged a sector at a time; data goes straight to the
-        # device in runs of at most RUN_BYTES (E3-10).
-        'write_cached': ('for (&addr, bytes) in self.nodes.iter()',
-                         'for (i, bytes) in bytes.chunks_exact(sector).enumerate()',
-                         'for run in bytes.chunks(RUN_BYTES)',
-                         'for (&addr, bytes) in self.data.iter()'),
+        # device in runs of at most RUN_BYTES (E3-10). write_cached runs
+        # write_streamed with a new stream (DEV-312(3)).
+        'write_streamed': ('for (ptr, bytes) in self.encoded_nodes()',
+                           'for (i, bytes) in bytes.chunks_exact(sector).enumerate()',
+                           'for run in bytes[staged * sector..].chunks(run_bytes)',
+                           'for (&addr, bytes) in self.data.iter()'),
     },
     'ops.rs': {'prepare_commit_trimming': (), 'reclaim_orphans': ()},
-    'recover.rs': {'space_items': ('while let Some((ptr, limit)) = todo.pop()',)},
+    'recover.rs': {'scan_space': ('while let Some((ptr, limit, lower, upper)) = todo.pop()',)},
 }
 
 
@@ -73,7 +76,6 @@ class CommitPreemption(unittest.TestCase):
         for iteration in (
             'for (&addr, node) in txn.writes()',
             'while let Some((_, node)) = nodes.first_key_value()',
-            'while let Some((addr, (_, bytes))) = filled.pop_first()',
         ):
             self.assert_point_at_boundary(prepare, re.escape(iteration) + r'\s*\{')
         # Sizing the node maps walks the transaction's writes once more.
@@ -81,17 +83,20 @@ class CommitPreemption(unittest.TestCase):
 
     def test_fill_preempts_for_each_decoded_child_and_leaf_item(self):
         source = strip_comments((BREENFS / 'commit.rs').read_text())
-        fill = function(source, 'fill')
+        # fill wraps fill_in, the recursion (one frame per level).
+        self.assertIn('fill_in(ptr, pending, done, visiting, generation, uuid, &mut failed)',
+                      function(source, 'fill'))
+        fill = function(source, 'fill_in')
         # The recursive call starts with a point before the early returns
         # for already-filled and unmodified children.
         self.assertRegex(
             fill,
             r'\bfor entry in &mut node\.children\s*\{\s*'
-            r'let child = BlockPtr\s*\{[^{}]*\};\s*entry\.child_csum = fill\(child,',
+            r'let child = BlockPtr\s*\{[^{}]*\};\s*entry\.child_csum = fill_in\(child,',
         )
         self.assert_point_at_boundary(fill, r'^\{')
         self.assert_point_at_boundary(
-            fill, re.escape('for (key, bytes) in &mut node.items') + r'\s*\{',
+            fill, re.escape('for i in 0..node.items.len()') + r'\s*\{',
         )
 
     def test_space_range_preempts_while_walking_and_collecting_items(self):
@@ -116,11 +121,12 @@ class CommitPreemption(unittest.TestCase):
             re.escape('visit_range(store, root, lower, upper, &mut |key, bytes|') + r'\s*\{',
         )
         ordered = function(btree, 'visit_range_ordered')
-        self.assertIn('walk(store, node, None, lower, upper, reverse, visit)?;', ordered)
+        self.assertIn('walk(store, node, bound, lower, upper, reverse, visit, &mut failed);', ordered)
         walk = function(ordered, 'walk')
         self.assert_point_at_boundary(walk, r'^\{')
-        for iteration in ('for step in 0..end - start', 'for step in 0..end.saturating_sub(start)'):
-            self.assert_point_at_boundary(walk, re.escape(iteration) + r'\s*\{')
+        self.assert_point_at_boundary(walk, re.escape('for step in 0..end.saturating_sub(start)') + r'\s*\{')
+        self.assertIn('return leaf(store, &node, lower, upper, reverse, visit, failed);', walk)
+        self.assert_point_at_boundary(function(ordered, 'leaf'), re.escape('for step in 0..end - start') + r'\s*\{')
 
     def test_service_mappings_preempts_before_each_mapping(self):
         source = strip_comments((BREENFS / 'vfs.rs').read_text())
@@ -153,10 +159,10 @@ class CommitPreemption(unittest.TestCase):
         # One orphan map with flags: each entry, with or without work, is one
         # scan item between points.
         self.assert_point_at_boundary(function(ops, 'reclaim_orphans'),
-            re.escape('while let Some((&ino, &Orphan { work, .. })) = self.orphans.range(cursor..).next() {')
+            re.escape('while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {')
             + r'\s*' + re.escape('cursor = ino.checked_add(1).ok_or(Error::EIO)?;'))
-        dirty = (BREENFS / 'dirty.rs').read_text()
-        self.assertIn(f'run.len() < {MAX_WORK_ITEMS_PER_POINT} * BLOCK_SIZE', dirty)
+        dirty = strip_comments((BREENFS / 'dirty.rs').read_text())
+        self.assertIn(f'.min({MAX_WORK_ITEMS_PER_POINT}) as usize', function(dirty, 'stage_runs_shared'))
         commit = strip_comments((BREENFS / 'commit.rs').read_text())
         self.assertNotIn('txn.writes().clone()', function(commit, 'prepare'))
         vfs = strip_comments((BREENFS / 'vfs.rs').read_text())
@@ -178,7 +184,7 @@ class CommitPreemption(unittest.TestCase):
                 self.assertNotIn('preemption_point(', held, f'{path}:{line} {lock}')
         # Require the batch point after submit/wait returned, outside the
         # device ownership in the driver request gate and cache operation.
-        self.assertRegex(function(commit, 'write_cached'),
+        self.assertRegex(function(commit, 'write_streamed'),
                          r'cache\.submit\(device, group\)\.wait\(\)\.map_err\([^;]+;\s*preemption_point\(\);')
 
     def test_waits_park_with_the_count_released(self):

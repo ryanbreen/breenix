@@ -24,6 +24,7 @@
 #   --case CATEGORY[/CASE]       for --mode suite: run one category or case (not full-suite evidence; not filed in Vigil)
 #   --suite ID           for --mode suite: the effort suite (docs/suites/ID.json) run as PID 1, /sbin/suite-ID
 #                        console selects --gpu-gl for its display-owner and scanout cases
+#                        users selects --gpu-gl when its window case runs
 #   --suite ID,ID,...|all  for --mode suite: several suites in one boot, in order (docs/suites/README.md,
 #                        "Several suites in one boot"); the word all names the ARM64 QEMU effort suites (the GPU suite
 #                        with --gpu-gl); --gate-timeout bounds each suite's wait for DONE
@@ -220,6 +221,10 @@ if [ "$MODE" = suite ]; then
     # Console observes the GPU core's scanout and suspended display-owner work;
     # the MMIO framebuffer alone cannot provide those operations.
     if [[ ",$SUITE," == *,console,* ]]; then GPU_GL=1; fi
+    # The users window case creates real GPU-backed windows for two accounts.
+    if [[ ",$SUITE," == *,users,* ]]; then
+        case "$ONLY" in ''|proc-dev|proc-dev/window-other-eperm) GPU_GL=1 ;; esac
+    fi
     if [[ "$SUITE" == *,* ]] && [ -n "$ONLY" ]; then
         echo "--case watches one case of one suite, not a list" >&2; exit 2
     fi
@@ -637,17 +642,8 @@ if [ -n "$SCREEN_CAPTURE" ]; then
     CAPTURE_ARGS=(-device virtio-blk-device,drive=screen-capture
         -drive "if=none,id=screen-capture,format=raw,file=$SCREEN_CAPTURE,cache=writeback")
 fi
-if [ "$MODE" = suite ]; then
-    # The first suite runs from fw_cfg; the list on the disk tells each suite which runs next.
-    SEQUENCE=
-    if [[ "$SUITE" == *,* ]]; then SEQUENCE="$SUITE"; fi
-    if [[ ",$SUITE," =~ ,(rust-host|cxx-runtime|llvm|dynamic|rustc|rust-link|cargo|self-host), ]]; then
-        python3 "$ROOT/scripts/rust_host_stage.py" --arch aarch64 --image "$WRITABLE" --suite "$SUITE"
-    fi
-    "$ROOT/scripts/write-boot-target.sh" "$WRITABLE" "${SUITE%%,*}" \
-        "$ROOT/userspace/programs/aarch64/suite-${SUITE%%,*}.elf" "$SEQUENCE" "$ONLY" "$PACE" "$ROOT_FS" \
-        "$ROOT/userspace/programs/target/hosted/aarch64-breenix-hosted/release/suite-cxx-runtime"
-fi
+source "$ROOT/scripts/lib/root-fs.sh"
+root_fs_stage_suite
 source "$ROOT/scripts/qemu-smb-forward.sh"
 trap 'qemu_smb_forward_stop; cleanup_transfer' EXIT
 if [ "$MODE" = suite ] && { [[ ",$SUITE," == *,gui-apps,* ]] || [[ ",$SUITE," == *,network-shares,* ]]; }; then

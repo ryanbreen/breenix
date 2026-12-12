@@ -34,7 +34,12 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let path = root.join("kernel/src/memory/file_map.rs");
     println!("cargo:rerun-if-changed={}", path.display());
-    let source = fs::read_to_string(path).unwrap();
+    let mut source = fs::read_to_string(path).unwrap();
+    // file_map.rs's child module file_map_retire.rs holds two MapState methods;
+    // here they join the other methods in one impl, where `refresh` is private.
+    let retire = root.join("kernel/src/memory/file_map_retire.rs");
+    println!("cargo:rerun-if-changed={}", retire.display());
+    source.push_str(&fs::read_to_string(retire).unwrap().replace("    pub(super) fn refresh(", "    fn refresh("));
     let mut out = String::new();
     for marker in [
         "fn pages(",
