@@ -105,12 +105,13 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     let main = body("main");
     assert!(main.contains("busybox_record::consumed_after("), "{main}");
     assert!(main.contains("BUSYBOX_SCRATCH.set(busybox_mount())"), "{main}");
-    // Otherwise the suite's setup mounts it, after the baseline and before the
-    // before reading. Mounted at the first case instead, in R240 boot
-    // 20261212T025243Z-metal, the first BreenFS mount's two large blocks
-    // (1,769,472 bytes, kept across an unmount and a mount in boot
-    // 20261212T015903Z-metal) and its worker stacks fell between the readings:
-    // toolchain counted 468 pages.
+    // Otherwise the suite's setup mounts it, after the baseline and the before
+    // reading, and the teardown unmounts it before the after reading, so the
+    // mount falls in neither reading (DEV-357(4)(a); mounted before the before
+    // reading at 663a8f790, its heap freed at the unmount offset retention
+    // elsewhere). The two large blocks the first mount kept in R240 boot
+    // 20261212T025243Z-metal (1,769,472 bytes, toolchain 468 pages counted)
+    // were the path cache's sets, which the boot now allocates.
     assert!(toolchain.contains(".with_setup(prepare_busybox_scratch)"));
     assert!(body("prepare_busybox_scratch").contains("busybox_scratch()"));
     let scratch = body("busybox_scratch");
@@ -142,9 +143,11 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     assert!(sequence.contains("Entry { kind: 'm', ..describe(Path::new(path), meta) }"));
     let runner = include_str!("../libs/libbreenix/src/suite.rs");
     let prepare = runner.find("sequence::prepare(ids, *index, total)").unwrap();
-    let setup = runner.find("if let Some(setup) = self.setup").expect("the runner calls the suite's setup");
     let before = runner.find("memory_sample(self.id, \"before\"").unwrap();
-    assert!(prepare < setup && setup < before, "the setup runs after the baseline or reset and before the before reading");
+    let setup = runner.find("if let Some(prepare) = setup {").expect("the runner calls the suite's setup");
+    let first_case = runner.find("let mut done = 0;").unwrap();
+    assert!(prepare < before && before < setup && setup < first_case,
+        "the setup runs after the baseline or reset and the before reading, before the first case");
     let teardown = runner.find("if let Some(teardown) = self.teardown").expect("the runner calls the suite's teardown");
     let done = runner.find("\"SUITE {} DONE passed={} failed={}").unwrap();
     let after = runner.find("memory_sample(self.id, \"after\"").unwrap();

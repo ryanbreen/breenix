@@ -1942,15 +1942,16 @@ fn busybox_scratch() -> Result<(), String> {
     BUSYBOX_SCRATCH.get_or_init(busybox_mount).clone()
 }
 
-/// The suite's setup: mount the scratch after the sequence baseline and before
-/// the before reading, in the suite's process, so each case inherits the
-/// record. The first BreenFS mount of a boot allocates state that outlives its
-/// unmount (two large blocks, 1,769,472 bytes, in R240 boot
-/// 20261212T025243Z-metal, where the unpack case mounted it and toolchain
-/// counted 468 pages; kept across an unmount and a mount in boot
-/// 20261212T015903Z-metal): mounted here, as `main` mounted it before the run,
-/// that state is in both readings. A failed mount is the unpack case's to
-/// report.
+/// The suite's setup: mount the scratch after the sequence baseline and the
+/// before reading, in the suite's process, so each case inherits the record,
+/// and the teardown unmounts it before the after reading: the mount falls in
+/// neither reading, so its state offsets no memory a case kept (the review
+/// of 663a8f790, Major 2: mounted before the before reading, its 1.3 MB of
+/// heap freed at the unmount let up to about 370 pages kept elsewhere pass).
+/// The state the boot's first BreenFS mount kept past its unmount, the path
+/// cache's sets (1,769,472 bytes in R240 boot 20261212T025243Z-metal, where
+/// toolchain counted 468 pages), is now allocated at boot (`mount_root`). A
+/// failed mount is the unpack case's to report.
 fn prepare_busybox_scratch() {
     if busybox_fixture().join("busybox.sh").is_file() {
         let _ = busybox_scratch();
@@ -1974,8 +1975,8 @@ fn busybox_scratch_mounted() -> bool {
 /// fixture, not memory it retained: left mounted, they were held at the after
 /// reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945 pages,
 /// kernel heap live bytes 10.9 MB to 39.9 MB). The setup mounted it after the
-/// sequence baseline (`main`), so the next suite's reset finds the mount point
-/// as the baseline recorded it. It unmounts only a scratch this process
+/// sequence baseline (`main`) and the before reading, so the next suite's
+/// reset finds the mount point as the baseline recorded it. It unmounts only a scratch this process
 /// mounted (the setup, before the cases fork): a filesystem someone else
 /// mounted at the path is not the suite's (the review of 663a8f790). A case
 /// may have unmounted it since, so whether it is still mounted is read from

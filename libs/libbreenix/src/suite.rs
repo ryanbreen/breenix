@@ -1182,17 +1182,19 @@ impl Suite {
         Suite { finalizer: Some(finalize), ..self }
     }
 
-    /// Prepare suite-owned fixtures after a sequence's baseline or reset and
-    /// before START and the before memory reading, in the suite's own process,
-    /// so its cases inherit them. A fixture's failure is the cases' to report.
+    /// Prepare suite-owned fixtures after a sequence's baseline or reset, after
+    /// START and the before memory reading and before the first case, in the
+    /// suite's own process, so its cases inherit them. A fixture's failure is
+    /// the cases' to report. A diagnostic repeat (`BREENIX_SUITE_REPEAT`)
+    /// prepares them before its repeated case instead.
     pub const fn with_setup(self, setup: fn()) -> Suite {
         Suite { setup: Some(setup), ..self }
     }
 
     /// Release suite-owned fixtures after the last case, before DONE and the
-    /// after memory reading: what a suite set up before its before reading
-    /// and keeps for its cases is not memory it retained. A failure is a
-    /// `SUITE <id> ERROR teardown` line, which fails the suite.
+    /// after memory reading, so neither reading holds what the setup prepared
+    /// for the cases. A failure is a `SUITE <id> ERROR teardown` line, which
+    /// fails the suite.
     pub const fn with_teardown(self, teardown: fn() -> Result<(), String>) -> Suite {
         Suite { teardown: Some(teardown), ..self }
     }
@@ -1385,10 +1387,12 @@ impl Suite {
         if let Some((ids, index)) = &place {
             sequence::prepare(ids, *index, total);
         }
-        if let Some(setup) = self.setup.filter(|_| error.is_none()) {
-            setup();
-        }
+        let mut setup = self.setup.filter(|_| error.is_none());
         if let Some((name, runs)) = repeat_request(option_env!("BREENIX_SUITE_REPEAT"), self.id).filter(|_| error.is_none()) {
+            // A diagnostic repeat runs its case before START, with the fixtures.
+            if let Some(prepare) = setup.take() {
+                prepare();
+            }
             self.repeat(name, runs, &mut screen, &mut feed);
         }
         let suite_start = monotonic_ns();
@@ -1442,6 +1446,12 @@ impl Suite {
         } else {
             None
         };
+        // After the before reading, as the teardown comes before the after
+        // reading: the fixtures fall in neither reading, so neither offsets
+        // memory the cases kept (DEV-357(4)(a)).
+        if let Some(prepare) = setup {
+            prepare();
+        }
         if recording && screen.gui {
             crate::suite_stage::init(self);
             screen.prepare();
