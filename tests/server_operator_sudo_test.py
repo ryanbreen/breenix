@@ -5,6 +5,7 @@ runs its sudo without a password. A synthetic guest applies that policy. The pro
 `sudo -n` refusal cases must reach an account that a password rule governs, which
 the runner sets up and removes. No QEMU is launched.
 """
+import hashlib
 from pathlib import Path
 import re
 import runpy
@@ -17,6 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 HOST = runpy.run_path(str(ROOT / 'scripts/metal/server-suite'))
 SHIPPED = 'permit %wheel as root nopass\n'
+ALICE = 'permit alice as root cmd /usr/bin/id\n'
 OPERATOR_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostTestOnlyOperatorKey'
 
 
@@ -29,6 +31,8 @@ class Guest:
         self.passwords = {'operator': 'operator-password'}
         self.keys = {}
         self.calls = []
+        # Edits an administrator saves once a policy write has been sent, before the guest's shell reaches the file.
+        self.edits_before_write = []
 
     def password_needed(self, user):
         """True or False for the first matching rule, None when no rule matches (denied)."""
@@ -58,7 +62,13 @@ class Probe:
             return identity in (None, self.identity)
         return identity == self.edkey and self.guest.keys.get(user) == self.edkey.with_suffix('.pub').read_text()
 
-    def ssh(self, script, user=None, identity=None, input=None, **_):
+    def ssh(self, script, user=None, identity=None, input=None, binary=False, **_):
+        result = self.text_ssh(script, user, identity, input.decode() if binary else input)
+        if binary:
+            result.stdout, result.stderr = result.stdout.encode(), result.stderr.encode()
+        return result
+
+    def text_ssh(self, script, user, identity, input):
         guest, user = self.guest, user or self.user
         guest.calls.append((user, script))
         if not self.authorized(user, identity):
@@ -87,6 +97,12 @@ class Probe:
             guest.keys.pop(name, None)
             return done()
         if script.startswith('sudo -n /bin/sh -c ') and '/etc/sudo.policy' in script:
+            while guest.edits_before_write:
+                guest.policy = guest.edits_before_write.pop(0)(guest.policy)
+            # A guarded write renames only over the bytes it was computed from.
+            guard = re.search(r'"\$1" != ([0-9a-f]{64}) ', script)
+            if guard and hashlib.sha256(guest.policy.encode()).hexdigest() != guard[1]:
+                return done('policy-changed\n', code=3)
             guest.policy = input
             return done()
         if script.startswith('sudo -n /bin/sh -c ') and 'authorized_keys' in script:
@@ -194,6 +210,41 @@ class OperatorSudoTest(unittest.TestCase):
             guest.policy += 'permit alice as root cmd /usr/bin/id\n'
             operator.cleanup()
         self.assertEqual(guest.policy, SHIPPED + 'permit alice as root cmd /usr/bin/id\n')
+
+    def test_cleanup_keeps_an_edit_saved_between_its_read_and_its_write(self):
+        # The fix review's first reproduction: the rule is saved after cleanup has read the policy.
+        guest = Guest()
+        with tempfile.TemporaryDirectory() as directory:
+            operator = self.operator(guest, Path(directory))
+            operator.run_case('sudo-n-refused')
+            guest.edits_before_write.append(lambda policy: policy + ALICE)
+            operator.cleanup()
+        self.assertEqual(guest.edits_before_write, [])
+        self.assertEqual(guest.policy, SHIPPED + ALICE)
+
+    def test_cleanup_never_comments_out_a_rule_beside_an_edited_fixture_block(self):
+        # The fix review's second reproduction: Alice's rule is there first, the fixture block is moved above it
+        # and its marker gains a second '#'. Cleanup must not touch a line it did not write.
+        guest = Guest(SHIPPED + ALICE)
+        with tempfile.TemporaryDirectory() as directory:
+            operator = self.operator(guest, Path(directory))
+            operator.run_case('sudo-n-refused')
+            lines = guest.policy.splitlines(keepends=True)
+            start = next(i for i, line in enumerate(lines) if HOST['FIXTURE_MARK'] in line)
+            block = lines[start:start + 2]
+            del lines[start:start + 2]
+            block[0] = '#' + block[0]
+            at = lines.index(ALICE)
+            lines[at:at] = block
+            edited = guest.policy = ''.join(lines)
+            try:
+                operator.cleanup()
+                reported = ''
+            except ValueError as error:
+                reported = str(error)
+        self.assertIn(ALICE, guest.policy.splitlines(keepends=True))
+        self.assertEqual(guest.policy, edited)
+        self.assertIn("fixture's sudo rule was changed during the run and is left in place", reported)
 
     def test_operator_must_hold_the_shipped_passwordless_rule(self):
         # A policy that still asks wheel for a password fails ssh-id instead of passing.
