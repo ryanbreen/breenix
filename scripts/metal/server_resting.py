@@ -1,9 +1,7 @@
 """Automated R240 resting-state category under S20 and operator ruling S25."""
 import json
-import os
 from pathlib import Path
 import re
-import select
 import subprocess
 import tempfile
 import time
@@ -116,29 +114,15 @@ class Lab:
         return json.loads(result.stdout)
 
     def power(self, action):
-        """Authenticate sudo over SSH; the boot driver alone acts on the clean receipt."""
-        process = subprocess.Popen(self.probe.common + ['-i', str(self.probe.identity), '-tt',
-            self.probe.user + '@' + self.probe.host, 'sudo /sbin/' + action],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        output = b''
-        until = time.monotonic() + 25
+        """Request the shutdown through the operator's passwordless wheel rule (#3196); the boot driver alone acts
+        on the clean receipt."""
+        request = self.api['PowerRequest'](self.probe, action)
         try:
-            while b'[sudo] password for ' not in output:
-                if time.monotonic() >= until:
-                    raise ValueError('sudo did not prompt for authentication')
-                if select.select([process.stdout], [], [], .2)[0]:
-                    chunk = os.read(process.stdout.fileno(), 4096)
-                    if not chunk:
-                        raise ValueError('sudo ended before authentication')
-                    output += chunk
-            process.stdin.write(self.site['OPERATOR_PASSWORD'].encode() + b'\n')
-            process.stdin.flush()
             # init terminates the SSH session during its stop sequence.
-            process.wait(timeout=120)
+            request.process.wait(timeout=120)
+            request.check()
         finally:
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=10)
+            request.close()
 
 
 def run(api, args):

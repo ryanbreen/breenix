@@ -1759,7 +1759,9 @@ The runner owns the subsequent boots it starts through `metal-run`; keep the too
 lock for this sequence. Its six automated cases check unprivileged reboot and
 power-off refusal (including the kernel's EPERM), recovery after the kernel
 refuses a protected seed with the wrong mode (SSH and service control must return), then sudo reboot and sudo power-off
-using the site's operator password, then an autonomous reset in a panic fault kernel.
+as the operator, then an autonomous reset in a panic fault kernel. The operator's wheel rule needs no password
+(#3196), so each request runs `sudo -n /sbin/ACTION`. If sudo refuses, the case fails at once rather than waiting for
+the shutdown.
 The two orderly transitions start dependent fixture services, require dirty disk
 superblocks while mounted, and write nonce data on the root and home filesystems
 without calling sync. They require the dependent's exit record before its provider's,
@@ -2498,16 +2500,25 @@ host key from it, as the server suite does. Its cases:
   0700 and `authorized_keys` at 0600, holding every site key, including numbered public-key fields
   (compared by SHA-256, so no key reaches the transcript). <!-- claim-lint:ok: #2280 scripts/metal/server-suite Operator.case_account requires the digest of each configured key. -->
 - `ssh-id`: `id` shows the site's uid with the account's name as uid and gid, and the groups are exactly the
-  account's own and `10(wheel)`.
-- `sudo-n-refused`: `sudo -n true` exits 1 with `a password is required`.
-- `sudo-password-root`: in an interactive OpenSSH session, `sudo id` asks for the operator's password; typed, it
-  shows `uid=0(root) gid=0(root)`.
+  account's own and `10(wheel)`. The shipped `permit %wheel as root nopass` rule (#3196) makes `sudo -n id -u`
+  print `0`.
+- `sudo-n-refused`: `sudo -n true` exits 1 with `a password is required` for the password-rule account (below).
+- `sudo-password-root`: in an interactive OpenSSH session as the password-rule account, `sudo id` asks for that
+  account's password; typed, it shows `uid=0(root) gid=0(root)`.
 - `root-ssh-refused`: OpenSSH as root with the operator's key fails publickey authentication, and root's console
   listing of `/root/.ssh` shows no `authorized_keys`.
-- `console-challenge`: once root has logged out, the operator logs in on the SOL console after a refused wrong
-  password, `print("metal-login-ok", 6*7)` answers `metal-login-ok 42`, `sudo cat /proc/fbcon/check` with the
-  password shows `fbcon check: shadow and screen identical` and `fbcon row: metal-login-ok 42`, and logging out
-  brings back a login prompt.
+- `console-challenge`: once root has logged out, the operator logs in on the SOL console, answers
+  `print("metal-login-ok", 6*7)`, and reads the screen check with `sudo -n` and no password. Then the
+  password-rule account logs in after a refused wrong password, `print("metal-login-ok", 6*7)` answers
+  `metal-login-ok 42`, `sudo cat /proc/fbcon/check` with its password shows `fbcon check: shadow and screen
+  identical` and `fbcon row: metal-login-ok 42`, and logging out brings back a login prompt.
+
+The operator is in wheel, so its sudo does not prompt. The password cases therefore need another account. On first
+use the runner creates a non-wheel `pwrule<hex>` account through the operator's passwordless sudo. It sets a random
+password through `passwd`'s terminal prompt and authorizes the probe's temporary key for it. It then adds
+`permit pwrule<hex> as root` (no `nopass`) to `/etc/sudo.policy`, marked by a fixture comment. Cleanup restores the
+policy byte for byte and removes the account with `userdel -r`. A policy that still holds the fixture comment
+refuses the run.
 
 Its records are `users-operator.json`; the score also needs the bsshd host-key record and the challenge's lines in
 the capture.

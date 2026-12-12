@@ -45,15 +45,37 @@ class InstallTranscriptTest(unittest.TestCase):
             install.prepare(run)
             self.assertEqual((run / 'boot-intent').read_text(),
                              'BREENIX-BOOT 2\ntarget persistent-install\nuserland vm-new\nprevious-userland old\n')
-            self.assertEqual((run / 'install-references').read_text(), 'old empty empty')
+            # The host stands in for the firmware, which stages NEXT before the
+            # installer runs: the installer recovers NEXT as the install generation.
+            self.assertEqual((run / 'install-references').read_text(), 'old empty vm-new')
             self.assertEqual((run / 'install-root.img').read_bytes(), image)
             install.publish(run)
             record = install.publish_record(run)
             self.assertEqual(record['current'], current)
             self.assertEqual(record['next']['userland'], 'vm-new')
+            # The installer reclaims a recorded NEXT it is not told about, so a
+            # staged NEXT must be promoted or rolled back first.
+            (run / 'slots.json').write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'NEXT is already staged'):
+                install.prepare(run)
+            (run / 'slots.json').write_text(json.dumps({'current': current, 'previous': None, 'next': None}))
             (run / 'candidate.img').write_bytes(b'tampered')
             with self.assertRaises(ValueError):
                 install.prepare(run)
+
+    def test_first_install_names_flat_and_the_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            image, kernel = b'first image', b'first kernel'
+            (run / 'candidate.img').write_bytes(image)
+            (run / 'candidate-kernel').write_bytes(kernel)
+            (run / 'candidate.json').write_text(json.dumps({
+                'generation': 'vm-first', 'imageSha256': hashlib.sha256(image).hexdigest(),
+                'kernelSha256': hashlib.sha256(kernel).hexdigest()}))
+            install.prepare(run)
+            self.assertEqual((run / 'install-references').read_text(), 'flat empty vm-first')
+            self.assertEqual((run / 'boot-intent').read_text(),
+                             'BREENIX-BOOT 2\ntarget persistent-install\nuserland vm-first\n')
 
 
 if __name__ == '__main__':

@@ -157,8 +157,8 @@ class DriverTest(unittest.TestCase):
         results = self.driver.results
         self.assertEqual([results[n]['outcome'] for n in ('good', 'broken', 'probe-failure')],
                          ['verified', 'rolled-back', 'rolled-back'])
-        self.assertEqual(results['good']['recoveredReferences'], dict(CURRENT='vm-2', PREVIOUS='vm-1', NEXT='empty'))
-        self.assertEqual(results['broken']['recoveredReferences'], dict(CURRENT='vm-3', PREVIOUS='vm-2', NEXT='empty'))
+        self.assertEqual(results['good']['recoveredReferences'], dict(CURRENT='vm-2', PREVIOUS='vm-1', NEXT='vm-3'))
+        self.assertEqual(results['broken']['recoveredReferences'], dict(CURRENT='vm-3', PREVIOUS='vm-2', NEXT='vm-4'))
         self.assertIs(results['probe-failure']['candidateBooted'], True)
         self.assertIs(results['broken']['candidateBooted'], False)
         self.assertEqual(sum(c[0] == 'promote' for c in self.ops.calls), 3)
