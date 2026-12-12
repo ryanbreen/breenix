@@ -140,7 +140,7 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 8] = [
+    let scenarios: [(&str, fn()); 9] = [
         ("49-page live leak", a_live_leak_one_page_over_fails),
         ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
         ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
@@ -149,6 +149,7 @@ fn readings() {
         ("a free inside a mapped span", a_free_inside_a_mapped_span_offsets_no_leak_elsewhere),
         ("a span mapped between releases", a_span_mapped_between_releases_hides_no_leak),
         ("blocks moved between arenas", blocks_moved_between_arenas_count_no_pages),
+        ("the simulator's 100-page leak", the_simulators_leak_beside_frees_in_a_mapped_span_fails),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
@@ -288,6 +289,25 @@ fn blocks_moved_between_arenas_count_no_pages() {
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
     assert!(!reclaimed, "blocks moved between arenas hid a 49-page leak: {line}");
     assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
+}
+
+/// DEV-357(4)(b), the review of 663a8f790: the allocator simulator's figures
+/// (tools/kmem-host-tests/tests/span_vmap.rs,
+/// `a_leak_beside_frees_in_a_mapped_span_counts_in_full`). Thirty 40 KiB
+/// blocks in arena 0's one span; ten are freed and the span stays mapped,
+/// and 100 frames are kept outside the spans. The summed span credit is the
+/// slack growth (100 pages) up to the span pages newly mapped (0), so the
+/// reading is 100 short and fails.
+fn the_simulators_leak_beside_frees_in_a_mapped_span_fails() {
+    fixture::set(0, 1, 1_229_040);
+    let before = reading();
+    fixture::set(0, 1, 819_360);
+    fixture::OTHER.fetch_add(100, Ordering::Relaxed);
+    let after = reading();
+    assert_eq!(before.free - after.free, 100, "the free count falls by the frames kept");
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "100 frames kept beside blocks freed in a mapped span passed: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 100, "{line}");
 }
 '''.replace('@SOURCE@', source))
 
