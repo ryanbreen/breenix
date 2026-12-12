@@ -490,6 +490,9 @@ pub fn suite_boot_requested() -> bool {
 
 #[cfg(not(test))]
 pub fn mount_root() -> Result<(), Errno> {
+    // Boot-lifetime: allocated here, before any mount and any suite's memory
+    // reading, rather than by the boot's first BreenFS mount (DEV-357(4)(a)).
+    super::path_cache::init();
     if crate::boot::intent::explicit_mounts_requested() {
         return mount_explicit();
     }
