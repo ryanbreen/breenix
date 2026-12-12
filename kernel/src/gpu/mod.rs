@@ -230,16 +230,21 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
 }
 
 /// Op 6's release of the GPU core's spare table capacity (`Core::release_spare`), under the
-/// core lock. True with no core, which leaves no table to release. On x86-64 the native
-/// session's registry and upload rows follow (`gk208::release_spare`), under their own
-/// locks and not inside the core's.
+/// core lock. True with no core, which leaves no table to release. On x86-64 the DMA
+/// ownership registry's spare room follows (`dma_owner::release_spare`), and the native
+/// session's registry and upload rows (`gk208::release_spare`), each under its own lock
+/// and not inside the core's.
 pub fn release_table_spare() -> bool {
     let core = with_core(|c| c.release_spare()).unwrap_or(true);
+    #[cfg(target_arch = "x86_64")]
+    let owners = dma_owner::release_spare();
+    #[cfg(not(target_arch = "x86_64"))]
+    let owners = true;
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     let native = crate::gk208::release_spare();
     #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
     let native = true;
-    core && native
+    core && owners && native
 }
 
 /// The most resource rows `/proc/breenix/frames` lists; the rest count as `omitted`.

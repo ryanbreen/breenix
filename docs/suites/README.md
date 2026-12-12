@@ -319,10 +319,12 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   spans=<n> used_bytes=<bytes> slack=<pages>` per arena, and before its verdict the runner prints
   `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before= span_slack_after=
   counted_short=`. The verdict passes when `counted_short` is within the allowance: the fall
-  in free pages less the span credit, which is each arena's slack growth but no more than the
-  span pages it newly mapped. A fresh span's unused pages come off; live bytes filling mapped
-  spans count page for page; blocks freed inside a span that stays mapped give back no frame,
-  so they earn no credit against a leak elsewhere. It fails the reading, naming the arena, when
+  in free pages less the span credit, which is the arenas' summed slack growth but no more than
+  the span pages each newly mapped, summed (one credit for the span layer, as for the slab
+  classes). A fresh span's unused pages come off; live bytes filling mapped spans count page
+  for page; blocks freed inside a span that stays mapped give back no frame, so they earn no
+  credit against a leak outside the spans; a block moved from one arena's mapped span to
+  another's counts no page. It fails the reading, naming the arena, when
   one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
   The runner takes a reading only when two complete releases in a row and a further one record
   the same free count and the same spans in each arena, and the reading takes that further

@@ -6388,6 +6388,17 @@
   {
    "file": "kernel/src/gpu/dma_owner.rs",
    "owner": "E1-19",
+   "error": "Return false if the shorter chunk list is refused.",
+   "rollback": "Keep the existing chunk list on refusal; its empty chunks are still freed.",
+   "functions": [
+    "release_spare"
+   ],
+   "status": "converted",
+   "reason": "release_spare frees each chunk with no live record and truncates the chunk list after the last live one, which allocates nothing; it then reserves a list of exactly that length before it moves the chunks, so a refused reservation leaves the truncated list in place."
+  },
+  {
+   "file": "kernel/src/gpu/dma_owner.rs",
+   "owner": "E1-19",
    "error": "EOVERFLOW from the /proc/breenix/frames open when the text does not fit",
    "rollback": "before the open returns a descriptor: the slot goes back free",
    "functions": [

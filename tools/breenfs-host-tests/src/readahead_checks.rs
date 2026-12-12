@@ -8,7 +8,7 @@ use super::*;
 use super::fill_interface::{at, data_blocks, expected_requests, layout, map_bytes, observer, superblock, Disk};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    advise_willneed, fill_window, populate, readahead_charged, readahead_cost, readahead_max, readahead_pass,
+    advise_willneed, fill_window, populate, readahead_charged, readahead_cost, readahead_max, readahead_pass, readahead_resident,
     set_readahead_free,
 };
 use crate::memory::readahead::Cost;
@@ -199,6 +199,33 @@ fn successive_willneed_hints_hold_at_most_the_limit_resident() {
     assert!(data_reads(disk.take_reads(), &blocks).is_empty(), "the newest hint's pages were retired");
     let mapped = map_bytes(&node, shadow.len() as u64).unwrap();
     assert!(mapped == shadow, "the file's bytes after the hints differ");
+}
+
+/// DEV-357(4)(c): a filled window names its node weakly, and only a budget
+/// short of room retired it. So a closed file's windows kept the node's
+/// allocation (168 bytes in the kernel, the 192-byte slab class, which the
+/// filesystem suite grew by 457 objects on ARM64 and 623 on the R240) and
+/// their resident charge, until a later window needed the room. When the node
+/// goes, its windows go with it, with their references and their charge. Red
+/// on the old tree: after the drop the windows' charge stayed.
+#[test]
+fn a_closed_files_resident_windows_leave_with_its_node() {
+    let disk = Arc::new(Disk::new());
+    let (ino, _extents, _shadow) = layout(&disk, 0x5a, &[(0, 64)]);
+    let fs = observer(&disk, 3_405_010);
+    let node = fs.open(ino).unwrap();
+    assert_eq!(readahead_resident(), Cost::default(), "resident windows before the hint");
+    let others = Arc::weak_count(&node);
+    let windows = advise_willneed(&node, 0, 64);
+    assert!(windows > 0, "the hint queued no window");
+    drain();
+    assert_eq!(node.map.cache_counts().0, 64, "the windows' pages are not cached");
+    assert_ne!(readahead_resident(), Cost::default(), "the filled windows hold no resident charge");
+    assert_eq!(Arc::weak_count(&node) - others, windows, "each resident window names the node");
+    let gone = Arc::downgrade(&node);
+    drop(node);
+    assert_eq!(gone.strong_count(), 0, "the filesystem still holds the node");
+    assert_eq!(readahead_resident(), Cost::default(), "the closed file's windows stayed resident");
 }
 
 /// What a reader thread reports to the thread running the worker.

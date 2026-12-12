@@ -1652,6 +1652,45 @@ fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
     free_all(&mut arena, &kept, &world);
 }
 
+/// DEV-357(4)(b), the review of 663a8f790: thirty 40 KiB blocks in one arena,
+/// the before reading, 100 frames taken outside the spans and kept, the first
+/// ten blocks freed, the after reading. The arena keeps its span's pages
+/// mapped (its slack stays within a span), so the frees give back no frame
+/// and the verdict's span credit, the slack growth up to the span pages newly
+/// mapped, is 0: the 100 frames count. At 663a8f790 the reading release
+/// purged the freed pages (512 to 412 mapped), so the free count fell 0
+/// pages and the leak passed. `tests/suite_memory_span_slack_test.py`'s
+/// `the_simulators_leak_beside_frees_in_a_mapped_span_fails` passes these
+/// figures through the production runner verdict, which fails them.
+#[test]
+fn a_leak_beside_frees_in_a_mapped_span_counts_in_full() {
+    let world = World::new(WindowId::Span, 304, 8 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let block = Layout::from_size_align(40 << 10, 8).unwrap();
+    let blocks: Vec<(NonNull<u8>, usize)> =
+        (0..30).map(|_| (span_alloc(&world, &mut arena, block, &mut mapped), block.size())).collect();
+    let before = (reading_release(&world, &mut arena), world.frames_held(), arena.used_bytes());
+    let leak = world.take_frames(100).unwrap();
+    free_all(&mut arena, &blocks[..10], &world);
+    let after = (reading_release(&world, &mut arena), world.frames_held(), arena.used_bytes());
+    // The figures the runner test feeds the production verdict.
+    assert_eq!((before.0.spans, before.2, before.0.slack), (1, 1_229_040, 211));
+    assert_eq!((after.0.spans, after.2, after.0.slack), (1, 819_360, 311));
+    assert_eq!(after.0.mapped, before.0.mapped, "the reading release unmapped pages freed within a span of slack");
+    assert_eq!(after.1 - before.1, leak.len(), "the free count fell by other than the frames kept");
+    let (span, problem) = counted(before.0, after.0);
+    assert!(!problem);
+    assert_eq!(span, 0, "the span layer took {span} pages net");
+    // The free count's fall less the span credit: the 100 frames, over the 48-page allowance.
+    let fall = after.1 as i64 - before.1 as i64;
+    let credit = (after.0.slack as i64 - before.0.slack as i64).min(((after.0.spans - before.0.spans) * 512) as i64);
+    assert_eq!(fall - credit, 100, "the verdict counts {} pages for 100 frames kept", fall - credit);
+    free_all(&mut arena, &blocks[10..], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!(arena.spans(), 0);
+}
+
 /// Sweep 1 at 3b3cd6554 on the R240: ui-testing counted 360 pages against 48,
 /// 342 of them arena 1's. The arena had one span and 342 held pages before
 /// the suite; a block no free extent fitted mapped a held run again, whole,

@@ -103,6 +103,16 @@ impl Drop for Allocating {
     }
 }
 
+/// Allocate the sets for the boot, before the first mount. The sets are
+/// `'static`, since their readers hold no lock, so no unmount can free them:
+/// left to the first mount, a mount and unmount between two readings of free
+/// memory would leave them counted (on the R240, two vmap blocks of 1,769,472
+/// bytes together). `PathCache::new` still calls this, for a mount made before
+/// the boot's call; after that call it returns at once.
+pub fn init() {
+    initialize();
+}
+
 fn initialize() {
     SETS.call_once(|| {
         #[cfg(not(test))]

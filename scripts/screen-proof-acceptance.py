@@ -362,8 +362,8 @@ def r240_health(suite, serial):
     allowance = scorer['memory_reclaim_allowance_pages']()
     if len(before) != 1 or len(after) != 1 or len(reclaimed) != 1:
         raise ValueError('R240 requires memory PASS with matching counts and allowance')
-    # Span blocks count by their bytes: each arena's slack growth, up to the
-    # span pages it newly mapped, comes off the shortfall, and no arena's
+    # Span blocks count by their bytes: the arenas' summed slack growth, up to
+    # the span pages each newly mapped, comes off the shortfall, and no arena's
     # slack may grow by more than a span (DEV-144(2)). Slab objects count by
     # theirs: the classes' net slabs less their live growth, capped at the
     # classes' bounds summed (DEV-158(2), DEV-162(3)(a)).

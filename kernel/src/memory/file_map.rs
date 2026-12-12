@@ -4872,6 +4872,11 @@ pub(crate) fn readahead_charged() -> Cost {
     with_readahead(|queue| queue.budget.charged())
 }
 
+/// What the filled windows not yet retired hold resident.
+pub(crate) fn readahead_resident() -> Cost {
+    with_readahead(|queue| queue.budget.resident())
+}
+
 /// The outcome of offering one window to the queue.
 enum Queued {
     Window,
@@ -5091,6 +5096,7 @@ pub(crate) fn readahead_pass() -> bool {
     let refused = with_readahead(|queue| match queue.resident.try_reserve(1) {
         Ok(()) => {
             queue.budget.keep(cost, kept);
+            node.note_readahead_window();
             queue.resident.push_back(window);
             None
         }
@@ -5114,6 +5120,26 @@ fn resident_cost(map: &MapState, first: u64, last: u64) -> Cost {
     let page = PAGE_ENTRY_BYTES;
     let hole = core::mem::size_of::<(u64, ())>() as u64;
     Cost { frames: pages, bytes: pages * page + holes * hole }
+}
+
+/// Take `node`'s resident windows off the list as the node goes (its `Drop`),
+/// returning their charge. No window can reach the node's pages any more:
+/// they left with its cache, or stay with a cache its mount keeps, which the
+/// cache's own release and reclaim cover. No caller holds the list's lock
+/// while dropping a node: a queued job, which holds its node, is dropped only
+/// after the lock is released.
+pub(crate) fn forget_windows(node: &VNode) {
+    let node: *const VNode = node;
+    with_readahead(|queue| {
+        let ReadaheadQueue { budget, resident, .. } = queue;
+        resident.retain(|window| {
+            let named = core::ptr::eq(window.node.as_ptr(), node);
+            if named {
+                budget.retire(window.kept);
+            }
+            !named
+        });
+    });
 }
 
 /// Retire a filled window: its clean pages and Holes that no binding covers
