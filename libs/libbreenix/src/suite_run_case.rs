@@ -8,11 +8,7 @@ pub(super) fn run_case(case: &Case, limit_ms: u64, suite: &str, name: &str, gui:
             Err(msg) => return Outcome::Fail { ms: 0, msg },
         }
     } else { None };
-    let controls = if gui || (suite == "libc" && name == "dirent-glob/readdir-many")
-        || (suite == "files-io" && matches!(name,
-            "descriptors/unlink-reclaim" | "metadata/ftruncate-large"
-                | "metadata/ftruncate-large-open" | "metadata/statfs-allocation"))
-    {
+    let controls = if control::wants_scope(gui, suite, name) {
         match control::Scope::new() {
             Ok(scope) => Some(scope),
             Err(msg) => return Outcome::Fail { ms: 0, msg },

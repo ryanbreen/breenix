@@ -171,7 +171,9 @@ mod task {
             crate::CURRENT.with(|s| {
                 let s=s.borrow();
                 assert_eq!(s.thread.state,super::thread::ThreadState::BlockedOnIO);
-                assert!(!s.thread.uninterruptible_io,"killable wait hid itself from the sender wake");
+                // Stage 4 runs the AHCI recorder's uninterruptible wait.
+                assert_eq!(s.thread.uninterruptible_io,crate::STAGE.load(crate::Ordering::Relaxed)==4,
+                    "killable wait hid itself from the sender wake");
             });
             if crate::STAGE.load(crate::Ordering::Relaxed)==3 { crate::send_kill(); }
             else { crate::COMPLETION.complete(1); }
@@ -227,4 +229,36 @@ fn sigkill_after_block_interrupts_and_retires_waiter() {
 fn sigterm_does_not_interrupt_a_killable_completion() {
     SIGNALS.with(|s|s.borrow_mut().set_pending(signal::constants::SIGTERM));
     check_exit(Ok(true),1);
+}
+// The AHCI command recorder's observed wait (drivers/ahci/command_ring.rs):
+// its observer sees each boundary and supplies no decision.
+fn stages(observed:&RefCell<String>)->impl Fn(task::completion::WaitStage)+'_ {
+    move |stage| observed.borrow_mut().push(match stage {
+        task::completion::WaitStage::Park=>'P',
+        task::completion::WaitStage::Wake=>'W',
+        task::completion::WaitStage::Recheck=>'R',
+    })
+}
+#[test]
+fn observed_uninterruptible_wait_records_its_boundaries_without_deciding() {
+    STAGE.store(4,Ordering::Relaxed);
+    let observed=RefCell::new(String::new());
+    assert_eq!(COMPLETION.wait_timeout_uninterruptible_observed(1,1_000_000_000,stages(&observed)),Ok(true));
+    assert_eq!(*observed.borrow(),"RPRWR","park, wake and both rechecks in order");
+    assert_eq!(COMPLETION.waiter_tid(),0,"wait left its registration behind");
+    assert_eq!(PREEMPT.load(Ordering::Relaxed),1,"preemption was not restored");
+    assert_eq!(BLOCKS.load(Ordering::Relaxed),1);
+    CURRENT.with(|s| assert_eq!(s.borrow().thread.state,task::thread::ThreadState::Running));
+    // A completion that already landed is seen by the first recheck alone.
+    COMPLETION.reset();
+    COMPLETION.complete(2);
+    observed.borrow_mut().clear();
+    assert_eq!(COMPLETION.wait_timeout_uninterruptible_observed(2,1_000_000_000,stages(&observed)),Ok(true));
+    assert_eq!(*observed.borrow(),"R");
+    assert_eq!(BLOCKS.load(Ordering::Relaxed),1,"a landed completion blocked");
+    // The same wait without an observer reaches the same outcome by the same path.
+    COMPLETION.reset();
+    assert_eq!(COMPLETION.wait_timeout_uninterruptible(1,1_000_000_000),Ok(true));
+    assert_eq!(BLOCKS.load(Ordering::Relaxed),2);
+    assert_eq!(COMPLETION.waiter_tid(),0);
 }

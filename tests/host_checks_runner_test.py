@@ -57,6 +57,18 @@ class PythonKindTests(unittest.TestCase):
             self.assertEqual(check.argv, ["python3", "-m", "pytest", "-q", "tests/a.py"])
             self.assertEqual(check.id, "python-tests:tests/a.py")
 
+    def test_a_check_that_runs_miri_is_exclusive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tests").mkdir()
+            (root / "tests/m.py").write_text(
+                "import subprocess\nsubprocess.run([\"cargo\", \"miri\", \"test\", \"x\"], check=True)\n")
+            (root / "tests/p.py").write_text("import subprocess\nsubprocess.run([\"cargo\", \"test\"], check=True)\n")
+            self.assertTrue(hc.python_check(root, "python-tests", root / "tests/m.py").exclusive)
+            self.assertFalse(hc.python_check(root, "python-tests", root / "tests/p.py").exclusive)
+        rustiness = hc.python_check(ROOT, "python-tests", ROOT / "tests/rustiness_regressions_test.py")
+        self.assertTrue(rustiness.exclusive)
+
     def test_breenfs_stack_check_serializes_arm64_kernel_builds(self):
         stack = hc.python_check(ROOT, "python-tests", ROOT / "tests/arm64_breenfs_boot_stack_test.py")
         self.assertEqual(stack.lock, "cargo:kernel-arm64")
@@ -123,9 +135,23 @@ class SchedulingTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def sleeper(self, name, seconds=0.4, code=0, lock=None, after=(), timeout=60):
+    def sleeper(self, name, seconds=0.4, code=0, lock=None, after=(), timeout=60, exclusive=False):
         return hc.Check(id=f"g:{name}", group="g", argv=[sys.executable, "sleep.py", str(seconds), str(code)],
-                        lock=lock, after=list(after), timeout=timeout)
+                        lock=lock, after=list(after), timeout=timeout, exclusive=exclusive)
+
+    def test_an_exclusive_check_runs_alone(self):
+        # The exclusive check comes first in discovery order and a later check depends on it:
+        # it overlaps no other check, and its dependent still runs.
+        checks = [self.sleeper("alone", seconds=0.3, exclusive=True), self.sleeper("a"), self.sleeper("b"),
+                  self.sleeper("c", lock="x"), self.sleeper("d", lock="x"), self.sleeper("after", after=["g:alone"])]
+        records = hc.run_checks(checks, self.root, self.results, jobs=4)
+        alone = records["g:alone"]
+        for record in records.values():
+            if record["id"] != "g:alone":
+                self.assertTrue(record["ended"] <= alone["started"] or alone["ended"] <= record["started"],
+                                f"{record['id']} overlaps the exclusive check")
+        self.assertGreaterEqual(records["g:after"]["started"], alone["ended"])
+        self.assertEqual({r["status"] for r in records.values()}, {"pass"})
 
     def test_a_shared_lock_never_overlaps_and_jobs_bound_concurrency(self):
         checks = [self.sleeper("a", lock="x"), self.sleeper("b", lock="x"), self.sleeper("c"), self.sleeper("d"), self.sleeper("e")]
