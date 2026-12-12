@@ -116,6 +116,17 @@ pub fn font_everywhere() -> CaseResult {
 }
 
 
+#[path = "launch_outcome.rs"]
+mod launch_outcome;
+
+impl launch_outcome::Connection for App {
+    fn wait_tree(&mut self, predicate: impl Fn(&libuitest::tree::Tree) -> bool) -> Result<libuitest::tree::Tree, String> { App::wait_tree(self, predicate) }
+    fn wait_node(&mut self, key: &str, predicate: impl Fn(&serde_json::Value) -> bool) -> Result<(), String> { App::wait_node(self, key, predicate) }
+    fn expect_text(&mut self, expected: &str) -> Result<(), String> { App::expect_text(self, expected) }
+    fn type_line(&mut self, text: &str) -> Result<(), String> { App::type_line(self, text) }
+    fn close_exit(&mut self) -> Result<(), String> { App::close_exit(self) }
+}
+
 pub fn launch_each() -> CaseResult {
     // Keep this in shipped catalog order; the catalog comparison catches additions,
     // removals and mode changes that would otherwise silently escape this case.
@@ -173,40 +184,7 @@ pub fn launch_each() -> CaseResult {
             t.key_exit(28, 0)?;
             operation = "attach";
             t.attach(title)?;
-            operation = "wait-outcome";
-            if name == "System Check" {
-                // Opening bcheck starts its runner. Observe the result before
-                // closing, since a close during a check truthfully cancels it.
-                // The rows must finish and pass; a row that finished with
-                // another verdict is named at once, not waited out to the
-                // hang watchdog.
-                let tree = t.wait_tree(|tree| tree.root.key == "rows" && tree.root.value["rows"].as_array()
-                    .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| row["state"] == "done")))?;
-                let rows = tree.root.value["rows"].as_array().ok_or("System Check rows missing")?;
-                let failed: Vec<String> = rows.iter().filter(|row| row["verdict"] != "pass")
-                    .map(|row| format!("{}: {}", row["name"], row["verdict"])).collect();
-                if !failed.is_empty() {
-                    return Err(format!("System Check rows did not pass: {}", failed.join(", ")));
-                }
-            }
-            match outcome {
-                "exit" => t.expect_text("[exited 0]")?,
-                "shell" => t.expect_text("bsh />")?,
-                "burl" => { t.expect_text("Usage: burl [OPTIONS] URL")?; t.expect_text("[exited 1]")?; }
-                "bless" => t.wait_node("grid", |v| v["lines"].as_array().is_some_and(|lines|
-                    lines.iter().any(|line| line.as_str().is_some_and(|line| line.contains("/var/log/kernel.log") && line.contains(" L:")))))?,
-                "cat" => {
-                    operation = "cat-type-line";
-                    t.type_line("launch-each-cat")?;
-                    operation = "cat-wait-output";
-                    t.wait_node("grid", |v| v["lines"].as_array().is_some_and(|lines|
-                        lines.iter().filter(|line| line.as_str() == Some("launch-each-cat")).count() >= 2))?;
-                }
-                _ => {}
-            }
-            operation = "close-exit";
-            t.close_exit()?;
-            Ok(())
+            launch_outcome::finish(&mut t, name, outcome, &mut operation)
         })();
         let elapsed = libbreenix::time::now_monotonic().map_err(|e| e.to_string())?.as_nanos().saturating_sub(start);
         timings.push_str(&format!("{name}\telapsed_ms={}\t{}\n", elapsed / 1_000_000, if result.is_ok() { "ok" } else { "failed" }));

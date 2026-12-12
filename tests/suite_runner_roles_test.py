@@ -137,7 +137,8 @@ class RunnerRoles(unittest.TestCase):
     let fd = TRANSCRIPT_FD.swap(1, Ordering::Relaxed);
     if fd > 2 { let _ = io::close(Fd::from_raw(fd as u64)); }
 }""")
-        self.assertEqual(source.count('process::getpid()'), base.count('process::getpid()') + 1)
+        finish = (ROOT / 'libs/libbreenix/src/suite_finish.rs').read_text()
+        self.assertEqual((source + finish).count('process::getpid()'), base.count('process::getpid()') + 1)
         start = item(source, 'fn start_scoped_runner(')
         self.assertIn('process::set_child_subreaper(true)', start)
         self.assertIn('BREENIX_SUITE_TRANSCRIPT_FD', start)
@@ -177,32 +178,31 @@ class RunnerRoles(unittest.TestCase):
 
     def test_runner_finalizes_in_its_own_role(self):
         runner = item((ROOT / PATH).read_text(), 'pub fn run_with_finalizer(')
-        # a2af8b71 assigns memory recording to selected desktop runs or a full
-        # PID 1 run; faa7886b makes the final sweep use that runner's role.
-        self.assertIn('let recording = scoped && self.id == "gui-apps" || only.is_none() && process::getpid().is_ok_and(|pid| pid.raw() == 1);', runner)
+        finish = (ROOT / 'libs/libbreenix/src/suite_finish.rs').read_text()
+        self.assertIn('let recording = self.records_memory(scoped, only);', runner)
+        self.assertIn('scoped && self.id == "gui-apps" || only.is_none() && process::getpid().is_ok_and(|pid| pid.raw() == 1)',
+                      item(finish, 'fn records_memory('))
         self.assertIn('let _ = sweep_for_role(self.gui);', item(runner, 'let reclaimed = !recording ||'))
-        # b202ccb4 gives the final panel to the desktop owner and leaves a
-        # nested runner's outer display untouched. 28d5bccd reserves handoff
-        # for owners, even when an init-supervised member participates.
-        panel = item(runner, 'if !scoped || self.id == "gui-apps"')
+        final = item(finish, 'fn finish_run(')
+        panel = item(final, 'if !scoped || self.id == "gui-apps"')
         self.assertEqual(panel, """if !scoped || self.id == "gui-apps" {
-            if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }
-            if !screen.gui { screen.draw(self, &title, &subtitle, &states, verdict, &feed, only); }
-            if let Some(upload) = &mut evidence {
+            if self.defer_display { *screen = Screen::open(false, self.id == "gpu"); }
+            if !screen.gui { screen.draw(self, title, subtitle, states, verdict, feed, only); }
+            if let Some(upload) = evidence {
                 emit(&upload.capture("suite-final-panel", evidence_scanout, evidence_transfer));
             }
         }""")
-        exit_scoped = item(runner, 'if scoped {\n')
+        exit_scoped = item(final, 'if scoped {\n')
         self.assertEqual(exit_scoped, """if scoped {
-            if place.is_some() && !sequence::is_member() {
+            if sequenced && !sequence::is_member() {
                 emit(&std::format!("SUITE_SEQUENCE READY {}", self.id));
                 sequence::finish();
             }
-            process::exit(if counts.failed == 0 && reclaimed { 0 } else { 1 });
+            process::exit(if failed == 0 && reclaimed { 0 } else { 1 });
         }""")
+        self.assert_ordered(final, 'finalize();', 'feed.finish(', panel, exit_scoped)
         self.assert_ordered(
-            runner, 'finalize();', 'feed.finish(', panel, exit_scoped,
-            'if only.is_some() { idle(&mut screen, &feed); }',
+            runner, 'self.finish_run(', 'if only.is_some() { idle(&mut screen, &feed); }',
             'if let Err(error) = hand_off_text_panel(&screen, place.as_ref()) {',
             'emit(&std::format!("SUITE {} ERROR display handoff: {}", self.id, error));',
             'idle(&mut screen, &feed);',
@@ -213,7 +213,7 @@ class RunnerRoles(unittest.TestCase):
         for call, count in [('if scoped {', 3), ('sequence::is_member()', 1),
                             ('sequence::finish();', 2), ('hand_off_text_panel(', 1),
                             ('idle(&mut screen, &feed)', 4)]:
-            self.assertEqual(runner.count(call), count, call)
+            self.assertEqual((runner + final).count(call), count, call)
 
     def test_deferred_display_uses_screen_role_and_keeps_gui_case_ownership(self):
         source = (ROOT / PATH).read_text()

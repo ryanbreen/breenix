@@ -21,7 +21,9 @@ class CaseModes(unittest.TestCase):
           'userspace/programs/src/suite_breengel/show.rs': {
             'composition_fbinfo_geometry':'scale2_mode','scaled_stage':'scale2_mode'},
           'userspace/programs/src/suite_breengel/window_cases/composition.rs': {
-            'screen_size':'current_mode','composition_scale_2':'scale2_mode'},
+            'composition_scale_2':'scale2_mode'},
+          'userspace/programs/src/suite_breengel/window_cases/screen_readback.rs': {
+            'screen_size':'current_mode'},
           'userspace/programs/src/suite_breengel/window_cases/scanout.rs': {
             'scanout_mode_set':'scale2_mode','scanout_hidpi_mode':'scale2_mode'}}
         for path,names in cases.items():

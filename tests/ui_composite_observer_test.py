@@ -67,7 +67,7 @@ fn main() {
         main = (ROOT / 'userspace/programs/src/bwm.rs').read_text()
         self.assertIn('ack.handled_serial = input::handled_serial();', main,
                       'bwm publishes zero instead of its accepted WM watermark')
-        source = (ROOT / 'userspace/programs/src/bwm/input.rs').read_text()
+        source = (ROOT / 'userspace/programs/src/bwm/input_source.rs').read_text()
         start = source.index('static HANDLED:')
         atomic = source[start:source.index(';', start) + 1]
         program = r"""

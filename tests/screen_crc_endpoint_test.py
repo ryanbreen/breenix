@@ -14,7 +14,7 @@ class CrcEndpoint(unittest.TestCase):
         source = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
         endpoint = function(source, 'pub fn observe_screen_crc(')
         summary = function(source, 'pub fn display_crc_summary(')
-        devfs = function((ROOT / 'kernel/src/fs/devfs/mod.rs').read_text(), 'pub fn screen_evidence_write(')
+        devfs = function((ROOT / 'kernel/src/fs/devfs/screen_evidence.rs').read_text(), 'pub fn screen_evidence_write(')
         procfs = (ROOT / 'kernel/src/fs/procfs/mod.rs').read_text()
         branch = function(procfs, '        ProcEntryType::DisplayCrc => {')
         proc_read = 'fn read_display_crc() -> Result<Vec<u8>, i32> ' + branch[branch.index('{'):]
