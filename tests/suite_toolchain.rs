@@ -124,9 +124,14 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     assert!(toolchain.contains(".with_teardown(release_busybox_scratch)"));
     let release = body("release_busybox_scratch");
     assert!(release.contains("busybox_record::consumed_after("), "{release}");
-    // Each case runs in a forked child, so the parent's record of the mount
-    // stays empty when a case mounted it: the teardown asks the filesystem.
-    assert!(!release.contains("BUSYBOX_SCRATCH"), "the teardown reads a record a case child set: {release}");
+    // The teardown unmounts only the scratch this process mounted (the setup,
+    // in the parent, before the cases fork): a filesystem someone else
+    // mounted at the path stays (the review of 663a8f790). A case may have
+    // unmounted it since, so it asks the filesystem too.
+    let owned = release.find("matches!(BUSYBOX_SCRATCH.get(), Some(Ok(())))")
+        .expect("the teardown checks that this process mounted the scratch");
+    let unmount = release.find("umount2(BUSYBOX_MOUNT").unwrap();
+    assert!(owned < unmount, "{release}");
     assert!(release.contains("busybox_scratch_mounted()"), "{release}");
     assert!(body("busybox_scratch_mounted").contains(".dev()"));
     assert!(release.contains("umount2(BUSYBOX_MOUNT"), "the teardown unmounts the scratch: {release}");

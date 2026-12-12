@@ -1975,8 +1975,11 @@ fn busybox_scratch_mounted() -> bool {
 /// reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945 pages,
 /// kernel heap live bytes 10.9 MB to 39.9 MB). The setup mounted it after the
 /// sequence baseline (`main`), so the next suite's reset finds the mount point
-/// as the baseline recorded it. Cases run in forked children, so whether the
-/// scratch is mounted is read from the filesystem. Mounting the same device again kept a mount
+/// as the baseline recorded it. It unmounts only a scratch this process
+/// mounted (the setup, before the cases fork): a filesystem someone else
+/// mounted at the path is not the suite's (the review of 663a8f790). A case
+/// may have unmounted it since, so whether it is still mounted is read from
+/// the filesystem. Mounting the same device again kept a mount
 /// whose state grew through the later suites (boot 20261212T015903Z-metal: the
 /// kernel heap's live bytes up 151 to 497 kB in each of processes, signals and
 /// time).
@@ -1987,7 +1990,7 @@ fn release_busybox_scratch() -> Result<(), String> {
     if place.is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index)) {
         return Ok(());
     }
-    if !busybox_scratch_mounted() {
+    if !matches!(BUSYBOX_SCRATCH.get(), Some(Ok(()))) || !busybox_scratch_mounted() {
         return Ok(());
     }
     sysfs::umount2(BUSYBOX_MOUNT, 0)
