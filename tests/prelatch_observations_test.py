@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from ui_idle_capture_test import run_rust, function
+from ui_idle_capture_test import run_rust
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -13,6 +13,38 @@ class PrelatchObservations(unittest.TestCase):
         source = r'''#![allow(dead_code)]
 extern crate self as libbreenix;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+#[path="CASE_RUN"] mod case_run;
+#[path="OUTCOME"] mod outcome;
+use outcome::Outcome;
+static EMITTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn emit(line: &str) { EMITTED.lock().unwrap().push(line.into()); }
+fn heap_case(_: u64) -> u64 { 0 }
+fn plain(note: &str) -> String { note.into() }
+fn with_note(_: Outcome, note: &str) -> Outcome { panic!("unexpected teardown error: {note}") }
+struct Case { run: fn() -> Outcome, supervisor: Option<()> }
+struct Feed;
+struct Screen;
+impl Screen {
+    fn release_for_session(&mut self) -> Result<(), String> { unreachable!() }
+    fn reclaim_after_session(&mut self) -> Result<(), String> { unreachable!() }
+}
+mod config {
+    pub struct Snapshot;
+    impl Snapshot {
+        pub fn capture() -> Result<Self, String> { Ok(Self) }
+        pub fn verify_restore(self) -> Result<(), String> { Ok(()) }
+    }
+}
+fn run_case_body(case: &Case, _: u64, _: &str, _: &str, _: bool, _: &mut Screen, _: &mut Feed) -> Outcome {
+    (case.run)()
+}
+fn run(suite: &str, name: &str, gui: bool, action: fn() -> Outcome) -> Vec<String> {
+    EMITTED.lock().unwrap().clear();
+    case_run::run_case(&Case { run: action, supervisor: None }, 1, suite, name, gui, &mut Screen, &mut Feed);
+    EMITTED.lock().unwrap().iter().filter(|line| line.starts_with("CASE_OBSERVATION ")).cloned().collect()
+}
 static NOW: AtomicU64 = AtomicU64::new(100);
 pub mod time {
     pub struct Stamp(u64);
@@ -22,8 +54,8 @@ pub mod time {
 #[path="CONTROL"] mod control;
 extern "C" { fn fork()->i32; fn waitpid(p:i32,s:*mut i32,f:i32)->i32;
     fn kill(p:i32,s:i32)->i32; fn getpid()->i32; fn _exit(s:i32)->!; }
-fn main() {
-    let scope = control::Scope::new().unwrap();
+fn killed_case() -> Outcome {
+    NOW.store(100, Ordering::Relaxed);
     let pid = unsafe { fork() }; assert!(pid >= 0);
     if pid == 0 {
         let span = control::observations::Span::new("configure-fixtures");
@@ -39,33 +71,41 @@ fn main() {
     }
     let mut status=0; assert_eq!(unsafe {waitpid(pid,&mut status,0)},pid);
     assert_eq!(status & 0x7f,9);
-    assert!(scope.failure_records("ui-testing","tree/names-values",false).is_empty());
-    let lines=scope.failure_records("ui-testing","tree/names-values",true);
+    Outcome::Fail { ms: 1, msg: "SIGKILL".into() }
+}
+fn main() {
+    assert!(run("ui-testing", "tree/names-values", true, || {
+        let _ = killed_case();
+        Outcome::Pass { ms: 1 }
+    }).is_empty());
+    let lines = run("ui-testing", "tree/names-values", true, killed_case);
     assert_eq!(lines.len(),4,"{lines:?}");
     assert!(lines.iter().all(|s|s.len()<320 && s.starts_with("CASE_OBSERVATION ui-testing tree/names-values ")));
     assert!(lines.iter().any(|s|s.contains("op=configure-fixtures started=1 completed=1 total_ns=25000000")),"{lines:?}");
     assert!(lines.iter().any(|s|s.contains("op=window-registry started=1000 completed=1000")),"{lines:?}");
     assert!(lines.iter().any(|s|s.contains("op=discard-root-delete started=1 completed=0")),"{lines:?}");
     assert!(lines.iter().any(|s|s.contains("op=window-registry-match") && s.contains("first_ns=127000000")),"{lines:?}");
-    assert!(scope.failure_records("other","case",true).is_empty());
-    drop(scope);
-    let scope=control::Scope::new().unwrap();
+    assert!(run("other", "case", true, killed_case).is_empty());
+
+    fn libc_outcome(fail: bool) -> Outcome {
     let wire=b"OBS readdir-setup-done 101\nOBS readdir-opendir-reached 102\nOBS readdir-enumeration-start 103\nOBS readdir-enumeration-end 104\nPASS\n";
     for end in 0..=wire.len() { control::observations::libc_phases(&wire[..end]); }
-    assert!(scope.failure_records("libc","dirent-glob/readdir-many",false).is_empty());
-    let lines=scope.failure_records("libc","dirent-glob/readdir-many",true);
+    if fail { Outcome::Fail { ms: 1, msg: "case error".into() } } else { Outcome::Pass { ms: 1 } }
+    }
+    assert!(run("libc", "dirent-glob/readdir-many", false, || libc_outcome(false)).is_empty());
+    let lines = run("libc", "dirent-glob/readdir-many", false, || libc_outcome(true));
     assert_eq!(lines.len(),4,"{lines:?}");
     assert!(lines.iter().any(|s|s.contains("op=readdir-enumeration-end") && s.contains("first_ns=104")),"{lines:?}");
     assert!(lines.iter().all(|s|s.contains("started=1 completed=1")),"fragment replay must not duplicate stamps: {lines:?}");
 }
 '''.replace('CONTROL', str(ROOT / 'libs/libbreenix/src/suite_control.rs'))
+        source = source.replace('CASE_RUN', str(ROOT / 'libs/libbreenix/src/suite_run_case.rs'))
+        source = source.replace('OUTCOME', str(ROOT / 'libs/libbreenix/src/suite_outcome.rs'))
         result = run_rust(source)
         self.assertEqual(result.returncode, 0, result.stderr)
-        runner = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
-        self.assertIn('controls.failure_records(suite, name, matches!(outcome, Outcome::Fail { .. }))', runner)
-        self.assertIn('suite == "libc" && name == "dirent-glob/readdir-many"', runner)
         session = (ROOT / 'libs/libuitest/src/session.rs').read_text()
         supervisor = (ROOT / 'libs/libuitest/src/supervisor_runtime.rs').read_text()
+        supervisor += (ROOT / 'libs/libuitest/src/supervisor_collect.rs').read_text()
         for name in ['window-registry', 'window-composites', 'window-registry-match', 'window-timed-composite']:
             self.assertIn('"' + name + '"', session)
         for name in ['configure-parent', 'configure-fixtures', 'configure-verify', 'configure-trace', 'configure-arena',
@@ -138,16 +178,12 @@ fn main() {
     def test_c_guest_marks_real_readdir_phases_without_changing_result(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            # Exercise the actual case and harness, substituting only the case table.
-            source = root / 'probe.c'
-            source.write_text('#include "case.h"\n#include <dirent.h>\n#include <unistd.h>\n'
-                              'static int make(const char *name) { return h_put_file(name, "x"); }\n'
-                              + function('userspace/libc-suite/dirent_glob.c', 'static const char *readdir_many(')
-                              + '\nconst struct libc_case libc_cases[] = {{"readdir-many", readdir_many}, {0, 0}};\n')
-            build = subprocess.run(['taskpolicy', '-b', 'cc', '-std=c17', '-D_DEFAULT_SOURCE',
-                                    '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                                    '-I', str(ROOT / 'userspace/libc-suite'), str(source),
-                                    str(ROOT / 'userspace/libc-suite/harness.c'), '-lm', '-o', str(root / 'probe')],
+            # Run the category through its real case table and guest harness.
+            libc = ROOT / 'userspace/libc-suite'
+            build = subprocess.run(['cc', '-std=c17', '-D_DARWIN_C_SOURCE', '-D_DEFAULT_SOURCE',
+                                    '-Wall', '-Wextra', '-Werror',
+                                    '-I', str(libc), str(libc / 'dirent_glob.c'),
+                                    str(libc / 'harness.c'), '-lm', '-o', str(root / 'probe')],
                                    capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             case_dir = root / 'case'

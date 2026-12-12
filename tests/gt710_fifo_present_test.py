@@ -164,6 +164,7 @@ impl Transition{ACQUIRE MUTATION}
         self.assertTrue(set_mode[set_mode.index(guard) + len(guard):].startswith(')?;'))
         self.assertIn('abi::mode_phase::SHARED_TRANSITION', guard)
         self.assertLess(set_mode.index(guard), set_mode.index('activate_mode_report(a.index)?'))
+        source += (ROOT / 'kernel/src/gpu/display_restore.rs').read_text()
         for marker in ['pub(super) fn back(', 'pub(super) fn restore_pending(']:
             self.assertIn('Transition::acquire(None)?', item(source, marker))
 
