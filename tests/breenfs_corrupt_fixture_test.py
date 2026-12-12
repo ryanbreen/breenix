@@ -24,6 +24,14 @@ def flip(path, offset):
 
 
 class CorruptFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The fixture script builds these tools first. A cold release compile of the
+        # BreenFS sources is the tools' cost, not the fixture's, so it happens here and the
+        # script's own build below finds them current; the 60 s bound times the fixture work.
+        run('cargo', 'build', '--release', '--manifest-path', ROOT / 'tools/breenfs/Cargo.toml',
+            '--bin', 'breenfs-mkfs', '--bin', 'breenfs-extract', '--bin', 'breenfs-check')
+
     def test_corruption_and_reproducibility(self):
         start = time.monotonic()
         with tempfile.TemporaryDirectory() as tmp:

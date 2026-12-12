@@ -183,6 +183,30 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn("g:qemu\tqemu-system-aarch64\t-M virt", guard)
         self.assertIn("g:ssh\tssh\texample.invalid true", guard)
 
+    def test_a_declared_qemu_image_check_alone_passes_the_guard(self):
+        # A stand-in QEMU on the original PATH: the allowed check reaches it, others are refused.
+        tools = self.root / "tools"
+        tools.mkdir()
+        fake = tools / "qemu-system-aarch64"
+        fake.write_text("#!/bin/sh\necho ran-qemu \"$@\"\n")
+        fake.chmod(0o755)
+        probe = [sys.executable, "-c", "import subprocess; subprocess.run(['qemu-system-aarch64', '-M', 'virt'], check=True)"]
+        checks = [hc.Check(id="q:image", group="qemu-images", argv=probe, guard_allow=("qemu-system-aarch64",)),
+                  hc.Check(id="g:other", group="g", argv=probe),
+                  hc.Check(id="q:x86", group="qemu-images", argv=[sys.executable, "-c",
+                           "import subprocess; subprocess.run(['qemu-system-x86_64'], check=True)"],
+                           guard_allow=("qemu-system-aarch64",))]
+        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
+            records = hc.run_checks(checks, self.root, self.results, jobs=1)
+        self.assertEqual(records["q:image"]["status"], "pass")
+        self.assertIn("ran-qemu -M virt", hc.record_paths(self.results, checks[0])[0].read_text())
+        self.assertEqual(records["g:other"]["status"], "fail")
+        self.assertEqual(records["q:x86"]["status"], "fail")
+        guard = (self.results / "guard.log").read_text()
+        self.assertIn("g:other\tqemu-system-aarch64\t-M virt", guard)
+        self.assertIn("q:x86\tqemu-system-x86_64", guard)
+        self.assertNotIn("q:image", guard)
+
     def test_a_full_run_reports_only_its_own_checks(self):
         hc.record_environment(self.results, {"head": "first"}, selective=False, ids=["g:old"])
         hc.run_checks([self.sleeper("old", seconds=0, code=1)], self.root, self.results, jobs=1)
@@ -214,6 +238,10 @@ class SelectionAndReportTests(unittest.TestCase):
         checks = self.checks()
         self.assertEqual([c.id for c in hc.select(checks, groups=["inputs"])], ["b:prep"])
         self.assertEqual([c.id for c in hc.select(checks, ids=["a:two"], with_deps=True)], ["a:two", "b:prep"])
+        image = hc.Check(id="q:image", group="qemu-images", argv=["x"])
+        self.assertNotIn("q:image", [c.id for c in hc.select(checks + [image])])
+        self.assertEqual([c.id for c in hc.select(checks + [image], groups=["qemu-images"])], ["q:image"])
+        self.assertEqual([c.id for c in hc.select(checks + [image], ids=["q:image"])], ["q:image"])
         with tempfile.TemporaryDirectory() as directory:
             self.records(directory)
             self.assertEqual([c.id for c in hc.select(checks, failed_only=True, results=directory)], ["a:two", "k:boot_tests"])
@@ -471,6 +499,14 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("libs/libfont", hc.serial_test_crates(ROOT))
         swift = next(c for c in checks if c.id == "swift:tools/breenix-runs")
         self.assertEqual(swift.argv, ["make", "unit-test"])
+        # The EL2 handoff check boots a bare-metal image, so it runs only where QEMU is allowed.
+        el2 = next(c for c in checks if c.id == "qemu-images:tests/arm64_el2_handoff_test.py")
+        self.assertEqual(el2.guard_allow, ("qemu-system-aarch64",))
+        self.assertNotIn("python-tests:tests/arm64_el2_handoff_test.py", ids)
+        by_id = {c.id: c for c in checks}
+        for name in ("effort_target_guard", "x86_qemu_policy"):
+            self.assertIn(hc.HOST_TEST_TOOLS, by_id[f"python-tests:tests/{name}_test.py"].after)
+        self.assertIn(hc.HOST_TEST_TOOLS, ids)
         excluded = {path for _, path, _ in exclusions}
         for name in ("blob_cache", "egl_init", "renderer"):
             path = f"tests/a3_qemu_{name}_test.py"

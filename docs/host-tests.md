@@ -15,8 +15,15 @@ scripts/build-host-test-tools.sh
 This builds the run inspector CLI, xtask, both retired x86 QEMU launchers and
 the console SHA-512-crypt helper;
 it does not boot a guest. The policy tests invoke the retired launchers only to
-verify that they refuse execution. The command uses the pinned Rust toolchain,
-Swift and the repository's normal native build prerequisites.
+verify that they refuse execution, so it builds them as the root test build does
+(debug, default features, in `target/debug`) and shares that build. The command
+uses the pinned Rust toolchain, Swift and the repository's normal native build
+prerequisites. `scripts/host-checks.py` runs it as `inputs:host-test-tools`, after
+the root test build and before the checks that use these tools.
+
+`tests/arm64_el2_handoff_test.py` runs a few instructions of `boot.S` as a
+bare-metal image on QEMU TCG, so the runner puts it in the `qemu-images` group,
+which a run includes only when `--group qemu-images` or `--check` names it.
 
 The console staging tests locate the helper in `target/host-test-tools` after
 that preparation command. `CONSOLE_HASH_HELPER` can select an existing executable.

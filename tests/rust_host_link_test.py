@@ -219,9 +219,10 @@ def file_gaps(data, header, sections):
               (header["SectionHeaderOffset"],
                int(header["SectionHeaderCount"]) * header["SectionHeaderEntrySize"],
                8, "section headers")]
-    if header["ProgramHeaderCount"]:
+    # llvm-readelf's JSON prints the header counts as strings ("0" is truthy).
+    if int(header["ProgramHeaderCount"]):
         ranges.append((header["ProgramHeaderOffset"],
-                       header["ProgramHeaderCount"] * header["ProgramHeaderEntrySize"],
+                       int(header["ProgramHeaderCount"]) * header["ProgramHeaderEntrySize"],
                        8, "program headers"))
     ranges.extend((section["Offset"], section["Size"], section["AddressAlignment"] or 1,
                    section["Index"]) for section in sections
