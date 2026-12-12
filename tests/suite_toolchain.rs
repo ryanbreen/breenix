@@ -99,7 +99,16 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     let (_, release) = toolchain.split_once("fn release_busybox_scratch(").unwrap();
     let (release, _) = release.split_once("\n}\n").unwrap();
     assert!(release.contains("busybox_record::consumed_after("), "{release}");
-    assert!(release.contains("umount2(BUSYBOX_MOUNT"), "{release}");
+    // The sequence baseline records the scratch as a mount point, and the next
+    // suite's reset reports a recorded mount point that is no longer mounted as
+    // changed (NOT-ISOLATED). The teardown mounts the same device again after
+    // the unmount has dropped the tree's cached pages and the mount's state.
+    let unmount = release.find("umount2(BUSYBOX_MOUNT").expect("the teardown unmounts the scratch");
+    let remount = release.find("sysfs::mount(device, BUSYBOX_MOUNT, \"breenfs\", 0,")
+        .expect("the teardown mounts the scratch again");
+    assert!(unmount < remount, "{release}");
+    let sequence = include_str!("../libs/libbreenix/src/suite_sequence.rs");
+    assert!(sequence.contains("Entry { kind: 'm', ..describe(Path::new(path), meta) }"));
     let runner = include_str!("../libs/libbreenix/src/suite.rs");
     let teardown = runner.find("if let Some(teardown) = self.teardown").expect("the runner calls the suite's teardown");
     let done = runner.find("\"SUITE {} DONE passed={} failed={}").unwrap();
