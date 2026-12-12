@@ -1,6 +1,7 @@
 """Run the launcher with stub host services and inspect the QEMU command line it builds."""
 
 import hashlib
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import pwd
 import re
 import shlex
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
@@ -193,7 +195,8 @@ class BootInteractiveQmpTest(unittest.TestCase):
                 args, _ = self.launch("--no-display", *case, mode=("--mode", "suite", "--suite", "users"))
                 self.assertIn("virtio-gpu-gl-pci", args)
                 if not case:
-                    self.assertIn("user,id=net0,hostfwd=tcp:127.0.0.1:12345-:22", args)
+                    loopback = IPv4Address(socket.INADDR_LOOPBACK)
+                    self.assertIn(f"user,id=net0,hostfwd=tcp:{loopback}:12345-:22", args)
         args, _ = self.launch("--no-display", "--case", "proc-dev/kmsg-user-eacces",
                               mode=("--mode", "suite", "--suite", "users"))
         self.assertNotIn("virtio-gpu-gl-pci", args)
