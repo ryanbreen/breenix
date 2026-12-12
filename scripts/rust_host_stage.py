@@ -33,6 +33,7 @@ SCRATCH_HEADROOM = 192 * 1024 * 1024
 HOSTED_HEADROOM = 64 * 1024 * 1024
 HOSTED_TOOLCHAIN = '/usr/libexec/breenix/rustc'
 CARGO_CORPUS = '/usr/libexec/breenix/cargo'
+STAGING_PARENTS = ('/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix')
 
 
 def sha256(path):
@@ -118,7 +119,7 @@ def stage(image, selection, suite, probe, process_probe, unwind_probe):
         fixture = directory / 'mmap-fixture'
         write_mmap_fixture(fixture)
         commands = directory / 'commands'
-        directories = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix', '/usr/libexec/breenix/rust-host']
+        directories = (*STAGING_PARENTS, '/usr/libexec/breenix/rust-host')
         commands.write_text(
             ''.join(f'mkdir {path}\n' for path in missing_directories(image, directories))
             + ''.join(f'rm {path}\nwrite "{elf.resolve()}" {path}\n'
@@ -352,8 +353,9 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
     grow_ext2(image, blocks)
     with tempfile.TemporaryDirectory(prefix='hosted-suite-stage-') as temporary:
         commands = Path(temporary) / 'commands'
+        missing = missing_directories(image, (*STAGING_PARENTS, *directories))
         commands.write_text(
-            ''.join(f'mkdir {path}\n' for path in missing_directories(image, parents + directories))
+            ''.join(f'mkdir {path}\n' for path in missing)
             + ''.join(f'rm {path}\nwrite "{source.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 010{mode}\n'
                       f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'
