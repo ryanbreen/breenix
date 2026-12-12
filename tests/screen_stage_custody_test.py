@@ -12,6 +12,7 @@ class StageCustody(unittest.TestCase):
     def test_runner_stage_is_not_an_end_checkpoint_after_buffer_replacement(self):
         screen = (ROOT/'libs/libbreenix/src/suite_screen.rs').read_text()
         stage = (ROOT/'libs/libbreenix/src/suite_stage.rs').read_text()
+        stage += (ROOT/'libs/libbreenix/src/suite_stage/display_custody.rs').read_text()
         entry = function(screen, 'fn snapshot_end()')
         entry = entry[:entry.index('    let clock =')] + '    result\n}'
         entry = entry.replace('super::running_case()', 'running_case()')

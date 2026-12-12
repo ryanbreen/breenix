@@ -584,10 +584,7 @@ fn may_draw() -> bool {
     true
 }
 
-/// The serial suite panel belongs to tty1, even while another text VT is visible.
-fn may_draw_panel() -> bool {
-    vt::foreground() == 1 && may_draw()
-}
+include!("screen_panel_guard.rs");
 
 // ---------------------------------------------------------------------------
 // x86-64: the firmware framebuffer.
@@ -841,80 +838,7 @@ pub fn start() {
     }
 }
 
-/// A text row as last drawn.
-#[derive(Clone, Copy)]
-struct Shown<'a> {
-    text: &'a [grid::Cell],
-    cursor: Option<usize>,
-}
-
-/// What each text row of the screen shows, once it is drawn: the rows' cells in one
-/// allocation made with the screen, so a redraw records its row in place. A row allocated
-/// per redraw made the console's heap depend on whether the screen was drawn when a suite
-/// read memory, and spread the rows' size class over the suite's slabs (DEV-144(2)(b)).
-struct ShownRows {
-    cols: usize,
-    cells: Vec<grid::Cell>,
-    /// Per row: unset until drawn, then the cursor column it was drawn with.
-    drawn: Vec<Option<Option<usize>>>,
-}
-
-impl ShownRows {
-    fn new(rows: usize, cols: usize) -> Option<Self> {
-        let mut cells = Vec::new();
-        let mut drawn = Vec::new();
-        cells.try_reserve_exact(rows.checked_mul(cols)?).ok()?;
-        drawn.try_reserve_exact(rows).ok()?;
-        cells.resize(rows * cols, grid::BLANK);
-        drawn.resize(rows, None);
-        Some(Self { cols, cells, drawn })
-    }
-
-    fn len(&self) -> usize {
-        self.drawn.len()
-    }
-
-    /// Row `row` as drawn, if it is.
-    fn get(&self, row: usize) -> Option<Shown<'_>> {
-        let cursor = (*self.drawn.get(row)?)?;
-        Some(Shown { text: &self.cells[row * self.cols..(row + 1) * self.cols], cursor })
-    }
-
-    /// Record row `row` as drawn with `text` (one row of the grid) and `cursor`.
-    fn set(&mut self, row: usize, text: &[grid::Cell], cursor: Option<usize>) {
-        if row >= self.len() || text.len() != self.cols {
-            return;
-        }
-        self.cells[row * self.cols..(row + 1) * self.cols].copy_from_slice(text);
-        self.drawn[row] = Some(cursor);
-    }
-
-    /// Row `row` must be drawn again.
-    fn clear(&mut self, row: usize) {
-        if let Some(drawn) = self.drawn.get_mut(row) {
-            *drawn = None;
-        }
-    }
-
-    fn clear_all(&mut self) {
-        self.drawn.fill(None);
-    }
-
-    fn all_drawn(&self) -> bool {
-        self.drawn.iter().all(Option::is_some)
-    }
-
-    /// The drawn rows, in order.
-    fn rows(&self) -> impl Iterator<Item = Shown<'_>> {
-        (0..self.len()).filter_map(|row| self.get(row))
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn heap_bytes(&self) -> usize {
-        self.cells.capacity() * core::mem::size_of::<grid::Cell>()
-            + self.drawn.capacity() * core::mem::size_of::<Option<Option<usize>>>()
-    }
-}
+include!("shown_rows.rs");
 
 struct Screen {
     display: &'static Display,
@@ -1385,120 +1309,10 @@ fn sleep_ms(ms: u64) {
     }
 }
 
+include!("screen_refresh.rs");
+include!("screen_update.rs");
+
 impl Screen {
-    /// Coalesce producer changes and elapsed time to at most four panel refreshes per second.
-    /// A full repaint bypasses the deadline to restore the display, including point 15.
-    fn refresh_panel(&mut self, fg: usize) {
-        if fg != 0 {
-            // The switch's full clear leaves this VT's reserved band blank. Keep
-            // its shadow and scanout stable while tty1's serial producer advances.
-            self.panel = None;
-            self.panel_dirty = false;
-            self.panel_updated_ms = None;
-            return;
-        }
-        boot_ribbon::drain();
-        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-        let now = seconds.saturating_mul(1000).saturating_add(nanos / 1_000_000);
-        if self.panel_updated_ms.is_some_and(|last| now.saturating_sub(last) < 250) { return; }
-        let Some(reached) = boot_ribbon::reached() else { return; };
-        let Some(suite) = boot_ribbon::suite_status() else { return; };
-        let Some(wanted) = panel::Panel::new(&self.layout, suite, reached, self.ribbon_drop, now)
-            else { return; };
-        self.panel_updated_ms = Some(now);
-        let wanted = Some(wanted);
-        if wanted != self.panel {
-            self.panel = wanted;
-            self.panel_dirty = true;
-        }
-    }
-
-    /// Draw the rows that differ from what the screen shows, then flush them.
-    /// Returns how many rows were written.
-    fn update(&mut self, snapshot: &Snapshot) -> usize {
-        if !self.cleared {
-            raster::clear(&mut self.shadow, &self.layout);
-            let result = if !self.display.write(&self.shadow, 0..self.layout.height, may_draw) {
-                Err("the screen clear could not write its backing")
-            } else if !may_draw() {
-                Err("the display changed owners during screen clear")
-            } else {
-                self.display.flush(0..self.layout.height)
-            };
-            self.last_failure = result.err();
-            self.cleared = result.is_ok();
-            if !self.cleared {
-                self.complete = false;
-                return 0;
-            }
-        }
-        let mut drawn = 0;
-        let mut failed = false;
-        let mut dirty: Option<core::ops::Range<usize>> = None;
-        for row in 0..snapshot.rows {
-            let (cursor_row, cursor_col) = snapshot.cursor;
-            let cursor = (snapshot.cursor_visible && cursor_row == row).then_some(cursor_col);
-            let text = snapshot.row(row);
-            if self.shown.get(row).is_some_and(|s| s.cursor == cursor && s.text == text) {
-                continue;
-            }
-            raster::draw_row(&mut self.shadow, &self.layout, row, text, cursor);
-            let band = self.layout.band(row);
-            if self.display.write(&self.shadow, band.clone(), may_draw) {
-                self.shown.set(row, text, cursor);
-                drawn += 1;
-                dirty = Some(match dirty {
-                    Some(lines) => lines.start.min(band.start)..lines.end.max(band.end),
-                    None => band,
-                });
-            } else {
-                self.shown.clear(row);
-                self.last_failure = Some("the screen band could not write its backing");
-                failed = true;
-            }
-        }
-        if let Some(lines) = dirty {
-            let flushed = if may_draw() { self.display.flush(lines.clone()) }
-                else { Err("the display changed owners before screen flush") };
-            if let Err(error) = flushed {
-                self.last_failure = Some(error);
-                // The rows are drawn and flushed again on the next pass.
-                let line_height = self.layout.font.line_height();
-                for row in lines.start / line_height..lines.end.div_ceil(line_height) {
-                    self.shown.clear(row);
-                }
-                failed = true;
-            }
-        }
-        if self.panel_dirty {
-            if let Some(panel) = &self.panel {
-                if !may_draw_panel() {
-                    self.complete = false;
-                    return drawn;
-                }
-                panel.paint(&mut self.shadow, &self.layout);
-                let rows = panel.rows();
-                let result = if !self.display.write(&self.shadow, rows.clone(), may_draw_panel) {
-                    Err("the console panel could not write its backing")
-                } else if !may_draw_panel() {
-                    Err("the display changed owners before panel flush")
-                } else { self.display.flush(rows) };
-                if let Err(error) = result {
-                    self.last_failure = Some(error);
-                    failed = true;
-                } else { self.panel_dirty = false; }
-            } else { self.panel_dirty = false; }
-        }
-        self.complete = !failed && self.shown.all_drawn();
-        if self.complete {
-            self.last_failure = None;
-            self.frames += 1;
-        }
-        #[cfg(target_arch="x86_64")]
-        SHOWN_HEAP_BYTES.store(self.shown.heap_bytes(), Ordering::Relaxed);
-        drawn
-    }
-
     /// Read the screen back and compare it with the shadow, and with the pixels
     /// the font gives for the text each row was drawn with.
     fn check(&self, fg: usize) -> Check {
