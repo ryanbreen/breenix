@@ -112,6 +112,26 @@ fn the_bit_flip_probe_meets_the_flipped_block_only_past_the_page_cache() {
     assert_eq!(fs.read(&node, RECORD as u64, &mut bytes), Err(crate::errno::Errno(crate::syscall_errno::EIO)));
 }
 
+/// The aimed cut's recovery check (scripts/metal/metal-boot): a cut between
+/// the rings leaves checkpoint M in ring A only, the cold readback names M's
+/// slot and generation, and the recovery boot must report repairing that
+/// ring B copy. On v2 the recovery then replays the journal and commits
+/// M+1, so the report must name M, the checkpoint repaired, not M+1.
+#[test]
+fn the_ring_repair_report_names_the_checkpoint_it_repaired() {
+    let (mut image, _) = cut_after(3);
+    let disk = Arc::new(Disk { bytes: Mutex::new(image.clone()), writable: false });
+    let m = recover::recover(disk.as_ref(), false).unwrap();
+    // M's ring B copy, gone as the cut between the rings leaves it.
+    let block = crate::breenfs::commit::slot_block(TOTAL, 1, m.slot) as usize;
+    image[block * 4096..(block + 1) * 4096].fill(0);
+    let disk = Arc::new(Disk { bytes: Mutex::new(image), writable: true });
+    recover::measurement::take_repairs();
+    let recovered = recover::recover(disk.as_ref(), true).unwrap();
+    assert!(recovered.generation > m.generation, "the fixture needs a journal replay that commits M+1");
+    assert_eq!(recover::measurement::take_repairs(), vec![('B', m.slot, m.generation)]);
+}
+
 #[test]
 fn the_cold_readback_reads_the_journalled_records_the_next_mount_reads() {
     let (image, ino) = cut_after(3);

@@ -298,6 +298,10 @@ fn recover_capped(
         // A crash during publication can leave M in just one ring. Restore its
         // companion before orphan reclaim or the caller can publish a commit.
         let repaired = repair_rings(device, total, &chosen, &slots)?;
+        // The receipts below name M, whose companion this restored, not the
+        // M+1 a journal replay commits before they print (DEV-357(3d)).
+        #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+        let restored = (chosen.slot, chosen.generation);
         changed |= repaired.contains(&true);
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
@@ -323,11 +327,10 @@ fn recover_capped(
         if let Some(readers) = &readers {
             (readers.published)(&chosen);
         }
-        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        #[cfg(any(test, target_os = "none", target_os = "breenix"))]
         for (ring, repaired) in ['A', 'B'].into_iter().zip(repaired) {
             if repaired {
-                crate::serial_println!("\n[breenfs] recovered-superblock ring={} slot={} generation={}",
-                    ring, chosen.slot, chosen.generation);
+                report_repair(ring, restored.0, restored.1);
             }
         }
         if let Some(certificate) = certificate {
@@ -349,6 +352,30 @@ fn recover_capped(
         chosen = reclaim_orphans(device, chosen, &readers)?;
     }
     Ok(Recovered { superblock: chosen, journal_rejected })
+}
+
+/// The receipt of a restored ring copy, which the aimed power cut's recovery
+/// check reads (scripts/metal/metal-boot).
+#[cfg(any(test, target_os = "none", target_os = "breenix"))]
+fn report_repair(ring: char, slot: u8, generation: u64) {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    crate::serial_println!("\n[breenfs] recovered-superblock ring={} slot={} generation={}", ring, slot, generation);
+    #[cfg(test)]
+    measurement::REPAIRS.with(|repairs| repairs.borrow_mut().push((ring, slot, generation)));
+}
+
+/// Host checks: the ring repairs this thread's recoveries reported.
+#[cfg(test)]
+pub mod measurement {
+    use alloc::vec::Vec;
+    std::thread_local! {
+        pub(super) static REPAIRS: core::cell::RefCell<Vec<(char, u8, u64)>> =
+            const { core::cell::RefCell::new(Vec::new()) };
+    }
+    /// The (ring, slot, generation) of each repair reported since the last call.
+    pub fn take_repairs() -> Vec<(char, u8, u64)> {
+        REPAIRS.with(|repairs| core::mem::take(&mut *repairs.borrow_mut()))
+    }
 }
 
 /// Write M's copy into each ring that lacks it; returns which rings were
