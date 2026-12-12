@@ -126,14 +126,33 @@ fn reread_from_cache() -> CaseResult {
     let mut first = Vec::new();
     io(io(File::open(&path.0))?.read_to_end(&mut first))?;
     check(first == data, "first read differs from written data")?;
+    // Since E3-8 BreenFS serves file bytes from the page cache, not from
+    // verified buffers, so its reread's hits are page-cache read hits; the
+    // buffer cache must still see no miss and no device read (DEV-357(3c)).
+    let breenfs = root == filesystem_root::RootFs::Breenfs;
+    let pages_before = if breenfs { page_cache_read_hits()? } else { 0 };
     let before = cache_counters()?;
     let mut second = Vec::new();
     io(io(File::open(&path.0))?.read_to_end(&mut second))?;
     let after = cache_counters()?;
+    let pages_after = if breenfs { page_cache_read_hits()? } else { 0 };
     check(second == data, "second read differs from written data")?;
-    check(reread_is_cached((before.hits, before.misses, before.reads),
-        (after.hits, after.misses, after.reads), expected.cache_block_bytes),
-        &format!("reread cache evidence failed: {before:?} -> {after:?}"))
+    let (hits_before, hits_after) = if breenfs { (pages_before, pages_after) } else { (before.hits, after.hits) };
+    check(reread_is_cached((hits_before, before.misses, before.reads),
+        (hits_after, after.misses, after.reads), expected.cache_block_bytes),
+        &format!("reread cache evidence failed: {before:?} -> {after:?}, page-cache read hits {pages_before} -> {pages_after}"))
+}
+
+/// `read_hits` of /proc/breenix/pagecache: cache pages reads copied without
+/// filling them.
+fn page_cache_read_hits() -> Result<u64, String> {
+    let text = io(fs::read_to_string("/proc/breenix/pagecache"))?;
+    let mut rows = text.lines().filter_map(|line| line.strip_prefix("read_hits "));
+    let value = rows.next().ok_or_else(|| format!("no read_hits row: {text:?}"))?;
+    if rows.next().is_some() {
+        return Err(String::from("more than one read_hits row"));
+    }
+    value.parse::<u64>().map_err(|e| format!("read_hits {value:?}: {e}"))
 }
 
 fn write_through() -> CaseResult {
@@ -314,7 +333,21 @@ fn power_cut_writer(root: filesystem_root::RootFs) -> CaseResult {
         match result {
             0 | -25 => Ok(false), // ENOTTY on production kernels.
             1 => {
+                // posix_fadvise (kernel/src/syscall/fs.rs) and its DONTNEED advice.
+                #[cfg(target_arch = "x86_64")] const FADVISE: u64 = 221;
+                #[cfg(target_arch = "aarch64")] const FADVISE: u64 = 223;
+                const POSIX_FADV_DONTNEED: u64 = 4;
+                let raw_result = |result: i64| match result {
+                    0 => Ok(()),
+                    error => Err(std::io::Error::from_raw_os_error((-error) as i32)),
+                };
                 filesystem_power_cut::probe_record(log, nonce, seq + 1, File::sync_all,
+                    // SAFETY: sync takes no arguments and touches no user memory.
+                    |_| raw_result(unsafe { raw::syscall0(nr::SYNC) } as i64),
+                    // SAFETY: posix_fadvise takes four integers and touches no user memory.
+                    |file, offset, len| raw_result(unsafe {
+                        raw::syscall4(FADVISE, file.as_raw_fd() as u64, offset, len, POSIX_FADV_DONTNEED)
+                    } as i64),
                     |file, offset, buf| file.read_at(buf, offset))?;
                 Ok(true)
             }

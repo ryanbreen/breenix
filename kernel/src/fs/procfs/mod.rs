@@ -1199,6 +1199,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             writeln!(report, "fill_pages {}", pages).map_err(oom)?;
             writeln!(report, "fill_errors {}", errors).map_err(oom)?;
             writeln!(report, "fill_discarded {}", discarded).map_err(oom)?;
+            writeln!(report, "read_hits {}", crate::memory::file_map::read_hits()).map_err(oom)?;
             let [issued, filled, dropped, waits] = crate::memory::file_map::readahead_counts();
             writeln!(report, "readahead_issued {}", issued).map_err(oom)?;
             writeln!(report, "readahead_filled {}", filled).map_err(oom)?;

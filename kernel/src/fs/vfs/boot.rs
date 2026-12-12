@@ -564,6 +564,12 @@ pub(crate) fn release_path_cache() -> bool {
     })
 }
 
+/// Each storage mount's in-memory caches (`FileSystem::release_caches`).
+#[cfg(not(test))]
+pub(crate) fn release_fs_caches() -> bool {
+    storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_caches().is_ok()))
+}
+
 #[cfg(not(test))]
 pub fn init_services() -> Result<(), Errno> {
     for (_, fs) in storage()? {

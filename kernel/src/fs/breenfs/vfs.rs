@@ -176,6 +176,23 @@ pub mod measurement {
         PRICING_READ_FAILURE.with(core::cell::Cell::get)
     }
     std::thread_local! {
+        static SERVICE_REFUSALS: core::cell::Cell<(usize, usize)> = const { core::cell::Cell::new((0, 0)) };
+    }
+    /// Of the publications on this thread that have a cleanup step to take,
+    /// the next `after` take it and the `count` after those do not, as a
+    /// step whose grant the volume's FREE cannot cover yet is refused
+    /// (DEV-357(3e)).
+    pub fn refuse_service_steps(after: usize, count: usize) {
+        SERVICE_REFUSALS.with(|cell| cell.set((after, count)));
+    }
+    pub(super) fn service_step_refused() -> bool {
+        SERVICE_REFUSALS.with(|cell| match cell.get() {
+            (0, 0) => false,
+            (0, count) => { cell.set((0, count - 1)); true }
+            (after, count) => { cell.set((after - 1, count)); false }
+        })
+    }
+    std::thread_local! {
         static SNAPSHOT_SYNC: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
     }
@@ -394,6 +411,18 @@ pub mod measurement {
     /// Fix the frames `fs`'s dirty limit is relative to (docs/plans/
     /// e3-page-cache.md 11.4): `limit` is a fifth of them and `background` a
     /// tenth.
+    /// The capacities of the mount's reusable buffers: the short-write join
+    /// buffer and the journal record buffer (DEV-357(3f)).
+    pub fn kept_buffers<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> (usize, usize) {
+        let state = fs.inner.state.lock();
+        (state.write_join.capacity(), state.files.journal.as_ref().map_or(0, |journal| journal.bytes.capacity()))
+    }
+    /// The NodeState entries the mount keeps, and the spare chunks its map
+    /// keeps for later inserts.
+    pub fn node_states<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> (usize, usize) {
+        let state = fs.inner.state.lock();
+        (state.nodes.len(), state.nodes.spare_chunks())
+    }
     pub fn fix_dirtyable<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, frames: u64) {
         fs.inner.state.lock().dirty_charge.pool().fix_dirtyable(frames);
     }
@@ -843,6 +872,36 @@ struct DeviceMounts {
     read_holds: AtomicU32,
     // The writable mount's commit signal, which a hold's release wakes.
     writer: Mutex<Option<Weak<CommitSignal>>>,
+    // The writable mount, which a read-only mount asks to publish its
+    // journal's entries as a checkpoint before it reads one (DEV-356(4)(ii)).
+    publisher: Mutex<Option<Weak<dyn Publisher>>>,
+    // Read-only mounts that read this device's checkpoints. While any is
+    // live, a journalled writer's fsync publishes a checkpoint instead of
+    // an entry, so no reader misses an acknowledged change (design 3.1).
+    beside_readers: AtomicU32,
+}
+/// A writable mount, as a read-only mount of its device sees it.
+trait Publisher: Send + Sync {
+    /// Install a checkpoint holding each change the writer acknowledged.
+    fn publish(self: Arc<Self>) -> Result<(), Errno>;
+}
+impl<W: Wait + 'static> Publisher for Mount<W> {
+    fn publish(self: Arc<Self>) -> Result<(), Errno> {
+        BreenFs { inner: self }.sync_generation(None, false)
+    }
+}
+/// A read-only mount counted in `DeviceMounts::beside_readers`.
+struct BesideReader(Arc<DeviceMounts>);
+impl BesideReader {
+    fn claim(device: &Arc<DeviceMounts>) -> Self {
+        device.beside_readers.fetch_add(1, Ordering::SeqCst);
+        Self(device.clone())
+    }
+}
+impl Drop for BesideReader {
+    fn drop(&mut self) {
+        self.0.beside_readers.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 /// The device's publication exclusion (design 7.3a).
 struct PublishToken(MountLock<()>);
@@ -977,6 +1036,8 @@ impl DeviceMounts {
             oldest_pin: Arc::try_new(AtomicU64::new(u64::MAX)).map_err(|_| Errno(ENOMEM))?,
             read_holds: AtomicU32::new(0),
             writer: Mutex::new(None),
+            publisher: Mutex::new(None),
+            beside_readers: AtomicU32::new(0),
         }).map_err(|_| Errno(ENOMEM))?;
         devices.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         devices.push(Arc::downgrade(&device));
@@ -1062,6 +1123,8 @@ struct Mount<W: Wait + 'static> {
     root_id: u64,
     mounted_root: MountedRoot,
     default_root: Option<MountedRoot>,
+    // A read-only mount that reads the device's checkpoints beside a writer.
+    _beside: Option<BesideReader>,
     frozen: bool,
     writable: bool,
     // ROOT_FREEZE (paired generations 3.3): written under MountLock. An
@@ -1619,6 +1682,12 @@ impl SharedLedger {
     }
     fn charged(&self) -> u64 {
         self.0.lock().charged()
+    }
+    /// statfs's ledger inputs from one lock hold, for the state row: G,
+    /// charged, and H when the volume holds one ROOT.
+    fn space_inputs(&self, contract: Option<SingleRoot>) -> (u64, u64, Option<u64>) {
+        let ledger = self.0.lock();
+        (ledger.global_reserve(), ledger.charged(), contract.map(|c| ledger.single_root_hold(c)))
     }
     fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation)
         -> Result<Grant, DeniedGrant> {
@@ -3252,6 +3321,13 @@ impl InodeCache {
         self.pages.fill_with(|| None);
     }
 
+    /// Give back the chunks and their table; the next insert sizes the
+    /// table again.
+    fn release(&mut self) {
+        self.pages = Vec::new();
+        self.table_charge = None;
+    }
+
     fn any(&self, matches: impl Fn(u64) -> bool) -> bool {
         self.pages.iter().flatten().flat_map(|page| page.slots.iter())
             .any(|slot| slot.is_some_and(|(ino, _)| matches(ino)))
@@ -3653,6 +3729,38 @@ impl<W: Wait> MountState<W> {
     /// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs sweep_caches, MapState::idle and MapState::holders.
     fn sweep_caches(&mut self, from: u64, budget: usize) -> u64 {
         self.with_caches_mut(|caches| Self::sweep_cache_index(caches, from, budget))
+    }
+
+    /// Test control's cache release (`release_caches`): file pages are a
+    /// cache of storage, kept for a closed file's next open (4.2) as an
+    /// inactive ext2 inode's are until its finalize pass evicts them. Evict
+    /// the clean pages that no binding or population holds, the pages
+    /// reclaim may take, from each node's cache and each kept cache, then
+    /// drop the index entries left idle. Called with the mount lock, which
+    /// population and mutation take before a cache's own lock. The VNodes
+    /// it reached go to `reached`, for the caller to drop after the lock.
+    fn release_kept_caches(&mut self, reached: &mut Vec<Arc<VNode>>) {
+        let mut budget = usize::MAX;
+        if reached.try_reserve(self.nodes.len()).is_ok() {
+            for entry in self.nodes.values() {
+                preemption_point();
+                if let Some(node) = entry.vnode(self.overlay.as_deref()) {
+                    node.map.evict(&mut budget);
+                    reached.push(node);
+                }
+            }
+        }
+        self.with_caches_mut(|caches| {
+            for (_, kept) in caches.from(0) {
+                preemption_point();
+                kept.map.evict(&mut budget);
+            }
+            let mut next = 0;
+            loop {
+                next = Self::sweep_cache_index(caches, next, CACHE_SWEEP);
+                if next == 0 { break; }
+            }
+        });
     }
 
     fn sweep_cache_index(caches: &mut CacheIndex, from: u64, budget: usize) -> u64 {
@@ -5702,6 +5810,21 @@ impl<W: Wait + 'static> BreenFs<W> {
         let name = super::mount_args::parse_root(data).map_err(|e| Errno(e as i32))?;
         Self::mount_with(device, Cache::Kernel(cache), mount, 1, name, writable, false, false)
     }
+    /// Install a checkpoint when the journal holds entries no checkpoint
+    /// contains (DEV-356(4)(i)). Space is counted in checkpoints: FREE, the
+    /// PENDING census and the open generation's grants describe the last
+    /// one, while an fsync since then is only a journal entry. A remount
+    /// replays those entries into a checkpoint before it counts, so the
+    /// space report publishes them the same way first. A failed or closed
+    /// mount has no entries to publish: its last checkpoint is what it holds.
+    fn publish_entries(&self) -> Result<(), Errno> {
+        let entries = {
+            let state = self.inner.state.lock();
+            !state.failed && !state.closed
+                && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries)
+        };
+        if entries { self.sync_generation(None, false) } else { Ok(()) }
+    }
     /// Query for snapshot deletion admission; shutdown alone retains custody.
     pub fn check_root_unmounted(&self, root_id: u64) -> Result<(), Errno> {
         if self.inner.mounted_root.device.roots.lock().contains(&root_id) {
@@ -5945,29 +6068,49 @@ impl<W: Wait + 'static> BreenFs<W> {
             None
         };
         let mounts = DeviceMounts::get(device.identity())?;
+        // BreenFS v2 (design 3.1, DEV-356(4)(ii)): a read-only mount reads
+        // checkpoints, and a live writer's fsyncs are journal entries. The
+        // reader is counted before it reads a superblock, so each fsync the
+        // writer starts from here on publishes a checkpoint instead.
+        let beside = (!writable).then(|| BesideReader::claim(&mounts));
+        let mut asked = false;
         // Held through root selection and its claim: a delete cannot publish
         // the removal of the root this constructor selects meanwhile, and a
         // delete already under way has marked it (design 7.3a).
-        let publication = mounts.publication.recover();
+        let mut publication = mounts.publication.recover();
         // Orphan reclamation commits while other mounts of the device may
         // be reading: within their pins, publishing each generation.
         let publish = |sb: &Superblock| *mounts.published.lock() = Some(sb.clone());
-        let readers = recover::Readers { reuse_bound: &mounts.oldest_pin, published: &publish };
-        let recovered = recover::recover_detailed(device.as_ref(), writable, Some(readers)).map_err(|failure| {
-            report(format_args!("breenfs {}", failure));
-            recovery_errno(failure.error)
-        })?;
+        let recovered = loop {
+            let readers = recover::Readers { reuse_bound: &mounts.oldest_pin, published: &publish };
+            let recovered = recover::recover_detailed(device.as_ref(), writable, Some(readers)).map_err(|failure| {
+                report(format_args!("breenfs {}", failure));
+                recovery_errno(failure.error)
+            })?;
+            // The writer's entries since its checkpoint are in no superblock:
+            // it publishes them first, without this constructor's hold on
+            // the device's publication, and the superblock is read again.
+            if beside.is_some() && !asked && recovered.superblock.incompat & format::INCOMPAT_JOURNAL != 0 {
+                let publisher = mounts.publisher.lock().as_ref().and_then(Weak::upgrade);
+                if let Some(publisher) = publisher {
+                    drop(publication);
+                    publisher.publish()?;
+                    asked = true;
+                    publication = mounts.publication.recover();
+                    continue;
+                }
+            }
+            break recovered;
+        };
         let durable = recovered.superblock;
         let writable = writable && !recovered.journal_rejected;
         let owner = owner.filter(|_| writable);
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
-        // BreenFS v2 (design 3.1): with no writer to replay the journal, a
-        // read-only mount replays it into memory and mounts that view. A
-        // journalled volume has one mount at a time (DEV-298(3f)): beside a
-        // live writer a read-only mount would miss the writer's entries, so it
-        // is refused.
-        if !writable && durable.incompat & format::INCOMPAT_JOURNAL != 0
+        // A live writer that could not be asked to publish (its mount is
+        // being dropped) may hold entries no superblock names: refused, so
+        // no reader misses them (DEV-298(3f)).
+        if !writable && !asked && durable.incompat & format::INCOMPAT_JOURNAL != 0
             && mounts.writer.lock().as_ref().is_some_and(|writer| writer.strong_count() != 0)
         {
             return Err(Errno(EBUSY));
@@ -5978,12 +6121,15 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let overlay_mounts = DeviceMounts::get(overlay.identity())?;
                 let overlay_publication = overlay_mounts.publication.recover();
                 *overlay_mounts.published.lock() = Some(replayed.clone());
+                // The replayed view follows no writer: it is not counted.
+                drop(beside);
                 return Self::mount_recovered(overlay, cache, mount, root_id, root_name, writable, boot, with_default,
-                    owner, &overlay_mounts, overlay_publication, replayed);
+                    owner, None, &overlay_mounts, overlay_publication, replayed);
             }
         }
         Self::mount_recovered(
-            device, cache, mount, root_id, root_name, writable, boot, with_default, owner, &mounts, publication, durable,
+            device, cache, mount, root_id, root_name, writable, boot, with_default, owner, beside, &mounts, publication,
+            durable,
         )
     }
     /// A read-only mount's journal replay (design 3.1, review Minor 7 on
@@ -6035,6 +6181,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         boot: bool,
         with_default: bool,
         owner: Option<WritableOwner>,
+        beside: Option<BesideReader>,
         mounts: &Arc<DeviceMounts>,
         publication: MountGuard<'_, ()>,
         durable: Superblock,
@@ -6251,6 +6398,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             root_id,
             mounted_root,
             default_root,
+            _beside: beside,
             frozen,
             root_frozen: AtomicBool::new(false),
             root_unlocked_changes: AtomicU64::new(0),
@@ -6288,6 +6436,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         if writable {
             // Readers' publication holds on the device wake this worker.
             *mounts.writer.lock() = Some(Arc::downgrade(&inner.signal));
+            let writer: Weak<Mount<W>> = Arc::downgrade(&inner);
+            let publisher: Weak<dyn Publisher> = writer;
+            *mounts.publisher.lock() = Some(publisher);
         }
         if trims_pending {
             cause_count(cause::RQ_TRIM, 1);
@@ -9455,6 +9606,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 reclaim = deferred_orphans_fit(frozen, files, bound);
             }
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
+            #[cfg(test)]
+            let trim_paths = trim_paths.filter(|_| !measurement::service_step_refused());
             if let Some(paths) = trim_paths {
                 if frozen.grants.try_reserve(1 + usize::from(frozen.reap) + usize::from(reclaim.is_some())).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
@@ -9994,6 +10147,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             (!state.committer.as_ref().is_some_and(|c| !c.read_only()), reason::COMMITTER),
             (!state.files.journal.as_ref().is_some_and(|records| records.usable(state.durable.journal_record)),
                 reason::RECORDS_FAILED),
+            // A read-only mount of this device reads checkpoints only.
+            (self.inner.mounted_root.device.beside_readers.load(Ordering::SeqCst) != 0, reason::READERS),
         ];
         let fallback = |state: &mut MountState<W>, why: usize| {
             note(why);
@@ -10593,11 +10748,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         self.foreground_lock()?.writable()?;
         if create {
             // The closed orphans owed at the request, in inode order, the
-            // first of them that may still be owed, and the live tree and
-            // free stock the last publication left while some were.
+            // first of them that may still be owed, the live tree and free
+            // stock the last publication left while some were, and how many
+            // publications in a row have left them as they were.
             let mut owed: Option<Vec<u64>> = None;
             let mut next = 0;
             let mut last_volume = None;
+            let mut unchanged = 0;
             loop {
                 #[cfg(test)] measurement::snapshot_syncing();
                 self.sync()?;
@@ -10625,10 +10782,20 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // the whole wait makes about one lookup per listed orphan
                 // and per publication, and reads no item. A publication that
                 // leaves the live tree and the free stock as they were made
-                // no progress, and on a quiet mount the next one would
-                // not either (the volume is at its floor): ENOSPC.
-                // Otherwise the request keeps waiting; it has no EAGAIN
-                // return.
+                // no progress, but one alone does not end the wait
+                // (DEV-357(3e)): the cleanup service steps only when FREE
+                // covers its grant, and a step's releases reach FREE only
+                // through the reuse quarantine, at the second checkpoint
+                // after the one that released them. A publication between
+                // can find the next step unfunded while the following one
+                // funds it. So the request ends with ENOSPC when the volume
+                // has stayed as it was for as many publications as that
+                // quarantine lasts: by then the service's releases have
+                // reached FREE, and on a quiet mount no later publication
+                // would step either (the volume is at its floor). Space a
+                // reader's pin holds stays PENDING past that wait; it waits
+                // on the reader, not the service. Otherwise the request
+                // keeps waiting; it has no EAGAIN return.
                 if owed.is_none() {
                     let listed = state.files.owed_orphans();
                     owed = Some(state.observed(listed)?);
@@ -10636,8 +10803,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let list = owed.as_deref().unwrap_or_default();
                 while next < list.len() && !state.files.owes_orphan(list[next]) { next += 1; }
                 if next < list.len() {
+                    // Space::promote: a release at R reaches FREE at R + 2.
+                    const QUARANTINE: u32 = 2;
                     let volume = (state.files.root_pointer(), state.files.free_capacity());
-                    if last_volume == Some(volume) { return Err(Errno(ENOSPC)); }
+                    unchanged = if last_volume == Some(volume) { unchanged + 1 } else { 0 };
+                    if unchanged >= QUARANTINE {
+                        return Err(Errno(ENOSPC));
+                    }
                     last_volume = Some(volume);
                     drop(state);
                     continue;
@@ -10907,6 +11079,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(2)
     }
     fn statfs(&self) -> Result<StatFs, Errno> {
+        self.publish_entries()?;
         let state = self.foreground_lock()?;
         let sb = &state.durable;
         Ok(StatFs {
@@ -11160,7 +11333,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if matches!(report, Report::State) {
             use core::fmt::Write;
             let text = &mut format::Appender(text);
+            // The counts describe a checkpoint, as statfs's do. A refused
+            // publication (an I/O failure latches the mount; an interrupted
+            // wait does not) still writes the row, from the last checkpoint:
+            // `journal_unpublished=1` marks that it leaves entries out.
+            let published = self.publish_entries();
             let state = self.inner.state.lock();
+            let unpublished = published.is_err()
+                && state.journal.as_ref().is_some_and(super::journal::JournalState::holds_entries);
             let pending_bytes = state.frozen_pages().map_or(0, |p| p.bytes);
             // These counts describe the installed SPACE tree (E24 coordinator
             // 567). Reporting must also work if metadata reads are failing.
@@ -11169,9 +11349,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Some((blocks, _)) => blocks,
                 None => &"unavailable",
             };
-            writeln!(
+            write!(
                 text,
-                "{} breenfs durable_generation={} dirty_bytes={} read_only={} last_scrub_generation={} last_scrub_errors={} free_blocks={} pending_blocks={}",
+                "{} breenfs durable_generation={} dirty_bytes={} read_only={} last_scrub_generation={} last_scrub_errors={} free_blocks={} pending_blocks={} journal_unpublished={}",
                 name,
                 state.durable.generation,
                 state.dirty_bytes + pending_bytes,
@@ -11179,8 +11359,28 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 state.durable.last_scrub_generation,
                 state.durable.last_scrub_errors,
                 state.durable.free_blocks,
-                pending_blocks
+                pending_blocks,
+                u8::from(unpublished)
             )
+            .map_err(|_| Errno(ENOMEM))?;
+            // statfs's inputs (DEV-357(3a)): f_bavail is free - G - charged,
+            // and on a volume holding one ROOT (D10-1R) at most
+            // (units - H) * 4 - unspent, where unspent is charged less what
+            // the open transaction already took from free (live_free_blocks).
+            let contract = state.single_root(Operation::Allocate);
+            let (reserve, charged, hold) = state.reservations.space_inputs(contract);
+            write!(text, " reserve_blocks={} charged_blocks={}", reserve, charged)
+                .map_err(|_| Errno(ENOMEM))?;
+            match contract.zip(hold) {
+                Some((contract, hold)) => writeln!(
+                    text,
+                    " single_root=1 live_free_blocks={} free_units={} hold_units={}",
+                    contract.live.blocks,
+                    contract.live.units,
+                    hold
+                ),
+                None => writeln!(text, " single_root=0"),
+            }
             .map_err(|_| Errno(ENOMEM))?;
             if let Some(failure) = state.metadata_error {
                 writeln!(text, "metadata_cause={} metadata_node={}", failure.cause, failure.addr)
@@ -11337,6 +11537,45 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 !state.retained_events.is_empty() || !state.events.is_empty()
             } {}
         }
+        Ok(())
+    }
+    fn release_caches(&self) -> Result<(), Errno> {
+        // Each is a cache of what storage holds: the inode chunks stay
+        // allocated after their slots empty, the decoded nodes stay within
+        // their budget, and file pages stay for the next read or open
+        // (e3-page-cache 4.2), until this release.
+        // The mount's reusable buffers keep their high-water capacity: the
+        // short-write join buffer after its first use, and the journal
+        // record buffer after a checkpoint retires its records (DEV-357(3f)).
+        // An empty one holds no live bytes and is allocated again on demand;
+        // a frozen generation borrowing the join buffer leaves it empty here.
+        let mut reached = Vec::new();
+        {
+            let mut state = self.inner.state.lock();
+            state.inodes.release();
+            state.release_kept_caches(&mut reached);
+            if state.write_join.is_empty() {
+                state.write_join = Vec::new();
+            }
+            // A closed file's NodeState stays until a later pass prunes it:
+            // the close finds its pages dirty, and the refresh after the
+            // second checkpoint prunes it. Its Weak<VNode> keeps the closed
+            // VNode's allocation. Prune each entry `prune_node` finds unused.
+            let mut next = Some(0);
+            while let Some(ino) = next.and_then(|from| state.nodes.range(from..).next().map(|(&ino, _)| ino)) {
+                preemption_point();
+                state.prune_node(ino);
+                next = ino.checked_add(1);
+            }
+            // The NodeState map keeps spare chunks for later inserts, which
+            // allocate again (fallibly) once they are gone.
+            state.nodes.release_spare();
+            if let Some(journal) = state.files.journal.as_mut().filter(|journal| journal.bytes.is_empty()) {
+                journal.bytes = Vec::new();
+            }
+        }
+        drop(reached);
+        self.inner.decoded.clear();
         Ok(())
     }
     fn touch(&self, node: &VNode, read: bool) {

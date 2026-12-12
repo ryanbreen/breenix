@@ -493,6 +493,10 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn pathname_cache(&self, _ino: u64) -> Option<&path_cache::PathCache> { None }
     /// Consume bookkeeping for directory pins just released by the VFS.
     fn release_path_pins(&self) -> Result<(), Errno> { Ok(()) }
+    /// Give back the in-memory caches this mount keeps by design within its
+    /// bounds (decoded metadata, cached inodes); a later access refills them
+    /// from storage. Test control's cache release calls it.
+    fn release_caches(&self) -> Result<(), Errno> { Ok(()) }
     /// Queue stream timestamps without I/O, allocation or blocking locks.
     /// Safe while the caller holds a FIFO entry lock, including under PM.
     fn touch(&self, node: &VNode, read: bool);

@@ -121,6 +121,11 @@ impl<K, V> OrderedMap<K, V> {
     pub fn reserved(&self) -> usize {
         self.promised
     }
+    /// The spare chunks kept for later inserts.
+    #[cfg(test)]
+    pub fn spare_chunks(&self) -> usize {
+        self.spare.len()
+    }
     /// Release spare chunks beyond what `n` inserts need.
     pub fn trim_spare(&mut self, n: usize) {
         let keep = self.splits(n);

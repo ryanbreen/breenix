@@ -481,15 +481,15 @@ fn leak(bytes: usize) -> u64 {
 
 /// One device: a 16-entry ring and two one-frame chains.
 fn setup(device_features: u64) {
-    setup_queue(device_features, false);
+    setup_queue(device_features, false, 2);
 }
 
-fn setup_queue(device_features: u64, pooled: bool) {
+fn setup_queue(device_features: u64, pooled: bool, chains: usize) {
     const SIZE: u16 = 16;
     let layout = split_layout(SIZE, 4096);
     let base = leak(layout.bytes);
     let mut storage = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..chains {
         let mut chain = ChainStorage::EMPTY;
         chain.header = leak(16);
         chain.status = leak(16);
@@ -668,7 +668,7 @@ fn stop_wakes_writers(by_interrupt: bool) {
 }
 
 fn stop_during_pool_copy() {
-    setup_queue(features::FLUSH, true);
+    setup_queue(features::FLUSH, true, 2);
     AUTO_DEVICE.store(true, Ordering::SeqCst);
     STOP_BY_INTERRUPT.store(true, Ordering::SeqCst);
     STOP_ON_RESERVATION.store(true, Ordering::SeqCst);
@@ -774,7 +774,8 @@ fn read_behind_started_write(returned: fn()) {
 }
 
 fn started_write_reset() {
-    setup(features::FLUSH);
+    // Four chains: a device starts writes on at most half of its chains.
+    setup_queue(features::FLUSH, false, 4);
     let returned = start_write(0, 0, &[0x33; 512]).unwrap().unwrap();
     let lost = start_write(0, 1, &[0x44; 512]).unwrap().unwrap();
     let heads = DEVICE.lock().unwrap().as_ref().unwrap().taken.clone();
@@ -815,8 +816,28 @@ fn started_write_reset() {
     gate.release(recycled);
 }
 
+/// Started writes hold their chains until `finish_write`. The thread that
+/// started them may then need a chain for a synchronous write before it
+/// finishes them (a BreenFS publication's node submit after its data
+/// stream), so they never take more than half of this device's chains.
+fn started_writes_leave_chains() {
+    setup(features::FLUSH);
+    let chains = with_engine(0, |engine| engine.chains()).unwrap();
+    assert_eq!(chains, 2, "the harness device has two chains");
+    let first = start_write(0, 0, &[0x11; 512]).unwrap().expect("a started write");
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    let second = start_write(0, 8, &[0x22; 512]).unwrap();
+    assert!(second.is_none(), "started writes held every chain of the device");
+    assert_eq!(with_engine(0, |engine| engine.free_slots()).unwrap(), 1,
+        "the synchronous write kept its chain");
+    assert_eq!(write_sectors(0, 16, &[0x33; 512]), Ok(()));
+    assert_eq!(finish_write(0, first), Ok(()));
+    assert!(!REQUEST_GATES[0].is_busy(), "a range stayed held");
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("started_writes_leave_chains") => started_writes_leave_chains(),
         Some("started_write_reset") => started_write_reset(),
         Some("started_write_returns") => read_behind_started_write(started_write_returns),
         Some("started_write_drain_left") => read_behind_started_write(started_write_drain_left),
@@ -915,6 +936,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_reset_retires_a_returned_write_but_quarantines_a_lost_write(self):
         self.run_case('started_write_reset')
+
+    def test_started_writes_leave_half_the_chains(self):
+        self.run_case('started_writes_leave_chains')
 
 
 if __name__ == '__main__':

@@ -149,6 +149,7 @@ fn main() {
         "pub fn fill_by_reads(",
         "pub mod fill_window",
         "pub(crate) fn fill_counts(",
+        "pub(crate) fn read_hits(",
         // Exec admission and the running-image write rule (E3-3) are production.
         "impl Drop for WriteOpen",
         "impl Drop for ExecLoad",
@@ -186,7 +187,7 @@ fn main() {
     // The fault's page choice and its absent-page count (E3-2) are production.
     // The running-image refusal (E3-3) mmap reports as ETXTBSY is production too.
     for marker in ["static ABSENT_BOUND", "static EXEC_COPY_FALLBACKS", "static ETXTBSY_REFUSALS",
-        "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
+        "static READ_HITS", "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
         "static READAHEAD_ISSUED", "static READAHEAD_FILLED", "static READAHEAD_DROPPED",
         "static READAHEAD_WAITS", "static NEXT_CLAIM",
         "const PG_DIRTY", "const PG_ICACHE_CLEAN", "const PG_READAHEAD", "const PG_RECEIPT:",

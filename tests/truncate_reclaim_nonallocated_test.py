@@ -117,7 +117,8 @@ fn check(ok: bool, detail: &str) -> CaseResult {
     if ok { Ok(()) } else { Err(detail.into()) }
 }
 fn fs_stats(_: Option<&str>, _: Fd) -> Result<[u64; 15], String> { Ok([0; 15]) }
-fn stats_fields(_: &[u64; 15]) -> CaseResult { Ok(()) }
+fn stats_fields(_: &[u64; 15], _: Option<&()>) -> CaseResult { Ok(()) }
+fn bracketed<T>(mut read: impl FnMut() -> Result<T, String>) -> Result<(T, ()), String> { Ok((read()?, ())) }
 fn stable_stats(a: &[u64; 15], b: &[u64; 15]) -> bool { a == b }
 fn elapsed_ms(_: ()) -> Result<u64, String> { panic!("ext2-only path") }
 mod time { pub fn now_monotonic() -> Result<(), String> { panic!("ext2-only path") } }
