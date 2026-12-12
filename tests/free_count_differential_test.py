@@ -33,12 +33,28 @@ class FreeCountDifferential(unittest.TestCase):
         self.assertIn('free_blocks={} pending_blocks={}', report)
 
     def test_files_io_cases_get_the_fork_shared_scope(self):
-        source = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
-        scope = source.split('    let controls = if ', 1)[1].split('control::Scope::new()', 1)[0]
-        self.assertIn('suite == "files-io"', scope)
-        for case in ('descriptors/unlink-reclaim', 'metadata/ftruncate-large', 'metadata/ftruncate-large-open'):
-            self.assertIn(case, scope)
-        self.assertIn('metadata/statfs-allocation', scope)
+        # The case runner opens its scope through this production predicate.
+        runner = (ROOT / 'libs/libbreenix/src/suite_run_case.rs').read_text()
+        self.assertIn('let controls = if control::wants_scope(gui, suite, name) {', runner)
+        source = r'''#![allow(dead_code)]
+extern crate self as libbreenix;
+pub mod time {
+    pub struct Stamp;
+    impl Stamp { pub fn as_nanos(&self)->i128 { 1 } }
+    pub fn now_monotonic()->Result<Stamp,String> { Ok(Stamp) }
+}
+#[path="CONTROL"] mod control;
+fn main() {
+    for case in ["descriptors/unlink-reclaim", "metadata/ftruncate-large",
+        "metadata/ftruncate-large-open", "metadata/statfs-allocation"] {
+        assert!(control::wants_scope(false, "files-io", case), "{case} lost its fork-shared scope");
+        assert!(!control::wants_scope(false, "filesystem", case));
+    }
+    assert!(!control::wants_scope(false, "files-io", "open/creat"));
+}
+'''.replace('CONTROL', str(ROOT / 'libs/libbreenix/src/suite_control.rs'))
+        result = run_rust(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_raw_marker_parser_selects_only_the_root(self):
         parse = function('libs/libbreenix/src/suite_markers.rs', 'fn parse(')

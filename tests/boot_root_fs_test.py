@@ -13,10 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 class BootRootFsTest(unittest.TestCase):
     def test_suite_disk_declares_the_root_choice(self):
         boot = (ROOT / 'scripts/boot-interactive.sh').read_text()
-        # Run the launcher's disk-staging block in isolation.
-        comment = boot.index('    # The first suite runs from fw_cfg;')
-        start = boot.rfind('\nif ', 0, comment)
-        stage = boot[start:boot.index('\nSMB_INSTANCE=', comment)]
+        # The launcher stages the suite disk through this production function.
+        self.assertIn('\nroot_fs_stage_suite\n', boot)
+        stage = f'source {ROOT}/scripts/lib/root-fs.sh\nroot_fs_stage_suite\n'
         env = dict(os.environ, PATH='/opt/homebrew/opt/e2fsprogs/sbin:' + os.environ['PATH'])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

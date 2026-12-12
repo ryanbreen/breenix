@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+# Write the suite boot target, which carries the root declaration, onto the staged root.
+root_fs_stage_suite() {
+    if [ "$MODE" = suite ]; then
+        # The first suite runs from fw_cfg; the list on the disk tells each suite which runs next.
+        SEQUENCE=
+        if [[ "$SUITE" == *,* ]]; then SEQUENCE="$SUITE"; fi
+        if [[ ",$SUITE," =~ ,(rust-host|cxx-runtime|llvm|dynamic|rustc|rust-link|cargo|self-host), ]]; then
+            python3 "$ROOT/scripts/rust_host_stage.py" --arch aarch64 --image "$WRITABLE" --suite "$SUITE"
+        fi
+        "$ROOT/scripts/write-boot-target.sh" "$WRITABLE" "${SUITE%%,*}" \
+            "$ROOT/userspace/programs/aarch64/suite-${SUITE%%,*}.elf" "$SEQUENCE" "$ONLY" "$PACE" "$ROOT_FS" \
+            "$ROOT/userspace/programs/target/hosted/aarch64-breenix-hosted/release/suite-cxx-runtime"
+    fi
+}
+
 # Prepare the staged root and construct the existing QEMU root drive arguments.
 root_fs_prepare() {
     if [ "$ROOT_FS" = breenfs ]; then

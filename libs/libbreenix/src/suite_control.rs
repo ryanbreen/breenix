@@ -99,6 +99,13 @@ extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
 }
+/// Whether a case runs inside a fork-shared diagnostic scope.
+pub(super) fn wants_scope(gui: bool, suite: &str, name: &str) -> bool {
+    gui || (suite == "libc" && name == "dirent-glob/readdir-many")
+        || (suite == "files-io" && matches!(name,
+            "descriptors/unlink-reclaim" | "metadata/ftruncate-large"
+                | "metadata/ftruncate-large-open" | "metadata/statfs-allocation"))
+}
 pub(super) struct Scope { page: usize, previous: usize, mutations: mutation_costs::Snapshot }
 impl Scope {
     pub(super) fn new() -> Result<Self, String> {

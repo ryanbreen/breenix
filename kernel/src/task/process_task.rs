@@ -1739,35 +1739,13 @@ impl ProcessScheduler {
 
                     // Extract FDs without closing them under the PM lock.
                     let fd_entries = process.take_fd_entries();
+                    #[cfg(target_arch = "aarch64")]
+                    let tables_only = true;
+                    #[cfg(target_arch = "x86_64")]
+                    let tables_only = own_space_taken;
                     let retirement_receipt: Option<crate::process::RetirementReceipt> =
-                        if already_terminated && !deferred_release {
-                            // Preserve the single-CoW-decref invariant: external
-                            // terminate() already released these leaves, and the
-                            // table's released mark keeps the receipt's walk from
-                            // releasing them again. Only its tables are left.
-                            defer_remaining_tables(process)
-                                .map(crate::process::RetirementReceipt::from_reclaim)
-                        } else {
-                            #[cfg(target_arch = "aarch64")]
-                            // Clearing TTBR0 makes a root safe to defer, not cheap
-                            // to walk under PM. Publish the zombie before the
-                            // bounded reclaimer audits/releases its mapped leaves.
-                            let receipt = defer_remaining_tables(process)
-                                .map(crate::process::RetirementReceipt::from_reclaim);
-                            // x86_64: a space Phase 0 took is retired or
-                            // queued there; otherwise the row's receipt is
-                            // made here, as before.
-                            #[cfg(target_arch = "x86_64")]
-                            let receipt = if own_space_taken {
-                                defer_remaining_tables(process)
-                                    .map(crate::process::RetirementReceipt::from_reclaim)
-                            } else {
-                                Some(crate::process::RetirementReceipt::from_reclaim(
-                                    defer_process_resources(process),
-                                ))
-                            };
-                            receipt
-                        };
+                        exit_receipt::exit_reclaim(process, already_terminated, deferred_release, tables_only)
+                            .map(crate::process::RetirementReceipt::from_reclaim);
 
                     // Keep termination after release/deferral. Once page_table is
                     // None, cleanup_cow_frames() cannot repeat the CoW walk; moving
@@ -2651,6 +2629,19 @@ fn boot_finish_reclaim_pass(boot_test_owned: bool) {
     }
     #[cfg(not(feature = "boot_tests"))]
     let _ = boot_test_owned;
+}
+
+#[path = "exit_receipt.rs"]
+mod exit_receipt;
+
+impl exit_receipt::ExitTables for crate::process::Process {
+    type Pending = PendingProcessReclaim;
+    fn defer_remaining_tables(&mut self) -> Option<PendingProcessReclaim> {
+        defer_remaining_tables(self)
+    }
+    fn defer_process_resources(&mut self) -> PendingProcessReclaim {
+        defer_process_resources(self)
+    }
 }
 
 #[path = "reclaim_drain.rs"]

@@ -73,6 +73,8 @@ use crate::gk208::timing::{Submit as SubmitTrace, submit_cost::Phase as SubmitPh
 mod present_answers;
 pub(crate) mod rows;
 mod display;
+mod progress;
+mod retire;
 pub mod console;
 pub mod panic;
 pub(crate) mod panic_layout;
@@ -1436,101 +1438,6 @@ impl Core {
         }
     }
 
-    /// Register synchronous request `serial`, take its holds and queue it. A request of the
-    /// warm-up step carries the step's fence in `warm`; nobody waits for it.
-    fn start_sync(&mut self, serial: u64, req: Request, ctx: u32, holds: &[u32], reading: &[u32], warm: Option<u64>) -> Result<(), i64> {
-        self.queue_sync(serial, req, ctx, holds, reading, warm)?;
-        self.flush();
-        Ok(())
-    }
-
-    /// Enroll DMA holds without notifying the device from a waiting caller.
-    fn queue_sync(&mut self, serial: u64, mut req: Request, ctx: u32, holds: &[u32], reading: &[u32], warm: Option<u64>) -> Result<(), i64> {
-        if !self.can_queue(&req) {
-            return Err(EIO);
-        }
-        // A reset between preparation and queueing invalidates resource identities.
-        if holds.iter().any(|id| self.resources.get(id).is_none_or(|r| r.epoch != self.epoch || r.lost)) {
-            return Err(EIO);
-        }
-        let mut held = Vec::new();
-        let mut readers = Vec::new();
-        held.try_reserve_exact(holds.len()).map_err(|_| ENOMEM)?;
-        readers.try_reserve_exact(reading.len()).map_err(|_| ENOMEM)?;
-        self.reserve_backlog(1)?;
-        self.syncs.try_reserve(1).map_err(|_| ENOMEM)?;
-        if warm.is_none() {
-            self.done.try_reserve(1).map_err(|_| ENOMEM)?;
-        }
-        req.prepare()?;
-        if warm.is_none() {
-            self.done.insert_reserved(serial, None);
-        }
-        held.extend_from_slice(holds);
-        readers.extend_from_slice(reading);
-        for id in holds {
-            if let Some(r) = self.resources.get_mut(id) {
-                r.holds += 1;
-            }
-        }
-        let upload = req.is_upload().then(|| holds.first().copied().zip(req.fence())).flatten();
-        self.syncs.insert_reserved(serial, SyncReq {
-            upload, created: None, ctx, sent_ns: None, holds: held, reading: readers, failed: false,
-            why: 0, warm,
-        });
-        req.admit();
-        self.backlog.push_back((self.epoch, req));
-        Ok(())
-    }
-
-    /// Drain queued QEMU rendering through a fenced one-pixel transfer of the drawn target.
-    /// Publication still waits for the native render fences. kgpu sends the transfer, keeping
-    /// device notification out of the waiter's CPU time; its own fence retains the DMA hold.
-    fn progress_readback(&mut self) {
-        let reaper = REAPER.load(Ordering::Acquire);
-        if reaper == 0 || crate::per_cpu::current_thread().is_none_or(|t| t.id == reaper) { return; }
-        if self.queue_progress_readback() {
-            // Waiters enroll only; kgpu owns device notification.
-            SENT.fetch_add(1, Ordering::AcqRel);
-            wake_reaper();
-        }
-    }
-
-    /// Enroll one drain; the caller must hand it to kgpu or send it in this pump.
-    fn queue_progress_readback(&mut self) -> bool {
-        if !platform_config::is_qemu() || dev::is_svga() || self.reset_wanted || self.resetting || self.stalled
-            || !self.backlog.is_empty() { return false; }
-        let target = self.subs.values().filter(|s| !s.published && s.requests > 0 && s.sent_ns.is_some())
-            .find_map(|s| s.written.iter().chain(s.present.as_ref().map(|p| &p.id)).find_map(|rid| {
-                let r = self.resources.get(rid)?;
-                let active = r.accepted.iter().filter(|w| !w.ended()).count();
-                let writing = r.writers > 0 || s.present.as_ref().is_some_and(|p| p.id == *rid);
-                (r.kind == kind::TARGET && writing && active == r.writers as usize
-                    && r.accepted.iter().filter(|w| !w.ended()).all(|w| w.ctx == s.ctx)
-                    && !r.reading && !r.invalid && !r.lost)
-                    .then(|| (s.ctx, *rid, r.backing.clone(), r.pitch))
-            }));
-        let Some((ctx, rid, backing, pitch)) = target else { return false; };
-        let serial = self.serial();
-        let fence = self.device_fence();
-        let Some(req) = virgl::transfer_from_host(Tag::Sync(serial), ctx, fence, rid, backing, 0, 0, 1, 1, 0, pitch)
-            .map(Request::Virgl) else { return false; };
-        if !self.dev.as_ref().is_some_and(|d| d.has_room(req.segment_count())) { return false; }
-        if let Some(r) = self.resources.get_mut(&rid) { r.reading = true; r.progress_context = Some(ctx); }
-        if self.queue_sync(serial, req, ctx, &[rid], &[rid], None).is_ok() {
-            self.abandon(serial);
-            true
-        } else {
-            self.end_reading(rid);
-            false
-        }
-    }
-
-    /// The waiter of `serial` left: drop its answer if it came, or when it comes.
-    fn abandon(&mut self, serial: u64) {
-        self.done.remove(&serial);
-    }
-
     fn take_done(&mut self, serial: &u64) -> Option<Done> {
         self.done.get(serial)?.as_ref()?;
         self.done.remove(serial).flatten()
@@ -1572,18 +1479,6 @@ impl Core {
 
     // -----------------------------------------------------------------------------------
     // The device's answers.
-
-    /// `kgpu`'s turn: take the completions the device has returned and the watchdog's
-    /// decisions, and send the queued requests that now fit.
-    fn pump(&mut self) {
-        self.reap_all();
-        self.watchdog(now_ns());
-        self.flush();
-        // The first flush can send a render after its waiter last inspected it.
-        // Enroll and send its QEMU drain before this worker blocks; no waiter
-        // timeout or unrelated submission is needed to make that fence visible.
-        if self.queue_progress_readback() { self.flush(); }
-    }
 
     /// Take completions and watchdog decisions. Native polling also refills
     /// slots just released by those completions, without a worker/timer round
@@ -1955,113 +1850,6 @@ impl Core {
         for serial in depth.kept.into_iter().flatten() {
             if let Some((status, answer)) = self.subs.get_mut(&serial).filter(|s| s.requests == 0).and_then(|s| s.result.take()) {
                 self.publish(serial, status, answer);
-            }
-        }
-    }
-
-    fn unhold(&mut self, id: u32) {
-        if let Some(r) = self.resources.get_mut(&id) {
-            r.holds = r.holds.saturating_sub(1);
-        }
-        self.free_if_unused(id);
-    }
-
-    /// Once neither the CPU owner nor a device request reads `id`, end its exclusion,
-    /// release a deferred console hold, and retire otherwise unused storage.
-    fn end_reading(&mut self, id: u32) {
-        if self.resources.get(&id).is_some_and(|r| r.cpu_reading)
-            || self.syncs.values().any(|s| s.reading.contains(&id)) {
-            return;
-        }
-        if let Some(r) = self.resources.get_mut(&id) {
-            r.reading = false;
-            r.progress_context = None;
-        }
-        self.canvas.retain(|(held, _)| *held != id);
-        self.free_if_unused(id);
-    }
-
-    /// Free a resource whose handle is gone and that nothing holds.
-    fn free_if_unused(&mut self, id: u32) {
-        let _ = self.retire_if_unused(id);
-    }
-
-    /// Return an unref receipt when removing an unused resource from the core.
-    fn retire_if_unused(&mut self, id: u32) -> Option<u64> {
-        let r = self.resources.get(&id)?;
-        if !r.dropped || r.holds > 0 || r.writers > 0 || r.reading || r.cpu_reading {
-            return None;
-        }
-        let r = self.resources.remove(&id)?;
-        gauge(&GPU_RESOURCES, -1);
-        if let Some((serial, req)) = r.unref {
-            if r.lost {
-                self.retirement_slots -= 1;
-                self.syncs.remove(&serial);
-                return None;
-            }
-            let req = req.resource(serial, id, r.backing);
-            return self.queue_retirement(r.epoch, serial, req);
-        }
-        // Backing owns its charges, including through other CPU or device holds.
-        if r.lost {
-            // A confirmed reset ended the device's use of it.
-            // Native storage keeps its own mapping/backing registry across
-            // reset. Retire that pin too; the storage acknowledgement is
-            // unfenced and must not be queued to the replacement epoch.
-            #[cfg(target_arch = "x86_64")]
-            if dev::backend() == abi::backend::GK208 {
-                let _ = dev::resource_unref(Tag::Background, id, Some(r.backing));
-            }
-            return None;
-        }
-        // The device may use the backing until it answers the unref, which keeps it.
-        let epoch = r.epoch;
-        let req = dev::resource_unref(Tag::Background, id, Some(r.backing))?;
-        self.background_in(epoch, req)
-    }
-
-    /// Destroy the device context of a context that is dropped or quarantined once none of
-    /// its submissions awaits its result, and forget a dropped context then.
-    fn settle(&mut self, id: u32) {
-        let Some(c) = self.contexts.get_mut(&id) else { return };
-        if c.busy || !c.inflight.is_empty() || c.state == CtxState::Creating
-            || (c.dropped && self.syncs.values().any(|s| s.ctx == id)) {
-            return;
-        }
-        let destroy = c.device_alive && (c.dropped || c.state == CtxState::Quarantined);
-        if destroy {
-            c.device_alive = false;
-        }
-        let dropped = c.dropped;
-        if destroy {
-            if let Some((serial, req)) = c.destroy.take() {
-                let _ = self.queue_retirement(self.epoch, serial, req.context(serial, id));
-            } else if let Some(req) = dev::ctx_destroy(Tag::Background, id) {
-                self.background(req);
-            }
-        }
-        if dropped {
-            // Native contexts are logical registry entries. A reset cleared
-            // device_alive, so the ordinary destroy above did not retire this ID.
-            #[cfg(target_arch = "x86_64")]
-            if !destroy && dev::backend() == abi::backend::GK208 {
-                let _ = dev::ctx_destroy(Tag::Background, id);
-            }
-            if let Some(c) = self.contexts.remove(&id) {
-                if let Some((serial, _)) = c.destroy {
-                    self.retirement_slots -= 1;
-                    self.syncs.remove(&serial);
-                }
-                gauge(&GPU_CONTEXTS, -1);
-                if let Some(arena) = c.vertex_arena { self.unhold(arena.id); }
-                for scratch in c.private_scratch { self.unhold(scratch.id); }
-                for internal in [c.vb, c.scratch, c.scratch_texture] {
-                    if let Some(r) = self.resources.get_mut(&internal) {
-                        r.dropped = true;
-                    }
-                    self.free_if_unused(internal);
-                }
             }
         }
     }
@@ -3804,11 +3592,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
                 texture_unref,
             ),
         ])?;
-        // No device object exists until its creation acknowledgement arrives.
-        // A killed creator must not queue UNREF for the unsent suffix.
-        for rid in [vb, scratch, scratch_texture] {
-            if let Some(r) = c.resources.get_mut(&rid) { r.lost = true; }
-        }
+        c.await_creation([vb, scratch, scratch_texture]);
         c.insert_ctx(
             id,
             Ctx {
@@ -5020,7 +4804,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         }
         // Progress DMA has no CPU consumer. Later GPU writes can follow it;
         // ordinary CPU readbacks still exclude writes until observation finishes.
-        if written.iter().any(|rid| c.resources.get(rid).is_some_and(|r| r.reading && r.progress_context.is_none())) {
+        if progress::cpu_read_excludes(&c.resources, &written) {
             #[cfg(target_arch = "x86_64")]
             c.trace_admission(id, 6, trace);
             return None;
