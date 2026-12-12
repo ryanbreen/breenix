@@ -2516,9 +2516,13 @@ host key from it, as the server suite does. Its cases:
 
 The operator is in wheel, so its sudo does not prompt. The password cases therefore need another account. On first
 use the runner creates a non-wheel `pwrule<hex>` account through the operator's passwordless sudo. It sets a random
-password through `passwd`'s terminal prompt and authorizes the probe's temporary key for it. It then adds
-`permit pwrule<hex> as root` (no `nopass`) to `/etc/sudo.policy`, marked by a fixture comment. Cleanup restores the
-policy byte for byte and removes the account with `userdel -r`. A policy that still holds the fixture comment
+password through `passwd`'s terminal prompt and authorizes the probe's temporary key for it. It then puts
+`permit pwrule<hex> as root` (no `nopass`) at the top of `/etc/sudo.policy`, under a fixture comment that names the
+account. Cleanup removes exactly those two lines, matched as whole lines, and then removes the account with
+`userdel -r`. If a line naming the account was changed, cleanup reports it and leaves the policy alone. Each policy
+write renames over the file only if it still holds the bytes the change was computed from; otherwise the runner
+starts again from the new contents, and after three attempts it reports and leaves the file untouched. sudo reads
+only this file and has no policy editor, so there is no lock to share. A policy that still holds the fixture comment
 refuses the run.
 
 Its records are `users-operator.json`; the score also needs the bsshd host-key record and the challenge's lines in
