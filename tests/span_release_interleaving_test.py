@@ -17,12 +17,13 @@ record only when `last == complete` and every arena row carries that epoch
    so the older one's free count can be published under the newer epoch,
    with the newer one's arena rows.
 
-This test compiles the production `map_span`, `unmap_span`, `try_unmap_kept`,
-`drain_retained`, `span_allocate`, `span_free`, `release_kept_spans` and
-`write_stats` out of large.rs, with its counters and whatever span-operation
-guard it defines, against stand-in frames, windows and one arena under a
-modelled lock. Two host threads take turns at a baton: each stand-in call and
-each operation on large.rs's atomics is a switch point, and a schedule says
+This test compiles kernel/src/memory/large_spans.rs whole: the production
+`map_span`, `unmap_span`, `try_unmap_kept`, `drain_retained`, `span_allocate`,
+`span_free`, `release_kept_spans` and `write_stats`, with their counters and the
+span-operation guard. That file takes every other name from large.rs through
+`use super::*` (DEV-359(4)(b)), so here they are stand-in frames, windows, one
+arena under a modelled lock, and the atomics below. Two host threads take turns at a baton: each stand-in call and
+each operation on large_spans.rs's atomics is a switch point, and a schedule says
 how many points each thread passes before the other runs. Every schedule of
 the form "A runs a points, B runs b points, A finishes, B finishes" (and the
 same with B first) is run, a fixed interleaving each, for:
@@ -48,49 +49,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-large_rs = (ROOT / "kernel/src/memory/large.rs").read_text()
+SPANS = ROOT / "kernel/src/memory/large_spans.rs"
 
-
-def item(source, marker, start=0):
-    """The item that starts at `marker`: through `;` for a unit or tuple
-    struct with no body, otherwise through its closing brace."""
-    at = source.index(marker, start)
-    brace = source.find("{", at)
-    semi = source.find(";", at)
-    if semi >= 0 and (brace < 0 or semi < brace):
-        return source[at:semi + 1]
-    depth, pos = 1, brace + 1
-    while depth:
-        depth += (source[pos] == "{") - (source[pos] == "}")
-        pos += 1
-    return source[at:pos]
-
-
-def function(name):
-    return item(large_rs, "fn " + name + "(")
-
-
-# The span-operation guard and the release's exclusion, where large.rs has
-# them: each type and its impls.
-guards = []
-for name in ("SpanOp", "ReleaseTurn"):
-    if not re.search(r"^struct " + name + r"\b", large_rs, re.M):
-        continue
-    guards.append(item(large_rs, "struct " + name))
-    for found in re.finditer(r"^impl(?:<[^>]*>)? (?:\w+ for )?" + name + r"\b", large_rs, re.M):
-        guards.append(item(large_rs, found.group(0), found.start()))
-
-statics = re.findall(r"^static (\w+): (AtomicU64|AtomicUsize|AtomicBool) = \2::new\(([^)]*)\);$", large_rs, re.M)
+# The span layer's counters, each reset to its initial value before a schedule.
+statics = re.findall(r"^pub\(super\) static (\w+): (AtomicU64|AtomicUsize|AtomicBool) = \2::new\(([^)]*)\);$",
+                     SPANS.read_text(), re.M)
 if not any(name == "RELEASE_LAST" for name, _, _ in statics):
-    sys.exit("large.rs no longer counts release epochs in RELEASE_LAST; revisit this test")
-declared = "\n".join(f'static {name}: {kind} = {kind}::named("{name}", {init});' for name, kind, init in statics)
-reset = "\n".join(f"    {name}.reset({init});" for name, _, init in statics)
-consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES|SLAB_SETTLE_SPINS|PURGE_RUNS|READING_SLACK_PAGES): [^;]+;$", large_rs, re.M))
-released = "#[derive(Clone, Copy)]\n" + item(large_rs, "struct Released {")
-functions = "\n\n".join(function(name) for name in [
-    "map_span", "unmap_span", "try_unmap_kept", "drain_retained", "release_kept_spans",
-    "span_allocate", "span_free", "write_stats", "mapped_frames", "purge_arena", "recommit_allocate",
-])
+    sys.exit("large_spans.rs no longer counts release epochs in RELEASE_LAST; revisit this test")
+reset = "\n".join(f"    large_spans::{name}.reset({init});" for name, _, init in statics)
 
 harness = r'''
 #![allow(dead_code, unused_imports, unused_variables, unused_mut, unused_unsafe, unexpected_cfgs)]
@@ -223,7 +189,7 @@ mod sched {
 
 use sched::step;
 
-// ---- large.rs's atomics: each operation is a switch point.
+// ---- The atomics large_spans.rs declares its counters with: each operation is a switch point.
 
 thread_local! {
     /// The epoch this thread's release took, from its RELEASE_LAST increment.
@@ -231,13 +197,12 @@ thread_local! {
 }
 
 pub struct AtomicU64 {
-    name: &'static str,
     value: std_atomic::AtomicU64,
 }
 
 impl AtomicU64 {
-    pub const fn named(name: &'static str, value: u64) -> Self {
-        Self { name, value: std_atomic::AtomicU64::new(value) }
+    pub const fn new(value: u64) -> Self {
+        Self { value: std_atomic::AtomicU64::new(value) }
     }
     fn reset(&self, value: u64) {
         self.value.store(value, Ordering::SeqCst);
@@ -253,7 +218,7 @@ impl AtomicU64 {
     pub fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
         step();
         let before = self.value.fetch_add(value, order);
-        if self.name == "RELEASE_LAST" {
+        if core::ptr::eq(self, &large_spans::RELEASE_LAST) {
             EPOCH.with(|epoch| epoch.set(before + value));
         }
         before
@@ -273,7 +238,7 @@ pub struct AtomicUsize {
 }
 
 impl AtomicUsize {
-    pub const fn named(_: &'static str, value: usize) -> Self {
+    pub const fn new(value: usize) -> Self {
         Self { value: std_atomic::AtomicUsize::new(value) }
     }
     fn reset(&self, value: usize) {
@@ -294,7 +259,7 @@ pub struct AtomicBool {
 }
 
 impl AtomicBool {
-    pub const fn named(_: &'static str, value: bool) -> Self {
+    pub const fn new(value: bool) -> Self {
         Self { value: std_atomic::AtomicBool::new(value) }
     }
     fn reset(&self, value: bool) {
@@ -653,17 +618,18 @@ fn arena_shape(id: usize) -> (usize, bool, usize, usize, usize) {
         .unwrap_or((0, false, 0, 0, 0))
 }
 
-// ---- large.rs
+// ---- large.rs's remaining names that large_spans.rs reads
 
-@@CONSTS@@
+const SHARED: usize = usize::MAX;
+static VMAP_LIVE: AtomicU64 = AtomicU64::new(0);
+static VMAP_BYTES: AtomicU64 = AtomicU64::new(0);
+static VMAP_MOVES: AtomicU64 = AtomicU64::new(0);
 
-@@STATICS@@
+// ---- large_spans.rs
 
-@@RELEASED@@
-
-@@GUARDS@@
-
-@@FUNCTIONS@@
+#[path = "@@SPANS@@"]
+mod large_spans;
+use large_spans::{drain_retained, release_kept_spans, span_allocate, span_free, write_stats, Released};
 
 fn reset_statics() {
 @@RESET@@
@@ -811,12 +777,7 @@ fn overlapping_releases_publish_one_release_s_record() {
 }
 '''
 
-harness = (harness.replace("@@CONSTS@@", consts)
-           .replace("@@STATICS@@", declared)
-           .replace("@@RELEASED@@", released)
-           .replace("@@GUARDS@@", "\n\n".join(guards))
-           .replace("@@FUNCTIONS@@", functions)
-           .replace("@@RESET@@", reset))
+harness = harness.replace("@@SPANS@@", str(SPANS)).replace("@@RESET@@", reset)
 
 with tempfile.TemporaryDirectory(prefix="breenix-span-release-") as tmp:
     test = Path(tmp) / "span_release.rs"
