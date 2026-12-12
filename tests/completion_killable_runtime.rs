@@ -42,8 +42,13 @@ fn production_completion_observes_pending_sigkill() {
                  "sigterm_does_not_interrupt_a_killable_completion",
                  "observed_uninterruptible_wait_records_its_boundaries_without_deciding"] {
         let run = Command::new(&binary).args(["--exact", case]).output().unwrap();
-        assert!(run.status.success(), "{case}: {}{}",
-            String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{case}: {stdout}{}", String::from_utf8_lossy(&run.stderr));
+        // An --exact filter that names no case exits 0 after running 0 tests:
+        // require this case itself to have run and passed.
+        assert!(stdout.contains(&format!("test {case} ... ok"))
+                && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "{case} did not run exactly once and pass: {stdout}");
     }
     fs::remove_dir_all(dir).unwrap();
 }
