@@ -25,7 +25,7 @@ class FirstSeedTest(unittest.TestCase):
                     kernelSha256=hashlib.sha256(kernel).hexdigest())))
                 INSTALL['prepare'](run)
                 self.assertEqual((run / 'install-references').read_text(),
-                                 'flat empty seed-1' if first is None else 'seed-1 empty seed-2')
+                                 'flat empty seed-1 carry-local' if first is None else 'seed-1 empty seed-2')
                 INSTALL['publish'](run)
                 record = INSTALL['publish_record'](run)
                 candidate = record['next']

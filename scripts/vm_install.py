@@ -32,8 +32,10 @@ def console_answer(console, data):
 
 
 class InstallProtocol:
-    def __init__(self, current, previous, next_slot):
-        self.answer = f'BREENIX-SLOTS-1 {current} {previous} {next_slot}\n'.encode('ascii')
+    def __init__(self, current, previous, next_slot, *options):
+        if options not in ((), ('carry-local',)):
+            raise ValueError('unknown install option')
+        self.answer = ' '.join(('BREENIX-SLOTS-1', current, previous, next_slot) + options).encode('ascii') + b'\n'
         self.answered = False
         self.outcome = None
 
@@ -77,6 +79,11 @@ def prepare(run):
     # before the installer runs, so the recovered NEXT names the generation
     # being installed (persistent_install.rs refuses any other).
     refs.append(generation)
+    # The flat build root has no image baseline, and the installer seeds shared state from
+    # the new image rather than from a flat root. It refuses that install until told to keep
+    # the flat root's paths under .breenix-carried (persistent_install/local.rs).
+    if refs[0] == 'flat':
+        refs.append('carry-local')
     intent = f'BREENIX-BOOT 2\ntarget persistent-install\nuserland {generation}\n'
     if record['current'] is not None:
         intent += f'previous-userland {refs[0]}\n'

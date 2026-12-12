@@ -73,9 +73,17 @@ class InstallTranscriptTest(unittest.TestCase):
                 'generation': 'vm-first', 'imageSha256': hashlib.sha256(image).hexdigest(),
                 'kernelSha256': hashlib.sha256(kernel).hexdigest()}))
             install.prepare(run)
-            self.assertEqual((run / 'install-references').read_text(), 'flat empty vm-first')
+            # A flat root has no image baseline, and the installer seeds shared state from the
+            # new image, so it refuses until told to carry the flat root's paths (local.rs).
+            self.assertEqual((run / 'install-references').read_text(), 'flat empty vm-first carry-local')
             self.assertEqual((run / 'boot-intent').read_text(),
                              'BREENIX-BOOT 2\ntarget persistent-install\nuserland vm-first\n')
+
+    def test_carry_local_is_sent_after_the_references(self):
+        protocol = install.InstallProtocol('flat', 'empty', 'vm-first', 'carry-local')
+        sent = []
+        protocol.feed('[persistent] recovered slot references needed', sent.append)
+        self.assertEqual(sent, [b'BREENIX-SLOTS-1 flat empty vm-first carry-local\n'])
 
 
 if __name__ == '__main__':

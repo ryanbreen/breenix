@@ -6,7 +6,7 @@ use std::{
     fmt::Write as _,
     fs::{self, File, Metadata},
     io::Read,
-    os::unix::{ffi::OsStrExt, fs::{DirBuilderExt, MetadataExt, PermissionsExt}},
+    os::unix::{ffi::OsStrExt, fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt}},
     path::{Component, Path, PathBuf},
 };
 
@@ -89,6 +89,9 @@ fn entries(root: &Path, scratch: Option<&Path>, legacy_shared: bool) -> Result<B
             }
             let file = root.join(&path);
             let meta = fs::symlink_metadata(&file).map_err(|error| fail("stat", &file, error))?;
+            // A socket holds no data, and its server binds it again each boot (init's
+            // /run/breenix/svc.sock on a flat root). seed_missing leaves sockets out too.
+            if meta.file_type().is_socket() { continue; }
             if meta.is_dir() { dirs.push(path.clone()); }
             result.insert(path, fingerprint(&file, &meta)?);
         }
