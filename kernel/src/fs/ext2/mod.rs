@@ -11,6 +11,7 @@ mod fault;
 mod orphan_cache;
 mod mapped_service;
 use mapped_service::service_mapped_writeback;
+mod mapped_transfer;
 pub mod block_group;
 pub mod create_node;
 pub mod dir;

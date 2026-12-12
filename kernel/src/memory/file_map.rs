@@ -84,6 +84,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize
 use spin::Mutex;
 #[path = "file_map_retire.rs"]
 mod file_map_retire;
+#[path = "file_map_disk.rs"]
+mod file_map_disk;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
     structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB},
@@ -2486,26 +2488,8 @@ impl MapState {
         self.state.io.parks()
     }
 
-    /// Called under the mount write guard before I/O; failures retain custody.
-    pub(crate) fn note_disk_write(&self, epoch: u64) -> u64 {
-        self.state.disk_write_seq.fetch_add(1, Ordering::AcqRel);
-        self.state.disk_epoch.swap(epoch, Ordering::AcqRel)
-    }
-
     pub(crate) fn restore_disk_epoch(&self, epoch: u64) {
         self.state.disk_epoch.store(epoch, Ordering::Release);
-    }
-
-    pub(crate) fn disk_epoch(&self) -> u64 { self.state.disk_epoch.load(Ordering::Acquire) }
-
-    pub(crate) fn disk_write_seq(&self) -> u64 { self.state.disk_write_seq.load(Ordering::Acquire) }
-
-    /// Caller holds the mount guard. Metadata changes during the detached
-    /// barrier keep their own pending durability requirement.
-    pub(crate) fn record_data_durable(&self, before: u64) {
-        if self.disk_write_seq() == before {
-            self.state.disk_epoch.store(u64::MAX, Ordering::Release);
-        }
     }
 
     pub(crate) fn nonempty(&self) -> bool {
