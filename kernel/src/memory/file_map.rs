@@ -5184,6 +5184,18 @@ pub(super) fn cache_worker_stack_pages() -> Option<(u64, u64)> {
     Some((u64::from(daemon == DAEMON_RUNNING) * pages, u64::from(ahead == WORKER_RUNNING) * pages))
 }
 
+/// Start the page daemon and the readahead worker at boot, from the
+/// filesystem services' start once the scheduler runs (`vfs::init_services`).
+/// Both live for the boot, so their stacks are taken before any suite's
+/// memory reading, as the path cache's sets are (DEV-359(3)(a)), rather than
+/// by the boot's first BreenFS mount or first window. A later caller finds
+/// them running; a failed start is handled as at those callers.
+#[cfg(not(test))]
+pub(crate) fn start_cache_services() {
+    start_page_daemon();
+    let _ = start_readahead_worker();
+}
+
 /// Start the readahead worker thread once, at the first window offered.
 /// False when it could not start, or while another caller is starting it:
 /// the caller then queues no window and takes the synchronous path, rather

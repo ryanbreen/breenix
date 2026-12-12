@@ -569,6 +569,9 @@ pub(crate) fn release_path_cache() -> bool {
 
 #[cfg(not(test))]
 pub fn init_services() -> Result<(), Errno> {
+    // Boot-lifetime cache threads, before any suite's memory reading
+    // (DEV-359(3)(a)).
+    crate::memory::file_map::start_cache_services();
     for (_, fs) in storage()? {
         fs.init_service()?;
     }
