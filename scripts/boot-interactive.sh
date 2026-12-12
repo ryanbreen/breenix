@@ -24,6 +24,7 @@
 #   --case CATEGORY[/CASE]       for --mode suite: run one category or case (not full-suite evidence; not filed in Vigil)
 #   --suite ID           for --mode suite: the effort suite (docs/suites/ID.json) run as PID 1, /sbin/suite-ID
 #                        console selects --gpu-gl for its display-owner and scanout cases
+#                        users selects --gpu-gl when its window case runs
 #   --suite ID,ID,...|all  for --mode suite: several suites in one boot, in order (docs/suites/README.md,
 #                        "Several suites in one boot"); the word all names the ARM64 QEMU effort suites (the GPU suite
 #                        with --gpu-gl); --gate-timeout bounds each suite's wait for DONE
@@ -220,6 +221,10 @@ if [ "$MODE" = suite ]; then
     # Console observes the GPU core's scanout and suspended display-owner work;
     # the MMIO framebuffer alone cannot provide those operations.
     if [[ ",$SUITE," == *,console,* ]]; then GPU_GL=1; fi
+    # The users window case creates real GPU-backed windows for two accounts.
+    if [[ ",$SUITE," == *,users,* ]]; then
+        case "$ONLY" in ''|proc-dev|proc-dev/window-other-eperm) GPU_GL=1 ;; esac
+    fi
     if [[ "$SUITE" == *,* ]] && [ -n "$ONLY" ]; then
         echo "--case watches one case of one suite, not a list" >&2; exit 2
     fi

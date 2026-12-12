@@ -47,6 +47,45 @@ class GrowExt2Test(unittest.TestCase):
 
 
 class RustcImageStageTest(unittest.TestCase):
+    def test_two_staging_groups_share_existing_directories(self):
+        mke2fs, debugfs, e2fsck = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'e2fsck')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root / 'root.img'
+            tree = root / 'tree'
+            (tree / 'usr/libexec/breenix').mkdir(parents=True)
+            (tree / 'sbin').mkdir()
+            (tree / 'lib').mkdir()
+            subprocess.run([mke2fs, '-q', '-t', 'ext2', '-F', '-d', tree, image, '16M'],
+                           check=True, capture_output=True)
+            source = root / 'payload'
+            source.write_bytes(b'\x7fELF' + b'a' * (256 * 1024))
+            first = '/usr/libexec/breenix/dynamic/probe'
+            second = '/usr/libexec/breenix/rustc/probe'
+            batches = []
+            run = subprocess.run
+
+            def record_batch(command, **kwargs):
+                if command[:3] == [debugfs, '-w', '-f']:
+                    batches.append(Path(command[3]).read_text().splitlines())
+                return run(command, **kwargs)
+
+            with patch.object(STAGE.subprocess, 'run', side_effect=record_batch):
+                for path in (first, second):
+                    STAGE.stage_files(image, ['/lib', str(Path(path).parent)],
+                                      [(path, source, '0755')])
+
+            self.assertEqual([[line for line in batch if line.startswith('mkdir ')]
+                              for batch in batches],
+                             [[f'mkdir {Path(path).parent}'] for path in (first, second)])
+
+            check = subprocess.run([e2fsck, '-f', '-n', image], capture_output=True)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            for path in (first, second):
+                self.assertEqual(subprocess.check_output([debugfs, '-R', f'cat {path}', image],
+                                                         stderr=subprocess.DEVNULL),
+                                 source.read_bytes())
+
     def test_rustc_stage_digests_match_build_record(self):
         mke2fs, debugfs = STAGE.require_e2fsprogs('mke2fs', 'debugfs')
         with tempfile.TemporaryDirectory() as temp:
