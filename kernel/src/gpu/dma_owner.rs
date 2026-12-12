@@ -55,6 +55,32 @@ impl Drop for Allocation {
     }
 }
 
+/// Op 6 (RELEASE_CACHES): keep the registry's room for its live records and no more. The
+/// slots past the last live record go, and the return list keeps the slots below it, so a
+/// drop still pushes without allocating. Without it the room stayed at the most records
+/// ever live: the R240 gpu suite's coverage-spans-corpus case took the slots past 16,384
+/// (1,310,720 bytes at 40 bytes each, its return list beside them), and every reading after
+/// it counted them (boot 20261211T223450Z-metal: 438 pages short). False when the smaller
+/// allocation fails; the registry then keeps its storage.
+/// claim-lint:ok: tools/gpu-host-tests/tests/dma_owner.rs op_6_gives_back_the_registry_room_past_its_live_records.
+pub fn release_spare() -> bool {
+    let mut live = LIVE.lock();
+    let keep = live.slots.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+    if live.slots.capacity() == keep && live.free.capacity() == keep {
+        return true;
+    }
+    let (mut slots, mut free) = (Vec::new(), Vec::new());
+    if slots.try_reserve_exact(keep).is_err() || free.try_reserve_exact(keep).is_err() {
+        return false;
+    }
+    slots.extend_from_slice(&live.slots[..keep]);
+    free.extend(live.free.iter().copied().filter(|&slot| slot < keep));
+    let old = (core::mem::replace(&mut live.slots, slots), core::mem::replace(&mut live.free, free));
+    drop(live);
+    drop(old);
+    true
+}
+
 /// `/proc/breenix/frames`' `gpu-dma` rows: the live allocations grouped by site, owner,
 /// resource and context. The first `CENSUS_RECORDS` records are copied under the
 /// registry into `scratch` and grouped after it, so the frames report takes no heap block
