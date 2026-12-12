@@ -72,6 +72,24 @@ def grow_ext2(image, blocks=None):
     subprocess.run(command, check=True, capture_output=True)
 
 
+def missing_directory_commands(image, debugfs, directories):
+    parents = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix']
+    # Keep parents before children and issue each mkdir at most once. A failed
+    # debugfs mkdir can leave an orphan inode even if debugfs exits successfully.
+    for path in dict.fromkeys(parents + list(directories)):
+        result = subprocess.run([debugfs, '-R', f'stat {path}', image],
+                                check=True, capture_output=True, text=True,
+                                env={**os.environ, 'LC_ALL': 'C'})
+        header = result.stdout.splitlines()
+        if header and re.match(r'^Inode:\s+\d+\s+Type:\s+directory\s', header[0]):
+            continue
+        if not result.stdout and 'File not found by ext2_lookup' in result.stderr:
+            yield f'mkdir {path}\n'
+            continue
+        raise ValueError(f'cannot stage directory {path}: '
+                         f'{header[0] if header else result.stderr.strip()}')
+
+
 def stage(image, selection, suite, probe, process_probe, unwind_probe):
     probe = probe_for_suite(selection, probe)
     if probe is None:
@@ -92,8 +110,7 @@ def stage(image, selection, suite, probe, process_probe, unwind_probe):
         write_mmap_fixture(fixture)
         commands = directory / 'commands'
         commands.write_text(
-            'mkdir /sbin\nmkdir /usr\nmkdir /usr/libexec\nmkdir /usr/libexec/breenix\n'
-            'mkdir /usr/libexec/breenix/rust-host\n'
+            ''.join(missing_directory_commands(image, debugfs, ['/usr/libexec/breenix/rust-host']))
             + ''.join(f'rm {path}\nwrite "{elf.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 0100755\n'
                       f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'
@@ -325,9 +342,8 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
     grow_ext2(image, blocks)
     with tempfile.TemporaryDirectory(prefix='hosted-suite-stage-') as temporary:
         commands = Path(temporary) / 'commands'
-        parents = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix']
         commands.write_text(
-            ''.join(f'mkdir {path}\n' for path in parents + directories)
+            ''.join(missing_directory_commands(image, debugfs, directories))
             + ''.join(f'rm {path}\nwrite "{source.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 010{mode}\n'
                       f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'
