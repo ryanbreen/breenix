@@ -12,12 +12,14 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 import tempfile
 
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
+SCREEN_TABLE = runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))
 HEX64 = r'[0-9a-f]{64}'
 HEX40 = r'[0-9a-f]{40}'
 HEX8 = r'[0-9a-f]{8}'
@@ -205,12 +207,13 @@ def native_row(row):
 
 def validate_table(table, path, pending=None):
     """Validate preserved rows and saved evidence before mutating the table."""
-    fields(table, {'version', 'entries'}, {'about'})
-    require(type(table['version']) is int and table['version'] == 1, 'invalid table version')
+    version = table['version']
+    fields(table, {'version', 'entries'}, {'about', 'hardwareAbsent'} if version == 2 else {'about'})
     require('about' not in table or nonempty(table['about']), 'invalid about')
 
     def entry(row):
-        fields(row, PICTURE | {'intent', 'approval'}, {'native'})
+        required = PICTURE | {'intent', 'approval'}
+        fields(row, required | ({'targets'} if version == 2 else set()), {'native'})
         key = picture(row)
         require(nonempty(row['intent']), 'invalid intent')
         a = row['approval']
@@ -243,17 +246,22 @@ def validate_table(table, path, pending=None):
         keys = [native_row(item) for item in row.get('native', [])]
         require(len(set(keys)) == len(keys), 'duplicate native configuration')
         return key
-    return indexed(table['entries'], entry)
+    require(type(table['entries']) is list, 'entries must be an array')
+    for row in table['entries']:
+        entry(row)
+    return SCREEN_TABLE['table_index'](table)
 
 
-def import_decisions(table, path, manifest, approval):
+def import_decisions(table, path, manifest, approval, target=None):
+    require((table['version'] == 1 and target is None) or (table['version'] == 2 and target == 'arm64'),
+            'v2 requires --target arm64 for legacy Vigil exports; GT 710 requires target-aware approvals')
     candidate_id, rows = candidates(manifest)
     # Preserve exactly the bytes read here, rather than reserializing the decisions.
     raw = approval.read_bytes()
     doc = parse_json(raw.decode('utf-8'))
     decisions = approval_export(doc)
     require(doc['candidates'] == candidate_id, 'approval candidates mismatch')
-    entries = validate_table(table, path)
+    entries, absent = validate_table(table, path)
     for mark in doc.get('non_decisions', []):
         require(identity(mark) in rows and all(mark[k] == rows[identity(mark)][k] for k in PICTURE),
                 'non-decision is not in candidates')
@@ -262,10 +270,12 @@ def import_decisions(table, path, manifest, approval):
                 'decision is not in candidates')
     filename = f'approvals/approval-{hashlib.sha256(raw).hexdigest()}.json'
     for key, decision in decisions.items():
+        reference_key = (target, *key)
+        require(reference_key not in absent, 'decision names a hardware-absent checkpoint')
         if decision['verdict'] != 'approve':
-            previous = entries.get(key)
+            previous = entries.get(reference_key)
             if previous and all(previous[k] == decision[k] for k in ('sha256', 'mode')):
-                del entries[key]
+                del entries[reference_key]
             continue
         row = rows[key]
         entry = {k: row[k] for k in PICTURE | {'intent'}}
@@ -274,17 +284,25 @@ def import_decisions(table, path, manifest, approval):
                                  capture_run=row['boot_id'], capture_commit=row['commit'])
         if author == 'agent':
             entry['approval'].update({k: decision[k] for k in ('evidence', 'delegation')})
-        previous = entries.get(key)
+        previous = entries.get(reference_key)
         if previous and previous['sha256'] == row['sha256'] and previous['mode'] == row['mode'] and 'native' in previous:
             entry['native'] = previous['native']
-        entries[key] = entry
-    table['entries'] = [entries[key] for key in sorted(entries)]
+        entries[reference_key] = entry
+    # A shared row stays shared until a decision changes one target's key.
+    grouped = {}
+    for (who, *key), row in sorted(entries.items(), key=lambda item: (item[0][1:], item[0][0])):
+        if id(row) not in grouped:
+            grouped[id(row)] = dict(row, targets=[]) if who is not None else row
+        if who is not None:
+            grouped[id(row)]['targets'].append(who)
+    table['entries'] = list(grouped.values())
     validate_table(table, path, {filename: doc})
     return filename, raw
 
 
 def derive_native(table, path, directory):
-    entries = validate_table(table, path)
+    entries, _ = validate_table(table, path)
+    target = 'gt710' if table['version'] == 2 else None
     run = read_json(directory / 'run.json')
     require(type(run) is dict and run.get('platform') == 'metal' and run.get('arch') == 'x86_64' and
             run.get('mode') == 'suite' and run.get('evidenceEligible') is True and
@@ -327,8 +345,9 @@ def derive_native(table, path, directory):
         key = identity(capture)
         require(key not in seen, 'duplicate native checkpoint')
         seen.add(key)
-        require(key in entries and key in records, 'native checkpoint has no approved parent or SCREEN')
-        parent, record = entries[key], records[key]
+        reference_key = (target, *key)
+        require(reference_key in entries and key in records, 'native checkpoint has no approved parent or SCREEN')
+        parent, record = entries[reference_key], records[key]
         require(matches(MODE, record['binding']), 'missing native scanout binding')
         w, h = map(int, record['mode'].split('x'))
         bw, bh = map(int, record['binding'].split('x'))
@@ -395,6 +414,7 @@ def main():
     parser.add_argument('candidates', nargs='?', type=Path)
     parser.add_argument('approval', nargs='?', type=Path)
     parser.add_argument('--table', type=Path, default=ROOT / 'docs/suites/frames/screens.json')
+    parser.add_argument('--target', choices=('arm64',), help='destination for legacy Vigil decisions in a v2 table')
     parser.add_argument('--native', type=Path, metavar='RUN_DIRECTORY')
     args = parser.parse_args()
     try:
@@ -404,9 +424,10 @@ def main():
         table = read_json(args.table)
         saved = None
         if args.native:
+            require(args.target is None, '--native selects the GT 710 target')
             derive_native(table, args.table, args.native)
         else:
-            saved = import_decisions(table, args.table, args.candidates, args.approval)
+            saved = import_decisions(table, args.table, args.candidates, args.approval, args.target)
         data = (json.dumps(table, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + '\n').encode()
         if saved:
             filename, raw = saved

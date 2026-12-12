@@ -31,7 +31,8 @@ def screen_checkpoints(serial, suite, *, proof=False):
     checkpoints = {}
     for entry in table['entries']:
         checkpoint = entry['checkpoint']
-        if entry['suite'] != suite or (checkpoint != 'end' and not proof):
+        if ('gt710' not in entry.get('targets', ('gt710',)) or entry['suite'] != suite
+                or (checkpoint != 'end' and not proof)):
             continue
         case, mode = entry['case'], entry['mode']
         record = (f"SUITE {suite} SCREEN {case} {checkpoint} "

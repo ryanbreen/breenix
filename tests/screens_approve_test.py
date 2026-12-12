@@ -94,10 +94,12 @@ class ApproveTest(unittest.TestCase):
     def save_decisions(self):
         self.approval.write_text(json.dumps(self.decisions) + '\n')
 
-    def run_import(self, native=None, good=True):
+    def run_import(self, native=None, good=True, target=None):
         before = self.table.read_bytes()
         saved = {p.name: p.read_bytes() for p in (self.root / 'approvals').glob('*')}
         cmd = [sys.executable, str(SCRIPT), '--table', str(self.table)]
+        if target is not None:
+            cmd += ['--target', target]
         cmd += ['--native', str(native)] if native else [str(self.manifest), str(self.approval)]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if good:
@@ -108,6 +110,23 @@ class ApproveTest(unittest.TestCase):
         self.assertIn('approve failed:', result.stderr)
         self.assertEqual(self.table.read_bytes(), before)
         self.assertEqual({p.name: p.read_bytes() for p in (self.root / 'approvals').glob('*')}, saved)
+
+    def test_arm_decision_does_not_replace_gt710_reference(self):
+        original = self.run_import()[0]
+        table = {'version': 2, 'entries': [dict(original, targets=['arm64', 'gt710'])]}
+        self.table.write_text(json.dumps(table))
+        name = self.rows[0]['png']
+        Image.new('RGB', (2, 1), (6, 5, 4)).save(self.pictures / name)
+        digest = hashlib.sha256(bytes((4, 5, 6, 255)) * 2).hexdigest()
+        self.rows[0]['sha256'] = digest
+        self.save_candidates()
+        self.decisions['candidates'] = canonical_id(self.rows)
+        self.decisions['entries'][0]['sha256'] = digest
+        self.save_decisions()
+        self.run_import(good=False)
+        rows = self.run_import(target='arm64')
+        self.assertEqual({tuple(row['targets']): row['sha256'] for row in rows},
+                         {('arm64',): digest, ('gt710',): original['sha256']})
 
     def test_documentation_preserves_candidate_identity(self):
         original = canonical_id(self.rows)

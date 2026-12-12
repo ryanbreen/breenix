@@ -63,7 +63,9 @@ the failed-boot regression in `tests/screen_acceptance_test.py`.
 
 ## Shared table and approval
 
-`docs/suites/frames/screens.json` is a version 1 table shared by targets. Its unique key is `(suite, case, checkpoint)`; mode and SHA-256 are expected values. A different mode fails and does not create another entry. An entry records the intent, operator approval file, candidates digest, capture run and commit. Native rows record output, raster, output-configuration digest, CRC values, deriving run and commit. Approval files under `docs/suites/frames/approvals/` are append-only.
+`docs/suites/frames/screens.json` is a version 2 table keyed by `(target, suite, case, checkpoint)`. The scorer requires the exact mode and SHA-256 for that key. A row may list both `arm64` and `gt710` when they have the same approved reference. An entry records the intent, operator approval file, candidates digest, capture run and commit. Native rows record output, raster, output-configuration digest, CRC values, deriving run and commit. Approval files under `docs/suites/frames/approvals/` are append-only.
+
+`hardwareAbsent` records checkpoints the target cannot display. Under ruling 53, the GT 710's `gpu/readback/large-target/end` has a 2560×1600 surface on a 1280×1024 display and stays offscreen. The [GPU readback case](../../userspace/programs/src/suite_gpu/readback.rs) compares 4,096,000 pixels. Only the end checkpoint is absent on that target.
 
 Only `scripts/screens/approve.py` writes the table. It accepts a verified candidates file and an operator approval exported by `vigil-cli breenix screens export`, or a coordinator relay quoting the operator's words verbatim with time and gallery identity. Agents do not author approvals; runs, scorers and launchers do not write approvals or table entries. The tool adds or replaces only approved rows whose pictured bytes hash to the candidate digest. A changed digest needs a new approval, with a delta gallery showing old and new pictures; the prior approval remains. Existing reviewed references remain unchanged and are presented for operator review.
 

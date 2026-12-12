@@ -28,7 +28,11 @@
         }
       ],
       "sha256": "f98b059c78f2e877ba6fd6d3ea6d6d80cab79a05a177d7812b97ed9d20e68c5e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -58,7 +62,11 @@
         }
       ],
       "sha256": "789d81cc6a16aa86fed12c734b95bfff06e9059f54fa25e8d720faffddfb73fc",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -88,7 +96,11 @@
         }
       ],
       "sha256": "2ac8eef34f9f0e1d7070232d97311ff492cd3607f60fce0cd53ee161b848a616",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -118,7 +130,11 @@
         }
       ],
       "sha256": "fd0e30668be41f4cf83b50fff845223bc33f6afa8bfe098f06f57628a806425e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -148,7 +164,11 @@
         }
       ],
       "sha256": "570e0038006819c72c69ff952f8654a98d92dfb6953b17bebadf0b975afafbd1",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -178,7 +198,11 @@
         }
       ],
       "sha256": "bbc34064c20f5fe126e9127ab2b3317ceaadd5f256bd227da4ea7a3c432bc04d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -208,7 +232,11 @@
         }
       ],
       "sha256": "bbc34064c20f5fe126e9127ab2b3317ceaadd5f256bd227da4ea7a3c432bc04d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -238,7 +266,11 @@
         }
       ],
       "sha256": "befc1c465b86339034ea88e20bfe129950d56f65400f16fe7b092c6fbbb2f8d3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -268,7 +300,11 @@
         }
       ],
       "sha256": "befc1c465b86339034ea88e20bfe129950d56f65400f16fe7b092c6fbbb2f8d3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -298,7 +334,11 @@
         }
       ],
       "sha256": "28249cbdf0acefe04c4600405c705761ba5a5f024c87652676f50dff19e6b7f6",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -328,7 +368,11 @@
         }
       ],
       "sha256": "ababb6469caef76b01354dff6446ca7c65ea8b441b762100dc822582cab0a122",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -358,7 +402,11 @@
         }
       ],
       "sha256": "a3a4150e09d8fcf163a3109159811cbea49224801c841a93a88fcdc92cdab014",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -388,7 +436,11 @@
         }
       ],
       "sha256": "a3a4150e09d8fcf163a3109159811cbea49224801c841a93a88fcdc92cdab014",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -418,7 +470,11 @@
         }
       ],
       "sha256": "b579277a8fd7c54193a270a820184490b61131023e925bad69ff69708ce9871f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -448,7 +504,11 @@
         }
       ],
       "sha256": "b579277a8fd7c54193a270a820184490b61131023e925bad69ff69708ce9871f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -478,7 +538,11 @@
         }
       ],
       "sha256": "1b10638a7548738152f8a358fbc0b307347a64625bd418b3749bc9a774307042",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -508,7 +572,11 @@
         }
       ],
       "sha256": "1b10638a7548738152f8a358fbc0b307347a64625bd418b3749bc9a774307042",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -538,7 +606,11 @@
         }
       ],
       "sha256": "fb03c0f35a8b056c8061a1ceaa85768651d396e11139fda87c1b1bf205d619ae",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -568,7 +640,11 @@
         }
       ],
       "sha256": "7097c26482fd20f7818cc4bf2530c1eb2d0b390ce0dc45e81ca5e14eb4dd0cec",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -598,7 +674,11 @@
         }
       ],
       "sha256": "7097c26482fd20f7818cc4bf2530c1eb2d0b390ce0dc45e81ca5e14eb4dd0cec",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -628,7 +708,11 @@
         }
       ],
       "sha256": "7168cfaff5ccfeaf7f48a7c281b892342d32d44a85e904ba1ce7dd57f6a90ac3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -658,7 +742,11 @@
         }
       ],
       "sha256": "7168cfaff5ccfeaf7f48a7c281b892342d32d44a85e904ba1ce7dd57f6a90ac3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -688,7 +776,11 @@
         }
       ],
       "sha256": "f9fa14e5f19a352a34094ee07473032d999a18dbdd88682b35ab2f5be7dbe46b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -718,7 +810,11 @@
         }
       ],
       "sha256": "f9fa14e5f19a352a34094ee07473032d999a18dbdd88682b35ab2f5be7dbe46b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -748,7 +844,11 @@
         }
       ],
       "sha256": "27bf3ef2988902b5e82ba9c58865773e224e025e420ca4402ac3fff23e2e6547",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -778,7 +878,11 @@
         }
       ],
       "sha256": "27bf3ef2988902b5e82ba9c58865773e224e025e420ca4402ac3fff23e2e6547",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -808,7 +912,11 @@
         }
       ],
       "sha256": "3ea461b40db90ace6579b45fd51fea0092b45606941fb88a4b0c7233b90afd77",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -838,7 +946,11 @@
         }
       ],
       "sha256": "8ab59b7b2682333c01fd08add1f40eac11b67b22107382cb0ff3a90133c27d46",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -868,7 +980,11 @@
         }
       ],
       "sha256": "cdbfca1d7d5370ff64fc999c807efa85048ad951c56dd573eb7ffdbf263ae08a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -898,7 +1014,11 @@
         }
       ],
       "sha256": "2bb9aaf6a2f3753804881afd3fd9f82ba580ae4aacd8ba0335d76766f8d30899",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -928,7 +1048,11 @@
         }
       ],
       "sha256": "2bb9aaf6a2f3753804881afd3fd9f82ba580ae4aacd8ba0335d76766f8d30899",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -958,7 +1082,11 @@
         }
       ],
       "sha256": "cdbfca1d7d5370ff64fc999c807efa85048ad951c56dd573eb7ffdbf263ae08a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -988,7 +1116,11 @@
         }
       ],
       "sha256": "ac30dfaa7fd6aa44f36c0a44b7bb25e1e2ad88372c1fa8f061ddc9ce45759801",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1018,7 +1150,11 @@
         }
       ],
       "sha256": "37d68cfecadffe24f6b639a94c3839d911d067ac54cd86d1d924a5ad2f74da5d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1048,7 +1184,11 @@
         }
       ],
       "sha256": "c0c0d60355df9adbb07a1be65b6ef38a50d2845b43db6d9658c96bce5cd63de3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1078,7 +1218,11 @@
         }
       ],
       "sha256": "c0c0d60355df9adbb07a1be65b6ef38a50d2845b43db6d9658c96bce5cd63de3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1108,7 +1252,11 @@
         }
       ],
       "sha256": "2a71f8e583de8712f05d4987872ef7e739cd5c1b6de1068846d2c2ed7941f64f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1138,7 +1286,11 @@
         }
       ],
       "sha256": "2a71f8e583de8712f05d4987872ef7e739cd5c1b6de1068846d2c2ed7941f64f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1168,7 +1320,11 @@
         }
       ],
       "sha256": "cdbfca1d7d5370ff64fc999c807efa85048ad951c56dd573eb7ffdbf263ae08a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1198,7 +1354,11 @@
         }
       ],
       "sha256": "6e12fbd8296f8b76ec787918d44d6fadd727a93a4c28cb0db891abde3753c7fe",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1228,7 +1388,11 @@
         }
       ],
       "sha256": "6e12fbd8296f8b76ec787918d44d6fadd727a93a4c28cb0db891abde3753c7fe",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1258,7 +1422,11 @@
         }
       ],
       "sha256": "26898ebf24fb2da7356731b50afada38867aef4218135d8776d438043a2c36bc",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1288,7 +1456,11 @@
         }
       ],
       "sha256": "79697456eff59d02fd9faeff665b5f67cc51fa84bc5d730328848a5f6c5c1dab",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1318,7 +1490,11 @@
         }
       ],
       "sha256": "258991ea47ec3b42a96513a5b4b9da45d39eb8d67c8f0a1458ecc682700a734b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1348,7 +1524,11 @@
         }
       ],
       "sha256": "258991ea47ec3b42a96513a5b4b9da45d39eb8d67c8f0a1458ecc682700a734b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1378,7 +1558,11 @@
         }
       ],
       "sha256": "b17a2f28b7190a543a3715dee0d46b25023f7507315d74f0c5d4b17e1f3b1d44",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1408,7 +1592,11 @@
         }
       ],
       "sha256": "361c09bdd28b37353d9964bfa4ec820a467a0eff3c19c80ae55f84d60ba2c7b6",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1438,7 +1626,11 @@
         }
       ],
       "sha256": "efe3e43061f419f5a3de0b6a5bf330e9b669fcd3ee898ec7bd8e63d1e1699efb",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1468,7 +1660,11 @@
         }
       ],
       "sha256": "5f863791eba651207ba9916aaac7548ec6baa6583568d1a066991c9d0988914b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1498,7 +1694,11 @@
         }
       ],
       "sha256": "75a85ff129d1b36f0e041bb1ff51c8adce28c17f30a1a4dac2d7352e383d5692",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1528,7 +1728,11 @@
         }
       ],
       "sha256": "fac1b036417e96df4f1a8f6c952ceb4690b6454afd64f5fe7c0414a640762b0f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1558,7 +1762,11 @@
         }
       ],
       "sha256": "9f95c02e869f075083442fc7de70efb60ecb46d32c3327527581b27adc09b727",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1588,7 +1796,11 @@
         }
       ],
       "sha256": "fdfcdbd5dfd8f011486086f641c7931d56a6e26765c206b0eaf72b87e0f0a5f9",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1618,7 +1830,11 @@
         }
       ],
       "sha256": "d2b5e3494a9a245724c4c6e00d2f3c120da87aa6ffe760ae1bcab0beeb61a467",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1648,7 +1864,11 @@
         }
       ],
       "sha256": "9bba54e27acc501e1abd5d6fddf6b223c6f1fdd9953534eb7f8dec86456b5191",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1678,7 +1898,11 @@
         }
       ],
       "sha256": "ffb2cfaab25836137b7d3c3db0f6a7689631c8aa08f7a4c30aa15d674188222c",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1708,7 +1932,11 @@
         }
       ],
       "sha256": "15e59616762392c58ba05ca05b2bca1a1066f03afc14114e529bd5b2614f0168",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1738,7 +1966,11 @@
         }
       ],
       "sha256": "4a07f2eb6b181f99786d72dcb4e431d43e4704c9fc7275affd81fed13c0a4f19",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1768,7 +2000,11 @@
         }
       ],
       "sha256": "912d010d6bb41a169253630b402ac5e3ff3ef789e37be4eb4d1c2e3bae602490",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1798,7 +2034,11 @@
         }
       ],
       "sha256": "5fe48cac64d1ef80b1c2ca283fc62742b202902192926883d98afe78e2872192",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1828,7 +2068,11 @@
         }
       ],
       "sha256": "db679a5f4718dda2dc5617941fa8d878c3511905e058a2e3e298d727e30b7564",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1858,7 +2102,11 @@
         }
       ],
       "sha256": "4228ed5ddb48d75ee0defb08116bcc728725007f92ffb34667ccae7c349fc8f7",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1888,7 +2136,11 @@
         }
       ],
       "sha256": "4c64d94bdf061ce14e599781da7777cb926411f40d11097c13b7fdcc15e3a304",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1918,7 +2170,11 @@
         }
       ],
       "sha256": "070a0aa54289ee7fb49d98ecd620fc1ad445df17345c5071c9221b0d125121da",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1948,7 +2204,11 @@
         }
       ],
       "sha256": "be365cd6ce052c4adeb0022bbae0f17369b0411f98a3c9ed598455e26b43179f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -1978,7 +2238,11 @@
         }
       ],
       "sha256": "e363a5d16257437fb6859013789e77357ac738ce0893b0d3da7c3183c07cb079",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2008,7 +2272,11 @@
         }
       ],
       "sha256": "5a896af71457daf9b464004e5ade75c239713374515eec0d244ebbf5081854c8",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2038,7 +2306,11 @@
         }
       ],
       "sha256": "ec46f44f52ddbed2e1f0ce6a7eb02a3af1d56257e1fa332ca55b8746b149d54e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2068,7 +2340,11 @@
         }
       ],
       "sha256": "555fc3d980d3f469708c2c5ca91f5910e3b7fc743422df680a67895eac145da3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2098,7 +2374,11 @@
         }
       ],
       "sha256": "d9c94cc5ec7fb25e1799991959883c463e020fae0ae71c70fc72152b6ebebaa1",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2128,7 +2408,11 @@
         }
       ],
       "sha256": "b6ffbe5068e77d43214fc3ea4655b56211f3086835aabc85e5c41531a9fe22f5",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2158,7 +2442,11 @@
         }
       ],
       "sha256": "191474b2bd4246b5b365962edb45f0b1f091f21fadb480e86d50019581b75d37",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2188,7 +2476,11 @@
         }
       ],
       "sha256": "1de1c78749b24af86dd63278ad3b30bab5f443d5aa78d9ff0acfcc4ca1050158",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2218,7 +2510,11 @@
         }
       ],
       "sha256": "ed2329411155441edd6e1db57ad0632e7fae81c6d0af514ad2e5ec4ae9220689",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2248,7 +2544,11 @@
         }
       ],
       "sha256": "3f82a91f12a932fea572bfaf5cf4e09a8ba252dfcf6616241f873cacb44c462b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2278,7 +2578,11 @@
         }
       ],
       "sha256": "fd48000969dadbe710edcfda23fa78eab737dc60920d53c357090d20362e9b5a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2308,7 +2612,11 @@
         }
       ],
       "sha256": "ee66096674feaaaa4bd523aa0a50fd920b1a3fe5ebc5b409ced378bd68733f08",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2338,7 +2646,11 @@
         }
       ],
       "sha256": "38fdf387aaa6c0619d5643826ad499f2ef512b89953e5aac4f0c7a2952582b14",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2368,7 +2680,11 @@
         }
       ],
       "sha256": "bd880c6a751d4cb0558ef2211d30b420dfc57c0592a7d38a0e7391ebfd455610",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2398,7 +2714,11 @@
         }
       ],
       "sha256": "ceac36fc28da724dd1b6777e1aa4b9e5e4429247a4759466f73d52ad56c92649",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2428,7 +2748,11 @@
         }
       ],
       "sha256": "08d2a05c19615b098582ce40fe49d6b0c53cdfd125856317e03471d4aeee9a4c",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2458,7 +2782,11 @@
         }
       ],
       "sha256": "2c74dafad7bbf69ce5bd5b4524796d15cdd7f02d6feab1fc1b3f4859a3e3c0a7",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2488,7 +2816,11 @@
         }
       ],
       "sha256": "4477409e11fd9cda36a654bda7ed2ef726a2d84c992b3ec2658c2fb88d50832e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2518,7 +2850,11 @@
         }
       ],
       "sha256": "32ac3b9de615c91f54594d9576f30ba213e7b1a7a5421ca0b3fe6c2964409f8e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2548,7 +2884,11 @@
         }
       ],
       "sha256": "9d8b76f421a0251c53a62011c0b5ad4e4369f2854506a619b537083be696fd55",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2578,7 +2918,11 @@
         }
       ],
       "sha256": "469b3db1857b972ce7546c3d4c827bab6126b37288483410404d6217a245388a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2608,7 +2952,11 @@
         }
       ],
       "sha256": "38fdf387aaa6c0619d5643826ad499f2ef512b89953e5aac4f0c7a2952582b14",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2638,7 +2986,11 @@
         }
       ],
       "sha256": "187fbd04d6f3ad4b1e6ce0e7d02ab024b641530e87d9ca9077fbc2c4c94a35d7",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2668,7 +3020,11 @@
         }
       ],
       "sha256": "673ce2e01e93363b51cf1ae952377de12fa5dd1596ffbb6f02fa3e4fd4b2f3b1",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2698,7 +3054,11 @@
         }
       ],
       "sha256": "1f91507f65ec94982ffe2bfe2036580fb47e44a86be8aa7026067eddda7f5aa8",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2728,7 +3088,11 @@
         }
       ],
       "sha256": "3a1ac95a9ef577df1b84845511e8ffff4d5fc68d7949518c7fda739f95cf3a29",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2758,7 +3122,11 @@
         }
       ],
       "sha256": "b2502ad51e8b7615c158015cf4e0aeb1d7c5b910fe5187f9bf73db6a14681e0a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2788,7 +3156,11 @@
         }
       ],
       "sha256": "33e43cd59b4693cd67010b9098f8e501a7cbff189e72afc1fd22bf83cb65dc2f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2818,7 +3190,11 @@
         }
       ],
       "sha256": "efe4279e89702dcce1717dfb1c838aa00f2d71d453156ce30c4bec3acc2b4e26",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2848,7 +3224,11 @@
         }
       ],
       "sha256": "a02c22ba6d545d4416c5f5945ddddf19cafeeb53e09a675af6a41146840eda53",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2878,7 +3258,11 @@
         }
       ],
       "sha256": "681a153da33d712cb5441181659c0e6f15b1db88b1b2511081684dce91b31e23",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2908,7 +3292,11 @@
         }
       ],
       "sha256": "ca4854580c2a262cd129c8946c67e92f641f705002cb12f693c5d058f150ca16",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2938,7 +3326,11 @@
         }
       ],
       "sha256": "1ca04096f8a84d60ebde7ae435e96ebe365313d93cb7d7c7c27e74c4c6e9cb36",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2968,7 +3360,11 @@
         }
       ],
       "sha256": "1ce902b857dbf57f888da256f32fa535855652a89fdd7fd4f7dc9f93a71e9b6b",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -2998,7 +3394,11 @@
         }
       ],
       "sha256": "e525ed997005eb5804383c986af532ebe3c8ba546cd00f51334a255ebdb76315",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3028,7 +3428,11 @@
         }
       ],
       "sha256": "032652508cbff0406a089f6b6e800427a6d548c1ebe420e2fd6d7b011962a960",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3058,7 +3462,11 @@
         }
       ],
       "sha256": "1a6e449b632e23451a5b284b073b443491a674f074c3f85c6cfdcb00eae55044",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3088,7 +3496,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3118,7 +3530,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3148,7 +3564,11 @@
         }
       ],
       "sha256": "ecba9e905903ab91ab57f20667cd8d9c941020e50ecea859a8e57ebab9422743",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3178,7 +3598,11 @@
         }
       ],
       "sha256": "6d576e5b547cf1bef329dff6184d5b71e82fc229e0b00fbb9fdf3029f2498a09",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3208,7 +3632,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3238,7 +3666,11 @@
         }
       ],
       "sha256": "2914cec0c337b0b54286f989192c9a67311d0585d7d798b8a77dd589f514c12e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3268,7 +3700,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3298,7 +3734,11 @@
         }
       ],
       "sha256": "0369dc6213bf0366549a176ee489db8c6af2724d26a53151362b022aac8c3458",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3328,7 +3768,11 @@
         }
       ],
       "sha256": "04b2c9d3a911df4f18c65f3ea28ccc1e5f07beb1a6ae04cb6214d8a0b8da415d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3358,7 +3802,11 @@
         }
       ],
       "sha256": "016b89e3b69458be8268fd23ba0e8c107378173e2293957675ed6e489d6684c1",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3388,7 +3836,11 @@
         }
       ],
       "sha256": "3f69e8be1050288e29e5a82921e5d8fd5aa7f76364eb4f93d07ec668a7e05108",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3418,7 +3870,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3448,7 +3904,11 @@
         }
       ],
       "sha256": "65b8123a9616a316bf95b8612fbe884aa57be46ab1567a4de96d9cb1a4699df3",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3478,7 +3938,11 @@
         }
       ],
       "sha256": "420a9dd47841276e7e091d89503a9ebc2165085069c38f1a3fa70d3b3f66d698",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3508,7 +3972,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3538,7 +4006,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3568,7 +4040,11 @@
         }
       ],
       "sha256": "1deb5872dcdac86d524113cee8707acb3e637a908f25061ab8c3d85ac36a05cf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3598,7 +4074,11 @@
         }
       ],
       "sha256": "0a4fc9de427a6c9249a4035d7d16f28c7c439f58f84bfb0e7f72cbabf3f4a2f4",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3628,7 +4108,11 @@
         }
       ],
       "sha256": "7b1bead4f61fb3d9d311ce2267a70f74945139de6855b697a0bd9b609891ceba",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3658,7 +4142,11 @@
         }
       ],
       "sha256": "2f7842d2c808d0797b958e036f05c2fd1643b6c0bfdbeea7929afd46eb294948",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3688,7 +4176,11 @@
         }
       ],
       "sha256": "c6077842f8891bfebf06fb8e2941ee63951beae7333b35ede9620ed39ae9ff1c",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3718,7 +4210,11 @@
         }
       ],
       "sha256": "9286be7b7a83062896ad5c34e7e7f427e431b5d5be46121f4e3efdf97d7f5464",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3748,7 +4244,11 @@
         }
       ],
       "sha256": "0fd232ef8880c1292af20c2561a0df2f8f91193aba3b3973a7621d25b9410a67",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3778,7 +4278,11 @@
         }
       ],
       "sha256": "71e982a5f48e21ce951ce5244f9e30b190ac346fd483ebddbb54e8f44d90d5b2",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3808,7 +4312,11 @@
         }
       ],
       "sha256": "cdbfca1d7d5370ff64fc999c807efa85048ad951c56dd573eb7ffdbf263ae08a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3838,7 +4346,11 @@
         }
       ],
       "sha256": "1d70845e49a36cb3a18c375969f83debab8548757dd233b118676a5229625fa7",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3868,7 +4380,11 @@
         }
       ],
       "sha256": "7a238e73ab97683e8e724806266d4f92386b7fe993bd645160851e11bfe0bd05",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3898,7 +4414,11 @@
         }
       ],
       "sha256": "7a238e73ab97683e8e724806266d4f92386b7fe993bd645160851e11bfe0bd05",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3928,7 +4448,11 @@
         }
       ],
       "sha256": "f610ff6d213b5da8b601384cbfd843329917f0cf1e2e6ae27369ef0adfed6fca",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3958,7 +4482,11 @@
         }
       ],
       "sha256": "cdbfca1d7d5370ff64fc999c807efa85048ad951c56dd573eb7ffdbf263ae08a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -3988,7 +4516,11 @@
         }
       ],
       "sha256": "0554e3f6ca626032b1379388cabd58a2225e684eecf7994f725fdf1853221aea",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4018,7 +4550,11 @@
         }
       ],
       "sha256": "4082bef0610d323bb612bc08015e1a79f1c956e06113fd8c60ed4986d3d98e47",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4048,7 +4584,11 @@
         }
       ],
       "sha256": "60a5976f04ec67abc49098d7aca2831fe9e2928f60e8ef9448bd849c408b233f",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4078,7 +4618,11 @@
         }
       ],
       "sha256": "f610ff6d213b5da8b601384cbfd843329917f0cf1e2e6ae27369ef0adfed6fca",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4108,7 +4652,11 @@
         }
       ],
       "sha256": "f610ff6d213b5da8b601384cbfd843329917f0cf1e2e6ae27369ef0adfed6fca",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4138,7 +4686,11 @@
         }
       ],
       "sha256": "6011e8daf9af019a6eae65ab29995ffd7d013cf8410c4bba95b0439b2678b898",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4168,7 +4720,11 @@
         }
       ],
       "sha256": "6011e8daf9af019a6eae65ab29995ffd7d013cf8410c4bba95b0439b2678b898",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4198,7 +4754,11 @@
         }
       ],
       "sha256": "95665474142fc0622bccc29256cac79c3f9000d6e36f1b992c5da125a47ed9f7",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4228,7 +4788,11 @@
         }
       ],
       "sha256": "95665474142fc0622bccc29256cac79c3f9000d6e36f1b992c5da125a47ed9f7",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4258,7 +4822,11 @@
         }
       ],
       "sha256": "d8bc8c40c031ec6d1e22a8160c71a037a2a7a50eb3e4ed6eb1ce7298c6cc1535",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4288,7 +4856,11 @@
         }
       ],
       "sha256": "d8bc8c40c031ec6d1e22a8160c71a037a2a7a50eb3e4ed6eb1ce7298c6cc1535",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4318,7 +4890,11 @@
         }
       ],
       "sha256": "e7a5bb0e7efef21c58707e879a56b0b45f698c31cd4f25cb9620c6f1e60ccdab",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4348,7 +4924,11 @@
         }
       ],
       "sha256": "e7a5bb0e7efef21c58707e879a56b0b45f698c31cd4f25cb9620c6f1e60ccdab",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4378,7 +4958,11 @@
         }
       ],
       "sha256": "ca32e82c06173611c394d3fdb2077782b6a51ad92911a4ff13b5c27573d73c99",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4408,7 +4992,11 @@
         }
       ],
       "sha256": "ca32e82c06173611c394d3fdb2077782b6a51ad92911a4ff13b5c27573d73c99",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4438,7 +5026,11 @@
         }
       ],
       "sha256": "3f2879422970f9f0ba7e673af4ae4df540701a457c9c124912488f32cad4cc20",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4468,7 +5060,11 @@
         }
       ],
       "sha256": "3f2879422970f9f0ba7e673af4ae4df540701a457c9c124912488f32cad4cc20",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4498,7 +5094,11 @@
         }
       ],
       "sha256": "531e6c309905c944133b9eb36ded6f1585b3f799d2a58924adb77e5f48beab90",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4528,7 +5128,11 @@
         }
       ],
       "sha256": "f44a5ae214d46909a1923f913e02a1ddef936bd29dc4876925bae501945f6bf4",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4558,7 +5162,11 @@
         }
       ],
       "sha256": "f44a5ae214d46909a1923f913e02a1ddef936bd29dc4876925bae501945f6bf4",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4588,7 +5196,11 @@
         }
       ],
       "sha256": "e09846442686a1bb9ab5e8e00a560e31348239562100a4cdc0d62fce52674377",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4618,7 +5230,11 @@
         }
       ],
       "sha256": "37897ae06df3750e90afd04b88a344af830e5f8ae5a3450db2663d50ed840fc0",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4648,7 +5264,11 @@
         }
       ],
       "sha256": "fcee1ed1b5253da909c1abea06209827624b34fd75b7b7bf7a8a128aca630049",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4678,7 +5298,11 @@
         }
       ],
       "sha256": "09642b47a250ba21f3c5f7392a97f2559959c5e378800324d5a771255da9d458",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4708,7 +5332,11 @@
         }
       ],
       "sha256": "b6b33e025de090c7830fd7a40262c2ee496a9added46c0804fdefa32aee14d0c",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4738,7 +5366,11 @@
         }
       ],
       "sha256": "89b497aa680e32059c2ed274935748a4151bd1a371168f36bf5c96860b4bd855",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4768,7 +5400,11 @@
         }
       ],
       "sha256": "d68e84fc069397c679fcfb55fc4210c2b90aa4a799fb4fa9138cd13b6edb0778",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4798,7 +5434,11 @@
         }
       ],
       "sha256": "fb0cdd6906bc8265101abe030d6b451365a98cd0210f3ded365a517de682c0a4",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4828,7 +5468,11 @@
         }
       ],
       "sha256": "da74dc159f4247ec1f674842d3bf66d700c0d6bc57de01192cad548e82c2467d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4858,7 +5502,11 @@
         }
       ],
       "sha256": "da74dc159f4247ec1f674842d3bf66d700c0d6bc57de01192cad548e82c2467d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4888,7 +5536,11 @@
         }
       ],
       "sha256": "517de265f5f933cec86346c7ef1ae681707e853463e263cca752999c40ab5ba0",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4918,7 +5570,11 @@
         }
       ],
       "sha256": "0a53e562c9527f8fbfe306ab3297b6c2742f177f2ed4b3bd217a665dcd045c79",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4948,7 +5604,11 @@
         }
       ],
       "sha256": "b477432368667350a6737315e8ed4062ae9671ee44d1fbcfbc0beed926fcddcf",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -4978,7 +5638,11 @@
         }
       ],
       "sha256": "da74dc159f4247ec1f674842d3bf66d700c0d6bc57de01192cad548e82c2467d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5008,7 +5672,11 @@
         }
       ],
       "sha256": "517de265f5f933cec86346c7ef1ae681707e853463e263cca752999c40ab5ba0",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5038,7 +5706,11 @@
         }
       ],
       "sha256": "0de2e88600c5fea4c39e198d8d25cff27995ffa6693e2bbaeb846666057825f2",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5068,7 +5740,11 @@
         }
       ],
       "sha256": "6005a1360800edc265576b16e268c076b02ccb33c67b0d08d2c8e95556e083d1",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5098,7 +5774,11 @@
         }
       ],
       "sha256": "2d9f61960a58b48f586e67c4650f281b54644dbadc563d25256623594e7a8236",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5128,7 +5808,11 @@
         }
       ],
       "sha256": "ed17ae32bf1636a2fa77e1687406905d99853e4bbfd8981a57e2d2111590bb6c",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5158,7 +5842,11 @@
         }
       ],
       "sha256": "dc7f8d292b3b3319e1c745a7d684bc944ff9de51897e7dfc36bcf05d07919966",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5188,7 +5876,11 @@
         }
       ],
       "sha256": "a2fb42162093ead4c1234aca89ec3b23596e154f7f34721a1025649164f76807",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5218,7 +5910,11 @@
         }
       ],
       "sha256": "a2fb42162093ead4c1234aca89ec3b23596e154f7f34721a1025649164f76807",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5248,7 +5944,11 @@
         }
       ],
       "sha256": "755c5654b8560e80590fdf137594f1d8918f91f86dc40c7c1631147609517ecd",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5278,7 +5978,11 @@
         }
       ],
       "sha256": "fb4adf6d8a09ffc12400f707b8d990c639f6a356a9e18c86ec3b1a9ec6d81388",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5308,7 +6012,11 @@
         }
       ],
       "sha256": "02331d266e53bcca173f501ad9f89a5097b1b6710c6baa3b3eeb35b0d47d81af",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5338,7 +6046,11 @@
         }
       ],
       "sha256": "4ae10cc30bc80aa369aa022b0d7a96e7bb623de56d5e6f16f4bc1c57c68c6a1d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5368,7 +6080,11 @@
         }
       ],
       "sha256": "5f7009dfe28a6ff65adb5f7228ae3a1ab6a4964fdc052b2d5182c2d6908d6f60",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5398,7 +6114,11 @@
         }
       ],
       "sha256": "b9c1e3ebd7c4c34519b50b3c19f6970cddb08900c98d063c6fd7c04f4898099d",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5428,7 +6148,11 @@
         }
       ],
       "sha256": "b8113733c9bb41f876ad8664b45734607b0a495249783690c08ac942cb4e5654",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5458,7 +6182,11 @@
         }
       ],
       "sha256": "4e43e05359e23db51a46411251a7b73bc1cbab23ca28c6d2768e7728d8ef9141",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5488,7 +6216,11 @@
         }
       ],
       "sha256": "fc07efb5242a6e5b3783b0e96bf0d8e892a1aecbb43b35d12448d4a3dd506373",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5518,7 +6250,11 @@
         }
       ],
       "sha256": "20f5e45ace2e0d3df087eb53e0a9e53ae3519ebd0f620998e468b700f275bdae",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5548,7 +6284,11 @@
         }
       ],
       "sha256": "3906e288beb3b71a3f6fd38505577c4e6870b3b67c9b9078a3096bbbcc803a06",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5578,7 +6318,11 @@
         }
       ],
       "sha256": "5be8b4a6a46904b8fd9f9c35a4c97ed2ebb505ae0c1454d15f8b81149d4d0806",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5608,7 +6352,11 @@
         }
       ],
       "sha256": "5be8b4a6a46904b8fd9f9c35a4c97ed2ebb505ae0c1454d15f8b81149d4d0806",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5638,7 +6386,11 @@
         }
       ],
       "sha256": "faf9c30a81090e3a0bd723c33952d5b1db62b7bac8a1cf9bb90eb64f1b30f761",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5668,7 +6420,11 @@
         }
       ],
       "sha256": "5ac570f6fb530aeee0582ddd5933614d2fd1c8d970a383697438ea38a991940e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5698,7 +6454,11 @@
         }
       ],
       "sha256": "3aa61567eda6f0af59928872f9a95ccbdfdb2df3b857c00ad97807f3e60abfca",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5728,7 +6488,11 @@
         }
       ],
       "sha256": "7ed5f55cd9f57dd4cdc665aa0010292d858594640fddafa08efd3fd2eef52c7a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5758,7 +6522,11 @@
         }
       ],
       "sha256": "97e075f886611bf71fe93851c1e7576b195e93f3899c5379cd0389ec9005f6f5",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5788,7 +6556,11 @@
         }
       ],
       "sha256": "f706073539d11c867a7f7614894a4178b12cb9601f1ce769f45c119f76a94854",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5818,7 +6590,11 @@
         }
       ],
       "sha256": "b26508a1e254958550b177480972df4c76aa7a92a8064eec67884c9c3e31e7b6",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5848,7 +6624,11 @@
         }
       ],
       "sha256": "01e5a1129edefaca737ba6eba8db632efb3a156f0f6ed00fe326876d9cd030eb",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5878,7 +6658,11 @@
         }
       ],
       "sha256": "6dd90e8284a5870a6c74fa5a8f1ec2b6c667b9e4562669fad0aa9ebb1e324227",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5908,7 +6692,11 @@
         }
       ],
       "sha256": "b26508a1e254958550b177480972df4c76aa7a92a8064eec67884c9c3e31e7b6",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5938,7 +6726,11 @@
         }
       ],
       "sha256": "31bf5d9235b53e3a4bab8ebf7ad4b1eeb0edbe998629b62b4f91ab6be982641a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5968,7 +6760,11 @@
         }
       ],
       "sha256": "e7368a10f6493ec2737bf5915816d3b148ce5090d4d046542631f4b0f76c565e",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -5998,7 +6794,11 @@
         }
       ],
       "sha256": "31bf5d9235b53e3a4bab8ebf7ad4b1eeb0edbe998629b62b4f91ab6be982641a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6028,7 +6828,11 @@
         }
       ],
       "sha256": "9fb7ae09341b0f6a24a097d14a872aa9053c329c05ade8df3594a1e8deb2a4bc",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6058,7 +6862,11 @@
         }
       ],
       "sha256": "76e65f17930fb62fba01e6d451281d13b5ab2977f49081f61b807ca5e03752e9",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6088,7 +6896,11 @@
         }
       ],
       "sha256": "479947a2840c409e7fe0a13d32df79356cd3efd333dbd887bc0ac629d42f5284",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6118,7 +6930,11 @@
         }
       ],
       "sha256": "9ca35b792080aa8485fba7afeed6e0b59d401386986ab5be3e6e8435fd7e91de",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6148,7 +6964,11 @@
         }
       ],
       "sha256": "6f2d944931a1001b24a2309491d235d6e7fe22777a7f98a129609ab3ef8ca685",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6178,7 +6998,11 @@
         }
       ],
       "sha256": "d894ed8410fa47688d8ca517a488c8ad7775ad04bba8add17d8dcfb5d656d25a",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6208,7 +7032,11 @@
         }
       ],
       "sha256": "6de4fddc8e158a9407974934519ff1c9cd12df01795300911e3bc25f5af5a9a0",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6238,7 +7066,11 @@
         }
       ],
       "sha256": "6d46c595b61a1977267eeacaace885de2a5443e95bd2e6ec613c2ba769c33931",
-      "suite": "breengel"
+      "suite": "breengel",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6268,7 +7100,11 @@
         }
       ],
       "sha256": "3983e57cd808d3d71d7ead3d564dd27e19639b03d60ff091fdddec7527009ab0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6298,7 +7134,11 @@
         }
       ],
       "sha256": "607e1e231cf043e4dc83128c305f527af6d3013c12c6f5f3399b2904def674bd",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6328,7 +7168,11 @@
         }
       ],
       "sha256": "785590b7c4b2fb0dec69f1ab60436e1d8762fd0b03a1b7dd0847ff366b919eaf",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6358,7 +7202,11 @@
         }
       ],
       "sha256": "b43e4ab576355340f464751cfe7aefa484cecbb6b5c6617431739622b930d113",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6388,7 +7236,11 @@
         }
       ],
       "sha256": "ffc755ebcc71852861b9880123c62437e91a8ec0dd4d0d3a35c3359c40082e0f",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6418,7 +7270,11 @@
         }
       ],
       "sha256": "e318e9974e34b13f37050c74f40c424a25baafab4f827a7e10b6644e18268c50",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6448,7 +7304,11 @@
         }
       ],
       "sha256": "e318e9974e34b13f37050c74f40c424a25baafab4f827a7e10b6644e18268c50",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6478,7 +7338,11 @@
         }
       ],
       "sha256": "e318e9974e34b13f37050c74f40c424a25baafab4f827a7e10b6644e18268c50",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6508,7 +7372,11 @@
         }
       ],
       "sha256": "e318e9974e34b13f37050c74f40c424a25baafab4f827a7e10b6644e18268c50",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6538,7 +7406,11 @@
         }
       ],
       "sha256": "bd501291263767e2d30c30cc4fbff5996d4e7c9a2afa5b5e1490395f6eb91570",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6568,7 +7440,11 @@
         }
       ],
       "sha256": "e318e9974e34b13f37050c74f40c424a25baafab4f827a7e10b6644e18268c50",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6598,7 +7474,11 @@
         }
       ],
       "sha256": "e318e9974e34b13f37050c74f40c424a25baafab4f827a7e10b6644e18268c50",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6628,7 +7508,11 @@
         }
       ],
       "sha256": "9931fe8e39f078071207c4711f06885333288bc6fe07143c4592c3206c166aa8",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6658,7 +7542,11 @@
         }
       ],
       "sha256": "0c9c2f10fe38d480e322bcf1167ef8f206dca2ff6bf82e9620f00b326dbcb204",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6688,7 +7576,11 @@
         }
       ],
       "sha256": "dd56cad87483e068881df9eae1beaaed408f029649d861e53262c35751925bac",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6718,7 +7610,11 @@
         }
       ],
       "sha256": "110825fa3f967775ae8ab04158279bdaeec89711a92a1eae794827fb8bf7c87d",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6748,7 +7644,11 @@
         }
       ],
       "sha256": "9ed64a265bf8131995293283b430bdf9eb7e3d697f9f36b5fdb7e79e70c602f4",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6778,7 +7678,11 @@
         }
       ],
       "sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6808,7 +7712,11 @@
         }
       ],
       "sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6838,7 +7746,11 @@
         }
       ],
       "sha256": "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6868,7 +7780,11 @@
         }
       ],
       "sha256": "72631f56f58c295c1bb66f57196639a3f298be0143640a558751822549d26846",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6898,7 +7814,11 @@
         }
       ],
       "sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6928,7 +7848,11 @@
         }
       ],
       "sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6958,7 +7882,11 @@
         }
       ],
       "sha256": "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -6988,7 +7916,11 @@
         }
       ],
       "sha256": "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7018,7 +7950,11 @@
         }
       ],
       "sha256": "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7048,7 +7984,11 @@
         }
       ],
       "sha256": "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7078,7 +8018,11 @@
         }
       ],
       "sha256": "80a00f95c04cb97e9caed709bd6312df3abab6a3ed20411ec01eedf2446f5f9a",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7108,7 +8052,11 @@
         }
       ],
       "sha256": "48fe2956c25ab4f9a47f48544a53d2b61954299e39df87440fdfe96ce7e21371",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7138,7 +8086,11 @@
         }
       ],
       "sha256": "efdbf3478a4f6d08e9087e601e1f43371ae31a5fdf2eaad7c662fdb3d3cce355",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7168,7 +8120,11 @@
         }
       ],
       "sha256": "1299df05c72058e8579f29ddd27075b5c83c80883f9ee3f6d4890339ed20c6bb",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7198,7 +8154,11 @@
         }
       ],
       "sha256": "85ef732ed9651fa2581651837c222d84289b3ca3a46fc3358e50c43df1e217d2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7228,7 +8188,11 @@
         }
       ],
       "sha256": "b49e2945879fddf4148fe02c5d2f7aae7850aba19252360c44fa10de1b053c22",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7258,7 +8222,11 @@
         }
       ],
       "sha256": "4632ee528c3ad265b689fcfa82583a4ccd077e2d92aff34fda0efcb4e99e3591",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7288,7 +8256,11 @@
         }
       ],
       "sha256": "d3b05e17a7a3c040418e6c79822c9d9704cfda837b22eb5b44d34a12523c043a",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7318,7 +8290,11 @@
         }
       ],
       "sha256": "bf0a420f5e97e3293b6a60bc98d4def01b354663dc9cc97e8a59331e99fa9b35",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7348,7 +8324,11 @@
         }
       ],
       "sha256": "9312a7fac69dcfca92ba3e35df2eec9908e78bbdd32f0c0def599a998a0474be",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7378,7 +8358,11 @@
         }
       ],
       "sha256": "42bf381e7371d2a6c20168f53921c91e370666927598c2ca4417f25f1ecd2814",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7408,7 +8392,11 @@
         }
       ],
       "sha256": "e3f37ca6e1e389d664b72c4852ebe277272fd17a800a6aa7e2d0a9e2ef70afa7",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7438,7 +8426,11 @@
         }
       ],
       "sha256": "1a69ee88d6b247a27f10d6e0b1418d989b14fb2159bbf571ca66149c44962e8b",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7468,7 +8460,11 @@
         }
       ],
       "sha256": "2e26fd9118a5842caf6d795f7b1685bdccd392b8e6c0f9a48e6f24457114ce62",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7498,7 +8494,11 @@
         }
       ],
       "sha256": "3b4fb9fed3bee7b07fe7fe2eaa60142001769be9ef7c349da0ceb8fe98e4d0ff",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7528,7 +8528,11 @@
         }
       ],
       "sha256": "1c805222280ad4efb4aede83619741df12059256ac27b95e5bf9ce2f9632bdfa",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7558,7 +8562,11 @@
         }
       ],
       "sha256": "c87f6324c8aebe5ce3b3813fd5ca2703875ae87fca5b948f2c7f932f32d18a4b",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7588,7 +8596,11 @@
         }
       ],
       "sha256": "4d54ccd2b33bf7adfa9e4e0af597ce03fad1d9a1754666dbb5198f4b52162cf9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7618,7 +8630,11 @@
         }
       ],
       "sha256": "5b8ed4dc7c09c1fac29ef790c8344fbbde50a0386c88f8b379ab7afc50979512",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7648,7 +8664,11 @@
         }
       ],
       "sha256": "b1fe9b8a5c877d7c3bfb60f6ca5e709a59ac2167b13c6e630f5da00118dddede",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7678,7 +8698,11 @@
         }
       ],
       "sha256": "1ed7609294f25e9fdf4e9e6ef4584870006cf1f569c6bdd1c509443d771169be",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7708,7 +8732,11 @@
         }
       ],
       "sha256": "9608e779c6c81e8dc415652861a87254991a8713f2037ef0ebd6b779495b47b7",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7738,7 +8766,11 @@
         }
       ],
       "sha256": "3feed0847569f7d8b4683adae96bece25d169fcd653da56386313a7c9847af14",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7768,7 +8800,11 @@
         }
       ],
       "sha256": "310869aac72c3c0db58232aa7c1c4e575d720312be8ea6a069d10a5ce3bb3348",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7798,7 +8834,11 @@
         }
       ],
       "sha256": "2c6ea481574039390a5d507c59f8719eaf92a18a3ea9eeb77e4fdd39facf6a6a",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7828,7 +8868,11 @@
         }
       ],
       "sha256": "dc159f6d876ec7cf8f5e06f5ee26511a4228ddd896735a0a7e9b6cac0055ef8b",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7858,7 +8902,11 @@
         }
       ],
       "sha256": "2fd44b6d5fb0408cc759b67aa1e21bf0bfa1dbfdbfed5c02bae1553808909a39",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7888,7 +8936,11 @@
         }
       ],
       "sha256": "7b0953fea9d74e62f5d956c8e08c4de47d63b8cb0c7a0c9d2e4e910d4c36cb76",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7918,7 +8970,11 @@
         }
       ],
       "sha256": "8c5cce1544cf2830758afe0b2a7446496a3a0d59fa699dd53acff3e0ba6f598e",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7948,7 +9004,11 @@
         }
       ],
       "sha256": "9a1bfeeba4a0eda639819187a5728bd38ff5e2044004ac5b65ae31b71e39fa5a",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -7978,7 +9038,11 @@
         }
       ],
       "sha256": "a66fcb9208ddd3c4ad4caa7e4882e8cedd87ef14208499cd621697a1052659ba",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8008,7 +9072,11 @@
         }
       ],
       "sha256": "21c5b12aef9eabf758a5770dc07347cf4a5b603a096533c59ae32083747e25e6",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8038,7 +9106,11 @@
         }
       ],
       "sha256": "055b1d4b068f136488c48c1e0147bf42b5c164867b0ca38ed537e77beea7f206",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8068,7 +9140,11 @@
         }
       ],
       "sha256": "d2e0cbf403bb43b5ef6684fdb3d10eeddf9282751ad134d6b439004c832de731",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8098,7 +9174,11 @@
         }
       ],
       "sha256": "4e7d544cb56274f645059f96137067e423749077c8d4edb9fcc879f336fd69bf",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8128,7 +9208,11 @@
         }
       ],
       "sha256": "02b7b6f2d25ccb89e88d8fc3f4c46189cc99e0f97ccb6bf9c6225dfd58c985ee",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8158,7 +9242,11 @@
         }
       ],
       "sha256": "952948d3c7de29d2869ad67d74a4b3e70ddfc13012fdbd6c3b98bcf1e1664949",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8188,7 +9276,11 @@
         }
       ],
       "sha256": "3684451f20ebc2dc3a76adb22b7315de0fe8d0420c4c8ecc43566307c59e4bf2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8218,7 +9310,11 @@
         }
       ],
       "sha256": "ee1aec8a69b7dc0ca50e09468df156a80778bc6c23b9c3267d9b829fb980708c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8248,7 +9344,11 @@
         }
       ],
       "sha256": "d24e432ce328b431759f892360141b494027eaf18712630ec2946b0323392ecc",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8278,7 +9378,11 @@
         }
       ],
       "sha256": "8491c1e405370230903c02a55ad9f584fd188b2465454f988101f1da0d028b34",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8308,7 +9412,11 @@
         }
       ],
       "sha256": "e8d8571597a97411bb28e8b31dd625a41b2d71c103b59c8edb1fec35e42f1a23",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8338,7 +9446,11 @@
         }
       ],
       "sha256": "8491c1e405370230903c02a55ad9f584fd188b2465454f988101f1da0d028b34",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8368,7 +9480,11 @@
         }
       ],
       "sha256": "e8d8571597a97411bb28e8b31dd625a41b2d71c103b59c8edb1fec35e42f1a23",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8398,7 +9514,11 @@
         }
       ],
       "sha256": "38765bc333958808fededa2713855f0987b680b55884c15d3abed87396b59338",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8428,7 +9548,11 @@
         }
       ],
       "sha256": "6751e5b16179020b9254d9d38de62d16617a3cf830c0ad329c604c3173ab7b9f",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8458,7 +9582,11 @@
         }
       ],
       "sha256": "7f893e4a82a01cb63bc3bcad64ac5951d664034f452e553458d0221ec204ea73",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8488,7 +9616,11 @@
         }
       ],
       "sha256": "ee51820bdc7ec1c33b3b4577a883c6f3e2a81b80bdafc6b8106aade6836b7975",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8518,7 +9650,11 @@
         }
       ],
       "sha256": "edecf9f48c696c8d4818e2d907d762e9080a3c2fe9b766543132eb79e6d02053",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8548,7 +9684,11 @@
         }
       ],
       "sha256": "8555bdd24896953d55dd02b6ec52ee2272d528ffa1870c13a35a12a8985dd890",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8578,7 +9718,11 @@
         }
       ],
       "sha256": "c8953451a663ee0b5df3d1fe3c3422b282154acfeb4bb49e4e569a2b5bab6c3c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8608,7 +9752,11 @@
         }
       ],
       "sha256": "40e33a854684ef6b93562df076e017cc93dead6d4bb0fcc20a3f76298e23da9c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8638,7 +9786,11 @@
         }
       ],
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8668,7 +9820,11 @@
         }
       ],
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8698,7 +9854,11 @@
         }
       ],
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8728,7 +9888,11 @@
         }
       ],
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8758,7 +9922,11 @@
         }
       ],
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8788,7 +9956,11 @@
         }
       ],
       "sha256": "252e46c765af75c9a319dd4712c0e6fa4e8949c35441e106a54457e6c6fa18e9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8818,7 +9990,11 @@
         }
       ],
       "sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8848,7 +10024,11 @@
         }
       ],
       "sha256": "baf5daa27b70ada9650f468bf6480544ec4d39b9a96ee8e52a4281f4f073688c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8878,7 +10058,11 @@
         }
       ],
       "sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8908,7 +10092,11 @@
         }
       ],
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8938,7 +10126,11 @@
         }
       ],
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8968,7 +10160,11 @@
         }
       ],
       "sha256": "baf5daa27b70ada9650f468bf6480544ec4d39b9a96ee8e52a4281f4f073688c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -8998,7 +10194,11 @@
         }
       ],
       "sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9028,7 +10228,11 @@
         }
       ],
       "sha256": "97f998fcfb5181ccd030ffa04335824d5642fc1630b9bafe6e331d79198d83d1",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9058,7 +10262,11 @@
         }
       ],
       "sha256": "10f22df834da503594c3a36c2345c5ee7380390c785ecd96f87b8e0795a2bf42",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9088,7 +10296,11 @@
         }
       ],
       "sha256": "8c05f448182ce86a7fb0b0fc523a07fd6bf0c8299f7b4eefe11abf515467bb70",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9118,7 +10330,11 @@
         }
       ],
       "sha256": "35710bc412a76f9beeaf6c0d86e97593c615cb631c1e6933c8a6f88c65b67fb4",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9148,7 +10364,11 @@
         }
       ],
       "sha256": "62462fc73a4da28f2c368b289bed646af98c19538d7a73213e239f67c4075452",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9178,7 +10398,11 @@
         }
       ],
       "sha256": "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9208,7 +10432,11 @@
         }
       ],
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9238,7 +10466,11 @@
         }
       ],
       "sha256": "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9268,7 +10500,11 @@
         }
       ],
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9298,7 +10534,11 @@
         }
       ],
       "sha256": "76f12245a51c74fec4902b555fc2e9f49d240db65716724f2c410b83f87fd6d9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9328,7 +10568,11 @@
         }
       ],
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9358,7 +10602,11 @@
         }
       ],
       "sha256": "a94c0cb63b5fc950520c07bfbb32973b5b6705148624b334aa09b90d36e34942",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9388,7 +10636,11 @@
         }
       ],
       "sha256": "eb86e4cabe617499b07c7bf6c9025e9c207bd09034b4bf7318dfc336f195dc4b",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9418,7 +10670,11 @@
         }
       ],
       "sha256": "79073c93aa918723efb485b71fcbaeab21d3c02f4004454e2d68dfdde9ffc906",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9448,7 +10704,11 @@
         }
       ],
       "sha256": "f2bde9236aa12fcfb72eeab00462857b25ab78a334844f790a45283050993a87",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9478,7 +10738,11 @@
         }
       ],
       "sha256": "37a826215f0ebc1c5d0b5849c1559447cffaf088b3411f3d3a751aa0ebee15bb",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9508,7 +10772,11 @@
         }
       ],
       "sha256": "56970edccb5d5ae71fb99dc19741e6046b188006f0f0a7bb87e6e86d1418abd5",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9538,7 +10806,11 @@
         }
       ],
       "sha256": "e71828a49cb70bfa150ccace2db87f3286eb69ade917fea3fc0fd36e5a998770",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9568,7 +10840,11 @@
         }
       ],
       "sha256": "8053a7816d904165087b4107b0351419c04741ef11efdd22eda1da544ff39d7d",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9598,7 +10874,11 @@
         }
       ],
       "sha256": "e71828a49cb70bfa150ccace2db87f3286eb69ade917fea3fc0fd36e5a998770",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9628,7 +10908,11 @@
         }
       ],
       "sha256": "8053a7816d904165087b4107b0351419c04741ef11efdd22eda1da544ff39d7d",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9658,7 +10942,11 @@
         }
       ],
       "sha256": "95968c3c59f96e19a6e65d914d0f3a68e97bd7c8adb593e8a8a7e4ebc9744166",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9688,7 +10976,11 @@
         }
       ],
       "sha256": "1c5c3e848bae43ed0e513d2ec4c740c5bcdfed364ab0927a31413adc63822861",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9718,7 +11010,11 @@
         }
       ],
       "sha256": "23e97e85e15892cad5c24f200861d06a5915fe5318e13dcc0fe1b64bd63ed967",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9748,7 +11044,11 @@
         }
       ],
       "sha256": "2702e878285aa188e8cfe866b7232497409afd3ed7373a26f044e05aa276385c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9778,7 +11078,11 @@
         }
       ],
       "sha256": "fe917c9ff8f788b6d90c66206b2ffd4a26c9cea3ca8759f35d6681fd3b836d32",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9808,7 +11112,11 @@
         }
       ],
       "sha256": "4e272b9e10ec7f637bcb585ac67d5f699ea46908c27439eac841ff5ee7acc60d",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9838,7 +11146,11 @@
         }
       ],
       "sha256": "750682dc2a11356d881ce6a7fae1adfb803c6823ea36dfe6ee130796ce86233c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9868,7 +11180,11 @@
         }
       ],
       "sha256": "0a8416dbce40f4eeb3c8b065384c18350f9aa8fbf342014d0eaf9ed069846e66",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9898,7 +11214,11 @@
         }
       ],
       "sha256": "ee2f3bfef3652365494efaf3d1da3d49c4dc33773081d77f522d940878708a39",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9928,7 +11248,11 @@
         }
       ],
       "sha256": "774d80abfb97fdf31d9b822c23d2a4be012c279b2bfabfc74fd89f2e0ea97028",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9958,7 +11282,11 @@
         }
       ],
       "sha256": "4fce18531c455a4fcdee2c305edd7505634a8bb11e1da228491309fd2f8eb0ba",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -9988,7 +11316,11 @@
         }
       ],
       "sha256": "339ebeaf3cd7288b7f70c5e9bf8ec4c59cef9c741b9092a0dcb49c7b745a1ecc",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10018,7 +11350,11 @@
         }
       ],
       "sha256": "bcf34e076e2a376c4a0ff9d14b2de0f57087bf14899310ba885318bc50d40bca",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10048,7 +11384,11 @@
         }
       ],
       "sha256": "4d23f75edcd9f8f55ad1e461853478555e3d3c15f0802fa9b63271e2187bb6e8",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10078,7 +11418,11 @@
         }
       ],
       "sha256": "6e8da411a3e497b6ae184172a0df1312248a80db5d7d429cc50fedd73f2cb6e7",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10108,7 +11452,11 @@
         }
       ],
       "sha256": "95968c3c59f96e19a6e65d914d0f3a68e97bd7c8adb593e8a8a7e4ebc9744166",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10138,7 +11486,11 @@
         }
       ],
       "sha256": "1c5c3e848bae43ed0e513d2ec4c740c5bcdfed364ab0927a31413adc63822861",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10168,7 +11520,11 @@
         }
       ],
       "sha256": "2a058105617471ac7109ad64e2d6617570001bbcd05530382c055eb060eeeef3",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10198,7 +11554,11 @@
         }
       ],
       "sha256": "5cc53cf1896d3a5825d3e3153a403b3ca8efb58c51dbab2e0f88463b64458e5a",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10228,7 +11588,11 @@
         }
       ],
       "sha256": "d9444d60ebc3855e6f584de5bd2cb21194dea35c543e456f1d431f381bc3fe8c",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10258,7 +11622,11 @@
         }
       ],
       "sha256": "127ccb4b272aeddfa52afa586014a174016e769714b73daf230689a5282d94b9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10288,7 +11656,11 @@
         }
       ],
       "sha256": "5a68f033868cbd36cd5b8ccccf5cf1d231df68c1a9dec03c93a40c3b410bd4f0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10318,7 +11690,11 @@
         }
       ],
       "sha256": "0bb6d54c6aa60c650bf5f7bd23dc57335e7463d74b1134291fe395fb3669fda2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10348,7 +11724,11 @@
         }
       ],
       "sha256": "a127003375fb5b9add4d314306720c9f76f383b7a6aaf5345e073a92d562f9b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10378,7 +11758,11 @@
         }
       ],
       "sha256": "c619fb10874a4c9c96196a22c1aaf645f60a5512bf6a0ce677caa38a46b90a63",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10408,7 +11792,11 @@
         }
       ],
       "sha256": "4d23f75edcd9f8f55ad1e461853478555e3d3c15f0802fa9b63271e2187bb6e8",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10438,7 +11826,11 @@
         }
       ],
       "sha256": "6e8da411a3e497b6ae184172a0df1312248a80db5d7d429cc50fedd73f2cb6e7",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10468,7 +11860,11 @@
         }
       ],
       "sha256": "659571141066b3d61c3bbddae2bf86064735d4a2e76c7e910572b3de13abeeeb",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10498,7 +11894,11 @@
         }
       ],
       "sha256": "46ac308cf1fca5ccf2b31bd45676970ac7c2841a06ab71ab0b2d990f58daabc4",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10528,7 +11928,11 @@
         }
       ],
       "sha256": "32ed3b99ac1e0f0aadce74af20476c73a486cfafdcff1a0068af80f8866022ba",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10558,7 +11962,11 @@
         }
       ],
       "sha256": "d718ea9ae3a9a46b6a68fd27a8244fcd2e4a242ad44b39f1a519e4c25c9272da",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10588,7 +11996,11 @@
         }
       ],
       "sha256": "9751975c3a72e2d5e65c1d4ddae0ea78e0bf192d384a36ddacb6ff2c440f2e99",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10618,7 +12030,11 @@
         }
       ],
       "sha256": "12ef3b081cd1d4ab5239e9e471d9fa8d6ff0d942275beccd044e95ce50d3feaf",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10648,7 +12064,11 @@
         }
       ],
       "sha256": "518d78ae87a16e75677b2aa4c2ba42439be5f7f5b9366667f89fab5c6f11a828",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10678,7 +12098,11 @@
         }
       ],
       "sha256": "9cdb66bf7422fde0057c8b48a9e54dee5f94446f1311a1808c8f3a5ecce4bc42",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10708,7 +12132,11 @@
         }
       ],
       "sha256": "19201478c9e758b35ad103ae0350811c7beec9ac9925887a802c3020facd3458",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10738,7 +12166,11 @@
         }
       ],
       "sha256": "3114f1bd8a1d7354124af6b50f34d3cb9ac632bcc532f1a31bbe037f9d4c25e9",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10768,7 +12200,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10798,7 +12234,11 @@
         }
       ],
       "sha256": "ba91183d7b1a4dc8a5a6214dca97e8d8d723e29bf28c8818e56b8b49b5219715",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10828,7 +12268,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10858,7 +12302,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10888,7 +12336,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10918,7 +12370,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10948,7 +12404,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -10978,7 +12438,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11008,7 +12472,11 @@
         }
       ],
       "sha256": "f004c299e5c7a0c53686d74e5950d452fe3bf17fe98d96f93fa5c6c17d80385b",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11038,7 +12506,11 @@
         }
       ],
       "sha256": "9940b20c0d756751dd853e33573502039a0e824146ea7e4fa1a3889e95ac9e33",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11068,7 +12540,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11098,7 +12574,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11128,7 +12608,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11158,7 +12642,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11188,7 +12676,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11218,7 +12710,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11248,7 +12744,11 @@
         }
       ],
       "sha256": "37a826215f0ebc1c5d0b5849c1559447cffaf088b3411f3d3a751aa0ebee15bb",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11278,7 +12778,11 @@
         }
       ],
       "sha256": "56970edccb5d5ae71fb99dc19741e6046b188006f0f0a7bb87e6e86d1418abd5",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11308,7 +12812,10 @@
         }
       ],
       "sha256": "3f6b530ec47860c72769529eefd9f7020933512a2d9415846e76c233f90dadad",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64"
+      ]
     },
     {
       "approval": {
@@ -11338,7 +12845,11 @@
         }
       ],
       "sha256": "3f6b530ec47860c72769529eefd9f7020933512a2d9415846e76c233f90dadad",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11368,7 +12879,11 @@
         }
       ],
       "sha256": "8f319bcbf9b3af53345f34aba890efe3c8d0a6fb44d8e76fee748c6c8b99c313",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11398,7 +12913,11 @@
         }
       ],
       "sha256": "1dd71e6af4e7d8e9c765cb4b448671dafe5e8746e25d3de223a941a16c9c8dbd",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11428,7 +12947,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11458,7 +12981,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11488,7 +13015,11 @@
         }
       ],
       "sha256": "68968d0fbf7b7ca5c896b516e8dd02d7acbd7d1dac31ada7bea15dbc39e7c3b4",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11518,7 +13049,11 @@
         }
       ],
       "sha256": "3fdfb172dc5fe3dc5de9a3e1f5063800bf926d45afa2ff9e6b34753a61ec0d2e",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11548,7 +13083,11 @@
         }
       ],
       "sha256": "68968d0fbf7b7ca5c896b516e8dd02d7acbd7d1dac31ada7bea15dbc39e7c3b4",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11578,7 +13117,11 @@
         }
       ],
       "sha256": "3fdfb172dc5fe3dc5de9a3e1f5063800bf926d45afa2ff9e6b34753a61ec0d2e",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11608,7 +13151,11 @@
         }
       ],
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11638,7 +13185,11 @@
         }
       ],
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11668,7 +13219,11 @@
         }
       ],
       "sha256": "4979a610ba6dd90f1155f7cb3926443cb0eae97192e776c916dfc949162d59e2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11698,7 +13253,11 @@
         }
       ],
       "sha256": "e794d184e4cabee551cb03bb98ee1d168378b92d25c8da3368f3a4ff33e2fae0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11728,7 +13287,11 @@
         }
       ],
       "sha256": "b2b5e2104de900ff093e2c038d717eef5c30c04bc7807422ade6a317b531c20e",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11758,7 +13321,11 @@
         }
       ],
       "sha256": "71e22b093c408db89787057372d8e03ceaa6ce2ee88a62b994f13b1ae151890f",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11788,7 +13355,11 @@
         }
       ],
       "sha256": "740d440a6a3b65ad1a4119e98e793e43fcbf190f4626af9c05a4ad42d8b53617",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11818,7 +13389,11 @@
         }
       ],
       "sha256": "9522156f269b3edb1d72968b5dfe2162966ac129d6742dba024e326d390925b1",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11848,7 +13423,11 @@
         }
       ],
       "sha256": "a809148e628ff6951ee0c745f5421435c67a187cd961ae59f23ab7806a209902",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11878,7 +13457,11 @@
         }
       ],
       "sha256": "9522156f269b3edb1d72968b5dfe2162966ac129d6742dba024e326d390925b1",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11908,7 +13491,11 @@
         }
       ],
       "sha256": "2dd1eee4664813ffd83ca1d250f3d2fd38466a18feaa8059c08a13e53526bc45",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11938,7 +13525,11 @@
         }
       ],
       "sha256": "04d0637795cc4b4921f610e7cf8e0f45f0ed4bd9fbaaf18defc0614ef1fb85d2",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11968,7 +13559,11 @@
         }
       ],
       "sha256": "023805a02eb64705fd068f67b06a2460c36ce6195dadfa73dd49942bedee4721",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -11998,7 +13593,11 @@
         }
       ],
       "sha256": "d69cde39640b12a3394a91f8f8b99206ca75d1954863cf8178bdacb70be1b30f",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12028,7 +13627,11 @@
         }
       ],
       "sha256": "8373caee3c687a3045ead4048dfd90023fcc9eb194b223ed7a435fcff9e53be7",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12058,7 +13661,11 @@
         }
       ],
       "sha256": "2cc21511bd54d25ba6d1233ec0853010da6d47363273cb6e5e8f1937c1f96532",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12088,7 +13695,11 @@
         }
       ],
       "sha256": "3983e57cd808d3d71d7ead3d564dd27e19639b03d60ff091fdddec7527009ab0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12118,7 +13729,11 @@
         }
       ],
       "sha256": "3983e57cd808d3d71d7ead3d564dd27e19639b03d60ff091fdddec7527009ab0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12148,7 +13763,11 @@
         }
       ],
       "sha256": "9522156f269b3edb1d72968b5dfe2162966ac129d6742dba024e326d390925b1",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12178,7 +13797,11 @@
         }
       ],
       "sha256": "c5043165b902b100fdb9ef2ecf33f77f21ea66ffce5b217ad25ce30a492b2543",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12208,7 +13831,11 @@
         }
       ],
       "sha256": "a8c6ea03551d9ac5923dbae3fa4fc4af1aad1be577c27c793c7d442cad6bc8d8",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12238,7 +13865,11 @@
         }
       ],
       "sha256": "bcfe728de5d1a8e047f155c66061fda57ec5afc7ab14aa739148b319f7819cbf",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12268,7 +13899,11 @@
         }
       ],
       "sha256": "d28dc2a7ef6635a47679bb38ebea3898e5b54656918e4746e571825451ede217",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12298,7 +13933,11 @@
         }
       ],
       "sha256": "d198953e8b5956f2edf72c1598b161bda23f38654b100a3065d4aa22c4f7c177",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12328,7 +13967,11 @@
         }
       ],
       "sha256": "f37b4dee2f0a46a78feb157917bc2cdf4c5df15e6f243d997179d8bc525d0154",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12358,7 +14001,11 @@
         }
       ],
       "sha256": "41bd097fbfcf75432ccafc75e5091d9428361cf157e43a105e04519fced4a23b",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12388,7 +14035,11 @@
         }
       ],
       "sha256": "7d28d1961029249f16963f4f4f2b91d3e8d2e6576372c521ac7a38493c43bdef",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12418,7 +14069,11 @@
         }
       ],
       "sha256": "f93fbe1e608c34ad9ecd5ccf75d78ace5f9101ea7d0b37e5ba023152f40ee478",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12448,7 +14103,11 @@
         }
       ],
       "sha256": "485287195bec7f8a681bdf3ea43abb798ffca5589111e8d08bf3efff907b3ec0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12478,7 +14137,11 @@
         }
       ],
       "sha256": "7b8254810bc1bdf64a98553c624f378cf3c6663080308a70fe6f701fbc1ad5b0",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12508,7 +14171,11 @@
         }
       ],
       "sha256": "1660ff3abfc77c62416172ca57c572d62b8a421f9b4139387c96ebea2bbbd85e",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     },
     {
       "approval": {
@@ -12538,8 +14205,23 @@
         }
       ],
       "sha256": "519f4b34622b63ecef8d23dc31d812e722c1c061e202dba7f76f37f96c7e4c3e",
-      "suite": "gpu"
+      "suite": "gpu",
+      "targets": [
+        "arm64",
+        "gt710"
+      ]
     }
   ],
-  "version": 1
+  "hardwareAbsent": [
+    {
+      "case": "readback/large-target",
+      "checkpoint": "end",
+      "display": "1280x1024",
+      "reason": "oversized-offscreen",
+      "suite": "gpu",
+      "surface": "2560x1600",
+      "target": "gt710"
+    }
+  ],
+  "version": 2
 }

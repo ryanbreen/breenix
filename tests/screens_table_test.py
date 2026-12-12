@@ -2,6 +2,7 @@
 """Validate the shared screen table and its operator or delegated agent approval evidence."""
 import json
 import re
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,18 +53,16 @@ def read_json(path):
 
 def validate(table_path):
     table = read_json(table_path)
-    fields(table, {'version', 'entries'}, {'about'})
-    require(type(table['version']) is int and table['version'] == 1, 'invalid version')
+    version = table['version']
+    fields(table, {'version', 'entries'}, {'about', 'hardwareAbsent'} if version == 2 else {'about'})
+    runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))['table_index'](table)
     require('about' not in table or nonempty(table['about']), 'invalid about')
     require(type(table['entries']) is list, 'entries must be an array')
-    seen = set()
     for row in table['entries']:
-        fields(row, {'suite', 'case', 'checkpoint', 'mode', 'sha256', 'intent', 'approval'}, {'native'})
+        required = {'suite', 'case', 'checkpoint', 'mode', 'sha256', 'intent', 'approval'}
+        fields(row, required | ({'targets'} if version == 2 else set()), {'native'})
         require(matches(NAME, row['suite']) and matches(CASE, row['case']) and
                 matches(NAME, row['checkpoint']), 'invalid checkpoint identity')
-        key = (row['suite'], row['case'], row['checkpoint'])
-        require(key not in seen, 'duplicate checkpoint')
-        seen.add(key)
         require(matches(MODE, row['mode']) and matches(HEX64, row['sha256']) and
                 nonempty(row['intent']), 'invalid picture fields')
         approval = row['approval']

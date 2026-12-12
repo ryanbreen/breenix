@@ -4,13 +4,14 @@
 and the operator's decision file from `vigil-cli breenix screens export`:
 
 ```sh
-python3 scripts/screens/approve.py /path/to/candidates/manifest.json /path/to/decisions.json
+python3 scripts/screens/approve.py --target arm64 /path/to/candidates/manifest.json /path/to/decisions.json
 python3 scripts/screens/approve.py --native /path/to/stopped-native-run
 ```
 
 `--table PATH` selects another table, primarily for host tests. The default is
 `docs/suites/frames/screens.json`. Pillow is required to decode candidate PNGs.
 This command does not run a guest, contact a target or author decisions.
+With a version 2 table, `--target arm64` applies legacy Vigil decisions to ARM64 keys only. GT 710 picture decisions require a target-aware Vigil export. `--native` derives GT 710 CRCs from that target's existing approved reference. For archived version 1 tables, omit `--target`.
 
 ## Decision file
 
