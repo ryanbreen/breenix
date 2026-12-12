@@ -24,6 +24,9 @@ fn main() {
     if std::env::args().nth(2).as_deref() == Some("legacy-breenfs") {
         return legacy_breenfs(scratch);
     }
+    if std::env::args().nth(2).as_deref() == Some("flat-socket") {
+        return flat_socket(scratch);
+    }
     let old = scratch.join("old-image");
     let new = scratch.join("new-image");
     let system = scratch.join("system");
@@ -87,11 +90,32 @@ fn legacy_breenfs(scratch: &Path) {
     assert!(with_baseline.err().unwrap().contains("/bin/payload"));
 }
 
+/// A booted flat ext2 root keeps init's control socket under /run. Its server binds it
+/// again each boot, so it is not on-box userland, and it does not stop a carried install.
+#[cfg(not(test))]
+fn flat_socket(scratch: &Path) {
+    use installer::local::LocalFiles;
+
+    let current = scratch.join("flat");
+    let source = scratch.join("incoming");
+    image(&current, "flat image");
+    image(&source, "new image");
+    fs::create_dir_all(current.join("run/breenix")).unwrap();
+    fs::write(current.join("etc/hosts"), b"on the box").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(current.join("run/breenix/svc.sock")).unwrap();
+
+    let refused = LocalFiles::inspect(&current, &source, false, false, || Ok(false)).err().unwrap();
+    assert!(refused.contains("rerun with --carry-local"), "{refused}");
+    assert!(refused.contains("\"/etc/hosts\"") && !refused.contains("svc.sock"), "{refused}");
+    let carried = LocalFiles::inspect(&current, &source, false, true, || Ok(false));
+    assert!(carried.is_ok(), "{:?}", carried.err());
+}
+
 #[cfg(test)]
 #[path = "fixtures/run_standalone.rs"]
 mod standalone;
 
 #[test]
 fn installer_fixture() {
-    standalone::run("tests/metal_userland_flash.rs", &[&[], &["legacy-breenfs"]], false);
+    standalone::run("tests/metal_userland_flash.rs", &[&[], &["legacy-breenfs"], &["flat-socket"]], false);
 }

@@ -28,6 +28,10 @@
 #   cargo run -p xtask -- create-ext2-disk
 
 set -e
+# Modes in the image come from the layout table and this script, not from the
+# caller: vm-persistent.sh runs under umask 077, which left /etc/breenix 0700 and
+# /etc/hosts 0600 on persistent installs, unreadable to the operator.
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
