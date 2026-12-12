@@ -21,6 +21,8 @@
 //! Process lifecycle paths (fork, exec, exit) write no record to the UART at
 //! the default log level (F4, [`lifecycle_diagnostic`], [`census_due`]).
 use crate::serial_writer::Writer;
+#[path = "serial_producer.rs"]
+mod producer;
 use crate::uart_owner::{self, Kind, Port};
 use core::mem::MaybeUninit;
 use core::cell::UnsafeCell;
@@ -117,8 +119,7 @@ impl Port for Uart {
     }
 
     fn wrote(writer: Writer, byte: u8) {
-        if writer != Writer::Evidence { crate::graphics::boot_ribbon::byte(byte); }
-        crate::serial_writer::wrote(writer, byte);
+        producer::wrote(writer, byte);
     }
 
     fn markers() -> &'static [&'static str] {
