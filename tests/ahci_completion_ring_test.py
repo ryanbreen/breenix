@@ -142,8 +142,8 @@ fn record_wrap_dump() {
         # E24 ruling 771 pins 496(a)'s behavior comparison to its diagnostic
         # commit. The poller digest likewise compares the implementation
         # before DEV-29 changed its completion behavior. Current retirement
-        # runs against register doubles in ahci_completion_timeout_test.py
-        # and ahci_poller_race_test.py.
+        # runs against register doubles in ahci_poller_race_test.py, and on
+        # the R240's disk in the files-io suite's disk cases (DEV-359(4)(b)).
         path = AHCI.relative_to(ROOT).as_posix()
         before, diagnostic = (
             subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=ROOT, text=True)
