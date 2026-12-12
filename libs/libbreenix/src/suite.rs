@@ -1162,6 +1162,7 @@ pub struct Suite {
     defer_display: bool,
     evidence_upload: bool,
     finalizer: Option<fn()>,
+    setup: Option<fn()>,
     teardown: Option<fn() -> Result<(), String>>,
     case_observer: Option<fn(usize, usize, &str)>,
     #[cfg(target_arch = "x86_64")]
@@ -1169,7 +1170,7 @@ pub struct Suite {
 }
 
 pub const fn suite(id: &'static str, title: &'static str, categories: &'static [Category]) -> Suite {
-    Suite { id, title, categories, case_limit_ms: DEFAULT_CASE_LIMIT_MS, gui: false, defer_display: false, evidence_upload: false, finalizer: None, teardown: None, case_observer: None,
+    Suite { id, title, categories, case_limit_ms: DEFAULT_CASE_LIMIT_MS, gui: false, defer_display: false, evidence_upload: false, finalizer: None, setup: None, teardown: None, case_observer: None,
         #[cfg(target_arch = "x86_64")]
         judged_observer: None,
     }
@@ -1179,6 +1180,13 @@ impl Suite {
     /// Upload suite-owned evidence after cases and reclamation, before readiness.
     pub const fn with_finalizer(self, finalize: fn()) -> Suite {
         Suite { finalizer: Some(finalize), ..self }
+    }
+
+    /// Prepare suite-owned fixtures after a sequence's baseline or reset and
+    /// before START and the before memory reading, in the suite's own process,
+    /// so its cases inherit them. A fixture's failure is the cases' to report.
+    pub const fn with_setup(self, setup: fn()) -> Suite {
+        Suite { setup: Some(setup), ..self }
     }
 
     /// Release suite-owned fixtures after the last case, before DONE and the
@@ -1376,6 +1384,9 @@ impl Suite {
         let place = if only.is_none() && error.is_none() { sequence::read(self.id) } else { None };
         if let Some((ids, index)) = &place {
             sequence::prepare(ids, *index, total);
+        }
+        if let Some(setup) = self.setup.filter(|_| error.is_none()) {
+            setup();
         }
         if let Some((name, runs)) = repeat_request(option_env!("BREENIX_SUITE_REPEAT"), self.id).filter(|_| error.is_none()) {
             self.repeat(name, runs, &mut screen, &mut feed);

@@ -105,8 +105,14 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     let main = body("main");
     assert!(main.contains("busybox_record::consumed_after("), "{main}");
     assert!(main.contains("BUSYBOX_SCRATCH.set(busybox_mount())"), "{main}");
-    // Otherwise the build mounts it at first use, after the baseline and the
-    // before reading.
+    // Otherwise the suite's setup mounts it, after the baseline and before the
+    // before reading. Mounted at the first case instead, in R240 boot
+    // 20261212T025243Z-metal, the first BreenFS mount's two large blocks
+    // (1,769,472 bytes, kept across an unmount and a mount in boot
+    // 20261212T015903Z-metal) and its worker stacks fell between the readings:
+    // toolchain counted 468 pages.
+    assert!(toolchain.contains(".with_setup(prepare_busybox_scratch)"));
+    assert!(body("prepare_busybox_scratch").contains("busybox_scratch()"));
     let scratch = body("busybox_scratch");
     assert!(scratch.contains("BUSYBOX_SCRATCH.get_or_init(busybox_mount)"), "{scratch}");
     assert!(body("busybox_driver").contains("busybox_scratch()"));
@@ -131,7 +137,9 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     assert!(sequence.contains("Entry { kind: 'm', ..describe(Path::new(path), meta) }"));
     let runner = include_str!("../libs/libbreenix/src/suite.rs");
     let prepare = runner.find("sequence::prepare(ids, *index, total)").unwrap();
+    let setup = runner.find("if let Some(setup) = self.setup").expect("the runner calls the suite's setup");
     let before = runner.find("memory_sample(self.id, \"before\"").unwrap();
+    assert!(prepare < setup && setup < before, "the setup runs after the baseline or reset and before the before reading");
     let teardown = runner.find("if let Some(teardown) = self.teardown").expect("the runner calls the suite's teardown");
     let done = runner.find("\"SUITE {} DONE passed={} failed={}").unwrap();
     let after = runner.find("memory_sample(self.id, \"after\"").unwrap();

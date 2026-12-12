@@ -349,6 +349,7 @@ static SUITE: Suite = suite(
         ),
     ],
 )
+.with_setup(prepare_busybox_scratch)
 .with_teardown(release_busybox_scratch);
 
 fn main() {
@@ -359,8 +360,8 @@ fn main() {
     // A later suite that reads the record published on the scratch (libc,
     // utilities) needs it mounted before the sequence records its baseline:
     // the reset then keeps the mount's contents when exec hands off to it.
-    // Otherwise the build mounts it at first use (`busybox_scratch`), after the
-    // baseline and the before reading, and the teardown unmounts it.
+    // Otherwise the suite's setup mounts it (`prepare_busybox_scratch`), after
+    // the baseline and before the before reading, and the teardown unmounts it.
     let consumed = breenix_suite::suite::sequence::read(SUITE.id)
         .is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index));
     if consumed && busybox_fixture().join("busybox.sh").is_file() {
@@ -1935,11 +1936,25 @@ fn busybox_mount() -> Result<(), String> {
     Ok(())
 }
 
-/// The scratch, mounted at its first use when `main` left it for the build.
-/// The unpack case runs in a forked child, so only that child's record is set;
-/// the mount itself is the kernel's, and the teardown reads it from there.
+/// The scratch, mounted by `main` or the suite's setup; a case mounts it at
+/// first use only when neither ran (a selected case's own run).
 fn busybox_scratch() -> Result<(), String> {
     BUSYBOX_SCRATCH.get_or_init(busybox_mount).clone()
+}
+
+/// The suite's setup: mount the scratch after the sequence baseline and before
+/// the before reading, in the suite's process, so each case inherits the
+/// record. The first BreenFS mount of a boot allocates state that outlives its
+/// unmount (two large blocks, 1,769,472 bytes, in R240 boot
+/// 20261212T025243Z-metal, where the unpack case mounted it and toolchain
+/// counted 468 pages; kept across an unmount and a mount in boot
+/// 20261212T015903Z-metal): mounted here, as `main` mounted it before the run,
+/// that state is in both readings. A failed mount is the unpack case's to
+/// report.
+fn prepare_busybox_scratch() {
+    if busybox_fixture().join("busybox.sh").is_file() {
+        let _ = busybox_scratch();
+    }
 }
 
 /// Whether a filesystem is mounted at `BUSYBOX_MOUNT`: its device differs from
@@ -1958,9 +1973,10 @@ fn busybox_scratch_mounted() -> bool {
 /// The build tree's cached pages and the mount's own state are this suite's
 /// fixture, not memory it retained: left mounted, they were held at the after
 /// reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945 pages,
-/// kernel heap live bytes 10.9 MB to 39.9 MB). The build mounted it after the
+/// kernel heap live bytes 10.9 MB to 39.9 MB). The setup mounted it after the
 /// sequence baseline (`main`), so the next suite's reset finds the mount point
-/// as the baseline recorded it. Mounting the same device again kept a mount
+/// as the baseline recorded it. Cases run in forked children, so whether the
+/// scratch is mounted is read from the filesystem. Mounting the same device again kept a mount
 /// whose state grew through the later suites (boot 20261212T015903Z-metal: the
 /// kernel heap's live bytes up 151 to 497 kB in each of processes, signals and
 /// time).
