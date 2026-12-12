@@ -173,3 +173,37 @@ fn a_read_only_mount_beside_the_writer_reads_its_fsynced_state() {
     drop(snapshot);
     assert_eq!(read(&fs, b"data"), b"changed bytes!!\n");
 }
+
+#[path = "../../../userspace/programs/src/breenfs_statfs_space.rs"]
+mod guest_space;
+
+/// DEV-357(3a): files-io's statfs cases compute f_bavail from the inputs the
+/// state row reports, by D10-1R's formula, and require equality. On this
+/// one-ROOT volume the unit guard binds once files are written, so main's
+/// block formula alone (free - reserve - charged) is not the reported count.
+#[test]
+fn the_state_row_reports_statfs_inputs() {
+    let device = journalled();
+    let fs = writer(&device, 199);
+    let check = |fs: &BreenFs<NoWait>, when: &str, binds: bool| {
+        let stats = fs.statfs().unwrap();
+        let mut text = String::new();
+        fs.report(Report::State, "root", &mut text).unwrap();
+        let space = guest_space::SpaceInputs::parse(guest_space::root_row(&text).unwrap()).unwrap();
+        assert!(space.single_root.is_some(), "{when}: one ROOT, so D10-1R applies: {text}");
+        assert_eq!((space.free, space.reserve), (stats.free_blocks, 4096), "{when}: {text}");
+        assert_eq!(space.available().unwrap(), stats.available_blocks, "{when}: {text}");
+        assert_eq!(stats.available_blocks < space.free - space.reserve - space.charged, binds,
+            "{when}: whether the unit guard binds: {text}");
+    };
+    check(&fs, "fresh mount", false);
+    let gone = file(&fs, b"gone", &[0xa5; 12288]);
+    file(&fs, b"kept", &[0x5a; 8192]);
+    check(&fs, "after two journalled fsyncs", true);
+    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: 0,
+        parent: fs.getattr(2).unwrap().attrs }).unwrap();
+    FileSystem::sync(fs.as_ref()).unwrap();
+    check(&fs, "after an unlink and sync", true);
+    let fs = remount(&device, fs, 200);
+    check(&fs, "after a clean remount", true);
+}

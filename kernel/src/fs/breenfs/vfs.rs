@@ -176,6 +176,23 @@ pub mod measurement {
         PRICING_READ_FAILURE.with(core::cell::Cell::get)
     }
     std::thread_local! {
+        static SERVICE_REFUSALS: core::cell::Cell<(usize, usize)> = const { core::cell::Cell::new((0, 0)) };
+    }
+    /// Of the publications on this thread that have a cleanup step to take,
+    /// the next `after` take it and the `count` after those do not, as a
+    /// step whose grant the volume's FREE cannot cover yet is refused
+    /// (DEV-357(3e)).
+    pub fn refuse_service_steps(after: usize, count: usize) {
+        SERVICE_REFUSALS.with(|cell| cell.set((after, count)));
+    }
+    pub(super) fn service_step_refused() -> bool {
+        SERVICE_REFUSALS.with(|cell| match cell.get() {
+            (0, 0) => false,
+            (0, count) => { cell.set((0, count - 1)); true }
+            (after, count) => { cell.set((after - 1, count)); false }
+        })
+    }
+    std::thread_local! {
         static SNAPSHOT_SYNC: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
     }
@@ -1653,6 +1670,12 @@ impl SharedLedger {
     }
     fn charged(&self) -> u64 {
         self.0.lock().charged()
+    }
+    /// statfs's ledger inputs from one lock hold, for the state row: G,
+    /// charged, and H when the volume holds one ROOT.
+    fn space_inputs(&self, contract: Option<SingleRoot>) -> (u64, u64, Option<u64>) {
+        let ledger = self.0.lock();
+        (ledger.global_reserve(), ledger.charged(), contract.map(|c| ledger.single_root_hold(c)))
     }
     fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation)
         -> Result<Grant, DeniedGrant> {
@@ -9571,6 +9594,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 reclaim = deferred_orphans_fit(frozen, files, bound);
             }
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
+            #[cfg(test)]
+            let trim_paths = trim_paths.filter(|_| !measurement::service_step_refused());
             if let Some(paths) = trim_paths {
                 if frozen.grants.try_reserve(1 + usize::from(frozen.reap) + usize::from(reclaim.is_some())).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
@@ -10711,11 +10736,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         self.foreground_lock()?.writable()?;
         if create {
             // The closed orphans owed at the request, in inode order, the
-            // first of them that may still be owed, and the live tree and
-            // free stock the last publication left while some were.
+            // first of them that may still be owed, the live tree and free
+            // stock the last publication left while some were, and how many
+            // publications in a row have left them as they were.
             let mut owed: Option<Vec<u64>> = None;
             let mut next = 0;
             let mut last_volume = None;
+            let mut unchanged = 0;
             loop {
                 #[cfg(test)] measurement::snapshot_syncing();
                 self.sync()?;
@@ -10743,10 +10770,20 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // the whole wait makes about one lookup per listed orphan
                 // and per publication, and reads no item. A publication that
                 // leaves the live tree and the free stock as they were made
-                // no progress, and on a quiet mount the next one would
-                // not either (the volume is at its floor): ENOSPC.
-                // Otherwise the request keeps waiting; it has no EAGAIN
-                // return.
+                // no progress, but one alone does not end the wait
+                // (DEV-357(3e)): the cleanup service steps only when FREE
+                // covers its grant, and a step's releases reach FREE only
+                // through the reuse quarantine, at the second checkpoint
+                // after the one that released them. A publication between
+                // can find the next step unfunded while the following one
+                // funds it. So the request ends with ENOSPC when the volume
+                // has stayed as it was for as many publications as that
+                // quarantine lasts: nothing the service released is still
+                // to arrive, and on a quiet mount no later publication
+                // would step either (the volume is at its floor). Space a
+                // reader's pin holds stays PENDING past that wait; it waits
+                // on the reader, not the service. Otherwise the request
+                // keeps waiting; it has no EAGAIN return.
                 if owed.is_none() {
                     let listed = state.files.owed_orphans();
                     owed = Some(state.observed(listed)?);
@@ -10754,8 +10791,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let list = owed.as_deref().unwrap_or_default();
                 while next < list.len() && !state.files.owes_orphan(list[next]) { next += 1; }
                 if next < list.len() {
+                    // Space::promote: a release at R reaches FREE at R + 2.
+                    const QUARANTINE: u32 = 2;
                     let volume = (state.files.root_pointer(), state.files.free_capacity());
-                    if last_volume == Some(volume) { return Err(Errno(ENOSPC)); }
+                    unchanged = if last_volume == Some(volume) { unchanged + 1 } else { 0 };
+                    if unchanged >= QUARANTINE {
+                        return Err(Errno(ENOSPC));
+                    }
                     last_volume = Some(volume);
                     drop(state);
                     continue;
@@ -11295,7 +11337,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Some((blocks, _)) => blocks,
                 None => &"unavailable",
             };
-            writeln!(
+            write!(
                 text,
                 "{} breenfs durable_generation={} dirty_bytes={} read_only={} last_scrub_generation={} last_scrub_errors={} free_blocks={} pending_blocks={} journal_unpublished={}",
                 name,
@@ -11308,6 +11350,25 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 pending_blocks,
                 u8::from(unpublished)
             )
+            .map_err(|_| Errno(ENOMEM))?;
+            // statfs's inputs (DEV-357(3a)): f_bavail is free - G - charged,
+            // and on a volume holding one ROOT (D10-1R) at most
+            // (units - H) * 4 - unspent, where unspent is charged less what
+            // the open transaction already took from free (live_free_blocks).
+            let contract = state.single_root(Operation::Allocate);
+            let (reserve, charged, hold) = state.reservations.space_inputs(contract);
+            write!(text, " reserve_blocks={} charged_blocks={}", reserve, charged)
+                .map_err(|_| Errno(ENOMEM))?;
+            match contract.zip(hold) {
+                Some((contract, hold)) => writeln!(
+                    text,
+                    " single_root=1 live_free_blocks={} free_units={} hold_units={}",
+                    contract.live.blocks,
+                    contract.live.units,
+                    hold
+                ),
+                None => writeln!(text, " single_root=0"),
+            }
             .map_err(|_| Errno(ENOMEM))?;
             if let Some(failure) = state.metadata_error {
                 writeln!(text, "metadata_cause={} metadata_node={}", failure.cause, failure.addr)

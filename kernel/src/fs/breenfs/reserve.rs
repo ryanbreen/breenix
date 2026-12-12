@@ -284,6 +284,11 @@ impl Ledger {
         self.outstanding
     }
 
+    /// The superblock's global reserve G, in blocks (design 2.8).
+    pub fn global_reserve(&self) -> u64 {
+        self.global_reserve
+    }
+
     // What admission charges: grants whose blocks free_blocks still counts.
     pub(super) fn charged(&self) -> u64 {
         self.outstanding - self.retired

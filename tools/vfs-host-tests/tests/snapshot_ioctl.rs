@@ -606,6 +606,45 @@ fn snapshot_on_a_quiet_mount_waits_through_trims() {
     }).join().unwrap();
 }
 
+// DEV-357(3e): a cleanup step's releases reach FREE through the reuse
+// quarantine, two checkpoints after the one that released them, so the
+// service can find a step unfunded at one publication and funded at the
+// next. A 48-extent file unlinked while open goes to the service (pricing
+// fails with ENOMEM). Its steps are refused for four publications, which
+// install as fences. The snapshot request's first sync
+// takes a step; its second finds the next step unfunded, as a FREE the
+// quarantine has not refilled yet does, and changes nothing. The request
+// waits, since that step's releases are PENDING and due, and creates the
+// snapshot with the file gone. Before the fix it returned ENOSPC there.
+#[test]
+fn snapshot_waits_while_the_quarantine_funds_the_next_cleanup_step() {
+    std::thread::spawn(|| {
+        measurement::refuse_pricing(Some(crate::breenfs::ops::Error::ENOMEM));
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let ino = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..48 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[7; 4096]).unwrap();
+        }
+        fs.sync().unwrap();
+        assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+        drop(node);
+        measurement::refuse_service_steps(0, 4);
+        for _ in 0..4 { fs.sync().unwrap(); }
+        measurement::refuse_service_steps(1, 1);
+        let dir = fs.open(2).unwrap();
+        let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        measurement::refuse_service_steps(0, 0);
+        let (held, orphans) = items_by_root(recorder.durable_shared(), ino);
+        assert_eq!(created, Ok(0), "the request after an unfunded step");
+        assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
+            "the file's items by ROOT {held:?}, ORPHAN items {orphans}");
+        fs.shutdown("snapshot-quarantine", u64::MAX).unwrap();
+    }).join().unwrap();
+}
+
 // #3572 review Major: one expensive orphan does not send the rest of its
 // batch to the bounded service. At U = R + 600 the 1,800-extent file's
 // one-commit deletion does not fit above R (the PR's probe refused its closed

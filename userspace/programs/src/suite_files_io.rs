@@ -12,6 +12,7 @@ use libbreenix::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub mod filesystem_root;
 pub mod root_expectations;
+mod breenfs_statfs_space;
 
 fn root_contract() -> Result<root_expectations::Expectations, String> {
     Ok(root_expectations::for_root(filesystem_root::declared()?))
@@ -2115,9 +2116,12 @@ fn descriptors_unlink_reclaim_breenfs() -> CaseResult {
     let index = marker.1.get();
     marker.1.set(index + 1);
     breenix_suite::suite::control::markers::sample_root(index, false);
-    sync_fd(marker.0.fd(), false)?;
+    // The unlink's publication. The marker's last change is already durable,
+    // so its fsync would join no generation since E3-8 (11.6); sync(2)
+    // publishes, as the host oracle (unlink_reclaim.rs) does (DEV-357(3b)).
+    sc(SYNC, 0, 0, 0, 0, "sync")?;
     let sample = breenix_suite::suite::control::markers::sample_root(index, true);
-    expect_errno(stat(&f.path, false), 2, "lookup after last close and fsync")?;
+    expect_errno(stat(&f.path, false), 2, "lookup after last close and sync")?;
     let after = RootMarker::non_allocated(sample)?;
     check(
         after.checked_sub(before).is_some_and(|gain| gain >= data_blocks),
@@ -4367,13 +4371,43 @@ fn fs_stats(path: Option<&str>, fd: Fd) -> Result<[u64; 15], String> {
     }
     Ok(words)
 }
-fn stats_fields(s: &[u64; 15]) -> CaseResult {
+// The BreenFS root's state-row inputs to statfs (DEV-357(3a)).
+fn root_space() -> Result<breenfs_statfs_space::SpaceInputs, String> {
+    let text = std::fs::read_to_string("/proc/breenix/filesystems").map_err(|e| e.to_string())?;
+    breenfs_statfs_space::SpaceInputs::parse(breenfs_statfs_space::root_row(&text)?)
+}
+// Read statfs between two equal state rows, so the reported inputs describe
+// the state statfs counted: a consistent snapshot of two interfaces, read as
+// a sequence lock is. The cleanup service and the frozen generation's install
+// may move the counters between calls; a changed row needs a fresh bracket,
+// with the bound of the ext2 allocator bracket in statfs-allocation. No
+// comparison is relaxed.
+fn bracketed<T>(mut read: impl FnMut() -> Result<T, String>)
+    -> Result<(T, breenfs_statfs_space::SpaceInputs), CaseError> {
+    let start = time::now_monotonic()?;
+    loop {
+        let before = root_space()?;
+        let value = read()?;
+        if root_space()? == before {
+            return Ok((value, before));
+        }
+        check(elapsed_ms(start)? < 3000, "BreenFS space did not settle for statfs comparison")?;
+        process::yield_now()?;
+    }
+}
+fn stats_fields(s: &[u64; 15], space: Option<&breenfs_statfs_space::SpaceInputs>) -> CaseResult {
     let expected = root_contract()?;
     if !expected.reuses_inode_numbers {
         check(s[0] == expected.statfs_magic && s[1] == 4096,
             "statfs did not report the declared root format and block size")?;
-        check(s[2] > 0 && s[3] <= s[2] && expected.available_blocks(s[3], s[2], 0) == Some(s[4]),
-            "invalid block capacity or available count after fsync")?;
+        let space = space.ok_or("BreenFS statfs read without its state-row inputs")?;
+        // D10-1R (DEV-250(2a)): the exact available count of the reported
+        // inputs, with the reserve of design 2.8.
+        let available = space.available()?;
+        check(s[2] > 0 && s[3] <= s[2] && space.free == s[3]
+            && space.reserve == expected.reserve_blocks(s[2]) && available == s[4],
+            &format!("statfs total {} free {} available {} differ from the D10-1R count {available} of {space:?}",
+                s[2], s[3], s[4]))?;
         check(expected.inode_capacity(s[5], s[6]), "invalid inode capacity")?;
         return check(s[7] != u64::MAX && s[7] >> 32 == 0 && s[8] == 255
             && s[9] == s[1] && s[10] == 0x20 && s[11..] == [0; 4],
@@ -4404,16 +4438,25 @@ fn stable_stats(a: &[u64; 15], b: &[u64; 15]) -> bool {
 }
 fn metadata_statfs() -> CaseResult {
     let f = Fixture::new(b"stats")?;
-    if !root_contract()?.reuses_inode_numbers { sync_fd(f.fd(), false)?; }
-    stats_fields(&fs_stats(Some(&f.path), BAD)?)
+    if !root_contract()?.reuses_inode_numbers {
+        sync_fd(f.fd(), false)?;
+        let (stats, space) = bracketed(|| fs_stats(Some(&f.path), BAD))?;
+        return stats_fields(&stats, Some(&space));
+    }
+    stats_fields(&fs_stats(Some(&f.path), BAD)?, None)
 }
 fn metadata_fstatfs() -> CaseResult {
     let f = Fixture::new(b"stats")?;
-    if !root_contract()?.reuses_inode_numbers { sync_fd(f.fd(), false)?; }
-    let by_path = fs_stats(Some(&f.path), BAD)?;
-    let by_fd = fs_stats(None, f.fd())?;
-    stats_fields(&by_fd)?;
-    stats_fields(&by_path)?;
+    let ((by_path, by_fd), space) = if !root_contract()?.reuses_inode_numbers {
+        sync_fd(f.fd(), false)?;
+        let ((by_path, by_fd), space) =
+            bracketed(|| Ok((fs_stats(Some(&f.path), BAD)?, fs_stats(None, f.fd())?)))?;
+        ((by_path, by_fd), Some(space))
+    } else {
+        ((fs_stats(Some(&f.path), BAD)?, fs_stats(None, f.fd())?), None)
+    };
+    stats_fields(&by_fd, space.as_ref())?;
+    stats_fields(&by_path, space.as_ref())?;
     check(
         stable_stats(&by_fd, &by_path),
         "fstatfs disagrees with statfs on the same filesystem",
@@ -4503,12 +4546,12 @@ fn metadata_statfs_allocation() -> CaseResult {
         let f = Fixture::new(b"")?;
         let marker = RootMarker::new()?;
         marker.free(f.fd())?;
-        let before = fs_stats(None, f.fd())?;
+        let (before, before_space) = bracketed(|| fs_stats(None, f.fd()))?;
         write_all(f.fd(), &[0x5a; 8192])?;
         let non_allocated = marker.reclaim(None)?;
-        let after = fs_stats(None, f.fd())?;
-        stats_fields(&before)?;
-        stats_fields(&after)?;
+        let (after, after_space) = bracketed(|| fs_stats(None, f.fd()))?;
+        stats_fields(&before, Some(&before_space))?;
+        stats_fields(&after, Some(&after_space))?;
         check(fstat(f.fd())?.st_blocks == root_contract()?.blocks(2, 0, 8)
             && stable_stats(&before, &after),
             "allocated file lost its blocks or changed filesystem capacity/identity")?;
@@ -4521,8 +4564,8 @@ fn metadata_statfs_allocation() -> CaseResult {
     let before = fs_stats(None, f.fd())?;
     write_all(f.fd(), &[0x5a; 8192])?;
     let after = fs_stats(None, f.fd())?;
-    stats_fields(&before)?;
-    stats_fields(&after)?;
+    stats_fields(&before, None)?;
+    stats_fields(&after, None)?;
     check(
         fstat(f.fd())?.st_blocks >= 16 && stable_stats(&before, &after),
         "allocated file lost its blocks or changed filesystem capacity/identity",

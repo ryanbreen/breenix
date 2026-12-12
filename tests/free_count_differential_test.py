@@ -27,8 +27,12 @@ class FreeCountDifferential(unittest.TestCase):
         for case in ('descriptors/unlink-reclaim', 'metadata/ftruncate-large', 'metadata/ftruncate-large-open'):
             self.assertIn(case, marker)
         unlink = source.split('fn descriptors_unlink_reclaim_breenfs()', 1)[1].split('\nfn descriptors_unlink_reclaim()', 1)[0]
-        self.assertLess(unlink.index('markers::sample_root(index, false)'), unlink.index('sync_fd(marker.0.fd(), false)?;'))
-        self.assertLess(unlink.index('sync_fd(marker.0.fd(), false)?;'), unlink.index('markers::sample_root(index, true)'))
+        # DEV-357(3b): the unlink publishes with sync(2); the marker's fsync
+        # of a clean file joins no generation since E3-8.
+        publish = 'sc(SYNC, 0, 0, 0, 0, "sync")?;'
+        self.assertLess(unlink.index('markers::sample_root(index, false)'), unlink.index(publish))
+        self.assertLess(unlink.index(publish), unlink.index('markers::sample_root(index, true)'))
+        self.assertNotIn('sync_fd(marker.0.fd(), false)?;', unlink)
         report = function('kernel/src/fs/breenfs/vfs.rs', 'fn report(\n')
         self.assertIn('free_blocks={} pending_blocks={}', report)
 

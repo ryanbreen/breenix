@@ -231,6 +231,16 @@ pub(crate) fn etxtbsy_refusals() -> u64 {
     ETXTBSY_REFUSALS.load(Ordering::Relaxed)
 }
 
+/// Cache pages a read copied that it did not fill itself (`read_hits` in
+/// `/proc/breenix/pagecache`): the page cache's counterpart of the buffer
+/// cache's `hits` row in `/proc/block/cache` (DEV-357(3c)).
+static READ_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// The `read_hits` count of `/proc/breenix/pagecache`.
+pub(crate) fn read_hits() -> u64 {
+    READ_HITS.load(Ordering::Relaxed)
+}
+
 /// Fill batches population ran (`fills` in `/proc/breenix/pagecache`).
 static FILLS: AtomicU64 = AtomicU64::new(0);
 /// Pages fills reported Data or Hole (`fill_pages`).
@@ -4359,6 +4369,7 @@ fn copy_cached<T: ReadTarget + ?Sized>(
     let mut trigger = None;
     let mut blocked = false;
     let mut index = from;
+    let mut hits = 0;
     target.begin();
     while index < last {
         let start = offset.max(index * PAGE_SIZE);
@@ -4379,6 +4390,7 @@ fn copy_cached<T: ReadTarget + ?Sized>(
             unsafe { target.put(at, page.ptr().add((start % PAGE_SIZE) as usize), count) };
             if !fresh.is_some_and(|(low, high)| low <= index && index < high) {
                 mark_referenced(page.frame);
+                hits += 1;
             }
             if trigger.is_none() && page.has(PG_READAHEAD) {
                 trigger = Some(index);
@@ -4392,6 +4404,9 @@ fn copy_cached<T: ReadTarget + ?Sized>(
         index += 1;
     }
     target.end();
+    if hits != 0 {
+        READ_HITS.fetch_add(hits, Ordering::Relaxed);
+    }
     (index, trigger, blocked)
 }
 
