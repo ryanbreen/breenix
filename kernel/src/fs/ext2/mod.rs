@@ -9,6 +9,8 @@ pub mod lock_race;
 #[cfg(feature = "fs_fault_inject")]
 mod fault;
 mod orphan_cache;
+mod mapped_service;
+use mapped_service::service_mapped_writeback;
 pub mod block_group;
 pub mod create_node;
 pub mod dir;
@@ -2318,23 +2320,6 @@ pub fn home_mount_id() -> Option<usize> {
 /// set-user-ID, and set-group-ID when group execute makes it one.
 fn content_privilege(mode: u16) -> u16 {
     0o4000 | if mode & 0o0010 != 0 { 0o2000 } else { 0 }
-}
-
-/// Select bounded pinned identities, then leave the namespace for data I/O.
-fn service_mapped_writeback(slot: &'static MountSlot) -> Result<bool, &'static str> {
-    let handles = {
-        let guard = fs_write_raw(slot)?;
-        match guard.as_ref() {
-            Some(fs) => fs.mapped_writeback_handles()?,
-            None => return Ok(false),
-        }
-    };
-    let mut budget = crate::memory::file_map::EVICT_BUDGET;
-    let mut more = false;
-    for handle in &handles {
-        more |= handle.object.map.service_writeback(handle, &mut budget)?;
-    }
-    Ok(more)
 }
 
 impl Ext2Fs {
