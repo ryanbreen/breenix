@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -17,7 +18,11 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-UpgradeSuite = runpy.run_path(str(Path(__file__).with_name('upgrade_suite.py')))['UpgradeSuite']
+_upgrade = runpy.run_path(str(Path(__file__).with_name('upgrade_suite.py')))
+UpgradeSuite = _upgrade['UpgradeSuite']
+INSTALLER_TESTS = _upgrade['INSTALLER_TESTS']
+installer_test_archive = _upgrade['installer_test_archive']
+installer_test_build = _upgrade['installer_test_build']
 
 
 def probe_upgrade(machine, probe, site, host, generation, fingerprint):
@@ -334,30 +339,19 @@ class QemuUpgrade(UpgradeSuite):
         No guest boot or remote metal host is involved.
         """
         if 'generationProof' in self.results: return
-        files = ('userspace/programs/src/persistent_install.rs', 'libs/libbreenix/src/layout.rs',
-                 'libs/libbreenix/src/layout.tsv', 'kernel/src/fs/ext2/generation.rs',
-                 'scripts/metal/efi-stub/src/slot_transaction.rs')
-        guard = ('userspace/programs/src/persistent_install/local.rs', 'libs/libbreenix/src/crypto/sha256.rs')
-        if subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', self.args.sha + ':' + guard[0]],
-                          capture_output=True).returncode == 0:
-            files += guard
-        tests = (
-            ('interruption_enospc_and_io_error_at_each_operation_keep_current_bootable', ('enospc', 'io', 'interruption')),
-            ('promotion_and_rollback_recover_paired_trees_byte_for_byte', ('paired-rollback',)),
-            ('reclamation_retains_recovered_slots_and_shared_data_after_each_failure', ('reclamation',)),
-            ('reclamation_preserves_directory_aliases_and_reclaims_plain_scratch', ('directory-aliases',)))
         with tempfile.TemporaryDirectory(prefix='vm-upgrade-tests-') as scratch:
             base = Path(scratch)
-            for name in files:
-                output = base / name
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'show', self.args.sha + ':' + name]))
+            archive = base / 'source.tar'
+            subprocess.run(installer_test_archive(ROOT, self.args.sha, archive), check=True)
+            subprocess.run(['tar', '-xf', archive, '-C', base], check=True)
             # One container compiles once and executes each named case once.
-            program = ['set -eu', 'rustc --edition=2021 --test /src/' + files[0] + ' -o /tmp/installer-tests 2>/src/compile.log',
-                       'test ! -s /src/compile.log']
-            for index, (test, _) in enumerate(tests):
-                prefix = 'unshare --mount --propagation private -- ' if index == 3 else ''
-                program.append('set +e; ' + prefix + '/tmp/installer-tests --exact tests::' + test +
+            program = ['set -eu']
+            program.extend(shlex.join(command) + ' 2>>/src/compile.log'
+                           for command in installer_test_build('/src', 'rustc'))
+            program.append('test ! -s /src/compile.log')
+            for index, (test, names) in enumerate(INSTALLER_TESTS):
+                prefix = 'unshare --mount --propagation private -- ' if names == ('directory-aliases',) else ''
+                program.append('set +e; nice -n 15 ' + prefix + '/src/installer-tests --exact tests::' + test +
                                ' --nocapture >/src/test-' + str(index) + '.log 2>&1; '
                                'echo $? >/src/test-' + str(index) + '.status; set -e')
             result = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--cap-add=SYS_ADMIN',
@@ -368,7 +362,7 @@ class QemuUpgrade(UpgradeSuite):
                 compile_log = (base / 'compile.log').read_text() if (base / 'compile.log').exists() else ''
                 raise ValueError('local installer harness did not compile cleanly: ' + compile_log + result.stderr)
             proof = {}
-            for index, (_, names) in enumerate(tests):
+            for index, (_, names) in enumerate(INSTALLER_TESTS):
                 output = (base / ('test-' + str(index) + '.log')).read_text()
                 receipt = dict(exit=int((base / ('test-' + str(index) + '.status')).read_text()),
                                executed='1 passed' in output, stdout=output, stderr='', commit=self.args.sha)

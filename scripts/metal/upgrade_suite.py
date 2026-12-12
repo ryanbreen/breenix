@@ -9,6 +9,33 @@ import tempfile
 import time
 
 
+INSTALLER_TESTS = (
+    ('interruption_enospc_and_io_error_at_each_operation_keep_current_bootable', ('enospc', 'io', 'interruption')),
+    ('promotion_and_rollback_recover_paired_trees_byte_for_byte', ('paired-rollback',)),
+    ('reclamation_retains_recovered_slots_and_shared_data_after_each_failure', ('reclamation',)),
+    ('reclamation_preserves_directory_aliases_and_reclaims_plain_scratch', ('directory-aliases',)),
+)
+
+
+def installer_test_archive(repo, sha, output):
+    # Keep module directories and symlink targets at their repository paths.
+    return ['git', '-C', str(repo), 'archive', '--format=tar', '-o', str(output), sha, '--',
+            'userspace/programs/src', 'libs/libbreenix/src', 'kernel/src', 'scripts/metal/efi-stub/src']
+
+
+def installer_test_build(source, rustc):
+    source = Path(source)
+    compiler = ['nice', '-n', '15', rustc, '--edition=2021', '-Dwarnings']
+    library = str(source / 'libmetal_efi.rlib')
+    return (
+        compiler + ['--crate-name', 'metal_efi', '--crate-type', 'rlib',
+                    str(source / 'scripts/metal/efi-stub/src/lib.rs'), '-o', library],
+        compiler + ['--test', '--extern', 'metal_efi=' + library,
+                    str(source / 'userspace/programs/src/persistent_install.rs'),
+                    '-o', str(source / 'installer-tests')],
+    )
+
+
 class UpgradeSuite:
     def __init__(self, args, host):
         self.args, self.host = args, host
@@ -166,10 +193,6 @@ class UpgradeSuite:
     def generation_proofs(self):
         """Compile and execute production installer fault cases on the boot host's build container."""
         if 'generationProof' in self.results: return
-        files = ('userspace/programs/src/persistent_install.rs', 'libs/libbreenix/src/layout.rs',
-                 'libs/libbreenix/src/layout.tsv', 'kernel/src/fs/ext2/generation.rs',
-                 'scripts/metal/efi-stub/src/slot_transaction.rs')
-        guard = ('userspace/programs/src/persistent_install/local.rs', 'libs/libbreenix/src/crypto/sha256.rs')
         base = self.env['BUILD_ROOT'] + '/upgrade-cases-' + self.anchor
         call = lambda *cmd, **kw: self.runner['in_build'](self.env, *cmd, capture_output=True, text=True, **kw)
         proof = {}
@@ -178,25 +201,18 @@ class UpgradeSuite:
             made = call('mkdir', base)
             if made.returncode: raise ValueError('private generation test directory already exists')
             owned = True
-            if call('git', '-C', self.env['BUILD_REPO'], 'cat-file', '-e', self.args.sha + ':' + guard[0]).returncode == 0:
-                files += guard
-            for name in files:
-                value = call('git', '-C', self.env['BUILD_REPO'], 'show', self.args.sha + ':' + name)
-                if value.returncode: raise ValueError('cannot read exact-head installer source')
-                call('mkdir', '-p', str(Path(base + '/' + name).parent), check=True)
-                call('tee', base + '/' + name, stdin=None, input=value.stdout, check=True)
+            archive = base + '/source.tar'
+            call(*installer_test_archive(self.env['BUILD_REPO'], self.args.sha, archive), check=True)
+            call('tar', '-xf', archive, '-C', base, check=True)
             compiler = call('python3', '-c', 'from pathlib import Path;print(Path.home()/".cargo/bin/rustc")', check=True).stdout.strip()
-            built = call('env', 'CARGO_BUILD_JOBS=4', compiler, '--edition=2021', '--test',
-                         base + '/' + files[0], '-o', base + '/installer-tests')
-            if built.returncode or re.search(r'(?m)^(warning|error)', built.stderr):
-                raise ValueError('installer host harness did not compile cleanly: ' + built.stderr)
-            for test, names in (
-                ('interruption_enospc_and_io_error_at_each_operation_keep_current_bootable', ('enospc', 'io', 'interruption')),
-                ('promotion_and_rollback_recover_paired_trees_byte_for_byte', ('paired-rollback',)),
-                ('reclamation_retains_recovered_slots_and_shared_data_after_each_failure', ('reclamation',)),
-                ('reclamation_preserves_directory_aliases_and_reclaims_plain_scratch', ('directory-aliases',))):
+            for command in installer_test_build(base, compiler):
+                built = call(*command)
+                if built.returncode or built.stderr:
+                    raise ValueError('installer host harness did not compile cleanly: ' + built.stderr)
+            for test, names in INSTALLER_TESTS:
                 namespace = ['unshare', '--mount', '--propagation', 'private', '--'] if names == ('directory-aliases',) else []
-                result = call(*namespace, base + '/installer-tests', '--exact', 'tests::' + test, '--nocapture')
+                result = call('nice', '-n', '15', *namespace, base + '/installer-tests',
+                              '--exact', 'tests::' + test, '--nocapture')
                 receipt = dict(exit=result.returncode, executed='1 passed' in result.stdout,
                                stdout=result.stdout, stderr=result.stderr, commit=self.args.sha)
                 for name in names: proof[name] = receipt

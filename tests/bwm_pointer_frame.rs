@@ -8,10 +8,11 @@ fn pointer_frames_survive_read_boundaries_and_account_for_every_source() {
     let source = include_str!("../userspace/programs/src/bwm/input.rs");
     let stream = source.split_once("pub(super) struct Stream").unwrap().1
         .split_once("pub(super) fn send_repeat").unwrap().0;
-    let context = source.split_once("static SOURCE:").unwrap().1
+    let accounting = include_str!("../userspace/programs/src/bwm/input_source.rs");
+    let context = accounting.split_once("static SOURCE:").unwrap().1
         .split_once("// Published only").unwrap().0;
-    let begin_finish = source.split_once("pub(super) fn begin(").unwrap().1
-        .split_once("fn losses(").unwrap().0;
+    let begin_finish = accounting.split_once("pub(super) fn begin(").unwrap().1
+        .split_once("/// Account for a device repeat").unwrap().0;
     let send = source.split_once("pub(super) fn send_id(").unwrap().1
         .split_once("pub(super) fn send_keys(").unwrap().0;
     let keys = include_str!("../userspace/programs/src/bwm/input_keys.rs");

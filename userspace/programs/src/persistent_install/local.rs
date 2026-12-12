@@ -223,6 +223,7 @@ impl LocalFiles {
         Ok(Self { paths, archived })
     }
 
+    #[cfg(target_os = "breenix")]
     pub(crate) fn is_empty(&self) -> bool {
         self.paths.is_empty() && !self.archived
     }
