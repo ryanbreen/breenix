@@ -82,6 +82,8 @@ use alloc::vec::Vec;
 use super::vma_index::{VmaId, VmaIndex};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
+#[path = "file_map_retire.rs"]
+mod file_map_retire;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
     structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB},
@@ -2506,14 +2508,6 @@ impl MapState {
         }
     }
 
-    fn refresh(&self, inner: &MapInner) {
-        self.state.resident.store(
-            !inner.pages.is_empty() || !inner.poisoned.is_empty(),
-            Ordering::Release,
-        );
-        self.state.dirty.store(inner.pages.any_dirty(), Ordering::Release);
-    }
-
     pub(crate) fn nonempty(&self) -> bool {
         let inner = self.state.inner.lock();
         !inner.pages.is_empty()
@@ -3080,28 +3074,6 @@ impl MapState {
 
     pub(crate) fn eviction_pending(&self) -> bool {
         self.state.eviction_pending.load(Ordering::Acquire)
-    }
-
-    /// An unlinked inode with no external handle has no reader or writer left.
-    /// Retire its cache independently of disk detachment, including dirty pages
-    /// whose contents no observer can recover. The caller holds the mount write
-    /// guard and has established that the orphan has no external handles.
-    pub(crate) fn discard_unobserved(&self, budget: &mut usize) -> bool {
-        let mut inner = self.state.inner.lock();
-        if !inner.bindings.is_empty() { return true; }
-        let mut count = inner.pages.len().min(*budget);
-        *budget -= count;
-        inner.pages.retain(|_, _| {
-            let keep = count == 0;
-            count = count.saturating_sub(1);
-            keep
-        });
-        if inner.pages.is_empty() {
-            inner.poisoned = PageVec::new();
-            inner.holes = PageVec::new();
-        }
-        self.refresh(&inner);
-        !inner.pages.is_empty()
     }
 
     /// Retire cache pages no binding covers. The filesystem write guard
