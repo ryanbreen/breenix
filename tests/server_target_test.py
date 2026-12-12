@@ -682,8 +682,10 @@ class ServerTarget(unittest.TestCase):
                 def run_case(self, name, serial): calls.append(('probe-case', name))
                 def cleanup(self): pass
             class Operator:
-                def __init__(self, probe, console, own, uid, password, keys):
+                def __init__(self, probe, console, own, uid, password, keys, console_for):
                     calls.append(('operator', uid, password, keys))
+                    # The password-rule account's console comes from the same leased machine.
+                    calls.append(('rule-console', console_for('fixture-rule', 'rule-password').logout()))
                 def run_case(self, name): calls.append(('case', name))
                 def cleanup(self): pass
             argv = ['server-suite', '--target', 'qemu', '--run-dir', str(run),
@@ -694,6 +696,7 @@ class ServerTarget(unittest.TestCase):
                  patch.object(HOST['subprocess'], 'run', return_value=reply()):
                 self.assertEqual(HOST['main'](), 0)
             self.assertIn(('console', site['OPERATOR_USER'], site['OPERATOR_PASSWORD']), calls)
+            self.assertIn(('console', 'fixture-rule', 'rule-password'), calls)
             self.assertIn(('probe', site['SERVER_SSH_HOST'], site['OPERATOR_USER'], site['SERVER_SSH_PORT']), calls)
             self.assertIn(('operator', int(site['OPERATOR_UID']), site['OPERATOR_PASSWORD'],
                            '\n'.join(site['operatorKeys'])), calls)
