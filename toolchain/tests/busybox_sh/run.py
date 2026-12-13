@@ -121,12 +121,19 @@ def mac_fixture(directory, arch="x86_64"):
     libc_target = {"x86_64": "x86_64-breenix-c", "aarch64": "aarch64-breenix"}[arch]
     shutil.copy2(ROOT / f"libs/libbreenix-libc/target/{libc_target}/release/libc.a",
                  bundle / "lib/libc.a")
-    return fixture, mac_environment(), expected
+    return fixture, mac_environment(directory), expected
 
 
-def mac_environment():
+def mac_environment(directory):
+    # The phase driver clears the environment for Kbuild, so the native
+    # compiler must receive the SDK through its arguments.
+    sdk_path = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
+    sdk = directory / "macos-sdk"
+    if not sdk.is_symlink():
+        sdk.symlink_to(sdk_path, target_is_directory=True)
+    clang = Path(os.environ["BREENIX_TOOLCHAIN_CLANG"]).with_name("clang")
     return {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
-            "HOSTCC": str(Path(os.environ["BREENIX_TOOLCHAIN_CLANG"]).with_name("clang")),
+            "HOSTCC": f"{clang} -isysroot {sdk}",
             "BUSYBOX_JOBS": "8"}
 
 
@@ -206,7 +213,7 @@ def compare_object_group_chain(directory, arch):
     fixture = directory / "fixture"
     output = directory / "build"
     baseline = directory / "configured"
-    env = mac_environment()
+    env = mac_environment(directory)
     source = output / "busybox-1.37.0"
     boundaries = {
         "x86_64": {"libbb": (32, 64, 96, 128), "applets": (32, 64, 79, 94)},

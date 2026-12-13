@@ -20,11 +20,7 @@ def read_json(path):
         raise ValueError(f'{path}: {error}') from error
 
 
-def verify(fixture, arch="x86_64"):
-    key = "BREENIX_K6_FIXTURE" if arch == "x86_64" else "BREENIX_K6_AARCH64_FIXTURE"
-    if not fixture.is_dir():
-        raise ValueError('retained fixture directory is missing')
-
+def fixture_records(arch):
     k5 = read_json(K5 / f'{arch}.json')
     k6 = read_json(K6 / f'{arch}.json')
     expectations = 'expect.json' if arch == 'x86_64' else f'expect-{arch}.json'
@@ -44,7 +40,15 @@ def verify(fixture, arch="x86_64"):
             raise ValueError(f'{name}: conflicting SHA-256 pins in the build records')
     if len(pins) != 89:
         raise ValueError(f'expected 89 distinct pinned files, found {len(pins)}')
+    return pins, links
 
+
+def verify(fixture, arch="x86_64"):
+    key = "BREENIX_K6_FIXTURE" if arch == "x86_64" else "BREENIX_K6_AARCH64_FIXTURE"
+    if not fixture.is_dir():
+        raise ValueError('retained fixture directory is missing')
+
+    pins, links = fixture_records(arch)
     for name, expected in pins.items():
         actual = sha256(fixture / name)
         if actual != expected:

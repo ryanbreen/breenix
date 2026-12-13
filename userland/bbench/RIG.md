@@ -172,6 +172,23 @@ the image once with a cloud-init seed. It creates the `bench` account, installs
 off the apt timers and cloud-init. The rig leaves the kernel as shipped: Linux is a
 black box that we boot, run and time.
 
+### Linux host check
+
+The host check `toolchain/tests/bcc/linux_dev.py` needs a native Linux executor.
+On the Mac, it reads the receipt that this rig command writes for the current
+commit into `target/host-checks/toolchain-port/linux-dev.json`:
+
+```sh
+~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- \
+    scripts/bench-qemu-arm64.sh linux-host-check
+```
+
+Run it in the checkout whose host checks it serves, after the commit and
+after `fetch-linux` and `provision-linux`. The command boots a copy of the
+provisioned pinned guest, runs the bcc Linux corpus there from a `git archive` of
+the commit, and records the guest's output with the commit and image digest. A
+receipt for another commit, image or a partial corpus fails the host check.
+
 ## Running
 
 ```sh

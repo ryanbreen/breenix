@@ -9,16 +9,32 @@ use syn::{visit::{self,Visit},Expr,ExprCall,ExprMethodCall,ItemFn,ImplItemFn,Ite
 /// holds its one upload function to that path. B40 additionally permits reset recovery,
 /// reached only by gpu_here after the existing context reports RESET.
 const EXCEPTIONS: &[(&str, &str, &str)] = &[("libs/libbreenix/src/suite_stage.rs", "upload_fixture", "B36/B40")];
+const SUITE_INTENT: &str = "libs/libbreenix/src/suite_intent.rs";
 
 #[derive(Default)]
-struct Uploads { bgl:bool, texture:bool, permitted:bool, exception:Option<&'static str>, excepted:bool, used:usize, probe_artifacts: bool, aliases:HashSet<String>, violations:Vec<String> }
+struct Uploads { bgl:bool, texture:bool, permitted:bool, exception:Option<&'static str>, excepted:bool, used:usize, probe_artifacts: bool, suite_intent: bool, callback_calls: Option<usize>, aliases:HashSet<String>, violations:Vec<String> }
 impl Uploads {
     fn function(&mut self,name:&str,signature:&syn::Signature,body:&syn::Block){
         let (old,old_excepted)=(self.permitted,self.excepted);
         let typed=|wanted:&str|signature.inputs.iter().any(|arg|matches!(arg,syn::FnArg::Typed(t) if matches!(&*t.ty,syn::Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident==wanted))));
         self.permitted=self.bgl && ((self.texture && name=="from_decoded" && typed("Decoded")) || (name=="fixture_upload" && typed("DeclaredFixture")) || (name=="geometry_upload" && typed("CrossingTable")));
         self.excepted=self.exception==Some(name);
-        visit::visit_block(self,body);self.permitted=old;self.excepted=old_excepted;
+        // These two functions call the evidence publisher passed by suite::run.
+        // Its only uses in each body must be direct, zero-argument calls.
+        let callback = self.suite_intent && match name {
+            "hold_page" => has_upload_callback(signature, "FnOnce"),
+            "show" => has_upload_callback(signature, "FnMut"),
+            _ => false,
+        };
+        let outer_calls = std::mem::replace(&mut self.callback_calls, callback.then_some(0));
+        visit::visit_block(self,body);
+        if let Some(calls) = std::mem::replace(&mut self.callback_calls, outer_calls) {
+            use quote::ToTokens;
+            if calls != upload_identifiers(body.to_token_stream()) {
+                self.violations.push(format!("{name}: evidence callback must only be called directly"));
+            }
+        }
+        self.permitted=old;self.excepted=old_excepted;
     }
     fn upload(&mut self,name:&str){
         if !matches!(name,"upload"|"upload_raw") || self.permitted {return;}
@@ -27,6 +43,25 @@ impl Uploads {
 
     }
 }
+fn has_upload_callback(signature: &syn::Signature, bound: &str) -> bool {
+    signature.inputs.iter().any(|arg| matches!(arg, syn::FnArg::Typed(arg)
+        if matches!(&*arg.pat, syn::Pat::Ident(id) if id.ident == "upload" && id.subpat.is_none())
+        && matches!(&*arg.ty, syn::Type::ImplTrait(ty) if ty.bounds.len() == 1
+            && matches!(&ty.bounds[0], syn::TypeParamBound::Trait(trait_bound)
+                if trait_bound.path.segments.len() == 1 && trait_bound.path.segments[0].ident == bound
+                && matches!(&trait_bound.path.segments[0].arguments,
+                    syn::PathArguments::Parenthesized(args) if args.inputs.is_empty()
+                    && matches!(args.output, syn::ReturnType::Default))))))
+}
+
+fn upload_identifiers(tokens: proc_macro2::TokenStream) -> usize {
+    tokens.into_iter().map(|token| match token {
+        proc_macro2::TokenTree::Ident(id) => usize::from(id == "upload"),
+        proc_macro2::TokenTree::Group(group) => upload_identifiers(group.stream()),
+        _ => 0,
+    }).sum()
+}
+
 impl<'ast> Visit<'ast> for Uploads {
     fn visit_item_impl(&mut self,item:&'ast ItemImpl){
         let old=self.texture;self.texture=matches!(&*item.self_ty,syn::Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="Texture"));
@@ -53,7 +88,10 @@ impl<'ast> Visit<'ast> for Uploads {
             let name=last.ident.to_string();
             let artifact_transfer = self.probe_artifacts && p.qself.is_none() && p.path.segments.len() == 2
                 && p.path.segments[0].ident == "gt710_artifacts" && name == "upload";
-            if !artifact_transfer {
+            if let Some(calls) = self.callback_calls.as_mut().filter(|_| name == "upload"
+                && p.qself.is_none() && p.path.is_ident("upload") && e.args.is_empty()) {
+                *calls += 1;
+            } else if !artifact_transfer {
                 if self.aliases.contains(&name){self.upload("upload");}else{self.upload(&name);}
             }
             if name.starts_with("syscall") && !self.bgl && e.args.iter().any(|a|match a {
@@ -66,14 +104,14 @@ impl<'ast> Visit<'ast> for Uploads {
 }
 fn refuse(source:&str,bgl:bool)->Vec<String>{refuse_except(source,bgl,None)}
 fn refuse_except(source:&str,bgl:bool,exception:Option<&'static str>)->Vec<String>{
-    upload_violations(source, bgl, exception, false)
+    upload_violations(source, bgl, exception, false, false)
 }
-fn upload_violations(source:&str,bgl:bool,exception:Option<&'static str>,probe_artifacts:bool)->Vec<String>{
+fn upload_violations(source:&str,bgl:bool,exception:Option<&'static str>,probe_artifacts:bool,suite_intent:bool)->Vec<String>{
     fn aliases(tree:&UseTree,out:&mut HashSet<String>){match tree{
         UseTree::Path(p)=>aliases(&p.tree,out),UseTree::Group(g)=>for t in &g.items{aliases(t,out)},
         UseTree::Rename(r) if matches!(r.ident.to_string().as_str(),"upload"|"upload_raw")=>{out.insert(r.rename.to_string());},_=>{}
     }}
-    let ast=syn::parse_file(source).expect("owned Rust source must parse");let mut v=Uploads{bgl,exception,probe_artifacts,..Uploads::default()};
+    let ast=syn::parse_file(source).expect("owned Rust source must parse");let mut v=Uploads{bgl,exception,probe_artifacts,suite_intent,..Uploads::default()};
     struct Imports<'a>(&'a mut HashSet<String>);impl<'ast> Visit<'ast> for Imports<'_>{fn visit_item_use(&mut self,u:&'ast syn::ItemUse){aliases(&u.tree,self.0);}}
     Imports(&mut v.aliases).visit_file(&ast);v.visit_file(&ast);v.violations
 }
@@ -95,8 +133,16 @@ fn planted_raw_pixel_library_and_renamed_upload_are_refused(){
     assert!(!refuse_except("impl Gpu {fn show(&mut self) {gpu::upload(f);gpu::upload(g);}}",false,Some("show")).is_empty());
     assert!(!refuse_except("fn present() {gpu::upload(f);}",false,Some("show")).is_empty());
     let report = "fn present() { gt710_artifacts::upload(); gpu::upload(f); }";
-    assert_eq!(upload_violations(report, false, None, true).len(), 1);
-    assert_eq!(upload_violations(report, false, None, false).len(), 2);
+    assert_eq!(upload_violations(report, false, None, true, false).len(), 1);
+    assert_eq!(upload_violations(report, false, None, false, false).len(), 2);
+}
+
+#[test]
+fn intent_callback_keeps_real_uploads_forbidden() {
+    let scan = |source| upload_violations(source, false, None, false, true);
+    assert!(scan("fn show(mut upload: impl FnMut()) { upload(); }").is_empty());
+    assert!(!scan("fn show(mut upload: impl FnMut()) { upload(); gpu::upload(pixels); }").is_empty());
+    assert!(!scan("fn show(mut upload: impl FnMut()) { let upload = gpu::upload; upload(); }").is_empty());
 }
 /// The stage's upload function is reached only as a failing case's failure artifacts:
 /// `upload_fixture` is called only by `artifacts`, and `artifacts` only by `record`, inside a
@@ -261,7 +307,7 @@ fn production_dependencies_and_upload_sites_are_gpu_only(){
             if relative.contains("_test") || relative.ends_with("/gpu_exec_probe.rs") || relative.ends_with("/gpu_fault_acceptance.rs"){continue;}
             // probe emits C1 and display evidence through the HTTP artifact producer.
             let probe_artifacts = relative == "userspace/programs/src/probe.rs";
-            for reason in upload_violations(&source,krate=="libs/bgl",None,probe_artifacts) {bad.push(format!("{relative}: {reason}"));}
+            for reason in upload_violations(&source,krate=="libs/bgl",None,probe_artifacts,false) {bad.push(format!("{relative}: {reason}"));}
         }
     }
     // libbreenix's suite runner, its stage included, calls BGL's upload only at a listed
@@ -273,10 +319,10 @@ fn production_dependencies_and_upload_sites_are_gpu_only(){
         if relative=="libs/libbreenix/src/gpu.rs" || relative.starts_with("libs/libbreenix/src/gpu/") {continue;}
         let exception=EXCEPTIONS.iter().find(|(file,_,_)|*file==relative).map(|(_,function,_)|*function);
         let source = fs::read_to_string(&path).unwrap();
-        if relative != "libs/libbreenix/src/suite_intent.rs" && source.contains("from_judged_record") {
+        if relative != SUITE_INTENT && source.contains("from_judged_record") {
             bad.push(format!("{relative}: suite-only judged picture decoder"));
         }
-        for reason in refuse_except(&source,false,exception) {bad.push(format!("{relative}: {reason}"));}
+        for reason in upload_violations(&source,false,exception,false,relative==SUITE_INTENT) {bad.push(format!("{relative}: {reason}"));}
     }
     assert!(bad.is_empty(),"gpu-raster enforcement; gpu-apps/gpu-display consumers still require migration:\n{}",bad.join("\n"));
 }

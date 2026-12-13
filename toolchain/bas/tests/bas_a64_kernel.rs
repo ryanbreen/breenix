@@ -98,7 +98,7 @@ local:
             b"external".as_slice(),
             SHN_UNDEF,
             16,
-            12,
+            16,
         ),
         (
             syscall,
@@ -130,7 +130,9 @@ local:
         let symbol = symbols.get(relocation.symbol as usize).unwrap();
         assert_eq!((symbol.name, symbol.section), (symbol_name, symbol_section));
 
-        // AAELF64 2025Q1 §5.6.5: the pool and its alignment padding are data.
+        // AAELF64 2025Q1 §5.6.5: $d starts a sequence of data items, here the
+        // literal pool. Its alignment padding stays in the preceding range, as
+        // in the pinned Clang's objects.
         let mappings: Vec<_> = (1..symbols.len())
             .map(|index| symbols.get(index).unwrap())
             .filter(|symbol| symbol.section as usize == section && symbol.name.starts_with(b"$"))

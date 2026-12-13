@@ -8,6 +8,7 @@ Each run writes one schema-v1 series per system.
 
   rig.py fetch-linux                  download and verify the pinned image, make the raw disk
   rig.py provision-linux              first boot: account, compiler, rustup toolchain
+  rig.py linux-host-check             run the bcc Linux corpus in the pinned ARM64 guest
   rig.py build-breenix                build the Breenix inputs at HEAD and stamp their commit
   rig.py run --run ID [--count N] [--cases a,b] [--paired [--round-size N] [--warmup N]] [--headed]
   rig.py prune                        remove guest disks from completed runs older than one hour
@@ -1535,12 +1536,60 @@ def run_id_problems(run):
     return found
 
 
+def linux_host_check():
+    commit = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("commit the tree before running the Linux host check")
+    stages = ROOT / "target/host-checks/toolchain-port"
+    run_dir = stages / "linux-dev-run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    receipt = stages / "linux-dev.json"
+    receipt.unlink(missing_ok=True)
+    image = LINUX_CACHE / f"provisioned-{PIN['sha256'][:12]}-{DISK_BYTES // MIB}.raw"
+    if not image.is_file() or not image.with_suffix(".json").is_file():
+        raise FileNotFoundError("the pinned ARM64 Linux guest must be provisioned first")
+    archive = run_dir / "source.tar"
+    run_command(["git", "-C", ROOT, "archive", "-o", archive, commit, "toolchain",
+                 "libs/libbreenix-libc/include", "userspace/programs/linker.ld", "rust-toolchain.toml"])
+    with TemporaryDirectory(dir=run_dir) as directory:
+        disk = Path(directory) / "linux.raw"
+        run_command(["cp", "-c", image, disk])
+        guest = Guest("linux", run_dir, disk, headed=False)
+        try:
+            guest.start()
+            system = guest.ssh(["uname", "-sm"]).stdout.decode().strip().replace(" ", "/")
+            if system != "Linux/aarch64":
+                raise RuntimeError(f"unexpected Linux fixture executor: {system}")
+            remote = guest.ssh(["mktemp", "-d"]).stdout.decode().strip()
+            tar = f"{remote}/source.tar"
+            guest.scp(archive, guest.remote(tar)).check_returncode()
+            if sha256(archive) != guest.ssh(["sha256sum", tar]).stdout.decode().split()[0]:
+                raise RuntimeError("Linux host check source archive was damaged in transit")
+            guest.ssh(["tar", "-xf", tar, "-C", remote])
+            command = ["env", f"PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin", f"CARGO_BUILD_JOBS={CPUS}",
+                       "RAYON_NUM_THREADS=4", "PYTHONDONTWRITEBYTECODE=1", "CARGO_NET_OFFLINE=true",
+                       "RUSTFLAGS=-Dwarnings", "nice", "-n", "15", "python3", "toolchain/tests/host-check.py",
+                       "toolchain/tests/bcc/linux_dev.py"]
+            result = guest.ssh(f"cd {shlex.quote(remote)} && {shlex.join(command)}", check=False)
+            (run_dir / "stdout.log").write_bytes(result.stdout)
+            (run_dir / "stderr.log").write_bytes(result.stderr)
+            print(result.stdout.decode(), end="")
+            print(result.stderr.decode(), end="", file=sys.stderr)
+            result.check_returncode()
+        finally:
+            guest.stop()
+    record = {"head": commit, "system": system, "image_sha256": PIN["sha256"],
+              "status": result.returncode, "stdout": result.stdout.decode()}
+    atomic_write(stages, receipt, json.dumps(record))
+
+
 def cli(argv):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("fetch-linux")
     commands.add_parser("provision-linux")
+    commands.add_parser("linux-host-check")
     commands.add_parser("build-breenix", help="build the Breenix inputs at HEAD and stamp them")
     commands.add_parser("prune", help="discard old completed runs' VM disks")
     table = commands.add_parser("ratios", help="Markdown table of a run's two series")
@@ -1577,6 +1626,9 @@ def cli(argv):
         return 0
     if args.command == "provision-linux":
         provision_linux()
+        return 0
+    if args.command == "linux-host-check":
+        linux_host_check()
         return 0
     if args.count < 1 or (not args.paired and args.count > RUNS):
         parser.error(f"--count must be 1–{RUNS}, or any positive count with --paired")

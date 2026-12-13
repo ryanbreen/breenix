@@ -2,6 +2,7 @@
 """Supply host binaries and staged inputs to toolchain fixtures."""
 import contextlib
 import fcntl
+import json
 import os
 from pathlib import Path
 import platform
@@ -215,6 +216,32 @@ def x86_python():
     return command
 
 
+LINUX_HOST_CHECK = ("~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- "
+                    "scripts/bench-qemu-arm64.sh linux-host-check")
+
+
+def staged_linux_dev():
+    from port_inputs import STAGES, head
+
+    receipt = STAGES / "linux-dev.json"
+    stage = f"Stage it with the bench rig (userland/bbench/RIG.md, Linux host check): {LINUX_HOST_CHECK}"
+    if not receipt.is_file():
+        raise FileNotFoundError(f"missing {receipt}. {stage}")
+    record = json.loads(receipt.read_text())
+    pin = json.loads((ROOT / "userland/bbench/linux-arm64.json").read_text())
+    if (record["head"], record["system"], record["image_sha256"], record["status"]) != (
+            head(), "Linux/aarch64", pin["sha256"], 0):
+        raise ValueError(f"the Linux host check receipt differs from this commit or the pinned guest. {stage}")
+    cases = (TOOLCHAIN / "corpus/cases").read_text().splitlines()
+    lines = record["stdout"].splitlines()
+    if (sorted(line for line in lines if line.startswith("linux_dev::")) !=
+            sorted(f"linux_dev::{case} PASS" for case in cases)
+            or lines.count(f"linux_dev: {len(cases)}/{len(cases)} passed") != 1):
+        raise ValueError(f"the Linux host check receipt does not contain the full passing corpus. {stage}")
+    print(record["stdout"], end="")
+    return 0
+
+
 def run(script):
     programs = ROOT / "userspace/programs"
     target = programs / "target"
@@ -235,6 +262,7 @@ def run(script):
     if script.startswith("cargo:"):
         name = script.removeprefix("cargo:")
         cargo_bins()
+        test_args = ["--show-output"]
         if name == "bcc":
             env = e6_runtime_env()
             build_libc("x86_64-breenix-c", env)
@@ -244,7 +272,11 @@ def run(script):
         if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
             build_libc("x86_64-breenix-c")
             build_libc("aarch64-breenix")
-        return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", "--show-output"], cwd=TOOLCHAIN)
+            from host_fixtures import stage_busybox_reference
+
+            stage_busybox_reference(llvm_tools()[0].parent)
+            test_args.extend(["--test-threads", "1"])
+        return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", *test_args], cwd=TOOLCHAIN)
 
     match script:
         case "tests/cargo_port_test.py":
@@ -303,10 +335,17 @@ def run(script):
                     "--rust", probe, "--libc", build_libc("x86_64-breenix-c")]
         case "toolchain/tests/bcc/linux_dev.py":
             if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64"):
-                skip("requires a native Linux x86-64 or ARM64 executor for the ELF fixtures")
+                return staged_linux_dev()
             arch = platform.machine()
-            runtime = Path(os.environ.get("BREENIX_TOOLCHAIN_LINUX_RUNTIME", ROOT / f"target/toolchain-linux/{arch}/runtime.o"))
-            existing(runtime)
+            if configured := os.environ.get("BREENIX_TOOLCHAIN_LINUX_RUNTIME"):
+                runtime = Path(configured)
+                require_files(runtime)
+            else:
+                runtime_target = ROOT / "target/toolchain-linux" / arch
+                subprocess.run(["cargo", "build", "--locked", "--offline", "--release",
+                                "--manifest-path", TOOLCHAIN / "rt/linux-test/Cargo.toml",
+                                "--target-dir", runtime_target], cwd=ROOT, check=True)
+                runtime = runtime_target / "release/liblinux_test.a"
             cargo_bins()
             args = ["--arch", arch, "--runtime", runtime, "--corpus",
                     "--bcc", BIN / "bcc", "--bas", BIN / "bas", "--bld", BIN / "bld"]
@@ -394,12 +433,25 @@ def run(script):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] in ("stage-python-tests", "port-verify", "port-check"):
+    if sys.argv[1] in ("stage-python-tests", "port-verify", "port-check", "repin-host-fixture"):
         import port_inputs
 
         try:
-            if sys.argv[1] == "stage-python-tests":
-                sys.exit(port_inputs.stage_all(stage_cargo_port, llvm_tools, build_libc))
+            if sys.argv[1] == "repin-host-fixture":
+                import host_fixtures
+
+                build_dir = port_inputs.STAGES / "builds" / port_inputs.head()
+                repin = {
+                    "reference-clang": host_fixtures.repin_reference_clang,
+                    "rust-interop": lambda: host_fixtures.repin_interop(build_dir),
+                    "linker-parity": lambda: host_fixtures.repin_linker_parity(
+                        build_dir, port_inputs.load_stage("reference-clang"), port_inputs.load_stage("k6")),
+                }
+                if len(sys.argv) != 3 or sys.argv[2] not in repin:
+                    sys.exit(f"usage: host-check.py repin-host-fixture {{{','.join(repin)}}}")
+                host_fixtures.write_pin(sys.argv[2], repin[sys.argv[2]]())
+            elif sys.argv[1] == "stage-python-tests":
+                sys.exit(port_inputs.stage_all(stage_cargo_port, llvm_tools, build_libc, sys.argv[2:]))
             elif sys.argv[1] == "port-verify":
                 port_inputs.verify_stage(sys.argv[2])
             else:
@@ -409,4 +461,7 @@ if __name__ == "__main__":
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             sys.exit(f"toolchain port inputs: {error}")
     else:
-        sys.exit(run(sys.argv[1]))
+        try:
+            sys.exit(run(sys.argv[1]))
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            sys.exit(f"toolchain host check: {error}")

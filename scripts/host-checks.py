@@ -19,7 +19,7 @@ other check runs in parallel, at most --jobs at once. A check also waits for the
 depends on (the ARM64 kernel profiles wait for their staged test programs, and each Cargo
 test target waits for the one build of all targets) when those are selected in the same
 run; --with-deps adds them to a selection. A check that runs Miri (a Python file that
-starts `cargo miri`) is exclusive: it starts only when no other check is running, and
+starts `cargo miri`) or a timed toolchain fixture is exclusive: it starts only when no other check is running, and
 nothing else starts until it ends. Exclusive checks run after the parallel checks, or
 between them when a parallel check depends on one.
 
@@ -235,6 +235,8 @@ PORT_INPUTS = {
     "tests/rustc_port_test.py": ("k5-compilers", "k5", "kd", "cxx", "llvm", "x2-x86_64", "x2-aarch64"),
     "tests/selfhost_mac_receipt.py": ("selfhost",),
 }
+# These fixtures have wall-clock bounds on real compiler and configure runs.
+TIMED_PORT_CHECKS = {"tests/boot_interactive_qmp_test.py", "tests/cxx_runtime_test.py"}
 STAGED_TOOLCHAIN_CHECKS = {
     "tests/e6_abi_test.py": ("e6",),
     "tests/e6_runtime_test.py": ("e6",),
@@ -266,6 +268,9 @@ PORT_STAGE_DEPS = {
     "busybox": ("fork",),
     "link-probes": ("fork",),
     "selfhost": ("k5-compilers", "k7-twins"),
+    "reference-clang": ("fork",),
+    "rust-interop": (),
+    "linker-parity": ("reference-clang", "k6"),
 }
 
 
@@ -284,6 +289,14 @@ TOOLCHAIN_INPUT_CHECKS = {
     "toolchain/tests/bcc/interop.py", "toolchain/tests/bcc/linux_dev.py", "toolchain/tests/bcc/records.py",
     "toolchain/tests/bcc/varargs.py", "toolchain/tests/bcc/x87.py", "toolchain/tests/bmake/project_host.py",
     "toolchain/tests/elfcheck/run.py", "toolchain/tests/libc-suite/run.py",
+}
+
+REFERENCE_INPUTS = {
+    **{f"toolchain/tests/bcc/{name}.py": ("reference-clang",)
+       for name in ("c17_corpus", "varargs", "x87")},
+    "toolchain/tests/bcc/interop.py": ("rust-interop",),
+    **{f"cargo:{name}": ("reference-clang",) for name in ("bas", "bcc", "bmake")},
+    "cargo:bld": ("k6", "linker-parity"),
 }
 
 
@@ -381,8 +394,13 @@ def python_check(root, group, path, timeout=900):
             argv.append("--unittest")
         return Check(id=f"{group}:{rel}", group=group, argv=argv,
                      timeout=timeout, lock="cargo:toolchain", after=[port_stage_id(s) for s in stages],
-                     note="toolchain port fixture inputs")
+                     note="toolchain port fixture inputs", exclusive=rel in TIMED_PORT_CHECKS)
     if rel in TOOLCHAIN_INPUT_CHECKS:
+        if stages := REFERENCE_INPUTS.get(rel):
+            argv = ["python3", TOOLCHAIN_DRIVER, "port-check", rel, *stages, "--driver"]
+            return Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=timeout,
+                         lock="cargo:toolchain", after=[port_stage_id(s) for s in stages],
+                         note="staged toolchain inputs")
         return Check(id=f"{group}:{rel}", group=group, argv=["python3", TOOLCHAIN_DRIVER, rel],
                      timeout=timeout, lock="cargo:toolchain", note="toolchain input driver")
     if kind == "unittest":
@@ -599,11 +617,15 @@ def discover(root=ROOT):
             name = _package_name(crate)
             argv = ["cargo", "test", "-p", name]
             cwd = workspace
-            if group == "rust-toolchain" and name in {"bas", "bcc", "bld", "bmake"}:
-                argv = ["python3", TOOLCHAIN_DRIVER, f"cargo:{name}"]
+            stages = ()
+            if group == "rust-toolchain" and (stages := REFERENCE_INPUTS.get(f"cargo:{name}", ())):
+                argv = ["python3", TOOLCHAIN_DRIVER, "port-check", f"cargo:{name}", *stages, "--driver"]
                 cwd = "."
+            # The Mac bmake fixtures build native generators within a phase deadline.
+            exclusive = group == "rust-toolchain" and name == "bmake"
             checks.append(Check(id=f"{group}:{name}", group=group, argv=argv, cwd=cwd,
-                                timeout=2400, lock=f"cargo:{workspace}"))
+                                timeout=2400, lock=f"cargo:{workspace}", after=[port_stage_id(s) for s in stages],
+                                exclusive=exclusive))
 
     # rust: standalone crates
     workspace_paths = {root.resolve()} | {c.resolve() for c in root_members}

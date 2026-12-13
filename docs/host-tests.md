@@ -21,6 +21,23 @@ uses the pinned Rust toolchain, Swift and the repository's normal native build
 prerequisites. `scripts/host-checks.py` runs it as `inputs:host-test-tools`, after
 the root test build and before the checks that use these tools.
 
+The toolchain port checks read inputs staged for the current commit. Stage them
+in this order before a full `scripts/host-checks.py` run:
+
+```sh
+nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests
+~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- \
+    scripts/bench-qemu-arm64.sh linux-host-check
+```
+
+The second command boots the bench rig's pinned ARM64 Linux guest for
+`toolchain/tests/bcc/linux_dev.py` ([RIG.md](../userland/bbench/RIG.md#linux-host-check)).
+Staging checks the reference Clang, `rust-interop.o` and the linker parity corpus
+against the SHA-256 pins in `toolchain/rust-host/host-fixtures.json`. The input
+store holds one file per input, named by its SHA-256; a directory input is one
+archive. On a mismatch, staging names the re-pin command,
+`nice -n 15 python3 toolchain/tests/host-check.py repin-host-fixture NAME`.
+
 `tests/arm64_el2_handoff_test.py` runs a few instructions of `boot.S` as a
 bare-metal image on QEMU TCG, so the runner puts it in the `qemu-images` group,
 which a run includes only when `--group qemu-images` or `--check` names it.

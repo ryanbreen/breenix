@@ -68,9 +68,13 @@ fn main() -> io::Result<()> {
     verify_digest(&repo, arch, "rustc", &rustc)?;
     verify_digest(&repo, arch, "cargo", &cargo)?;
     let host_target = work.join("host-target");
+    // Rust's panic locations include absolute source paths in the host linker.
+    // The same source must have the same receipt in any checkout.
+    let host_flags = format!("-Dwarnings\x1f--remap-path-prefix={}=/breenix-src", repo.display());
     checked(
         Command::new("cargo")
             .current_dir(&repo)
+            .env("CARGO_ENCODED_RUSTFLAGS", host_flags)
             .args([
                 "build",
                 "--offline",

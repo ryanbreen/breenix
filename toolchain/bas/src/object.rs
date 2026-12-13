@@ -383,7 +383,13 @@ impl Object {
                 continue;
             };
             self.current = section;
-            self.align(first.at, 8, 0)?;
+            // Pad to the pool with 0x00 bytes but start $d at its first slot:
+            // AAELF64 §5.6.5 $d marks a sequence of data items, and the
+            // pinned Clang leaves the padding in the preceding range.
+            let pool = &mut self.sections[section];
+            pool.alignment = pool.alignment.max(8);
+            let padding = pool.size.wrapping_neg() & 7;
+            self.append_bytes(first.at, &[0; 8][..padding as usize])?;
             // Reuse slots by value and assign offsets in first-use order.
             let mut slots = BTreeMap::new();
             for load in loads {

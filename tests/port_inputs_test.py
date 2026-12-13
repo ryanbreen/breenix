@@ -1,6 +1,7 @@
 """Host port staging with retained inputs and a fresh target directory."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -134,11 +135,58 @@ class DurablePortInputsTest(unittest.TestCase):
                 port_inputs.stage_pinned_build_inputs()
 
 
+    def test_directory_input_is_one_flat_archive(self):
+        tree = self.stages.parent / "tree"
+        (tree / "bin").mkdir(parents=True)
+        (tree / "lib/include").mkdir(parents=True)
+        (tree / "bin/tool").write_bytes(b"tool")
+        (tree / "bin/tool").chmod(0o755)
+        (tree / "lib/include/a.h").write_bytes(b"header")
+        with patch.object(port_inputs, "PINNED_INPUTS", self.store):
+            first = port_inputs.store_tree(tree)
+            os.utime(tree / "lib/include/a.h", (1, 1))
+            (tree / "bin/tool").chmod(0o750)
+            self.assertEqual(port_inputs.store_tree(tree), first)
+            self.assertEqual(sorted(path.name for path in self.store.iterdir()), [first])
+            self.assertTrue((self.store / first).is_file())
+            staged = port_inputs.extract_input(first, self.stages / "inputs" / first)
+        self.assertEqual((staged / "bin/tool").read_bytes(), b"tool")
+        self.assertTrue(os.access(staged / "bin/tool", os.X_OK))
+        self.assertEqual((staged / "lib/include/a.h").read_bytes(), b"header")
+
+    def test_pin_mismatch_names_the_repin_command(self):
+        pin, other = "a" * 64, "b" * 64
+        self.record("host-fixtures.json", {"rust-interop": {"sha256": pin}})
+        self.assertEqual(port_inputs.require_pin("rust-interop", "sha256", pin), pin)
+        with self.assertRaises(ValueError) as mismatch:
+            port_inputs.require_pin("rust-interop", "sha256", other)
+        self.assertIn(other, str(mismatch.exception))
+        self.assertIn("host-check.py repin-host-fixture rust-interop", str(mismatch.exception))
+
+
+    def test_missing_linux_receipt_names_the_rig_command(self):
+        spec = importlib.util.spec_from_file_location(
+            "toolchain_host_check", port_inputs.ROOT / "toolchain/tests/host-check.py")
+        host_check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(host_check)
+        for receipt in (None, {"head": "0" * 40, "system": "Linux/aarch64", "image_sha256": "", "status": 0}):
+            if receipt:
+                self.stages.mkdir(parents=True, exist_ok=True)
+                (self.stages / "linux-dev.json").write_text(json.dumps(receipt))
+            with self.assertRaises((FileNotFoundError, ValueError)) as missing:
+                host_check.staged_linux_dev()
+            self.assertIn("deploy-lock.sh run breenix-bench-sitting -- "
+                          "scripts/bench-qemu-arm64.sh linux-host-check", str(missing.exception))
+
+
 class PinnedBuildInputsTest(unittest.TestCase):
     def test_records_have_backup_copies(self):
         for relative, sha256 in port_inputs.pinned_build_inputs():
             with self.subTest(input=str(relative), sha256=sha256):
-                port_inputs.pinned_build_input(sha256)
+                port_inputs.store_input(sha256)
+        for name, sha256 in port_inputs.host_fixture_pins():
+            with self.subTest(input=name, sha256=sha256):
+                port_inputs.store_input(sha256)
 
 
 if __name__ == "__main__":

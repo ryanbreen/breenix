@@ -73,6 +73,12 @@ class PythonKindTests(unittest.TestCase):
         stack = hc.python_check(ROOT, "python-tests", ROOT / "tests/arm64_breenfs_boot_stack_test.py")
         self.assertEqual(stack.lock, "cargo:kernel-arm64")
 
+    def test_timed_port_checks_run_exclusively(self):
+        for name in ("boot_interactive_qmp_test.py", "cxx_runtime_test.py"):
+            with self.subTest(name=name):
+                check = hc.python_check(ROOT, "python-tests", ROOT / "tests" / name)
+                self.assertTrue(check.exclusive)
+
 
 class DiagnosticTests(unittest.TestCase):
     def test_rust_error_before_cargo_summary(self):
@@ -507,6 +513,24 @@ class Arm64InputTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_toolchain_checks_receive_staged_reference_inputs(self):
+        checks, _ = hc.discover(hc.ROOT)
+        checks = {check.id: check for check in checks}
+        consumers = {
+            **{f"python-toolchain:toolchain/tests/bcc/{name}.py": ("reference-clang",)
+               for name in ("c17_corpus", "x87", "varargs")},
+            "python-toolchain:toolchain/tests/bcc/interop.py": ("rust-interop",),
+            **{f"rust-toolchain:{name}": ("reference-clang",) for name in ("bas", "bcc", "bmake")},
+            "rust-toolchain:bld": ("k6", "linker-parity"),
+        }
+        for check_id, stages in consumers.items():
+            with self.subTest(check=check_id):
+                check = checks[check_id]
+                self.assertIn("port-check", check.argv)
+                self.assertTrue(set(stages).issubset(check.argv))
+                self.assertTrue({hc.port_stage_id(s) for s in stages}.issubset(check.after))
+        self.assertTrue(checks["rust-toolchain:bmake"].exclusive)
+
     def test_python_group_verifies_staging_without_running_its_builds(self):
         checks, _ = hc.discover(hc.ROOT)
         group = {check.id: check for check in hc.select(checks, groups=["python-tests"])}

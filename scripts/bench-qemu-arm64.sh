@@ -3,6 +3,7 @@
 #
 #   scripts/bench-qemu-arm64.sh run --run ID [--count N] [--cases a,b] [--paired [--round-size N]] [--headed]
 #   scripts/bench-qemu-arm64.sh provision-linux
+#   scripts/bench-qemu-arm64.sh linux-host-check
 #   scripts/bench-qemu-arm64.sh build-breenix
 #   scripts/bench-qemu-arm64.sh prune
 #   scripts/bench-qemu-arm64.sh profile --run ID --cases a,b [--out DIR] [--baseline SERIES]
@@ -21,14 +22,14 @@ source "$BREENIX_ROOT/docker/qemu/lib/qemu-host-lock.sh"
 RIG=("$BREENIX_ROOT/userland/bbench/rig.py" "$@")
 case "${1:-}" in
     fetch-linux|ratios|build-breenix|prune) exec python3 "$BREENIX_ROOT/userland/bbench/rig.py" "$@" ;;
-    run|provision-linux) ;;
+    run|provision-linux|linux-host-check) ;;
     profile)
         shift
         # The profiled kernel is built before the host's QEMU slot is taken.
         python3 "$BREENIX_ROOT/userland/bbench/profile_rig.py" --build-kernel-only "$@"
         RIG=("$BREENIX_ROOT/userland/bbench/profile_rig.py" --prebuilt-kernel "$@")
         ;;
-    *) echo "usage: $0 run --run ID [...] | profile --run ID --cases a,b [...] | provision-linux | fetch-linux | build-breenix | prune | ratios LINUX BREENIX" >&2; exit 2 ;;
+    *) echo "usage: $0 run --run ID [...] | profile --run ID --cases a,b [...] | provision-linux | linux-host-check | fetch-linux | build-breenix | prune | ratios LINUX BREENIX" >&2; exit 2 ;;
 esac
 
 host_slot_acquire mac-boot

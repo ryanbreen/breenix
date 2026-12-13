@@ -1,35 +1,72 @@
 use libbreenix::service_logs::{KmsgFollower, LIMIT};
-use std::{fs, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+use std::{cell::Cell, fs, mem::ManuallyDrop, os::fd::FromRawFd, os::unix::fs::PermissionsExt,
+    path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+std::thread_local! {
+    static OWNERSHIP_CALLS: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+extern "C" {
+    #[cfg_attr(target_os = "macos", link_name = "__error")]
+    #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+    fn errno_location() -> *mut i32;
+}
+
+fn set_errno(value: i32) {
+    // SAFETY: the C library returns the calling thread's errno slot.
+    unsafe { *errno_location() = value };
+}
+
+// This integration-test executable supplies the ownership syscall. The real
+// log code still opens, protects, writes, rotates and recovers actual files.
+#[no_mangle]
+extern "C" fn fchown(fd: i32, uid: u32, gid: u32) -> i32 {
+    const EPERM: i32 = 1;
+    const EBADF: i32 = 9;
+    let refuse = |errno| { set_errno(errno); -1 };
+    OWNERSHIP_CALLS.with(|calls| {
+        let Some(count) = calls.get() else { return refuse(EPERM) };
+        if fd < 0 { return refuse(EBADF); }
+        if (uid, gid) != (0, 4) { return refuse(EPERM); }
+        // SAFETY: the log caller holds this open descriptor throughout the
+        // ownership request. ManuallyDrop leaves it owned by that caller.
+        let file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fd) });
+        if !file.metadata().is_ok_and(|meta| meta.permissions().mode() & 0o777 == 0o640) {
+            return refuse(EPERM);
+        }
+        calls.set(Some(count + 1));
+        0
+    })
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
-    fn new() -> Option<Self> {
+    fn new() -> Self {
         let path = std::env::temp_dir().join(format!("blogd-recovery-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(&path).unwrap();
-        let fixture = Self(path);
-        let probe = fixture.0.join("owner-probe");
-        fs::File::create(&probe).unwrap();
-        match std::os::unix::fs::chown(&probe, Some(0), Some(4)) {
-            Ok(()) => fs::remove_file(probe).unwrap(),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                eprintln!("SKIP: service_logs_recovery requires fchown to root:adm (0:4): {error}");
-                return None;
-            }
-            Err(error) => panic!("service log ownership probe: {error}"),
-        }
-        Some(fixture)
+        OWNERSHIP_CALLS.with(|calls| assert_eq!(calls.replace(Some(0)), None));
+        Self(path)
     }
     fn follower(&self) -> KmsgFollower { KmsgFollower::restore(&self.0, &self.0.join("cursor"), "boot").unwrap() }
     fn content(&self) -> String { fs::read_to_string(self.0.join("kernel.log")).unwrap() }
 }
-impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+        let calls = OWNERSHIP_CALLS.with(|calls| calls.replace(None));
+        if !std::thread::panicking() {
+            assert!(calls.is_some_and(|count| count > 0), "log recovery never requested ownership");
+        }
+    }
+}
 fn snapshot(start: u64, bytes: &[u8]) -> String {
     format!("BREENIX-KMSG 1 start={} end={}\n{}", start, start + bytes.len() as u64, bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 #[test]
 fn recovers_unpublished_append_and_keeps_stopped_records() {
     use std::io::Write;
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     f.follower().apply(&snapshot(0, b"one\n")).unwrap();
     let committed = f.content();
     fs::OpenOptions::new().append(true).open(f.0.join("kernel.log")).unwrap().write_all(b"[kernel] two\n").unwrap();
@@ -42,7 +79,7 @@ fn recovers_unpublished_append_and_keeps_stopped_records() {
 #[test]
 fn truncates_torn_line() {
     use std::io::Write;
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     f.follower().apply(&snapshot(0, b"one\n")).unwrap();
     let committed = f.content();
     fs::OpenOptions::new().append(true).open(f.0.join("kernel.log")).unwrap().write_all(b"[kernel] tor").unwrap();
@@ -51,7 +88,7 @@ fn truncates_torn_line() {
 }
 #[test]
 fn recovers_interrupted_rotation() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let data = format!("{}\n", "a".repeat(1000)).repeat((LIMIT as usize / 1000) - 1);
     f.follower().apply(&snapshot(0, data.as_bytes())).unwrap();
     let committed = f.content();
@@ -66,7 +103,7 @@ fn recovers_interrupted_rotation() {
 }
 #[test]
 fn ring_overrun_is_reported() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     f.follower().apply(&snapshot(10, b"new\n")).unwrap();
     let log = f.content();
     assert!(log.contains("reason=ring-overrun from=0 to=10"));
@@ -75,7 +112,7 @@ fn ring_overrun_is_reported() {
 
 #[test]
 fn failed_cursor_publish_rolls_back_real_rotation_and_restores_partial_input() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let data = format!("{}\n", "a".repeat(1000)).repeat((LIMIT as usize / 1010) - 1);
     let mut follower = f.follower();
     follower.apply(&snapshot(0, data.as_bytes())).unwrap();
@@ -104,7 +141,7 @@ fn failed_cursor_publish_rolls_back_real_rotation_and_restores_partial_input() {
 #[test]
 fn external_log_changes_do_not_strand_the_cursor() {
     for remove_pins in [false, true] {
-        let Some(f) = Fixture::new() else { return };
+        let f = Fixture::new();
         f.follower().apply(&snapshot(0, b"one\n")).unwrap();
         if remove_pins {
             fs::remove_dir_all(f.0.join(".kernel-log-cursor")).unwrap();
@@ -117,4 +154,23 @@ fn external_log_changes_do_not_strand_the_cursor() {
         assert!(!log.contains("[kernel] one\n") || remove_pins);
         if !remove_pins { assert!(log.contains("reason=cursor-output-changed")); }
     }
+}
+
+// fchown(2) reports a refusal as -1 with errno set: EBADF for a bad descriptor,
+// EPERM for an ownership or mode the log code must not request.
+#[test]
+fn refused_ownership_sets_errno() {
+    let path = std::env::temp_dir().join(format!("blogd-refusal-{}", std::process::id()));
+    let file = fs::File::create(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    use std::os::fd::AsRawFd;
+    OWNERSHIP_CALLS.with(|calls| calls.set(Some(0)));
+    for (mode, fd, uid, gid, errno) in [(0o640, -1, 0, 4, 9), (0o640, file.as_raw_fd(), 0, 0, 1),
+                                        (0o644, file.as_raw_fd(), 0, 4, 1)] {
+        file.set_permissions(fs::Permissions::from_mode(mode)).unwrap();
+        set_errno(0);
+        assert_eq!(fchown(fd, uid, gid), -1);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(errno), "fd={fd} ids={uid}:{gid} mode={mode:o}");
+    }
+    assert_eq!(OWNERSHIP_CALLS.with(|calls| calls.replace(None)), Some(0));
 }
