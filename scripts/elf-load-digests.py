@@ -20,9 +20,10 @@ segment maps them (the x86-64 kernel's first segment maps the header). e_shoff m
 the length of the unloaded .strtab, but the x86-64 bootloader reads these three fields to
 find the .bootloader-config section. So the mask holds only when the section the loader
 resolves through them is the same in ELF and OTHER_ELF (ruling DEV-380): e_shnum and
-e_shstrndx are equal, and the first section named .bootloader-config (the one a by-name
-lookup returns) has the same bytes, sh_size, sh_flags and sh_offset in both. Otherwise
-the script fails and prints no digests.
+e_shstrndx are equal, each file has exactly one section header named .bootloader-config
+and it is not SHT_NULL (so no by-name lookup can resolve a different entry), and that
+section has the same bytes, sh_size, sh_flags and sh_offset in both. Otherwise the script
+fails and prints no digests.
 """
 import argparse
 import hashlib
@@ -32,6 +33,7 @@ import sys
 from pathlib import Path
 
 PT_LOAD = 1
+SHT_NULL = 0
 SHT_NOBITS = 8
 CONFIG_SECTION = b".bootloader-config"
 BUILD_ID = re.compile(r"^cargo:rustc-env=BREENIX_BUILD_ID=([0-9a-f]+)$", re.M)
@@ -68,7 +70,7 @@ def segments(data):
 
 
 def config_section(data, path):
-    """(e_shnum, e_shstrndx, sh_flags, sh_offset, sh_size, bytes) of the first .bootloader-config."""
+    """(e_shnum, e_shstrndx, sh_flags, sh_offset, sh_size, bytes) of the one .bootloader-config."""
     shoff, = struct.unpack_from("<Q", data, 0x28)
     shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3a)
     if shnum == 0 or shstrndx >= shnum or shoff + shentsize * shnum > len(data):
@@ -80,12 +82,15 @@ def config_section(data, path):
 
     _, _, _, _, names_offset, names_size = header(shstrndx)
     names = data[names_offset:names_offset + names_size]
-    for index in range(shnum):
-        name, sh_type, flags, _, offset, size = header(index)
-        if names[name:names.find(b"\0", name)] == CONFIG_SECTION:
-            body = b"" if sh_type == SHT_NOBITS else data[offset:offset + size]
-            return shnum, shstrndx, flags, offset, size, body
-    raise Mismatch(f"{path}: no {CONFIG_SECTION.decode()} section")
+    headers = [header(index) for index in range(shnum)]
+    matches = [h for h in headers if names[h[0]:names.find(b"\0", h[0])] == CONFIG_SECTION]
+    if len(matches) != 1 or matches[0][1] == SHT_NULL:
+        raise Mismatch(f"{path}: {len(matches)} sections named {CONFIG_SECTION.decode()}"
+                       f"{' (SHT_NULL)' if len(matches) == 1 else ''}; "
+                       "the mask needs exactly one live one, so no lookup can pick another")
+    _, sh_type, flags, _, offset, size = matches[0]
+    body = b"" if sh_type == SHT_NOBITS else data[offset:offset + size]
+    return shnum, shstrndx, flags, offset, size, body
 
 
 def compare_section_tables(data, path, other, other_path):
