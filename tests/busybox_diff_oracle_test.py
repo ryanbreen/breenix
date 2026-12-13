@@ -51,7 +51,8 @@ def expect(result, status, stdout, label):
 def diff_command(work):
     native = os.environ.get("BREENIX_BUSYBOX_BIN")
     if native:
-        yield [Path(native).resolve(), "diff"]
+        argv = [Path(native).resolve(), "diff"]
+        yield lambda _: argv
         return
     if not BUSYBOX.is_file():
         # The host-check runner records exit 77 with a SKIP line as a skipped check.
@@ -71,8 +72,12 @@ def diff_command(work):
     try:
         subprocess.run(command, capture_output=True, check=True, timeout=30)
         started = True
-        yield ["docker", "exec", container, "/bin/busybox",
-               "timeout", "-k", "1", "10", "/usr/local/bin/busybox", "diff"]
+        def exec_diff(directory):
+            return ["docker", "exec", "--workdir", f"/cases/{directory.relative_to(work)}",
+                    container, "/bin/busybox", "timeout", "-k", "1", "10",
+                    "/usr/local/bin/busybox", "diff"]
+
+        yield exec_diff
     finally:
         subprocess.run(["docker", "rm", "--force", container],
                        capture_output=True, timeout=30, check=started)
@@ -89,18 +94,25 @@ def check():
 
 
 def check_cases(root, command):
-    def diff(*args):
+    def diff(*args, directory=root):
         return subprocess.run(
-            [*command, *args], cwd=root, capture_output=True,
+            [*command(directory), *args], cwd=directory, capture_output=True,
             env=dict(os.environ, LC_ALL="C", TZ="UTC0"), timeout=30,
         )
 
     def compare(before, after, output, *options, status=1):
-        for name, contents in (("a", before), ("b", after)):
-            path = root / name
-            path.write_bytes(contents)
-            os.utime(path, (0, 0))
-        expect(diff(*options, "a", "b"), status, output, (options, before, after))
+        # Keep operand paths private to each case. The Docker bind mount can
+        # retain attributes from the last lookup when a path is rewritten with
+        # the same timestamp.
+        with tempfile.TemporaryDirectory(dir=root) as scratch:
+            directory = Path(scratch)
+            directory.chmod(0o755)
+            for name, contents in (("a", before), ("b", after)):
+                path = directory / name
+                path.write_bytes(contents)
+                os.utime(path, (0, 0))
+            expect(diff(*options, "a", "b", directory=directory), status, output,
+                   (options, before, after))
 
     for before, after, output in NORMAL_CASES:
         compare(before, after, output)
@@ -149,13 +161,21 @@ def check_cases(root, command):
     normal = b"1c1\n< a\n---\n> x\n3c3\n< c\n---\n> y\n"
     expect(diff("-r", "left", "right"), 1, b"diff -r left/f right/f\n" + normal, "recursive")
     expect(diff("-r", "-q", "left", "right"), 1, b"Files left/f and right/f differ\n", "recursive quiet")
-    (right / "f").write_bytes(before)
-    expect(diff("-r", "left", "right"), 0, b"", "recursive identical")
+    with tempfile.TemporaryDirectory(dir=root) as scratch:
+        identical = Path(scratch)
+        identical.chmod(0o755)
+        for side in ("left", "right"):
+            (identical / side).mkdir()
+            (identical / side / "f").write_bytes(before)
+        expect(diff("-r", "left", "right", directory=identical), 0, b"", "recursive identical")
 
     # A directory operand is resolved to the other operand's basename.
     # left/b is absent and must be an error even with -s.
+    operand = root / "b"
+    operand.write_bytes(b"a\n")
+    os.utime(operand, (0, 0))
     locked = root / "locked"
-    locked.write_bytes((root / "b").read_bytes())
+    locked.write_bytes(operand.read_bytes())
     locked.chmod(0)
     try:
         for first in ("missing", "left", "locked"):
