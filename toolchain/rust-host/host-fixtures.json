@@ -1,0 +1,45 @@
+{
+  "reference-clang": {
+    "recipe": {
+      "llvm": "ed6566573eb21b00a3f87815e14ff766fd56ef42",
+      "system": "Darwin",
+      "machine": "arm64",
+      "options": [
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG",
+        "-DCMAKE_C_FLAGS_RELEASE=-O1 -DNDEBUG",
+        "-DLLVM_ENABLE_PROJECTS=clang",
+        "-DLLVM_TARGETS_TO_BUILD=AArch64;X86",
+        "-DLLVM_INCLUDE_TESTS=OFF",
+        "-DCLANG_INCLUDE_TESTS=OFF",
+        "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+        "-DLLVM_INCLUDE_EXAMPLES=OFF",
+        "-DLLVM_ENABLE_ZSTD=OFF",
+        "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"
+      ],
+      "cc": {
+        "version": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+        "sha256": "fc5e3cbba6ad54059295cad716aacb05ace8235f5f7a6031f1d8c15d24bd6d66"
+      },
+      "cxx": {
+        "version": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+        "sha256": "fc5e3cbba6ad54059295cad716aacb05ace8235f5f7a6031f1d8c15d24bd6d66"
+      },
+      "sdk": {
+        "version": "27.2",
+        "build": "26B118"
+      },
+      "cmake": "cmake version 4.5.1",
+      "ninja": "1.13.2"
+    },
+    "archive_sha256": "821a1c6ddced2e4c7a352f4c68bf13736d053c1fc90aa868f7436a60f5a4e29e",
+    "clang_sha256": "a8195d6c43c9980b10ef1c2bb8a09080d37cbc564d32f09502216f9398c5fda3"
+  },
+  "rust-interop": {
+    "sha256": "f82ea47330f326b0bed4ae0f3842df7c78132a5b5b900a5831d2a95b0775950d"
+  },
+  "linker-parity": {
+    "archive_sha256": "fcc68c7fcbd9d9cb6f2c723797d2e9341132fab243ea7847dd0af9d8a447db22",
+    "reference_clang_sha256": "a8195d6c43c9980b10ef1c2bb8a09080d37cbc564d32f09502216f9398c5fda3"
+  }
+}

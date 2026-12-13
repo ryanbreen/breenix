@@ -216,23 +216,28 @@ def x86_python():
     return command
 
 
+LINUX_HOST_CHECK = ("~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- "
+                    "scripts/bench-qemu-arm64.sh linux-host-check")
+
+
 def staged_linux_dev():
     from port_inputs import STAGES, head
 
     receipt = STAGES / "linux-dev.json"
+    stage = f"Stage it with the bench rig (userland/bbench/RIG.md, Linux host check): {LINUX_HOST_CHECK}"
     if not receipt.is_file():
-        raise FileNotFoundError("run the ARM64 bench Linux host check to stage linux-dev.json")
+        raise FileNotFoundError(f"missing {receipt}. {stage}")
     record = json.loads(receipt.read_text())
     pin = json.loads((ROOT / "userland/bbench/linux-arm64.json").read_text())
     if (record["head"], record["system"], record["image_sha256"], record["status"]) != (
             head(), "Linux/aarch64", pin["sha256"], 0):
-        raise ValueError("Linux host check receipt differs from this commit or the pinned guest")
+        raise ValueError(f"the Linux host check receipt differs from this commit or the pinned guest. {stage}")
     cases = (TOOLCHAIN / "corpus/cases").read_text().splitlines()
     lines = record["stdout"].splitlines()
     if (sorted(line for line in lines if line.startswith("linux_dev::")) !=
             sorted(f"linux_dev::{case} PASS" for case in cases)
             or lines.count(f"linux_dev: {len(cases)}/{len(cases)} passed") != 1):
-        raise ValueError("Linux host check receipt does not contain the full passing corpus")
+        raise ValueError(f"the Linux host check receipt does not contain the full passing corpus. {stage}")
     print(record["stdout"], end="")
     return 0
 
@@ -428,11 +433,24 @@ def run(script):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] in ("stage-python-tests", "port-verify", "port-check"):
+    if sys.argv[1] in ("stage-python-tests", "port-verify", "port-check", "repin-host-fixture"):
         import port_inputs
 
         try:
-            if sys.argv[1] == "stage-python-tests":
+            if sys.argv[1] == "repin-host-fixture":
+                import host_fixtures
+
+                build_dir = port_inputs.STAGES / "builds" / port_inputs.head()
+                repin = {
+                    "reference-clang": host_fixtures.repin_reference_clang,
+                    "rust-interop": lambda: host_fixtures.repin_interop(build_dir),
+                    "linker-parity": lambda: host_fixtures.repin_linker_parity(
+                        build_dir, port_inputs.load_stage("reference-clang"), port_inputs.load_stage("k6")),
+                }
+                if len(sys.argv) != 3 or sys.argv[2] not in repin:
+                    sys.exit(f"usage: host-check.py repin-host-fixture {{{','.join(repin)}}}")
+                host_fixtures.write_pin(sys.argv[2], repin[sys.argv[2]]())
+            elif sys.argv[1] == "stage-python-tests":
                 sys.exit(port_inputs.stage_all(stage_cargo_port, llvm_tools, build_libc, sys.argv[2:]))
             elif sys.argv[1] == "port-verify":
                 port_inputs.verify_stage(sys.argv[2])

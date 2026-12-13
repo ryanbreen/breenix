@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,11 +76,85 @@ def pinned_build_inputs():
             yield directory / f"{arch}-breenix-hosted" / relative, sha256
 
 
-def pinned_build_input(sha256):
-    source = PINNED_INPUTS / sha256
-    if source.is_symlink():
-        raise ValueError(f"{source}: the backup store requires a file copy")
-    return pinned(source, sha256)
+def store_input(sha256, source=None):
+    """Return the store's copy of an input, publishing source first if it is absent.
+
+    The store is flat: one regular file per input, named by its SHA-256. A
+    directory input is stored as one archive (store_tree).
+    """
+    stored = PINNED_INPUTS / sha256
+    if stored.is_symlink():
+        raise ValueError(f"{stored}: the backup store requires a file copy")
+    if source is not None and not stored.exists():
+        PINNED_INPUTS.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=PINNED_INPUTS) as directory:
+            draft = Path(directory) / sha256
+            shutil.copy2(source, draft)
+            pinned(draft, sha256).replace(stored)
+    return pinned(stored, sha256)
+
+
+def archive_tree(tree, archive):
+    """Write tree as a ustar archive with sorted names and no owners or times."""
+    with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for path in sorted(tree.rglob("*"), key=lambda path: path.relative_to(tree).as_posix()):
+            info = tarfile.TarInfo(path.relative_to(tree).as_posix())
+            if path.is_dir():
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            elif path.is_file():
+                info.size = path.stat().st_size
+                info.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                with path.open("rb") as stream:
+                    tar.addfile(info, stream)
+            else:
+                raise ValueError(f"{path}: a stored tree holds only directories and files")
+
+
+def store_tree(tree):
+    with tempfile.TemporaryDirectory(dir=tree.parent) as directory:
+        archive = Path(directory) / "tree.tar"
+        archive_tree(tree, archive)
+        sha256 = digest(archive)
+        store_input(sha256, archive)
+    return sha256
+
+
+def extract_input(sha256, destination):
+    """Extract the stored archive once into destination, which names its digest."""
+    if not destination.is_dir():
+        archive = store_input(sha256)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+            draft = Path(directory) / "tree"
+            with tarfile.open(archive) as tar:
+                tar.extractall(draft, filter="data")
+            draft.replace(destination)
+    return destination
+
+
+def repin_command(name):
+    return f"nice -n 15 python3 toolchain/tests/host-check.py repin-host-fixture {name}"
+
+
+def host_fixture_record():
+    return read_json(RECORDS / "host-fixtures.json")
+
+
+def require_pin(name, field, sha256):
+    """Fail unless sha256 is the committed pin, naming the command that re-pins it."""
+    pin = host_fixture_record()[name][field]
+    if sha256 != pin:
+        raise ValueError(f"{name} {field} is {sha256}, but toolchain/rust-host/host-fixtures.json "
+                         f"pins {pin}. Re-pin with: {repin_command(name)}")
+    return pin
+
+
+def host_fixture_pins():
+    for name, record in host_fixture_record().items():
+        for field in ("sha256", "archive_sha256"):
+            if field in record:
+                yield name, record[field]
 
 
 def stage_pinned_build_inputs():
@@ -87,7 +162,7 @@ def stage_pinned_build_inputs():
     errors = []
     for relative, sha256 in pinned_build_inputs():
         try:
-            retain(pinned_build_input(sha256), destination / relative)
+            retain(store_input(sha256), destination / relative)
         except (OSError, ValueError) as error:
             errors.append(f"{relative}: {error}")
     if errors:
