@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Rebuild one K5 or X2 hosted rustc link set in a fresh directory."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tomllib
+
+from cxx_runtime import ARCHES, ROOT, digest
+from kd_link import prepare_bunwind
+
+
+MAC = 'aarch64-apple-darwin'
+RECORDS = ROOT / 'toolchain/rust-host'
+
+
+def run(*argv, **options):
+    subprocess.run(argv, check=True, **options)
+
+
+def output(*argv):
+    return subprocess.check_output(argv, text=True).strip()
+
+
+def wrapper(path, argv):
+    path.write_text(f'#!/bin/sh\nexec {shlex.join(map(str, argv))} "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def patched_cargo(args, record):
+    patch_dir = args.cargo_inputs
+    patch_dir.mkdir(parents=True, exist_ok=True)
+    bindings = args.fork.parent / 'libs/libc'
+    packages = {'libc': {'path': str(bindings)}}
+    versions = {('libc', tomllib.loads((bindings / 'Cargo.toml').read_text())['package']['version'])}
+    lock_text = (args.fork / 'Cargo.lock').read_text()
+    registry = tomllib.loads(lock_text)['package']
+    for source in sorted((RECORDS / 'k5/patches').glob('*-breenix.patch')):
+        name, version = source.name.removesuffix('-breenix.patch').rsplit('-', 1)
+        crate = f'{name}-{version}'
+        archives = sorted((args.cargo_home / 'registry/cache').glob(f'*/{crate}.crate'))
+        if len(archives) != 1:
+            raise ValueError(f'expected one cached registry archive for {crate}, found {len(archives)}')
+        package, = (item for item in registry if (item['name'], item['version']) == (name, version))
+        if digest(archives[0]) != package['checksum']:
+            raise ValueError(f'{crate}: registry archive differs from the Rust lockfile')
+        stamp = patch_dir / f'{crate}.sha256'
+        expected = f'{package["checksum"]} {digest(source)}\n'
+        if not (patch_dir / crate).exists():
+            run('tar', '-xf', archives[0], '-C', patch_dir)
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(patch_dir))
+            run('git', 'apply', '--no-index', '--unidiff-zero', source, cwd=patch_dir / crate, env=env)
+            stamp.write_text(expected)
+        if not stamp.is_file() or stamp.read_text() != expected:
+            raise ValueError(f'{crate}: use a fresh hosted Cargo input directory')
+        alias = 'getrandom_02' if name == 'getrandom' else name
+        packages[alias] = {'package': name, 'path': str(patch_dir / crate)}
+        versions.add((name, version))
+    config = patch_dir / 'config.toml'
+    config.write_text('[patch.crates-io]\n' + ''.join(
+        f'{name} = {{ ' + ', '.join(f'{key} = {json.dumps(value)}' for key, value in item.items()) + ' }\n'
+        for name, item in packages.items()))
+    lock = patch_dir / 'Cargo.lock'
+    sections = lock_text.split('\n[[package]]\n')
+    for index, section in enumerate(sections[1:], 1):
+        package = tomllib.loads(section)
+        if (package['name'], package['version']) in versions:
+            sections[index] = re.sub(r'^(?:source|checksum) = .*\n', '', section, flags=re.MULTILINE)
+    lock.write_text('\n[[package]]\n'.join(sections))
+    if digest(lock) != record['ruling_108']['lockfile']['local_sha256']:
+        raise ValueError('the hosted Cargo lockfile differs from the X2 ruling 108 receipt')
+    return config, lock
+
+
+def llvm_config(args):
+    native, directory, source, triple, *flags = args
+    if not triple:
+        value = output(native, *flags)
+        if flags == ['--cxxflags']:
+            value += f' -I{source}/include'
+        print(value)
+        return
+    paths = {'--includedir': f'{directory}/include', '--libdir': f'{directory}/lib',
+             '--host-target': triple, '--ldflags': f'-L{directory}/lib',
+             '--cxxflags': shlex.join((f'-I{directory}/include', f'-I{source}/include',
+                                       '-std=c++17', '-fno-exceptions', '-fno-rtti'))}
+    if len(flags) == 1 and flags[0] in paths:
+        print(paths[flags[0]])
+        return
+    flags = [flag for flag in flags if flag != '--system-libs']
+    if flags:
+        value = output(native, *flags)
+        native_libdir = output(native, '--libdir')
+        print(value.replace(native_libdir, f'{directory}/lib'))
+
+
+def cross_llvm_config(args):
+    # Run llvm-config on the Mac using the configured cross LLVM component graph.
+    # The Mac's own llvm-config only describes its AArch64 and X86 backends.
+    bridge = args.out / 'llvm-bridge'
+    (bridge / 'bin').mkdir(parents=True)
+    (bridge / 'lib').symlink_to(args.hosted_llvm / 'lib')
+    binary = bridge / 'bin/llvm-config'
+    cxxflags = shlex.split(output(args.native_llvm_config, '--cxxflags'))
+    libraries = shlex.split(output(args.native_llvm_config, '--link-static', '--ldflags',
+                                   '--libs', 'support', 'targetparser', '--system-libs'))
+    run('/usr/bin/clang++', *cxxflags, '-I', args.fork / 'src/llvm-project/llvm/include',
+        '-I', args.hosted_llvm / 'tools/llvm-config', args.llvm_source / 'tools/llvm-config/llvm-config.cpp',
+        '-o', binary, *libraries)
+    record = json.loads((RECORDS / 'k4' / f'{args.arch}.json').read_text())
+    if output(binary, '--targets-built').split() != record['targets'].split(';'):
+        raise ValueError('the hosted LLVM backend list differs from the K4 build record')
+    return binary
+
+
+def fallback(args):
+    lld, kd, arch, *link = args
+    if link[:2] == ['-flavor', 'gnu']:
+        link = link[2:]
+    flags = []
+    for arg in link:
+        flags.extend(arg[4:].split(',') if arg.startswith('-Wl,') else [arg])
+    if arch == 'aarch64':
+        flags.extend(('-z', 'max-page-size=4096'))
+    if '-shared' in flags or '--shared' in flags:
+        flags = [flag for flag in flags if flag not in ('-lbunwind', '-lc')]
+        flags.extend((Path(kd) / 'libbunwind.a', Path(kd) / 'libc.so'))
+    else:
+        flags.extend(('-static', '-T', ROOT / 'userspace/programs/linker-hosted.ld'))
+    run(lld, *flags, '--no-dependent-libraries', '-L', kd)
+
+
+def profile_runtime(fork, scratch):
+    source = fork / 'src/llvm-project/compiler-rt'
+    runtime = scratch / 'compiler-rt'
+    shutil.copytree(source / 'lib/profile', runtime / 'lib/profile')
+    (runtime / 'include').symlink_to(source / 'include')
+    patch = RECORDS / 'k5/patches/compiler-rt-breenix-profile.patch'
+    run('git', 'apply', '--no-index', '--unidiff-zero', patch, cwd=runtime,
+        env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(scratch)))
+    return runtime
+
+
+def prepare(args, record):
+    tools = args.stage0 / 'lib/rustlib' / MAC / 'bin'
+    lld = tools / 'gcc-ld/ld.lld'
+    target = ROOT / f'{args.arch}-breenix-hosted.json'
+    ordinary = ROOT / f'{args.arch}-breenix.json'
+    scratch = args.out
+    scratch.mkdir(parents=True)
+    kd = scratch / 'kd'
+    kd.mkdir()
+    for name in ('libc.so', 'breenix-crt.o', 'hosted_dso_handle.o'):
+        shutil.copyfile(args.kd / name, kd / name)
+    prepare_bunwind(kd, lld, archive=args.bunwind)
+    runtime = scratch / 'runtime'
+    runtime.mkdir()
+    (runtime / 'cxx-pic').symlink_to(args.cxx_build)
+    cxx_headers = args.cxx_build / 'include/c++/v1'
+    config, lock = patched_cargo(args, record)
+    script = Path(__file__).resolve()
+    llvm_bin = args.llvm_bin
+    triple = f'{args.arch}-unknown-none'
+    fallback_link = wrapper(scratch / 'fallback', (sys.executable, script, 'fallback', lld, kd, args.arch))
+    native_config = wrapper(scratch / 'mac-llvm-config', (sys.executable, script, 'llvm-config',
+                            args.native_llvm_config, '', args.fork / 'src/llvm-project/llvm', ''))
+    cross_config = wrapper(scratch / 'llvm-config', (sys.executable, script, 'llvm-config',
+                                                     cross_llvm_config(args), args.hosted_llvm,
+                                                     args.llvm_source, triple))
+    c_flags = ('--no-default-config', f'--target={triple}', '-nostdlibinc', '-isystem',
+               ROOT / 'libs/libbreenix-libc/include', '-D_POSIX_C_SOURCE=200809L',
+               '-D__breenix__=1', '-D_DEFAULT_SOURCE')
+    cc = wrapper(scratch / 'cc', (llvm_bin / 'clang', *c_flags))
+    cxx = wrapper(scratch / 'cxx', (llvm_bin / 'clang++', '-nostdinc++', '-isystem', cxx_headers, *c_flags))
+    ar = wrapper(scratch / 'ar', (llvm_bin / 'llvm-ar', '--format=gnu'))
+    rustc = args.stage0 / 'bin/rustc'
+    cargo = args.stage0 / 'bin/cargo'
+    bootstrap = {
+        'build': {'cargo': script.with_name('stage2_cargo.py'), 'rustc': rustc, 'build': MAC,
+                  'rustfmt': args.stage0 / 'bin/rustfmt',
+                  'host': [MAC, str(target)], 'target': [str(ordinary), str(target)],
+                  'build-dir': scratch / 'build', 'jobs': args.jobs, 'docs': False,
+                  'submodules': False, 'locked-deps': True},
+        'llvm': {'download-ci-llvm': False, 'link-shared': False, 'use-libcxx': True},
+        'rust': {'omit-git-hash': False, 'download-rustc': False, 'deny-warnings': False,
+                 'lld': False, 'llvm-tools': False},
+        f'target.{MAC}': {'llvm-config': native_config,
+                          'llvm-filecheck': llvm_bin / 'FileCheck', 'llvm-has-rust-patches': True},
+        f'target.{json.dumps(str(target))}': {
+            'llvm-config': cross_config, 'llvm-filecheck': llvm_bin / 'FileCheck',
+            'llvm-has-rust-patches': True, 'llvm-libunwind': 'no', 'cc': cc, 'cxx': cxx,
+            'ar': ar, 'ranlib': llvm_bin / 'llvm-ranlib', 'linker': script.with_name('kd_link.py')},
+        f'target.{json.dumps(str(ordinary))}': {'cc': cc, 'linker': fallback_link},
+    }
+    if args.mode != 'stage1':
+        bootstrap['rust'].update({'codegen-units': 1, 'codegen-units-std': 1, 'optimize': 3,
+                                  'debug-assertions': False, 'lto': 'thin'})
+    if args.mode == 'instrumented':
+        bootstrap['build']['profiler'] = True
+    config_file = scratch / 'bootstrap.toml'
+    config_file.write_text('change-id = 142379\n' + ''.join(
+        f'\n[{name}]\n' + ''.join(f'{key} = {json.dumps(str(value) if isinstance(value, Path) else value)}\n'
+                                  for key, value in section.items())
+        for name, section in bootstrap.items()))
+    temp = scratch / 'tmp'
+    temp.mkdir()
+    env = dict(os.environ, CARGO_BUILD_JOBS=str(args.jobs), CARGO_NET_OFFLINE='true', TMPDIR=str(temp),
+               CARGO_HOME=str(args.cargo_home), RUST_TARGET_PATH=str(ROOT),
+               BREENIX_RELEASE_MODE=args.mode, BREENIX_RELEASE_HOST=target.stem,
+               BREENIX_RELEASE_CARGO=str(cargo), BREENIX_RELEASE_FORK=str(args.fork),
+               BREENIX_RELEASE_CARGO_PATCHES=str(config), BREENIX_RELEASE_CARGO_LOCK=str(lock),
+               BREENIX_RELEASE_SEED_STD=str(args.seed_std),
+               RUSTC_DEBUGINFO_MAP=f'{scratch}=/breenix-build',
+               BREENIX_KD_BUILD_DIR=str(kd), BREENIX_X2_RUNTIME=str(runtime),
+               BREENIX_X2_STAGE=str(scratch / 'stage'), BREENIX_X2_ARCH=args.arch,
+               BREENIX_X2_LLD=str(lld), BREENIX_X2_FALLBACK_LINKER=str(fallback_link),
+               BREENIX_X2_BUNWIND=str(args.bunwind), BREENIX_RUSTC_LINK_SET=args.link_set,
+               X2_RUSTC=str(rustc), X2_SYSROOT_DEPS=str(args.seed_std))
+    if args.mode == 'instrumented':
+        env['BREENIX_RELEASE_PROFILE_RT'] = str(profile_runtime(args.fork, scratch))
+    return config_file, env, target.stem
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('link_set', choices=('k5', 'x2'))
+    parser.add_argument('arch', choices=ARCHES)
+    for name in ('out', 'fork', 'stage0', 'native-llvm-config', 'hosted-llvm', 'llvm-source',
+                 'llvm-bin', 'cxx-build', 'cargo-home', 'cargo-inputs', 'seed-std', 'kd', 'bunwind'):
+        parser.add_argument(f'--{name}', type=Path, required=True)
+    parser.add_argument('--profile', type=Path)
+    parser.add_argument('--configure-only', action='store_true')
+    parser.add_argument('--mode', choices=('stage1', 'instrumented', 'pgo'), default='stage1')
+    parser.add_argument('--jobs', type=int, choices=range(1, 9), default=4)
+    args = parser.parse_args()
+    for name, value in vars(args).items():
+        if isinstance(value, Path):
+            setattr(args, name, value.resolve())
+    if (args.mode == 'stage1') != (args.profile is None):
+        parser.error('the ARM64 release modes require a profile path')
+    if (args.link_set, args.arch) == ('k5', 'aarch64') and args.mode == 'stage1':
+        parser.error('ARM64 K5 requires the stage-2 release recipe')
+    if args.mode != 'stage1' and (args.link_set, args.arch) != ('k5', 'aarch64'):
+        parser.error('the stage-2 release recipe is for ARM64 K5')
+    if args.out.exists():
+        parser.error('the output directory must be fresh')
+    pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
+    if output('git', '-C', args.fork, 'rev-parse', 'HEAD') != pin:
+        raise ValueError('the compiler checkout differs from the hosted Rust pin')
+    record = json.loads((RECORDS / 'x2.json').read_text())
+    if args.link_set == 'k5':
+        selected = json.loads((RECORDS / 'k5' / f'{args.arch}.json').read_text())
+        libc_sha256 = selected['hosted_link']['libc_sha256']
+    else:
+        selected = record if args.arch == 'x86_64' else json.loads((RECORDS / 'x2-aarch64.json').read_text())
+        libc_sha256 = selected['artifacts']['libc']['sha256']
+    if digest(args.kd / 'libc.so') != libc_sha256:
+        raise ValueError('the shared libc differs from the selected K5 or X2 link record')
+    tree = ('git', '-C', args.fork, 'status', '--porcelain', '--ignore-submodules=none',
+            '--', 'compiler', 'src/llvm-project')
+    if output(*tree):
+        raise ValueError('the pinned compiler and LLVM source trees must be clean')
+    config_file, env, target = prepare(args, record)
+    if args.configure_only:
+        return
+    stage = '1' if args.mode == 'stage1' else '2'
+    argv = [sys.executable, 'x.py', 'build', '--stage', stage, 'compiler/rustc', '--host',
+            ROOT / f'{target}.json', '--config', config_file, '--verbose']
+    if args.mode != 'stage1':
+        option = 'generate' if args.mode == 'instrumented' else 'use'
+        argv.extend((f'--rust-profile-{option}', args.profile))
+    run(*argv, cwd=args.fork, env=env)
+    if output(*tree):
+        raise ValueError('the build changed the pinned compiler or LLVM source tree')
+    hosted = args.out / 'build' / target / f'stage{stage}'
+    stage_dir = args.out / 'stage'
+    driver, = (hosted / 'lib').glob('librustc_driver-*.so')
+    for path, directory in ((hosted / 'bin/rustc', 'bin'), (driver, 'lib'), (args.kd / 'libc.so', 'lib')):
+        (stage_dir / directory).mkdir(exist_ok=True)
+        shutil.copy2(path, stage_dir / directory / path.name)
+    for name in ('rustc.map', f'{driver.name}.map'):
+        path = stage_dir / 'maps' / name
+        pending = path.with_suffix('.normalized')
+        temporary = re.compile(r'/breenix-build/tmp/rustc[\w]+/')
+        with path.open() as source, pending.open('w') as destination:
+            for line in source:
+                line = line.replace(str(args.out) + '/', '/breenix-build/')
+                line = line.replace(str(args.hosted_llvm) + '/', '/breenix-llvm/')
+                destination.write(temporary.sub('/breenix-build/tmp/rustc/', line))
+        pending.replace(path)
+    files = {str(path.relative_to(stage_dir)): digest(path)
+             for path in sorted(stage_dir.glob('*/*')) if path.is_file()}
+    (args.out / 'digests.json').write_text(json.dumps(files, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['llvm-config']:
+        llvm_config(sys.argv[2:])
+    elif sys.argv[1:2] == ['fallback']:
+        fallback(sys.argv[2:])
+    else:
+        main()

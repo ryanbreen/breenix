@@ -110,3 +110,58 @@ digests, runtime imports and PT_LOAD frame count.
 The ARM64 launcher stages the compiler, KD runtime and suite fixtures from
 these records. ARM64 still needs guest acceptance for the dynamic and rustc
 suites, followed by K6 (Rust linking), K7 (Cargo) and A5 (self-hosting).
+
+## Rebuild a historical hosted link set
+
+`scripts/rust-host/rebuild_hosted_rustc.py` builds K5 or X2 in a fresh `--out`
+directory. Use a private checkout of the hosted Rust pin with its submodules,
+the pinned stage-0 tools and a private offline Cargo cache. The fork's libc
+bindings must be at `../libs/libc` relative to the fork. When the private
+checkout is inside a Cargo workspace, add an empty `[workspace]` table to its
+`src/bootstrap/Cargo.toml` so bootstrap Cargo resolves its own lockfile.
+
+| Input or setting | Evidence |
+| --- | --- |
+| Build stage, Mac and hosted target sections, native LLVM, cross compiler, GNU ar and local Cargo config | [X2 bootstrap configuration, line 25](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L25). The archived `e25-ak7-u4` x86 `bootstrap.toml` lines 27–45 select the native and cross LLVM configurations, GNU ar, the hosted linker and the ordinary fallback. |
+| Cross `llvm-config` include paths, library directory and empty system-library list | Archived `e25-ak7-u4` x86 `llvm-config` lines 9–25. The archived `e25-k4-x2` `llvm-config` lines 9–25 delegate component queries to a native executable built against the cross component graph. Use the generated cross LLVM headers as well as the patched LLVM source headers, and resolve reported LLVM archives in the cross build. |
+| Offline hosted seed rlibs, Bunwind as the native unwind provider and the ELF `--eh-frame-hdr` link | [X2 seed environment, lines 26–36](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L26-L36), [x86-64 K6 link, lines 905–941](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/k6/x86_64.json#L905-L941), [ARM64 K6 link, lines 961–997](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/k6/aarch64.json#L961-L997). The K6 lines record the later twin links. Build the stage-0 seed with the K5 `-Zbuild-std=std,panic_unwind` recipe. |
+| Hosted Cargo patches, custom getrandom provider, build-local lockfile | [X2 R105 config and wrapper, lines 479–503](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L479-L503), [X2 R108 build receipt, lines 2481–2514](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L2481-L2514), [ARM64 patch and lockfile receipts, lines 181–188](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2-aarch64.json#L181-L188). |
+| PIC C++ runtime with the Breenix locale header and x86-64 BLAKE3 assembly archive | [X2 R105 archive preparation, lines 540–545](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L540-L545), [PIC CMake configuration and build, lines 570–628](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L570-L628). |
+| Driver DSO handle, shared `libc.so`, localized Bunwind, launcher CRT and interpreter | [Archived KD link recipe at `ff862c29a452`](https://github.com/ryanbreen/breenix/blob/ff862c29a452/scripts/rust-host/kd_link.py), [X2 KD link environment, lines 2257–2262](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L2257-L2262). |
+| SysV hashes for X2 and x86-64 K5. x86-64 X2 retains both RUNPATH operands, and x86-64 K5's launcher uses `$ORIGIN/../lib`. | [X2 driver RUNPATH, line 1689](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L1689), [X2 launcher RUNPATH, line 1745](https://github.com/ryanbreen/breenix/blob/5f6d4d5a1766/toolchain/rust-host/x2.json#L1745), [K5 launcher link receipt](https://github.com/ryanbreen/breenix/commit/b9bd5e312e46), [later GNU hash link change](https://github.com/ryanbreen/breenix/commit/037304a83730). The archived K5 `bootstrap-retry.log` lines 5022 and 5025 record the Cargo driver and launcher commands. |
+
+Build the PIC runtime first. Pass its `build/` directory as `--cxx-build`.
+
+```sh
+nice -n 15 python3 scripts/rust-host/cxx_runtime.py "$arch" --pic \
+    --scratch "$runtime" --record "$runtime.json"
+```
+
+Run the hosted link from the same pinned sources and prerequisite inputs in
+two clean build directories. Use the same `--cargo-inputs` directory for the
+patched sources, so their paths remain stable across the two builds. Pass
+the seed's `release/deps` directory as `--seed-std`, the KD directory with
+`libc.so`, `breenix-crt.o` and `hosted_dso_handle.o` as `--kd`, and the PIC
+unwind static library as `--bunwind`.
+
+```sh
+nice -n 15 python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch" \
+    --out "$build" --fork "$fork" --stage0 "$stage0" --cargo-home "$cargo_home" \
+    --cargo-inputs "$patches" --native-llvm-config "$native_config" \
+    --hosted-llvm "$cross_llvm" --llvm-source "$llvm_source" --llvm-bin "$llvm_bin" \
+    --cxx-build "$runtime/build" --seed-std "$seed_std" --kd "$kd" --bunwind "$bunwind"
+```
+
+For ARM64 K5, use the [stage-2 profile recipe](../../../docs/plans/toolchain-pgo-20261207.md#build-recipe-and-time).
+Pass `--mode instrumented --profile <raw-directory>` for the instrumented
+build, then `--mode pgo --profile <merged-profile>` for each profile-use
+build. Use the corresponding release LLVM archives as `--hosted-llvm`.
+The [profile runtime overlay](patches/compiler-rt-breenix-profile.patch)
+selects compiler-rt's ELF section boundaries and its optional binary ID
+fallback for Breenix. The generic runtime in the pinned LLVM tree fails to compile
+at `InstrProfilingPlatformOther.c:108` and `:110` because its bitmap
+boundary identifiers are undeclared.
+The recipe saves both link maps and the launcher, driver and libc under
+`stage/`. It normalizes the private build and LLVM directories and rustc's
+temporary subdirectory in the maps before writing `digests.json`. Compare
+the five staged files byte for byte before recording any replacement pin.

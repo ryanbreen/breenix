@@ -300,12 +300,23 @@ def stage_x1():
     return env
 
 
-def x2_record(arch):
+def x2_files(arch):
     if arch == "x86_64":
         record = read_json(RECORDS / "x2.json")
-        return record, record["ruling_108"]["link_map_sha256"]
+        rebuild = read_json(RECORDS / "x2-x86_64-rebuild.json")
+        first, second = rebuild["builds_sha256"].values()
+        driver = rebuild["driver"]
+        expected = {"bin/rustc", "lib/libc.so", f"lib/{driver}",
+                    "maps/rustc.map", f"maps/{driver}.map"}
+        if (first != second or set(first) != expected
+                or first["lib/libc.so"] != record["artifacts"]["libc"]["sha256"]):
+            raise ValueError("the two X2 rebuild receipts must agree and retain the pinned libc")
+        return first
     record = read_json(RECORDS / "x2-aarch64.json")
-    return record, {f"{name}.map": sha256 for name, sha256 in record["link_maps_sha256"].items()}
+    files = {f"{'bin' if name == 'rustc' else 'lib'}/{info['name']}": info["sha256"]
+             for name, info in record["artifacts"].items()}
+    files.update({f"maps/{name}.map": sha256 for name, sha256 in record["link_maps_sha256"].items()})
+    return files
 
 
 def x2_key(arch):
@@ -316,13 +327,9 @@ def stage_x2(arch):
     key = x2_key(arch)
     destination = STAGES / f"x2-{arch}"
     stage = path_input(key, destination)
-    record, maps = x2_record(arch)
-    for name, info in record["artifacts"].items():
-        relative = Path("bin" if name == "rustc" else "lib") / info["name"]
-        pinned(stage / relative, info["sha256"])
-    for name, sha256 in maps.items():
-        path = stage / "maps" / name
-        if path.exists():
+    for relative, sha256 in x2_files(arch).items():
+        path = stage / relative
+        if path.exists() or not relative.startswith("maps/"):
             pinned(path, sha256)
     return {key: retain(stage, destination)}
 
@@ -485,9 +492,8 @@ def verify_stage(name):
     elif name in ("x2-x86_64", "x2-aarch64"):
         arch = name.removeprefix("x2-")
         stage = Path(env[x2_key(arch)])
-        _, maps = x2_record(arch)
-        for map_name in maps:
-            path = stage / "maps" / map_name
+        for relative in x2_files(arch):
+            path = stage / relative
             if not path.is_file():
                 raise ValueError(f"missing {path}. Run {SETUP}")
 

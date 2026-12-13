@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preserve Rust bootstrap flags while applying the hosted ARM64 Cargo inputs."""
+"""Preserve Rust bootstrap flags while applying hosted Cargo inputs."""
 import os
 from pathlib import Path
 import sys
@@ -10,25 +10,29 @@ MAC = 'aarch64-apple-darwin'
 PROFILE_FLAGS = {'control': [], 'instrumented': ['-Cprofile-generate'], 'pgo': ['-Cprofile-use']}
 
 
-def hosted_arguments(args, env, compiler, library):
+def hosted_arguments(args, env, target, compiler, library):
     encoded = env.get('CARGO_ENCODED_RUSTFLAGS')
     flags = env.get('RUSTFLAGS', '').split() if encoded is None else encoded.split('\x1f')
     flags = [flag for flag in flags if flag]
-    flags.append('-Crelocation-model=pic')
+    mode = env['BREENIX_RELEASE_MODE']
+    if target == HOST:
+        flags.append('-Crelocation-model=pic')
     seed = env.get('BREENIX_RELEASE_SEED_STD')
     if seed and args[:1] == ['build'] and Path(env.get('RUSTC_SYSROOT', '')).name == 'stage0-sysroot':
         flags.append(f'-Lall={seed}')
     if args[:1] == ['build'] and compiler in args:
-        if env.get('RUSTC_STAGE') == '1':
+        if mode != 'stage1' and env.get('RUSTC_STAGE') == '1':
             if not {'-Clto=thin', '-Zdylib-lto'} <= set(flags):
                 raise ValueError('the hosted stage-2 compiler requires the bootstrap ThinLTO flags')
             profile_flags = [flag.split('=', 1)[0] for flag in flags if flag.startswith('-Cprofile-')]
-            if profile_flags != PROFILE_FLAGS[env['BREENIX_RELEASE_MODE']]:
+            if profile_flags != PROFILE_FLAGS[mode]:
                 raise ValueError(f'the bootstrap profile flags do not match the build mode: {profile_flags}')
-        flags.extend(('--cfg=getrandom_backend="custom"', '-Cprefer-dynamic=no'))
+        flags.append('--cfg=getrandom_backend="custom"')
+        if mode != 'stage1':
+            flags.append('-Cprefer-dynamic=no')
         args.extend(('-Zunstable-options', '--config', env['BREENIX_RELEASE_CARGO_PATCHES'],
                      '--lockfile-path', env['BREENIX_RELEASE_CARGO_LOCK']))
-    if library in args:
+    if mode != 'stage1' and library in args:
         flags.append('-Cembed-bitcode=yes')
     env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
 
@@ -40,9 +44,11 @@ def main():
     target = Path(args[args.index('--target') + 1]).stem if '--target' in args else ''
     fork = Path(env['BREENIX_RELEASE_FORK'])
     library = str(fork / 'library/sysroot/Cargo.toml')
-    if target == HOST:
+    if target == env.get('BREENIX_RELEASE_HOST', HOST):
         compiler = str(fork / 'compiler/rustc/Cargo.toml')
-        hosted_arguments(args, env, compiler, library)
+        hosted_arguments(args, env, target, compiler, library)
+        if 'BREENIX_RELEASE_PROFILE_RT' in env:
+            env['RUST_COMPILER_RT_FOR_PROFILER'] = env['BREENIX_RELEASE_PROFILE_RT']
     if target == MAC and args[:1] == ['build'] and library in args:
         libc = env.get('BREENIX_RELEASE_NATIVE_LIBC')
         if libc:

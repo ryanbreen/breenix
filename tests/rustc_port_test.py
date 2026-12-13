@@ -553,9 +553,10 @@ class RustcPort(unittest.TestCase):
         self.assert_patch_preserves_registry_copy(ERRNO_PATCH, 'errno-0.3.12')
 
     def test_x2_driver_uses_breenix_errno_location(self):
-        record, stage = self.x2_record_and_stage('x86_64')
+        _, stage = self.x2_record_and_stage('x86_64')
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
-        driver = stage / 'lib' / record['artifacts']['librustc_driver']['name']
+        rebuild = json.loads((RECORDS.parent / 'x2-x86_64-rebuild.json').read_text())
+        driver = stage / 'lib' / rebuild['driver']
         libc = stage / 'lib/libc.so'
         for path in (driver, libc):
             self.assertTrue(path.is_file(), f'missing {path}. Run {STAGE_COMMAND}')

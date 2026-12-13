@@ -55,6 +55,11 @@ def prepare_stage_two_bunwind(inputs, lld):
         return prepare_bunwind(inputs, lld, rlib=Path(scratch) / 'libbunwind-hosted.rlib')
 
 
+def arm_stage_two(arch):
+    return (arch == 'aarch64' and os.environ.get('RUSTC_STAGE') == '1'
+            and os.environ.get('BREENIX_RELEASE_MODE') != 'stage1')
+
+
 def prepare_getrandom(link, inputs, *, arch='x86_64'):
     # Ruling 105's custom getrandom provider needs the exact rlib rustc chose.
     def is_getrandom(path):
@@ -63,7 +68,7 @@ def prepare_getrandom(link, inputs, *, arch='x86_64'):
         dep_info = path.with_name(path.stem[3:] + '.d')
         return dep_info.is_file() and '/getrandom-0.3.3/src/' in dep_info.read_text()
 
-    stage_two = arch == 'aarch64' and os.environ.get('RUSTC_STAGE') == '1'
+    stage_two = arm_stage_two(arch)
     provider = next((path for arg in link if is_getrandom(path := Path(arg))), None)
     if provider is None and stage_two:
         # ThinLTO has already absorbed getrandom's code when rustc invokes LLD.
@@ -89,7 +94,7 @@ def prepare_getrandom(link, inputs, *, arch='x86_64'):
     dependencies = ['-L', f"all={os.environ['X2_SYSROOT_DEPS']}"]
     if stage_two:
         # Stage 2 has the hosted std in its bootstrap sysroot. Adding the
-        # stage-zero seed here would put two copies of core on the search path.
+        # seed sysroot here would put two copies of core on the search path.
         rustc = os.environ['RUSTC_REAL']
         dependencies = []
     subprocess.run([
@@ -100,6 +105,27 @@ def prepare_getrandom(link, inputs, *, arch='x86_64'):
         Path(__file__).resolve().parents[2] / 'toolchain/rust-host/k5/getrandom.rs',
         '-o', output,
     ], check=True, env={key: value for key, value in os.environ.items() if key != 'CARGO_MAKEFLAGS'})
+    return output
+
+
+def prepare_blake3(link, runtime, inputs, lld):
+    name = 'libblake3_sse2_sse41_avx2_assembly.a'
+    source = runtime / 'dynamic-libs' / name
+    if source.is_file():
+        return source
+    directories = [Path(value) for flag, value in zip(link, link[1:]) if flag == '-L']
+    directories.extend(Path(flag[2:]) for flag in link if flag.startswith('-L') and flag != '-L')
+    matches = {path for path in directories if (path / name).is_file()}
+    if len(matches) != 1:
+        raise ValueError(f'expected one BLAKE3 native build directory, found {len(matches)}')
+    directory, = matches
+    objects = []
+    for instruction_set in ('sse2', 'sse41', 'avx2'):
+        member, = directory.glob(f'*-blake3_{instruction_set}_x86-64_unix.o')
+        objects.append(member)
+    output = inputs / name
+    subprocess.run([Path(lld).parent.parent / 'llvm-ar', '--format=gnu', 'rcs', output, *objects],
+                   check=True)
     return output
 
 
@@ -157,27 +183,34 @@ def main(args):
     maps.mkdir(parents=True, exist_ok=True)
     link = [arg for arg in link
             if arg not in ('-lc', '-lc++', '-lbunwind') and Path(arg).name != 'libc.a']
+    link_set = os.environ.get('BREENIX_RUSTC_LINK_SET')
+    if link_set not in (None, 'k5', 'x2'):
+        raise ValueError(f'unknown hosted rustc link set: {link_set}')
+    # Keep the historical X2 link separate from the GNU-hash relink in #3401.
+    hash_style = 'sysv' if link_set == 'x2' or (link_set == 'k5' and arch == 'x86_64') else 'both'
     runpath = '$ORIGIN/../lib:/lib'
+    if arch == 'aarch64' or (link_set == 'k5' and executable):
+        link = list(without_runpath(link))
+        runpath = '$ORIGIN/../lib'
     if arch == 'aarch64':
         if not cargo:
             require_bunwind_only(link, lld, 'ARM hosted rustc')
-        link = list(without_runpath(link))
-        runpath = '$ORIGIN/../lib'
         link.extend(('--fatal-warnings', '-z', 'max-page-size=4096'))
-    link.extend(('--no-dependent-libraries', '--hash-style=both', '-z', 'now',
+    link.extend(('--no-dependent-libraries', f'--hash-style={hash_style}', '-z', 'now',
                  '-z', 'relro', '-rpath', runpath))
 
     if driver:
         runtime = Path(os.environ['BREENIX_X2_RUNTIME'])
+        blake3 = (prepare_blake3(link, runtime, inputs, lld),) if arch == 'x86_64' else ()
         link.extend(('-T', Path(__file__).with_name('kd-bases.ld'),
-                     inputs / 'hosted_dso_handle.o', prepare_getrandom(link, inputs, arch=arch)))
-        if arch == 'x86_64':
-            link.append(runtime / 'dynamic-libs/libblake3_sse2_sse41_avx2_assembly.a')
-        if arch == 'aarch64' and os.environ.get('RUSTC_STAGE') == '1':
+                     inputs / 'hosted_dso_handle.o', prepare_getrandom(link, inputs, arch=arch),
+                     *blake3))
+        if arm_stage_two(arch):
             unwind = prepare_stage_two_bunwind(inputs, lld)
             link.append('--no-undefined')
         else:
-            bunwind = Path(os.environ['BREENIX_X2_BUNWIND']) if arch == 'aarch64' else None
+            bunwind = os.environ.get('BREENIX_X2_BUNWIND')
+            bunwind = Path(bunwind) if arch == 'aarch64' or bunwind else None
             unwind = prepare_bunwind(inputs, lld, archive=bunwind)
         link.extend((runtime / 'cxx-pic/lib/libc++.a', runtime / 'cxx-pic/lib/libc++abi.a',
                      unwind))

@@ -50,12 +50,13 @@ def prepare_runtime_source(llvm, scratch):
     return source
 
 
-def configure_command(root, llvm, directory, arch):
+def configure_command(root, llvm, directory, arch, *, pic=False):
     if arch not in ARCHES:
         raise ValueError(f'unsupported architecture: {arch}')
     flags = shlex.join(('-nostdlibinc', '-isystem', str(root / 'libs/libbreenix-libc/include'),
                         POSIX_FLAG, '-D__breenix__=1'))
     triple = f'{arch}-unknown-none'
+    relocation = ('-DCMAKE_POSITION_INDEPENDENT_CODE=ON',) if pic else ()
     return (*BACKGROUND, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'runtimes'), '-B', str(directory),
             '-DCMAKE_SYSTEM_NAME=Breenix', f'-DCMAKE_MODULE_PATH={root / "toolchain/cmake"}',
             f'-DCMAKE_SYSTEM_PROCESSOR={arch}',
@@ -73,7 +74,7 @@ def configure_command(root, llvm, directory, arch):
             '-DLIBCXX_ENABLE_EXCEPTIONS=OFF', '-DLIBCXXABI_ENABLE_EXCEPTIONS=OFF',
             '-DLIBCXXABI_USE_LLVM_UNWINDER=OFF', '-DLIBCXX_ENABLE_SHARED=OFF',
             '-DLIBCXXABI_ENABLE_SHARED=OFF', '-DLIBCXX_ENABLE_STATIC=ON',
-            '-DLIBCXXABI_ENABLE_STATIC=ON', '-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF')
+            '-DLIBCXXABI_ENABLE_STATIC=ON', '-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=OFF', *relocation)
 
 
 def normalize(text, scratch, llvm):
@@ -172,6 +173,7 @@ def main():
     parser.add_argument('--llvm-project', type=Path, default=default_llvm())
     parser.add_argument('--scratch', type=Path, required=True)
     parser.add_argument('--record', type=Path, required=True)
+    parser.add_argument('--pic', action='store_true', help='build the hosted driver runtime')
     args = parser.parse_args()
     llvm = args.llvm_project.resolve()
     pin = verify_llvm(ROOT, llvm)
@@ -181,7 +183,7 @@ def main():
     directory = scratch / 'build'
     clangxx = {'path': CLANGXX, 'version': output(CLANGXX, '--version').splitlines()[0]}
     expected = json.loads((ROOT / f'toolchain/rust-host/k3/{args.arch}.json').read_text())
-    configure = run_stage('configure', configure_command(ROOT, source, directory, args.arch), scratch, llvm,
+    configure = run_stage('configure', configure_command(ROOT, source, directory, args.arch, pic=args.pic), scratch, llvm,
                           allowlist=expected['configure']['warnings'])
     built = None
     archives = {}
