@@ -563,7 +563,8 @@ pub fn mount_ext2_fixture() -> Result<bool, Errno> {
     let Some(device) = crate::block::ext2_fixture() else {
         return Ok(false);
     };
-    // Probed by magic, as every boot mount is; the build wrote an ext2 image.
+    // Probed by magic (fs_backend_boundary_structure boot_mounts_probe_by_magic);
+    // the build wrote an ext2 image.
     let (cover, parent) = explicit_covers(PATH)?;
     let point = ExplicitMount { id: registry::allocate_id()?, path: PATH, flags: Default::default(), cover, parent };
     probe_mount(crate::fs::FORMATS, device, BootMount::Explicit(&point))?;
