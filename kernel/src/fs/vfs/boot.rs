@@ -563,10 +563,10 @@ pub fn mount_ext2_fixture() -> Result<bool, Errno> {
     let Some(device) = crate::block::ext2_fixture() else {
         return Ok(false);
     };
-    let ext2 = crate::fs::FORMATS.iter().find(|format| format.kind == "ext2").ok_or(Errno(ENODEV))?;
+    // Probed by magic, as every boot mount is; the build wrote an ext2 image.
     let (cover, parent) = explicit_covers(PATH)?;
     let point = ExplicitMount { id: registry::allocate_id()?, path: PATH, flags: Default::default(), cover, parent };
-    probe_mount(core::slice::from_ref(ext2), device, BootMount::Explicit(&point))?;
+    probe_mount(crate::fs::FORMATS, device, BootMount::Explicit(&point))?;
     Ok(true)
 }
 
