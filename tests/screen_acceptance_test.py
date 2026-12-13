@@ -186,6 +186,16 @@ class ScreenAcceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'digest'):
             self.api['compare_pictures'](pictures, self.api['screen_inventory']('gpu', arm.replace(digest, 'b' * 64, 1))[0])
 
+    def test_cross_target_difference_requires_both_references(self):
+        key = ('draw/example', 'end')
+        native, arm = {key: 'a' * 64}, {key: 'b' * 64}
+        references = {('gt710', 'gpu', *key): {'sha256': native[key]},
+                      ('arm64', 'gpu', *key): {'sha256': arm[key]}}
+        self.assertEqual(self.api['compare_pictures'](native, arm, references), 1)
+        del references[('gt710', 'gpu', *key)]
+        with self.assertRaisesRegex(ValueError, 'cross-target digest differs'):
+            self.api['compare_pictures'](native, arm, references)
+
     def test_native_pair_cannot_prove_tandem_acceptance(self):
         failures = self.api['missing_captures']({'console': Path('c'), 'gpu': Path('g')})
         self.assertEqual(failures, ['missing arm-gpu capture', 'missing arm-breengel capture'])

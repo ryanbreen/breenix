@@ -4,13 +4,14 @@
 and the operator's decision file from `vigil-cli breenix screens export`:
 
 ```sh
-python3 scripts/screens/approve.py /path/to/candidates/manifest.json /path/to/decisions.json
+python3 scripts/screens/approve.py --target arm64 /path/to/candidates/manifest.json /path/to/decisions.json
 python3 scripts/screens/approve.py --native /path/to/stopped-native-run
 ```
 
 `--table PATH` selects another table, primarily for host tests. The default is
 `docs/suites/frames/screens.json`. Pillow is required to decode candidate PNGs.
 This command does not run a guest, contact a target or author decisions.
+With a version 2 table, `--target arm64` applies legacy Vigil decisions to ARM64 keys only. `--target gt710` applies DEV-362 coordinator decisions to GT 710 keys. `--native` derives GT 710 CRCs from that target's existing approved reference. For archived version 1 tables, omit `--target`.
 
 ## Decision file
 
@@ -130,6 +131,28 @@ The imported decision file is retained byte for byte at
 Existing evidence is retained. The table is replaced atomically after input
 validation. Approving a changed picture or mode discards its old native rows;
 reapproving the same picture and mode preserves them.
+
+## DEV-362 coordinator decisions
+
+```sh
+python3 scripts/screens/approve.py --target gt710 --verdicts /path/to/verdicts.json \
+  /path/to/candidates/manifest.json /path/to/gt710-decisions.json
+```
+
+Use the same verified candidate PNG manifest format. The decision file names
+`target: "gt710"`, `by: "coordinator (DEV-362, operator delegation)"`, the
+`candidates` ID, `boot_id`, `capture_commit`, `verdicts_sha256` (the hash of
+the judge's file bytes), and `entries` (one suite, case, checkpoint, mode and
+pixel SHA-256 per judged picture). Each entry must match the candidate from
+that boot and the judge's checkpoint and digest. The judge's file is an array
+of rows with `suite`, `case`, `checkpoint`, `sha256`, `verdict` (`APPROVE` or
+`REJECT`), `reason` and `regions_checked`. Only `APPROVE` writes a reference.
+The judge's file is retained byte for byte as `approvals/verdicts-<SHA-256>.json`
+and linked from each new reference along with the decision file and boot ID.
+
+For `gpu/readback/large-target`, coordinator approval of all four 1280×1024
+intent pages replaces the copied unpaged GT 710 key. The scorer requires each
+of the four page references at its exact mode and digest.
 
 ## Native run evidence
 

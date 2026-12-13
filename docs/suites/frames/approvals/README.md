@@ -25,10 +25,11 @@ A mechanical report alone does not authorize approval. Vigil shows agent approva
 as such, and the operator may override them there.
 
 Each JSON approval contains a `candidates` SHA-256 identifier and an `entries`
-array. Each decision names `suite`, `case`, `checkpoint`, `sha256` and `verdict`;
-only `approve` authorizes that exact checkpoint and digest. A table entry names
-its approval file and the same candidates identifier. See [the importer format](../../../../scripts/screens/README.md)
-for the strict decision fields; unknown fields are refused by the importer.
+array. A table entry names its approval file and the same candidates identifier.
+Under DEV-362, the coordinator's GT 710 decision links the judge's verdict file.
+Only an `APPROVE` verdict authorizes the checkpoint and digest for that target.
+See [the importer format](../../../../scripts/screens/README.md) for the strict
+fields required by each approval format.
 
 <!-- claim-lint:ok: Approval requirements specified in docs/gui/screen-proof.md. -->
 Only `scripts/screens/approve.py` may add or change table entries, after checking

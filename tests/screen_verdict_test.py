@@ -79,6 +79,43 @@ class ScreenVerdictTest(unittest.TestCase):
         self.assertIn('SCREENS PASS approved=1 matched=1 unapproved=1', result.stdout)
         self.assertIn('draw/two intent', result.stdout)
 
+    def test_target_references_require_their_own_mode_and_digest(self):
+        arm = dict(self.entry, targets=['arm64'])
+        gt = dict(self.entry, targets=['gt710'], mode='1280x1024', sha256='b' * 64)
+        gt_line = self.line.replace('1280x800', gt['mode']).replace(DIGEST, gt['sha256'])
+
+        def score(line, target, entries):
+            serial = '\n'.join(['SUITE gpu START cases=2', 'SUITE gpu CASE draw/one PASS ms=1', line])
+            return scorer.score(self.manifest, serial, {'version': 2, 'entries': entries}, target=target)
+
+        # An identical reading on the other target is still unapproved.
+        for target, line, other in [('gt710', self.line, arm), ('arm64', gt_line, gt)]:
+            with self.subTest(other_target=target):
+                self.assertEqual(score(line, target, [other]), (0, [('draw/one', 'end')]))
+        for target, line, own, other in [('arm64', self.line, arm, gt), ('gt710', gt_line, gt, arm)]:
+            with self.subTest(target=target):
+                self.assertEqual(score(line, target, [arm, gt]), (1, []))
+                for wrong in (line.replace(own['sha256'], other['sha256']),
+                              line.replace(own['mode'], other['mode'])):
+                    with self.assertRaisesRegex(ValueError, 'digest or mode mismatch'):
+                        score(wrong, target, [arm, gt])
+        with self.assertRaisesRegex(ValueError, 'target differs'):
+            scorer.score(self.manifest, 'SUITE gpu START cases=2', {'version': 2, 'entries': [arm, gt]},
+                         run={'platform': 'metal', 'arch': 'x86_64'}, target='arm64')
+
+    def test_offscreen_end_is_a_target_capability(self):
+        table = {'version': 2, 'entries': [dict(self.entry, targets=['arm64'])],
+                 'hardwareAbsent': [{'target': 'gt710', 'suite': 'gpu', 'case': 'draw/one',
+                                     'checkpoint': 'end', 'reason': 'oversized-offscreen',
+                                     'surface': '2560x1600', 'display': '1280x1024'}]}
+        serial = 'SUITE gpu START cases=2\nSUITE gpu CASE draw/one PASS ms=1\n'
+        self.assertEqual(scorer.score(self.manifest, serial, table, target='gt710'), (0, []))
+        with self.assertRaisesRegex(ValueError, 'hardware-absent checkpoint'):
+            scorer.score(self.manifest, serial + self.line, table, target='gt710')
+        with self.assertRaisesRegex(ValueError, 'missing checkpoint'):
+            scorer.score(self.manifest, serial, table, target='arm64')
+        self.assertEqual(scorer.score(self.manifest, serial + self.line, table, target='arm64'), (1, []))
+
     def test_missing_mismatch_duplicate_error_and_bad_records(self):
         cases = [[], [self.line.replace(DIGEST, 'b' * 64)],
                  [self.line.replace('1280x800', '640x480')], [self.line, self.line],

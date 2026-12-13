@@ -116,12 +116,16 @@ def screen_inventory(suite, serial):
     return pictures, declarations
 
 
-def compare_pictures(native, arm):
+def compare_pictures(native, arm, references=None):
     common = native.keys() & arm.keys()
     if not common:
         raise ValueError('no cross-target pictures compared')
     for key in sorted(common):
         if native[key] != arm[key]:
+            if references is not None and all(
+                    references.get((target, 'gpu', *key), {}).get('sha256') == pictures[key]
+                    for target, pictures in (('gt710', native), ('arm64', arm))):
+                continue
             raise ValueError(f'cross-target digest differs: {key[0]} {key[1]}')
     return len(common)
 
@@ -276,9 +280,10 @@ def check_perturbation(suite, serial, table, records):
     first_native = next((m for m in ordinary if m and m['checkpoint'] == 'end' and m['crc']), None)
     if not baseline or not first_native or baseline.groupdict() != first_native.groupdict():
         raise ValueError('perturbation does not name the first native end checkpoint')
-    entries = [e for e in table['entries'] if (e['suite'], e['case'], e['checkpoint']) == (suite, case, 'end')]
-    if len(entries) != 1: raise ValueError('perturbation lacks approved baseline')
-    entry = entries[0]
+    references, _ = screens['table_index'](table)
+    target = 'gt710' if table['version'] == 2 else None
+    entry = references.get((target, suite, case, 'end'))
+    if entry is None: raise ValueError('perturbation lacks approved baseline')
     if len(records) != 4: raise ValueError('requires four uploaded perturbation records')
     by_name = {r['checkpoint']: r for r in records}
     if len(by_name) != 4 or set(by_name) != set(codec['PHASE_CHECKPOINTS']):
@@ -319,7 +324,10 @@ def r240_screens(manifest, serial, table, boot, checkpoints, perturbations):
     if not screens['proof_mode'](suite, serial, boot): raise ValueError('R240 screens requires proof mode')
     count, extra = screens['score'](manifest, serial, table, run=boot, backend=6)
     if not count or extra: raise ValueError('R240 screens requires a nonempty strict approved table match')
-    approved = {(e['case'], e['checkpoint']): e for e in table['entries'] if e['suite'] == suite}
+    references, _ = screens['table_index'](table)
+    target = 'gt710' if table['version'] == 2 else None
+    approved = {(case, checkpoint): row for (who, name, case, checkpoint), row in references.items()
+                if who == target and name == suite}
     raw = {(r['case'], r['checkpoint']): r for r in checkpoints}
     if len(raw) != len(checkpoints) or raw.keys() != approved.keys():
         raise ValueError('native CRC upload inventory differs from approved checkpoints')
@@ -386,6 +394,7 @@ def accept(commit, captures, phase='checkpoints', candidates=None, profile='arm'
     suites = runpy.run_path(str(ROOT / 'scripts/suite-verdict.py'))
     screens = runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))
     table = json.loads((ROOT / 'docs/suites/frames/screens.json').read_text())
+    references, hardware_absent = screens['table_index'](table)
     inventories = json.loads((ROOT / 'docs/suites/frames/checkpoints.json').read_text())
     report = dict(measuredCommit=commit, scorerCommit=subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
@@ -456,6 +465,8 @@ def accept(commit, captures, phase='checkpoints', candidates=None, profile='arm'
                     rf'^SUITE {suite} SCREEN (\S+) (\S+) ', serial, re.M)]
                 expected = checkpoint_inventory(suite, serial, inventories[suite],
                     'gallery' if profile == 'r240' else phase, 'qemu' if profile == 'r240' else platform)
+                if platform == 'metal':
+                    expected = [key for key in expected if ('gt710', suite, *key) not in hardware_absent]
                 if profile == 'r240':
                     checkpoints, perturbations = runpy.run_path(str(ROOT / 'scripts/metal/screen-crc-export.py'))['export'](path)
                     row['approvedScreens'], row['perturbation'] = r240_screens(
@@ -497,7 +508,7 @@ def accept(commit, captures, phase='checkpoints', candidates=None, profile='arm'
     if 'gpu' in pictures_by_capture and 'arm-gpu' in pictures_by_capture:
         try:
             report['crossTargetPictures'] = compare_pictures(
-                pictures_by_capture['gpu'], pictures_by_capture['arm-gpu'])
+                pictures_by_capture['gpu'], pictures_by_capture['arm-gpu'], references)
         except ValueError as error:
             report['failures'].append(str(error))
     report['gt710Checks'] = check_inventory(native_rows)
