@@ -552,6 +552,25 @@ pub fn mount_home() -> Result<(), Errno> {
     Ok(())
 }
 
+/// Mount the empty ext2 volume a BreenFS test root's filesystem suite boot
+/// carries after its fixtures (`block::ext2_fixture`) at /srv: the root and
+/// the fixtures are BreenFS, and buffer-cache/write-through measures ext2's
+/// writes (DEV-359(3)(e)). Ok(false) when the boot intent names no such
+/// volume.
+#[cfg(all(not(test), target_arch = "x86_64"))]
+pub fn mount_ext2_fixture() -> Result<bool, Errno> {
+    const PATH: &str = "/srv";
+    let Some(device) = crate::block::ext2_fixture() else {
+        return Ok(false);
+    };
+    // Probed by magic (fs_backend_boundary_structure boot_mounts_probe_by_magic);
+    // the build wrote an ext2 image.
+    let (cover, parent) = explicit_covers(PATH)?;
+    let point = ExplicitMount { id: registry::allocate_id()?, path: PATH, flags: Default::default(), cover, parent };
+    probe_mount(crate::fs::FORMATS, device, BootMount::Explicit(&point))?;
+    Ok(true)
+}
+
 #[cfg(not(test))]
 fn storage() -> Result<Vec<(usize, Arc<dyn FileSystem>)>, Errno> {
     super::mount::storage_mounts()
@@ -565,6 +584,12 @@ pub(crate) fn release_path_cache() -> bool {
     super::path_cache::release(|| {
         storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_path_pins().is_ok()))
     })
+}
+
+/// Each storage mount's in-memory caches (`FileSystem::release_caches`).
+#[cfg(not(test))]
+pub(crate) fn release_fs_caches() -> bool {
+    storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_caches().is_ok()))
 }
 
 #[cfg(not(test))]

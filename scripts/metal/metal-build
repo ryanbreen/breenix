@@ -535,6 +535,9 @@ def inner(args):
                     arguments = ['bash', str(fixture_builder), str(root), str(out)]
                     if busybox and not build_fixtures:
                         arguments.append('--toolchain-companions')
+                    elif '--ext2-fixture' in fixture_builder.read_text():
+                        # The BreenFS-root suite's ext2 volume (metal_disk.EXT2_FIXTURE).
+                        arguments.append('--ext2-fixture')
                     status = subprocess.call(arguments, cwd=clone, env=env, stdout=output,
                                              stderr=subprocess.STDOUT)
                 if not clean_build(status, log, 'filesystem fixtures', logs, out):
@@ -700,7 +703,7 @@ def inner(args):
         if build_companions:
             build['filesystemFixtures'] = {
                 path.name: {'size': path.stat().st_size, 'sha256': sha256(path)}
-                for path in sorted(out.glob('breenfs-*.img'))
+                for path in sorted([*out.glob('breenfs-*.img'), *out.glob('ext2-fixture.img')])
             }
         (out / 'build.json').write_text(json.dumps(build, indent=1) + '\n')
         print('[metal-build] inputs ready ' + json.dumps(timings), flush=True)

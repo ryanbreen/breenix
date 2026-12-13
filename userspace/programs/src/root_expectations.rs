@@ -61,11 +61,12 @@ impl Expectations {
         }
     }
 
-    pub fn available_blocks(self, free: u64, total: u64, outstanding: u64) -> Option<u64> {
-        if self.reuses_inode_numbers { return Some(free); }
+    /// The global reserve G a BreenFS volume of `total` blocks holds back
+    /// from f_bavail; on ext2 it is 0 blocks (its f_bavail is f_bfree).
+    pub fn reserve_blocks(self, total: u64) -> u64 {
+        if self.reuses_inode_numbers { return 0; }
         // Design 2.8: total/200, clamped to 16 MiB..1 GiB, in 4096-byte blocks.
-        let reserve = (total / 200).clamp(4096, 262144);
-        free.checked_sub(reserve)?.checked_sub(outstanding)
+        (total / 200).clamp(4096, 262144)
     }
 
     pub fn inode_capacity(self, files: u64, free: u64) -> bool {

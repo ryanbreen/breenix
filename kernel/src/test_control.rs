@@ -261,6 +261,12 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             if arg != 0 || len != 0 {
                 return err(EINVAL);
             }
+            // A storage mount's own caches first (DEV-139): BreenFS's
+            // decoded nodes and inode chunks stay within their budgets until
+            // released, as the block cache's clean entries do.
+            if !crate::fs::vfs::release_fs_caches() {
+                return err(EAGAIN);
+            }
             let block = crate::block::cache_kernel::release_clean();
             if !crate::fs::vfs::release_path_cache() {
                 return err(EAGAIN);

@@ -130,6 +130,49 @@ class FilesystemFixturesTest(existing.StateTest):
         with scratch.open('rb') as image:
             self.assertEqual(image.read(7), b'stopped')
 
+    def test_a_breenfs_root_gets_the_ext2_volume_after_scratch(self):
+        # DEV-359(3)(e): a BreenFS test root has no ext2 mount, so the
+        # build's empty ext2 volume follows the scratch slice, and the cold
+        # readback still finds scratch by its role.
+        roles = ('read', 'corrupt-node', 'corrupt-data', 'scratch')
+        built = {}
+        for name in [f'breenfs-{role}.img' for role in roles] + ['ext2-fixture.img']:
+            path = self.inputs / name
+            with path.open('wb') as image:
+                image.write(name.encode())
+                image.truncate(FIXTURE_BYTES)
+            built[name] = dict(size=FIXTURE_BYTES, sha256=disk.metal_image.sha256(path))
+        self.build['filesystemFixtures'] = built
+        layout = persist.reclaimed_layout(persist.add_breenfs_layout(persist.new_layout()))
+        stage = lambda root_fs: disk.stage(self.directory, self.inputs, 'suite', 'b' * 40, self.site, self.build,
+                                           mode='suite', suite='filesystem', the_layout=layout, root_fs=root_fs)
+        with patch.object(disk.metal_root, 'stage_root', return_value={}), \
+                patch.object(disk.metal_root, 'console_identity', return_value='fixture'):
+            facts, files = stage('breenfs')
+        expected = [dict(role=role, offset=ROOT_BYTES + index * FIXTURE_BYTES, length=FIXTURE_BYTES)
+                    for index, role in enumerate(roles + ('ext2',))]
+        self.assertEqual(facts['fixtureSlices'], expected)
+        self.assertEqual(facts['stagedBytes'], ROOT_BYTES + 5 * FIXTURE_BYTES)
+        intent = persist.intent('suite filesystem', root=facts['partition'], fixtures=facts['fixtureSlices'])
+        self.assertIn(f'fixture {ROOT_BYTES + 4 * FIXTURE_BYTES} {FIXTURE_BYTES} ext2', intent.decode().splitlines())
+        with files['suite-root.img'].open('rb') as payload:
+            payload.seek(expected[-1]['offset'])
+            self.assertEqual(payload.read(16), b'ext2-fixture.img')
+        cold = files['suite-root.img'].rename(self.inputs / 'cold.img')
+        disk.unpack_readback(cold, ROOT_BYTES, facts['fixtureSlices'])
+        with cold.with_name('breenfs-scratch.img').open('rb') as scratch:
+            self.assertEqual(scratch.read(18), b'breenfs-scratch.im')
+        # An ext2 root carries its own ext2 mount: the four slices stay.
+        self.inputs.joinpath('ext2.img').write_bytes(b'\x00' * 1080 + b'\x53\xef' + b'\x00' * (ROOT_BYTES - 1082))
+        with patch.object(disk.metal_root, 'stage_root', return_value={}), \
+                patch.object(disk.metal_root, 'console_identity', return_value='fixture'):
+            facts, _ = stage('ext2')
+        self.assertEqual([item['role'] for item in facts['fixtureSlices']], list(roles))
+        bad = [dict(item) for item in expected]
+        bad[-1]['role'] = 'read'
+        with self.assertRaises(ValueError):
+            disk.validate_fixture_slices(ROOT_BYTES, ROOT_BYTES + 5 * FIXTURE_BYTES, bad)
+
     def test_reject_fixture_ranges_before_staging(self):
         cap = ROOT_BYTES + 4 * FIXTURE_BYTES
         items = [dict(role=role, offset=ROOT_BYTES + index * FIXTURE_BYTES, length=FIXTURE_BYTES)

@@ -35,7 +35,6 @@ use std::time::Instant;
 
 const VOLUME: u64 = 64 << 20; // breenfs-mkfs's smallest volume, 16384 blocks
 const ENOSPC: i32 = 28;
-const EBUSY: i32 = 16;
 
 /// Mount with the real recovery code. A foreground that parks runs one
 /// pass of this mount's commit worker: no worker thread runs here, and a
@@ -1167,13 +1166,16 @@ fn read_only_replay() -> Result<Value, String> {
     let _ = crashed.take_track();
     let fs = mount_disk(crashed.clone()).map_err(|e| format!("writable mount: errno {}", e.0))?;
     let recovered = snapshot(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
-    // One mount per journalled volume (DEV-298(3f)): a read-only mount beside
-    // the live writer is refused.
+    // A read-only mount beside the live writer (DEV-356(4)(ii)) reads a
+    // checkpoint the writer publishes for it, which holds each of the
+    // writer's entries.
     let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(256 << 20)));
-    match Fs::mount(crashed.clone(), cache, mount::allocate_id().map_err(|e| format!("id: errno {}", e.0))?, 1) {
-        Err(Errno(EBUSY)) => {}
-        Err(e) => return Err(format!("read-only mount beside a writer: errno {}, expected EBUSY", e.0)),
-        Ok(_) => return Err("a read-only mount beside a live writer was accepted".into()),
+    let beside = Fs::mount(crashed.clone(), cache, mount::allocate_id().map_err(|e| format!("id: errno {}", e.0))?, 1)
+        .map_err(|e| format!("read-only mount beside a writer: errno {}", e.0))?;
+    let seen = snapshot(beside.as_ref()).map_err(|e| format!("beside read: errno {}", e.0))?;
+    drop(beside);
+    if seen != acknowledged {
+        return Err("the read-only mount beside the writer misses acknowledged state".into());
     }
     drop(fs);
     if recovered != acknowledged {

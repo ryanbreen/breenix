@@ -770,7 +770,7 @@ class Driver:
                     # with the independently verified toolchain scratch build.
                     companions = build.get('filesystemFixtures')
                     siblings = {f'breenfs-{role}.img' for role in metal_disk.FIXTURE_ROLES[:-1]}
-                    if not isinstance(companions, dict) or set(companions) - {'breenfs-scratch.img'} != siblings:
+                    if not isinstance(companions, dict) or set(companions) - {'breenfs-scratch.img', metal_disk.EXT2_FIXTURE} != siblings:
                         raise ValueError('BusyBox needs the E24 fixture companion slots')
                     scratch.replace(inputs / 'breenfs-scratch.img')
                     companions['breenfs-scratch.img'] = record['busyboxScratch']

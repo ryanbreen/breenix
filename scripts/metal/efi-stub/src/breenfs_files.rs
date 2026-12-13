@@ -12,8 +12,12 @@
 //! `apply_payload` and `replay_view`). Each query then answers for the
 //! checkpoint with that prefix's records applied in order, as the kernel's
 //! read-only mount replays them: names, the inode fields the manager checks
-//! and file bytes. An entry of the prefix that the kernel's replay would
-//! refuse makes `open` return a named error rather than skip the entry.
+//! and file bytes. `open` checks each prefix entry's structure only: a record
+//! that does not parse, names a tagged tree or carries a DATA_REF longer than
+//! a block, a record count or contained-record count that does not match its
+//! header, or a first ROOT the checkpoint lacks makes it return a named error
+//! rather than skip the entry. It does not apply the records, so an entry the
+//! kernel's replay refuses only while applying it is not refused by `open`.
 
 // The kernel's CRC source, of which the stub uses the single-buffer checksum;
 // the kernel's multi-block loop and its preemption point go unused here.

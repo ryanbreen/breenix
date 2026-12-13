@@ -1334,6 +1334,17 @@ impl EditPool {
             spares.truncate(kept);
         }
     }
+    /// Between operations: no plan, copy, value or staged write, only the
+    /// shells and spares `clear` kept.
+    pub fn idle(&self) -> bool {
+        !self.planned() && self.copies.is_empty() && self.values.is_empty() && self.writes.is_empty()
+            && self.want_shells == 0
+    }
+    /// The shells and spares the pool keeps.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.shells.len() + self.spares.iter().map(Vec::len).sum::<usize>()
+    }
     /// Hold `count` more shells than the operation's earlier changes asked for.
     fn want_shells(&mut self, count: usize, refused: Error) -> Result<(), Error> {
         self.want_shells += count;

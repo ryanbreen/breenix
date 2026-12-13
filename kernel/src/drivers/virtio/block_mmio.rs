@@ -1494,8 +1494,11 @@ pub fn write_sectors(
     transfer(device_index, state, guard, start_sector, Data::Write(buffer)).map_err(|failure| failure.reason)
 }
 
-/// Writes started and not yet finished per device (DEV-312(3)): at most this
-/// many chains, half of `MAX_CHAINS`, so other callers keep slots.
+/// Room for each device's started and not yet finished writes (DEV-312(3)).
+/// A device admits at most half of its own chains (`start_write`), so other
+/// callers keep slots: a thread that has started writes may need a chain for
+/// a synchronous write before it finishes them, and a device can have fewer
+/// than `MAX_CHAINS` chains.
 const STARTED_WRITES: usize = MAX_CHAINS / 2;
 /// Marks a started write's completion token, so the interrupt's drain wakes
 /// the requests that may wait for its range.
@@ -1557,9 +1560,12 @@ pub fn start_write(
         .checked_add((buffer.len() / SECTOR_SIZE) as u64)
         .filter(|end| *end <= state.capacity)
         .ok_or("Sector out of range")?;
-    // A record first: it bounds the chains this path holds.
+    // A record first: it bounds the chains this path holds to half of the
+    // device's chains.
+    let limit = with_engine(device_index, |engine| engine.chains() / 2).unwrap_or(0);
     let record = crate::arch_without_interrupts(|| {
         let mut table = STARTED[device_index].lock();
+        if table.iter().flatten().count() >= limit { return None; }
         let free = table.iter().position(Option::is_none)?;
         table[free] = Some(StartedWrite { slot: usize::MAX, entry: None });
         Some(free)

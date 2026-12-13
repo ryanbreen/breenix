@@ -1517,6 +1517,19 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             pool.clear();
         }
     }
+    /// Give back an idle edit pool's kept shells and spares (the cache
+    /// release): the next plan allocates them again, fallibly. A pool that
+    /// holds a plan stays.
+    pub fn release_idle_pool(&mut self) {
+        if self.pool.as_ref().is_some_and(EditPool::idle) {
+            self.pool = None;
+        }
+    }
+    /// The shells and spares the edit pool keeps.
+    #[cfg(test)]
+    pub fn pool_kept(&self) -> usize {
+        self.pool.as_ref().map_or(0, EditPool::kept)
+    }
     // Only writer-produced private root leaves qualify. Disk-backed nodes still
     // use the full B-tree decoder; check the complete pointer and CRC here too.
     fn owns_leaf(&self, root: BlockPtr) -> bool {

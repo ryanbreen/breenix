@@ -45,6 +45,36 @@ fixture 134221824 67108864 corrupt-data\nfixture 201330688 67108864 scratch\n";
     }
 }
 
+/// DEV-359(3)(e): a BreenFS test root's filesystem suite boot carries an
+/// empty ext2 volume directly after the scratch slice, and only there.
+#[test]
+fn the_ext2_fixture_follows_the_complete_fixture_set() {
+    let set = "BREENIX-BOOT 2\ntarget suite filesystem\n\
+root 085d88d8-0000-4000-a000-000000000001\n\
+fixture 4096 67108864 read\nfixture 67112960 67108864 corrupt-node\n\
+fixture 134221824 67108864 corrupt-data\nfixture 201330688 67108864 scratch\n";
+    let payload = format!("{set}fixture 268439552 67108864 ext2\n");
+    let captured = intent::parse(payload.as_bytes()).unwrap();
+    assert_eq!(intent::root_userland(Some(&captured)), Ok(None));
+    let end = 335548416;
+    assert_eq!(captured.fixture_slices(4096, end).unwrap().len(), 4);
+    let ext2 = captured.ext2_fixture(end).unwrap().unwrap();
+    assert_eq!((ext2.offset, ext2.length), (268439552, 67108864));
+    assert!(captured.ext2_fixture(end - 512).is_err());
+    let without = intent::parse(set.as_bytes()).unwrap();
+    assert!(without.ext2_fixture(end).unwrap().is_none());
+    let scratch_only = "BREENIX-BOOT 2\ntarget suite rustc\n\
+root 085d88d8-0000-4000-a000-000000000001\nfixture 4096 67108864 scratch\nfixture 67112960 67108864 ext2\n";
+    for bad in [payload.replace("268439552 67108864 ext2", "268439040 67108864 ext2"),
+                payload.replace("268439552 67108864 ext2", "268439552 67108352 ext2"),
+                format!("{payload}fixture 335548416 67108864 ext2\n"),
+                payload.replace("fixture 201330688 67108864 scratch\n", ""),
+                scratch_only.to_string()] {
+        let refused = intent::parse(bad.as_bytes()).unwrap();
+        assert!(intent::root_userland(Some(&refused)).is_err(), "accepted: {bad}");
+    }
+}
+
 #[test]
 fn scratch_only_intent_requires_the_test_root_and_fits_after_it() {
     let payload = b"BREENIX-BOOT 2\ntarget suite rustc\n\
