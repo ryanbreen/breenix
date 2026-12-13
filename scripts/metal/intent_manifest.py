@@ -2,6 +2,11 @@
 from functools import lru_cache
 from pathlib import Path
 
+# R240's GT 710 fixture catalogue. The suite runner uses the middle mode
+# for GPU intent pages, including sources asserted in the scale-2 mode.
+R240_GPU_MODES = ((1024, 768, 1), (1280, 1024, 1), (2560, 2048, 2))
+R240_GPU_MODE = '1280x1024'
+
 
 @lru_cache(maxsize=1)
 def inventory():
@@ -80,6 +85,17 @@ def runtime_plans(row, modes, default):
     size = tuple(selected[rule][:2]) if rule else row['size']
     target = scale2 if row['suite'] == 'breengel' else modes[default]
     return plans(size, tuple(target[:2]), cells(row))
+
+
+@lru_cache(maxsize=1)
+def r240_gpu_folds():
+    folds = {}
+    for row in inventory():
+        if row['suite'] == 'gpu':
+            pages = runtime_plans(row, R240_GPU_MODES, 1)
+            if len(pages) > 1:
+                folds[row['case']] = tuple(f'intent-p{i}' for i in range(1, len(pages) + 1))
+    return folds
 
 
 def counts(mode=None, modes=None, default=1):

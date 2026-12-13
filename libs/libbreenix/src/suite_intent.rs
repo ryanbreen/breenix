@@ -187,7 +187,6 @@ impl Frame {
             if r != 0 { return Err("intent-submit"); }
             if gpu::wait(handle, submitted.fence, 10_000_000_000).0 != 0 { return Err("intent-wait"); }
         }
-        self.takeover()?;
         let (r, presented) = gpu::present(handle, self.target);
         let success = crate::suite_gpu_backend::backend_values(gpu::caps().1.backend).ok_or("intent-backend")?.success;
         if r != 0 || presented.answer != success { return Err("intent-present"); }
@@ -226,18 +225,34 @@ impl Frame {
     }
 }
 
-pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: u64) {
-    let result = gpu::current_mode().map_err(|_| "intent-mode").and_then(|mode| {
+pub(super) fn hold_page<E>(pace: u64, upload: impl FnOnce(), now: impl Fn() -> Option<i128>,
+    wait: impl FnOnce(u64) -> Result<(), E>) -> Result<(), E>
+{
+    let started = now();
+    upload();
+    let elapsed_ns = started.zip(now()).map_or(0, |(start, end)| (end - start).max(0));
+    // Round elapsed time down so the whole hold still meets the configured pace.
+    let elapsed_ms = u64::try_from(elapsed_ns / 1_000_000).unwrap_or(u64::MAX);
+    let remaining = pace.saturating_sub(elapsed_ms);
+    if remaining != 0 { wait(remaining)?; }
+    Ok(())
+}
+
+pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: u64,
+    mut upload: impl FnMut())
+{
+    let mut display = Display { stage: suite == "breengel", taken: false };
+    let result = display.takeover().and_then(|mode| {
         let header = picture.source_header.as_ref().ok_or("intent-image-record")?;
         let image = libimg::Decoded::from_judged_record(header, &picture.pixels)?;
         let plans = picture_pages(suite, case, [image.width(), image.height()], [mode.width, mode.height])?;
         let count = plans.len();
         for (i, plan) in plans.into_iter().enumerate() {
             let checkpoint = if count == 1 { "intent".into() } else { std::format!("intent-p{}", i+1) };
-            let mut frame = Frame::new(suite);
+            let mut frame = Frame::new();
             let captured = frame.present(image.clone(), mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
-            if frame.display && time::sleep_ms(pace).is_err() {
+            if hold_page(pace, &mut upload, super::monotonic_ns, time::sleep_ms).is_err() {
                 super::emit(&std::format!("SUITE {suite} ERROR intent hold failed for {case} {checkpoint}"));
             }
         }

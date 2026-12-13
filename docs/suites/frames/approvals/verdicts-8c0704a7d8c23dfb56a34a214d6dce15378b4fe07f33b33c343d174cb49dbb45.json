@@ -1,0 +1,3516 @@
+[
+ {
+  "suite": "gpu",
+  "case": "present/mode-2560x1600",
+  "checkpoint": "intent-p1",
+  "sha256": "71b74fa3067f36a5bd3d12855a8c794cb0cf261458d0d39144b527a7460cd36e",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:143-146 (full() at the scale2 mode, setup at 130); scripts/metal/intent-pictures.tsv:3 size-mode rule), 2560x2048 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 2560x2048, laid out by the repo's intent layout for the 1280x1024 mode as page 1 of 5 (source box [0, 0, 2560, 512], 1,238,016 source pixels) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 0,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 5,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    2048
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1238016,
+   "page_source_bbox": [
+    0,
+    0,
+    2560,
+    512
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-2560x1600 PASS ms=683 sha256=7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/mode-2560x1600",
+  "checkpoint": "intent-p2",
+  "sha256": "c3d1c4849d22d7c98595324b1244be1e7436eaaabc9706ee89b0831349c23452",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:143-146 (full() at the scale2 mode, setup at 130); scripts/metal/intent-pictures.tsv:3 size-mode rule), 2560x2048 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 2560x2048, laid out by the repo's intent layout for the 1280x1024 mode as page 2 of 5 (source box [0, 480, 2560, 992], 1,238,016 source pixels) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 1,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 5,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    2048
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1238016,
+   "page_source_bbox": [
+    0,
+    480,
+    2560,
+    992
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-2560x1600 PASS ms=683 sha256=7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/mode-2560x1600",
+  "checkpoint": "intent-p3",
+  "sha256": "98b605f15c7300e4b344282126e866972b79ee168b5cf34166e606cdda0b64b0",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:143-146 (full() at the scale2 mode, setup at 130); scripts/metal/intent-pictures.tsv:3 size-mode rule), 2560x2048 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 2560x2048, laid out by the repo's intent layout for the 1280x1024 mode as page 3 of 5 (source box [0, 960, 2560, 1472], 1,238,016 source pixels) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 2,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 5,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    2048
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1238016,
+   "page_source_bbox": [
+    0,
+    960,
+    2560,
+    1472
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-2560x1600 PASS ms=683 sha256=7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/mode-2560x1600",
+  "checkpoint": "intent-p4",
+  "sha256": "370c2afbc16de0bf6a7c25c42ca8a673b645cccf0e2ba80b9f22b4e9cc9c7bd7",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:143-146 (full() at the scale2 mode, setup at 130); scripts/metal/intent-pictures.tsv:3 size-mode rule), 2560x2048 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 2560x2048, laid out by the repo's intent layout for the 1280x1024 mode as page 4 of 5 (source box [0, 1440, 2560, 1952], 1,238,016 source pixels) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 3,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 5,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    2048
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1238016,
+   "page_source_bbox": [
+    0,
+    1440,
+    2560,
+    1952
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-2560x1600 PASS ms=683 sha256=7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/mode-2560x1600",
+  "checkpoint": "intent-p5",
+  "sha256": "e2a401b739174e9520c7fe6e668751cc9a34e8a8a8bcd1274e16f0f631f78500",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:143-146 (full() at the scale2 mode, setup at 130); scripts/metal/intent-pictures.tsv:3 size-mode rule), 2560x2048 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 2560x2048, laid out by the repo's intent layout for the 1280x1024 mode as page 5 of 5 (source box [0, 1920, 2560, 2048], 290,816 source pixels) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 384, 1264, 640]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 4,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 5,
+   "gt_page_index": 4,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    384,
+    1264,
+    640
+   ],
+   "page_tiles": 284,
+   "source_size_gt710": [
+    2560,
+    2048
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 290816,
+   "page_source_bbox": [
+    0,
+    1920,
+    2560,
+    2048
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-2560x1600 PASS ms=683 sha256=7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/scanout-bind",
+  "checkpoint": "end",
+  "sha256": "c536f3817522050909ba45ad090edfaaa825237594b9910ae911aa1b5c6d5d43",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:164-182 (setup(73, 17, A) at 166) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 73x17 composed at the origin over the 0xff181512 clear in a 1280x1024 mode; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 73x17 composed at the origin over the 0xff181512 clear in a 2560x1600 mode equals the ARM64 reference in all 4,096,000 pixels. The 1280x1024 overlap is also equal pixel for pixel.",
+  "proof": {
+   "i": 5,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    73,
+    17
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    73,
+    17
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#181512",
+     1309479
+    ],
+    [
+     "#D15321",
+     1132
+    ],
+    [
+     "#25B3E7",
+     109
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#181512",
+     2785280
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    73,
+    17
+   ],
+   "scene_ok": true,
+   "overlap_ok": true,
+   "proof": "end-scene",
+   "arm64_sha256": "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/scanout-bind PASS ms=364 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/scanout-bind",
+  "checkpoint": "intent",
+  "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 73x17 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 34, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 16, page box [56, 376, 1224, 648]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 6,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 16,
+   "page_box_gt710": [
+    56,
+    376,
+    1224,
+    648
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    73,
+    17
+   ],
+   "source_size_arm64": [
+    73,
+    17
+   ],
+   "arm_pages": 1,
+   "arm_scale": 34,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1241,
+   "proof": "intent-relayout",
+   "arm64_sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/scanout-bind PASS ms=364 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/flip",
+  "checkpoint": "end",
+  "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:184-200 (native mode, setup(w, h, A) at 188) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 1280x1024, full screen; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 1280x800 composed at the origin over the 0xff181512 clear in a 2560x1600 mode equals the ARM64 reference in all 4,096,000 pixels.",
+  "proof": {
+   "i": 7,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "252e46c765af75c9a319dd4712c0e6fa4e8949c35441e106a54457e6c6fa18e9"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    1280,
+    1024
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    1280,
+    800
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#D15321",
+     1307390
+    ],
+    [
+     "#25B3E7",
+     3330
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 288006,
+   "overlap_diff_bbox": [
+    0,
+    400,
+    1280,
+    1024
+   ],
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#181512",
+     2785280
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    1280,
+    800
+   ],
+   "scene_ok": true,
+   "overlap_ok": false,
+   "proof": "end-scene",
+   "arm64_sha256": "252e46c765af75c9a319dd4712c0e6fa4e8949c35441e106a54457e6c6fa18e9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/flip PASS ms=581 sha256=ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/flip",
+  "checkpoint": "intent",
+  "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:184-200 (native mode, setup(w, h, A) at 188); scripts/metal/intent-pictures.tsv:4 size-mode rule), 1280x1024 on the GT 710 (intent_manifest.py:7) and 1280x800 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 1280x1024, laid out by the repo's intent layout for the 1280x1024 mode as its single page (intent_manifest.py:78 runtime_plans, scale 1, page box [0, 0, 1280, 1024]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 1280x800: its recovered source equals the scene in all 1,024,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 8,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    0,
+    0,
+    1280,
+    1024
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    1280,
+    1024
+   ],
+   "source_size_arm64": [
+    1280,
+    800
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1310720,
+   "page_source_bbox": [
+    0,
+    0,
+    1280,
+    1024
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/flip PASS ms=581 sha256=ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/present-completion",
+  "checkpoint": "end",
+  "sha256": "c765c253dd89b6594983e7b0b24106891b77b450469cf56e4823e686d30ba749",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:201-215 (setup(47, 13, A) at 203, then a plain A frame at 204) presents a plain #D15321 field; present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 47x13 composed at the origin over the 0xff181512 clear in a 1280x1024 mode; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 47x13 composed at the origin over the 0xff181512 clear in a 2560x1600 mode equals the ARM64 reference in all 4,096,000 pixels. The 1280x1024 overlap is also equal pixel for pixel.",
+  "proof": {
+   "i": 9,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "10f22df834da503594c3a36c2345c5ee7380390c785ecd96f87b8e0795a2bf42"
+   ],
+   "identical": false,
+   "scene": "solid",
+   "gt_source": [
+    47,
+    13
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    47,
+    13
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#181512",
+     1310109
+    ],
+    [
+     "#D15321",
+     611
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#181512",
+     2785280
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    47,
+    13
+   ],
+   "scene_ok": true,
+   "overlap_ok": true,
+   "proof": "end-scene",
+   "arm64_sha256": "10f22df834da503594c3a36c2345c5ee7380390c785ecd96f87b8e0795a2bf42",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/present-completion PASS ms=386 sha256=a70412f118db6e4e157633be5a4fb4100ecca8fc5d8a82a412acb08d8c1b6c08"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/present-completion",
+  "checkpoint": "intent",
+  "sha256": "190ad11d7e76d917257ffd180c35218b2c3da81441d68dcd1b3390bb618093a3",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 47x13 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 53, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 25, page box [52, 349, 1227, 674]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 10,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "8c05f448182ce86a7fb0b0fc523a07fd6bf0c8299f7b4eefe11abf515467bb70"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 25,
+   "page_box_gt710": [
+    52,
+    349,
+    1227,
+    674
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    47,
+    13
+   ],
+   "source_size_arm64": [
+    47,
+    13
+   ],
+   "arm_pages": 1,
+   "arm_scale": 53,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 611,
+   "proof": "intent-relayout",
+   "arm64_sha256": "8c05f448182ce86a7fb0b0fc523a07fd6bf0c8299f7b4eefe11abf515467bb70",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/present-completion PASS ms=386 sha256=a70412f118db6e4e157633be5a4fb4100ecca8fc5d8a82a412acb08d8c1b6c08"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/present-owner-only",
+  "checkpoint": "end",
+  "sha256": "281c48e1b83455648dd1599e3cd1cebe09464d54e83484095baeb025b29b8978",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:216-233 (plain A 13x7 at 219-221) presents a plain #D15321 field; present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 13x7 composed at the origin over the 0xff181512 clear in a 1280x1024 mode; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 13x7 composed at the origin over the 0xff181512 clear in a 2560x1600 mode equals the ARM64 reference in all 4,096,000 pixels. The 1280x1024 overlap is also equal pixel for pixel.",
+  "proof": {
+   "i": 11,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "35710bc412a76f9beeaf6c0d86e97593c615cb631c1e6933c8a6f88c65b67fb4"
+   ],
+   "identical": false,
+   "scene": "solid",
+   "gt_source": [
+    13,
+    7
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    13,
+    7
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#181512",
+     1310629
+    ],
+    [
+     "#D15321",
+     91
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#181512",
+     2785280
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    13,
+    7
+   ],
+   "scene_ok": true,
+   "overlap_ok": true,
+   "proof": "end-scene",
+   "arm64_sha256": "35710bc412a76f9beeaf6c0d86e97593c615cb631c1e6933c8a6f88c65b67fb4",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/present-owner-only PASS ms=358 sha256=1041b6092597d33e7565a9dac660838d86d842663f3fe8b694175dafdc0c0aab"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/present-owner-only",
+  "checkpoint": "intent",
+  "sha256": "83011eb33251b2025f365404353253412570f32c7d7b2c74bd200ecdac2bdd2f",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 13x7 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 192, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 93, page box [35, 186, 1244, 837]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 12,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "62462fc73a4da28f2c368b289bed646af98c19538d7a73213e239f67c4075452"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 93,
+   "page_box_gt710": [
+    35,
+    186,
+    1244,
+    837
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    13,
+    7
+   ],
+   "source_size_arm64": [
+    13,
+    7
+   ],
+   "arm_pages": 1,
+   "arm_scale": 192,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 91,
+   "proof": "intent-relayout",
+   "arm64_sha256": "62462fc73a4da28f2c368b289bed646af98c19538d7a73213e239f67c4075452",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/present-owner-only PASS ms=358 sha256=1041b6092597d33e7565a9dac660838d86d842663f3fe8b694175dafdc0c0aab"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/readback-presented",
+  "checkpoint": "end",
+  "sha256": "c536f3817522050909ba45ad090edfaaa825237594b9910ae911aa1b5c6d5d43",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:234-249 (setup(73, 17, A) at 236) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 73x17 composed at the origin over the 0xff181512 clear in a 1280x1024 mode; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 73x17 composed at the origin over the 0xff181512 clear in a 2560x1600 mode equals the ARM64 reference in all 4,096,000 pixels. The 1280x1024 overlap is also equal pixel for pixel.",
+  "proof": {
+   "i": 13,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    73,
+    17
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    73,
+    17
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#181512",
+     1309479
+    ],
+    [
+     "#D15321",
+     1132
+    ],
+    [
+     "#25B3E7",
+     109
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#181512",
+     2785280
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    73,
+    17
+   ],
+   "scene_ok": true,
+   "overlap_ok": true,
+   "proof": "end-scene",
+   "arm64_sha256": "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/readback-presented PASS ms=386 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/readback-presented",
+  "checkpoint": "intent",
+  "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 73x17 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 34, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 16, page box [56, 376, 1224, 648]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 14,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 16,
+   "page_box_gt710": [
+    56,
+    376,
+    1224,
+    648
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    73,
+    17
+   ],
+   "source_size_arm64": [
+    73,
+    17
+   ],
+   "arm_pages": 1,
+   "arm_scale": 34,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1241,
+   "proof": "intent-relayout",
+   "arm64_sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/readback-presented PASS ms=386 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/takeover-giveback",
+  "checkpoint": "end",
+  "sha256": "b870b4bd13fe1bf3933818ddc8d7155c23c82d1668a75ad692b91dc652cbab6a",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:250-275 (setup(73, 17, A) at 252, mode(low) smallest at 258) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 73x17 composed at the origin over the 0xff181512 clear in a 1024x768 mode; that render equals the candidate in all 786,432 pixels. The same scene at ARM64's 73x17 composed at the origin over the 0xff181512 clear in a 1280x800 mode equals the ARM64 reference in all 1,024,000 pixels. The 1024x768 overlap is also equal pixel for pixel.",
+  "proof": {
+   "i": 15,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1024,
+    768
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    1280,
+    800
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "76f12245a51c74fec4902b555fc2e9f49d240db65716724f2c410b83f87fd6d9"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    73,
+    17
+   ],
+   "gt_mode": [
+    1024,
+    768
+   ],
+   "arm_source": [
+    73,
+    17
+   ],
+   "arm_mode_rule": [
+    1280,
+    800
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#181512",
+     785191
+    ],
+    [
+     "#D15321",
+     1132
+    ],
+    [
+     "#25B3E7",
+     109
+    ]
+   ],
+   "overlap": [
+    1024,
+    768
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 237568,
+   "arm_outside_colours": [
+    [
+     "#181512",
+     237568
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    73,
+    17
+   ],
+   "scene_ok": true,
+   "overlap_ok": true,
+   "proof": "end-scene",
+   "arm64_sha256": "76f12245a51c74fec4902b555fc2e9f49d240db65716724f2c410b83f87fd6d9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/takeover-giveback PASS ms=867 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/takeover-giveback",
+  "checkpoint": "intent",
+  "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 73x17 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 34, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 16, page box [56, 376, 1224, 648]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 16,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 16,
+   "page_box_gt710": [
+    56,
+    376,
+    1224,
+    648
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    73,
+    17
+   ],
+   "source_size_arm64": [
+    73,
+    17
+   ],
+   "arm_pages": 1,
+   "arm_scale": 34,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1241,
+   "proof": "intent-relayout",
+   "arm64_sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/takeover-giveback PASS ms=867 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/ownership-stack",
+  "checkpoint": "intent",
+  "sha256": "c730fce07d5734ec4874ac78626b5da090f2bc3a5da820d669562626b35d0a3a",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 31x9 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 80, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 39, page box [35, 336, 1244, 687]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 17,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "97f998fcfb5181ccd030ffa04335824d5642fc1630b9bafe6e331d79198d83d1"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 39,
+   "page_box_gt710": [
+    35,
+    336,
+    1244,
+    687
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    31,
+    9
+   ],
+   "source_size_arm64": [
+    31,
+    9
+   ],
+   "arm_pages": 1,
+   "arm_scale": 80,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 279,
+   "proof": "intent-relayout",
+   "arm64_sha256": "97f998fcfb5181ccd030ffa04335824d5642fc1630b9bafe6e331d79198d83d1",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/ownership-stack PASS ms=1433 sha256=6dd33ae00e4b7827c2bc166b68453fffb608f19d7b6e9a429ee5de093b2b2184"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/console-restored",
+  "checkpoint": "intent",
+  "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 73x17 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 34, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 16, page box [56, 376, 1224, 648]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 18,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 16,
+   "page_box_gt710": [
+    56,
+    376,
+    1224,
+    648
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    73,
+    17
+   ],
+   "source_size_arm64": [
+    73,
+    17
+   ],
+   "arm_pages": 1,
+   "arm_scale": 34,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1241,
+   "proof": "intent-relayout",
+   "arm64_sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/console-restored PASS ms=820 sha256=9761bedba0acf383531ff62608a98d5defdf3f1a8e55d87388c6053705ccd7e5"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/mode-change-content",
+  "checkpoint": "end",
+  "sha256": "7e9f7fa6d4f9e1162e814574a7369b89bc30d291f5a5c5b4a86ce4cc53a83358",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:449-463 (setup at the smallest mode at 454, ends on mode(low) at 459) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 1024x768, full screen; that render equals the candidate in all 786,432 pixels. The same scene at ARM64's 1280x800, full screen equals the ARM64 reference in all 1,024,000 pixels.",
+  "proof": {
+   "i": 19,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1024,
+    768
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    1280,
+    800
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "baf5daa27b70ada9650f468bf6480544ec4d39b9a96ee8e52a4281f4f073688c"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    1024,
+    768
+   ],
+   "gt_mode": [
+    1024,
+    768
+   ],
+   "arm_source": [
+    1280,
+    800
+   ],
+   "arm_mode_rule": [
+    1280,
+    800
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#D15321",
+     783870
+    ],
+    [
+     "#25B3E7",
+     2562
+    ]
+   ],
+   "overlap": [
+    1024,
+    768
+   ],
+   "overlap_diff": 1798,
+   "overlap_diff_bbox": [
+    1,
+    0,
+    1024,
+    768
+   ],
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 237568,
+   "arm_outside_colours": [
+    [
+     "#D15321",
+     235458
+    ],
+    [
+     "#25B3E7",
+     2110
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": null,
+   "scene_ok": true,
+   "overlap_ok": false,
+   "proof": "end-scene",
+   "arm64_sha256": "baf5daa27b70ada9650f468bf6480544ec4d39b9a96ee8e52a4281f4f073688c",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-change-content PASS ms=1071 sha256=7e9f7fa6d4f9e1162e814574a7369b89bc30d291f5a5c5b4a86ce4cc53a83358"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/mode-change-content",
+  "checkpoint": "intent",
+  "sha256": "cba9baee91dea5578d24b2568ffe28387919eaaf1b733afa93c990369c2f7cd8",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:449-463 (setup at the smallest mode at 454, ends on mode(low) at 459); scripts/metal/intent-pictures.tsv:5 size-mode rule), 1024x768 on the GT 710 (intent_manifest.py:7) and 1280x800 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 1024x768, laid out by the repo's intent layout for the 1280x1024 mode as its single page (intent_manifest.py:78 runtime_plans, scale 1, page box [128, 128, 1152, 896]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 1280x800: its recovered source equals the scene in all 1,024,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 20,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    128,
+    128,
+    1152,
+    896
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    1024,
+    768
+   ],
+   "source_size_arm64": [
+    1280,
+    800
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 786432,
+   "page_source_bbox": [
+    0,
+    0,
+    1024,
+    768
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/mode-change-content PASS ms=1071 sha256=7e9f7fa6d4f9e1162e814574a7369b89bc30d291f5a5c5b4a86ce4cc53a83358"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/fault-skip-flush",
+  "checkpoint": "end",
+  "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:464-506 (setup at the current mode at 467) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 1280x1024, full screen; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 2560x1600, full screen equals the ARM64 reference in all 4,096,000 pixels.",
+  "proof": {
+   "i": 21,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    1280,
+    1024
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    2560,
+    1600
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#D15321",
+     1307390
+    ],
+    [
+     "#25B3E7",
+     3330
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 2306,
+   "overlap_diff_bbox": [
+    1,
+    0,
+    1280,
+    1024
+   ],
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#D15321",
+     2780542
+    ],
+    [
+     "#25B3E7",
+     4738
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": null,
+   "scene_ok": true,
+   "overlap_ok": false,
+   "proof": "end-scene",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/fault-skip-flush PASS ms=451 sha256=ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/fault-skip-flush",
+  "checkpoint": "intent",
+  "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:464-506 (setup at the current mode at 467); scripts/metal/intent-pictures.tsv:6 size-mode rule), 1280x1024 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 1280x1024, laid out by the repo's intent layout for the 1280x1024 mode as its single page (intent_manifest.py:78 runtime_plans, scale 1, page box [0, 0, 1280, 1024]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 22,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    0,
+    0,
+    1280,
+    1024
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    1280,
+    1024
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1310720,
+   "page_source_bbox": [
+    0,
+    0,
+    1280,
+    1024
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/fault-skip-flush PASS ms=451 sha256=ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/fault-wrong-scanout",
+  "checkpoint": "end",
+  "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by rendering the case's own scene. userspace/programs/src/suite_gpu/present.rs:507-535 (setup at the current mode at 510) presents present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre); present_view composes a source smaller than the mode at the origin over a 0xff181512 clear (suite_gpu/common.rs:301-308). The GT 710 catalogue (scripts/metal/intent_manifest.py:7, stage mode index 1; gpu-abi lib.rs:689-701 mode rules) gives 1280x1024, full screen; that render equals the candidate in all 1,310,720 pixels. The same scene at ARM64's 2560x1600, full screen equals the ARM64 reference in all 4,096,000 pixels.",
+  "proof": {
+   "i": 23,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "scene": "setup_scene",
+   "gt_source": [
+    1280,
+    1024
+   ],
+   "gt_mode": [
+    1280,
+    1024
+   ],
+   "arm_source": [
+    2560,
+    1600
+   ],
+   "arm_mode_rule": [
+    2560,
+    1600
+   ],
+   "cand_size_is_rule_mode": true,
+   "arm_size_is_rule_mode": true,
+   "scene_vs_candidate_diff": 0,
+   "scene_vs_candidate_bbox": null,
+   "scene_vs_arm64_diff": 0,
+   "candidate_colours": [
+    [
+     "#D15321",
+     1307390
+    ],
+    [
+     "#25B3E7",
+     3330
+    ]
+   ],
+   "overlap": [
+    1280,
+    1024
+   ],
+   "overlap_diff": 2306,
+   "overlap_diff_bbox": [
+    1,
+    0,
+    1280,
+    1024
+   ],
+   "cand_outside_pixels": 0,
+   "cand_outside_colours": [],
+   "arm_outside_pixels": 2785280,
+   "arm_outside_colours": [
+    [
+     "#D15321",
+     2780542
+    ],
+    [
+     "#25B3E7",
+     4738
+    ]
+   ],
+   "larger": "arm64",
+   "outside_uniform": null,
+   "scene_ok": true,
+   "overlap_ok": false,
+   "proof": "end-scene",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/fault-wrong-scanout PASS ms=572 sha256=ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "present/fault-wrong-scanout",
+  "checkpoint": "intent",
+  "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+  "verdict": "APPROVE",
+  "reason": "Display mode only, proved by laying out the case's own scene. The case sizes its source from the mode catalogue (userspace/programs/src/suite_gpu/present.rs:507-535 (setup at the current mode at 510); scripts/metal/intent-pictures.tsv:7 size-mode rule), 1280x1024 on the GT 710 (intent_manifest.py:7) and 2560x1600 on ARM64. present.rs setup()'s scene (lines 33-52: #D15321 field, #25B3E7 left, right and bottom edges and a 2x2 at the centre) at 1280x1024, laid out by the repo's intent layout for the 1280x1024 mode as its single page (intent_manifest.py:78 runtime_plans, scale 1, page box [0, 0, 1280, 1024]), equals the candidate in all 1,310,720 pixels. The ARM64 frame is the same layout of the same scene at 2560x1600: its recovered source equals the scene in all 4,096,000 pixels and re-renders to the ARM64 reference exactly.",
+  "proof": {
+   "i": 24,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    0,
+    0,
+    1280,
+    1024
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    1280,
+    1024
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "scene": "setup_scene",
+   "scene_size_is_rule_size": true,
+   "arm_source_vs_scene_diff": 0,
+   "cand_vs_scene_layout_diff": 0,
+   "cand_vs_scene_layout_bbox": null,
+   "page_source_area": 1310720,
+   "page_source_bbox": [
+    0,
+    0,
+    1280,
+    1024
+   ],
+   "proof": "intent-scene-layout",
+   "arm64_sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE present/fault-wrong-scanout PASS ms=572 sha256=ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/clear-rate-2560",
+  "checkpoint": "end",
+  "sha256": "f954bb775fea26d0f51d0760de42248c7d3ff99f397662f70aa4aa7eed0ec2da",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) end-frame proof). The case's 2560x1600 workload (suite_gpu/performance.rs:16-17) takes the smallest mode containing 2560x1600 (performance.rs:51-61), 2560x2048 on the GT 710 (scripts/metal/intent_manifest.py:7); RateView clears that target to 0xff181512 and copies the 2560x1600 source to the origin (performance.rs:84-93). The 2560x1600 overlap equals ARM64 in all 4,096,000 pixels, and the candidate's other 1,146,880 pixels are uniform #181512, the clear colour.",
+  "proof": {
+   "i": 25,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    2560,
+    2048
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+   ],
+   "identical": false,
+   "overlap": [
+    2560,
+    1600
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 1146880,
+   "cand_outside_colours": [
+    [
+     "#181512",
+     1146880
+    ]
+   ],
+   "arm_outside_pixels": 0,
+   "arm_outside_colours": [],
+   "larger": "candidate",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    2560,
+    1600
+   ],
+   "gt_mode": [
+    2560,
+    2048
+   ],
+   "cand_size_is_rule_mode": true,
+   "scene_ok": false,
+   "overlap_ok": true,
+   "proof": "end-overlap",
+   "arm64_sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/clear-rate-2560 PASS ms=2240 sha256=5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/clear-rate-2560",
+  "checkpoint": "intent-p1",
+  "sha256": "d1383cd0752e29143c7339eb8bb294594207cc97c086f1f4a460a0ddb2808fc2",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 1 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 26,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/clear-rate-2560 PASS ms=2240 sha256=5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/clear-rate-2560",
+  "checkpoint": "intent-p2",
+  "sha256": "d1383cd0752e29143c7339eb8bb294594207cc97c086f1f4a460a0ddb2808fc2",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 2 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 27,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/clear-rate-2560 PASS ms=2240 sha256=5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/clear-rate-2560",
+  "checkpoint": "intent-p3",
+  "sha256": "d1383cd0752e29143c7339eb8bb294594207cc97c086f1f4a460a0ddb2808fc2",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 3 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 28,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/clear-rate-2560 PASS ms=2240 sha256=5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/clear-rate-2560",
+  "checkpoint": "intent-p4",
+  "sha256": "e58b544da994a87dd597574df210ec57a2758ca7d463c3b7d0761da8833eb63e",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 4 of 4 (381,952 source pixels in 373 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 352, 1264, 672]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 29,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    352,
+    1264,
+    672
+   ],
+   "page_tiles": 373,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 381952,
+   "proof": "intent-relayout",
+   "arm64_sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/clear-rate-2560 PASS ms=2240 sha256=5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/rect-throughput",
+  "checkpoint": "intent-p1",
+  "sha256": "242ac6cc63ab9d76e93f2f4215ca12894edbb472fc0048d991cdd4f66ce37822",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 1 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 30,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/rect-throughput PASS ms=116 sha256=28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/rect-throughput",
+  "checkpoint": "intent-p2",
+  "sha256": "83ae99df4c58aa978bc97933ffdc5fa978098cfea705996ecaa6eea6c4cb35e9",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 2 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 31,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/rect-throughput PASS ms=116 sha256=28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/rect-throughput",
+  "checkpoint": "intent-p3",
+  "sha256": "711c2430137275ff864171229a644127c116ce170f6f95246cb556b57bec55a6",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 3 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 32,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/rect-throughput PASS ms=116 sha256=28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/rect-throughput",
+  "checkpoint": "intent-p4",
+  "sha256": "f42d1362b62f561e144b3a2bc5de7ad9e00920b0ff9164d9fdeb0ccb08686998",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 4 of 4 (381,952 source pixels in 373 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 352, 1264, 672]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 33,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    352,
+    1264,
+    672
+   ],
+   "page_tiles": 373,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 381952,
+   "proof": "intent-relayout",
+   "arm64_sha256": "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/rect-throughput PASS ms=116 sha256=28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/first-draw-latency",
+  "checkpoint": "intent",
+  "sha256": "c79c16c8af1980c3af4a2999f32ddb15f94cba97ef328888e99e1a3216972e01",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 16x16 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 96, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 60, page box [160, 32, 1120, 992]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 34,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "72631f56f58c295c1bb66f57196639a3f298be0143640a558751822549d26846"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 60,
+   "page_box_gt710": [
+    160,
+    32,
+    1120,
+    992
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    16,
+    16
+   ],
+   "source_size_arm64": [
+    16,
+    16
+   ],
+   "arm_pages": 1,
+   "arm_scale": 96,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 256,
+   "proof": "intent-relayout",
+   "arm64_sha256": "72631f56f58c295c1bb66f57196639a3f298be0143640a558751822549d26846",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/first-draw-latency PASS ms=40 sha256=2d2a17ce501f5c18c53595c6cbd6e104d2ccef37acb9e9904cba2c15aa0c170a"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/readback-time-2560",
+  "checkpoint": "intent-p1",
+  "sha256": "86253cad47f71ccbe450f73be9ba63bded56aa2e5f0bc7edf05943ddf5707340",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 1 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 35,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/readback-time-2560 PASS ms=131 sha256=460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/readback-time-2560",
+  "checkpoint": "intent-p2",
+  "sha256": "86253cad47f71ccbe450f73be9ba63bded56aa2e5f0bc7edf05943ddf5707340",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 2 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 36,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/readback-time-2560 PASS ms=131 sha256=460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/readback-time-2560",
+  "checkpoint": "intent-p3",
+  "sha256": "86253cad47f71ccbe450f73be9ba63bded56aa2e5f0bc7edf05943ddf5707340",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 3 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 37,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/readback-time-2560 PASS ms=131 sha256=460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/readback-time-2560",
+  "checkpoint": "intent-p4",
+  "sha256": "b35a6a958413f3c57b307a1071efd10dad0a4c00dd23c411fe3d1da15856aa12",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 4 of 4 (381,952 source pixels in 373 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 352, 1264, 672]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 38,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    352,
+    1264,
+    672
+   ],
+   "page_tiles": 373,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 381952,
+   "proof": "intent-relayout",
+   "arm64_sha256": "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/readback-time-2560 PASS ms=131 sha256=460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/upload-bandwidth",
+  "checkpoint": "intent-p1",
+  "sha256": "ea34272afba34d67a996e30a08e69b8ec08c98746668d12d186e8b56cbca6fbc",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2048x2048 source recovered from both ARM64 pages with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 pages in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 1 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 39,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+    "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2048,
+    2048
+   ],
+   "source_size_arm64": [
+    2048,
+    2048
+   ],
+   "arm_pages": 2,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 2,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/upload-bandwidth PASS ms=132 sha256=bc523e1a627724f0284909764991883302454cca670102c7481d07560ec48f74"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/upload-bandwidth",
+  "checkpoint": "intent-p2",
+  "sha256": "b014f1f254873762048603548d7f05b36d66b1e5ba44fb2e32ac84a60328a1cf",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2048x2048 source recovered from both ARM64 pages with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 pages in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 2 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 40,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+    "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2048,
+    2048
+   ],
+   "source_size_arm64": [
+    2048,
+    2048
+   ],
+   "arm_pages": 2,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 2,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/upload-bandwidth PASS ms=132 sha256=bc523e1a627724f0284909764991883302454cca670102c7481d07560ec48f74"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/upload-bandwidth",
+  "checkpoint": "intent-p3",
+  "sha256": "e49e28035ce58c76cab23ec988a5d51a198bd1b8b18a74eb4328092906f96a10",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2048x2048 source recovered from both ARM64 pages with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 pages in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 3 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 41,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+    "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2048,
+    2048
+   ],
+   "source_size_arm64": [
+    2048,
+    2048
+   ],
+   "arm_pages": 2,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 2,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/upload-bandwidth PASS ms=132 sha256=bc523e1a627724f0284909764991883302454cca670102c7481d07560ec48f74"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/upload-bandwidth",
+  "checkpoint": "intent-p4",
+  "sha256": "e528ba73c70f3da05511725dfa03a930701334852a7ccb88d7387568a15d50f8",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2048x2048 source recovered from both ARM64 pages with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 pages in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 4 of 4 (480,256 source pixels in 469 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 304, 1264, 720]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 42,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+    "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    304,
+    1264,
+    720
+   ],
+   "page_tiles": 469,
+   "source_size_gt710": [
+    2048,
+    2048
+   ],
+   "source_size_arm64": [
+    2048,
+    2048
+   ],
+   "arm_pages": 2,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 2,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 480256,
+   "proof": "intent-relayout",
+   "arm64_sha256": "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/upload-bandwidth PASS ms=132 sha256=bc523e1a627724f0284909764991883302454cca670102c7481d07560ec48f74"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/coverage-throughput",
+  "checkpoint": "intent-p1",
+  "sha256": "2e0b7d895a4287217971a037a2d1a16d7d797ee914c7a4ebd8390bbf929b6ac7",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 1 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 43,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/coverage-throughput PASS ms=229 sha256=519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/coverage-throughput",
+  "checkpoint": "intent-p2",
+  "sha256": "bd25ad0feeb23cb70263da20998783178daba61e7cebea4891a6193487dd0481",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 2 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 44,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/coverage-throughput PASS ms=229 sha256=519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/coverage-throughput",
+  "checkpoint": "intent-p3",
+  "sha256": "220c44d507a75a2c286f736cd03abacb123241858f87a971665f4e8b0c54278d",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 3 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 45,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/coverage-throughput PASS ms=229 sha256=519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/coverage-throughput",
+  "checkpoint": "intent-p4",
+  "sha256": "7469d3e734b0361960c2faae074a578d1b153401d8e56c8e9b0411e80a00c88e",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 4 of 4 (381,952 source pixels in 373 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 352, 1264, 672]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 46,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    352,
+    1264,
+    672
+   ],
+   "page_tiles": 373,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 381952,
+   "proof": "intent-relayout",
+   "arm64_sha256": "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/coverage-throughput PASS ms=229 sha256=519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/wait-no-spin",
+  "checkpoint": "intent",
+  "sha256": "4d5b7de50f31891bb010dc6d0a329add0c9792cc0b502f71266ebc74a257ae7a",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 1x1 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1536, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as its single GT 710 page (intent_manifest.py:78 runtime_plans, scale 960, page box [160, 32, 1120, 992]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 47,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "80a00f95c04cb97e9caed709bd6312df3abab6a3ed20411ec01eedf2446f5f9a"
+   ],
+   "identical": false,
+   "gt_pages": 1,
+   "gt_page_index": 0,
+   "gt_scale": 960,
+   "page_box_gt710": [
+    160,
+    32,
+    1120,
+    992
+   ],
+   "page_tiles": 1,
+   "source_size_gt710": [
+    1,
+    1
+   ],
+   "source_size_arm64": [
+    1,
+    1
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1536,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1,
+   "proof": "intent-relayout",
+   "arm64_sha256": "80a00f95c04cb97e9caed709bd6312df3abab6a3ed20411ec01eedf2446f5f9a",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/wait-no-spin PASS ms=197 sha256=058732c9306d8a43c28d70ca1ecef74f5d10a7e48a690f5b68ae04816c9a9df6"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/present-rate-2560",
+  "checkpoint": "end",
+  "sha256": "74128c73386f68052a26786c8022e3f259c4d026dc9185fb5a14bd8d43b66559",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) end-frame proof). The case's 2560x1600 workload (suite_gpu/performance.rs:16-17) takes the smallest mode containing 2560x1600 (performance.rs:51-61), 2560x2048 on the GT 710 (scripts/metal/intent_manifest.py:7); RateView clears that target to 0xff181512 and copies the 2560x1600 source to the origin (performance.rs:84-93). The 2560x1600 overlap equals ARM64 in all 4,096,000 pixels, and the candidate's other 1,146,880 pixels are uniform #181512, the clear colour.",
+  "proof": {
+   "i": 48,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    2560,
+    2048
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+   ],
+   "identical": false,
+   "overlap": [
+    2560,
+    1600
+   ],
+   "overlap_diff": 0,
+   "overlap_diff_bbox": null,
+   "cand_outside_pixels": 1146880,
+   "cand_outside_colours": [
+    [
+     "#181512",
+     1146880
+    ]
+   ],
+   "arm_outside_pixels": 0,
+   "arm_outside_colours": [],
+   "larger": "candidate",
+   "outside_uniform": "#181512",
+   "larger_content_bbox_vs_bg": [
+    0,
+    0,
+    2560,
+    1600
+   ],
+   "gt_mode": [
+    2560,
+    2048
+   ],
+   "cand_size_is_rule_mode": true,
+   "scene_ok": false,
+   "overlap_ok": true,
+   "proof": "end-overlap",
+   "arm64_sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/present-rate-2560 PASS ms=2260 sha256=39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/present-rate-2560",
+  "checkpoint": "intent-p1",
+  "sha256": "680ccf56a1ef7077441ebc8fa98d9710f8249d21b569e55e4207d99993c05c40",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 1 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 49,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 0,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/present-rate-2560 PASS ms=2260 sha256=39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/present-rate-2560",
+  "checkpoint": "intent-p2",
+  "sha256": "680ccf56a1ef7077441ebc8fa98d9710f8249d21b569e55e4207d99993c05c40",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 2 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 50,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 1,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/present-rate-2560 PASS ms=2260 sha256=39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/present-rate-2560",
+  "checkpoint": "intent-p3",
+  "sha256": "680ccf56a1ef7077441ebc8fa98d9710f8249d21b569e55e4207d99993c05c40",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 3 of 4 (1,238,016 source pixels in 1209 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 16, 1264, 1008]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 51,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 2,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    16,
+    1264,
+    1008
+   ],
+   "page_tiles": 1209,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 1238016,
+   "proof": "intent-relayout",
+   "arm64_sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/present-rate-2560 PASS ms=2260 sha256=39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+  }
+ },
+ {
+  "suite": "gpu",
+  "case": "performance/present-rate-2560",
+  "checkpoint": "intent-p4",
+  "sha256": "f42d1362b62f561e144b3a2bc5de7ad9e00920b0ff9164d9fdeb0ccb08686998",
+  "verdict": "APPROVE",
+  "reason": "Display mode only (DEV-364(1) intent proof). The 2560x1600 source recovered from the ARM64 frame with the repo's intent layout (scripts/metal/intent_manifest.py:29 plans, scale 1, 0 non-uniform cells; re-rendered it equals the ARM64 page in every pixel), laid out again for the GT 710's 1280x1024 mode as GT 710 page 4 of 4 (381,952 source pixels in 373 tiles) (intent_manifest.py:78 runtime_plans, scale 1, page box [16, 352, 1264, 672]), equals the candidate in all 1,310,720 pixels.",
+  "proof": {
+   "i": 52,
+   "case_result": "pass",
+   "has_pixels": true,
+   "cand_size": [
+    1280,
+    1024
+   ],
+   "cand_mode_matches_manifest": true,
+   "cand_sha_ok": true,
+   "arm_size": [
+    2560,
+    1600
+   ],
+   "arm_sha_ok": true,
+   "arm_source_sha256": [
+    "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+   ],
+   "identical": false,
+   "gt_pages": 4,
+   "gt_page_index": 3,
+   "gt_scale": 1,
+   "page_box_gt710": [
+    16,
+    352,
+    1264,
+    672
+   ],
+   "page_tiles": 373,
+   "source_size_gt710": [
+    2560,
+    1600
+   ],
+   "source_size_arm64": [
+    2560,
+    1600
+   ],
+   "arm_pages": 1,
+   "arm_scale": 1,
+   "arm_nonuniform_cells": 0,
+   "arm_self_diff": 0,
+   "arm_pages_used": 1,
+   "arm_source_covered": true,
+   "cand_vs_relaid_arm64_diff": 0,
+   "cand_vs_relaid_arm64_bbox": null,
+   "page_source_area": 381952,
+   "proof": "intent-relayout",
+   "arm64_sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
+   "boot_id": "20261213T110527Z-metal",
+   "case_evidence": "SUITE gpu CASE performance/present-rate-2560 PASS ms=2260 sha256=39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d"
+  }
+ }
+]

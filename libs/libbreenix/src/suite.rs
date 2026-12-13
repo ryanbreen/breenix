@@ -1458,6 +1458,7 @@ impl Suite {
         }
         if let Some(observe) = self.case_observer { observe(0, total, ""); }
         let mut done = 0;
+        let mut screen_upload = None;
         for (c, category) in self.categories.iter().enumerate() {
             if only.is_none() && category.idle_before_ms > 0 {
                 let progress = std::format!("Idle {} ms before {}", category.idle_before_ms, category.id);
@@ -1522,10 +1523,11 @@ impl Suite {
                 done += 1;
                 if let Some(slot) = panel_reasons.get_mut(c).and_then(|v| v.get_mut(k)) { retain_panel_reason(&mut states[c][k], slot); }
                 for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }
-                screen::upload_pending(self.id, &name);
+                screen::upload_pending(&mut screen_upload, self.id, &name);
                 if let Some(picture) = intent_picture.as_deref() {
-                    intent::show(self.id, &name, picture, intent_pace_ms);
-                    screen::upload_pending(self.id, &name);
+                    intent::show(self.id, &name, picture, intent_pace_ms, || {
+                        screen::upload_pending(&mut screen_upload, self.id, &name);
+                    });
                     if screen.gui { let _ = crate::suite_stage::redraw(); }
                 }
                 if self.gui && case.supervisor.is_some() {
@@ -1535,6 +1537,7 @@ impl Suite {
                 if place.is_some() { sequence::progress_after(done); }
             }
         }
+        drop(screen_upload);
         if let Some(teardown) = self.teardown {
             if let Err(error) = teardown() {
                 emit(&std::format!("SUITE {} ERROR teardown {}", self.id, error));
@@ -1749,27 +1752,23 @@ fn evidence_transfer(route: &evidence::Route, path: &str, data: &[u8], digest: [
                 offset += n;
             }
         }
-        let mut response = [0u8; 4096];
-        let mut used = 0;
-        while used < response.len() && !response[..used].windows(4).any(|w| w == b"\r\n\r\n") {
+        let deadline = monotonic_ns().ok_or("response-clock")? + 10_000_000_000;
+        evidence::read_receipt(|dst| {
             let mut fds = [io::PollFd::new(fd, io::poll_events::POLLIN)];
-            let timeout = libbreenix::types::Timespec { tv_sec: 10, tv_nsec: 0 };
+            let remaining = deadline - monotonic_ns().ok_or("response-clock")?;
+            if remaining <= 0 { return Err("response-timeout".into()); }
+            let timeout = libbreenix::types::Timespec {
+                tv_sec: (remaining / 1_000_000_000) as i64,
+                tv_nsec: (remaining % 1_000_000_000) as i64,
+            };
             if evidence::syscall_result("response-poll", unsafe {
                 raw::syscall5(nr::PPOLL, fds.as_mut_ptr() as u64, fds.len() as u64,
                     &timeout as *const _ as u64, 0, 0) as i64
             })? == 0 { return Err("response-timeout".into()); }
-            let n = evidence::syscall_result("response-read", unsafe {
-                raw::syscall3(nr::READ, fd.raw(), response[used..].as_mut_ptr() as u64,
-                    (response.len()-used) as u64) as i64
-            })? as usize;
-            if n == 0 { break; }
-            used += n;
-        }
-        let response = &response[..used];
-        if !response.starts_with(b"HTTP/1.1 200 ") || !response.windows(4).any(|w| w == b"\r\n\r\n") {
-            return Err("http-status".into());
-        }
-        Ok(())
+            evidence::syscall_result("response-read", unsafe {
+                raw::syscall3(nr::READ, fd.raw(), dst.as_mut_ptr() as u64, dst.len() as u64) as i64
+            }).map(|bytes| bytes as usize)
+        })
     })();
     let _ = io::close(fd);
     result

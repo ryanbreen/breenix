@@ -14,6 +14,25 @@ class SuiteEvidence(unittest.TestCase):
         source = r'''
 include!("ERRNO_CHECK");
 use evidence::{Observation, Route, Upload, MAX_TOTAL, MAX_UPLOAD};
+#[test] fn receipt_waits_for_the_host_to_close_after_its_headers() {
+    let mut chunks = [
+        &b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"[..],
+        &b"Connection: close\r\n\r\n"[..],
+        &b""[..],
+    ].into_iter();
+    assert_eq!(evidence::read_receipt(|dst| {
+        let bytes = chunks.next().unwrap();
+        dst[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }), Ok(()));
+    assert!(chunks.next().is_none(), "returned before reading the peer's FIN");
+    let mut chunks = [&b"HTTP/1.1 200 OK\r\n\r\n"[..]].into_iter();
+    assert_eq!(evidence::read_receipt(|dst| {
+        let bytes = chunks.next().ok_or("response-timeout")?;
+        dst[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }), Err("response-timeout".to_owned()));
+}
 fn route(sequence: bool) -> Route {
     Route::parse("http://fixture.invalid:8080/upload/lease\n", "window-manager", sequence).unwrap()
 }

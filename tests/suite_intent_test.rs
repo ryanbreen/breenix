@@ -2,6 +2,34 @@ use super::intent::{layout, samples};
 use crate::gpu::abi::{self, stream::{self, Resolver, SourceInfo, TargetInfo}};
 
 #[test]
+fn intent_upload_fills_the_existing_hold_before_the_next_page() {
+    use std::cell::Cell;
+
+    for (upload_ns, expected_wait) in [(425_250_000, 575), (1_250_000_000, 0)] {
+        let elapsed = Cell::new(0);
+        let waited = Cell::new(0);
+        super::intent::hold_page(1000,
+            || elapsed.set(elapsed.get() + upload_ns),
+            || Some(elapsed.get()),
+            |ms| {
+                waited.set(ms);
+                elapsed.set(elapsed.get() + i128::from(ms) * 1_000_000);
+                Ok::<(), ()>(())
+            },
+        ).unwrap();
+        assert_eq!(waited.get(), expected_wait);
+        assert!(elapsed.get() >= 1_000_000_000);
+    }
+
+    let uploaded = Cell::new(false);
+    super::intent::hold_page(1000, || uploaded.set(true), || None, |ms| {
+        assert!(uploaded.get());
+        assert_eq!(ms, 1000);
+        Ok::<(), ()>(())
+    }).unwrap();
+}
+
+#[test]
 fn start_record_marks_only_configured_screen_suites() {
     for id in ["gpu", "breengel", "console", "crypto", "directories", "files-io", "filesystem", "gt710",
         "ipc", "libc", "memory", "networking", "processes", "rust-std", "sdk", "server", "signals",
