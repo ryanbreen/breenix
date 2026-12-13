@@ -776,14 +776,14 @@ extern "x86-interrupt" fn invalid_opcode_handler(mut stack_frame: InterruptStack
     // Ring 3's returned above with SIGILL. The test_invalid_opcode profile
     // that ended here was deleted under ruling DEV-60(16): no code has
     // raised a kernel invalid opcode since 781251e918ff. This comment spans
-    // that profile's lines, so every later log and panic in this file keeps
-    // the line its location record in the kernel image carries.
+    // that profile's lines, so the log and panic calls after it in this file
+    // keep the lines their location records in the kernel image carry.
     loop {
         use crate::arch_impl::CpuOps;
         crate::arch_impl::current::cpu::X86Cpu::halt();
     }
 
-    // Note: preempt_enable() is not called here since the loop never ends
+    // Note: preempt_enable() is not called here since the CPU halts in the loop
 }
 
 /// #MF: an unmasked x87 exception, reported at the next x87 instruction. From
@@ -1465,7 +1465,7 @@ extern "x86-interrupt" fn page_fault_handler(
 
     log::error!("{:#?}", stack_frame);
 
-    // A kernel-mode page fault that nothing above resolved is a kernel bug,
+    // A kernel-mode page fault the code above did not resolve is a kernel bug,
     // so it is fatal. The test_page_fault profile that ended here was
     // deleted under ruling DEV-60(16): no code has raised a deliberate kernel
     // page fault since 781251e918ff. The block below stays a block, and this
