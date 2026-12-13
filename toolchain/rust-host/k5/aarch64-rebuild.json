@@ -1,31 +1,32 @@
 {
   "driver": "librustc_driver-968a869b6d851674.so",
-  "reason": "DEV-370(3) replaces the lost ARM64 K5 maps and profile. The review rebuilds remap build paths and reproduce the full set from the replacement profile.",
+  "reason": "DEV-377(2) replaces the ARM64 K5 host link set after the Rust and LLVM profiles were lost with the original worktree. Two clean profile-use builds in separate directories agree on all five files and retain the pinned libc.",
   "previous_sha256": {
-    "bin/rustc": "697b1abf682992538eda2d5191c3038bd9b6b2fd7b6264bb6425ed2b7a419546",
-    "lib/librustc_driver-aebdfb271aa18a92.so": "28cb366f114101b195be84c2607d86f4d6780fe5e404048d0abcaa9e5b944d7c",
-    "maps/rustc.map": "a6320e5daf180dfc2308eee8b34dad5c651eaa816989039dd77553773548eff8",
-    "maps/librustc_driver-aebdfb271aa18a92.so.map": "99489c40b0453499746aad918e6df9db3c071d9e4b7e90c18b2d0211bd679128"
+    "bin/rustc": "6af4db2ffb20d864c60c8f4f396723357121ba8b47eb36fe11e49a6795f7939a",
+    "lib/libc.so": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
+    "lib/librustc_driver-968a869b6d851674.so": "bf1f1bde7369021ed482745d89d921ecb04db4a33829808e8a928c79c5bc5a3a",
+    "maps/librustc_driver-968a869b6d851674.so.map": "f33371d8768e10f0a5e3afa762c3f0c7b82357da1b5a2c49ccee1a1721d0d355",
+    "maps/rustc.map": "bf0875fd4fce1488af876b8c93a996731e0a5e64554ef26665bdf45b7c4dffd7"
   },
   "logs_sha256": {
-    "std-fixed-k5-aarch64-one": "4f3a8f7bd06bf0bc64be9e1b3b14ef7838f1c20a8e97539d9f3de3a47fd088e1",
-    "std-fixed-k5-aarch64-two": "a7b14c024bdcee8afdbaaf059028f20c31bd8a300d410aa8cd8832504123a91f",
-    "llvm-pgo-one": "c519b9b076a5ebfde74f8a91d8f37c47c22ff024bb09f032eeffac4f8e3cfd12",
-    "llvm-pgo-two": "f3debe8b171f9f283bdd968e43c36fc975385109566f792294727c00d8e67dd9"
+    "llvm-one": "525c4ab348c7ec76d1e1e0b3ca91f0b2fcbf1fe45b142e066b8fd0a2c4b2ccb4",
+    "rust-one": "1050f0ed19cc282fec5988970e4e80a27b236ef8b0ca7c5d818b2623f8352141",
+    "llvm-two": "e65851c41e9a73fc062594b1898aba891fe6adfb90d106b1436ba16253077347",
+    "rust-two": "363bd6862f4bd5278597906a85bfa0b717b15f8c3576979912d1e08206ea6695"
   },
   "builds_sha256": {
-    "std-fixed-k5-aarch64-one": {
+    "one": {
       "bin/rustc": "6af4db2ffb20d864c60c8f4f396723357121ba8b47eb36fe11e49a6795f7939a",
       "lib/libc.so": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
-      "lib/librustc_driver-968a869b6d851674.so": "bf1f1bde7369021ed482745d89d921ecb04db4a33829808e8a928c79c5bc5a3a",
-      "maps/librustc_driver-968a869b6d851674.so.map": "f33371d8768e10f0a5e3afa762c3f0c7b82357da1b5a2c49ccee1a1721d0d355",
+      "lib/librustc_driver-968a869b6d851674.so": "a44756a3ebb168cdd3db5dc83c943b994706d357368081db507d8a299aef0923",
+      "maps/librustc_driver-968a869b6d851674.so.map": "e164feefc6b821b7c6a247ad322059fd3c8b6cce7a197c2630bd79e52ed2094e",
       "maps/rustc.map": "bf0875fd4fce1488af876b8c93a996731e0a5e64554ef26665bdf45b7c4dffd7"
     },
-    "std-fixed-k5-aarch64-two": {
+    "two": {
       "bin/rustc": "6af4db2ffb20d864c60c8f4f396723357121ba8b47eb36fe11e49a6795f7939a",
       "lib/libc.so": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
-      "lib/librustc_driver-968a869b6d851674.so": "bf1f1bde7369021ed482745d89d921ecb04db4a33829808e8a928c79c5bc5a3a",
-      "maps/librustc_driver-968a869b6d851674.so.map": "f33371d8768e10f0a5e3afa762c3f0c7b82357da1b5a2c49ccee1a1721d0d355",
+      "lib/librustc_driver-968a869b6d851674.so": "a44756a3ebb168cdd3db5dc83c943b994706d357368081db507d8a299aef0923",
+      "maps/librustc_driver-968a869b6d851674.so.map": "e164feefc6b821b7c6a247ad322059fd3c8b6cce7a197c2630bd79e52ed2094e",
       "maps/rustc.map": "bf0875fd4fce1488af876b8c93a996731e0a5e64554ef26665bdf45b7c4dffd7"
     }
   },
@@ -44,10 +45,47 @@
     "opt_level": 3,
     "lto": "thin",
     "allocator": "system",
-    "profile_sha256": "d80484de7e7b4595c9637fb9db9c00de94e0ff285ffdf84afd24349441eca35c",
-    "llvm_profile_sha256": "061eeef0ebba305109be57728be98591bb4f64cccbbfd699fc913e5870d00c44"
+    "profile_sha256": "4915acbb8aee327111504c9deb420dda0a815ccfa9914c1e37ef31ff193ebbd2",
+    "llvm_profile_sha256": "4915acbb8aee327111504c9deb420dda0a815ccfa9914c1e37ef31ff193ebbd2"
   },
   "profile_capture": {
+    "training_source": "09eec71fd0461cd6d40fe0740af5890c8bacc4c0",
+    "guest_cargo_sha256": "33455a6c25cd9ed7a2f293c700da673199640d6bea850bc78574600f08b24886",
+    "raw_profiles": 17,
+    "training_archive_sha256": "561e185836e1d5e2c1e75a47afe2027896892debf8bd6937c79e7d37138473cd",
+    "training_script_sha256": "77a0f641df2f74ccdc429c934af4ff948e9887253d6d92ece99e0ba041f0b61e",
+    "guest_build_source": "01380df39c784fa695d119d11e6ceb109591312c",
+    "guest_kernel_sha256": "2ea5f902392d3a8b839ff417d7f94d75002d660cf89361cfb72726c20356dc77",
+    "guest_image_sha256": "1a2b660c6546a145942e7dea85e645bdc4e8f8c615e49bde6b92e9640d8b8720",
+    "instrumented_rustc_sha256": "1e021179ebfda1f7813eb77a8d1a694f2948235cb5df5fffec7fc7385ce0e99f",
+    "instrumented_driver_sha256": "af0cbf110972c48dc7811b990280be71004d5615ba5d5e64dbcf2158def441f1",
+    "sha256": "4915acbb8aee327111504c9deb420dda0a815ccfa9914c1e37ef31ff193ebbd2",
+    "llvm_sha256": "4915acbb8aee327111504c9deb420dda0a815ccfa9914c1e37ef31ff193ebbd2",
+    "functions_with_counts": {
+      "llvm": 20413,
+      "rustc_interface": 293
+    },
+    "llvm_profdata_version": "20.1.8",
+    "merge_command": "nice -n 15 llvm-profdata merge --num-threads=8 -o \"$output\" \"$raw\"/*.profraw",
+    "reason": "DEV-377(2) replaces both lost profiles with one ARM64 QEMU training capture. Rust and LLVM instrumentation share the same raw files and use the full merged data.",
+    "previous_sha256": "d80484de7e7b4595c9637fb9db9c00de94e0ff285ffdf84afd24349441eca35c",
+    "previous_llvm_sha256": "061eeef0ebba305109be57728be98591bb4f64cccbbfd699fc913e5870d00c44",
+    "cargo_builds": [
+      "breenish-js dev",
+      "breenish-js release",
+      "libimg-encode dev",
+      "libimg-encode release"
+    ],
+    "training_boots": 1,
+    "training_log_sha256": "ca8a1014811afa14d5fe6d34e40d29fe5c9cbd9a552957d5166532348e6477cc"
+  },
+  "historical_sha256": {
+    "bin/rustc": "697b1abf682992538eda2d5191c3038bd9b6b2fd7b6264bb6425ed2b7a419546",
+    "lib/librustc_driver-aebdfb271aa18a92.so": "28cb366f114101b195be84c2607d86f4d6780fe5e404048d0abcaa9e5b944d7c",
+    "maps/rustc.map": "a6320e5daf180dfc2308eee8b34dad5c651eaa816989039dd77553773548eff8",
+    "maps/librustc_driver-aebdfb271aa18a92.so.map": "99489c40b0453499746aad918e6df9db3c071d9e4b7e90c18b2d0211bd679128"
+  },
+  "historical_profile_capture": {
     "reason": "The path-remapped build changes Rust crate identities. Retrain the same four-build workload before selecting the reproducible replacement.",
     "previous_sha256": "165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f",
     "sha256": "d80484de7e7b4595c9637fb9db9c00de94e0ff285ffdf84afd24349441eca35c",
@@ -62,5 +100,13 @@
       "rustc_interface": 253
     },
     "superseded_review_sha256": "08aa66b8b57e541cea3d056b862266fdd228f4a3946cd80dcfa6de1ba282623a"
-  }
+  },
+  "previous_logs_sha256": {
+    "std-fixed-k5-aarch64-one": "4f3a8f7bd06bf0bc64be9e1b3b14ef7838f1c20a8e97539d9f3de3a47fd088e1",
+    "std-fixed-k5-aarch64-two": "a7b14c024bdcee8afdbaaf059028f20c31bd8a300d410aa8cd8832504123a91f",
+    "llvm-pgo-one": "c519b9b076a5ebfde74f8a91d8f37c47c22ff024bb09f032eeffac4f8e3cfd12",
+    "llvm-pgo-two": "f3debe8b171f9f283bdd968e43c36fc975385109566f792294727c00d8e67dd9"
+  },
+  "reproduced_llvm_archives": 180,
+  "seed_receipt": "../x2-aarch64-rebuild.json"
 }

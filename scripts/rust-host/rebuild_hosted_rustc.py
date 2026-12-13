@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 from cxx_runtime import ARCHES, ROOT, digest
@@ -184,6 +185,30 @@ def source_roots(args):
     )
 
 
+def publish_link_set(args, stage_dir, files):
+    receipt = (RECORDS / 'k5' / f'{args.arch}-rebuild.json' if args.link_set == 'k5'
+               else RECORDS / f'x2-{args.arch}-rebuild.json')
+    first, second = json.loads(receipt.read_text())['builds_sha256'].values()
+    if files != first or files != second:
+        raise ValueError(f'{args.out / "digests.json"} differs from {receipt}')
+
+    cache = Path.home() / 'Library/Caches/breenix-e25/host-checks'
+    cache.mkdir(parents=True, exist_ok=True)
+    destination = cache / f'{args.link_set}-{args.arch}'
+    if destination.exists():
+        for name, sha256 in first.items():
+            if digest(destination / name) != sha256:
+                raise ValueError(f'{destination / name} differs from {receipt}')
+        return
+    with tempfile.TemporaryDirectory(dir=cache) as directory:
+        candidate = Path(directory) / 'stage'
+        shutil.copytree(stage_dir, candidate)
+        for name, sha256 in first.items():
+            if digest(candidate / name) != sha256:
+                raise ValueError(f'{candidate / name} differs from {receipt}')
+        candidate.rename(destination)
+
+
 def prepare(args, record):
     tools = args.stage0 / 'lib/rustlib' / MAC / 'bin'
     lld = tools / 'gcc-ld/ld.lld'
@@ -281,6 +306,7 @@ def main():
         parser.add_argument(f'--{name}', type=Path, required=True)
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--configure-only', action='store_true')
+    parser.add_argument('--publish', action='store_true', help='publish a matching set to the host-check cache')
     parser.add_argument('--mode', choices=('stage1', 'instrumented', 'pgo'), default='stage1')
     parser.add_argument('--jobs', type=int, choices=range(1, 9), default=4)
     args = parser.parse_args()
@@ -293,6 +319,8 @@ def main():
         parser.error('ARM64 K5 requires the stage-2 release recipe')
     if args.mode != 'stage1' and (args.link_set, args.arch) != ('k5', 'aarch64'):
         parser.error('the stage-2 release recipe is for ARM64 K5')
+    if args.publish and (args.configure_only or args.mode == 'instrumented'):
+        parser.error('--publish requires an acceptance build')
     if args.out.exists():
         parser.error('the output directory must be fresh')
     if args.cargo_inputs != args.fork / PATCH_DIRECTORY:
@@ -350,6 +378,8 @@ def main():
     files = {str(path.relative_to(stage_dir)): digest(path)
              for path in sorted(stage_dir.glob('*/*')) if path.is_file()}
     (args.out / 'digests.json').write_text(json.dumps(files, indent=2) + '\n')
+    if args.publish:
+        publish_link_set(args, stage_dir, files)
 
 
 if __name__ == '__main__':

@@ -39,9 +39,9 @@ def require_files(*paths):
         raise FileNotFoundError("missing fixture inputs: " + ", ".join(missing))
 
 
-def stage_cargo_port(destination):
+def stage_cargo_port(destination, *, default=None):
     """Assemble the two K7 link sets, including the maps checked against their pins."""
-    stage = os.environ.get("BREENIX_K7_STAGE")
+    stage = os.environ.get("BREENIX_K7_STAGE", default)
     toolchain = Path.home() / ".local/share/breenix/toolchain"
     legacy = Path.home() / "Library/Caches/breenix-e25/k7/stage1"
     parts = {}

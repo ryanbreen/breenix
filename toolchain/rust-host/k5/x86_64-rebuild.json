@@ -48,50 +48,50 @@
     "kd/breenix-crt.o": "6eee5a01963caa2e44b0a2f76d13d352f1076a6b22279643e0c9cc828e99cc81",
     "kd/hosted_dso_handle.o": "47233b63427737f4bd748c562398171024dad8b8ff5dcf0bab1489f3b681584d",
     "kd/libbunwind.a": "cd27e101a546dcfec69929bfb8ebd4f556cf9e17e91c1f28bb46fb1d2d0950d7",
-    "seed/liballoc-9db23f0d82470792.rlib": "cbe3a7a9b31df6ccd0a7fa016201a02d4bca5f8248559a9870eec1b2e862c68e",
-    "seed/libbunwind.rlib": "4d21184cf6270b332618adbce1d1233792c1c0a3e2a5784752ef621c312eda1b",
-    "seed/libcfg_if-662bc97ec90afa82.rlib": "8c9f6965feb205e3dc9dfad1761ab2ed2be0d13cc2b56629eeeb3f6d2c276eee",
-    "seed/libcompiler_builtins-b98d154f6abdc942.rlib": "434ea75ce314da44ee3255ef9967a6d0faa952f3d48f5141f3ecb8af59cb29f7",
-    "seed/libcore-834e8c3065ee7722.rlib": "a9d579a4fe96b30f0e08a62c68c9c87e6728389278a95aa67bd73f3ea2b65387",
-    "seed/libhashbrown-935ac13a74986f7c.rlib": "9a040aa1abe6359003268980203a5a32b21f47c3a72555856ddc7c894bc29a84",
-    "seed/liblibc-f3179648f56b4bbe.rlib": "79fca701056c68402a98d22a2f1adcc64fadd434e9f344da72b1a4b147ffabad",
-    "seed/libpanic_abort-faf07b7541578bf8.rlib": "bbb50306024d83bbb335e058df5257a6cb1c8f818758bce1dfde8dda5abf8a44",
-    "seed/libpanic_unwind-689febf437ace32a.rlib": "f23935d307485d02ab569d3056527928e1d4de451b6d829da06b507c465215d6",
-    "seed/libproc_macro-ea41cb4414c8cda7.rlib": "ab14991e63917462f2d7c5b80f9ef970a621f971d691bf953740198cc3550123",
-    "seed/librustc_demangle-7a6bf64305e864ab.rlib": "ece7d6af18f00734cb79aeb8211502491afd01f7e1460d182a7c288edbbb60e6",
-    "seed/librustc_literal_escaper-a1a48a431ee30c56.rlib": "fe9814f879d7db62c188498c9b2bd76c3f7b6b5fa9867d15717f73f31cfbdb69",
-    "seed/librustc_std_workspace_alloc-5d54b4b003169bb1.rlib": "7d60a3b919a6ac641958a8abfd55b3a4173154c1694056ff76247845943a0bd3",
-    "seed/librustc_std_workspace_core-90f17bb0d3508c51.rlib": "e9744bee362a4d468b3ac85c8c68031ad30e801c980cd2592d7d38424637ea93",
-    "seed/librustc_std_workspace_std-172594d7b3133411.rlib": "bd42f6ddddf9f182c881feaa53fd500eb8b258c628a9cdc9814920820a0e613b",
-    "seed/libstd-963f19728b3f251e.rlib": "663f6b683acd94b003ff29391afd7efdceb67a4aba17a663b1f8716bcdb5e8bb",
-    "seed/libstd_detect-c5375b6fe6d61b3b.rlib": "8f0f9d3d3c88a43d617da330d3babab75869aebbec63a452fdd0ab35d981da6e",
-    "seed/libunwind-a91ccd669fd0ea54.rlib": "42c98b052ea13041da5d6483d72693c552f261470911b900885b15e4f35e2e41",
     "cxx-one/libc++.a": "e1cdc89b71fc5563710bdf7d5be02e3f01f3ef8ff6bf3974102b8af63deb6b3d",
     "cxx-one/libc++abi.a": "b5e73d8d8d7609889821023178a0a22c3bfd7016e02118971592615211cf3705",
     "cxx-two/libc++.a": "e1cdc89b71fc5563710bdf7d5be02e3f01f3ef8ff6bf3974102b8af63deb6b3d",
-    "cxx-two/libc++abi.a": "b5e73d8d8d7609889821023178a0a22c3bfd7016e02118971592615211cf3705"
+    "cxx-two/libc++abi.a": "b5e73d8d8d7609889821023178a0a22c3bfd7016e02118971592615211cf3705",
+    "seed/liballoc-33c058ca3746e921.rlib": "219740ecef5b548fe7433107ff102f3467fd8b4903c99e355a4742777ea478d4",
+    "seed/libbunwind.rlib": "4a4ff261efea81480b3c79e4ee38c7638e0d74b29b07213a9a06f046032b7a64",
+    "seed/libcfg_if-843f75ddc32a0eff.rlib": "764cd516463d598b36ded01dfdeded6ff71e82a4c8be6ad0ddb53fb61b0ccb55",
+    "seed/libcompiler_builtins-eea806c7f6c7facd.rlib": "54a1978cdd5feb80175f5408914abda2e9cb39da243231a812866af281c7aaec",
+    "seed/libcore-b26fd7564921a18d.rlib": "b2fb65986959ae7354a12b7338bd6b49f41d35291bd1f698f3d9a6a3644232f4",
+    "seed/libhashbrown-e50362e3654a898e.rlib": "3bc100fd3359c23739625e30d1808bb33628c556b9051a9cda4832f281f1ba44",
+    "seed/liblibc-3e4597c39109829d.rlib": "916ea84e999ca5ffbc07d618f602b9ceb302db677fdd3e4fe7b2bd1f3404a602",
+    "seed/libpanic_abort-01562cd677cf8c6a.rlib": "987b5e7d132cd15d1ef8cbb001777762dcac7d46d5b43db4956cb6fd0d287bc1",
+    "seed/libpanic_unwind-1a5e319303bb5fde.rlib": "e1d8078a2b20809d6dea905cb26ba9b9cfbde2d1e0e536894e0aad2eaac20bad",
+    "seed/libproc_macro-5bc93054ee99c3cc.rlib": "f1d120770eeb49c3ac35dba3e27a3f19094fa847a6dd6ced594a97e90348d6bd",
+    "seed/librustc_demangle-ccf27d8e79572673.rlib": "5b855291a7f738b93b8c3a3255c6594e7d952c4cefb8992751b4a9cc889fc2df",
+    "seed/librustc_literal_escaper-b6bd63e895253c62.rlib": "9bda5c9e90e368059d754f5e9e91fedd3120d1ffd8811f17616412c7a77ea819",
+    "seed/librustc_std_workspace_alloc-d7ecf3ecce84c745.rlib": "5fda286fa07be092e0c159710af0f7d3ee18f10f0d59109d059c09809a76b3e3",
+    "seed/librustc_std_workspace_core-33986f1e9d42d482.rlib": "15da83f1c962c708c1d96ddd414aa9740164d807f4aae64e678c45d12282105a",
+    "seed/librustc_std_workspace_std-d145df4a1f121abb.rlib": "88c621cdaa5d71628e196032c9747c0f023c9bd674e1a8f53e50200a4d3fe4c5",
+    "seed/libstd-aeb2ee5066688e0d.rlib": "862434587a5f05fedd14f5bf81d35e1def9e7fd6acec3219170a6585b01425d7",
+    "seed/libstd_detect-bfd7f7d2e8b2f184.rlib": "d2f74822a2ff01f4c9c283318a0b49f2ab6bf3e004707259df52162cf400b9f8",
+    "seed/libunwind-bfc6362f1c2aa3ec.rlib": "1076f6df8de219e0cbb25b4441ae89063b03683e34357c775ecfc3fc31a37c82"
   },
   "logs_sha256": {
-    "one": "140cb31134b6ab3bb9936565a838ce7f7aebdefa6bfd25c9f9ea4d6535d976c0",
-    "two": "3adc4c99b14a4c24e23973992fc1682155636f59d3fac2c09b4d1c5040eb9d17"
+    "one": "8d856e3cc6b2f3121016750e658893bbaa28e128acd64a367f54dec699d18a4d",
+    "two": "031864606bfc558da4f72143af81e2904ef29cfb19c87cfd6a6975c3d95be3ee"
   },
   "builds_sha256": {
     "one": {
-      "bin/rustc": "d08f3d6cde1684ea03196978b6b6e281af7f1ed0197b600af5d5cbde20972abb",
+      "bin/rustc": "e68e1ea22f241c2881c7717110a2187cc2b70e3f7983a149c82ade5ccfd64e98",
       "lib/libc.so": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
-      "lib/librustc_driver-5457539376d4b61a.so": "e85a312681e4a94093f8ff419d5d6821de36e0689d3c13a0a00caa9a032a13b3",
-      "maps/librustc_driver-5457539376d4b61a.so.map": "fb9de247afbd9959d01aff8a78522aff400c35bf581a851afb9c7082c7975bbc",
-      "maps/rustc.map": "89a512b078ace20acbeb7c150bd3d064b703f3eb479df316e325c0f0b33334b2"
+      "lib/librustc_driver-5457539376d4b61a.so": "f97ebe98757bb3ff19e14a183b7e6f28a56e1b0c89915c4eacbf4e7036667bfe",
+      "maps/librustc_driver-5457539376d4b61a.so.map": "93a7bc7f11cf761b97cd440121750654afc09defd3dec847b024b2271c0f396c",
+      "maps/rustc.map": "056910cb22a97d723b19c43b7e7f23843b97778a05d023ebdec4dc1d049fcf10"
     },
     "two": {
-      "bin/rustc": "d08f3d6cde1684ea03196978b6b6e281af7f1ed0197b600af5d5cbde20972abb",
+      "bin/rustc": "e68e1ea22f241c2881c7717110a2187cc2b70e3f7983a149c82ade5ccfd64e98",
       "lib/libc.so": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
-      "lib/librustc_driver-5457539376d4b61a.so": "e85a312681e4a94093f8ff419d5d6821de36e0689d3c13a0a00caa9a032a13b3",
-      "maps/librustc_driver-5457539376d4b61a.so.map": "fb9de247afbd9959d01aff8a78522aff400c35bf581a851afb9c7082c7975bbc",
-      "maps/rustc.map": "89a512b078ace20acbeb7c150bd3d064b703f3eb479df316e325c0f0b33334b2"
+      "lib/librustc_driver-5457539376d4b61a.so": "f97ebe98757bb3ff19e14a183b7e6f28a56e1b0c89915c4eacbf4e7036667bfe",
+      "maps/librustc_driver-5457539376d4b61a.so.map": "93a7bc7f11cf761b97cd440121750654afc09defd3dec847b024b2271c0f396c",
+      "maps/rustc.map": "056910cb22a97d723b19c43b7e7f23843b97778a05d023ebdec4dc1d049fcf10"
     }
   },
-  "reason": "DEV-372(4). The historical launcher and driver are retained. The missing compiler archives needed for the exact relink had zero matches in 14 backup snapshots.",
+  "reason": "DEV-376(2). The input lived only in T1d's worktree. The documented seed build produced a different set of rlibs. Both clean compiler links used the same replacement seed and reproduced all five files. DEV-372(4). The historical launcher and driver are retained. The missing compiler archives needed for the exact relink had zero matches in 14 backup snapshots.",
   "missing_historical_compiler_rlibs": [
     "librustc_borrowck-024ea8e78a34483d.rlib",
     "librustc_hir_analysis-60a99f69fbba529f.rlib",
@@ -131,5 +131,45 @@
   "fork_commit": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
   "compiler_tree": "fb2afea4e4c3798e49fe6d7c6e3242acb4b1e331",
   "llvm_commit": "ed6566573eb21b00a3f87815e14ff766fd56ef42",
-  "cross_llvm_archive_record": "toolchain/rust-host/k4/x86_64.json"
+  "cross_llvm_archive_record": "toolchain/rust-host/k4/x86_64.json",
+  "previous_link_set_sha256": {
+    "bin/rustc": "d08f3d6cde1684ea03196978b6b6e281af7f1ed0197b600af5d5cbde20972abb",
+    "lib/libc.so": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
+    "lib/librustc_driver-5457539376d4b61a.so": "e85a312681e4a94093f8ff419d5d6821de36e0689d3c13a0a00caa9a032a13b3",
+    "maps/librustc_driver-5457539376d4b61a.so.map": "fb9de247afbd9959d01aff8a78522aff400c35bf581a851afb9c7082c7975bbc",
+    "maps/rustc.map": "89a512b078ace20acbeb7c150bd3d064b703f3eb479df316e325c0f0b33334b2"
+  },
+  "previous_seed_sha256": {
+    "seed/liballoc-9db23f0d82470792.rlib": "cbe3a7a9b31df6ccd0a7fa016201a02d4bca5f8248559a9870eec1b2e862c68e",
+    "seed/libbunwind.rlib": "4d21184cf6270b332618adbce1d1233792c1c0a3e2a5784752ef621c312eda1b",
+    "seed/libcfg_if-662bc97ec90afa82.rlib": "8c9f6965feb205e3dc9dfad1761ab2ed2be0d13cc2b56629eeeb3f6d2c276eee",
+    "seed/libcompiler_builtins-b98d154f6abdc942.rlib": "434ea75ce314da44ee3255ef9967a6d0faa952f3d48f5141f3ecb8af59cb29f7",
+    "seed/libcore-834e8c3065ee7722.rlib": "a9d579a4fe96b30f0e08a62c68c9c87e6728389278a95aa67bd73f3ea2b65387",
+    "seed/libhashbrown-935ac13a74986f7c.rlib": "9a040aa1abe6359003268980203a5a32b21f47c3a72555856ddc7c894bc29a84",
+    "seed/liblibc-f3179648f56b4bbe.rlib": "79fca701056c68402a98d22a2f1adcc64fadd434e9f344da72b1a4b147ffabad",
+    "seed/libpanic_abort-faf07b7541578bf8.rlib": "bbb50306024d83bbb335e058df5257a6cb1c8f818758bce1dfde8dda5abf8a44",
+    "seed/libpanic_unwind-689febf437ace32a.rlib": "f23935d307485d02ab569d3056527928e1d4de451b6d829da06b507c465215d6",
+    "seed/libproc_macro-ea41cb4414c8cda7.rlib": "ab14991e63917462f2d7c5b80f9ef970a621f971d691bf953740198cc3550123",
+    "seed/librustc_demangle-7a6bf64305e864ab.rlib": "ece7d6af18f00734cb79aeb8211502491afd01f7e1460d182a7c288edbbb60e6",
+    "seed/librustc_literal_escaper-a1a48a431ee30c56.rlib": "fe9814f879d7db62c188498c9b2bd76c3f7b6b5fa9867d15717f73f31cfbdb69",
+    "seed/librustc_std_workspace_alloc-5d54b4b003169bb1.rlib": "7d60a3b919a6ac641958a8abfd55b3a4173154c1694056ff76247845943a0bd3",
+    "seed/librustc_std_workspace_core-90f17bb0d3508c51.rlib": "e9744bee362a4d468b3ac85c8c68031ad30e801c980cd2592d7d38424637ea93",
+    "seed/librustc_std_workspace_std-172594d7b3133411.rlib": "bd42f6ddddf9f182c881feaa53fd500eb8b258c628a9cdc9814920820a0e613b",
+    "seed/libstd-963f19728b3f251e.rlib": "663f6b683acd94b003ff29391afd7efdceb67a4aba17a663b1f8716bcdb5e8bb",
+    "seed/libstd_detect-c5375b6fe6d61b3b.rlib": "8f0f9d3d3c88a43d617da330d3babab75869aebbec63a452fdd0ab35d981da6e",
+    "seed/libunwind-a91ccd669fd0ea54.rlib": "42c98b052ea13041da5d6483d72693c552f261470911b900885b15e4f35e2e41"
+  },
+  "seed_capture": {
+    "ordinary_snapshot": {
+      "commit": "666252fd61839b9e9b1bc9e777a0c84c5cf3dc6d",
+      "overlay_sha256": "b03c23d06e30a9629219ee874ce56b3b7a6866438cbd6695974bec9976ba7e95",
+      "snapshot_sha256": "559ef8a9be979610704fb6a4dad4e61dd34f08ebe3f57f81a741b1da5391a5e7"
+    },
+    "hosted_snapshot": {
+      "commit": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
+      "overlay_sha256": "b03c23d06e30a9629219ee874ce56b3b7a6866438cbd6695974bec9976ba7e95",
+      "snapshot_sha256": "b6faf38c7fc64c1a2f7d914bff84d849aec4fb85fe522c3f99dae3aa04fcafdd"
+    },
+    "command": "seed_output=${1:?fresh output directory}; library=$(scripts/rust-fork.sh e6-library); snapshot=${library%/library}; CARGO_BUILD_JOBS=8 nice -n 15 python3 scripts/stage-e6-sysroot.py --arch x86_64 --fork-snapshot \"$snapshot\" --output \"$seed_output\""
+  }
 }

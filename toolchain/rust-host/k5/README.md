@@ -186,27 +186,58 @@ sources and Breenix sources for the hosted crates and native proc macros.
 It saves both link maps and
 the launcher, driver and libc under `stage/`. The maps use fixed names for the
 private build, LLVM, C++ runtime and seed directories and rustc's temporary
-subdirectory. Compare the five staged files byte for byte before recording any
-replacement pin.
-Before `stage-python-tests`, point each variable at the `stage/` directory
-from either of the two builds in its acceptance receipt.
+subdirectory. For a build against the committed acceptance receipts, add
+`--publish` to the compiler rebuild command. It verifies the five staged
+files against both recorded builds and copies a matching set to
+`~/Library/Caches/breenix-e25/host-checks`. A build with a different SHA-256
+stays in its scratch directory with `digests.json` for diagnosis.
 
-| Set | Host staging variable | Receipt |
-| --- | --- | --- |
-| x86-64 K5 | `BREENIX_K5_HOSTED_X86_64` | [x86_64-rebuild.json](x86_64-rebuild.json) |
-| ARM64 K5 | `BREENIX_K5_HOSTED_AARCH64` | [aarch64-rebuild.json](aarch64-rebuild.json) |
-| x86-64 X2 | `BREENIX_X2_STAGE` | [x2-x86_64-rebuild.json](../x2-x86_64-rebuild.json) |
-| ARM64 X2 | `BREENIX_X2_AARCH64_STAGE` | [x2-aarch64-rebuild.json](../x2-aarch64-rebuild.json) |
+| Set | Cache directory | Host staging override | Receipt |
+| --- | --- | --- | --- |
+| x86-64 K5 | `k5-x86_64` | `BREENIX_K5_HOSTED_X86_64` | [x86_64-rebuild.json](x86_64-rebuild.json) |
+| ARM64 K5 | `k5-aarch64` | `BREENIX_K5_HOSTED_AARCH64` | [aarch64-rebuild.json](aarch64-rebuild.json) |
+| x86-64 X2 | `x2-x86_64` | `BREENIX_X2_STAGE` | [x2-x86_64-rebuild.json](../x2-x86_64-rebuild.json) |
+| ARM64 X2 | `x2-aarch64` | `BREENIX_X2_AARCH64_STAGE` | [x2-aarch64-rebuild.json](../x2-aarch64-rebuild.json) |
 
 K5 host checks read the rebuilt launchers, drivers, link maps and shared libc
 from these directories. Image staging uses the historical K5 and K7 records.
 Keep the historical ELF archives in their original locations.
 
+### Preserve compiler build inputs
+
+Keep a file copy of each recorded training profile and captured seed archive
+at `$HOME/.local/share/breenix/pinned-inputs/<sha256>`. The nightly backup
+covers this directory. `stage-python-tests` looks up each copy by its recorded
+SHA-256, verifies its contents, and stages it with its original archive name
+or its profile name in `target/host-checks/toolchain-port/pinned-build-inputs`.
+The port input host test checks the backup copies against the same receipts.
+
+For a re-link from retained inputs, use `k5-x86_64/seed` for both x86-64
+sets or `x2-aarch64/seed` for both ARM64 sets under that staging directory
+for `--seed-std`. ARM64 K5 uses
+`k5-aarch64/rust.profdata` for the Rust profile and `k5-aarch64/llvm.profdata`
+for the LLVM profile. Keep the same seed bytes for both builds in a pair.
+
+The acceptance receipts record the seed capture commands and their source
+identities. Run the commands from the repository root with absolute input and
+output paths. The ARM64 K5 profile capture uses the instrumented guest and
+merge command documented below.
+
+```sh
+seed_command() {
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["seed_capture"]["command"])' < "$1"
+}
+bash -euc "$(seed_command toolchain/rust-host/k5/x86_64-rebuild.json)" -- "$seed_output"
+bash -euc "$(seed_command toolchain/rust-host/x2-aarch64-rebuild.json)" -- \
+    "$seed" "$fork" "$stage0" "$cargo_home"
+```
+
 ### DEV-372 host link inputs
 
 For x86-64 K5, use the E6 hosted sysroot archives and the reproduced KD libc
-in `x86_64-rebuild.json`. The receipt names the seven compiler archives missing
-from the historical K5 relink and records the 14-snapshot search result.
+in `x86_64-rebuild.json`. The receipt records the DEV-376 seed replacement and
+both build digests. It also names the seven compiler archives missing from the
+historical K5 relink and records the 14-snapshot search result.
 
 For ARM64 X2, use the recorded X2 shared libc, the current ARM64 hosted target
 and an offline stage-0 standard library seed. The historical launcher imports
@@ -214,27 +245,11 @@ and an offline stage-0 standard library seed. The historical launcher imports
 The original seed is missing, and [the E6 transition](https://github.com/ryanbreen/breenix/commit/4b73c68c06a9)
 changed the hosted target's alignment feature and applied the standard library overlay.
 
-To produce that replacement seed, create a private Cargo package named
-`x2-hosted-sysroot` at version `0.0.0` with edition `2021`, an empty `[workspace]`
-and a `src/lib.rs` containing `#![no_std]`. Use the pinned stage-0 Cargo and rustc,
-the private fork's `library/` as `__CARGO_TESTS_ONLY_SRC_ROOT`, and the same
-offline `CARGO_HOME` as the compiler rebuild. Set `CARGO_PROFILE_RELEASE_PANIC=unwind`
-and use these compiler flags in order with unit separators in `CARGO_ENCODED_RUSTFLAGS`.
-
-```text
--Crelocation-model=pic
--Cembed-bitcode=yes
---remap-path-prefix=<seed-package>=/breenix-seed
---remap-path-prefix=<rust-fork>=/breenix-rust
---remap-path-prefix=<cargo-home>=/breenix-cargo
---remap-path-prefix=<stage0>/lib/rustlib/src/rust=/breenix-stage0
-```
-
-```sh
-nice -n 15 "$stage0/bin/cargo" build --manifest-path "$seed/Cargo.toml" \
-    --release --offline --target "$PWD/aarch64-breenix-hosted.json" \
-    --target-dir "$seed" -Zbuild-std=std,panic_unwind -j 8
-```
+The ARM64 seed command takes a fresh output directory, the private hosted Rust
+checkout at the recorded commit, the pinned stage-0 sysroot and the offline
+Cargo home used by the compiler rebuild. It builds the private
+`x2-hosted-sysroot` package against the checkout's `library/` with its original
+sources. The x86-64 command resolves both E6 snapshots with the recorded overlay.
 
 Use the resulting `aarch64-breenix-hosted/release/deps` for `--seed-std`
 and build the PIC Bunwind archive as above with the ARM64 hosted target.
@@ -249,12 +264,13 @@ copied bytes against the instrumented build. Extract `libs/breenish-js`,
 `libs/libimg-encode`, `libs/libimg` and `libs/libpixcheck` from the training
 revision in `aarch64-rebuild.json` under `$HOME/rust-pgo/src`, keeping their paths.
 
-Run the following in the guest with a fresh Cargo home and profile directory.
+Run this script in the guest with a fresh Cargo home and profile directory.
 
 ```sh
+set -eu
 work="$HOME/rust-pgo"
 fixture=/usr/libexec/breenix/rustc
-mkdir -p "$work/cargo" "$work/profiles"
+mkdir "$work/cargo" "$work/profiles"
 export LLVM_PROFILE_FILE="$work/profiles/%p.profraw"
 export RUSTC="$work/bin/rustc" RUST_TARGET_PATH="$fixture/targets"
 export CARGO_HOME="$work/cargo" CARGO_TERM_COLOR=never
@@ -263,6 +279,8 @@ export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s\037%s\037%s\037%s
     "-Clink-arg=-T$fixture/lib/linker.ld" "-Lnative=$fixture/lib" \
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no -Dwarnings)"
 "$RUSTC" -vV
+set -- "$work/profiles/"*.profraw
+test -s "$1"
 for crate in breenish-js libimg-encode; do
     set -- build -j 4 --offline --frozen --manifest-path "$work/src/libs/$crate/Cargo.toml" \
         --target "$fixture/targets/aarch64-breenix.json"
@@ -271,14 +289,17 @@ for crate in breenish-js libimg-encode; do
 done
 ```
 
-Copy the `.profraw` files back to a fresh host directory `$raw`. With LLVM
-20's tools on `PATH`, merge them and verify the resulting profile.
+Copy the `.profraw` files back to a fresh host directory `$raw` and set
+`$output` to the merged profile's destination. With LLVM 20's tools on `PATH`,
+merge the profiles and check for executed functions in both LLVM and
+`rustc_interface`.
 
 ```sh
-nice -n 15 llvm-profdata merge -o "$output" "$raw"/*.profraw
-nice -n 15 llvm-profdata show --all-functions --counts "$output"
+nice -n 15 llvm-profdata merge --num-threads=8 -o "$output" "$raw"/*.profraw
+nice -n 15 llvm-profdata show --all-functions --counts --covered "$output"
 ```
 
-The `profile_capture` receipt records the new profile pin and the prior
-pin. The capture used one ARM64 guest. Four of four Cargo builds passed.
-The merged profile contains nonzero counts for LLVM and `rustc_interface`.
+Pass the full merged profile to both Rust and LLVM in each clean build. The
+selectors share its SHA-256 and use the same file copy in the backup store.
+The `profile_capture` receipt records the guest inputs, the training workload
+and the prior profile pins.
