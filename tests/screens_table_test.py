@@ -17,7 +17,8 @@ CASE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z')
 MODE = re.compile(r'[1-9][0-9]*x[1-9][0-9]*\Z')
 DELEGATION = ('can you have an agent do most of these approvals and validations? '
               'most of these seem like they would be super easy for you to verify without my help.')
-COORDINATORS = ('coordinator (DEV-362, operator delegation)', 'coordinator (DEV-364, operator delegation)')
+COORDINATORS = ('coordinator (DEV-362, operator delegation)', 'coordinator (DEV-364, operator delegation)',
+                'coordinator (DEV-365, operator delegation)')
 
 
 def require(condition, message):

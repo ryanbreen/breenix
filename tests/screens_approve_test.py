@@ -202,12 +202,12 @@ class ApproveTest(unittest.TestCase):
             self.assertEqual(rows[0], dict(original, targets=['arm64', 'gt710'] if count == 3 else ['arm64']))
             self.assertEqual([r['checkpoint'] for r in rows[1:]], [f'intent-p{i}' for i in range(1, count + 1)])
 
-    def test_dev364_import_binds_original_pixel_proof_to_the_native_mode_and_boot(self):
+    def test_coordinator_import_binds_original_pixel_proof_to_the_native_mode_and_boot(self):
         verdicts = self.root / 'verdicts.json'
         row = self.rows[0]
         self.rows = [row]
-        for width, height in ((1024, 768), (2560, 2048)):
-            with self.subTest(mode=(width, height)):
+        for ruling, width, height in (('DEV-365', 2560, 2048), ('DEV-364', 1024, 768), ('DEV-364', 2560, 2048)):
+            with self.subTest(ruling=ruling, mode=(width, height)):
                 self.table.write_text('{"version":2,"entries":[]}\n')
                 mode = f'{width}x{height}'
                 row.update(mode=mode, binding=mode, sha256=hashlib.sha256(
@@ -218,7 +218,7 @@ class ApproveTest(unittest.TestCase):
                              cand_sha_ok=True, arm_sha_ok=True, proof='end-overlap')
                 judged = dict({k: row[k] for k in approve.IDENTITY | {'sha256'}}, verdict='APPROVE',
                               reason='Pixel overlap and margins match', proof=proof)
-                self.decisions = dict(by='coordinator (DEV-364, operator delegation)', target='gt710',
+                self.decisions = dict(by=f'coordinator ({ruling}, operator delegation)', target='gt710',
                                       candidates=canonical_id(self.rows), boot_id='capture-1',
                                       capture_commit='a' * 40,
                                       entries=[{k: row[k] for k in approve.PICTURE}])

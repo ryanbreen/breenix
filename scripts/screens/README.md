@@ -11,7 +11,7 @@ python3 scripts/screens/approve.py --native /path/to/stopped-native-run
 `--table PATH` selects another table, primarily for host tests. The default is
 `docs/suites/frames/screens.json`. Pillow is required to decode candidate PNGs.
 This command does not run a guest, contact a target or author decisions.
-With a version 2 table, `--target arm64` applies legacy Vigil decisions to ARM64 keys only. `--target gt710` applies DEV-362 and DEV-364 coordinator decisions to GT 710 keys. `--native` derives GT 710 CRCs from that target's existing approved reference. For archived version 1 tables, omit `--target`.
+With a version 2 table, `--target arm64` applies legacy Vigil decisions to ARM64 keys only. `--target gt710` applies DEV-362, DEV-364 and DEV-365 coordinator decisions to GT 710 keys. `--native` derives GT 710 CRCs from that target's existing approved reference. For archived version 1 tables, omit `--target`.
 
 ## Decision file
 
@@ -139,19 +139,20 @@ python3 scripts/screens/approve.py --target gt710 --verdicts /path/to/verdicts.j
   /path/to/candidates/manifest.json /path/to/gt710-decisions.json
 ```
 
-<!-- claim-lint:ok: scripts/screens/approve.py and tests/screens_approve_test.py define and exercise the DEV-364 field schema. -->
+<!-- claim-lint:ok: scripts/screens/approve.py and tests/screens_approve_test.py define and exercise the coordinator field schemas. -->
 Use the same verified candidate PNG manifest format. The decision file names
-`target: "gt710"`, the coordinator's `by` value for DEV-362 or DEV-364, the
+`target: "gt710"`, the coordinator's `by` value for DEV-362, DEV-364 or DEV-365, the
 `candidates` ID, `boot_id`, `capture_commit`, `verdicts_sha256` (the hash of
 the judge's file bytes), and `entries` (one suite, case, checkpoint, mode and
 pixel SHA-256 per judged picture). Each entry must match the candidate from
 that boot and the judge's checkpoint and digest. Both judge formats use
 `suite`, `case`, `checkpoint`, `sha256`, `verdict` (`APPROVE` or `REJECT`) and
 `reason`. The author `coordinator (DEV-362, operator delegation)` uses
-`regions_checked`. The author `coordinator (DEV-364, operator delegation)` uses
-the judge's `proof` field to record the boot, candidate dimensions and pixel
-comparison measurements. An approval requires a passing case and both picture
-digests verified by the judge. DEV-364 GPU candidate dimensions must match
+`regions_checked`. The authors `coordinator (DEV-364, operator delegation)` and
+`coordinator (DEV-365, operator delegation)` use the judge's `proof` field to
+record the boot, candidate dimensions and pixel comparison measurements. An
+approval requires a passing case and both picture digests verified by the judge.
+DEV-364 and DEV-365 GPU candidate dimensions must match
 one of the R240's native modes, including 2560×2048. Only `APPROVE` writes a reference.
 The judge's file is retained byte for byte as `approvals/verdicts-<SHA-256>.json`
 and linked from each new reference along with the decision file and boot ID.
