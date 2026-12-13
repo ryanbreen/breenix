@@ -54,5 +54,72 @@ class MaskBuildIdTests(unittest.TestCase):
         self.assertIn("0 times", result.stderr)
 
 
+CONFIG_OFFSET = 0x100
+CONFIG = b"bootloader-config"
+
+
+def elf_with_config(config=CONFIG, pad=0, shnum_extra=0, config_flags=2):
+    """An ELF whose one PT_LOAD segment maps the ELF header and a .bootloader-config section.
+
+    The section header table follows pad bytes of unloaded data, so pad moves e_shoff the way
+    a longer .strtab does; shnum_extra appends empty section headers.
+    """
+    names = b"\0.bootloader-config\0.shstrtab\0"
+    shstrtab_offset = CONFIG_OFFSET + len(config)
+    shoff = shstrtab_offset + len(names) + pad
+    shoff += -shoff % 8
+    shnum = 3 + shnum_extra
+    header = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    header += struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0x40, shoff, 0, 64, 56, 1, 64, shnum, 2)
+    phdr = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, shstrtab_offset, shstrtab_offset, 0x1000)
+    image = header + phdr
+    image += bytes(CONFIG_OFFSET - len(image)) + config + names
+    image += bytes(shoff - len(image))
+    image += bytes(64)
+    image += struct.pack("<IIQQQQIIQQ", 1, 1, config_flags, 0, CONFIG_OFFSET, len(config), 0, 0, 1, 0)
+    image += struct.pack("<IIQQQQIIQQ", 20, 3, 0, 0, shstrtab_offset, len(names), 0, 0, 1, 0)
+    image += bytes(64) * shnum_extra
+    return image
+
+
+class MaskSectionTableTests(unittest.TestCase):
+    """DEV-380: masking e_shoff, e_shnum and e_shstrndx needs the same .bootloader-config."""
+
+    def run_pair(self, reference, image):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.elf").write_bytes(reference)
+            (root / "head.elf").write_bytes(image)
+            return [subprocess.run(
+                [sys.executable, str(SCRIPT), str(root / elf),
+                 "--mask-section-table", str(root / other)],
+                capture_output=True, text=True, check=False)
+                for elf, other in (("main.elf", "head.elf"), ("head.elf", "main.elf"))]
+
+    def test_moved_section_table_digests_match(self):
+        main, head = self.run_pair(elf_with_config(), elf_with_config(pad=24))
+        self.assertEqual(main.returncode, 0, main.stderr)
+        self.assertEqual(head.returncode, 0, head.stderr)
+        self.assertEqual(main.stdout, head.stdout)
+        self.assertIn("section table masked", main.stdout)
+
+    def test_planted_config_change_fails(self):
+        planted = CONFIG.replace(b"config", b"CONFIG")
+        for result in self.run_pair(elf_with_config(), elf_with_config(config=planted, pad=24)):
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(".bootloader-config bytes differ", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_config_flags_change_fails(self):
+        result, _ = self.run_pair(elf_with_config(), elf_with_config(config_flags=3))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(".bootloader-config sh_flags differ", result.stderr)
+
+    def test_section_count_change_fails(self):
+        result, _ = self.run_pair(elf_with_config(), elf_with_config(shnum_extra=1))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("e_shnum differs", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
