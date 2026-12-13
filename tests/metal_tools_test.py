@@ -146,6 +146,7 @@ class ScreenPictureUploadTest(StateTest):
                 self.headers = {'Content-Length': str(len(body)), 'X-Content-SHA256': hashlib.sha256(body).hexdigest()}
                 self.code = None
             def settimeout(self, value): pass
+            def shutdown(self, direction): pass
             def send_error(self, code, *args): self.code = code
             def send_response(self, code): self.code = code
             def send_header(self, *args): pass
@@ -204,6 +205,7 @@ class CrcUploadTest(StateTest):
                 self.headers = {'Content-Length': '1', 'X-Content-SHA256': hashlib.sha256(b'x').hexdigest()}
                 self.code = None
             def settimeout(self, value): pass
+            def shutdown(self, direction): pass
             def send_error(self, code, *args): self.code = code
             def send_response(self, code): self.code = code
             def send_header(self, *args): pass
@@ -2296,6 +2298,7 @@ class DriverTest(StateTest):
                 self.headers = {'Content-Length': '1', 'X-Content-SHA256': hashlib.sha256(b'x').hexdigest()}
                 self.code = None
             def settimeout(self, value): pass
+            def shutdown(self, direction): pass
             def send_error(self, code, *args): self.code = code
             def send_response(self, code): self.code = code
             def send_header(self, *args): pass
@@ -2333,6 +2336,7 @@ class DriverTest(StateTest):
                 self.headers = {'Content-Length': '2', 'X-Content-SHA256': hashlib.sha256(b'xy').hexdigest()}
                 self.code = None
             def settimeout(self, value): pass
+            def shutdown(self, direction): pass
             def send_error(self, code, *args): self.code = code
             def send_response(self, code): self.code = code
             def send_header(self, *args): pass

@@ -62,6 +62,7 @@ class Bulk(unittest.TestCase):
         import gt710_upload as upload
         class Connection:
             def settimeout(self,value):pass
+            def shutdown(self, direction): pass
         class Handler:
             def __init__(self,body,length=None,sha=None):
                 self.path='/gt710-upload/'+'a'*64;self.rfile=io.BytesIO(body);self.connection=Connection()
