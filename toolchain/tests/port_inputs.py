@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -94,9 +95,22 @@ def stage_k5():
 def stage_kd():
     record = read_json(RECORDS / "hosted-libc-x86_64.json")
     libc = path_input("BREENIX_KD_LIBC_INPUT", INSTALLED / "k5-x86_64/shared-libc/libc.so")
-    userspace("x86_64", "--dynamic", BREENIX_KD_LIBC_INPUT=pinned(libc, record["sha256"]))
+    pinned(libc, record["sha256"])
+    kd = TARGET / "kd"
+    userspace("x86_64", "--kd-loader", BREENIX_KD_BUILD_DIR=kd)
+    # Publish the same two-file receipt as the hosted branch of metal-build.
+    with tempfile.TemporaryDirectory(dir=kd) as directory:
+        draft = Path(directory)
+        shutil.copyfile(libc, draft / "libc.so")
+        pinned(draft / "libc.so", record["sha256"])
+        with (kd / "ld-breenix.so").open("rb") as loader:
+            receipt = {"ld-breenix.so": hashlib.file_digest(loader, "sha256").hexdigest(),
+                       "libc.so": record["sha256"]}
+        (draft / "build.json").write_text(json.dumps(receipt))
+        for name in ("libc.so", "build.json"):
+            (draft / name).replace(kd / name)
     userspace("aarch64", "--dynamic")
-    return {"BREENIX_KD_LIBC_INPUT": libc}
+    return {}
 
 
 def stage_images():
