@@ -383,7 +383,7 @@ impl Object {
                 continue;
             };
             self.current = section;
-            // Align the pool with zero bytes but start $d at its first slot:
+            // Pad to the pool with 0x00 bytes but start $d at its first slot:
             // AAELF64 §5.6.5 $d marks a sequence of data items, and the
             // pinned Clang leaves the padding in the preceding range.
             let pool = &mut self.sections[section];
