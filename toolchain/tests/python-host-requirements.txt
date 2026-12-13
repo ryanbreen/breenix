@@ -1,0 +1,4 @@
+Pillow==13.0.0
+pyelftools==0.32
+pytest==9.2.0
+unicorn==2.1.4

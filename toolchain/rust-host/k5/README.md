@@ -37,6 +37,13 @@ Keep the output in `bootstrap.log` and the runner's timing and exit receipt in
 rlibs from the Mac compiler's stage-1 sysroot and write the build and corpus
 records. `x86_64.json` lists the staged paths and their SHA-256 digests.
 
+For the x86-64 host ELF check, set `BREENIX_KD_REPRODUCIBLE=1` and point
+`BREENIX_KD_BUILD_DIR` at a fresh directory before running
+`userspace/programs/build.sh --arch x86_64 --kd-libc`. This build puts the
+KD libc and its local dependencies in one private Cargo workspace and
+remaps their compiler working directories. The Python staging command
+can build this reference and checks its digest against `hosted_link`.
+
 The test `RustcPort.test_twin_rlibs_match_twin_compiler` asks the Mac twin to
 decode the metadata of each staged rlib. Rust's metadata banner includes the
 compiler release and abbreviated Git hash. The test ties that banner to the

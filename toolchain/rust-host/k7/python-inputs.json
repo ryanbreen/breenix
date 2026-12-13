@@ -1,0 +1,74 @@
+{
+  "mac_stdlib": {
+    "aarch64-apple-darwin": {
+      "libaddr2line-69903fd2186618ad.rlib": "ab437b83f195277a586f8a31c17402ad59465a971ec7ab4bdcbe55bd86f1dc89",
+      "libaddr2line-69903fd2186618ad.rmeta": "9b06692dab64ffe1ac570fc9ec43cd21053308a3021bf737d07039a86cb831fb",
+      "libadler2-5b706e5543f7a8bb.rlib": "1e7ea12482ebfb7286638a8967418234cfc91f515bb4799395c009cc56b4ffc7",
+      "libadler2-5b706e5543f7a8bb.rmeta": "e04ad8606aa07fdee27285c689f029e057e2d5089ef1c74f2ccc0ff083b79070",
+      "liballoc-11015dbe22e41cb4.rlib": "fd83cd1fe8362262b53db9fb8371295c2652361f877945a8662da9f378a37454",
+      "liballoc-11015dbe22e41cb4.rmeta": "13a3379feae6d49cce4336c047a2787353e6d77e95f6a5eb7c8b50c012cd3207",
+      "libcfg_if-3e2407424ed9bfcb.rlib": "1acea0b20e67d41f9714ef40185c927343b7fdbde9f8b559c4936056a14f1c77",
+      "libcfg_if-3e2407424ed9bfcb.rmeta": "8521b87150d0c9757d6c8df46ddd1022d8f4e15751ce4491dd650452b54589ce",
+      "libcompiler_builtins-a974c344c64921d7.rlib": "89fefd2a00da58975a69549a7e1a42e3f6a01822474aa5e39da1a0e4eb945ba9",
+      "libcompiler_builtins-a974c344c64921d7.rmeta": "e16530061d42e2dd16ff91b8b92b13211679a1ec849bb22083c0e62b937efb73",
+      "libcore-5f091882852ce95b.rlib": "dfc58ea0789a1d2ec34aee2e943d298868c4ef1a540b3d4b3955e13883f64933",
+      "libcore-5f091882852ce95b.rmeta": "d816bdcebea6762941994cd0a896c6042218e66dec5f3489a862902bd88e9125",
+      "libgetopts-107d17783e103f63.rlib": "1ffcab05afb5882bfa6598f3a9ebec723eb1ff9e849d6b32a5a4083c3ca2bae7",
+      "libgetopts-107d17783e103f63.rmeta": "9c1b0e55c7408c8a1672b6cecf1244c7073a3c38974600c89949b8bdbdb77470",
+      "libgimli-1a725e4a4ba538e2.rlib": "4f4e23437687a7c9923d90eb7f01a835036494d7341762e2ffa4d7224f3f471f",
+      "libgimli-1a725e4a4ba538e2.rmeta": "386e81746b85aae67258375d8980ca455838f05d932b5c797b636d5bb47c5a48",
+      "libhashbrown-2ad4deddf5f5b373.rlib": "7f4875a17a65680017ad1ebc1999f70a40adfb30ef9c41924f22fe2c9717b646",
+      "libhashbrown-2ad4deddf5f5b373.rmeta": "76c2a3f0c37f8ae79734a15c44bb21619ee887627685b5fed7661078749011af",
+      "liblibc-cd3f9998118509d6.rlib": "58f07dabe3b28d5bbda99bc7116c761872a14b41600b88c89c99659df5fa630b",
+      "liblibc-cd3f9998118509d6.rmeta": "bec5dcfb65cefb59fd594a77aa5d8bb314c5c6e1d5d03ce304a861313862a1b8",
+      "libmemchr-96b363c965d8b36d.rlib": "c0c837c4f4c10d42dea4490971d2357ec04cbb4fab15c99b9201bc6ceb5b567c",
+      "libmemchr-96b363c965d8b36d.rmeta": "009c08839ffde913d9932706439a94765ae97ce75e1bef7e906018f24172632e",
+      "libminiz_oxide-fd1d44ed0affb395.rlib": "8f1d8eb0eeb9875800a97b5792b7e7e364367906c80fc4d214b24b69149723d2",
+      "libminiz_oxide-fd1d44ed0affb395.rmeta": "d9fb087ddfdf24c392173330a61bca058f500028ff850f1232003d65f1692493",
+      "libobject-b1f0847f46ad2a84.rlib": "558c176bf6eee841dd7f9dc670bf8c73e4cde4e878c688b2960eb9d2aef0b7f1",
+      "libobject-b1f0847f46ad2a84.rmeta": "080f456f6b6bd31284f7fde05621f20198e6fcbb612df895caf2c73c023cd07a",
+      "libpanic_abort-7ae01594ccfc8d9d.rlib": "252aa0257ecd326068313fbd47f4343099fdffcaaa860aa636cea81853cd81c3",
+      "libpanic_abort-7ae01594ccfc8d9d.rmeta": "39b31ad0f7eaabd39057b331f5717c0fa6d9b24be56efdaf3e4a08bfd0a56956",
+      "libpanic_unwind-f2ae36ce59957b6a.rlib": "bb28ec455b1e78f8c3fffb4b48c157b5c585a6afdfdab7c5f6a5cb7b76bac651",
+      "libpanic_unwind-f2ae36ce59957b6a.rmeta": "8e94eb86bb66565b2336ee9cb67e2fae84e8cf39263f0f5cf3d10730b3f444f4",
+      "libproc_macro-c03ce4e776e9ca27.rlib": "b59759971381ae2aaf7b5765da1e9be84b8487997bf0746da2e4023beded9499",
+      "libproc_macro-c03ce4e776e9ca27.rmeta": "556a817ddd1a2f111bf4757552e132d287a00aa491c37050619971cb720ab17e",
+      "librustc_demangle-0a50eb2c8bd003a6.rlib": "2439caf968b2fff29673463ac3a6b680d682e02264c0c103eea64d4754bf15f0",
+      "librustc_demangle-0a50eb2c8bd003a6.rmeta": "48b2ca6663c9d1a5964ab71091eb4de6117bbb3c2706a13cdbd873af2f457e76",
+      "librustc_literal_escaper-1a6bde580b51bffd.rlib": "5e26d0d3f7d1cab50c11a6af2e38e9516e411ffa9ea9cbe0da4d07cb6493fe22",
+      "librustc_literal_escaper-1a6bde580b51bffd.rmeta": "f500bac3c641a7954781e65d209b24c468bd4504c4a990b6e4b255f86e3c953f",
+      "librustc_std_workspace_alloc-ca5e890fab0537e6.rlib": "a9ce599e3634f403f1022dc2b9e35843fb54cd2909f16af619517ac8472b12f2",
+      "librustc_std_workspace_alloc-ca5e890fab0537e6.rmeta": "ef533b50b611d8ba15e14731ea264af9a93fbdf76916bd572c24a8332222b929",
+      "librustc_std_workspace_core-cc62806795023af7.rlib": "0c8f917efc3addb062a14068bbd5b3f97797d802319dfe42d90dcf4e87650c04",
+      "librustc_std_workspace_core-cc62806795023af7.rmeta": "6e7406949aac4cb86fc60d6934473e8a44707da2521ee920c363842669e4bc32",
+      "librustc_std_workspace_std-6039c9982ccbbae1.rlib": "d55a1cbc50b2dd4d8706c98e13ead107b4f6b8cc923acbf615d452631d390917",
+      "librustc_std_workspace_std-6039c9982ccbbae1.rmeta": "e08549b73755d9cf2b1536dbad9b325dae040354b1b59d4d2ef06430b33cb04b",
+      "libstd-9959436d7c88ba6b.dylib": "0171e5cc1e02bbe1971b62eda9f53e10e0d4843133b2de6c8c94a23b85c4e1f9",
+      "libstd-9959436d7c88ba6b.rlib": "7e9d9f75e4b8d001ff73e6816d7e2a7d6debca42393232e0678004fbdd243692",
+      "libstd_detect-a884d65c82d58932.rlib": "d383aae91401a7e56e06e7e1bee51a01c138ebdef2296b4b19255927c0e88ea9",
+      "libstd_detect-a884d65c82d58932.rmeta": "76f5eb0600cc918877b184acf3b1af8794255e005481c4705624a07984f17966",
+      "libsysroot-d2a013787229f15c.rlib": "75d4516e43d940a514abd6d7218cd07c1022fbbe7944af8e827e4016179e5a0a",
+      "libsysroot-d2a013787229f15c.rmeta": "6b459123cb7d18531c912929e1d4cd7b1e2d6724ec00db11f3eec41fb7920de3",
+      "libtest-65eb238ca5f43c80.rlib": "83d52d727a096a958fa32a25e09c7a92611b5158375b87770020a90a45112e85",
+      "libtest-65eb238ca5f43c80.rmeta": "481a66391ed0f9bcfe6adac91271e9174fc05e1d2b8600bb0c2f4bb7c79ba9d5",
+      "libunicode_width-6431f6526f10e91c.rlib": "6ead77cf776104bdc3f84495bce472edc4977896ffe132f0efb997df9ec73b4b",
+      "libunicode_width-6431f6526f10e91c.rmeta": "d41401b91c26edbe8f5c57baa92c9c949d54c18d134a2edc74804f81dc676dbd",
+      "libunwind-c36e1fe92c14c61c.rlib": "2f0010b2986fe1e28999c6801373729fe6f6a6c904576a6b12de35506e648add",
+      "libunwind-c36e1fe92c14c61c.rmeta": "ff1d271d388a848d5c1009e7b0b33329f72dae784f9185a350ebbbc3889c3889"
+    }
+  },
+  "x1": {
+    "x86_64": {
+      "cargo_messages": "b68906fadcd1ffb3eac8bcf246b281906590c49e242ab933722cee07ed005459",
+      "zlib_rs": {
+        "release/deps/libzlib_rs-85bcaea95fc4b086.rlib": "813390ac910af0e82b7a0a52ad5ca72888e01691236f1a1d48de078037431c85"
+      }
+    },
+    "aarch64": {
+      "cargo_messages": "51cb24cfc576a9fb1ba1cb5d1583ef56198ca497a8b712ff4b62db5d4d467927",
+      "zlib_rs": {
+        "release/deps/libzlib_rs-6ae53d06c88f5d16.rlib": "eba166ca9cce6fde1c2b732962b2f9184f85ecb21b7a4472cb5aac68be1ad1ef"
+      }
+    }
+  }
+}

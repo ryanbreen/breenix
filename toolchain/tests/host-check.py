@@ -383,8 +383,9 @@ def run(script):
         case "tests/rust_host_link_test.py":
             for arch in ("x86_64", "aarch64"):
                 subprocess.run([*prefix, script, "hosted_targets", "--arch", arch], cwd=ROOT, check=True)
-                subprocess.run([programs / "build.sh", "--arch", arch, "--hosted-bin", "hosted_link_probe",
-                                "--features", "hosted-link-probe"], cwd=ROOT, check=True)
+                if not os.environ.get("BREENIX_HOST_CHECK_LINK_PROBES"):
+                    subprocess.run([programs / "build.sh", "--arch", arch, "--hosted-bin", "hosted_link_probe",
+                                    "--features", "hosted-link-probe"], cwd=ROOT, check=True)
                 subprocess.run([*prefix, script, "hosted_link_layout", "--arch", arch], cwd=ROOT, check=True)
             return 0
         case _:
@@ -393,16 +394,18 @@ def run(script):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] in ("port-stage", "port-check"):
+    if sys.argv[1] in ("stage-python-tests", "port-verify", "port-check"):
         import port_inputs
 
         try:
-            if sys.argv[1] == "port-stage":
-                port_inputs.stage(sys.argv[2], stage_cargo_port)
+            if sys.argv[1] == "stage-python-tests":
+                sys.exit(port_inputs.stage_all(stage_cargo_port, llvm_tools, build_libc))
+            elif sys.argv[1] == "port-verify":
+                port_inputs.verify_stage(sys.argv[2])
             else:
-                unittest = sys.argv[-1] == "--unittest"
-                stages = sys.argv[3:-1] if unittest else sys.argv[3:]
-                sys.exit(port_inputs.check(sys.argv[2], stages, unittest=unittest))
+                mode = sys.argv[-1] if sys.argv[-1] in ("--unittest", "--driver") else ""
+                stages = sys.argv[3:-1] if mode else sys.argv[3:]
+                sys.exit(port_inputs.check(sys.argv[2], stages, mode=mode))
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             sys.exit(f"toolchain port inputs: {error}")
     else:

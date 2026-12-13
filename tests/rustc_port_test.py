@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 import unittest
 
-from host_check_inputs import arch_input, require_env, require_paths
+from host_check_inputs import arch_input, require_paths
 from unittest import mock
 from pathlib import Path
 
@@ -21,6 +21,7 @@ RECORDS = ROOT / 'toolchain/rust-host/x0'
 TREE = Path.home() / 'fun/code/rust.worktrees/x0-666252fd'
 BASE = '706f244db'
 PIN = '666252fd61839b9e9b1bc9e777a0c84c5cf3dc6d'
+STAGE_COMMAND = 'nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests'
 RUSTIX_PATCH = RECORDS.parent / 'k5/patches/rustix-1.0.7-breenix.patch'
 GETRANDOM_PATCH = RECORDS.parent / 'k5/patches/getrandom-0.2.16-breenix.patch'
 LIBLOADING_PATCH = RECORDS.parent / 'k5/patches/libloading-0.8.8-breenix.patch'
@@ -85,9 +86,10 @@ class RustcPort(unittest.TestCase):
                      'STACK_CACHE', 'INPUT', 'OUTPUT', 'ERROR', 'AT_EXIT', 'AT_QUICK_EXIT'):
             self.assertEqual(owners(r'_ZN1c.*' + str(len(name)) + name +
                                     r'17h[0-9a-f]+E(?:\..*)?'), ['libc.so'], name)
-        for module in ('7pthread', '6stdlib11alloc_cache'):
-            self.assertEqual(owners(r'_ZN1c' + module + r'7PROCESS17h[0-9a-f]+E(?:\..*)?'),
-                             ['libc.so'], module)
+        process_suffix = r'7PROCESS17h[0-9a-f]+E(?:\..*)?'
+        for name in ('_ZN1c7pthread', '_ZN1c6stdlib11alloc_cache'):
+            self.assertEqual(owners(name + process_suffix), ['libc.so'], name)
+        self.assertEqual(owners(r'_ZN1c.*' + process_suffix), ['libc.so', 'libc.so'])
         self.assertRegex(readelf(dso_handle, '--symbols'),
                          r'OBJECT\s+GLOBAL\s+HIDDEN\s+\d+\s+__dso_handle\b')
 
@@ -551,11 +553,12 @@ class RustcPort(unittest.TestCase):
         self.assert_patch_preserves_registry_copy(ERRNO_PATCH, 'errno-0.3.12')
 
     def test_x2_driver_uses_breenix_errno_location(self):
-        require_env(self, "BREENIX_X2_STAGE")
-        stage = Path(os.environ.get('BREENIX_X2_STAGE', Path.home() /
-                                    'Library/Caches/breenix-e25/kd/x2/stage1'))
+        record, stage = self.x2_record_and_stage('x86_64')
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
-        driver, = (stage / 'lib').glob('librustc_driver-*.so')
+        driver = stage / 'lib' / record['artifacts']['librustc_driver']['name']
+        libc = stage / 'lib/libc.so'
+        for path in (driver, libc):
+            self.assertTrue(path.is_file(), f'missing {path}. Run {STAGE_COMMAND}')
 
         def symbols(elf):
             output = subprocess.check_output(
@@ -564,7 +567,7 @@ class RustcPort(unittest.TestCase):
                     if name in ('errno_location', '__errno_location')}
 
         imports = symbols(driver)
-        exports = symbols(stage / 'lib/libc.so')
+        exports = symbols(libc)
         self.assertNotIn('errno_location', imports)
         self.assertNotIn('errno_location', exports)
         self.assertEqual(imports.get('__errno_location'), 'U')
@@ -617,11 +620,11 @@ class RustcPort(unittest.TestCase):
         suffix = '' if arch == 'x86_64' else f'-{arch}'
         path = RECORDS.parent / f'x2{suffix}.json'
         self.assertTrue(path.is_file(), f'X2 {arch} rustc driver link result has not been recorded')
-        cache = Path.home() / 'Library/Caches/breenix-e25'
+        staged = ROOT / 'target/host-checks/toolchain-port' / f'x2-{arch}'
         if arch == 'x86_64':
-            stage = Path(os.environ.get('BREENIX_X2_STAGE', cache / 'kd/x2/stage1'))
+            stage = Path(os.environ.get('BREENIX_X2_STAGE', staged))
         else:
-            stage = Path(os.environ.get('BREENIX_X2_AARCH64_STAGE', cache / 'ak5/hosted'))
+            stage = Path(os.environ.get('BREENIX_X2_AARCH64_STAGE', staged))
         return json.loads(path.read_text()), stage
 
     def test_x2_one_process_state(self):
@@ -632,7 +635,7 @@ class RustcPort(unittest.TestCase):
 
     def check_x2_one_process_state(self, stage, record, arch):
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
-        require_paths(self, stage / 'lib')
+        self.assertTrue((stage / 'lib').is_dir(), f'missing {stage / "lib"}. Run {STAGE_COMMAND}')
         drivers = sorted((stage / 'lib').glob('librustc_driver-*.so'))
         self.assertEqual(len(drivers), 1, drivers)
         executable = stage / 'bin/rustc'
@@ -677,7 +680,9 @@ class RustcPort(unittest.TestCase):
                 self.assertEqual(re.findall(r'\(SONAME\).*\[(.+)\]', dynamic), ['libc.so'])
 
         for path in (executable, driver):
-            link_map = (stage / 'maps' / (path.name + '.map')).read_text()
+            map_path = stage / 'maps' / (path.name + '.map')
+            self.assertTrue(map_path.is_file(), f'missing {map_path}. Run {STAGE_COMMAND}')
+            link_map = map_path.read_text()
             self.assertNotRegex(link_map, r'\blibc\.a\(')
             self.assertNotRegex(link_map, r'\blibc\.a:')
             self.assertFalse([name for name, _ in symbols[path] if name.startswith('_ZN1c')])

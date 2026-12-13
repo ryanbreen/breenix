@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = ROOT / "userspace/programs/target"
 RECORDS = ROOT / "toolchain/rust-host"
 STAGES = ROOT / "target/host-checks/toolchain-port"
+SETUP = "nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests"
 CACHE = Path.home() / "Library/Caches/breenix-e25"
 INSTALLED = Path.home() / ".local/share/breenix/toolchain"
 MAC = "aarch64-apple-darwin"
@@ -23,10 +24,14 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def pinned(path, sha256):
+def digest(path):
     with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
-            raise ValueError(f"{path}: SHA-256 differs from the committed port record")
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def pinned(path, sha256):
+    if digest(required(path)) != sha256:
+        raise ValueError(f"{path}: SHA-256 differs from the committed port record")
     return path
 
 
@@ -38,6 +43,21 @@ def required(path):
 
 def path_input(key, default):
     return Path(os.environ.get(key, default)).expanduser().resolve()
+
+
+def output(*argv):
+    return subprocess.check_output(argv, cwd=ROOT, text=True).strip()
+
+
+def retain(source, destination):
+    source = required(source).resolve()
+    if source != destination.resolve():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+            link = Path(directory) / destination.name
+            link.symlink_to(source)
+            link.replace(destination)
+    return destination
 
 
 def run(*argv, cwd=ROOT, **env):
@@ -54,6 +74,16 @@ def stage_fork():
     return {}
 
 
+def stage_python():
+    venv = STAGES / "python"
+    python = venv / "bin/python3"
+    if not python.is_file():
+        run(sys.executable, "-m", "venv", venv)
+    run(python, "-m", "pip", "install", "--disable-pip-version-check", "-r",
+        ROOT / "toolchain/tests/python-host-requirements.txt")
+    return {}
+
+
 def stage_k6():
     env = {}
     for arch, suffix, name in (("x86_64", "fixture", "BREENIX_K6_FIXTURE"),
@@ -65,7 +95,7 @@ def stage_k6():
     return env
 
 
-def stage_k5():
+def stage_k5_compilers():
     env = {}
     for arch, twin, installed, k6 in (
         ("x86_64", "k5/twin", "k5-x86_64", "BREENIX_K6_FIXTURE"),
@@ -81,15 +111,32 @@ def stage_k5():
             f"BREENIX_K5_MAC_RUSTC_{suffix}": compiler,
             f"BREENIX_K5_HOSTED_{suffix}": hosted / "hosted",
             f"BREENIX_K5_SYSROOT_{suffix}": Path(load_stage("k6")[k6]) / "sysroot",
-            f"BREENIX_K5_LINK_LIBC_{suffix}": path_input(
-                f"BREENIX_K5_LINK_LIBC_{suffix}",
-                hosted / ("shared-libc" if arch == "aarch64" else "hosted/lib") / "libc.so"),
         })
         if arch == "aarch64":
             env["BREENIX_ARM_K5_TWIN"] = cache
+            libc = path_input("BREENIX_K5_LINK_LIBC_AARCH64", hosted / "shared-libc/libc.so")
+            env["BREENIX_K5_LINK_LIBC_AARCH64"] = pinned(libc, record["hosted_link"]["libc_sha256"])
         else:
             env["BREENIX_RUSTC_PORT_BUILDS"] = hosted
     return env
+
+
+def stage_k5():
+    hosted = Path(load_stage("k5-compilers")["BREENIX_RUSTC_PORT_BUILDS"])
+    record = read_json(RECORDS / "k5/x86_64.json")["hosted_link"]
+    key = "BREENIX_K5_LINK_LIBC_X86_64"
+    expected = record["libc_sha256"]
+    retained = hosted / "hosted/lib/libc.so"
+    if os.environ.get(key) or "libc_rebuild" not in record:
+        return {key: pinned(path_input(key, retained), expected)}
+    if retained.is_file() and digest(retained) == expected:
+        return {key: retained}
+    destination = STAGES / "k5-link-libc" / expected
+    libc = destination / "libc.so"
+    if not libc.is_file():
+        userspace("x86_64", "--kd-libc", BREENIX_KD_BUILD_DIR=destination,
+                  BREENIX_KD_REPRODUCIBLE="1")
+    return {key: pinned(libc, expected)}
 
 
 def stage_kd():
@@ -120,7 +167,7 @@ def stage_images():
         userspace(arch, "--hosted-bin", "suite-rustc", "--features", "rustc")
     userspace("x86_64", "--hosted-bin", "suite-d1", "--features", "d1")
     userspace("aarch64", "--hosted-bin", "suite-self-host", "--features", "self-host")
-    k5 = load_stage("k5")
+    k5 = load_stage("k5-compilers")
     return {"BREENIX_ARM_K5_TWIN": k5["BREENIX_ARM_K5_TWIN"],
             "BREENIX_HOSTED_LIBC": k5["BREENIX_K5_LINK_LIBC_AARCH64"],
             **load_stage("k6")}
@@ -133,9 +180,16 @@ def runtime_builds():
         return path_input(key, configured)
     default = ROOT / "build/cxx-runtime"
     candidates = [default, *sorted((CACHE / "k4").glob("u2-runtime.*"))]
+    pins = {arch: read_json(RECORDS / "k3" / f"{arch}.json")["archives"] for arch in ARCHES}
     for candidate in candidates:
-        if all((candidate / arch / "record.json").is_file() for arch in ARCHES):
-            return candidate
+        try:
+            for arch, archives in pins.items():
+                required(candidate / arch / "record.json")
+                for name, entry in archives.items():
+                    pinned(candidate / arch / "build/lib" / name, entry["sha256"])
+        except (OSError, ValueError):
+            continue
+        return candidate
     return default
 
 
@@ -194,82 +248,265 @@ def stage_k7(assemble):
 
 def stage_k7_twins():
     env = {}
+    pins = read_json(RECORDS / "k7/python-inputs.json")
     for arch in ARCHES:
         suffix = arch.upper()
         record = read_json(RECORDS / "k7" / f"{arch}.json")
-        for name, kind in (("CARGO", "bin/cargo"), ("STDLIB", "lib/rustlib")):
-            key = f"BREENIX_K7_MAC_{name}_{suffix}"
-            value = path_input(key, INSTALLED / f"k7-{arch}/mac" / kind)
-            env[key] = pinned(value, record["mac_cargo_sha256"]) if name == "CARGO" else required(value)
+        base = STAGES / "k7-mac" / arch
+        cargo_key = f"BREENIX_K7_MAC_CARGO_{suffix}"
+        cargo = pinned(path_input(cargo_key, base / "bin/cargo"), record["mac_cargo_sha256"])
+        env[cargo_key] = retain(cargo, base / "bin/cargo")
+        std_key = f"BREENIX_K7_MAC_STDLIB_{suffix}"
+        rustlib = base / "lib/rustlib" / record["mac_target"] / "lib"
+        deps = required(path_input(std_key, rustlib))
+        std_pins = pins["mac_stdlib"][record["mac_target"]]
+        library_files = {path.name for path in deps.iterdir()
+                         if path.suffix in (".rlib", ".rmeta", ".dylib")}
+        if library_files != std_pins.keys():
+            raise ValueError(f"{deps}: Mac stdlib file set differs from the committed port record")
+        for name, sha256 in std_pins.items():
+            retain(pinned(deps / name, sha256), rustlib / name)
+        env[std_key] = rustlib
     run("cargo", "build", "--locked", "--release", "-p", "bld", cwd=ROOT / "toolchain")
     return env
 
 
 def stage_x1():
     env = {}
+    pins = read_json(RECORDS / "k7/python-inputs.json")["x1"]
+    k6 = load_stage("k6")
     for arch in ARCHES:
         suffix = arch.upper()
-        base = INSTALLED / f"x1-{arch}"
-        for key, name in ((f"BREENIX_X1_CARGO_MESSAGES_{suffix}", "cargo.jsonl"),
-                          (f"BREENIX_X1_SYSROOT_{suffix}", "sysroot"),
-                          (f"BREENIX_X1_BUILD_{suffix}", f"{arch}-breenix-hosted")):
-            env[key] = required(path_input(key, base / name))
+        base = STAGES / f"x1-{arch}"
+        target = f"{arch}-breenix-hosted"
+        messages_key = f"BREENIX_X1_CARGO_MESSAGES_{suffix}"
+        messages = pinned(path_input(messages_key, base / "cargo.jsonl"), pins[arch]["cargo_messages"])
+        build_key = f"BREENIX_X1_BUILD_{suffix}"
+        build = path_input(build_key, base / target)
+        sysroot_key = f"BREENIX_X1_SYSROOT_{suffix}"
+        fixture = k6["BREENIX_K6_FIXTURE" if arch == "x86_64" else "BREENIX_K6_AARCH64_FIXTURE"]
+        sysroot = path_input(sysroot_key, Path(fixture) / "sysroot")
+        for relative, sha256 in pins[arch]["zlib_rs"].items():
+            pinned(build / relative, sha256)
+        env[messages_key] = retain(messages, base / "cargo.jsonl")
+        env[build_key] = retain(build, base / target)
+        env[sysroot_key] = retain(sysroot, base / "sysroot")
     for key, name in (("BREENIX_K7_CARGO_SOURCE", "cargo"), ("BREENIX_K7_CARGO_HOME", "cargo-home")):
-        env[key] = required(path_input(key, CACHE / "k7" / name))
+        destination = STAGES / "x1-cargo" / name
+        env[key] = retain(path_input(key, destination), destination)
     kd = STAGES / "x1-kd"
     userspace("x86_64", "--kd-libc", BREENIX_KD_BUILD_DIR=kd)
     env["BREENIX_X1_LIBC_X86_64"] = kd / "libc.so"
     return env
 
 
+def x2_record(arch):
+    if arch == "x86_64":
+        record = read_json(RECORDS / "x2.json")
+        return record, record["ruling_108"]["link_map_sha256"]
+    record = read_json(RECORDS / "x2-aarch64.json")
+    return record, {f"{name}.map": sha256 for name, sha256 in record["link_maps_sha256"].items()}
+
+
+def x2_key(arch):
+    return "BREENIX_X2_STAGE" if arch == "x86_64" else "BREENIX_X2_AARCH64_STAGE"
+
+
 def stage_x2(arch):
-    key = "BREENIX_X2_STAGE" if arch == "x86_64" else "BREENIX_X2_AARCH64_STAGE"
-    stage = path_input(key, INSTALLED / f"x2-{arch}/stage")
-    suffix = "" if arch == "x86_64" else "-aarch64"
-    record = read_json(RECORDS / f"x2{suffix}.json")
+    key = x2_key(arch)
+    destination = STAGES / f"x2-{arch}"
+    stage = path_input(key, destination)
+    record, maps = x2_record(arch)
     for name, info in record["artifacts"].items():
-        pinned(stage / ("bin" if name == "rustc" else "lib") / info["name"], info["sha256"])
-    for name, digest in record.get("link_maps_sha256", {}).items():
-        path = stage / "maps" / f"{name}.map"
-        if path.is_file():
-            pinned(path, digest)
-    return {key: stage}
+        relative = Path("bin" if name == "rustc" else "lib") / info["name"]
+        pinned(stage / relative, info["sha256"])
+    for name, sha256 in maps.items():
+        path = stage / "maps" / name
+        if path.exists():
+            pinned(path, sha256)
+    return {key: retain(stage, destination)}
+
+
+def stage_e6(build_dir):
+    snapshot = Path(output(ROOT / "scripts/rust-fork.sh", "e6-library")).parent
+    sysroots = build_dir / "e6"
+    runtimes = build_dir / "e6-runtime"
+    for arch in ARCHES:
+        sysroot, runtime = sysroots / arch, runtimes / arch
+        for destination, script, args in (
+            (sysroot, "stage-e6-sysroot.py", ("--arch", arch)),
+            (runtime, "stage-e6-runtime.py", ("--sysroot", sysroot)),
+        ):
+            if not destination.is_dir():
+                run(sys.executable, ROOT / "scripts" / script, *args,
+                    "--fork-snapshot", snapshot, "--output", destination)
+    return {"BREENIX_E6_SYSROOT": sysroots, "BREENIX_E6_RUNTIME": runtimes}
+
+
+def stage_bundles(build_dir, llvm_tools, build_libc):
+    clang, lld = llvm_tools()
+    env = {}
+    for key, tool in (("BREENIX_TOOLCHAIN_CLANG", clang), ("BREENIX_TOOLCHAIN_LLD", lld)):
+        env[key] = tool
+        env[f"{key}_SHA256"] = digest(tool)
+    library = Path(output(ROOT / "scripts/rust-fork.sh", "e6-library"))
+    record = read_json(library.parent / ".rust-fork-snapshot.json")
+    metadata = record["commit"] + "-" + record["overlay"][:16]
+    programs = ROOT / "userspace/programs"
+    for arch in ARCHES:
+        target = f"{arch}-breenix"
+        c_target = f"{target}-c" if arch == "x86_64" else target
+        build_env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS="-Dwarnings")
+        archive = build_libc(target, build_env)
+        c_archive = archive if target == c_target else build_libc(c_target, build_env)
+        flags = ("-L", f"native={archive.parent}", "-C", f"link-arg=-T{programs / 'linker.ld'}",
+                 "-C", "link-arg=--allow-multiple-definition", "-C", "default-linker-libraries=no",
+                 "-C", f"metadata=breenix_std_{metadata}", "-Dwarnings")
+        run("cargo", "build", "--release", "--target", ROOT / f"{target}.json",
+            "--bin", "suite-toolchain", cwd=programs, __CARGO_TESTS_ONLY_SRC_ROOT=library,
+            CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
+        bins = programs / "aarch64" if arch == "aarch64" else programs
+        bins.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=bins) as directory:
+            draft = Path(directory) / "suite-toolchain.elf"
+            shutil.copy2(TARGET / target / "release/suite-toolchain", draft)
+            draft.replace(bins / draft.name)
+        run(ROOT / "userspace/libc-suite/build.sh", "--arch", arch)
+        bundle = build_dir / f"toolchain-{arch}"
+        if not bundle.is_dir():
+            run(ROOT / "scripts/build-toolchain.sh", "--arch", arch,
+                "--output", bundle, "--libc", c_archive, **env)
+        if read_json(bundle / "build.json")["commit"] != build_dir.name:
+            raise ValueError(f"{bundle}: bundle was built from a different commit")
+        env["TOOLCHAIN_X86_BUNDLE" if arch == "x86_64" else "TOOLCHAIN_ARM_BUNDLE"] = bundle
+    return env
+
+
+def stage_link_probes():
+    kd = STAGES / "link-probe-kd"
+    userspace("x86_64", "--kd-libc", BREENIX_KD_BUILD_DIR=kd)
+    for arch in ARCHES:
+        userspace(arch, "--hosted-bin", "hosted_link_probe", "--features", "hosted-link-probe")
+    return {"BREENIX_KD_BUILD_DIR": required(kd / "libc-pic.a").parent,
+            "BREENIX_HOST_CHECK_LINK_PROBES": "1"}
+
+
+def stage_selfhost(build_dir):
+    arch = "x86_64"
+    work = build_dir / "selfhost"
+    if retained := os.environ.get("BREENIX_SELFHOST_WORK"):
+        retain(Path(retained), work)
+    elif not work.exists():
+        with tempfile.TemporaryDirectory(dir=build_dir) as directory:
+            draft = Path(directory) / "selfhost"
+            draft.mkdir()
+            runner = Path(directory) / "selfhost-mac"
+            run("rustc", "--edition=2021", "-Dwarnings",
+                ROOT / "scripts/rust-host/selfhost-mac.rs", "-o", runner)
+            run(runner, arch, ROOT, load_stage("k6")["BREENIX_K6_FIXTURE"], draft,
+                BREENIX_MAC_RUSTC=load_stage("k5-compilers")["BREENIX_K5_MAC_RUSTC_X86_64"],
+                BREENIX_MAC_CARGO=load_stage("k7-twins")["BREENIX_K7_MAC_CARGO_X86_64"])
+            draft.replace(work)
+    receipt = RECORDS / "selfhost" / f"{arch}-mac.json"
+    return {"BREENIX_SELFHOST_RECEIPT": receipt, "BREENIX_SELFHOST_WORK": work,
+            "BREENIX_SELFHOST_ARCH": arch,
+            "BREENIX_SELFHOST_OUTPUTS": " ".join(read_json(receipt)["outputs"])}
+
+
+def head():
+    return output("git", "rev-parse", "HEAD")
 
 
 def load_stage(name):
-    return read_json(STAGES / f"{name}.json")
+    manifest = STAGES / f"{name}.json"
+    try:
+        record = read_json(manifest)
+    except FileNotFoundError:
+        raise ValueError(f"missing {name} inputs. Run {SETUP}") from None
+    if record.get("head") != head():
+        raise ValueError(f"{name} inputs were staged for another commit. Run {SETUP}")
+    return record["env"]
 
 
-def stage(name, assemble_k7):
-    STAGES.mkdir(parents=True, exist_ok=True)
+def publish_stage(name, action, commit):
     manifest = STAGES / f"{name}.json"
     manifest.unlink(missing_ok=True)
+    env = action()
+    with tempfile.NamedTemporaryFile(mode="w", dir=STAGES, delete=False) as output_file:
+        json.dump({"head": commit, "env": {key: str(value) for key, value in env.items()}}, output_file)
+    Path(output_file.name).replace(manifest)
+
+
+def stage_all(assemble_k7, llvm_tools, build_libc):
+    commit = head()
+    build_dir = STAGES / "builds" / commit
+    build_dir.mkdir(parents=True, exist_ok=True)
+    os.environ.update(CARGO_BUILD_JOBS="8", RUST_TEST_THREADS="8", RAYON_NUM_THREADS="8",
+                      CMAKE_BUILD_PARALLEL_LEVEL="8", MAKEFLAGS="-j8")
     actions = {
-        "fork": stage_fork, "k6": stage_k6, "k5": stage_k5, "kd": stage_kd,
-        "images": stage_images, "cxx": stage_cxx, "llvm": stage_llvm,
+        "python": stage_python,
+        "fork": stage_fork, "k6": stage_k6, "k5-compilers": stage_k5_compilers,
+        "k5": stage_k5, "kd": stage_kd,
+        "cxx": stage_cxx, "llvm": stage_llvm, "images": stage_images,
         "k7": lambda: stage_k7(assemble_k7), "k7-twins": stage_k7_twins,
         "x1": stage_x1, "x2-x86_64": lambda: stage_x2("x86_64"),
         "x2-aarch64": lambda: stage_x2("aarch64"),
+        "e6": lambda: stage_e6(build_dir),
+        "bundles": lambda: stage_bundles(build_dir, llvm_tools, build_libc),
+        "link-probes": stage_link_probes,
+        "selfhost": lambda: stage_selfhost(build_dir),
     }
-    env = actions[name]()
-    with tempfile.NamedTemporaryFile(mode="w", dir=STAGES, delete=False) as output:
-        json.dump({key: str(value) for key, value in env.items()}, output)
-    Path(output.name).replace(manifest)
+    failures = 0
+    for name, action in actions.items():
+        print(f"Staging {name}", flush=True)
+        try:
+            publish_stage(name, action, commit)
+            if name in ("x2-x86_64", "x2-aarch64"):
+                verify_stage(name)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"{name}: {error}", file=sys.stderr, flush=True)
+            failures += 1
+    print(f"Staging finished with {failures} failed stages out of {len(actions)}", flush=True)
+    return int(bool(failures))
 
 
-def check(script, stage_names, *, unittest=False):
+def verify_stage(name):
+    env = load_stage(name)
+    if name == "python":
+        try:
+            run(STAGES / "python/bin/python3", "-c", "import elftools, PIL, pytest, unicorn")
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"Python dependencies are missing. Run {SETUP}") from error
+    elif name == "fork":
+        try:
+            run("bash", ROOT / "scripts/rust-fork.sh", "verify")
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Rust fork verification failed. Run {SETUP}") from error
+    elif name in ("x2-x86_64", "x2-aarch64"):
+        arch = name.removeprefix("x2-")
+        stage = Path(env[x2_key(arch)])
+        _, maps = x2_record(arch)
+        for map_name in maps:
+            path = stage / "maps" / map_name
+            if not path.is_file():
+                raise ValueError(f"missing {path}. Run {SETUP}")
+
+
+def check(script, stage_names, *, mode=""):
     env = dict(os.environ)
-    missing = []
+    staging_failed = False
     for name in stage_names:
         try:
             env.update(load_stage(name))
-        except FileNotFoundError:
-            missing.append(name)
-    if missing:
-        print(f"{script}: staging did not complete for {', '.join(missing)}",
-              file=sys.stderr, flush=True)
+        except ValueError as error:
+            if script != "tests/rustc_port_test.py":
+                raise
+            print(error, file=sys.stderr, flush=True)
+            staging_failed = True
     prefix = [sys.executable]
-    if unittest:
+    if mode == "--unittest":
         prefix += ["-m", "unittest"]
+    if mode == "--driver":
+        prefix.append(str(ROOT / "toolchain/tests/host-check.py"))
     result = subprocess.call([*prefix, script], cwd=ROOT, env=env)
-    return result or int(bool(missing))
+    return 1 if result == 77 else result or int(staging_failed)

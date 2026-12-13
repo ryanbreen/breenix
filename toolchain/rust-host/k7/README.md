@@ -72,17 +72,30 @@ twin, hosted sysroot, artifact digests and ELF inventory.
 
 ## Host check inputs
 
-Run `nice -n 15 python3 scripts/host-checks.py run --group python-tests --jobs 8`.
-The group stages the Rust fork and its pinned LLVM gitlink with
-`scripts/rust-fork.sh sync --with-llvm`. The K6 verifier checks the retained
-links and twin sysroots against the K5 and K6 records. The userspace builder
-stages the hosted compilers, loader, C++ and LLVM links, and image runners.
-The toolchain host driver checks the two K7 Cargo binaries, libc files and
-link maps against the K7 records before exposing them to the tests.
+Stage the inputs at the commit you intend to test, then run the group.
 
-Supply retained build locations through the following environment variables.
-The stage uses the default E25 cache and local toolchain layouts when the
-locations match those documented in the K5, K6 and rig guides.
+```sh
+nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests
+nice -n 15 python3 scripts/host-checks.py run --group python-tests --jobs 8
+```
+
+The staging command creates the Python test environment from
+[`python-host-requirements.txt`](../../tests/python-host-requirements.txt)
+and syncs the Rust fork and its pinned LLVM gitlink. It checks
+the retained compiler inputs, runs the C++ and LLVM producers in sequence when
+their builds are missing, and links the image fixtures. It also produces the
+E6 sysroots and runtimes, both toolchain bundles, the KD archive, the hosted
+link probes, and the Mac self-host receipts. The Python group verifies the
+fork and reads the staging manifests for the current commit. Missing
+manifests fail and name the staging command.
+
+Supply retained build locations to the staging command through the following
+environment variables. K3 through K7 also use the E25 cache and local
+toolchain layouts documented in the K5, K6 and rig guides. The command
+publishes the selected K7 Mac inputs under
+`target/host-checks/toolchain-port/k7-mac/<arch>`, the X1 inputs under
+`x1-<arch>` and `x1-cargo`, and the X2 link sets under `x2-<arch>`. These
+paths share the staging root and can be reused by later staging runs.
 
 | Inputs | Location overrides |
 | --- | --- |
@@ -93,11 +106,14 @@ locations match those documented in the K5, K6 and rig guides.
 | K7 Mac Cargo, native rlibs, Cargo checkout and offline registry | `BREENIX_K7_MAC_CARGO_*`, `BREENIX_K7_MAC_STDLIB_*`, `BREENIX_K7_CARGO_SOURCE`, `BREENIX_K7_CARGO_HOME` |
 | X1 Cargo messages, retained target build directory and hosted sysroot | `BREENIX_X1_CARGO_MESSAGES_*`, `BREENIX_X1_BUILD_*`, `BREENIX_X1_SYSROOT_*` |
 | X2 original link sets | `BREENIX_X2_STAGE`, `BREENIX_X2_AARCH64_STAGE` |
+| Retained Mac self-host work directory | `BREENIX_SELFHOST_WORK` |
 
-Replace `*` with `X86_64` or `AARCH64`. An X1 build directory ends in
-`<arch>-breenix-hosted`. The test resolves archive paths relative to that
-directory and checks the bytes against the committed X1 inventory. A
-single-check run can use `--with-deps` to run its staging commands.
+Replace `*` with `X86_64` or `AARCH64`. For K7, supply the Mac
+`stage1-std/<mac-target>/release/deps` directory containing the rlibs.
+For X1, supply the build directory that ends in `<arch>-breenix-hosted`.
+The staging command checks the Cargo streams, their selected `zlib_rs`
+rlibs and the K7 Mac libraries against [the input pins](python-inputs.json).
+The X1 checks also compare archive bytes against the committed X1 inventory.
 
 ## X1 archive probe
 

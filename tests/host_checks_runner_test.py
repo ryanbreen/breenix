@@ -507,6 +507,15 @@ class Arm64InputTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_python_group_verifies_staging_without_running_its_builds(self):
+        checks, _ = hc.discover(hc.ROOT)
+        group = {check.id: check for check in hc.select(checks, groups=["python-tests"])}
+        for check in group.values():
+            self.assertNotIn("port-stage", check.argv)
+        self.assertIn("port-verify", group["python-tests:stage-fork"].argv)
+        for name in ("selfhost_mac_receipt", "e6_runtime_test", "toolchain_suite_linker_test"):
+            self.assertIn("port-check", group[f"python-tests:tests/{name}.py"].argv)
+
     def test_python_group_stages_x2_architectures_independently(self):
         checks, _ = hc.discover(hc.ROOT)
         group = {check.id: check for check in hc.select(checks, groups=["python-tests"])}
