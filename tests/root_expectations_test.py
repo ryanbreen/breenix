@@ -146,6 +146,7 @@ fn main() {{
         free,
         reserve: breenfs.reserve_blocks(total),
         charged,
+        service: 0,
         single_root: None,
     }}.available();
     assert_eq!(available(8000, 16384, 17), Ok(3887));
