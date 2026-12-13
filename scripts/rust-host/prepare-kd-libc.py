@@ -74,7 +74,7 @@ def select_aarch64_hosted_tls(crate):
         replace_line(pthread, original, replacement)
 
 
-def prepare(source, build, arch):
+def prepare(source, build, arch, *, reproducible=False):
     crate = build / source.name
     crate.mkdir(parents=True, exist_ok=True)
     for name in ('Cargo.toml', 'Cargo.lock'):
@@ -84,7 +84,25 @@ def prepare(source, build, arch):
         link = build / name
         if link.is_symlink():
             link.unlink()
-        link.symlink_to(source.parent / name, target_is_directory=True)
+        if reproducible:
+            link.mkdir(exist_ok=True)
+            shutil.copy2(source.parent / name / 'Cargo.toml', link / 'Cargo.toml')
+            shutil.copytree(source.parent / name / 'src', link / 'src', dirs_exist_ok=True)
+        else:
+            link.symlink_to(source.parent / name, target_is_directory=True)
+
+    if reproducible:
+        # Cargo uses workspace-relative package IDs when hashing local
+        # members. Put the copied crate and its path dependencies in the
+        # same workspace so the private build root is absent from those IDs.
+        members = (source.name, 'libbreenix', 'input-abi', 'breengel-abi', 'gpu-abi')
+        (build / 'Cargo.toml').write_text(
+            '[workspace]\nresolver = "2"\nmembers = [' +
+            ', '.join(f'"{name}"' for name in members) + ']\n')
+        shutil.copy2(source / 'Cargo.lock', build / 'Cargo.lock')
+        for name in (source.name, 'libbreenix'):
+            manifest = build / name / 'Cargo.toml'
+            replace_line(manifest, '\n[workspace]\n', '\n')
 
     # The default Rust crate keeps the ordinary CRT and its static lifecycle.
     replace_line(crate / 'Cargo.toml', '\nhosted-llvm = []\n',
@@ -107,4 +125,4 @@ def prepare(source, build, arch):
 
 if __name__ == '__main__':
     source, build = (Path(arg).resolve() for arg in sys.argv[1:3])
-    prepare(source, build, sys.argv[3])
+    prepare(source, build, sys.argv[3], reproducible='--reproducible' in sys.argv[4:])

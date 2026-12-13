@@ -300,8 +300,18 @@ if [[ "$KD_LIBC" == 1 ]]; then
     rust_tools="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
     unset CARGO_ENCODED_RUSTFLAGS __CARGO_TESTS_ONLY_SRC_ROOT
     mkdir -p "$kd_dir"
+    kd_source="$kd_dir/libc-source"
+    kd_remap="$REMAP_FLAGS --remap-path-prefix=$kd_source=/breenix/libs"
+    kd_prepare=()
+    if [[ "$ARCH" == x86_64 && "${BREENIX_KD_REPRODUCIBLE:-0}" == 1 ]]; then
+        kd_source="$kd_dir/reproducible-libc-source"
+        kd_prepare=(--reproducible)
+        # Cargo hashes RUSTFLAGS. Let rustc remap its working directory so
+        # the private libc source path stays out of the crate disambiguator.
+        kd_remap="-Zremap-cwd-prefix=/breenix/libs"
+    fi
     shared_manifest="$(python3 "$PROJECT_ROOT/scripts/rust-host/prepare-kd-libc.py" \
-        "$libc_dir" "$kd_dir/libc-source" "$ARCH")"
+        "$libc_dir" "$kd_source" "$ARCH" ${kd_prepare[@]+"${kd_prepare[@]}"})"
     libc_target="$HOSTED_TARGET_JSON"
     libc_hash_style=sysv
     if [[ "$ARCH" == aarch64 ]]; then
@@ -322,7 +332,7 @@ destination.write_text(json.dumps(spec, indent=2) + "\n")
 PY
     fi
     CARGO_PROFILE_RELEASE_PANIC=abort \
-        RUSTFLAGS="$REMAP_FLAGS --remap-path-prefix=$kd_dir/libc-source=/breenix/libs -D warnings -C relocation-model=pic" \
+        RUSTFLAGS="$kd_remap -D warnings -C relocation-model=pic" \
         cargo build --release --locked --message-format=json-render-diagnostics \
         --manifest-path "$shared_manifest" --target "$libc_target" \
         --features hosted-rustc -Z build-std=core,compiler_builtins \
@@ -565,6 +575,11 @@ PY
     for probe in "${probes[@]}"; do
         mv "$scratch/$probe" "$scratch/$probe.map" "$out_dir/"
     done
+    if [[ "${BREENIX_CXX_RUNTIME_STAGE_LIBS:-0}" == 1 ]]; then
+        mkdir -p "$out_dir/lib"
+        cp "$runtime_build/lib/libc++.a" "$runtime_build/lib/libc++abi.a" "$libc" "$out_dir/lib/"
+        cp "$builtins" "$out_dir/lib/compiler_builtins.rlib"
+    fi
     exit 0
 fi
 

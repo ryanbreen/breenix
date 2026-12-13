@@ -9,16 +9,20 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import time
 import tomllib
 import unittest
 
-from host_check_inputs import require_env, require_paths
+from host_check_inputs import arch_input, require_env, require_paths
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/rust-host"))
+import e6_toolchain
+
 K5 = ROOT / "toolchain/rust-host/k5"
 K7 = ROOT / "toolchain/rust-host/k7"
 CACHE = Path.home() / "Library/Caches/breenix-e25"
@@ -139,31 +143,32 @@ class CargoSuite(unittest.TestCase):
                     check(steps, expect[name], workspace, deadline, arch)
 
     def stage_twins(self, fixture, arch):
-        require_env(self, "BREENIX_K7_MAC_CARGO", "BREENIX_K7_MAC_STDLIB")
         k7 = read_json(K7 / f"{arch}.json")
         default_rustc = (CACHE / "ak5/build/aarch64-apple-darwin/stage1/bin/rustc"
                          if arch == "aarch64" else CACHE / "k5/twin/mac/bin/rustc")
-        default_sysroot = (CACHE / "k6/aarch64/sysroot" if arch == "aarch64"
-                           else CACHE / "k5/twin/sysroot")
+        capture = Path(arch_input("BREENIX_E6_TOOLCHAIN", arch, e6_toolchain.default_capture(arch)))
         target = k7["mac_target"]
-        cargo = os.environ.get("BREENIX_K7_MAC_CARGO")
-        mac_std = os.environ.get("BREENIX_K7_MAC_STDLIB")
-        if cargo is None or mac_std is None:
-            g4 = Path((CACHE / "k7/g4.path").read_text().strip()) / "build" / target
-            cargo = cargo or g4 / f"stage0-tools/{target}/release/cargo"
-            mac_std = mac_std or g4 / f"stage1-std/{target}/release/deps"
+        cargo = arch_input("BREENIX_K7_MAC_CARGO", arch)
+        mac_std = arch_input("BREENIX_K7_MAC_STDLIB", arch)
+        for name, value in (("CARGO", cargo), ("STDLIB", mac_std)):
+            if value is None:
+                require_env(self, f"BREENIX_K7_MAC_{name}_{arch.upper()}")
         cargo = Path(cargo).resolve()
         mac_std = Path(mac_std).resolve()
-        rustc = Path(os.environ.get("BREENIX_K5_MAC_RUSTC", default_rustc)).resolve()
-        sysroot = Path(os.environ.get("BREENIX_K5_SYSROOT", default_sysroot)).resolve()
+        rustc = Path(arch_input("BREENIX_K5_MAC_RUSTC", arch, default_rustc)).resolve()
+        sysroot = Path(os.environ.get("BREENIX_K7_SYSROOT", capture / "sysroot")).resolve()
         bld = Path(os.environ.get("BREENIX_K7_BLD", ROOT / "toolchain/target/release/bld")).resolve()
-        k6 = Path(os.environ.get("BREENIX_K6_AARCH64_FIXTURE", CACHE / "k6/aarch64"))
-        libc = Path(os.environ.get("BREENIX_K7_LIBC", k6 / "lib/tools/libc.a" if arch == "aarch64" else ROOT / "libs/libbreenix-libc/target/x86_64-breenix/release/libc.a")).resolve()
+        libc = Path(arch_input("BREENIX_K7_LIBC", arch, capture / "lib/tools/libc.a")).resolve()
+        linker = capture / "lib/tools/linker.ld"
 
-        require_paths(self, cargo, rustc, mac_std, sysroot, libc)
+        require_paths(self, cargo, rustc, mac_std, sysroot, libc, linker)
         self.assertEqual(digest(cargo), k7["mac_cargo_sha256"])
         self.assertEqual(digest(rustc), k7["k5_compiler_digests"]["mac_rustc_sha256"])
-        self.assertTrue(sysroot.is_dir(), sysroot)
+        e6 = e6_toolchain.load(arch)
+        for name, expected in e6_toolchain.sysroot_pins(e6, arch).items():
+            self.assertEqual(digest(sysroot / name), expected, name)
+        self.assertEqual(digest(libc), e6["files_sha256"]["lib/tools/libc.a"])
+        self.assertEqual(digest(linker), e6["files_sha256"]["lib/tools/linker.ld"])
         self.assertTrue(any(mac_std.glob("libstd-*.rlib")), mac_std)
         self.assertTrue(bld.is_file(), bld)
         self.assertTrue(libc.is_file(), libc)
@@ -177,7 +182,7 @@ class CargoSuite(unittest.TestCase):
         mac_rustlib.mkdir(parents=True)
         (mac_rustlib / "lib").symlink_to(mac_std)
         (fixture / "lib/libc.a").symlink_to(libc)
-        shutil.copyfile(k6 / "lib/tools/linker.ld" if arch == "aarch64" else ROOT / "userspace/programs/linker.ld", fixture / "lib/linker.ld")
+        shutil.copyfile(linker, fixture / "lib/linker.ld")
         for target in (f"{arch}-breenix", f"{arch}-breenix-hosted"):
             shutil.copyfile(ROOT / f"{target}.json", fixture / f"targets/{target}.json")
         return fixture

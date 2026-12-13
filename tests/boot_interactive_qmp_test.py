@@ -18,7 +18,7 @@ import uuid
 from unittest.mock import patch
 
 from e6_release_inventory_test import gnu_archive
-from host_check_inputs import require_paths
+from host_check_inputs import require_env, require_paths
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -360,8 +360,8 @@ fi
                                         cwd=self.root, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    @unittest.skipUnless(ARM_K5_TWIN, "set BREENIX_ARM_K5_TWIN to the built ARM K5 twin cache")
     def test_arm_rustc_dynamic_stages_recorded_files(self):
+        require_env(self, "BREENIX_ARM_K5_TWIN")
         scripts = self.copy_hosted_stage_scripts()
         for name, script in (("cargo", "exit 0"), ("check-kernel-no-neon.sh", "exit 0"),
                              ("build-background.sh", 'exec "$@"')):
@@ -431,8 +431,8 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
                     self.assertEqual(hashlib.file_digest(readback.stdout, "sha256").hexdigest(), digest)
                     self.assertEqual(readback.wait(), 0)
 
-    @unittest.skipUnless(ARM_K5_TWIN, "set BREENIX_ARM_K5_TWIN to the built ARM K5 twin cache")
     def test_arm_rustc_and_dynamic_fit_declared_guest_memory(self):
+        require_env(self, "BREENIX_ARM_K5_TWIN")
         cache = Path(ARM_K5_TWIN).expanduser().resolve()
         compiler = cache / "build/aarch64-apple-darwin/stage1/bin/rustc"
         records = ARM_K5_RECORDS / "k5"

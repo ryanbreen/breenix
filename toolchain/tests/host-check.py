@@ -55,6 +55,8 @@ def stage_cargo_port(destination):
             if arch == "aarch64" and name == "lib/libc.so" and not artifact.is_file() and not stage:
                 # K5 and K7 pin the same ARM64 shared libc.
                 artifact = toolchain / "k5-aarch64-pgo/shared-libc/libc.so"
+            if name == "maps/cargo.map" and (override := os.environ.get(f"BREENIX_K7_MAP_{arch.upper()}")):
+                artifact = Path(override)
             parts[suffix / name] = artifact
     missing = [str(path) for path in parts.values() if not path.is_file()]
     if missing:
@@ -251,9 +253,14 @@ def run(script):
                 return subprocess.call([*prefix, script], cwd=ROOT,
                                        env=dict(os.environ, BREENIX_K7_STAGE=directory))
         case "tests/cxx_runtime_probe_test.py":
-            for arch in ("x86_64", "aarch64"):
-                subprocess.run([programs / "build.sh", "--arch", arch, "--cxx-runtime"],
-                               cwd=ROOT, check=True)
+            from port_inputs import STAGES, load_stage
+
+            if (STAGES / "cxx.json").is_file():
+                os.environ.update(load_stage("cxx"))
+            else:
+                for arch in ("x86_64", "aarch64"):
+                    subprocess.run([programs / "build.sh", "--arch", arch, "--cxx-runtime"],
+                                   cwd=ROOT, check=True)
             subprocess.run([programs / "build.sh", "--arch", "aarch64", "--hosted-bin",
                             "suite-cxx-runtime", "--features", "cxx-runtime"], cwd=ROOT, check=True)
             if not (ROOT / "target/ext2-aarch64.img").is_file():
@@ -323,10 +330,12 @@ def run(script):
             args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
         case "tests/libc_host_test.py":
             retained = os.environ.get("BREENIX_KD_BUILD_DIR")
-            kd = Path(retained) if retained else target / "kd"
+            # The source-built archive must not overwrite the pinned shared
+            # libc and its receipt staged for the Cargo image checks.
+            kd = Path(retained) if retained else ROOT / "target/host-checks/kd-libc-x86_64"
             if not retained:
                 subprocess.run([programs / "build.sh", "--arch", "x86_64", "--kd-libc"],
-                               cwd=ROOT, check=True)
+                               cwd=ROOT, check=True, env=dict(os.environ, BREENIX_KD_BUILD_DIR=str(kd)))
             archive = kd / "libc-pic.a"
             require_files(archive)
             args = [archive]
@@ -374,8 +383,9 @@ def run(script):
         case "tests/rust_host_link_test.py":
             for arch in ("x86_64", "aarch64"):
                 subprocess.run([*prefix, script, "hosted_targets", "--arch", arch], cwd=ROOT, check=True)
-                subprocess.run([programs / "build.sh", "--arch", arch, "--hosted-bin", "hosted_link_probe",
-                                "--features", "hosted-link-probe"], cwd=ROOT, check=True)
+                if not os.environ.get("BREENIX_HOST_CHECK_LINK_PROBES"):
+                    subprocess.run([programs / "build.sh", "--arch", arch, "--hosted-bin", "hosted_link_probe",
+                                    "--features", "hosted-link-probe"], cwd=ROOT, check=True)
                 subprocess.run([*prefix, script, "hosted_link_layout", "--arch", arch], cwd=ROOT, check=True)
             return 0
         case _:
@@ -384,4 +394,19 @@ def run(script):
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1]))
+    if sys.argv[1] in ("stage-python-tests", "port-verify", "port-check"):
+        import port_inputs
+
+        try:
+            if sys.argv[1] == "stage-python-tests":
+                sys.exit(port_inputs.stage_all(stage_cargo_port, llvm_tools, build_libc))
+            elif sys.argv[1] == "port-verify":
+                port_inputs.verify_stage(sys.argv[2])
+            else:
+                mode = sys.argv[-1] if sys.argv[-1] in ("--unittest", "--driver") else ""
+                stages = sys.argv[3:-1] if mode else sys.argv[3:]
+                sys.exit(port_inputs.check(sys.argv[2], stages, mode=mode))
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            sys.exit(f"toolchain port inputs: {error}")
+    else:
+        sys.exit(run(sys.argv[1]))

@@ -82,6 +82,36 @@ class ForkPinTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--show-current', where=fork), 'rust-std/thread')
         self.assertEqual(self.verify().returncode, 0)
 
+    def test_sync_with_llvm_expands_existing_sparse_checkout(self):
+        fork = self.root / 'rust-fork'
+        self.git('worktree', 'remove', str(fork))
+        llvm = self.source.parent / 'llvm'
+        llvm.mkdir()
+        self.git('init', where=llvm)
+        (llvm / 'CMakeLists.txt').write_text('# LLVM fixture\n')
+        self.git('add', '.', where=llvm)
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                 'commit', '-m', 'LLVM fixture', where=llvm)
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'add',
+                 str(llvm), 'src/llvm-project')
+        compiler = self.source / 'compiler/rustc'
+        compiler.mkdir(parents=True)
+        (compiler / 'Cargo.toml').write_text('[package]\nname="rustc"\n')
+        self.git('add', '.')
+        self.git('commit', '-m', 'Pin compiler and LLVM')
+        self.sha = self.git('rev-parse', 'HEAD')
+        self.pin()
+        self.env['GIT_ALLOW_PROTOCOL'] = 'file'
+        self.assertEqual(self.verify('sync').returncode, 0)
+        self.assertFalse((fork / 'compiler/rustc/Cargo.toml').exists())
+        result = subprocess.run([self.root / 'scripts/rust-fork.sh', 'sync', '--with-llvm'],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((fork / 'compiler/rustc/Cargo.toml').is_file())
+        self.assertTrue((fork / 'src/llvm-project/CMakeLists.txt').is_file())
+        self.assertEqual(self.git('rev-parse', 'HEAD', where=fork / 'src/llvm-project'),
+                         self.git('rev-parse', 'HEAD', where=llvm))
+
     def test_snapshot_uses_committed_pin_and_rejects_edits(self):
         fork = self.root / 'rust-fork'
         (fork / 'library/std/Cargo.toml').write_text('dirty input must not be copied')

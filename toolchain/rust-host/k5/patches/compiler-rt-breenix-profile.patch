@@ -1,0 +1,16 @@
+diff --git a/lib/profile/InstrProfilingPlatformLinux.c b/lib/profile/InstrProfilingPlatformLinux.c
+--- a/lib/profile/InstrProfilingPlatformLinux.c
++++ b/lib/profile/InstrProfilingPlatformLinux.c
+@@ -9 +9,2 @@
+-#if defined(__linux__) || defined(__FreeBSD__) || defined(__Fuchsia__) ||      \
++#if defined(__breenix__) || defined(__linux__) || defined(__FreeBSD__) ||     \
++    defined(__Fuchsia__) ||                                                  \
+@@ -13 +14 @@
+-#if !defined(_AIX) && !defined(__wasm__)
++#if !defined(_AIX) && !defined(__wasm__) && !defined(__breenix__)
+diff --git a/lib/profile/InstrProfilingPlatformOther.c b/lib/profile/InstrProfilingPlatformOther.c
+--- a/lib/profile/InstrProfilingPlatformOther.c
++++ b/lib/profile/InstrProfilingPlatformOther.c
+@@ -12 +12 @@
+-    !defined(__wasm__) && !defined(__HAIKU__)
++    !defined(__wasm__) && !defined(__HAIKU__) && !defined(__breenix__)

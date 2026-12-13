@@ -161,29 +161,52 @@ class CargoPort(unittest.TestCase):
             with self.subTest(arch=arch):
                 self._check_x1_c_dependencies_resolve_in_libc(arch)
 
+    def x1_path(self, name, arch, legacy=None):
+        key = f'BREENIX_X1_{name}_{arch.upper()}'
+        configured = os.environ.get(key)
+        if arch == 'x86_64':
+            configured = configured or os.environ.get(f'BREENIX_X1_{name}')
+        if configured:
+            return Path(configured)
+        if legacy is None:
+            require_env(self, key)
+            return Path(os.environ[key])
+        pointer = CACHE / 'g2.path'
+        require_paths(self, pointer)
+        return Path(pointer.read_text().strip()) / legacy
+
+    def x1_output(self, path, arch):
+        root = os.environ.get(f'BREENIX_X1_BUILD_{arch.upper()}')
+        if root is None:
+            return path
+        target = f'{arch}-breenix-hosted'
+        return Path(root, *path.parts[path.parts.index(target) + 1:])
+
     def _check_x1_c_dependencies_resolve_in_libc(self, arch):
         directory = ROOT / 'toolchain/rust-host'
         kd = ROOT / 'userspace/programs/target/kd'
         target = f'{arch}-breenix-hosted'
         if arch == 'x86_64':
-            require_paths(self, CACHE / 'g2.path')
-            run = Path((CACHE / 'g2.path').read_text().strip())
-            messages = Path(os.environ.get('BREENIX_X1_CARGO_MESSAGES_X86_64',
-                            os.environ.get('BREENIX_X1_CARGO_MESSAGES',
-                                           run / 'bootstrap-x86-inventory.cargo.jsonl')))
-            sysroot = Path(os.environ.get('BREENIX_X1_SYSROOT', run / 'stage1'))
-            libc = Path(os.environ.get('BREENIX_X1_LIBC', kd / 'libc.so'))
+            messages = self.x1_path('CARGO_MESSAGES', arch)
+            sysroot = self.x1_path('SYSROOT', arch, 'stage1')
+            libc = Path(os.environ.get('BREENIX_X1_LIBC_X86_64',
+                                       os.environ.get('BREENIX_X1_LIBC', kd / 'libc.so')))
             inventory = directory / 'x1.json'
             machine = 'Advanced Micro Devices X86-64'
         else:
-            require_env(self, "BREENIX_X1_CARGO_MESSAGES_AARCH64", "BREENIX_X1_SYSROOT_AARCH64")
-            messages = Path(os.environ['BREENIX_X1_CARGO_MESSAGES_AARCH64'])
-            sysroot = Path(os.environ['BREENIX_X1_SYSROOT_AARCH64'])
+            messages = self.x1_path('CARGO_MESSAGES', arch)
+            sysroot = self.x1_path('SYSROOT', arch)
             libc = Path(os.environ.get('BREENIX_X1_LIBC_AARCH64', kd / 'aarch64/libc.so'))
             inventory = directory / 'x1-aarch64.json'
             machine = 'AArch64'
         require_paths(self, libc, messages, sysroot)
         record = json.loads(inventory.read_text())
+        # The x86-64 G3 closure fixture uses the rebuilt archives recorded
+        # in toolchain/rust-host/x1.json.
+        receipts = ({crate['crate']: crate for crate in record['g3_closure']['crates']}
+                    if arch == 'x86_64' else None)
+        if receipts is not None:
+            self.assertCountEqual(receipts, [crate['name'] for crate in record['crates']])
         nm = os.environ.get('LLVM_NM', 'llvm-nm')
         readelf = os.environ.get('LLVM_READELF', 'llvm-readelf')
 
@@ -214,26 +237,27 @@ class CargoPort(unittest.TestCase):
                 path = Path(message['out_dir'])
                 if target in path.parts:
                     package = message['package_id'].rsplit('#', 1)[-1]
-                    build_dirs[package] = path
+                    build_dirs[package] = self.x1_output(path, arch)
             if message['reason'] == 'compiler-artifact':
                 for file in map(Path, message['filenames']):
                     if target in file.parts and file.suffix == '.rlib':
-                        rust_archives[message['target']['name']] = file
+                        rust_archives[message['target']['name']] = self.x1_output(file, arch)
 
         archives = {}
         for crate in record['crates']:
             name = crate['name']
-            self.assertEqual(crate['exit_status'], 0, name)
+            receipt = receipts[name] if receipts is not None else crate
+            self.assertEqual(receipt['exit_status'], 0, name)
+            pins = (receipt['archives'] if receipts is not None else
+                    {archive['name']: archive['sha256'] for archive in receipt['archives']})
             package = f"{name}@{crate['version']}"
             paths = (list(build_dirs[package].rglob('*.a')) if package in build_dirs
                      else [rust_archives[name.replace('-', '_')]])
-            self.assertCountEqual([path.name for path in paths],
-                                  [archive['name'] for archive in crate['archives']])
-            receipts = {archive['name']: archive for archive in crate['archives']}
+            self.assertCountEqual([path.name for path in paths], pins)
             for path in paths:
                 with path.open('rb') as stream:
                     self.assertEqual(hashlib.file_digest(stream, 'sha256').hexdigest(),
-                                     receipts[path.name]['sha256'], path.name)
+                                     pins[path.name], path.name)
             archives[name] = paths
 
         rlibs = sorted((sysroot / 'lib/rustlib' / target / 'lib').glob('*.rlib'))
@@ -247,19 +271,12 @@ class CargoPort(unittest.TestCase):
                 self.assertEqual(sorted(missing), [])
 
     def test_openssl_breenix_archives(self):
-        require_paths(self, CACHE / 'g2.path')
-        run = Path((CACHE / 'g2.path').read_text().strip())
         readelf = os.environ.get('LLVM_READELF', 'llvm-readelf')
         for arch, machine in (('x86_64', 'Advanced Micro Devices X86-64'),
                               ('aarch64', 'AArch64')):
             with self.subTest(arch=arch):
-                if arch == 'aarch64':
-                    require_env(self, 'BREENIX_X1_CARGO_MESSAGES_AARCH64')
-                    messages = Path(os.environ['BREENIX_X1_CARGO_MESSAGES_AARCH64'])
-                else:
-                    messages = Path(os.environ.get('BREENIX_X1_CARGO_MESSAGES_X86_64',
-                                    os.environ.get('BREENIX_X1_CARGO_MESSAGES',
-                                                   run / 'bootstrap-x86-inventory.cargo.jsonl')))
+                legacy = 'bootstrap-x86-inventory.cargo.jsonl' if arch == 'x86_64' else None
+                messages = self.x1_path('CARGO_MESSAGES', arch, legacy)
                 require_paths(self, messages)
                 outputs = []
                 for line in messages.read_text().splitlines():
@@ -270,7 +287,7 @@ class CargoPort(unittest.TestCase):
                             r'[#/]openssl-sys(?:@|#)', message['package_id']):
                         output = Path(message['out_dir'])
                         if f'{arch}-breenix-hosted' in output.parts:
-                            outputs.append(output)
+                            outputs.append(self.x1_output(output, arch))
                 self.assertEqual(len(outputs), 1, 'missing successful hosted openssl-sys build')
 
                 for name in ('libssl.a', 'libcrypto.a'):
@@ -355,12 +372,13 @@ class CargoPort(unittest.TestCase):
                 self._check_x1_licenses_recorded(arch)
 
     def _check_x1_licenses_recorded(self, arch):
-        cargo = CACHE / 'cargo'
-        require_paths(self, cargo / '.git', CACHE / 'cargo-home')
+        cargo = Path(os.environ.get('BREENIX_K7_CARGO_SOURCE', CACHE / 'cargo'))
+        cargo_home = Path(os.environ.get('BREENIX_K7_CARGO_HOME', CACHE / 'cargo-home'))
+        require_paths(self, cargo / '.git', cargo_home)
         commit = subprocess.check_output(
             ['git', '-C', str(cargo), 'rev-parse', 'HEAD'], text=True).strip()
         self.assertEqual(commit, PIN)
-        env = dict(os.environ, CARGO_HOME=str(CACHE / 'cargo-home'))
+        env = dict(os.environ, CARGO_HOME=str(cargo_home))
         metadata = json.loads(subprocess.check_output(
             ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
              '--manifest-path', str(cargo / 'Cargo.toml'), '--filter-platform',

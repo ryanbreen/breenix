@@ -26,3 +26,8 @@ def require_tools(case, *tools):
     missing = [str(tool) for tool in tools if shutil.which(tool) is None]
     if missing:
         skip_input(case, "missing executable " + ", ".join(missing))
+
+
+def arch_input(name, arch, default=None):
+    """Keep each architecture's pinned inputs distinct in a two-arch check."""
+    return os.environ.get(f"{name}_{arch.upper()}") or os.environ.get(name) or default
