@@ -64,6 +64,15 @@ def pinned_build_inputs():
         for filename, key in (("rust.profdata", "profile_sha256"), ("llvm.profdata", "llvm_profile_sha256")):
             if key in release:
                 yield directory / filename, release[key]
+    x1 = read_json(RECORDS / "k7/python-inputs.json")["x1"]
+    for arch in ARCHES:
+        k7 = read_json(RECORDS / "k7" / f"{arch}.json")
+        yield Path("k7") / arch / "bin/cargo", k7["cargo_sha256"]
+        yield Path("k7") / arch / "maps/cargo.map", k7["map_sha256"]
+        directory = Path(f"x1-{arch}")
+        yield directory / "cargo.jsonl", x1[arch]["cargo_messages"]
+        for relative, sha256 in x1[arch]["zlib_rs"].items():
+            yield directory / f"{arch}-breenix-hosted" / relative, sha256
 
 
 def pinned_build_input(sha256):

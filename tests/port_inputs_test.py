@@ -68,24 +68,48 @@ class DurablePortInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
             port_inputs.stage_x2("x86_64")
 
-    def test_stages_seed_from_verified_backup_copy(self):
+    def test_stages_pins_from_verified_backup_copies(self):
         seed = b"pinned standard library"
         sha256 = hashlib.sha256(seed).hexdigest()
         self.record("k5/x86_64-rebuild.json", {
             "seed_capture": {"command": "build the seed"},
             "inputs_sha256": {"seed/libstd.rlib": sha256},
         })
-        archived = self.store / sha256
+        expected = {Path("k5-x86_64/seed/libstd.rlib"): seed}
+        x1 = {}
+        for arch in port_inputs.ARCHES:
+            cargo, link_map, messages, zlib = (
+                f"{arch} {name}".encode() for name in ("cargo", "map", "messages", "zlib")
+            )
+            archive = "release/deps/libzlib_rs.rlib"
+            self.record(f"k7/{arch}.json", {
+                "cargo_sha256": hashlib.sha256(cargo).hexdigest(),
+                "map_sha256": hashlib.sha256(link_map).hexdigest(),
+            })
+            x1[arch] = {
+                "cargo_messages": hashlib.sha256(messages).hexdigest(),
+                "zlib_rs": {archive: hashlib.sha256(zlib).hexdigest()},
+            }
+            expected.update({
+                Path(f"k7/{arch}/bin/cargo"): cargo,
+                Path(f"k7/{arch}/maps/cargo.map"): link_map,
+                Path(f"x1-{arch}/cargo.jsonl"): messages,
+                Path(f"x1-{arch}/{arch}-breenix-hosted") / archive: zlib,
+            })
+        self.record("k7/python-inputs.json", {"x1": x1})
         self.store.mkdir()
         with patch.object(port_inputs, "PINNED_INPUTS", self.store):
-            with self.assertRaisesRegex(ValueError, rf"missing port input: .*{sha256}"):
+            with self.assertRaises(ValueError) as missing:
                 port_inputs.stage_pinned_build_inputs()
-            archived.write_bytes(seed)
+            for relative, data in expected.items():
+                self.assertIn(f"{relative}: missing port input:", str(missing.exception))
+                (self.store / hashlib.sha256(data).hexdigest()).write_bytes(data)
             port_inputs.stage_pinned_build_inputs()
-            staged = self.stages / "pinned-build-inputs/k5-x86_64/seed/libstd.rlib"
-            self.assertEqual(staged.read_bytes(), seed)
-            self.assertEqual(staged.resolve(), archived)
-            archived.write_bytes(b"different bytes at the pinned name")
+            for relative, data in expected.items():
+                staged = self.stages / "pinned-build-inputs" / relative
+                self.assertEqual(staged.read_bytes(), data)
+                self.assertEqual(staged.resolve(), self.store / hashlib.sha256(data).hexdigest())
+            (self.store / sha256).write_bytes(b"different bytes at the pinned name")
             with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
                 port_inputs.stage_pinned_build_inputs()
 

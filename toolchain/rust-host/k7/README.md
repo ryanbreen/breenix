@@ -184,6 +184,21 @@ Its normal/build closure has the same packages and licenses as x86-64. The eight
 routing. The executable build uses bootstrap's dual proc-macro flag and
 the stage-1 ARM hosted `proc_macro` library recorded above.
 
+### Backup copies for K7 and X1
+
+The pinned guest Cargo binaries and maps, X1 Cargo messages, and X1
+`zlib_rs` archives contain paths from their original builds. Keep copies at
+`$HOME/.local/share/breenix/pinned-inputs/<sha256>` using the digests in the
+K7 architecture receipts and `python-inputs.json`. The host input check
+verifies the copies. `stage-python-tests` also exposes them under
+`target/host-checks/toolchain-port/pinned-build-inputs`.
+
+To restore these files to the E25 cache, copy `k7/x86_64/{bin,maps}` into
+`host-checks/k7-stage` and `k7/aarch64/{bin,maps}` into
+`host-checks/k7-stage/aarch64`. Copy each `x1-<arch>` file to the same
+relative path under `host-checks`. Copy the file contents so the cache holds
+the original bytes at the expected names.
+
 ## Offline Cargo suite
 
 `userspace/programs/build.sh --arch ARCH --cargo-suite` builds the opt-in
