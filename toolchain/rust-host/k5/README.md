@@ -213,8 +213,8 @@ or its profile name in `target/host-checks/toolchain-port/pinned-build-inputs`.
 The port input host test checks the backup copies against the same receipts.
 
 For a re-link from retained inputs, use `k5-x86_64/seed` for both x86-64
-sets or `x2-aarch64/seed` for ARM64 X2 under that staging directory for
-`--seed-std`. ARM64 K5 uses
+sets or `x2-aarch64/seed` for both ARM64 sets under that staging directory
+for `--seed-std`. ARM64 K5 uses
 `k5-aarch64/rust.profdata` for the Rust profile and `k5-aarch64/llvm.profdata`
 for the LLVM profile. Keep the same seed bytes for both builds in a pair.
 
@@ -264,12 +264,13 @@ copied bytes against the instrumented build. Extract `libs/breenish-js`,
 `libs/libimg-encode`, `libs/libimg` and `libs/libpixcheck` from the training
 revision in `aarch64-rebuild.json` under `$HOME/rust-pgo/src`, keeping their paths.
 
-Run the following in the guest with a fresh Cargo home and profile directory.
+Run this script in the guest with a fresh Cargo home and profile directory.
 
 ```sh
+set -eu
 work="$HOME/rust-pgo"
 fixture=/usr/libexec/breenix/rustc
-mkdir -p "$work/cargo" "$work/profiles"
+mkdir "$work/cargo" "$work/profiles"
 export LLVM_PROFILE_FILE="$work/profiles/%p.profraw"
 export RUSTC="$work/bin/rustc" RUST_TARGET_PATH="$fixture/targets"
 export CARGO_HOME="$work/cargo" CARGO_TERM_COLOR=never
@@ -278,6 +279,8 @@ export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s\037%s\037%s\037%s
     "-Clink-arg=-T$fixture/lib/linker.ld" "-Lnative=$fixture/lib" \
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no -Dwarnings)"
 "$RUSTC" -vV
+set -- "$work/profiles/"*.profraw
+test -s "$1"
 for crate in breenish-js libimg-encode; do
     set -- build -j 4 --offline --frozen --manifest-path "$work/src/libs/$crate/Cargo.toml" \
         --target "$fixture/targets/aarch64-breenix.json"
@@ -286,14 +289,17 @@ for crate in breenish-js libimg-encode; do
 done
 ```
 
-Copy the `.profraw` files back to a fresh host directory `$raw`. With LLVM
-20's tools on `PATH`, merge them and verify the resulting profile.
+Copy the `.profraw` files back to a fresh host directory `$raw` and set
+`$output` to the merged profile's destination. With LLVM 20's tools on `PATH`,
+merge the profiles and check for executed functions in both LLVM and
+`rustc_interface`.
 
 ```sh
-nice -n 15 llvm-profdata merge -o "$output" "$raw"/*.profraw
-nice -n 15 llvm-profdata show --all-functions --counts "$output"
+nice -n 15 llvm-profdata merge --num-threads=8 -o "$output" "$raw"/*.profraw
+nice -n 15 llvm-profdata show --all-functions --counts --covered "$output"
 ```
 
-The `profile_capture` receipt records the new profile pin and the prior
-pin. The capture used one ARM64 guest. Four of four Cargo builds passed.
-The merged profile contains nonzero counts for LLVM and `rustc_interface`.
+Pass the full merged profile to both Rust and LLVM in each clean build. The
+selectors share its SHA-256 and use the same file copy in the backup store.
+The `profile_capture` receipt records the guest inputs, the training workload
+and the prior profile pins.
