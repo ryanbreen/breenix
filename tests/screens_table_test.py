@@ -17,7 +17,7 @@ CASE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z')
 MODE = re.compile(r'[1-9][0-9]*x[1-9][0-9]*\Z')
 DELEGATION = ('can you have an agent do most of these approvals and validations? '
               'most of these seem like they would be super easy for you to verify without my help.')
-COORDINATOR = 'coordinator (DEV-362, operator delegation)'
+COORDINATORS = ('coordinator (DEV-362, operator delegation)', 'coordinator (DEV-364, operator delegation)')
 
 
 def require(condition, message):
@@ -72,10 +72,10 @@ def validate(table_path):
         required = {'by', 'file', 'candidates', 'capture_run', 'capture_commit'}
         if approval.get('by') == 'agent':
             required |= {'evidence', 'delegation'}
-        if approval.get('by') == COORDINATOR:
+        if approval.get('by') in COORDINATORS:
             required |= {'verdicts_file'}
         fields(approval, required)
-        require(approval['by'] in ('operator', 'agent', COORDINATOR), 'invalid approval author')
+        require(approval['by'] in ('operator', 'agent', *COORDINATORS), 'invalid approval author')
         require(matches(HEX64, approval['candidates']) and nonempty(approval['capture_run']) and
                 matches(HEX40, approval['capture_commit']), 'invalid approval metadata')
         filename = approval['file']
@@ -87,7 +87,7 @@ def validate(table_path):
         evidence = read_json(path)
         require(type(evidence) is dict and evidence.get('candidates') == approval['candidates'] and
                 type(evidence.get('entries')) is list, 'approval candidates mismatch or missing entries')
-        if approval['by'] == COORDINATOR:
+        if approval['by'] in COORDINATORS:
             if coordinator_check is None:
                 coordinator_check = runpy.run_path(str(ROOT / 'scripts/screens/approve.py'))['coordinator_reference']
             name = approval['verdicts_file']
@@ -117,7 +117,7 @@ def validate(table_path):
             require(any(type(item) is dict and item.get('by', evidence.get('by', 'operator')) == 'operator' and
                         all(item.get(k) == row[k] for k in ('suite', 'case', 'checkpoint', 'sha256'))
                         for item in evidence['entries']), 'operator attribution mismatch')
-        if approval['by'] != COORDINATOR:
+        if approval['by'] not in COORDINATORS:
             require(any(type(item) is dict and all(item.get(k) == row[k] for k in
                         ('suite', 'case', 'checkpoint', 'sha256')) and item.get('verdict') == 'approve'
                         for item in evidence['entries']), 'digest not approved')

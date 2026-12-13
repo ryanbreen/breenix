@@ -26,7 +26,7 @@ as such, and the operator may override them there.
 
 Each JSON approval contains a `candidates` SHA-256 identifier and an `entries`
 array. A table entry names its approval file and the same candidates identifier.
-Under DEV-362, the coordinator's GT 710 decision links the judge's verdict file.
+Under DEV-362 and DEV-364, the coordinator's GT 710 decision links the judge's verdict file.
 Only an `APPROVE` verdict authorizes the checkpoint and digest for that target.
 See [the importer format](../../../../scripts/screens/README.md) for the strict
 fields required by each approval format.

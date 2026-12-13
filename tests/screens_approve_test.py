@@ -202,6 +202,51 @@ class ApproveTest(unittest.TestCase):
             self.assertEqual(rows[0], dict(original, targets=['arm64', 'gt710'] if count == 3 else ['arm64']))
             self.assertEqual([r['checkpoint'] for r in rows[1:]], [f'intent-p{i}' for i in range(1, count + 1)])
 
+    def test_dev364_import_binds_original_pixel_proof_to_the_native_mode_and_boot(self):
+        verdicts = self.root / 'verdicts.json'
+        row = self.rows[0]
+        self.rows = [row]
+        for width, height in ((1024, 768), (2560, 2048)):
+            with self.subTest(mode=(width, height)):
+                self.table.write_text('{"version":2,"entries":[]}\n')
+                mode = f'{width}x{height}'
+                row.update(mode=mode, binding=mode, sha256=hashlib.sha256(
+                    bytes((3, 2, 1, 255)) * (width * height)).hexdigest())
+                Image.new('RGB', (width, height), (1, 2, 3)).save(self.pictures / row['png'])
+                self.save_candidates()
+                proof = dict(boot_id='capture-1', cand_size=[width, height], case_result='pass',
+                             cand_sha_ok=True, arm_sha_ok=True, proof='end-overlap')
+                judged = dict({k: row[k] for k in approve.IDENTITY | {'sha256'}}, verdict='APPROVE',
+                              reason='Pixel overlap and margins match', proof=proof)
+                self.decisions = dict(by='coordinator (DEV-364, operator delegation)', target='gt710',
+                                      candidates=canonical_id(self.rows), boot_id='capture-1',
+                                      capture_commit='a' * 40,
+                                      entries=[{k: row[k] for k in approve.PICTURE}])
+
+                def save_verdict(verdict):
+                    raw = (json.dumps([verdict], indent=2) + '\n').encode()
+                    verdicts.write_bytes(raw)
+                    self.decisions['verdicts_sha256'] = hashlib.sha256(raw).hexdigest()
+                    self.save_decisions()
+                    return raw
+
+                raw = save_verdict(judged)
+                reference, = self.run_import(target='gt710', verdicts=verdicts)
+                self.assertEqual(reference['sha256'], row['sha256'])
+                self.assertEqual(reference['approval']['by'], self.decisions['by'])
+                self.assertEqual((self.root / reference['approval']['verdicts_file']).read_bytes(), raw)
+                for changed in (dict(proof, boot_id='wrong-boot'), dict(proof, cand_size=[2, 1]),
+                                dict(proof, case_result='fail'), dict(proof, cand_sha_ok=False)):
+                    save_verdict(dict(judged, proof=changed))
+                    self.run_import(target='gt710', verdicts=verdicts, good=False)
+
+        row.update(mode='2048x2560', binding='2048x2560')
+        Image.new('RGB', (2048, 2560), (1, 2, 3)).save(self.pictures / row['png'])
+        self.save_candidates()
+        self.decisions.update(candidates=canonical_id(self.rows), entries=[{k: row[k] for k in approve.PICTURE}])
+        save_verdict(dict(judged, proof=dict(proof, cand_size=[2048, 2560])))
+        self.run_import(target='gt710', verdicts=verdicts, good=False)
+
     def test_documentation_preserves_candidate_identity(self):
         original = canonical_id(self.rows)
         for patch in ({'expect': 'A blue rectangle.'}, {'expectCommit': 'b' * 40},
