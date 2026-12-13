@@ -253,6 +253,20 @@ impl<'a, A: Access> Pramin<'a, A> {
             Ok(())
         })
     }
+    /// Fill a physical extent without reacquiring the window for each word.
+    pub(super) fn fill(&mut self, range: Range, pattern: impl Fn(u64) -> u32) -> Result<(), &'static str> {
+        let end = range.end().filter(|&end| end <= self.total).ok_or("PRAMIN fill outside VRAM")?;
+        if range.start & 3 != 0 || range.size & 3 != 0 { return Err("unaligned PRAMIN fill"); }
+        let mut words = [0; 1024];
+        for address in (range.start..end).step_by(4096) {
+            let n = ((end - address).min(4096) / 4) as usize;
+            for (i, word) in words[..n].iter_mut().enumerate() {
+                *word = pattern(address + i as u64 * 4);
+            }
+            self.write_words(address, &words[..n])?;
+        }
+        Ok(())
+    }
     fn read64(&mut self, address: u64) -> Result<u64, &'static str> {
         Ok(u64::from(self.read(address)?) | (u64::from(self.read(address + 4)?) << 32))
     }
@@ -514,32 +528,22 @@ pub fn exercise<A: Access>(
             guards.push((r, p.bytes(r)?));
         }
     }
-    // Bounded independently of EDID geometry; allocate before any pattern writes.
-    let mut data = Vec::new();
-    data.try_reserve_exact(4096).map_err(|_| "VRAM read-back allocation failed")?;
     let mut verified = 0;
     for phase in 0..2 {
         // Fill the entire set before reading it, so one bank/region cannot echo
         // another allocation and pass an immediate write/read loop.
         for o in &layout.objects {
-            for address in (o.range.start..o.range.end().ok_or("object overflow")?).step_by(4) {
-                p.write(address, pattern(address, seed, phase))?;
-            }
+            p.fill(o.range, |address| pattern(address, seed, phase))?;
         }
         for (index, o) in layout.objects.iter().enumerate().rev() {
-            data.clear();
-            for address in (o.range.start..o.range.end().ok_or("object overflow")?).step_by(4) {
-                let value = p.read(address)?;
-                if value != pattern(address, seed, phase) {
-                    return Err("display VRAM full read-back mismatch");
+            let end = o.range.end().ok_or("object overflow")?;
+            for start in (o.range.start..end).step_by(4096) {
+                let data = p.bytes(Range { start, size: (end - start).min(4096) })?;
+                for (i, word) in data.chunks_exact(4).enumerate() {
+                    if word != pattern(start + i as u64 * 4, seed, phase).to_le_bytes() {
+                        return Err("display VRAM full read-back mismatch");
+                    }
                 }
-                data.extend_from_slice(&value.to_le_bytes());
-                if data.len() == 4096 {
-                    observe(phase, index, &data);
-                    data.clear();
-                }
-            }
-            if !data.is_empty() {
                 observe(phase, index, &data);
             }
             verified += o.range.size;

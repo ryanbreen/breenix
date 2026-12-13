@@ -4,6 +4,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+from math import ceil
 import os
 from pathlib import Path
 import re
@@ -1431,13 +1432,20 @@ class ModeApplicabilityTest(StateTest):
 class DriverTest(StateTest):
     def test_screen_proof_deadline_and_record(self):
         d = self.driver
-        d.args.mode, d.args.suite, d.args.screen_proof = 'suite', 'gpu,breengel', True
-        for name, production in [('gpu', 420), ('breengel', 900), ('ui-testing', 1800)]:
-            holds = boot.intent_manifest.counts().get(name, 0)
-            self.assertEqual(boot.mode_deadline_seconds(d.args, name), production + holds * 1000 // 1000)
-            d.args.screen_proof = False
-            self.assertEqual(boot.mode_deadline_seconds(d.args, name), production)
-            d.args.screen_proof = True
+        d.args.mode, d.args.suite = 'suite', 'gpu,breengel'
+        manifest = boot.intent_manifest
+        page_counts = manifest.counts(modes=manifest.R240_GPU_MODES)
+        hold_ms = manifest.hold_ms()
+        base_seconds = {'gpu': 420, 'breengel': 900, 'ui-testing': 1800}
+        for name in sorted(page_counts.keys() | base_seconds.keys()):
+            pages = page_counts.get(name, 0)
+            with self.subTest(suite=name, pages=pages):
+                base = base_seconds[name]
+                d.args.screen_proof = False
+                self.assertEqual(boot.mode_deadline_seconds(d.args, name), base)
+                d.args.screen_proof = True
+                allowance = ceil(pages * hold_ms * 1.25 / 1000)
+                self.assertEqual(boot.mode_deadline_seconds(d.args, name), base + allowance)
         d.args.target, d.args.commit, d.args.task = 'main', '', ''
         d.dir.rmdir()
         d.create_record()

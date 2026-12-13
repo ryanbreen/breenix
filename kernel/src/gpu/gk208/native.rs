@@ -1613,9 +1613,7 @@ pub(super) fn takeover(
     {
         let mut p = memory::Pramin::new(regs, total);
         for object in &layout.objects[2..] {
-            for a in (object.range.start..object.range.end().unwrap()).step_by(4) {
-                p.write(a, 0)?;
-            }
+            p.fill(object.range, |_| 0)?;
         }
     }
     let iso = modeset::dma_object(0, total)?;
@@ -1671,16 +1669,12 @@ pub(super) fn takeover(
     let seed = (timer::rdtsc() as u32) | 1;
     if measuring() {
         let mut p = memory::Pramin::new(regs, total);
-        for y in 0..t.height {
-            for x in 0..layout.pitch / 4 {
-                let v = 0xff000000
-                    | (seed
-                        .wrapping_add(y * 257)
-                        .wrapping_add((x as u32 / 64) * 0x10203)
-                        & 0xffffff);
-                p.write(surface.start + u64::from(y) * layout.pitch + x * 4, v)?;
-            }
-        }
+        p.fill(memory::Range { start: surface.start, size: u64::from(t.height) * layout.pitch }, |address| {
+            let offset = address - surface.start;
+            let y = (offset / layout.pitch) as u32;
+            let x = (offset % layout.pitch / 4) as u32;
+            0xff000000 | (seed.wrapping_add(y * 257).wrapping_add((x / 64) * 0x10203) & 0xffffff)
+        })?;
     }
     // The measured update has a fresh completion epoch after empty bootstrap.
     write_words(regs,total,notifier,&[0,0,0,0])?;
@@ -1861,12 +1855,9 @@ pub(super) fn takeover(
         {
             let mut p=memory::Pramin::new(regs,total);
             for (address,nonce) in [(a.start,seed_a),(b.start,seed_b)] {
-                for y in 0..timing.height {
-                    for x in 0..pitch/4 {
-                        let pixel=0xff000000|(nonce.wrapping_add(y*(pitch as u32/4)).wrapping_add(x as u32)&0xffffff);
-                        p.write(address+u64::from(y)*pitch+x*4,pixel)?;
-                    }
-                }
+                p.fill(memory::Range { start: address, size: bytes }, |at| {
+                    0xff000000 | (nonce.wrapping_add(((at - address) / 4) as u32) & 0xffffff)
+                })?;
             }
         }
         // Drain the shadow-address methods without issuing UPDATE. The gate
@@ -1894,8 +1885,9 @@ pub(super) fn takeover(
                 let mut p=memory::Pramin::new(regs,total);
                 for y in 0..timing.height {
                     let mut runs: Vec<(usize,u32)>=Vec::new();
-                    for x in 0..pitch/4 {
-                        let actual=p.read(address+u64::from(y)*pitch+x*4)?;
+                    let row = p.bytes(memory::Range { start: address + u64::from(y) * pitch, size: pitch })?;
+                    for (x, word) in row.chunks_exact(4).enumerate() {
+                        let actual = u32::from_le_bytes(word.try_into().unwrap());
                         let expected=0xff000000|(nonce.wrapping_add(y*(pitch as u32/4)).wrapping_add(x as u32)&0xffffff);
                         if actual!=expected {return Err("native flip complete read-back mismatch");}
                         digest.update(&actual.to_le_bytes());
@@ -1956,13 +1948,9 @@ pub(super) fn takeover(
         let seed = seed.wrapping_add((step as u32+1)*0x34567);
         {
             let mut p = memory::Pramin::new(regs,total);
-            for y in 0..timing.height {
-                for x in 0..pitch/4 {
-                    let value = 0xff000000 | (seed.wrapping_add(y*(*pitch as u32/4))
-                        .wrapping_add(x as u32)&0xffffff);
-                    p.write(surface.start+u64::from(y)*pitch+x*4,value)?;
-                }
-            }
+            p.fill(memory::Range { start: surface.start, size: u64::from(timing.height) * pitch }, |at| {
+                0xff000000 | (seed.wrapping_add(((at - surface.start) / 4) as u32) & 0xffffff)
+            })?;
         }
         write_words(regs,total,notifier,&[0,0,0,0])?;
         let notifier_before = read_word(regs,total,notifier)?;

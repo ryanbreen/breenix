@@ -7,6 +7,13 @@ from pathlib import Path
 R240_GPU_MODES = ((1024, 768, 1), (1280, 1024, 1), (2560, 2048, 2))
 R240_GPU_MODE = '1280x1024'
 
+def hold_ms():
+    """Default display hold shared with the guest intent runner."""
+    for line in Path(__file__).with_name('intent-pictures.tsv').read_text().splitlines():
+        if line.startswith('# hold-ms '):
+            return int(line.removeprefix('# hold-ms '))
+    raise ValueError('missing intent hold in inventory')
+
 
 @lru_cache(maxsize=1)
 def inventory():
