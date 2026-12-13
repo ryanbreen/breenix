@@ -1,0 +1,87 @@
+{
+  "by": "coordinator (DEV-364, operator delegation)",
+  "target": "gt710",
+  "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+  "boot_id": "20261213T072648Z-metal",
+  "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+  "verdicts_sha256": "e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0",
+  "entries": [
+    {
+      "case": "readback/owner-only",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/owner-only",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/display-context-unreachable",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "76c8c8cdc664e6f1f48070f441914bf56b95f0d90ff2e955b3d84326a0c1c456",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/display-context-unreachable",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "477b0856b876b711ac023bcb6f597077d13e2294b9c5812f2fb643274a2e67ab",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/no-addresses",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "ecef30e2b20f2473e48037608a5b646629e74a2e807aaa2a449f4105adc8bca8",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/client-cannot-scanout",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "b078c76ba4db9851185dff5c89e311faa4e2d5023f2d8baa7b00403495cbf9fc",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/client-cannot-scanout",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "f85e9717f6f09aa1215efe89ba74dd4c258f5ce968df289e7674425699834ea9",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/irq-masked-bound",
+      "checkpoint": "end",
+      "mode": "2560x2048",
+      "sha256": "ff7f8ac4b21ebccd5940e3ff0b1a350241811ea30a6e18d538d884a6c8b223a1",
+      "suite": "gpu"
+    },
+    {
+      "case": "present/mode-1280x800",
+      "checkpoint": "end",
+      "mode": "1024x768",
+      "sha256": "7e9f7fa6d4f9e1162e814574a7369b89bc30d291f5a5c5b4a86ce4cc53a83358",
+      "suite": "gpu"
+    },
+    {
+      "case": "present/mode-1280x800",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "cba9baee91dea5578d24b2568ffe28387919eaaf1b733afa93c990369c2f7cd8",
+      "suite": "gpu"
+    },
+    {
+      "case": "present/mode-2560x1600",
+      "checkpoint": "end",
+      "mode": "2560x2048",
+      "sha256": "7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252",
+      "suite": "gpu"
+    }
+  ]
+}

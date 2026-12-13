@@ -6,8 +6,10 @@ captures are digest files at DIR/SUITE/CATEGORY/CASE/CHECKPOINT.sha256.
 Each supplied capture must name a serial checkpoint and match its digest.
 """
 import argparse
+from functools import lru_cache
 import json
 import re
+import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +34,10 @@ PERTURB_FIELDS = (
     r' resource=(?P<resource>[1-9][0-9]*) present_fence=(?P<present_fence>[1-9][0-9]*)'
     r' fired=(?P<fired>[0-9]+) disarmed=(?P<disarmed>[01])|error=sequence-failed)')
 PERTURB_RECORD = re.compile(rf'SUITE (?P<suite>{NAME}) SCREENPERTURB (?P<case>{CASE}) end {PERTURB_FIELDS}\Z')
+
+@lru_cache(maxsize=1)
+def intent_layout():
+    return runpy.run_path(str(ROOT / 'scripts/metal/intent_manifest.py'))
 
 
 def proof_mode(suite, serial, run):
@@ -120,6 +126,17 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
             raise ValueError(f'invalid table entry {(case, checkpoint)}')
     approved = {(case, checkpoint): row for (who, name, case, checkpoint), row in references.items()
                 if who == target and name == suite and (proof or checkpoint == 'end')}
+    required_pages = {}
+    folded_cases = set()
+    if proof and target == 'gt710' and suite == 'gpu':
+        intents = intent_layout()
+        for case, pages in intents['r240_gpu_folds']().items():
+            if not any(('arm64', suite, case, checkpoint) in references
+                       for checkpoint in ('intent', *pages)):
+                continue
+            approved.pop((case, 'intent'), None)
+            folded_cases.add(case)
+            required_pages.update(((case, page), intents['R240_GPU_MODE']) for page in pages)
     records = {}
     reported = set()
     seen = set()
@@ -148,6 +165,9 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
             if bw < w or bh < h:
                 raise ValueError('binding smaller than mode')
         key = (record['case'], record['checkpoint'])
+        if (key[0] in folded_cases and re.fullmatch(r'intent(?:-p[1-9][0-9]*)?', key[1])
+                and key not in required_pages):
+            raise ValueError(f'unexpected folded checkpoint {key[0]} {key[1]}')
         if (target, suite, *key) in hardware_absent:
             raise ValueError(f'unexpected hardware-absent checkpoint {key[0]} {key[1]}')
         if not proof and re.fullmatch(r'intent(?:-p[1-9][0-9]*)?',key[1]):
@@ -168,6 +188,12 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
         if record['error']:
             raise ValueError(f'checkpoint {key[0]} {key[1]} error={record["error"]}')
         records[key] = record
+    for (case, checkpoint), mode in required_pages.items():
+        record = records.get((case, checkpoint))
+        if record is None:
+            raise ValueError(f'missing checkpoint {case} {checkpoint}')
+        if record['mode'] != mode:
+            raise ValueError(f'digest or mode mismatch for {case} {checkpoint}')
     for key, entry in approved.items():
         if key not in records:
             raise ValueError(f'missing checkpoint {key[0]} {key[1]}')
@@ -184,6 +210,8 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
             if record['crc2'] == 'none' and (type(rows[0].get('backend')) is not int or rows[0]['backend'] != 6 or
                     rows[0].get('secondary_absent') != SECONDARY_ABSENT_REASON):
                 raise ValueError('native row lacks backend-6 secondary absence reason')
+    for case, checkpoint in sorted(required_pages.keys() - approved.keys()):
+        raise ValueError(f'unapproved checkpoint {case} {checkpoint}')
     if captures is not None:
         if not captures.is_dir():
             raise ValueError(f'host captures directory not found: {captures}')

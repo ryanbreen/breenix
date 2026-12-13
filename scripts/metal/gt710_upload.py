@@ -1,4 +1,5 @@
 """Private, bounded actual-display-row upload for the powered boot's lease."""
+from contextlib import suppress
 import hashlib
 from functools import lru_cache
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import time
 from urllib.parse import urlsplit, urlunsplit
 import metal_lib as m
@@ -242,8 +244,11 @@ def receive(handler, backend=m):
             handler.send_error(400,'display artifact upload failed')
             return
         # The payload is synced and digest-checked before HTTP acceptance.
-        # Receipt/state fsyncs are host bookkeeping, outside the guest's reply
-        # window. Keep the slot lock until they finish; a persistence error
+        # Finish the reply on the wire before receipt/state fsyncs. The guest
+        # reads through FIN so it can close without taking TIME_WAIT.
+        with suppress(OSError):
+            handler.connection.shutdown(socket.SHUT_WR)
+        # Keep the slot lock until bookkeeping finishes; a persistence error
         # propagates to the service instead of attempting a second HTTP status
         # after the 200 already sent.
         receipt_name = f'screen-part-upload-{screen_index:04}.json' if is_screen else f'native-diagnostic-{diagnostic_label}.json' if is_diagnostic else f'native-picture-upload-{picture_index:04}.json' if is_picture else ('native-final-upload.json' if final else 'native-upload.json')

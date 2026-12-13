@@ -29,7 +29,11 @@ IDENTITY = {'suite', 'case', 'checkpoint'}
 PICTURE = IDENTITY | {'mode', 'sha256'}
 DELEGATION = ('can you have an agent do most of these approvals and validations? '
               'most of these seem like they would be super easy for you to verify without my help.')
-COORDINATOR = 'coordinator (DEV-362, operator delegation)'
+DEV362 = 'coordinator (DEV-362, operator delegation)'
+DEV364 = 'coordinator (DEV-364, operator delegation)'
+DEV365 = 'coordinator (DEV-365, operator delegation)'
+PROOF_COORDINATORS = (DEV364, DEV365)
+COORDINATORS = (DEV362, *PROOF_COORDINATORS)
 
 
 def agent_evidence(row):
@@ -156,15 +160,26 @@ def approval_export(doc):
 
 def coordinator_export(doc, raw_verdicts):
     fields(doc, {'by', 'target', 'candidates', 'boot_id', 'capture_commit', 'verdicts_sha256', 'entries'})
-    require(doc['by'] == COORDINATOR and doc['target'] == 'gt710' and
+    require(doc['by'] in COORDINATORS and doc['target'] == 'gt710' and
             matches(HEX64, doc['candidates']) and nonempty(doc['boot_id']) and
             matches(HEX40, doc['capture_commit']), 'invalid coordinator decision metadata')
     require(hashlib.sha256(raw_verdicts).hexdigest() == doc['verdicts_sha256'], 'judge verdict file digest mismatch')
+    structured_proof = doc['by'] in PROOF_COORDINATORS
 
     def judged_picture(row):
-        fields(row, IDENTITY | {'sha256', 'verdict', 'reason', 'regions_checked'})
+        evidence_field = 'proof' if structured_proof else 'regions_checked'
+        fields(row, IDENTITY | {'sha256', 'verdict', 'reason', evidence_field})
         require(matches(HEX64, row['sha256']) and row['verdict'] in ('APPROVE', 'REJECT') and
-                nonempty(row['reason']) and nonempty(row['regions_checked']), 'invalid judge verdict')
+                nonempty(row['reason']), 'invalid judge verdict')
+        if structured_proof:
+            proof = row['proof']
+            require(type(proof) is dict and proof.get('boot_id') == doc['boot_id'] and
+                    nonempty(proof.get('proof')), 'invalid judge proof or boot')
+            if row['verdict'] == 'APPROVE':
+                require(proof.get('case_result') == 'pass' and proof.get('cand_sha_ok') is True and
+                        proof.get('arm_sha_ok') is True, 'approval requires passing case and verified pictures')
+        else:
+            require(nonempty(row['regions_checked']), 'invalid judge verdict')
         return identity(row)
 
     def decided_picture(row):
@@ -176,19 +191,24 @@ def coordinator_export(doc, raw_verdicts):
     require(decisions.keys() == judged.keys(), 'coordinator decisions differ from judged checkpoints')
     for key, row in decisions.items():
         require(row['sha256'] == judged[key]['sha256'], 'coordinator decision digest differs from judge verdict')
+        if structured_proof:
+            size = judged[key]['proof'].get('cand_size')
+            require(type(size) is list and all(uint(n, positive=True) for n in size) and
+                    size == list(map(int, row['mode'].split('x'))), 'decision mode differs from judge proof')
     return {key: dict(row, verdict=judged[key]['verdict'].lower()) for key, row in decisions.items()}
 
 
 def coordinator_reference(row, approval, evidence, raw_verdicts):
     decision = coordinator_export(evidence, raw_verdicts).get(identity(row))
-    require(row.get('targets') == ['gt710'] and evidence['boot_id'] == approval['capture_run'] and
+    require(row.get('targets') == ['gt710'] and evidence['by'] == approval['by'] and
+            evidence['boot_id'] == approval['capture_run'] and
             evidence['capture_commit'] == approval['capture_commit'] and
             approval['verdicts_file'] == f"approvals/verdicts-{evidence['verdicts_sha256']}.json" and
             decision is not None and decision['verdict'] == 'approve' and
             all(decision[k] == row[k] for k in PICTURE), 'coordinator reference differs from judged capture')
 
 
-def candidates(path):
+def candidates(path, *, r240_gpu_modes=False):
     doc = read_json(path)
     fields(doc, {'version', 'candidates_id', 'rows'})
     require(type(doc['version']) is int and doc['version'] == 1, 'invalid candidates version')
@@ -208,7 +228,13 @@ def candidates(path):
         require(matches(MODE, row['binding']), 'invalid binding')
         w, h = map(int, row['mode'].split('x'))
         bw, bh = map(int, row['binding'].split('x'))
-        require(bw >= w and bh >= h and w * h <= 2560 * 1600, 'invalid picture dimensions')
+        if r240_gpu_modes:
+            # The R240 GPU catalogue includes a native 2560x2048 scanout.
+            modes = SCREEN_TABLE['intent_layout']()['R240_GPU_MODES']
+            valid_size = row['suite'] == 'gpu' and any((w, h) == (mw, mh) for mw, mh, _ in modes)
+        else:
+            valid_size = w * h <= 2560 * 1600
+        require(bw >= w and bh >= h and valid_size, 'invalid picture dimensions')
         name = row['png']
         require(matches(r'[a-zA-Z0-9][a-zA-Z0-9._-]*\.png', name), 'invalid PNG path')
         png = path.parent / name
@@ -258,10 +284,10 @@ def validate_table(table, path, pending=None, pending_verdicts=None):
         if a.get('by') == 'agent':
             required |= {'evidence', 'delegation'}
             agent_evidence(a)
-        if a.get('by') == COORDINATOR:
+        if a.get('by') in COORDINATORS:
             required |= {'verdicts_file'}
         fields(a, required)
-        require(a['by'] in ('operator', 'agent', COORDINATOR) and matches(HEX64, a['candidates']) and
+        require(a['by'] in ('operator', 'agent', *COORDINATORS) and matches(HEX64, a['candidates']) and
                 nonempty(a['capture_run']) and matches(HEX40, a['capture_commit']), 'invalid approval metadata')
         require(matches(r'approvals/[a-zA-Z0-9][a-zA-Z0-9._-]*\.json', a['file']), 'invalid approval path')
         evidence_path = path.parent / a['file']
@@ -270,7 +296,7 @@ def validate_table(table, path, pending=None, pending_verdicts=None):
         evidence = pending[a['file']] if pending and a['file'] in pending else read_json(evidence_path)
         require(type(evidence) is dict and evidence.get('candidates') == a['candidates'] and
                 type(evidence.get('entries')) is list, 'approval candidates mismatch')
-        if a['by'] == COORDINATOR:
+        if a['by'] in COORDINATORS:
             name = a['verdicts_file']
             require(matches(rf'approvals/verdicts-{HEX64}\.json', name), 'invalid verdict file path')
             verdict_path = path.parent / name
@@ -302,7 +328,6 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
             'version 2 requires an explicit target')
     coordinator = target == 'gt710'
     require(coordinator == (verdicts is not None), '--target gt710 and --verdicts must be supplied together')
-    candidate_id, rows = candidates(manifest)
     # Preserve exactly the bytes read here, rather than reserializing the decisions.
     raw = approval.read_bytes()
     doc = parse_json(raw.decode('utf-8'))
@@ -314,6 +339,7 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
         verdict_files[verdict_file] = verdict_bytes
     else:
         decisions = approval_export(doc)
+    candidate_id, rows = candidates(manifest, r240_gpu_modes=doc['by'] in PROOF_COORDINATORS)
     require(doc['candidates'] == candidate_id, 'approval candidates mismatch')
     entries, absent = validate_table(table, path)
     for mark in doc.get('non_decisions', []):
@@ -336,7 +362,7 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
             continue
         row = rows[key]
         entry = {k: row[k] for k in PICTURE | {'intent'}}
-        author = COORDINATOR if coordinator else approval_author(doc, decision)
+        author = doc['by'] if coordinator else approval_author(doc, decision)
         entry['approval'] = dict(by=author, file=filename, candidates=candidate_id,
                                  capture_run=row['boot_id'], capture_commit=row['commit'])
         if author == 'agent':
@@ -347,13 +373,14 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
         if previous and previous['sha256'] == row['sha256'] and previous['mode'] == row['mode'] and 'native' in previous:
             entry['native'] = previous['native']
         entries[reference_key] = entry
-    # U11 folds the 2560x1600 large-target intent into four pages at this mode.
-    # Retire its copied GT 710 key only when this decision approves every page.
-    if coordinator and all(
-            (decision := decisions.get(('gpu', 'readback/large-target', f'intent-p{page}'))) is not None and
-            decision['verdict'] == 'approve' and decision['mode'] == '1280x1024'
-            for page in range(1, 5)):
-        entries.pop(('gt710', 'gpu', 'readback/large-target', 'intent'), None)
+    # Retire the copied key once each U11 page has coordinator approval.
+    if coordinator:
+        intents = SCREEN_TABLE['intent_layout']()
+        for case, pages in intents['r240_gpu_folds']().items():
+            if all((row := entries.get(('gt710', 'gpu', case, page))) is not None
+                   and row['approval']['by'] in COORDINATORS
+                   and row['mode'] == intents['R240_GPU_MODE'] for page in pages):
+                entries.pop(('gt710', 'gpu', case, 'intent'), None)
     # A shared row stays shared until a decision changes one target's key.
     grouped = {}
     for (who, *key), row in sorted(entries.items(), key=lambda item: (item[0][1:], item[0][0])):

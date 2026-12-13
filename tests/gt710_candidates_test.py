@@ -10,6 +10,16 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/screens/gt710-candidates
 
 
 class CandidateComparisonTest(unittest.TestCase):
+    def test_native_page_counts_pixels_beyond_the_arm64_source(self):
+        api = runpy.run_path(str(SCRIPT))
+        reference = Image.new('RGB', (64, 32), (20, 30, 40))
+        page = dict(border=(2, 2, 70, 70), tiles=[((4, 4, 64, 64), (0, 0, 64, 64))])
+        projected = api['render_intent_page'](reference, (72, 72), page)
+        self.assertEqual(projected.getpixel((4, 35)), (20, 30, 40, 255))
+        self.assertEqual(projected.getpixel((4, 36))[3], 0)
+        mask = api['difference_mask'](projected.convert('RGB'), projected)
+        self.assertEqual(mask.histogram()[255], 64 * 32)
+
     def test_native_regions_include_pixels_outside_the_other_mode(self):
         api = runpy.run_path(str(SCRIPT))
         compare = api['compare']
@@ -48,7 +58,8 @@ class CandidateComparisonTest(unittest.TestCase):
             # The last page has three source tiles and an empty fourth slot.
             full = Image.new('RGB', (96, 160), (20, 30, 40))
             full.putpixel((64, 128), (60, 70, 80))
-            page = api['project_intent_page'](full, (80, 80), 4, [])
+            layout = api['INTENT']['plans'](full.size, (80, 80))
+            page = api['render_intent_page'](full, (80, 80), layout[3]).convert('RGB')
             self.assertEqual(page.size, (80, 80))
             self.assertEqual(page.getpixel((8, 40)), (60, 70, 80))
             self.assertEqual(page.getpixel((40, 40)), (12, 19, 31))

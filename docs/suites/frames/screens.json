@@ -7154,7 +7154,25 @@
       "sha256": "607e1e231cf043e4dc83128c305f527af6d3013c12c6f5f3399b2904def674bd",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "isolation/client-cannot-scanout",
+      "checkpoint": "end",
+      "intent": "A non-owner cannot present and gets EPERM for valid SET_MODE; the owner gets EINVAL for SET_MODE(NULL, 0)",
+      "mode": "1280x1024",
+      "sha256": "b078c76ba4db9851185dff5c89e311faa4e2d5023f2d8baa7b00403495cbf9fc",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7188,7 +7206,25 @@
       "sha256": "785590b7c4b2fb0dec69f1ab60436e1d8762fd0b03a1b7dd0847ff366b919eaf",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "isolation/client-cannot-scanout",
+      "checkpoint": "intent",
+      "intent": "A non-owner cannot present and gets EPERM for valid SET_MODE; the owner gets EINVAL for SET_MODE(NULL, 0)",
+      "mode": "1280x1024",
+      "sha256": "f85e9717f6f09aa1215efe89ba74dd4c258f5ce968df289e7674425699834ea9",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7222,7 +7258,25 @@
       "sha256": "b43e4ab576355340f464751cfe7aefa484cecbb6b5c6617431739622b930d113",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "isolation/display-context-unreachable",
+      "checkpoint": "end",
+      "intent": "No client stream can name the display owner's context or targets",
+      "mode": "1280x1024",
+      "sha256": "76c8c8cdc664e6f1f48070f441914bf56b95f0d90ff2e955b3d84326a0c1c456",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7256,7 +7310,25 @@
       "sha256": "ffc755ebcc71852861b9880123c62437e91a8ec0dd4d0d3a35c3359c40082e0f",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "isolation/display-context-unreachable",
+      "checkpoint": "intent",
+      "intent": "No client stream can name the display owner's context or targets",
+      "mode": "1280x1024",
+      "sha256": "477b0856b876b711ac023bcb6f597077d13e2294b9c5812f2fb643274a2e67ab",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7654,7 +7726,25 @@
       "sha256": "9931fe8e39f078071207c4711f06885333288bc6fe07143c4592c3206c166aa8",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "isolation/irq-masked-bound",
+      "checkpoint": "end",
+      "intent": "The longest IRQ-masked interval in the GPU paths stays within 500 us under a full-screen workload",
+      "mode": "2560x2048",
+      "sha256": "ff7f8ac4b21ebccd5940e3ff0b1a350241811ea30a6e18d538d884a6c8b223a1",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7792,7 +7882,25 @@
       "sha256": "110825fa3f967775ae8ab04158279bdaeec89711a92a1eae794827fb8bf7c87d",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "isolation/no-addresses",
+      "checkpoint": "end",
+      "intent": "No op returns a kernel or device address",
+      "mode": "1280x1024",
+      "sha256": "ecef30e2b20f2473e48037608a5b646629e74a2e807aaa2a449f4105adc8bca8",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7878,7 +7986,25 @@
       "sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/clear-rate-2560",
+      "checkpoint": "end",
+      "intent": "At least 60 full-screen 2560x1600 clears per second, each presented",
+      "mode": "2560x2048",
+      "sha256": "f954bb775fea26d0f51d0760de42248c7d3ff99f397662f70aa4aa7eed0ec2da",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7912,7 +8038,82 @@
       "sha256": "5dd2b0f707c92a4cec001010e824f70e04171ddbaba006486cfcb18e003e26e9",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/clear-rate-2560",
+      "checkpoint": "intent-p1",
+      "intent": "At least 60 full-screen 2560x1600 clears per second, each presented",
+      "mode": "1280x1024",
+      "sha256": "d1383cd0752e29143c7339eb8bb294594207cc97c086f1f4a460a0ddb2808fc2",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/clear-rate-2560",
+      "checkpoint": "intent-p2",
+      "intent": "At least 60 full-screen 2560x1600 clears per second, each presented",
+      "mode": "1280x1024",
+      "sha256": "d1383cd0752e29143c7339eb8bb294594207cc97c086f1f4a460a0ddb2808fc2",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/clear-rate-2560",
+      "checkpoint": "intent-p3",
+      "intent": "At least 60 full-screen 2560x1600 clears per second, each presented",
+      "mode": "1280x1024",
+      "sha256": "d1383cd0752e29143c7339eb8bb294594207cc97c086f1f4a460a0ddb2808fc2",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/clear-rate-2560",
+      "checkpoint": "intent-p4",
+      "intent": "At least 60 full-screen 2560x1600 clears per second, each presented",
+      "mode": "1280x1024",
+      "sha256": "e58b544da994a87dd597574df210ec57a2758ca7d463c3b7d0761da8833eb63e",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7946,7 +8147,82 @@
       "sha256": "519ec1d6891723561516e889308f15c3aa70a8b4699eaca3172b66986563fe7f",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/coverage-throughput",
+      "checkpoint": "intent-p1",
+      "intent": "A full-screen 2560x1600 coverage blend from an R8 mask completes within 16.7 ms",
+      "mode": "1280x1024",
+      "sha256": "2e0b7d895a4287217971a037a2d1a16d7d797ee914c7a4ebd8390bbf929b6ac7",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/coverage-throughput",
+      "checkpoint": "intent-p2",
+      "intent": "A full-screen 2560x1600 coverage blend from an R8 mask completes within 16.7 ms",
+      "mode": "1280x1024",
+      "sha256": "bd25ad0feeb23cb70263da20998783178daba61e7cebea4891a6193487dd0481",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/coverage-throughput",
+      "checkpoint": "intent-p3",
+      "intent": "A full-screen 2560x1600 coverage blend from an R8 mask completes within 16.7 ms",
+      "mode": "1280x1024",
+      "sha256": "220c44d507a75a2c286f736cd03abacb123241858f87a971665f4e8b0c54278d",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/coverage-throughput",
+      "checkpoint": "intent-p4",
+      "intent": "A full-screen 2560x1600 coverage blend from an R8 mask completes within 16.7 ms",
+      "mode": "1280x1024",
+      "sha256": "7469d3e734b0361960c2faae074a578d1b153401d8e56c8e9b0411e80a00c88e",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -7980,7 +8256,25 @@
       "sha256": "72631f56f58c295c1bb66f57196639a3f298be0143640a558751822549d26846",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/first-draw-latency",
+      "checkpoint": "intent",
+      "intent": "A new context's first draw with each fixed rendering-catalogue pipeline (excluding probe_int) completes within 10 ms",
+      "mode": "1280x1024",
+      "sha256": "c79c16c8af1980c3af4a2999f32ddb15f94cba97ef328888e99e1a3216972e01",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8014,7 +8308,25 @@
       "sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/present-rate-2560",
+      "checkpoint": "end",
+      "intent": "At least 60 presents per second alternating two full-screen 2560x1600 targets",
+      "mode": "2560x2048",
+      "sha256": "74128c73386f68052a26786c8022e3f259c4d026dc9185fb5a14bd8d43b66559",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8048,7 +8360,82 @@
       "sha256": "39c7aa9791bd2e13f8fbbd41d95ad6beedaf4196f8b022134e1135bd61dba80d",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/present-rate-2560",
+      "checkpoint": "intent-p1",
+      "intent": "At least 60 presents per second alternating two full-screen 2560x1600 targets",
+      "mode": "1280x1024",
+      "sha256": "680ccf56a1ef7077441ebc8fa98d9710f8249d21b569e55e4207d99993c05c40",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/present-rate-2560",
+      "checkpoint": "intent-p2",
+      "intent": "At least 60 presents per second alternating two full-screen 2560x1600 targets",
+      "mode": "1280x1024",
+      "sha256": "680ccf56a1ef7077441ebc8fa98d9710f8249d21b569e55e4207d99993c05c40",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/present-rate-2560",
+      "checkpoint": "intent-p3",
+      "intent": "At least 60 presents per second alternating two full-screen 2560x1600 targets",
+      "mode": "1280x1024",
+      "sha256": "680ccf56a1ef7077441ebc8fa98d9710f8249d21b569e55e4207d99993c05c40",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/present-rate-2560",
+      "checkpoint": "intent-p4",
+      "intent": "At least 60 presents per second alternating two full-screen 2560x1600 targets",
+      "mode": "1280x1024",
+      "sha256": "f42d1362b62f561e144b3a2bc5de7ad9e00920b0ff9164d9fdeb0ccb08686998",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8082,7 +8469,82 @@
       "sha256": "460a39f3f2b91e57c1e3bac35cc22a1af77f2231827083c9f50a6a58275051f4",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/readback-time-2560",
+      "checkpoint": "intent-p1",
+      "intent": "A full 2560x1600 readback completes within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "86253cad47f71ccbe450f73be9ba63bded56aa2e5f0bc7edf05943ddf5707340",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/readback-time-2560",
+      "checkpoint": "intent-p2",
+      "intent": "A full 2560x1600 readback completes within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "86253cad47f71ccbe450f73be9ba63bded56aa2e5f0bc7edf05943ddf5707340",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/readback-time-2560",
+      "checkpoint": "intent-p3",
+      "intent": "A full 2560x1600 readback completes within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "86253cad47f71ccbe450f73be9ba63bded56aa2e5f0bc7edf05943ddf5707340",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/readback-time-2560",
+      "checkpoint": "intent-p4",
+      "intent": "A full 2560x1600 readback completes within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "b35a6a958413f3c57b307a1071efd10dad0a4c00dd23c411fe3d1da15856aa12",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8116,7 +8578,82 @@
       "sha256": "28106b04b983db47ac18559ed331db158a0590721e10ab9bad4060201d3c0886",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/rect-throughput",
+      "checkpoint": "intent-p1",
+      "intent": "10000 solid 16x16 rectangles in one submission complete within 50 ms",
+      "mode": "1280x1024",
+      "sha256": "242ac6cc63ab9d76e93f2f4215ca12894edbb472fc0048d991cdd4f66ce37822",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/rect-throughput",
+      "checkpoint": "intent-p2",
+      "intent": "10000 solid 16x16 rectangles in one submission complete within 50 ms",
+      "mode": "1280x1024",
+      "sha256": "83ae99df4c58aa978bc97933ffdc5fa978098cfea705996ecaa6eea6c4cb35e9",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/rect-throughput",
+      "checkpoint": "intent-p3",
+      "intent": "10000 solid 16x16 rectangles in one submission complete within 50 ms",
+      "mode": "1280x1024",
+      "sha256": "711c2430137275ff864171229a644127c116ce170f6f95246cb556b57bec55a6",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/rect-throughput",
+      "checkpoint": "intent-p4",
+      "intent": "10000 solid 16x16 rectangles in one submission complete within 50 ms",
+      "mode": "1280x1024",
+      "sha256": "f42d1362b62f561e144b3a2bc5de7ad9e00920b0ff9164d9fdeb0ccb08686998",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8150,7 +8687,25 @@
       "sha256": "76dc6b57823ac1c943bb689f7a019cf86cfa64dcc9e9dab6554ccc30da5a9f91",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/upload-bandwidth",
+      "checkpoint": "intent-p1",
+      "intent": "A 16 MiB upload is visible to the next submission within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "ea34272afba34d67a996e30a08e69b8ec08c98746668d12d186e8b56cbca6fbc",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8184,7 +8739,63 @@
       "sha256": "5dc38dc97eeee0f487779aee4fa809afbd4435a12ffbfdec945ad32f6163c42a",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/upload-bandwidth",
+      "checkpoint": "intent-p2",
+      "intent": "A 16 MiB upload is visible to the next submission within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "b014f1f254873762048603548d7f05b36d66b1e5ba44fb2e32ac84a60328a1cf",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/upload-bandwidth",
+      "checkpoint": "intent-p3",
+      "intent": "A 16 MiB upload is visible to the next submission within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "e49e28035ce58c76cab23ec988a5d51a198bd1b8b18a74eb4328092906f96a10",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/upload-bandwidth",
+      "checkpoint": "intent-p4",
+      "intent": "A 16 MiB upload is visible to the next submission within 100 ms",
+      "mode": "1280x1024",
+      "sha256": "e528ba73c70f3da05511725dfa03a930701334852a7ccb88d7387568a15d50f8",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -8218,7 +8829,25 @@
       "sha256": "80a00f95c04cb97e9caed709bd6312df3abab6a3ed20411ec01eedf2446f5f9a",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "performance/wait-no-spin",
+      "checkpoint": "intent",
+      "intent": "CPU time while waiting on a fence is at most 5% of the wait",
+      "mode": "1280x1024",
+      "sha256": "4d5b7de50f31891bb010dc6d0a329add0c9792cc0b502f71266ebc74a257ae7a",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -10904,7 +11533,25 @@
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/console-restored",
+      "checkpoint": "intent",
+      "intent": "Giving the display back to the kernel redraws its console on the GPU",
+      "mode": "1280x1024",
+      "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -10938,7 +11585,25 @@
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/fault-skip-flush",
+      "checkpoint": "end",
+      "intent": "A skipped present flush is detected and refused naming it",
+      "mode": "1280x1024",
+      "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -10972,7 +11637,25 @@
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/fault-skip-flush",
+      "checkpoint": "intent",
+      "intent": "A skipped present flush is detected and refused naming it",
+      "mode": "1280x1024",
+      "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11006,7 +11689,25 @@
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/fault-wrong-scanout",
+      "checkpoint": "end",
+      "intent": "A present of the wrong target is detected by the record",
+      "mode": "1280x1024",
+      "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11040,7 +11741,25 @@
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/fault-wrong-scanout",
+      "checkpoint": "intent",
+      "intent": "A present of the wrong target is detected by the record",
+      "mode": "1280x1024",
+      "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11074,7 +11793,25 @@
       "sha256": "252e46c765af75c9a319dd4712c0e6fa4e8949c35441e106a54457e6c6fa18e9",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/flip",
+      "checkpoint": "end",
+      "intent": "Two targets alternate on the scanout, each reading back exactly while presented",
+      "mode": "1280x1024",
+      "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11108,7 +11845,25 @@
       "sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/flip",
+      "checkpoint": "intent",
+      "intent": "Two targets alternate on the scanout, each reading back exactly while presented",
+      "mode": "1280x1024",
+      "sha256": "ffd84e06a6563cab230be631dfd37bd897aa5ad9c47928c5a87096cd077f726c",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11142,7 +11897,25 @@
       "sha256": "baf5daa27b70ada9650f468bf6480544ec4d39b9a96ee8e52a4281f4f073688c",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "present/mode-1280x800",
+      "checkpoint": "end",
+      "intent": "At the low mode a full-screen target presents and reads back exactly",
+      "mode": "1024x768",
+      "sha256": "7e9f7fa6d4f9e1162e814574a7369b89bc30d291f5a5c5b4a86ce4cc53a83358",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11176,7 +11949,25 @@
       "sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "present/mode-1280x800",
+      "checkpoint": "intent",
+      "intent": "At the low mode a full-screen target presents and reads back exactly",
+      "mode": "1280x1024",
+      "sha256": "cba9baee91dea5578d24b2568ffe28387919eaaf1b733afa93c990369c2f7cd8",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11210,7 +12001,25 @@
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "present/mode-2560x1600",
+      "checkpoint": "end",
+      "intent": "At the scale-2 mode a full-screen target presents and reads back exactly",
+      "mode": "2560x2048",
+      "sha256": "7c941ec268c14f5b1ecbde9be577305689e13f1f8d30c6399c8bd08d8db52252",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11244,7 +12053,101 @@
       "sha256": "6e43d723b552a09ca1a33eb5428d593f1d3f4283ce60457a2d465268a1b84490",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-2560x1600",
+      "checkpoint": "intent-p1",
+      "intent": "At the scale-2 mode a full-screen target presents and reads back exactly",
+      "mode": "1280x1024",
+      "sha256": "71b74fa3067f36a5bd3d12855a8c794cb0cf261458d0d39144b527a7460cd36e",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-2560x1600",
+      "checkpoint": "intent-p2",
+      "intent": "At the scale-2 mode a full-screen target presents and reads back exactly",
+      "mode": "1280x1024",
+      "sha256": "c3d1c4849d22d7c98595324b1244be1e7436eaaabc9706ee89b0831349c23452",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-2560x1600",
+      "checkpoint": "intent-p3",
+      "intent": "At the scale-2 mode a full-screen target presents and reads back exactly",
+      "mode": "1280x1024",
+      "sha256": "98b605f15c7300e4b344282126e866972b79ee168b5cf34166e606cdda0b64b0",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-2560x1600",
+      "checkpoint": "intent-p4",
+      "intent": "At the scale-2 mode a full-screen target presents and reads back exactly",
+      "mode": "1280x1024",
+      "sha256": "370c2afbc16de0bf6a7c25c42ca8a673b645cccf0e2ba80b9f22b4e9cc9c7bd7",
+      "suite": "gpu",
+      "targets": [
+        "gt710"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-2560x1600",
+      "checkpoint": "intent-p5",
+      "intent": "At the scale-2 mode a full-screen target presents and reads back exactly",
+      "mode": "1280x1024",
+      "sha256": "e2a401b739174e9520c7fe6e668751cc9a34e8a8a8bcd1274e16f0f631f78500",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11278,7 +12181,25 @@
       "sha256": "baf5daa27b70ada9650f468bf6480544ec4d39b9a96ee8e52a4281f4f073688c",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-change-content",
+      "checkpoint": "end",
+      "intent": "After a mode change the scanout reads back exactly as drawn, with no stale pixels",
+      "mode": "1024x768",
+      "sha256": "7e9f7fa6d4f9e1162e814574a7369b89bc30d291f5a5c5b4a86ce4cc53a83358",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11312,7 +12233,25 @@
       "sha256": "80d2217a6030c83381e1a31f02d75a297aafdc8a490b8f26b9a73673867f9931",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/mode-change-content",
+      "checkpoint": "intent",
+      "intent": "After a mode change the scanout reads back exactly as drawn, with no stale pixels",
+      "mode": "1280x1024",
+      "sha256": "cba9baee91dea5578d24b2568ffe28387919eaaf1b733afa93c990369c2f7cd8",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11346,7 +12285,25 @@
       "sha256": "97f998fcfb5181ccd030ffa04335824d5642fc1630b9bafe6e331d79198d83d1",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/ownership-stack",
+      "checkpoint": "intent",
+      "intent": "Four nested display owners restore in order, and a fifth is refused",
+      "mode": "1280x1024",
+      "sha256": "c730fce07d5734ec4874ac78626b5da090f2bc3a5da820d669562626b35d0a3a",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11380,7 +12337,25 @@
       "sha256": "10f22df834da503594c3a36c2345c5ee7380390c785ecd96f87b8e0795a2bf42",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/present-completion",
+      "checkpoint": "end",
+      "intent": "PRESENT's fence completes when the device has answered",
+      "mode": "1280x1024",
+      "sha256": "c765c253dd89b6594983e7b0b24106891b77b450469cf56e4823e686d30ba749",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11414,7 +12389,25 @@
       "sha256": "8c05f448182ce86a7fb0b0fc523a07fd6bf0c8299f7b4eefe11abf515467bb70",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/present-completion",
+      "checkpoint": "intent",
+      "intent": "PRESENT's fence completes when the device has answered",
+      "mode": "1280x1024",
+      "sha256": "190ad11d7e76d917257ffd180c35218b2c3da81441d68dcd1b3390bb618093a3",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11448,7 +12441,25 @@
       "sha256": "35710bc412a76f9beeaf6c0d86e97593c615cb631c1e6933c8a6f88c65b67fb4",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/present-owner-only",
+      "checkpoint": "end",
+      "intent": "PRESENT and SET_MODE are refused to every process but the display owner",
+      "mode": "1280x1024",
+      "sha256": "281c48e1b83455648dd1599e3cd1cebe09464d54e83484095baeb025b29b8978",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11482,7 +12493,25 @@
       "sha256": "62462fc73a4da28f2c368b289bed646af98c19538d7a73213e239f67c4075452",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/present-owner-only",
+      "checkpoint": "intent",
+      "intent": "PRESENT and SET_MODE are refused to every process but the display owner",
+      "mode": "1280x1024",
+      "sha256": "83011eb33251b2025f365404353253412570f32c7d7b2c74bd200ecdac2bdd2f",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11516,7 +12545,25 @@
       "sha256": "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/readback-presented",
+      "checkpoint": "end",
+      "intent": "The presented target read back on the scanout equals its drawing",
+      "mode": "1280x1024",
+      "sha256": "c536f3817522050909ba45ad090edfaaa825237594b9910ae911aa1b5c6d5d43",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11550,7 +12597,25 @@
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/readback-presented",
+      "checkpoint": "intent",
+      "intent": "The presented target read back on the scanout equals its drawing",
+      "mode": "1280x1024",
+      "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11584,7 +12649,25 @@
       "sha256": "6e8f84ceae805761b77be552370552f03ef4d88684cbb0b40943e95e49d41248",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/scanout-bind",
+      "checkpoint": "end",
+      "intent": "PRESENT binds the drawn target to the scanout, and the record names it",
+      "mode": "1280x1024",
+      "sha256": "c536f3817522050909ba45ad090edfaaa825237594b9910ae911aa1b5c6d5d43",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11618,7 +12701,25 @@
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/scanout-bind",
+      "checkpoint": "intent",
+      "intent": "PRESENT binds the drawn target to the scanout, and the record names it",
+      "mode": "1280x1024",
+      "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11652,7 +12753,25 @@
       "sha256": "76f12245a51c74fec4902b555fc2e9f49d240db65716724f2c410b83f87fd6d9",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/takeover-giveback",
+      "checkpoint": "end",
+      "intent": "Taking the display and giving it back presents the previous owner's target exactly",
+      "mode": "1024x768",
+      "sha256": "b870b4bd13fe1bf3933818ddc8d7155c23c82d1668a75ad692b91dc652cbab6a",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -11686,7 +12805,25 @@
       "sha256": "54e0fd39ae86f433a05e48d98784b9821368cfe7dc796202eef951615f0d20a0",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-365, operator delegation)",
+        "candidates": "731eae5262044c3959de692a139fa25d3fc75b28b65c741098669b921663e250",
+        "capture_commit": "788cae1c742f6140da1452b0b796c06ebdf21740",
+        "capture_run": "20261213T110527Z-metal",
+        "file": "approvals/approval-d474b632ef9b3c76ac00d058fb5b818e6ab1214b2adba406c54414be091a64d0.json",
+        "verdicts_file": "approvals/verdicts-8c0704a7d8c23dfb56a34a214d6dce15378b4fe07f33b33c343d174cb49dbb45.json"
+      },
+      "case": "present/takeover-giveback",
+      "checkpoint": "intent",
+      "intent": "Taking the display and giving it back presents the previous owner's target exactly",
+      "mode": "1280x1024",
+      "sha256": "082be1d6d822ef88b8fceb5bf84c2df75318383049b62af80d5926b73a470dd1",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -15346,7 +16483,25 @@
       "sha256": "a3e0ebe1c0fef0386156335e3d5ae366dd978aabc812a4ad80bbbc1a558295b2",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "readback/owner-only",
+      "checkpoint": "end",
+      "intent": "A live non-owner gets EPERM for scanout readback and the restored parent can read back",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },
@@ -15380,7 +16535,25 @@
       "sha256": "55aad562de9e34c270212c9345366e4fdc228b29cb683455e22c9653cde1bbde",
       "suite": "gpu",
       "targets": [
-        "arm64",
+        "arm64"
+      ]
+    },
+    {
+      "approval": {
+        "by": "coordinator (DEV-364, operator delegation)",
+        "candidates": "0ecd978b4d372887c2eb1518afb19e6b1293a414f697be30cbbb3b1bd25ba787",
+        "capture_commit": "fc84b0b974834451c085972388471aaeb0c5db95",
+        "capture_run": "20261213T072648Z-metal",
+        "file": "approvals/approval-0a11ef048e85ec65205b308a38ae96b1c38f906dc2cc4ad7b158ad454c4f92e0.json",
+        "verdicts_file": "approvals/verdicts-e12b3d7c3e7e5a383f7672866b146daa09a8cc6241adbf67a9b7a00fe134cfa0.json"
+      },
+      "case": "readback/owner-only",
+      "checkpoint": "intent",
+      "intent": "A live non-owner gets EPERM for scanout readback and the restored parent can read back",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu",
+      "targets": [
         "gt710"
       ]
     },

@@ -312,7 +312,8 @@ fn main(){
         class Handler:
             def __init__(self, route, data, length=None):
                 self.path = route; self.rfile = io.BytesIO(data); self.code = None
-                self.connection = type('Connection', (), {'settimeout': lambda *_: None})()
+                self.connection = type('Connection', (), {'settimeout': lambda *_: None,
+                                                            'shutdown': lambda *_: None})()
                 self.headers = {'Content-Length': str(len(data) if length is None else length),
                                 'X-Content-SHA256': hashlib.sha256(data).hexdigest()}
             def send_error(self, code, *_): self.code = code

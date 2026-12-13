@@ -46,6 +46,7 @@ class ExportTest(ApproveTest):
                 connection = None
                 def __init__(self): self.connection = self; self.code = None
                 def settimeout(self, value): pass
+                def shutdown(self, direction): pass
                 def send_error(self, code, *args): self.code = code
                 def send_response(self, code): self.code = code
                 def send_header(self, *args): pass

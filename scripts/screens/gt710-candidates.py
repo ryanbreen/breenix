@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the R240 GPU picture steps with approved ARM64 pixels (Pillow required).
+"""Compare R240 GPU checkpoints with approved ARM64 pixels (Pillow required).
 
 Use a retained metal-run boot directory and one or more retained PNG manifests
 or their parent directories. Output boxes are half-open in top-left screen
@@ -35,8 +35,11 @@ def difference_mask(candidate, reference):
     for image in (candidate, reference):
         draw.rectangle((0, 0, image.width - 1, image.height - 1), fill=255)
     overlap = (0, 0, min(candidate.width, reference.width), min(candidate.height, reference.height))
-    red, green, blue = ImageChops.difference(candidate.crop(overlap), reference.crop(overlap)).split()
+    native, arm = candidate.crop(overlap), reference.crop(overlap)
+    red, green, blue = ImageChops.difference(native.convert('RGB'), arm.convert('RGB')).split()
     changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point([0] + [255] * 255)
+    if arm.mode == 'RGBA':
+        changed = ImageChops.lighter(changed, ImageChops.invert(arm.getchannel('A')))
     mask.paste(changed, (0, 0))
     return mask
 
@@ -126,12 +129,9 @@ def load_reference(path, width, height, digest):
         return image.copy()
 
 
-def project_intent_page(reference, mode, number, cells):
-    pages = INTENT['plans'](reference.size, mode, cells)
-    if not 1 <= number <= len(pages) or len(pages) == 1 or pages[number - 1]['scale'] != 1:
-        raise ValueError('expected a lossless native intent page')
-    page = pages[number - 1]
-    image = Image.new('RGB', mode, (90, 90, 90))
+def render_intent_page(reference, mode, page):
+    reference = reference.convert('RGBA')
+    image = Image.new('RGBA', mode, (90, 90, 90, 255))
     draw = ImageDraw.Draw(image)
     for y in range(0, image.height, 16):
         for x in range(0, image.width, 16):
@@ -143,6 +143,34 @@ def project_intent_page(reference, mode, number, cells):
     for (x, y, _, _), (sx, sy, width, height) in page['tiles']:
         image.paste(reference.crop((sx, sy, sx + width, sy + height)), (x, y))
     return image
+
+
+def arm64_reference(approved, paths, suite, case, checkpoint):
+    entry = approved[('arm64', suite, case, checkpoint)]
+    mode, digest = entry['mode'], entry['sha256']
+    path = paths[(suite, case, checkpoint, mode, digest)]
+    pixels = load_reference(path, *map(int, mode.split('x')), digest)
+    return pixels, dict(arm64_png=str(path), arm64_mode=mode, arm64_sha256=digest,
+                        arm64_checkpoint=checkpoint)
+
+
+def folded_reference(approved, paths, intent, mode, number):
+    suite, case = intent['suite'], intent['case']
+    source = Image.new('RGB', intent['size'])
+    arm_pages = INTENT['row_plans'](intent)
+    evidence = []
+    for i, page in enumerate(arm_pages, start=1):
+        checkpoint = 'intent' if len(arm_pages) == 1 else f'intent-p{i}'
+        pixels, row = arm64_reference(approved, paths, suite, case, checkpoint)
+        if pixels.size != intent['mode'] or page['scale'] != 1:
+            raise ValueError(f'cannot recover the approved ARM64 source for {case}')
+        for (x, y, width, height), (sx, sy, _, _) in page['tiles']:
+            source.paste(pixels.crop((x, y, x + width, y + height)), (sx, sy))
+        evidence.append(row)
+    plans = INTENT['runtime_plans'](intent, INTENT['R240_GPU_MODES'], 1)
+    if 'x'.join(map(str, mode)) != INTENT['R240_GPU_MODE'] or not 1 <= number <= len(plans):
+        raise ValueError(f'checkpoint is outside the native intent layout for {case}')
+    return render_intent_page(source, mode, plans[number - 1]), evidence
 
 
 def picture_serial(serial, selected, record_pattern):
@@ -175,7 +203,7 @@ def read_pictures(boot, serial, selected, scorer, exporter):
         return exporter['metal_records'](view, None), outside
 
 
-def write_manifest(boot, sources, output):
+def write_manifest(boot, sources, output, all_gpu=False):
     scorer = runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))
     exporter = runpy.run_path(str(ROOT / 'tools/screen-gallery/export.py'))
     serial = (boot / 'serial.txt').read_text()
@@ -194,8 +222,13 @@ def write_manifest(boot, sources, output):
         raise ValueError('expected screen-proof mode')
     table = json.loads((ROOT / 'docs/suites/frames/screens.json').read_text())
     approved, absent = scorer['table_index'](table)
-    steps = [json.loads((ROOT / f'docs/gui/gt710-step-8-{number}.json').read_text()) for number in range(2, 6)]
-    selected = {case for step in steps for case in step['cases']}
+    if all_gpu:
+        manifest = json.loads((ROOT / 'docs/suites/gpu.json').read_text())
+        selected = {f"{category['id']}/{case['id']}" for category in manifest['categories']
+                    for case in category['cases']}
+    else:
+        steps = [json.loads((ROOT / f'docs/gui/gt710-step-8-{number}.json').read_text()) for number in range(2, 6)]
+        selected = {case for step in steps for case in step['cases']}
     (records, pictures, (boot_id, commit)), outside = read_pictures(boot, serial, selected, scorer, exporter)
     verdicts = {}
     for line in serial.splitlines():
@@ -211,6 +244,14 @@ def write_manifest(boot, sources, output):
                      if target == 'gt710' and suite == 'gpu' and case in selected and checkpoint == 'end'}
     if expected_ends - observed:
         raise ValueError(f'missing GPU step end checkpoints: {sorted(expected_ends - observed)}')
+    if all_gpu:
+        folds = INTENT['r240_gpu_folds']()
+        expected_intents = {('gpu', case, page) for case, pages in folds.items() for page in pages}
+        expected_intents |= {(suite, case, checkpoint) for target, suite, case, checkpoint in approved
+                             if target == 'gt710' and suite == 'gpu' and case not in folds
+                             and checkpoint.startswith('intent')}
+        if expected_intents - observed:
+            raise ValueError(f'missing GPU intent checkpoints: {sorted(expected_intents - observed)}')
 
     paths = reference_paths(sources)
     intents = {(row['suite'], row['case']): row for row in INTENT['inventory']()}
@@ -227,35 +268,29 @@ def write_manifest(boot, sources, output):
         if existing and (existing['mode'], existing['sha256']) == (mode, digest):
             matched += 1
             continue
-        arm_checkpoint = checkpoint
         page = re.fullmatch(r'intent-p([1-9][0-9]*)', checkpoint)
-        if page and ('arm64', *key) not in approved:
-            arm_checkpoint = 'intent'
-        arm = approved[('arm64', suite, case, arm_checkpoint)]
-        arm_mode, arm_digest = arm['mode'], arm['sha256']
-        arm_path = paths[(suite, case, arm_checkpoint, arm_mode, arm_digest)]
-        reference = load_reference(arm_path, *map(int, arm_mode.split('x')), arm_digest)
         width, height = map(int, mode.split('x'))
         candidate = Image.frombytes('RGB', (width, height), pictures[digest][2], 'raw', 'BGRX')
         prefix = output / f'{len(rows):05d}'
         candidate_path = prefix.with_suffix('.png')
         candidate.save(candidate_path)
-        projected = None
-        if arm_checkpoint != checkpoint:
-            intent = intents[(suite, case)]
-            if reference.size != intent['size']:
-                raise ValueError(f'approved ARM64 intent is not a full-size source: {key}')
-            reference = project_intent_page(reference, (width, height), int(page[1]), INTENT['cells'](intent))
-            projected = str(prefix.with_suffix('.arm64-page.png'))
+        if page and case in INTENT['r240_gpu_folds']():
+            reference, sources = folded_reference(approved, paths, intents[(suite, case)],
+                                                  (width, height), int(page[1]))
+            arm = next((row for row in sources if row['arm64_checkpoint'] == checkpoint), sources[0])
+            projected = prefix.with_suffix('.arm64-page.png')
             reference.save(projected)
+        else:
+            reference, arm = arm64_reference(approved, paths, suite, case, checkpoint)
+            projected, sources = None, None
         comparison = compare(candidate, reference, prefix)
         if projected:
-            comparison['projected_arm64_page_png'] = projected
+            comparison['projected_arm64_page_png'] = str(projected)
+            comparison['arm64_source_pages'] = sources
         rows.append(dict(suite=suite, case=case, checkpoint=checkpoint, boot_id=boot_id,
                          mode=mode, width=width, height=height, sha256=digest,
                          candidate_png=str(candidate_path), case_verdict=verdicts[case],
-                         arm64_png=str(arm_path), arm64_mode=arm_mode, arm64_sha256=arm_digest,
-                         arm64_checkpoint=arm_checkpoint, comparison=comparison))
+                         comparison=comparison, **arm))
     if not rows and not matched:
         raise ValueError('GPU step capture contains no checkpoints')
     manifest = dict(version=1, boot_id=boot_id, commit=commit,
@@ -273,9 +308,10 @@ def main():
     parser.add_argument('boot', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('arm64_manifests', type=Path, nargs='+')
+    parser.add_argument('--all-gpu', action='store_true', help='include every GPU checkpoint')
     args = parser.parse_args()
     try:
-        manifest = write_manifest(args.boot, args.arm64_manifests, args.output.resolve())
+        manifest = write_manifest(args.boot, args.arm64_manifests, args.output.resolve(), args.all_gpu)
     except (OSError, KeyError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
     print(f"{manifest['boot_id']}: {len(manifest['rows'])} candidates, "

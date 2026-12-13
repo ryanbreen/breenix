@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import socket
 import sys
 import tempfile
 import unittest
@@ -23,11 +24,15 @@ class Handler:
         self.headers = {'Content-Length': str(len(body)),
                         'X-Content-SHA256': sha or hashlib.sha256(body).hexdigest()}
         self.code = None
+        self.half_closed = False
     def settimeout(self, value): pass
     def send_error(self, code, *args): self.code = code
     def send_response(self, code): self.code = code
     def send_header(self, *args): pass
     def end_headers(self): pass
+    def shutdown(self, direction):
+        assert direction == socket.SHUT_WR
+        self.half_closed = True
 
 
 def anchor(prefix, body):
@@ -59,6 +64,8 @@ class FinalUpload(unittest.TestCase):
                 self.assertEqual(handler.code, 200,
                                  'bookkeeping delayed the HTTP acceptance')
                 self.assertTrue(handler.close_connection)
+                self.assertTrue(handler.half_closed,
+                                'bookkeeping delayed the FIN the guest needs')
                 self.assertEqual((boot / 'gt710-final.rle').read_bytes(), body)
                 self.assertEqual(events, ['sync'])
                 real_write(path, value)
