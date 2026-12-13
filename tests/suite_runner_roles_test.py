@@ -251,8 +251,11 @@ class RunnerRoles(unittest.TestCase):
         self.assert_ordered(
             runner, 'emit(&start_record(self.id, total, &suffix, &pace_suffix, proof));',
             'for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }',
-            'screen::upload_pending(self.id, &name);', 'intent::show(self.id, &name, picture, intent_pace_ms);',
-            'screen::upload_pending(self.id, &name);', 'if screen.gui { let _ = crate::suite_stage::redraw(); }',
+            'screen::upload_pending(&mut screen_upload, self.id, &name);',
+            '''intent::show(self.id, &name, picture, intent_pace_ms, || {
+                        screen::upload_pending(&mut screen_upload, self.id, &name);
+                    });''',
+            'if screen.gui { let _ = crate::suite_stage::redraw(); }',
         )
 
         self.assertIn('#[path = "suite_run_case.rs"]\nmod case_run;\nuse case_run::run_case;', source)

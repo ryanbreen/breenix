@@ -98,7 +98,6 @@ mod screen_upload {
     }
 }
 mod screen {
-    use super::Mutex;
     fn pending_path()->std::path::PathBuf { std::env::var("PENDING").unwrap().into() }
     fn crc_pending_path()->std::path::PathBuf { pending_path().with_extension("crc") }
     fn flush_crc(_: &std::path::Path, _: &str, _: &str,
@@ -107,13 +106,14 @@ mod screen {
     // SETUP
 }
 #[test] fn screen_setup_obeys_runtime_envelope_and_whole_record_preflight() {
-    screen::upload_pending("gpu","performance/coverage-throughput");
+    let mut upload = None;
+    screen::upload_pending(&mut upload,"gpu","performance/coverage-throughput");
     assert_eq!(SENT.load(Ordering::Relaxed),34);
     let budget=native_evidence_budget().unwrap();
     budget.reserve(budget.limit()-(68<<20)-(1<<20)).unwrap();
-    screen::upload_pending("gpu","performance/present-rate-2560");
+    screen::upload_pending(&mut upload,"gpu","performance/present-rate-2560");
     INVALID.store(true,Ordering::Relaxed);
-    screen::upload_pending("gpu","performance/present-rate-2560");
+    screen::upload_pending(&mut upload,"gpu","performance/present-rate-2560");
     assert_eq!(ROUND.load(Ordering::Relaxed),2,"bad budget must not reach flush");
     assert_eq!(*LINES.lock().unwrap(),["SCREEN_UPLOAD gpu performance/present-rate-2560 refused=evidence-modes"]);
 }
