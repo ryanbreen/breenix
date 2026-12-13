@@ -187,7 +187,7 @@ class CargoPort(unittest.TestCase):
         kd = ROOT / 'userspace/programs/target/kd'
         target = f'{arch}-breenix-hosted'
         if arch == 'x86_64':
-            messages = self.x1_path('CARGO_MESSAGES', arch, 'bootstrap-x86-inventory.cargo.jsonl')
+            messages = self.x1_path('CARGO_MESSAGES', arch)
             sysroot = self.x1_path('SYSROOT', arch, 'stage1')
             libc = Path(os.environ.get('BREENIX_X1_LIBC_X86_64',
                                        os.environ.get('BREENIX_X1_LIBC', kd / 'libc.so')))
@@ -201,6 +201,12 @@ class CargoPort(unittest.TestCase):
             machine = 'AArch64'
         require_paths(self, libc, messages, sysroot)
         record = json.loads(inventory.read_text())
+        # The x86-64 inventory records the original gaps. Its G3 receipt pins
+        # the rebuilt inputs used to prove closure against the installed headers.
+        receipts = ({crate['crate']: crate for crate in record['g3_closure']['crates']}
+                    if arch == 'x86_64' else None)
+        if receipts is not None:
+            self.assertCountEqual(receipts, [crate['name'] for crate in record['crates']])
         nm = os.environ.get('LLVM_NM', 'llvm-nm')
         readelf = os.environ.get('LLVM_READELF', 'llvm-readelf')
 
@@ -240,17 +246,18 @@ class CargoPort(unittest.TestCase):
         archives = {}
         for crate in record['crates']:
             name = crate['name']
-            self.assertEqual(crate['exit_status'], 0, name)
+            receipt = receipts[name] if receipts is not None else crate
+            self.assertEqual(receipt['exit_status'], 0, name)
+            pins = (receipt['archives'] if receipts is not None else
+                    {archive['name']: archive['sha256'] for archive in receipt['archives']})
             package = f"{name}@{crate['version']}"
             paths = (list(build_dirs[package].rglob('*.a')) if package in build_dirs
                      else [rust_archives[name.replace('-', '_')]])
-            self.assertCountEqual([path.name for path in paths],
-                                  [archive['name'] for archive in crate['archives']])
-            receipts = {archive['name']: archive for archive in crate['archives']}
+            self.assertCountEqual([path.name for path in paths], pins)
             for path in paths:
                 with path.open('rb') as stream:
                     self.assertEqual(hashlib.file_digest(stream, 'sha256').hexdigest(),
-                                     receipts[path.name]['sha256'], path.name)
+                                     pins[path.name], path.name)
             archives[name] = paths
 
         rlibs = sorted((sysroot / 'lib/rustlib' / target / 'lib').glob('*.rlib'))

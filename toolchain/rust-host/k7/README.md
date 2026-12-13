@@ -151,7 +151,9 @@ build `userspace/programs/build.sh --arch x86_64 --kd-libc` and run
 `tests.cargo_port_test.CargoPort.test_x1_c_dependencies_resolve_in_libc`.
 Set `BREENIX_X1_LIBC` if using a separate output directory. The check reads the
 retained archives, the hosted sysroot and the rebuilt library's dynamic
-symbols. The logging calls use Breenix's timestamped kernel log via
+symbols. For x86-64, set the messages and build directory to the G3 rebuild.
+Its archive digests are under `g3_closure` in the X1 inventory. The logging
+calls use Breenix's timestamped kernel log via
 `/dev/kmsg`, subject to its existing access controls. `LOG_CONS` allows a
 console write when the log device cannot accept the message.
 
