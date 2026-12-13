@@ -16,6 +16,7 @@ STAGES = ROOT / "target/host-checks/toolchain-port"
 SETUP = "nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests"
 CACHE = Path.home() / "Library/Caches/breenix-e25"
 INSTALLED = Path.home() / ".local/share/breenix/toolchain"
+PINNED_INPUTS = INSTALLED.with_name("pinned-inputs")
 MAC = "aarch64-apple-darwin"
 ARCHES = ("x86_64", "aarch64")
 
@@ -85,10 +86,13 @@ def stage_python():
 
 
 def stage_k6():
+    from host_fixtures import retain_k6
+
     env = {}
     for arch, suffix, name in (("x86_64", "fixture", "BREENIX_K6_FIXTURE"),
                                ("aarch64", "aarch64", "BREENIX_K6_AARCH64_FIXTURE")):
         fixture = path_input(name, CACHE / "k6" / suffix)
+        fixture = retain_k6(arch, fixture, STAGES / "k6" / arch)
         run(sys.executable, ROOT / "scripts/rust-host/check-k6-fixture.py", "--arch", arch,
             **{name: fixture})
         env[name] = fixture
@@ -436,7 +440,9 @@ def publish_stage(name, action, commit):
     Path(output_file.name).replace(manifest)
 
 
-def stage_all(assemble_k7, llvm_tools, build_libc):
+def stage_all(assemble_k7, llvm_tools, build_libc, stages=()):
+    from host_fixtures import stage_interop, stage_linker_parity, stage_reference_clang
+
     commit = head()
     build_dir = STAGES / "builds" / commit
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -454,7 +460,14 @@ def stage_all(assemble_k7, llvm_tools, build_libc):
         "bundles": lambda: stage_bundles(build_dir, llvm_tools, build_libc),
         "link-probes": stage_link_probes,
         "selfhost": lambda: stage_selfhost(build_dir),
+        "reference-clang": stage_reference_clang,
+        "rust-interop": lambda: stage_interop(build_dir),
+        "linker-parity": lambda: stage_linker_parity(build_dir, load_stage("reference-clang"), load_stage("k6")),
     }
+    if unknown := set(stages) - actions.keys():
+        raise ValueError(f"unknown stages: {', '.join(sorted(unknown))}")
+    if stages:
+        actions = {name: actions[name] for name in stages}
     failures = 0
     for name, action in actions.items():
         print(f"Staging {name}", flush=True)
