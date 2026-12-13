@@ -41,6 +41,7 @@ use super::crc32c;
 use super::format::{BLOCK_SIZE, Inode, Time};
 use crate::block::BlockDevice;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 pub const ENTRY_MAGIC: [u8; 8] = *b"BFSJENT1";
 pub const HEADER_BYTES: usize = 72;
@@ -479,20 +480,31 @@ impl JournalState {
     /// data it names was written. One flush follows both (design 3.4: a
     /// record whose data did not persist fails its CRC and ends the prefix);
     /// `DATA_FLUSH` adds the published fallback's flush between them.
-    pub fn write(device: &dyn BlockDevice, slot: &Slot, entry: &[u8], runs: &[u8]) -> Result<Written, commit::Error> {
+    ///
+    /// `flushes` counts each device flush here that returned success: the
+    /// mount's journal flush counter (DEV-363(3a)), which the buffer
+    /// cache's counters cannot see.
+    pub fn write(device: &dyn BlockDevice, slot: &Slot, entry: &[u8], runs: &[u8], flushes: &AtomicU64)
+        -> Result<Written, commit::Error>
+    {
         if entry.len() + runs.len() != slot.blocks as usize * BLOCK_SIZE || entry.len() % BLOCK_SIZE != 0 {
             return Err(commit::Error::EIO);
         }
+        let flush = || {
+            device.flush().map_err(commit::Error::BlockRead)?;
+            flushes.fetch_add(1, Ordering::Relaxed);
+            Ok::<(), commit::Error>(())
+        };
         if !runs.is_empty() {
             runs::note(&runs::ENTRIES, 1);
             runs::note(&runs::BLOCKS, (runs.len() / BLOCK_SIZE) as u64);
             commit::write_run(device, slot.at + (entry.len() / BLOCK_SIZE) as u64, runs)?;
             if DATA_FLUSH {
-                device.flush().map_err(commit::Error::BlockRead)?;
+                flush()?;
             }
         }
         commit::write_run(device, slot.at, entry)?;
-        device.flush().map_err(commit::Error::BlockRead)?;
+        flush()?;
         Ok(Written { seq: slot.seq })
     }
     /// End a slot's write: the next entry may start. On success the records
