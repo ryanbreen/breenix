@@ -109,7 +109,9 @@ pub(super) fn configured(suite: &str) -> bool {
 pub(super) fn pace_ms() -> u64 {
     ["/proc/breenix/pace", "/etc/breenix/pace"].iter()
         .filter_map(|path| std::fs::read_to_string(path).ok())
-        .find_map(|s| s.trim().parse::<u32>().ok()).map_or(1000, u64::from)
+        .find_map(|s| s.trim().parse::<u32>().ok()).map(u64::from)
+        .unwrap_or_else(|| MANIFEST.lines().find_map(|line| line.strip_prefix("# hold-ms "))
+            .and_then(|ms| ms.parse().ok()).expect("intent hold in inventory"))
 }
 
 pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u64, layout: Layout)
@@ -141,21 +143,35 @@ pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u6
     }
     let mut streams = vec![stream];
     let steps = abi::draw::steps(abi::pipeline::NEAREST_SCALED).ok_or("intent-pipeline")?;
+    let capacity = abi::limits::WORK / steps;
+    let mut remaining = capacity;
+    let mut batch = Vec::new();
+    let push_batch = |streams: &mut Vec<Vec<u32>>, batch: &mut Vec<abi::draw::Instance>| {
+        let mut stream = Vec::new();
+        encode::begin(&mut stream, target);
+        abi::draw::encode(&mut stream, abi::pipeline::NEAREST_SCALED, 0, texture, 0, 0, batch);
+        streams.push(stream);
+        batch.clear();
+    };
     for (dst, src) in samples(source, layout) {
         let mut params = [0; 16];
         for (slot, value) in params.iter_mut().zip(dst.iter().chain(&src)) { *slot = *value; }
         let [x, y, w, h] = dst;
-        let rows = (abi::limits::WORK / steps / u64::from(w)).max(1) as u32;
+        let rows = (capacity / u64::from(w)) as u32;
         for offset in (0..h).step_by(rows as usize) {
-            let mut strip = Vec::new();
-            encode::begin(&mut strip, target);
+            let height = rows.min(h - offset);
+            let pixels = u64::from(w) * u64::from(height);
+            if pixels > remaining {
+                push_batch(&mut streams, &mut batch);
+                remaining = capacity;
+            }
             // Clip only the draw rectangle; the source mapping stays the whole tile's.
-            abi::draw::encode(&mut strip, abi::pipeline::NEAREST_SCALED, 0, texture, 0, 0,
-                &[abi::draw::Instance { rect: [x as i32, (y + offset) as i32,
-                    (x + w) as i32, (y + (offset + rows).min(h)) as i32], params }]);
-            streams.push(strip);
+            batch.push(abi::draw::Instance { rect: [x as i32, (y + offset) as i32,
+                (x + w) as i32, (y + offset + height) as i32], params });
+            remaining -= pixels;
         }
     }
+    if !batch.is_empty() { push_batch(&mut streams, &mut batch); }
     Ok(streams)
 }
 
@@ -193,7 +209,8 @@ impl Frame {
         Ok(())
     }
 
-    fn snapshot(&self, suite: &str, case: &str, checkpoint: &str, mode: abi::Mode) -> Result<([u8; 32], abi::Mode, abi::Mode), &'static str> {
+    fn snapshot(&self, suite: &str, case: &str, checkpoint: &str, mode: abi::Mode,
+        visible_since: &mut Option<i128>) -> Result<([u8; 32], abi::Mode, abi::Mode), &'static str> {
         // Records name device IDs, not userspace handles. Resolve this target's
         // identity through its readback before comparing the latched binding.
         let mut probe = [0; 4];
@@ -218,6 +235,12 @@ impl Frame {
         for at in [abi::record::CONTEXT, abi::record::RESOURCE, abi::record::GENERATION] {
             if record[at..at+8] != expected[at..at+8] { return Err("intent-binding"); }
         }
+        let observed = super::monotonic_ns();
+        // CRC collection starts with the latched binding pinned. Its elapsed
+        // time uses truncated microsecond readings, so credit one us less.
+        let crc_us = crc.as_deref().and_then(|bytes| abi::screen_crc::Record::decode(bytes).ok())
+            .map_or(0, |record| record.elapsed_us.saturating_sub(1));
+        *visible_since = observed.map(|ns| ns - i128::from(crc_us) * 1_000);
         let hash = super::screen::canonical_hash(&mut pixels, mode)?;
         super::screen::capture(suite, case, checkpoint, mode, hash, &pixels)?;
         if let Some(bytes) = crc { super::screen::intent_crc(bytes)?; }
@@ -225,10 +248,10 @@ impl Frame {
     }
 }
 
-pub(super) fn hold_page<E>(pace: u64, upload: impl FnOnce(), now: impl Fn() -> Option<i128>,
+pub(super) fn hold_page<E>(pace: u64, visible_since: Option<i128>, upload: impl FnOnce(), now: impl Fn() -> Option<i128>,
     wait: impl FnOnce(u64) -> Result<(), E>) -> Result<(), E>
 {
-    let started = now();
+    let started = visible_since.or_else(&now);
     upload();
     let elapsed_ns = started.zip(now()).map_or(0, |(start, end)| (end - start).max(0));
     // Round elapsed time down so the whole hold still meets the configured pace.
@@ -250,9 +273,11 @@ pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: 
         for (i, plan) in plans.into_iter().enumerate() {
             let checkpoint = if count == 1 { "intent".into() } else { std::format!("intent-p{}", i+1) };
             let mut frame = Frame::new();
-            let captured = frame.present(image.clone(), mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
+            let mut visible_since = None;
+            let captured = frame.present(image.clone(), mode, plan)
+                .and_then(|()| frame.snapshot(suite, case, &checkpoint, mode, &mut visible_since));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
-            if hold_page(pace, &mut upload, super::monotonic_ns, time::sleep_ms).is_err() {
+            if hold_page(pace, visible_since, &mut upload, super::monotonic_ns, time::sleep_ms).is_err() {
                 super::emit(&std::format!("SUITE {suite} ERROR intent hold failed for {case} {checkpoint}"));
             }
         }

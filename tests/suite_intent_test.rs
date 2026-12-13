@@ -2,13 +2,13 @@ use super::intent::{layout, samples};
 use crate::gpu::abi::{self, stream::{self, Resolver, SourceInfo, TargetInfo}};
 
 #[test]
-fn intent_upload_fills_the_existing_hold_before_the_next_page() {
+fn intent_capture_and_upload_fill_the_existing_hold_before_the_next_page() {
     use std::cell::Cell;
 
-    for (upload_ns, expected_wait) in [(425_250_000, 575), (1_250_000_000, 0)] {
-        let elapsed = Cell::new(0);
+    for (upload_ns, expected_wait) in [(425_250_000, 375), (1_250_000_000, 0)] {
+        let elapsed = Cell::new(200_000_000);
         let waited = Cell::new(0);
-        super::intent::hold_page(1000,
+        super::intent::hold_page(1000, Some(0),
             || elapsed.set(elapsed.get() + upload_ns),
             || Some(elapsed.get()),
             |ms| {
@@ -22,7 +22,7 @@ fn intent_upload_fills_the_existing_hold_before_the_next_page() {
     }
 
     let uploaded = Cell::new(false);
-    super::intent::hold_page(1000, || uploaded.set(true), || None, |ms| {
+    super::intent::hold_page(1000, None, || uploaded.set(true), || None, |ms| {
         assert!(uploaded.get());
         assert_eq!(ms, 1000);
         Ok::<(), ()>(())
@@ -57,6 +57,21 @@ impl Resolver for IntentResources {
     }
     fn buffer_size(&self, _: u64) -> Option<u64> { None }
     fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { unreachable!() }
+}
+
+#[test]
+fn folded_intent_batches_small_tiles_within_the_work_limit() {
+    let resources = IntentResources { picture: [2560, 2048], mode: [1280, 1024] };
+    let plans = layout(resources.picture, resources.mode, &[]).unwrap();
+    let page = plans.into_iter().next().unwrap();
+    let area = page.picture[2..].iter().map(|&side| u64::from(side)).product::<u64>();
+    let streams = super::intent::streams(resources.picture, resources.mode, 1, 2, page).unwrap();
+    let pixels_per_stream = abi::limits::WORK / abi::draw::steps(abi::pipeline::NEAREST_SCALED).unwrap();
+    // One backdrop and the minimum number of streams for this page's uniform tiles.
+    assert_eq!(streams.len() as u64, 1 + area.div_ceil(pixels_per_stream));
+    for words in streams {
+        stream::validate(&words[..], &resources).unwrap();
+    }
 }
 
 #[test]
