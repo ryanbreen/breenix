@@ -11,7 +11,11 @@ pub fn run() {
         log::warn!("[fence-fault] FAIL: no fence was set");
         return;
     };
-    let Some(raw) = super::discovered().into_iter().find(|device| device.hardware_disk() == Some(disk)) else {
+    let Ok(devices) = super::discovered() else {
+        log::warn!("[fence-fault] FAIL: no memory to list the attached disks");
+        return;
+    };
+    let Some(raw) = devices.into_iter().find(|device| device.hardware_disk() == Some(disk)) else {
         log::warn!("[fence-fault] FAIL: the fenced disk is not attached");
         return;
     };

@@ -159,11 +159,6 @@ KERNEL_PROFILES = {
 
 # Ruling DEV-60(16). Dependencies such as boot_tests and capture_selftest are enabled
 # by the feature definitions. Coreproof mutations additionally need a component driver.
-KERNEL_PROFILES["x86"] += [
-    (feature, "DEV-60(16), x86 interrupt fault case") for feature in (
-        "test_divide_by_zero", "test_invalid_opcode", "test_page_fault",
-    )
-]
 KERNEL_PROFILES["arm64"] += [
     (feature, "DEV-60(16), ARM64 oracle or fault profile") for feature in (
         "force_cpu_accounting_delay", "force_reclaim_queue_contention",

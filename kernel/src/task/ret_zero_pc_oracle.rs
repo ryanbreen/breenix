@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
         feature = "lr_poison_oracle"
     )
 ))]
-use super::scheduler::Scheduler;
+use super::scheduler::Dispatch;
 #[cfg(all(target_arch = "aarch64", feature = "ret_zero_pc_oracle_exec"))]
 use super::thread::Thread;
 #[cfg(all(
@@ -244,7 +244,7 @@ static EL0_INJECTED_PC: AtomicU64 = AtomicU64::new(0);
 static EL0_VICTIM_TID: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(target_arch = "aarch64", feature = "ret_zero_pc_oracle"))]
-pub(crate) fn inject_ret_zero_pc_if_armed(sched: &mut crate::task::scheduler::Dispatch, thread_id: u64) {
+pub(crate) fn inject_ret_zero_pc_if_armed(sched: &mut Dispatch, thread_id: u64) {
     let mut line = crate::serial_line::Line::new();
     let victim_tid = RET_VICTIM_TID.load(Ordering::Acquire);
     if victim_tid == 0 || thread_id != victim_tid {
@@ -274,7 +274,7 @@ pub(crate) fn inject_ret_zero_pc_if_armed(sched: &mut crate::task::scheduler::Di
 }
 
 #[cfg(all(target_arch = "aarch64", feature = "ret_stack_pc_oracle"))]
-pub(crate) fn inject_ret_stack_pc_if_armed(sched: &mut crate::task::scheduler::Dispatch, thread_id: u64) {
+pub(crate) fn inject_ret_stack_pc_if_armed(sched: &mut Dispatch, thread_id: u64) {
     let mut line = crate::serial_line::Line::new();
     let victim_tid = STACK_VICTIM_TID.load(Ordering::Acquire);
     if victim_tid == 0 || thread_id != victim_tid {
@@ -1654,7 +1654,7 @@ fn arm_lr_poison_oracle() {
 #[cfg(all(target_arch = "aarch64", feature = "lr_poison_oracle"))]
 pub(crate) fn inject_saved_lr_if_armed(
     #[cfg_attr(feature = "resume_pc_oracle_disarm", allow(unused_variables))]
-    sched: &mut Scheduler,
+    sched: &mut Dispatch,
     thread_id: u64,
 ) {
     if LR_LIVE.load(Ordering::Acquire) != 1 {
