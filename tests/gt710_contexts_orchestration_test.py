@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
 from gt710_contexts_report_test import triangle, V1, V2, STEPS, API, fixture as scorer_fixture, capture
+from fixtures.libtest_evidence import run_with_evidence
 
 
 class ContextsOrchestration(unittest.TestCase):
@@ -56,7 +57,7 @@ class ContextsOrchestration(unittest.TestCase):
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
                                       str(path / 'contexts.rs'), '-o', str(path / 'contexts')], check=True)
-            result = subprocess.run([str(path / 'contexts'), 'context_', '--nocapture'], capture_output=True, text=True)
+            result = run_with_evidence(path / 'contexts', 'context_')
             if result.returncode:
                 print(result.stdout, result.stderr)
             result.check_returncode()

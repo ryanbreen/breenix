@@ -14,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+from fixtures.libtest_evidence import run_with_evidence
 
 
 class TrapAckCapture(unittest.TestCase):
@@ -48,7 +49,7 @@ class TrapAckCapture(unittest.TestCase):
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings',
                            str(path / 'trap.rs'), '-o', str(path / 'trap')], check=True)
-            result = subprocess.run([str(path / 'trap'), '--nocapture', '--test-threads=1'], capture_output=True, text=True)
+            result = run_with_evidence(path / 'trap', '--test-threads=1')
             print(result.stdout)
             print(result.stderr)
             reports = [json.loads(line.split('GT710_DRAW ', 1)[1]) for line in result.stdout.splitlines() if 'GT710_DRAW ' in line]

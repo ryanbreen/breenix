@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 
+from fixtures.libtest_evidence import run_with_evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "kernel/src/tracing/providers/teardown.rs").read_text()
 slot = source[source.index("pub(crate) struct KickSlot"):source.index("pub(crate) static EXIT_KICK_SLOTS")]
@@ -302,8 +304,7 @@ with tempfile.TemporaryDirectory(prefix="breenix-sigkill-ticks-") as tmp:
         "rustc", "--edition=2021", "--test", "-Dwarnings", "--cfg", 'feature="testing"',
         str(test), "-o", str(binary)], cwd=ROOT, check=True)
     subprocess.run([str(binary), "--test-threads=1"], check=True)
-    printed = subprocess.run([str(binary), "--nocapture", "--exact", "print_windows_for_the_scorer"],
-                             check=True, capture_output=True, text=True).stdout
+    printed = run_with_evidence(binary, "--exact", "print_windows_for_the_scorer", check=True).stdout
 
 windows = [line for line in printed.splitlines() if line.startswith("SIGKILL_TEARDOWN_TEST: pid=")]
 assert len(windows) == 4 and windows[0].endswith("verdict=pass") and windows[1].endswith("verdict=STARVED"), printed
