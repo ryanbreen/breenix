@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+from fixtures.libtest_evidence import run_with_evidence
 class CoreAdapter(unittest.TestCase):
     def test_guest_producer_controls(self):
         source = (ROOT / 'kernel/src/gpu/gk208/native.rs').read_text()
@@ -31,7 +32,7 @@ class CoreAdapter(unittest.TestCase):
             (out / 'fixture.rs').write_text(fixture)
             subprocess.run(priority + ['rustc', '--edition=2021', '--crate-name', 'gpu_abi', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(out / 'libgpu_abi.rlib')], check=True, cwd=ROOT)
             subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', '--cfg', 'feature="gt710_core_probe"', '--extern', f'gpu_abi={out / "libgpu_abi.rlib"}', str(out / 'fixture.rs'), '-o', str(out / 'fixture')], check=True, cwd=ROOT)
-            result = subprocess.run([str(out / 'fixture'), 'gk208::', 'gpu::', '--nocapture', '--test-threads=1'], capture_output=True, text=True)
+            result = run_with_evidence(out / 'fixture', 'gk208::', 'gpu::', '--test-threads=1')
             print(result.stdout)
             print(result.stderr)
             result.check_returncode()

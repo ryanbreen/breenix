@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from fixtures.libtest_evidence import run_with_evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -17,7 +19,7 @@ class Baseline(unittest.TestCase):
                                    str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(out / 'libgpu_abi.rlib')], check=True)
             subprocess.run(rustc + ['--test', str(ROOT / 'tests/gt710_bench_test.rs'),
                                    '--extern', f'gpu_abi={out}/libgpu_abi.rlib', '-o', str(out / 'bench')], check=True)
-            result = subprocess.run([str(out / 'bench'), '--nocapture', '--test-threads=1'], text=True, capture_output=True)
+            result = run_with_evidence(out / 'bench', '--test-threads=1')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             import json
             # Both C2 sequences complete fifteen trials, including a low-clock
