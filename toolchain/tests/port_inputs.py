@@ -395,6 +395,14 @@ def stage_link_probes():
 
 
 def stage_selfhost(build_dir):
+    from host_fixtures import stage_selfhost_fixture
+
+    k6 = load_stage("k6")
+    fixtures = {}
+    for arch, key in (("x86_64", "BREENIX_K6_FIXTURE"), ("aarch64", "BREENIX_K6_AARCH64_FIXTURE")):
+        fixture = stage_selfhost_fixture(arch, RECORDS / "selfhost" / f"{arch}-mac.json", k6[key],
+                                         build_dir / "selfhost-fixtures" / arch)
+        fixtures[f"BREENIX_SELFHOST_FIXTURE_{arch.upper()}"] = fixture
     arch = "x86_64"
     work = build_dir / "selfhost"
     if retained := os.environ.get("BREENIX_SELFHOST_WORK"):
@@ -406,14 +414,14 @@ def stage_selfhost(build_dir):
             runner = Path(directory) / "selfhost-mac"
             run("rustc", "--edition=2021", "-Dwarnings",
                 ROOT / "scripts/rust-host/selfhost-mac.rs", "-o", runner)
-            run(runner, arch, ROOT, load_stage("k6")["BREENIX_K6_FIXTURE"], draft,
+            run(runner, arch, ROOT, fixtures["BREENIX_SELFHOST_FIXTURE_X86_64"], draft,
                 BREENIX_MAC_RUSTC=load_stage("k5-compilers")["BREENIX_K5_MAC_RUSTC_X86_64"],
                 BREENIX_MAC_CARGO=load_stage("k7-twins")["BREENIX_K7_MAC_CARGO_X86_64"])
             draft.replace(work)
     receipt = RECORDS / "selfhost" / f"{arch}-mac.json"
     return {"BREENIX_SELFHOST_RECEIPT": receipt, "BREENIX_SELFHOST_WORK": work,
             "BREENIX_SELFHOST_ARCH": arch,
-            "BREENIX_SELFHOST_OUTPUTS": " ".join(read_json(receipt)["outputs"])}
+            "BREENIX_SELFHOST_OUTPUTS": " ".join(read_json(receipt)["outputs"]), **fixtures}
 
 
 def head():

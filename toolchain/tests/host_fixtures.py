@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import tomllib
 
-from port_inputs import PINNED_INPUTS, ROOT, digest, output, pinned, read_json, retain, run
+from port_inputs import CACHE, PINNED_INPUTS, ROOT, digest, output, pinned, read_json, retain, run
 
 BASELINE_LINKER = "f06b3116d3795814e73bc25ceb639d1ecb32aa7d"
 CLANG_OPTIONS = (
@@ -124,6 +124,42 @@ def retain_k6(arch, fixture, destination):
                 shutil.copy2(source, path)
             for name, link in links.items():
                 (draft / "links" / name / "argv.json").write_text(json.dumps(link["argv"]))
+            draft.replace(destination)
+    return destination
+
+
+def stage_selfhost_fixture(arch, receipt, k6, destination):
+    """The Mac receipt uses E6 tool inputs and K6 hosted inputs in one sysroot."""
+    captures = Path.home() / "Library/Caches/breenix-devbox/toolchain-e6/toolchain"
+    roots = [Path(k6), CACHE / "e6" / arch, *sorted(captures.glob(f"{arch}-*"))]
+    if configured := os.environ.get(f"BREENIX_SELFHOST_INPUTS_{arch.upper()}"):
+        roots.insert(0, Path(configured))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        draft = destination if destination.is_dir() else Path(directory) / "fixture"
+        for relative, record in read_json(receipt)["inputs"].items():
+            if not relative.startswith(("sysroot/", "targets/", "lib/")):
+                continue
+            sha256 = record["sha256"]
+            candidates = [root / relative for root in roots]
+            if relative.startswith("lib/tools/"):
+                candidates.extend(root / "lib" / Path(relative).name for root in roots)
+            if relative.startswith("targets/"):
+                candidates.append(ROOT / Path(relative).name)
+            stored = PINNED_INPUTS / sha256
+            path = draft / relative
+            if not path.is_file():
+                source = stored if stored.is_file() else next(
+                    (path for path in candidates if path.is_file() and digest(path) == sha256), None)
+                if source is None:
+                    raise FileNotFoundError(f"missing Mac self-host input for {arch}: {relative} ({sha256})")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(store_file(source, sha256), path)
+            else:
+                pinned(path, sha256)
+            if path.stat().st_size != record["size"]:
+                raise ValueError(f"{relative}: byte count differs from the Mac self-host receipt")
+        if draft != destination:
             draft.replace(destination)
     return destination
 
