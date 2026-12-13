@@ -34,27 +34,40 @@ def wrapper(path, argv):
     return path
 
 
+def registry_archive(cargo_home, registry, name, version):
+    crate = f'{name}-{version}'
+    archives = sorted((cargo_home / 'registry/cache').glob(f'*/{crate}.crate'))
+    if len(archives) != 1:
+        raise ValueError(f'expected one cached registry archive for {crate}, found {len(archives)}')
+    package, = (item for item in registry if (item['name'], item['version']) == (name, version))
+    if digest(archives[0]) != package['checksum']:
+        raise ValueError(f'{crate}: registry archive differs from the Rust lockfile')
+    return archives[0], package['checksum']
+
+
 def patched_cargo(args, record):
     patch_dir = args.cargo_inputs
     patch_dir.mkdir(parents=True, exist_ok=True)
     bindings = args.fork.parent / 'libs/libc'
     packages = {'libc': {'path': str(bindings)}}
-    versions = {('libc', tomllib.loads((bindings / 'Cargo.toml').read_text())['package']['version'])}
+    libc_version = tomllib.loads((bindings / 'Cargo.toml').read_text())['package']['version']
+    versions = {('libc', libc_version)}
     lock_text = (args.fork / 'Cargo.lock').read_text()
     registry = tomllib.loads(lock_text)['package']
+    native_libc = None
+    if args.mode != 'stage1':
+        archive, _ = registry_archive(args.cargo_home, registry, 'libc', libc_version)
+        native_libc = patch_dir / archive.stem
+        if not native_libc.is_dir():
+            run('tar', '-xf', archive, '-C', patch_dir)
     for source in sorted((RECORDS / 'k5/patches').glob('*-breenix.patch')):
         name, version = source.name.removesuffix('-breenix.patch').rsplit('-', 1)
         crate = f'{name}-{version}'
-        archives = sorted((args.cargo_home / 'registry/cache').glob(f'*/{crate}.crate'))
-        if len(archives) != 1:
-            raise ValueError(f'expected one cached registry archive for {crate}, found {len(archives)}')
-        package, = (item for item in registry if (item['name'], item['version']) == (name, version))
-        if digest(archives[0]) != package['checksum']:
-            raise ValueError(f'{crate}: registry archive differs from the Rust lockfile')
+        archive, checksum = registry_archive(args.cargo_home, registry, name, version)
         stamp = patch_dir / f'{crate}.sha256'
-        expected = f'{package["checksum"]} {digest(source)}\n'
+        expected = f'{checksum} {digest(source)}\n'
         if not (patch_dir / crate).exists():
-            run('tar', '-xf', archives[0], '-C', patch_dir)
+            run('tar', '-xf', archive, '-C', patch_dir)
             env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(patch_dir))
             run('git', 'apply', '--no-index', '--unidiff-zero', source, cwd=patch_dir / crate, env=env)
             stamp.write_text(expected)
@@ -76,7 +89,7 @@ def patched_cargo(args, record):
     lock.write_text('\n[[package]]\n'.join(sections))
     if digest(lock) != record['ruling_108']['lockfile']['local_sha256']:
         raise ValueError('the hosted Cargo lockfile differs from the X2 ruling 108 receipt')
-    return config, lock
+    return config, lock, native_libc
 
 
 def llvm_config(args):
@@ -164,7 +177,7 @@ def prepare(args, record):
     runtime.mkdir()
     (runtime / 'cxx-pic').symlink_to(args.cxx_build)
     cxx_headers = args.cxx_build / 'include/c++/v1'
-    config, lock = patched_cargo(args, record)
+    config, lock, native_libc = patched_cargo(args, record)
     script = Path(__file__).resolve()
     llvm_bin = args.llvm_bin
     triple = f'{args.arch}-unknown-none'
@@ -225,6 +238,8 @@ def prepare(args, record):
                X2_RUSTC=str(rustc), X2_SYSROOT_DEPS=str(args.seed_std))
     if args.mode == 'instrumented':
         env['BREENIX_RELEASE_PROFILE_RT'] = str(profile_runtime(args.fork, scratch))
+    if native_libc:
+        env['BREENIX_RELEASE_NATIVE_LIBC'] = str(native_libc)
     return config_file, env, target.stem
 
 

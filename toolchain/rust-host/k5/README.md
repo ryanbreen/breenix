@@ -156,6 +156,9 @@ For ARM64 K5, use the [stage-2 profile recipe](../../../docs/plans/toolchain-pgo
 Pass `--mode instrumented --profile <raw-directory>` for the instrumented
 build, then `--mode pgo --profile <merged-profile>` for each profile-use
 build. Use the corresponding release LLVM archives as `--hosted-llvm`.
+The recipe takes the Mac standard library's libc bindings from the registry
+archive verified against the Rust lockfile, as the release recipe specifies
+for `BREENIX_RELEASE_NATIVE_LIBC`.
 The [profile runtime overlay](patches/compiler-rt-breenix-profile.patch)
 selects compiler-rt's ELF section boundaries and its optional binary ID
 fallback for Breenix. The generic runtime in the pinned LLVM tree fails to compile
@@ -165,3 +168,6 @@ The recipe saves both link maps and the launcher, driver and libc under
 `stage/`. It normalizes the private build and LLVM directories and rustc's
 temporary subdirectory in the maps before writing `digests.json`. Compare
 the five staged files byte for byte before recording any replacement pin.
+The [x86-64 X2 acceptance record](../x2-x86_64-rebuild.json) retains the
+replaced pins and the digests from each build. Set `BREENIX_X2_STAGE` to
+either accepted `stage/` directory before running `stage-python-tests`.
