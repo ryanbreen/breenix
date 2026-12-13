@@ -33,6 +33,12 @@ def existing(*paths):
         skip("missing " + ", ".join(missing))
 
 
+def require_files(*paths):
+    missing = [str(path) for path in paths if not Path(path).exists()]
+    if missing:
+        raise FileNotFoundError("missing fixture inputs: " + ", ".join(missing))
+
+
 def stage_cargo_port(destination):
     """Assemble the two K7 link sets, including the maps checked against their pins."""
     stage = os.environ.get("BREENIX_K7_STAGE")
@@ -316,30 +322,37 @@ def run(script):
             clang, lld = llvm_tools()
             args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
         case "tests/libc_host_test.py":
-            kd = Path(os.environ.get("BREENIX_KD_BUILD_DIR", target / "kd"))
+            retained = os.environ.get("BREENIX_KD_BUILD_DIR")
+            kd = Path(retained) if retained else target / "kd"
+            if not retained:
+                subprocess.run([programs / "build.sh", "--arch", "x86_64", "--kd-libc"],
+                               cwd=ROOT, check=True)
             archive = kd / "libc-pic.a"
-            existing(archive)
+            require_files(archive)
             args = [archive]
         case "tests/toolchain_bundle_test.py" | "tests/bld_allocation_budget.py":
             bundle = Path(os.environ.get("TOOLCHAIN_X86_BUNDLE", ROOT / "target/toolchain-x86_64"))
-            existing(bundle / "root/opt/breenix-dev/25.2/lib/libc.a")
+            archive = bundle / "root/opt/breenix-dev/25.2/lib/libc.a"
+            require_files(archive)
             args = [bundle]
             if script.endswith("bld_allocation_budget.py"):
-                args = [bundle / "root/usr/share/breenix/toolchain/objs",
-                        bundle / "root/opt/breenix-dev/25.2/lib/libc.a"]
-                existing(args[0])
+                objects = bundle / "root/usr/share/breenix/toolchain/objs"
+                require_files(objects)
+                args = [objects, archive]
         case "tests/toolchain_inventory_test.py":
             cargo_bins()
             args = []
         case "tests/toolchain_cc_corpus_test.py":
-            pins(*PINNED_CLANG, *PINNED_LINKER)
+            missing = [name for name in (*PINNED_CLANG, *PINNED_LINKER) if not os.environ.get(name)]
+            if missing:
+                raise ValueError("missing reference tool pins: " + ", ".join(missing))
             arch = os.environ.get("BREENIX_TOOLCHAIN_TEST_ARCH", "x86_64")
             bins = programs / ("aarch64" if arch == "aarch64" else "")
-            existing(bins / "suite-toolchain.elf")
+            require_files(bins / "suite-toolchain.elf")
             args = []
         case "tests/toolchain_suite_linker_test.py":
-            pins("TOOLCHAIN_ARM_BUNDLE")
-            existing(Path(os.environ["TOOLCHAIN_ARM_BUNDLE"]) / "root")
+            bundle = os.environ.setdefault("TOOLCHAIN_ARM_BUNDLE", str(ROOT / "target/toolchain-aarch64"))
+            require_files(Path(bundle) / "root")
             cargo_bins()
             os.environ.setdefault("TOOLCHAIN_HOST_TOOLS", str(BIN))
             args = []
@@ -347,7 +360,7 @@ def run(script):
             default = "target/e6" if script.endswith("abi_test.py") else "target/e6-runtime"
             staged = Path(os.environ.get("BREENIX_E6_SYSROOT" if script.endswith("abi_test.py")
                                          else "BREENIX_E6_RUNTIME", ROOT / default))
-            existing(*(staged / arch for arch in ("aarch64", "x86_64")))
+            require_files(*(staged / arch for arch in ("aarch64", "x86_64")))
             args = [staged]
         case "tests/rust_host_libc_abi_test.py":
             for arch in ("x86_64", "aarch64"):
@@ -361,9 +374,8 @@ def run(script):
         case "tests/rust_host_link_test.py":
             for arch in ("x86_64", "aarch64"):
                 subprocess.run([*prefix, script, "hosted_targets", "--arch", arch], cwd=ROOT, check=True)
-            for arch in ("x86_64", "aarch64"):
-                existing(target / f"hosted/{arch}-breenix-hosted/release/hosted_link_probe")
-            for arch in ("x86_64", "aarch64"):
+                subprocess.run([programs / "build.sh", "--arch", arch, "--hosted-bin", "hosted_link_probe",
+                                "--features", "hosted-link-probe"], cwd=ROOT, check=True)
                 subprocess.run([*prefix, script, "hosted_link_layout", "--arch", arch], cwd=ROOT, check=True)
             return 0
         case _:
