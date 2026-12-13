@@ -739,7 +739,7 @@ extern "x86-interrupt" fn divide_by_zero_handler(mut stack_frame: InterruptStack
     {
         log::info!("TEST_MARKER: DIVIDE_BY_ZERO_HANDLED");
         // For testing, we'll exit cleanly instead of panicking
-        crate::test_exit_qemu(crate::QemuExitCode::Success);
+        finish_fault_test();
     }
     #[cfg(not(feature = "test_divide_by_zero"))]
     {
@@ -775,7 +775,7 @@ extern "x86-interrupt" fn invalid_opcode_handler(mut stack_frame: InterruptStack
     #[cfg(feature = "test_invalid_opcode")]
     {
         log::info!("TEST_MARKER: INVALID_OPCODE_HANDLED");
-        crate::test_exit_qemu(crate::QemuExitCode::Success);
+        finish_fault_test();
     }
     #[cfg(not(feature = "test_invalid_opcode"))]
     loop {
@@ -1468,7 +1468,7 @@ extern "x86-interrupt" fn page_fault_handler(
     #[cfg(feature = "test_page_fault")]
     {
         log::info!("TEST_MARKER: PAGE_FAULT_HANDLED");
-        crate::test_exit_qemu(crate::QemuExitCode::Success);
+        finish_fault_test();
     }
     #[cfg(not(feature = "test_page_fault"))]
     {
@@ -1904,3 +1904,20 @@ pub fn validate_pic_irq0_unmasked() -> (bool, u8, &'static str) {
 
 // LAPIC spurious interrupts have no in-service bit and must not receive EOI.
 extern "x86-interrupt" fn apic_spurious_handler(_frame: InterruptStackFrame) {}
+
+/// Ends a kernel built with one of the exception-handler test features once
+/// its handler has printed the case's TEST_MARKER line. `exit_qemu` ends a
+/// QEMU run through the debug-exit port; on hardware, where that port does
+/// nothing, the CPU parks here so the faulting instruction is not re-run.
+#[cfg(any(
+    feature = "test_divide_by_zero",
+    feature = "test_invalid_opcode",
+    feature = "test_page_fault"
+))]
+fn finish_fault_test() -> ! {
+    crate::exit_qemu(crate::QemuExitCode::Success);
+    loop {
+        use crate::arch_impl::CpuOps;
+        crate::arch_impl::current::cpu::X86Cpu::halt();
+    }
+}
