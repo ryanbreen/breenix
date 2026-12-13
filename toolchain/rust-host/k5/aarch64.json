@@ -112,5 +112,20 @@
     "lto": "thin",
     "allocator": "system",
     "profile_sha256": "165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f"
+  },
+  "profile_capture": {
+    "reason": "DEV-370(3) replaces the lost ARM64 K5 profile using the original training workload and a fresh instrumented compiler.",
+    "previous_sha256": "165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f",
+    "sha256": "08aa66b8b57e541cea3d056b862266fdd228f4a3946cd80dcfa6de1ba282623a",
+    "training_source": "09eec71fd0461cd6d40fe0740af5890c8bacc4c0",
+    "instrumented_rustc_sha256": "375b2cd8dadffa590b495af13e35ab87839a03ba30b0b9e08e9f7a89b24c619d",
+    "instrumented_driver_sha256": "4d1f39f8086231d073f635e1d79c980c2907d4d163c3baf6fc2bc8acea3f2d03",
+    "llvm_profdata_version": "20.1.8",
+    "merge_command": "nice -n 15 llvm-profdata merge -o \"$output\" \"$raw\"/*.profraw",
+    "raw_profiles": 17,
+    "functions_with_counts": {
+      "llvm": 25181,
+      "rustc_interface": 293
+    }
   }
 }

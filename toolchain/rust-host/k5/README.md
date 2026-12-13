@@ -171,3 +171,47 @@ the five staged files byte for byte before recording any replacement pin.
 The [x86-64 X2 acceptance record](../x2-x86_64-rebuild.json) retains the
 replaced pins and the digests from each build. Set `BREENIX_X2_STAGE` to
 either accepted `stage/` directory before running `stage-python-tests`.
+
+### Capture the ARM64 K5 training profile
+
+Build the instrumented stage-2 compiler against the instrumented LLVM
+archives. Use the [ARM64 rig inputs](../../../userland/bbench/RIG.md#inputs)
+to build and boot a training guest. Copy the compiler to `$HOME/rust-pgo/bin`
+and its driver and pinned shared libc to `$HOME/rust-pgo/lib`. Verify the
+copied bytes against the instrumented build. Extract `libs/breenish-js`,
+`libs/libimg-encode`, `libs/libimg` and `libs/libpixcheck` from the training
+revision in `aarch64.json` under `$HOME/rust-pgo/src`, keeping their paths.
+
+Run the following in the guest with a fresh Cargo home and profile directory.
+
+```sh
+work="$HOME/rust-pgo"
+fixture=/usr/libexec/breenix/rustc
+mkdir -p "$work/cargo" "$work/profiles"
+export LLVM_PROFILE_FILE="$work/profiles/%p.profraw"
+export RUSTC="$work/bin/rustc" RUST_TARGET_PATH="$fixture/targets"
+export CARGO_HOME="$work/cargo" CARGO_TERM_COLOR=never
+export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s\037%s\037%s\037%s' \
+    "--sysroot=$fixture/sysroot" "-Clinker=$fixture/bin/bld" \
+    "-Clink-arg=-T$fixture/lib/linker.ld" "-Lnative=$fixture/lib" \
+    -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no -Dwarnings)"
+"$RUSTC" -vV
+for crate in breenish-js libimg-encode; do
+    set -- build -j 4 --offline --frozen --manifest-path "$work/src/libs/$crate/Cargo.toml" \
+        --target "$fixture/targets/aarch64-breenix.json"
+    "$fixture/bin/cargo" "$@"
+    "$fixture/bin/cargo" "$@" --release
+done
+```
+
+Copy the `.profraw` files back to a fresh host directory `$raw`. With LLVM
+20's tools on `PATH`, merge them and verify the resulting profile.
+
+```sh
+nice -n 15 llvm-profdata merge -o "$output" "$raw"/*.profraw
+nice -n 15 llvm-profdata show --all-functions --counts "$output"
+```
+
+The `profile_capture` receipt records the new profile pin and the prior
+pin. The capture used one ARM64 guest. Four of four Cargo builds passed.
+The merged profile contains nonzero counts for LLVM and `rustc_interface`.
