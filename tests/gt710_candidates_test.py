@@ -13,6 +13,15 @@ class CandidateComparisonTest(unittest.TestCase):
     def test_native_regions_include_pixels_outside_the_other_mode(self):
         api = runpy.run_path(str(SCRIPT))
         compare = api['compare']
+        screen_record = runpy.run_path(str(SCRIPT.parents[1] / 'screen-verdict.py'))['RECORD']
+        foreign_error = 'SUITE gpu SCREEN present/mode-change-content intent error=intent-present'
+        captured = 'SUITE gpu SCREEN textures/copy-region end sha256=' + '0' * 64 + ' mode=2x2 binding=2x2'
+        serial = f'{foreign_error}\n{captured}\n'
+        self.assertEqual(api['picture_serial'](serial, {'textures/copy-region'}, screen_record),
+                         (captured + '\n', [foreign_error]))
+        with self.assertRaisesRegex(ValueError, 'intent-present'):
+            api['picture_serial'](serial, {'present/mode-change-content'}, screen_record)
+
         reference = Image.new('RGB', (800, 4), (20, 30, 40))
         candidate = reference.crop((0, 0, 800, 3))
         # Same luminance is still a change when the color channels differ.

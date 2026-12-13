@@ -145,6 +145,36 @@ def project_intent_page(reference, mode, number, cells):
     return image
 
 
+def picture_serial(serial, selected, record_pattern):
+    """Keep the whole upload inventory and retain out-of-scope nonpictures separately."""
+    lines, outside = [], []
+    for line in serial.splitlines(keepends=True):
+        record = record_pattern.fullmatch(line.rstrip('\n'))
+        if record and not record['sha']:
+            if record['suite'] == 'gpu' and record['case'] in selected:
+                raise ValueError(line.strip())
+            outside.append(line.strip())
+        else:
+            lines.append(line)
+    return ''.join(lines), outside
+
+
+def read_pictures(boot, serial, selected, scorer, exporter):
+    pictures_only, outside = picture_serial(serial, selected, scorer['RECORD'])
+    if not outside:
+        return exporter['metal_records'](boot, None), outside
+    # The reused upload verifier expects one picture per SCREEN line. Provide a
+    # private view with the same receipts, bytes and digest-bearing records.
+    with tempfile.TemporaryDirectory(prefix='gt710-picture-serial-') as temp:
+        view = Path(temp)
+        (view / 'serial.txt').write_text(pictures_only)
+        for pattern in ('run.json', 'gt710-pixels.rle', 'native-suites', 'screen-part-*.bin',
+                        'screen-part-upload-*.json'):
+            for path in boot.glob(pattern):
+                (view / path.name).symlink_to(path.resolve())
+        return exporter['metal_records'](view, None), outside
+
+
 def write_manifest(boot, sources, output):
     scorer = runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))
     exporter = runpy.run_path(str(ROOT / 'tools/screen-gallery/export.py'))
@@ -162,11 +192,11 @@ def write_manifest(boot, sources, output):
         raise ValueError('expected a clean, completed R240 capture without console gaps')
     if not scorer['proof_mode']('gpu', serial, run):
         raise ValueError('expected screen-proof mode')
-    records, pictures, (boot_id, commit) = exporter['metal_records'](boot, None)
     table = json.loads((ROOT / 'docs/suites/frames/screens.json').read_text())
     approved, absent = scorer['table_index'](table)
     steps = [json.loads((ROOT / f'docs/gui/gt710-step-8-{number}.json').read_text()) for number in range(2, 6)]
     selected = {case for step in steps for case in step['cases']}
+    (records, pictures, (boot_id, commit)), outside = read_pictures(boot, serial, selected, scorer, exporter)
     verdicts = {}
     for line in serial.splitlines():
         match = CASE.fullmatch(line)
@@ -228,7 +258,9 @@ def write_manifest(boot, sources, output):
                          arm64_checkpoint=arm_checkpoint, comparison=comparison))
     if not rows and not matched:
         raise ValueError('GPU step capture contains no checkpoints')
-    manifest = dict(version=1, boot_id=boot_id, commit=commit, already_matching=matched, rows=rows)
+    manifest = dict(version=1, boot_id=boot_id, commit=commit,
+                    boot_exit_status=int((boot / 'exit-status').read_text()), already_matching=matched,
+                    out_of_scope_screen_records=outside, rows=rows)
     with tempfile.NamedTemporaryFile(dir=output, mode='w', delete=False) as staging:
         json.dump(manifest, staging, indent=2)
         staging.write('\n')
