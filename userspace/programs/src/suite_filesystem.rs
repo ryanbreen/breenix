@@ -1,4 +1,5 @@
 //! Exercise the filesystem interface, cache and BreenFS guest volumes.
+mod breenfs_journal_flushes;
 mod cache_reread;
 mod filesystem_read;
 mod filesystem_checksum;
@@ -155,11 +156,9 @@ fn page_cache_read_hits() -> Result<u64, String> {
     value.parse::<u64>().map_err(|e| format!("read_hits {value:?}: {e}"))
 }
 
-/// A new file on ext2, whose writes and flushes go through the buffer cache:
-/// the root's /tmp on an ext2 root, otherwise an ext2 mount the boot
-/// carries. A BreenFS v2 root writes its journal and flushes the device
-/// outside the buffer cache (design 3.2), so the cache's counters do not
-/// see its fsync (journal_space::a_journalled_fsync_bypasses_the_buffer_cache_counters).
+/// A new file on ext2, whose writes go through the buffer cache: the root's
+/// /tmp on an ext2 root, otherwise the ext2 volume a BreenFS-root boot
+/// carries (/srv on the R240, /home on ARM64 QEMU).
 fn ext2_cache_file(name: &str) -> Result<(CacheFile, File), CaseError> {
     let root = filesystem_root::declared()?;
     let text = io(fs::read_to_string("/proc/mounts"))?;
@@ -197,7 +196,16 @@ fn write_through() -> CaseResult {
     Ok(())
 }
 
+/// The root file's fsync. On ext2 the flush goes through the buffer cache
+/// and follows the file's last counted write. A BreenFS v2 root writes its
+/// journal entry and flushes the device outside the buffer cache (design
+/// 3.2; journal_space::a_journalled_fsync_bypasses_the_buffer_cache_counters),
+/// so there the root's journal flush counter must advance across the fsync
+/// (DEV-363(3a)).
 fn fsync_flush() -> CaseResult {
+    if filesystem_root::declared()? == filesystem_root::RootFs::Breenfs {
+        return journal_fsync_flush();
+    }
     let (_path, mut file) = ext2_cache_file("fsync")?;
     io(file.write_all(&[0x37; 4096]))?;
     let after_write = cache_counters()?;
@@ -205,6 +213,22 @@ fn fsync_flush() -> CaseResult {
     let after_sync = cache_counters()?;
     check(after_write.write_seq != 0 && after_sync.flush_seq > after_write.write_seq,
         &format!("flush did not follow write: {after_write:?} -> {after_sync:?}"))
+}
+
+fn journal_fsync_flush() -> CaseResult {
+    let path = CacheFile::new("fsync");
+    let mut file = io(File::create(&path.0))?;
+    check(sysfs::fstatfs(Fd::from_raw(file.as_raw_fd() as u64))?.f_type
+        == filesystem_root::RootFs::Breenfs.magic() as i64, "fsync file is not on the BreenFS root")?;
+    io(file.write_all(&[0x37; 4096]))?;
+    let before = root_journal_flushes()?;
+    io(file.sync_all())?;
+    let after = root_journal_flushes()?;
+    check(after > before, &format!("the root's fsync issued no journal device flush: journal_flushes {before} -> {after}"))
+}
+
+fn root_journal_flushes() -> Result<u64, String> {
+    breenfs_journal_flushes::root_journal_flushes(&io(fs::read_to_string("/proc/breenix/fs-mutation-costs"))?)
 }
 
 struct Mount { dir: PathBuf, child: Option<Child>, output: Option<ChildStdout>, mounted: bool }

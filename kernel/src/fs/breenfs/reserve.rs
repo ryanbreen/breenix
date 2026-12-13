@@ -248,11 +248,17 @@ impl SettledStep {
 pub struct Grant {
     blocks: u64,
     settled: bool,
+    // The cleanup service's (`Ledger::to_service`).
+    service: bool,
 }
 
 impl Grant {
     pub fn blocks(&self) -> u64 {
         self.blocks
+    }
+    /// Whether the cleanup service holds this grant.
+    pub fn is_service(&self) -> bool {
+        self.service
     }
 }
 
@@ -264,6 +270,12 @@ pub struct Ledger {
     // its allocations have left free_blocks, so admission charges them no
     // longer. Each is still released one at a time (E24 coordinator 601(4)).
     retired: u64,
+    // The share of `outstanding` and of `retired` that the cleanup service's
+    // grants hold, counted per grant as each is marked, settled, retired and
+    // released, so the service's charge is known apart from the total
+    // (DEV-363(3b)).
+    service: u64,
+    service_retired: u64,
     settled_candidate: bool,
     deletion_route: Option<u64>,
 }
@@ -275,6 +287,8 @@ impl Ledger {
             global_reserve,
             outstanding: 0,
             retired: 0,
+            service: 0,
+            service_retired: 0,
             settled_candidate: false,
             deletion_route: None,
         }
@@ -294,6 +308,24 @@ impl Ledger {
         self.outstanding - self.retired
     }
 
+    /// The part of `charged` the cleanup service's grants hold (trim, orphan
+    /// deletion and reap steps): the charge an idle mount may keep after
+    /// sync(2) (DEV-363(3b)). A larger charge is a grant no one released.
+    pub fn service_charged(&self) -> u64 {
+        self.service - self.service_retired
+    }
+
+    /// Mark a grant this ledger issued as the cleanup service's.
+    pub fn to_service(&mut self, mut grant: Grant) -> Grant {
+        if !grant.service {
+            self.service = self.service.checked_add(grant.blocks)
+                .filter(|&service| service <= self.outstanding)
+                .expect("a service grant this ledger did not issue");
+            grant.service = true;
+        }
+        grant
+    }
+
     /// Unprivileged availability for f_bavail, in filesystem blocks.
     pub fn available(&self, free_blocks: u64) -> u64 {
         free_blocks
@@ -302,17 +334,25 @@ impl Ledger {
     }
 
     /// The installed free count already excludes what `blocks` of
-    /// outstanding grants funded (x11c M3). Call with that install.
-    pub fn retire(&mut self, blocks: u64) {
+    /// outstanding grants funded (x11c M3), `service` of them the cleanup
+    /// service's. Call with that install.
+    pub fn retire(&mut self, blocks: u64, service: u64) {
         self.retired = self.retired.checked_add(blocks)
             .filter(|&retired| retired <= self.outstanding)
             .expect("retired more than the outstanding grants");
+        self.service_retired = self.service_retired.checked_add(service)
+            .filter(|&retired| retired <= self.service && service <= blocks)
+            .expect("retired more than the outstanding service grants");
     }
 
     /// Release a grant whose blocks `retire` already covered.
     pub fn release_retired(&mut self, grant: Grant) {
         self.retired = self.retired.checked_sub(grant.blocks)
             .expect("released more than the retired grants");
+        if grant.service {
+            self.service_retired = self.service_retired.checked_sub(grant.blocks)
+                .expect("released more than the retired service grants");
+        }
         self.release(grant);
     }
 
@@ -356,7 +396,7 @@ impl Ledger {
         #[cfg(test)]
         super::btree::measurement::mutation(1, blocks);
         self.outstanding = outstanding;
-        Ok(Grant { blocks, settled: false })
+        Ok(Grant { blocks, settled: false, service: false })
     }
 
     /// Start a certified deletion route. Its successor publications own the
@@ -486,6 +526,10 @@ impl Ledger {
         let unused = grant.blocks.checked_sub(blocks).ok_or(Error::ENOSPC)?;
         self.outstanding = self.outstanding.checked_sub(unused)
             .expect("reservation settled on the wrong ledger");
+        if grant.service {
+            self.service = self.service.checked_sub(unused)
+                .expect("service reservation settled on the wrong ledger");
+        }
         #[cfg(test)]
         {
             super::btree::measurement::mutation(2, blocks);
@@ -507,5 +551,33 @@ impl Ledger {
             .outstanding
             .checked_sub(grant.blocks)
             .expect("reservation released to the wrong ledger");
+        if grant.service {
+            self.service = self.service.checked_sub(grant.blocks)
+                .expect("service reservation released to the wrong ledger");
+        }
     }
+}
+
+/// DEV-363(3b): the cleanup service's charge follows its grants through
+/// settle, retire and release, apart from the other grants' charge.
+#[cfg(test)]
+#[test]
+fn the_service_charge_follows_its_grants() {
+    let mut ledger = Ledger::new(0);
+    let other = ledger.reserve(1000, 7, Operation::Allocate).unwrap();
+    let service = ledger.reserve(1000, 20, Operation::Truncate).unwrap();
+    let mut service = ledger.to_service(service);
+    assert_eq!((ledger.charged(), ledger.service_charged()), (27, 20));
+    ledger.settle(&mut service, 12).unwrap();
+    assert_eq!((ledger.charged(), ledger.service_charged()), (19, 12));
+    // One generation holds both grants; its install retires them.
+    ledger.retire(19, 12);
+    assert_eq!((ledger.charged(), ledger.service_charged()), (0, 0));
+    let next = ledger.reserve(1000, 5, Operation::Unlink).unwrap();
+    let next = ledger.to_service(next);
+    assert_eq!((ledger.charged(), ledger.service_charged()), (5, 5));
+    ledger.release_retired(service);
+    ledger.release_retired(other);
+    ledger.release(next);
+    assert_eq!((ledger.outstanding(), ledger.charged(), ledger.service_charged()), (0, 0, 0));
 }

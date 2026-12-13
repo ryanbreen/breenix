@@ -4382,8 +4382,14 @@ fn root_space() -> Result<breenfs_statfs_space::SpaceInputs, String> {
 // may move the counters between calls; a changed row needs a fresh bracket,
 // with the bound of the ext2 allocator bracket in statfs-allocation. No
 // comparison is relaxed.
+//
+// sync(2) comes first (DEV-363(3b)): on the idle mount it leaves, each
+// operation's grant was released or retired with its installed generation,
+// so stats_fields pins the charge itself (SpaceInputs::idle_charge), not only
+// the count statfs computes from it.
 fn bracketed<T>(mut read: impl FnMut() -> Result<T, String>)
     -> Result<(T, breenfs_statfs_space::SpaceInputs), CaseError> {
+    sc(SYNC, 0, 0, 0, 0, "sync")?;
     let start = time::now_monotonic()?;
     loop {
         let before = root_space()?;
@@ -4408,6 +4414,7 @@ fn stats_fields(s: &[u64; 15], space: Option<&breenfs_statfs_space::SpaceInputs>
             && space.reserve == expected.reserve_blocks(s[2]) && available == s[4],
             &format!("statfs total {} free {} available {} differ from the D10-1R count {available} of {space:?}",
                 s[2], s[3], s[4]))?;
+        space.idle_charge()?;
         check(expected.inode_capacity(s[5], s[6]), "invalid inode capacity")?;
         return check(s[7] != u64::MAX && s[7] >> 32 == 0 && s[8] == 255
             && s[9] == s[1] && s[10] == 0x20 && s[11..] == [0; 4],

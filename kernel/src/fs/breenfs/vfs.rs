@@ -578,6 +578,14 @@ pub mod measurement {
         let state = fs.inner.state.lock();
         [state.reservations.charged(), state.grants.blocks, state.durable.free_blocks, state.durable.global_reserve]
     }
+    /// Reserve `blocks` on the mount's ledger and drop the grant unreleased,
+    /// as an operation that leaked its grant would (DEV-363(3b)).
+    pub fn leak_grant<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, blocks: u64) {
+        let mut state = fs.inner.state.lock();
+        let free = state.durable.free_blocks;
+        let grant = state.reservations.reserve(free, blocks, super::Operation::Allocate);
+        core::mem::forget(grant.ok().expect("room for the leaked grant"));
+    }
     /// When the kernel worker's wait after a pass ends with no wake: the
     /// deadline its loop computes (`init_service`), at `now_ns`.
     pub fn worker_deadline<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, now_ns: u64) -> u64 {
@@ -1171,6 +1179,10 @@ struct Mount<W: Wait + 'static> {
     mapping_passes: AtomicU64,
     mapping_pages_evicted: AtomicU64,
     mapping_requests_dropped: AtomicU64,
+    // Device flushes the journal's entry writes issued and saw succeed
+    // (`journal::JournalState::write`), read without the mount lock by the
+    // mutation-cost row (DEV-363(3a)).
+    journal_flushes: AtomicU64,
     bounce: BouncePool,
     #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
     commit_faults: Option<super::commit::faults::Faults>,
@@ -1691,11 +1703,14 @@ impl SharedLedger {
         self.0.lock().charged()
     }
     /// statfs's ledger inputs from one lock hold, for the state row: G,
-    /// charged, and H when the volume holds one ROOT.
-    fn space_inputs(&self, contract: Option<SingleRoot>) -> (u64, u64, Option<u64>) {
+    /// charged, the cleanup service's part of charged, and H when the
+    /// volume holds one ROOT.
+    fn space_inputs(&self, contract: Option<SingleRoot>) -> (u64, u64, u64, Option<u64>) {
         let ledger = self.0.lock();
-        (ledger.global_reserve(), ledger.charged(), contract.map(|c| ledger.single_root_hold(c)))
+        (ledger.global_reserve(), ledger.charged(), ledger.service_charged(),
+            contract.map(|c| ledger.single_root_hold(c)))
     }
+    fn to_service(&mut self, grant: Grant) -> Grant { self.0.lock().to_service(grant) }
     fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation)
         -> Result<Grant, DeniedGrant> {
         let mut ledger = self.0.lock();
@@ -1706,15 +1721,17 @@ impl SharedLedger {
         self.0.lock().settle(grant, blocks)
     }
     fn release(&mut self, grant: Grant) { self.0.lock().release(grant) }
-    fn retire(&mut self, blocks: u64) { self.0.lock().retire(blocks) }
+    fn retire(&mut self, grants: &Grants) { self.0.lock().retire(grants.blocks, grants.service) }
     fn release_retired(&mut self, grant: Grant) { self.0.lock().release_retired(grant) }
 }
 /// One generation's retained grants and their total, so install can retire
-/// the total without walking the list (x11c M3).
+/// the total without walking the list (x11c M3), and the cleanup service's
+/// share of it.
 #[derive(Default)]
 struct Grants {
     list: Vec<Grant>,
     blocks: u64,
+    service: u64,
 }
 impl Grants {
     fn try_reserve(&mut self, additional: usize) -> Result<(), alloc::collections::TryReserveError> {
@@ -1722,6 +1739,7 @@ impl Grants {
     }
     fn push(&mut self, grant: Grant) {
         self.blocks += grant.blocks();
+        if grant.is_service() { self.service += grant.blocks(); }
         self.list.push(grant);
     }
     fn is_empty(&self) -> bool { self.list.is_empty() }
@@ -1730,7 +1748,13 @@ impl Grants {
     fn pop(&mut self) -> Option<Grant> {
         let grant = self.list.pop()?;
         self.blocks -= grant.blocks();
+        if grant.is_service() { self.service -= grant.blocks(); }
         Some(grant)
+    }
+    /// Recount the totals after the grants were settled in place.
+    fn recount(&mut self) {
+        self.blocks = self.list.iter().map(Grant::blocks).sum();
+        self.service = self.list.iter().filter(|grant| grant.is_service()).map(Grant::blocks).sum();
     }
 }
 impl IntoIterator for Grants {
@@ -5522,13 +5546,14 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
     /// holding one ROOT, `floor` is the service floor R0 (DEV-257(1)).
     fn reserve_service(&mut self, blocks: u64, operation: Operation, live: (u64, u64),
         floor: Result<Stock, super::space::Error>) -> Option<Grant> {
-        if self.single_root {
+        let grant = if self.single_root {
             let floor = floor.ok()?;
             let contract = SingleRoot { live: Stock { blocks: live.0, units: live.1 }, floor };
             self.ledger.reserve_single_root(self.free_blocks, contract, blocks, operation).ok()
         } else {
             self.ledger.reserve(self.free_blocks, blocks, operation).ok()
-        }
+        }?;
+        Some(self.ledger.to_service(grant))
     }
 
     /// Apply each inode's deferred times from N's slot (601(2)). The slot
@@ -6427,6 +6452,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             mapping_passes: AtomicU64::new(0),
             mapping_pages_evicted: AtomicU64::new(0),
             mapping_requests_dropped: AtomicU64::new(0),
+            journal_flushes: AtomicU64::new(0),
             bounce: BouncePool::new(),
             #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
             commit_faults: super::commit::faults::Faults::for_mount(boot && writable),
@@ -8833,7 +8859,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return;
             }
         }
-        frozen.grants.blocks = frozen.grants.list.iter().map(Grant::blocks).sum();
+        frozen.grants.recount();
         super::front::counters::add(&super::front::counters::SETTLED_BLOCKS, settled);
         self.inner.signal.wake_waiters();
     }
@@ -8989,13 +9015,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let readers = self.inner.overlay.get().expect("deferred namespace mount");
                     let mut live = readers.live.lock();
                     retired_base = Some(live.install(base, frozen.deferred_prefix));
-                    frozen.ledger.retire(frozen.grants.blocks);
+                    frozen.ledger.retire(&frozen.grants);
                     // A legacy exact caller can drop MountLock for pressure
                     // and continue against the transaction after this install.
                     live.legacy &= replay || live.queue.exact_ready();
                     live.empty_frozen = false;
                 } else {
-                    frozen.ledger.retire(frozen.grants.blocks);
+                    frozen.ledger.retire(&frozen.grants);
                 }
                 state.durable = sb.clone();
                 state.durable_units = installed_units;
@@ -9983,7 +10009,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 JournalStep::Done(result) => return result,
                 JournalStep::Write(slot, entry, runs) => (slot, entry, runs),
             };
-            let written = super::journal::JournalState::write(self.inner.device.as_ref(), &slot, &entry, &runs);
+            let written = super::journal::JournalState::write(self.inner.device.as_ref(), &slot, &entry, &runs,
+                &self.inner.journal_flushes);
             drop(entry);
             drop(runs);
             let mut guard = self.mutation_lock(CostOp::Fsync);
@@ -11271,9 +11298,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // and on a volume holding one ROOT (D10-1R) at most
             // (units - H) * 4 - unspent, where unspent is charged less what
             // the open transaction already took from free (live_free_blocks).
+            // service_blocks is the cleanup service's part of charged
+            // (DEV-363(3b)).
             let contract = state.single_root(Operation::Allocate);
-            let (reserve, charged, hold) = state.reservations.space_inputs(contract);
-            write!(text, " reserve_blocks={} charged_blocks={}", reserve, charged)
+            let (reserve, charged, service, hold) = state.reservations.space_inputs(contract);
+            write!(text, " reserve_blocks={} charged_blocks={} service_blocks={}", reserve, charged, service)
                 .map_err(|_| Errno(ENOMEM))?;
             match contract.zip(hold) {
                 Some((contract, hold)) => writeln!(
@@ -11380,6 +11409,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         use core::fmt::Write;
         let text = &mut format::Appender(text);
         writeln!(text, "{name} breenfs mutation_costs=1 write_bytes={}", self.inner.costs.write_bytes()).map_err(|_| Errno(ENOMEM))?;
+        // Its own line: readers of the row above parse write_bytes as its last field.
+        writeln!(text, "{name} breenfs journal_flushes={}", self.inner.journal_flushes.load(Ordering::Relaxed))
+            .map_err(|_| Errno(ENOMEM))?;
         self.inner.costs.report(self.inner.id, self.inner.root_id, text).map_err(|_| Errno(ENOMEM))
     }
     fn failure(&self) -> Option<(&'static str, i32)> {
@@ -13224,7 +13256,8 @@ fn settled_service<W: Wait + 'static>(
         return Ok(None);
     }
     let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
-    Ok(frozen.ledger.reserve(frozen.free_blocks, spent, Operation::Truncate).ok())
+    Ok(frozen.ledger.reserve(frozen.free_blocks, spent, Operation::Truncate).ok()
+        .map(|grant| frozen.ledger.to_service(grant)))
 }
 /// DEV-261(3): the deletions of the orphans unlinked while open and closed
 /// since, settled on private copies of the preparation as `trial_release`

@@ -215,7 +215,8 @@ fn released_caches_give_back_the_idle_edit_pool() {
 /// journalled fsync writes its entry and flushes the device directly
 /// (journal::write, design 3.2), so neither counter moves for it; a
 /// checkpoint writes and flushes through the cache. On a BreenFS root the
-/// case therefore measures an ext2 mount's fsync.
+/// case therefore reads the root's journal flush counter instead
+/// (`a_journalled_fsync_counts_its_device_flush`).
 #[test]
 fn a_journalled_fsync_bypasses_the_buffer_cache_counters() {
     let device = journalled();
@@ -237,6 +238,65 @@ fn a_journalled_fsync_bypasses_the_buffer_cache_counters() {
     let synced = cache.counters();
     assert!(synced.device_writes.count > after.device_writes.count && synced.flushes.sequence > synced.device_writes.sequence,
         "a checkpoint writes and then flushes through the cache");
+}
+
+#[path = "../../../userspace/programs/src/breenfs_journal_flushes.rs"]
+mod guest_flushes;
+
+use crate::block::{BlockDevice, BlockError};
+
+/// The host disk, counting the device flushes that reach it.
+struct CountingDisk {
+    disk: Arc<Disk>,
+    flushes: std::sync::atomic::AtomicU64,
+}
+impl BlockDevice for CountingDisk {
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.disk.read_block(block, buf)
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+        self.disk.write_block(block, buf)
+    }
+    fn block_size(&self) -> usize { self.disk.block_size() }
+    fn num_blocks(&self) -> u64 { self.disk.num_blocks() }
+    fn flush(&self) -> Result<(), BlockError> {
+        self.disk.flush()?;
+        self.flushes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// DEV-363(3a): buffer-cache/fsync-flush on a BreenFS root requires the
+/// root's journal_flushes (its /proc/breenix/fs-mutation-costs row) to
+/// advance across the fsync. A journalled fsync's one entry ends with one
+/// device flush, and the counter counts exactly the flushes that reached
+/// the device.
+#[test]
+fn a_journalled_fsync_counts_its_device_flush() {
+    use std::sync::atomic::Ordering;
+    let device = journalled();
+    let counting = Arc::new(CountingDisk { disk: device.clone(), flushes: Default::default() });
+    let fs = BreenFs::mount_writable(counting.clone(), Arc::new(BufferCache::new(NoWait)), 201, 1).unwrap();
+    FileSystem::sync(fs.as_ref()).unwrap();
+    let ino = fs.create(2, b"fsynced", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&node, request, &[0x37; 4096]).unwrap().bytes, 4096);
+    let row = |fs: &BreenFs<NoWait>| {
+        let mut text = String::new();
+        fs.mutation_costs("root", &mut text).unwrap();
+        guest_flushes::root_journal_flushes(&text).unwrap()
+    };
+    let journal = checkpoint(&device);
+    let (before, device_before) = (row(&fs), counting.flushes.load(Ordering::Relaxed));
+    fs.fsync(&node, false).unwrap();
+    let (after, device_after) = (row(&fs), counting.flushes.load(Ordering::Relaxed));
+    assert_eq!(checkpoint(&device), journal, "the fsync must be a journal entry, not a checkpoint");
+    assert_eq!(after - before, 1, "the journalled fsync's flush was not counted");
+    assert_eq!(device_after - device_before, 1, "the journalled fsync issued other than one device flush");
+    // A checkpoint flushes through the cache, not the journal.
+    FileSystem::sync(fs.as_ref()).unwrap();
+    assert_eq!(row(&fs), after, "a checkpoint's flushes were counted as the journal's");
 }
 
 /// files-io leaves 65-page writeback fixtures on a BreenFS root for the
@@ -321,6 +381,38 @@ fn the_state_row_reports_statfs_inputs() {
     check(&fs, "after an unlink and sync", true);
     let fs = remount(&device, fs, 200);
     check(&fs, "after a clean remount", true);
+}
+
+/// DEV-363(3b), #3724 review Minor 1: the statfs cases compare f_bavail with
+/// the count computed from the state row's own charged_blocks, so a leaked
+/// grant inflates both sides alike and passes that comparison. After sync(2)
+/// on an idle mount the charge must be 0 or the cleanup service's grant,
+/// which the ledger counts apart from the total (`SpaceInputs::idle_charge`).
+#[test]
+fn an_idle_charge_refuses_a_leaked_grant() {
+    let device = journalled();
+    let fs = writer(&device, 202);
+    let space = |fs: &BreenFs<NoWait>| {
+        let mut text = String::new();
+        fs.report(Report::State, "root", &mut text).unwrap();
+        (guest_space::SpaceInputs::parse(guest_space::root_row(&text).unwrap()).unwrap(), fs.statfs().unwrap())
+    };
+    // The cases' sequence: a written, fsynced fixture, then sync(2).
+    let gone = file(&fs, b"gone", &[0xa5; 12288]);
+    file(&fs, b"stats", b"stats");
+    fs.remove(2, b"gone", Remove { directory: false, expected: gone, owner: 0,
+        parent: fs.getattr(2).unwrap().attrs }).unwrap();
+    FileSystem::sync(fs.as_ref()).unwrap();
+    let (idle, stats) = space(&fs);
+    assert_eq!(idle.available().unwrap(), stats.available_blocks);
+    idle.idle_charge().unwrap();
+    measurement::leak_grant(&fs, 8);
+    FileSystem::sync(fs.as_ref()).unwrap();
+    let (leaked, stats) = space(&fs);
+    assert_eq!(leaked.charged, idle.charged + 8, "the leaked grant is charged");
+    assert_eq!(leaked.available().unwrap(), stats.available_blocks,
+        "the computed count agrees with statfs on the leaked charge, as #3724's check did");
+    assert!(leaked.idle_charge().is_err(), "the idle charge accepted a leaked grant: {leaked:?}");
 }
 
 /// DEV-357(3e): filesystem's snapshots/readonly-snapshot-frozen on ARM64
