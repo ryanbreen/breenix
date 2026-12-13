@@ -555,7 +555,8 @@ pub fn mount_home() -> Result<(), Errno> {
 /// Mount the empty ext2 volume a BreenFS test root's filesystem suite boot
 /// carries after its fixtures (`block::ext2_fixture`) at /srv: the root and
 /// the fixtures are BreenFS, and buffer-cache/write-through measures ext2's
-/// writes (DEV-359(3)(e)). Ok(false) when the boot carries none.
+/// writes (DEV-359(3)(e)). Ok(false) when the boot intent names no such
+/// volume.
 #[cfg(all(not(test), target_arch = "x86_64"))]
 pub fn mount_ext2_fixture() -> Result<bool, Errno> {
     const PATH: &str = "/srv";
