@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Print the SHA-256 of each PT_LOAD segment's file contents in a 64-bit little-endian ELF.
 
-Usage: elf-load-digests.py ELF [--mask TEXT ...] [--mask-build-id BUILD_DIR]
+Usage: elf-load-digests.py ELF [--mask-build-id BUILD_DIR]
 
 A segment's file contents are the p_filesz bytes at p_offset: what a loader copies into
 memory. Section headers, symbol tables and other unloaded bytes are not hashed, so two
 builds whose loaded bytes agree print the same digests even when their symbol tables do not.
 
---mask TEXT replaces every occurrence of TEXT inside the segments with '#' bytes of the
-same length before hashing. --mask-build-id masks the ARM64 kernel's BREENIX_BUILD_ID
-stamp (kernel/build.rs stamps it from the wall clock on every build): it reads the value
-from the newest `cargo:rustc-env=BREENIX_BUILD_ID=` line under BUILD_DIR/kernel-*/output.
-A mask that matches nothing is an error, and each segment's line counts its masked
-occurrences, so the output shows exactly what was hidden.
+--mask-build-id masks the ARM64 kernel's BREENIX_BUILD_ID stamp (kernel/build.rs stamps
+it from the wall clock on every build): it reads the value from the newest
+`cargo:rustc-env=BREENIX_BUILD_ID=` line under BUILD_DIR/kernel-*/output and replaces it
+with '#' bytes of the same length before hashing. The kernel carries the stamp once, so
+the stamp must occur exactly once in the loaded segments; zero or several occurrences are
+an error, because masking a second copy would hide a difference the stamp does not
+explain. Each segment's line counts its masked occurrences.
 """
 import argparse
 import hashlib
@@ -49,29 +50,26 @@ def segments(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("elf")
-    parser.add_argument("--mask", action="append", default=[])
     parser.add_argument("--mask-build-id", metavar="BUILD_DIR")
     args = parser.parse_args()
-    masks = [m.encode() for m in args.mask]
-    if args.mask_build_id:
-        masks.append(build_id(args.mask_build_id).encode())
+    stamp = build_id(args.mask_build_id).encode() if args.mask_build_id else None
     data = Path(args.elf).read_bytes()
-    found = dict.fromkeys(masks, 0)
+    lines = []
+    found = 0
     for index, flags, offset, vaddr, filesz, memsz in segments(data):
         body = data[offset:offset + filesz]
-        hidden = 0
-        for mask in masks:
-            count = body.count(mask)
-            found[mask] += count
-            hidden += count
-            body = body.replace(mask, b"#" * len(mask))
+        hidden = body.count(stamp) if stamp else 0
+        if hidden:
+            body = body.replace(stamp, b"#" * len(stamp))
+        found += hidden
         perms = "".join(c if flags & bit else "-" for c, bit in (("r", 4), ("w", 2), ("x", 1)))
-        print(f"phdr {index} {perms} vaddr {vaddr:#x} offset {offset:#x} filesz {filesz:#x} "
-              f"memsz {memsz:#x} masked {hidden} sha256 {hashlib.sha256(body).hexdigest()}")
-    missing = [m.decode() for m, count in found.items() if count == 0]
-    if missing:
-        print(f"mask matched no segment: {', '.join(missing)}", file=sys.stderr)
+        lines.append(f"phdr {index} {perms} vaddr {vaddr:#x} offset {offset:#x} filesz {filesz:#x} "
+                     f"memsz {memsz:#x} masked {hidden} sha256 {hashlib.sha256(body).hexdigest()}")
+    if stamp and found != 1:
+        print(f"build ID {stamp.decode()} occurs {found} times in the loaded segments; "
+              "--mask-build-id masks exactly 1", file=sys.stderr)
         return 1
+    print("\n".join(lines))
     return 0
 
 
