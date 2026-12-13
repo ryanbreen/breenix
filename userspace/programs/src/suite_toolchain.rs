@@ -1888,7 +1888,8 @@ int main(void) {
     run_expected(&binary, &expect)
 }
 
-static BUSYBOX_SCRATCH: OnceLock<Result<(), String>> = OnceLock::new();
+/// The scratch mount's device (st_dev) as this process mounted it.
+static BUSYBOX_SCRATCH: OnceLock<Result<u64, String>> = OnceLock::new();
 const BUSYBOX_MOUNT: &str = "/mnt/breenix-toolchain";
 const BUSYBOX_RECORD: &str = "/mnt/breenix-toolchain/busybox-under-test";
 
@@ -1901,8 +1902,9 @@ fn busybox_run() -> Result<PathBuf, String> {
     Ok(Path::new(BUSYBOX_MOUNT).join(hex(nonce)))
 }
 
-fn busybox_mount() -> Result<(), String> {
+fn busybox_mount() -> Result<u64, String> {
     use libbreenix::fs as sysfs;
+    use std::os::unix::fs::MetadataExt;
 
     io_at(Path::new(BUSYBOX_MOUNT), fs::create_dir_all(BUSYBOX_MOUNT))?;
     let mut companions = Vec::new();
@@ -1933,13 +1935,13 @@ fn busybox_mount() -> Result<(), String> {
     let device = disk.to_str().ok_or("invalid scratch disk path")?;
     unsafe { sysfs::mount(device, BUSYBOX_MOUNT, "breenfs", 0, std::ptr::null()) }
         .map_err(|error| format!("mount {device} at {BUSYBOX_MOUNT}: {error}"))?;
-    Ok(())
+    io_at(Path::new(BUSYBOX_MOUNT), fs::metadata(BUSYBOX_MOUNT)).map(|mount| mount.dev())
 }
 
 /// The scratch, mounted by `main` or the suite's setup; a case mounts it at
 /// first use only when neither ran (a selected case's own run).
 fn busybox_scratch() -> Result<(), String> {
-    BUSYBOX_SCRATCH.get_or_init(busybox_mount).clone()
+    BUSYBOX_SCRATCH.get_or_init(busybox_mount).clone().map(|_| ())
 }
 
 /// The suite's setup: mount the scratch after the sequence baseline and the
@@ -1958,13 +1960,15 @@ fn prepare_busybox_scratch() {
     }
 }
 
-/// Whether a filesystem is mounted at `BUSYBOX_MOUNT`: its device differs from
-/// its parent directory's.
+/// Whether the filesystem at `BUSYBOX_MOUNT` is the scratch this process
+/// mounted: its device is the one the mount reported, and differs from its
+/// parent directory's (`busybox_record::owns_mount`).
 fn busybox_scratch_mounted() -> bool {
     use std::os::unix::fs::MetadataExt;
+    let mounted = BUSYBOX_SCRATCH.get().and_then(|mount| mount.as_ref().ok().copied());
     let parent = Path::new(BUSYBOX_MOUNT).parent().unwrap_or(Path::new("/"));
     match (fs::metadata(BUSYBOX_MOUNT), fs::metadata(parent)) {
-        (Ok(mount), Ok(parent)) => mount.dev() != parent.dev(),
+        (Ok(mount), Ok(parent)) => busybox_record::owns_mount(mounted, mount.dev(), parent.dev()),
         _ => false,
     }
 }
@@ -1976,11 +1980,12 @@ fn busybox_scratch_mounted() -> bool {
 /// reading (R240 boot 20261211T225032Z-metal: page_cache 477 to 8,945 pages,
 /// kernel heap live bytes 10.9 MB to 39.9 MB). The setup mounted it after the
 /// sequence baseline (`main`) and the before reading, so the next suite's
-/// reset finds the mount point as the baseline recorded it. It unmounts only a scratch this process
-/// mounted (the setup, before the cases fork): a filesystem someone else
-/// mounted at the path is not the suite's (the review of 663a8f790). A case
-/// may have unmounted it since, so whether it is still mounted is read from
-/// the filesystem. Mounting the same device again kept a mount
+/// reset finds the mount point as the baseline recorded it. It unmounts only the mount this process
+/// made (the setup, before the cases fork), the device it reported then:
+/// a filesystem someone else mounted at the path, before the suite or in
+/// its place since, is not the suite's (the reviews of 663a8f790 and
+/// a3160cb0c). Mount ids only grow, so a replacement reports another
+/// device. Mounting the same device again kept a mount
 /// whose state grew through the later suites (boot 20261212T015903Z-metal: the
 /// kernel heap's live bytes up 151 to 497 kB in each of processes, signals and
 /// time).
@@ -1991,7 +1996,7 @@ fn release_busybox_scratch() -> Result<(), String> {
     if place.is_some_and(|(ids, index)| busybox_record::consumed_after(&ids, index)) {
         return Ok(());
     }
-    if !matches!(BUSYBOX_SCRATCH.get(), Some(Ok(()))) || !busybox_scratch_mounted() {
+    if !busybox_scratch_mounted() {
         return Ok(());
     }
     sysfs::umount2(BUSYBOX_MOUNT, 0)

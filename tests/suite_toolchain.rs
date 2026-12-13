@@ -92,6 +92,24 @@ fn the_busybox_scratch_stays_mounted_only_for_a_later_consumer() {
     assert!(busybox_record::consumed_after(&ids("toolchain,processes,utilities"), 0));
 }
 
+// The review of a3160cb0c: after the last BusyBox case a root session
+// unmounts the suite's scratch and mounts a second BreenFS volume at the
+// same path. Mount ids only grow (`MountTable::allocate_id`) and st_dev is
+// the mount id plus one (kernel/src/syscall/fs.rs `fill_node_stat`), so the
+// replacement reports a device other than the suite's mount's, and the
+// teardown leaves it mounted.
+#[test]
+fn the_teardown_unmounts_only_the_mount_it_made() {
+    const PARENT: u64 = 1;
+    // The suite's own mount, still in place: it goes.
+    assert!(busybox_record::owns_mount(Some(41), 41, PARENT));
+    // Replaced by someone else's mount (st_dev 42): it stays.
+    assert!(!busybox_record::owns_mount(Some(41), 42, PARENT));
+    // Unmounted since (the path reports its parent's device), or no mount made here.
+    assert!(!busybox_record::owns_mount(Some(41), PARENT, PARENT));
+    assert!(!busybox_record::owns_mount(None, 42, PARENT));
+}
+
 #[test]
 fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     let toolchain = include_str!("../userspace/programs/src/suite_toolchain.rs");
@@ -125,16 +143,18 @@ fn the_toolchain_suite_releases_its_scratch_before_the_after_reading() {
     assert!(toolchain.contains(".with_teardown(release_busybox_scratch)"));
     let release = body("release_busybox_scratch");
     assert!(release.contains("busybox_record::consumed_after("), "{release}");
-    // The teardown unmounts only the scratch this process mounted (the setup,
-    // in the parent, before the cases fork): a filesystem someone else
-    // mounted at the path stays (the review of 663a8f790). A case may have
-    // unmounted it since, so it asks the filesystem too.
-    let owned = release.find("matches!(BUSYBOX_SCRATCH.get(), Some(Ok(())))")
-        .expect("the teardown checks that this process mounted the scratch");
+    // The teardown unmounts only the mount this process made (the setup, in
+    // the parent, before the cases fork), by the device that mount reported:
+    // a filesystem someone else mounted at the path, before or in its place
+    // since, stays (the reviews of 663a8f790 and a3160cb0c;
+    // `the_teardown_unmounts_only_the_mount_it_made` drives the decision).
+    let owned = release.find("busybox_scratch_mounted()")
+        .expect("the teardown checks that the mount at the path is the one this process made");
     let unmount = release.find("umount2(BUSYBOX_MOUNT").unwrap();
     assert!(owned < unmount, "{release}");
-    assert!(release.contains("busybox_scratch_mounted()"), "{release}");
-    assert!(body("busybox_scratch_mounted").contains(".dev()"));
+    let mounted = body("busybox_scratch_mounted");
+    assert!(mounted.contains("BUSYBOX_SCRATCH.get()") && mounted.contains("busybox_record::owns_mount("), "{mounted}");
+    assert!(body("busybox_mount").ends_with(".map(|mount| mount.dev())"), "the mount records its device");
     assert!(release.contains("umount2(BUSYBOX_MOUNT"), "the teardown unmounts the scratch: {release}");
     assert!(!release.contains("sysfs::mount("), "the teardown mounts the scratch again: {release}");
     // A recorded mount point no longer mounted is a changed path, so the
