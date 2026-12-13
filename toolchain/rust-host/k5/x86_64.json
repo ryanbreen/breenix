@@ -105,15 +105,25 @@
   },
   "hosted_link": {
     "driver": "librustc_driver-2e1bf4637bebadba.so",
-    "libc_sha256": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab35bc83454f85fbf83",
+    "libc_sha256": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
     "libc_rebuild": {
       "previous_sha256": "d81da46633acbcf0c9ca33e976d9861fa607fc32e5736c042aa7a2b0d6a4fa35",
       "reason": "DEV-368(2)(b). The original link libc was absent from the archived evidence and backup candidates. The host ELF check accepts reproducible replacement bytes from the E6 KD libc producer.",
-      "source_base": "37b40de50197517c34caa0b18fc1fefba3b3a321",
-      "command": ["nice", "-n", "15", "env", "BREENIX_KD_REPRODUCIBLE=1", "userspace/programs/build.sh", "--arch", "x86_64", "--kd-libc"],
+      "source_base": "087d0989d6320669c1efd96c82bcb48fe6b9a18a",
+      "command": [
+        "nice",
+        "-n",
+        "15",
+        "env",
+        "BREENIX_KD_REPRODUCIBLE=1",
+        "userspace/programs/build.sh",
+        "--arch",
+        "x86_64",
+        "--kd-libc"
+      ],
       "builds_sha256": {
-        "kd-final-one.rOJ9KL": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab35bc83454f85fbf83",
-        "kd-final-two.mRqGp0": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab35bc83454f85fbf83"
+        "kd-merged-one.1fH3CW": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
+        "kd-merged-two.EP7XPz": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b"
       }
     },
     "maps_sha256": {
