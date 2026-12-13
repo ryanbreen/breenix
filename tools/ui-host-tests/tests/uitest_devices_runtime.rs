@@ -81,6 +81,7 @@ pub mod window {
 pub mod input {
     use super::{errno::Errno, error::Error, STATE};
     pub use crate::breenix_sys::input::{axis, disposition, key, kind, Event};
+    use std::cell::Cell;
     #[derive(Clone, Debug)]
     pub struct Capability {
         pub kind: u16,
@@ -157,13 +158,16 @@ pub mod input {
                 .push(format!("close {}", self.0));
         }
     }
-    pub struct Reader;
+    pub struct Reader {
+        attempted_grab: Cell<bool>,
+    }
     impl Reader {
         pub fn open(nonblocking: bool) -> Result<Self, Error> {
             assert!(nonblocking);
-            Ok(Self)
+            Ok(Self { attempted_grab: Cell::new(false) })
         }
         pub fn grab(&self, ids: &[u32]) -> Result<(), Error> {
+            self.attempted_grab.set(true);
             let mut s = STATE.lock().unwrap();
             s.effects.push(format!("grab {ids:?}"));
             if s.fail_grab {
@@ -193,7 +197,11 @@ pub mod input {
     }
     impl Drop for Reader {
         fn drop(&mut self) {
-            STATE.lock().unwrap().effects.push("ungrab".into());
+            // Track teardown of grab attempts, including a failed grab. The
+            // temporary reader used for an outcome query has no grab to close.
+            if self.attempted_grab.get() {
+                STATE.lock().unwrap().effects.push("ungrab".into());
+            }
         }
     }
 }
@@ -296,5 +304,7 @@ fn production_backend() {
 #[test]
 fn terminal_source_does_not_wait_for_future_settle_ack() {
     let _fixture = FIXTURE.lock().unwrap();
+    let before = STATE.lock().unwrap().effects.len();
     assert_eq!(pointer_live::wait_pointer_idle(17), Ok(()));
+    assert_eq!(STATE.lock().unwrap().effects.len(), before);
 }

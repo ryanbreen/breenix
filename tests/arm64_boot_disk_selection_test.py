@@ -85,6 +85,13 @@ fn root_mount_receipt(_: Option<&dyn BlockDevice>, _: core::fmt::Arguments<'_>) 
     panic!("the root fixture must be present")
 }
 
+mod path_cache {
+    pub(super) fn init() {}
+}
+
+mod selection {
+use super::*;
+
 @FUNCTIONS@
 
 #[test]
@@ -104,6 +111,7 @@ fn auxiliary_disks_preserve_root_home_and_fault_positions() {
     }
     assert_eq!(actual, [(2, 0, 1, 0), (3, 0, 1, 0), (4, 0, 1, 0)],
         "auxiliary disks must not replace the boot or fault-injection devices");
+}
 }
 '''
 

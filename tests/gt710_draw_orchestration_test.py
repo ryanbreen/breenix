@@ -31,7 +31,7 @@ class DrawOrchestration(unittest.TestCase):
         sha256 = (ROOT / 'libs/libbreenix/src/crypto/sha256.rs').read_text().split('\n#[cfg(test)]', 1)[0]
         fixture = (ROOT / 'tests/fixtures/gt710_draw_orchestration.rs').read_text()
         fixture = fixture.replace('// TRAP_CAPTURE', item((ROOT / 'kernel/src/gpu/gk208/gr/binding.rs').read_text(), 'pub struct TrapCapture'))
-        fixture = (fixture.replace('ROOT', str(ROOT)).replace('// SHA256', sha256)
+        fixture = (fixture.replace('"../../kernel/', f'"{ROOT}/kernel/').replace('// SHA256', sha256)
                    .replace('// HELPERS', helpers).replace('// FLOW', flow)
                    .replace('// EVIDENCE', evidence).replace('// FINISH', finish))
         with tempfile.TemporaryDirectory() as directory:

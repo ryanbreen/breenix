@@ -33,8 +33,7 @@ if __name__ == "__main__":
         names = ("BREENIX_SELFHOST_RECEIPT", "BREENIX_SELFHOST_WORK",
                  "BREENIX_SELFHOST_ARCH", "BREENIX_SELFHOST_OUTPUTS")
         if missing := [name for name in names if not os.environ.get(name)]:
-            print("SKIP: missing " + ", ".join(missing), file=sys.stderr)
-            sys.exit(77)
+            sys.exit("missing Mac twin receipt inputs: " + ", ".join(missing))
         receipt, work, arch, outputs = (os.environ[name] for name in names)
         check_receipt(Path(receipt), Path(work), arch, outputs.split())
     else:

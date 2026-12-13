@@ -30,7 +30,6 @@ mod native {
             -> *mut u8;
         pub fn munmap(addr: *mut u8, len: usize) -> i32;
         pub fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
-        pub fn getpid() -> i32;
     }
 }
 
@@ -116,10 +115,6 @@ fn malloc_thread_cache() -> *const stdlib::alloc_cache::ThreadCache {
         };
     }
     CACHE.with(std::ptr::from_ref)
-}
-
-fn getpid() -> i32 {
-    unsafe { native::getpid() }
 }
 
 unsafe fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8 {

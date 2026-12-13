@@ -176,27 +176,31 @@ class ServerTarget(unittest.TestCase):
         driver = helper['QemuUpgrade'].__new__(helper['QemuUpgrade'])
         driver.args = SimpleNamespace(sha='a' * 40)
         driver.results = {}
-        seen = []
-        def source(command):
-            seen.append(command[-1])
-            return b'exact head source'
+        staged = None
+
         def container(command, **kwargs):
-            if command[0] == 'git':
-                self.assertEqual(command[3:5], ['cat-file', '-e'])
+            nonlocal staged
+            if command[0] in ('git', 'tar'):
                 return reply()
             self.assertEqual(command[1:4], ['run', '--rm', '--network'])
             self.assertIn('--cap-add=SYS_ADMIN', command)
             self.assertIn('unshare --mount --propagation private --', command[-1])
-            base = Path(command[command.index('-v') + 1].removesuffix(':/src'))
+            self.assertIn('/src/scripts/metal/efi-stub/src/lib.rs', command[-1])
+            self.assertIn('--extern metal_efi=/src/libmetal_efi.rlib', command[-1])
+            staged = Path(command[command.index('-v') + 1].removesuffix(':/src'))
             for i in range(4):
-                (base / f'test-{i}.log').write_text('test result: ok. 1 passed\n')
-                (base / f'test-{i}.status').write_text('0\n')
+                (staged / f'test-{i}.log').write_text('test result: ok. 1 passed\n')
+                (staged / f'test-{i}.status').write_text('0\n')
             return reply()
-        with patch.object(helper['subprocess'], 'check_output', side_effect=source), \
-             patch.object(helper['subprocess'], 'run', side_effect=container):
+        with patch.object(helper['subprocess'], 'run', side_effect=container) as run:
             driver.generation_proofs()
-        self.assertEqual(len(seen), 7)
-        self.assertTrue(all(value.startswith(driver.args.sha + ':') for value in seen))
+        archive, extract, _ = run.call_args_list
+        archive_path = staged / 'source.tar'
+        self.assertEqual(archive.args[0], ['git', '-C', str(ROOT), 'archive', '--format=tar',
+            '-o', str(archive_path), driver.args.sha, '--', 'userspace/programs/src',
+            'libs/libbreenix/src', 'kernel/src', 'scripts/metal/efi-stub/src'])
+        self.assertEqual(extract.args[0], ['tar', '-xf', archive_path, '-C', staged])
+        self.assertTrue(archive.kwargs['check'] and extract.kwargs['check'])
         proofs = driver.results['generationProof']
         self.assertEqual(set(proofs), {'enospc', 'io', 'interruption', 'paired-rollback', 'reclamation', 'directory-aliases'})
         for receipt in proofs.values():

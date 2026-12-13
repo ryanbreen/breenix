@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 type Fd = usize;
 type CaseResult = Result<(), String>;
 const SEEK_SET: u32 = 0;
+const SYNC: u64 = 162;
 static FAULT: AtomicUsize = AtomicUsize::new(0);
 static INDEX: AtomicUsize = AtomicUsize::new(0);
 static AFTER: AtomicUsize = AtomicUsize::new(0);
@@ -40,6 +41,10 @@ fn check(ok: bool, text: &str) -> CaseResult { if ok { Ok(()) } else { Err(text.
 fn truncate_fd(_: Fd, _: u64) -> CaseResult { Ok(()) }
 fn write_all(_: Fd, _: &[u8]) -> CaseResult { Ok(()) }
 fn sync_fd(_: Fd, _: bool) -> CaseResult { Ok(()) }
+fn sc(number: u64, a: u64, b: u64, c: u64, d: u64, operation: &str) -> Result<u64, String> {
+    assert_eq!((number, a, b, c, d, operation), (SYNC, 0, 0, 0, 0, "sync"));
+    Ok(0)
+}
 mod io { pub fn close(_: usize) -> Result<(), String> { Ok(()) } }
 // The seven after-marker raw records from 581. Faults plant an insufficient
 // non-allocated gain at one marker, even when all later markers recover.

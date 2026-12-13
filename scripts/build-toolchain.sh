@@ -41,7 +41,8 @@ python3 "$root/scripts/userspace_generation.py" legacy "${legacy_inputs[@]}"
 # filesystem so the suite staging path can only see it after it is complete.
 work=$(mktemp -d "$(dirname "$output")/.toolchain-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-work=$(cd "$work" && pwd)
+# Clang's closed VFS overlay contains canonical paths, including under macOS /var.
+work=$(cd "$work" && pwd -P)
 if [ -n "$archive" ]; then
     # A supplied archive may be this checkout's libs/libbreenix-libc output,
     # which a concurrent userspace/programs/build.sh republishes uncleaned (with
