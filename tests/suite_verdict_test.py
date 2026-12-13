@@ -17,6 +17,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/suite-verdict"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text())
+GUEST_UTC_EPOCH = 1797179695
+# Match the production waiter's explicit launch time and simulate delayed receipt.
+HOST_LAUNCH_EPOCH = GUEST_UTC_EPOCH - 0.25
+HOST_RECEIPT_EPOCH = 1797179696.009
 
 
 def load(name, script):
@@ -620,10 +624,11 @@ class SuiteVerdictTests(unittest.TestCase):
     def test_suite_hold_is_read_only_for_one_case_waits(self):
         with tempfile.TemporaryDirectory() as temporary:
             serial = Path(temporary) / "serial.txt"
-            serial.write_text(f"[clock] UTC epoch={int(time.time())} source=PL031\nPROBE DONE passed=16 failed=0\n")
+            serial.write_text(f"[clock] UTC epoch={GUEST_UTC_EPOCH} source=PL031\nPROBE DONE passed=16 failed=0\n")
             output = io.StringIO()
             with patch.dict("os.environ", {"BREENIX_SUITE_HOLD": "soon"}), \
-                 patch.object(sys, "argv", ["wait", str(serial), "probe"]), \
+                 patch.object(time, "time", return_value=HOST_RECEIPT_EPOCH), \
+                 patch.object(sys, "argv", ["wait", str(serial), "probe", "--started", str(HOST_LAUNCH_EPOCH)]), \
                  contextlib.redirect_stdout(output):
                 self.assertEqual(WAIT.main(), 0, output.getvalue())
             with patch.dict("os.environ", {"BREENIX_SUITE_HOLD": "soon"}), \
@@ -640,11 +645,13 @@ class SuiteVerdictTests(unittest.TestCase):
                 (manifests / "fixture.json").write_text(json.dumps(MANIFEST))
                 (root / "scripts").symlink_to(ROOT / "scripts", target_is_directory=True)
                 serial = root / "serial.txt"
-                serial.write_text(f"[clock] UTC epoch={int(time.time())} source=PL031\n" +
+                serial.write_text(f"[clock] UTC epoch={GUEST_UTC_EPOCH} source=PL031\n" +
                                   (FIXTURES / (name + ".txt")).read_text())
                 output = io.StringIO()
                 with patch.object(WAIT, "ROOT", root), \
-                     patch.object(sys, "argv", ["wait", str(serial), "suite", "--suite", "fixture"]), \
+                     patch.object(time, "time", return_value=HOST_RECEIPT_EPOCH), \
+                     patch.object(sys, "argv", ["wait", str(serial), "suite", "--suite", "fixture",
+                                                "--started", str(HOST_LAUNCH_EPOCH)]), \
                      contextlib.redirect_stdout(output):
                     status = WAIT.main()
                 self.assertEqual(status, 0 if expected else 1, output.getvalue())
