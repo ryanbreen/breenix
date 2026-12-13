@@ -2013,7 +2013,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Arc::get_mut(&mut self.open_inodes).ok_or(Error::EIO)
     }
-    /// Room to mark one more inode open, with the set unshared, so a
     /// Give back the transaction's idle edit pool (`Transaction::release_idle_pool`).
     pub fn release_idle_pool(&mut self) {
         self.txn.release_idle_pool();
@@ -2023,6 +2022,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn pool_kept(&self) -> usize {
         self.txn.pool_kept()
     }
+    /// Room to mark one more inode open, with the set unshared, so a
     /// `set_inode_open(_, true)` after an operation's change makes no heap
     /// request (create_open, review M2).
     pub fn reserve_open(&mut self) -> Result<(), Error> {

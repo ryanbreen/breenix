@@ -16,6 +16,8 @@ pub struct SpaceInputs {
     pub free: u64,
     pub reserve: u64,
     pub charged: u64,
+    /// The cleanup service's part of `charged`, counted apart from it.
+    pub service: u64,
     /// The open transaction's FREE blocks, its FREE COW units and the hold H,
     /// on a volume holding one ROOT.
     pub single_root: Option<SingleRoot>,
@@ -53,8 +55,23 @@ impl SpaceInputs {
             free: field("free_blocks=")?,
             reserve: field("reserve_blocks=")?,
             charged: field("charged_blocks=")?,
+            service: field("service_blocks=")?,
             single_root,
         })
+    }
+
+    /// DEV-363(3b): after sync(2) on an idle mount an operation's grants have
+    /// been released or retired with its installed generation, so the
+    /// charge is 0, or the grant the cleanup service holds for its next step.
+    /// `available` takes the charge from the same row, so it alone accepts a
+    /// leaked grant; this pins the charge itself.
+    pub fn idle_charge(self) -> Result<(), String> {
+        if self.charged == 0 || self.charged == self.service {
+            Ok(())
+        } else {
+            Err(format!("an idle mount after sync(2) charges {} blocks beyond the cleanup service's {}: {self:?}",
+                self.charged - self.service.min(self.charged), self.service))
+        }
     }
 
     /// The exact available count these inputs give.

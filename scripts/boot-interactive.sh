@@ -745,7 +745,19 @@ BREENFS_CORRUPT_ARGS=()
 BREENFS_READ_ARGS=()
 if [ "$MODE" = suite ] && [[ ",$SUITE," == *,filesystem,* ]]; then
     FIXTURE_DIR="$(dirname "$SERIAL_LOG")"
-    run_build bash "$ROOT/scripts/breenfs-suite-fixtures.sh" "$WRITABLE" "$FIXTURE_DIR"
+    EXT2_FIXTURE_ARG=()
+    [ "$ROOT_FS" != breenfs ] || EXT2_FIXTURE_ARG=(--ext2-fixture)
+    run_build bash "$ROOT/scripts/breenfs-suite-fixtures.sh" "$WRITABLE" "$FIXTURE_DIR" \
+        ${EXT2_FIXTURE_ARG[@]+"${EXT2_FIXTURE_ARG[@]}"}
+    if [ "$ROOT_FS" = breenfs ]; then
+        # A BreenFS root and its fixtures carry no ext2 mount, which
+        # buffer-cache/write-through measures. As the R240 does at /srv
+        # (scripts/metal/metal_disk.py EXT2_FIXTURE), the boot carries the
+        # empty ext2 volume, here in the home slot (device 1, just before
+        # root), which the kernel mounts at /home.
+        FIXTURE_ARGS=(-device virtio-blk-device,drive=home
+            -drive "if=none,id=home,format=raw,file=$FIXTURE_DIR/ext2-fixture.img")
+    fi
     BREENFS_READ_IMAGE="$FIXTURE_DIR/breenfs-read.img"
     BREENFS_DATA_IMAGE="$FIXTURE_DIR/breenfs-corrupt-data.img"
     BREENFS_NODE_IMAGE="$FIXTURE_DIR/breenfs-corrupt-node.img"
