@@ -38,7 +38,7 @@ mod owner_census {
  }
 }
 use owner_census as owner_text;
-mod owner_api { pub use crate::owner::Allocation; pub use crate::owner_text::census; }
+mod owner_api { pub use crate::owner::{Allocation, release_spare}; pub use crate::owner_text::census; }
 fn main() {
  use owner_api as owner;
  let a=owner::Allocation::new(8013,"Pages").unwrap();
@@ -67,6 +67,12 @@ fn main() {
  live.push(owner::Allocation::new(2,"reused").unwrap());
  assert!(owner::census().contains(&format!("pages={} allocations={}",n+1,n)));
  drop(live);
+ assert!(owner::census().contains("pages=0 allocations=0"));
+ // Op 6 gives the room back; the registry still records and releases after it.
+ assert!(owner::release_spare());
+ let c=owner::Allocation::new(3,"after-release").unwrap();
+ assert!(owner::census().contains("pages=3 allocations=1"));
+ drop(c);
  assert!(owner::census().contains("pages=0 allocations=0"));
 }
 '''.replace('@ROOT@', str(ROOT))

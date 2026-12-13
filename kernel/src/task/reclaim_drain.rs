@@ -7,8 +7,33 @@ use super::{
 };
 use core::sync::atomic::Ordering;
 
-/// Reclaim process frames whose cross-CPU TTBR0 retention has quiesced.
-pub fn reclaim_deferred_process_resources() {
+#[cfg(target_arch = "x86_64")]
+#[path = "idle_reclaim.rs"]
+mod idle_reclaim;
+
+/// An idle CPU's drain (DEV-359(3)(b)): bounded passes, one after another,
+/// until a pass makes no progress or `work_waiting` reports work for this
+/// CPU (`idle_reclaim::drain_while_idle`). Each pass is the bounded,
+/// non-preemptible step `reclaim_deferred_process_resources` takes.
+#[cfg(target_arch = "x86_64")]
+pub fn reclaim_while_idle(work_waiting: impl Fn() -> bool) {
+    use idle_reclaim::PassOutcome;
+    let _ = idle_reclaim::drain_while_idle(
+        || {
+            if reclaim_deferred_process_resources() {
+                PassOutcome::Progressed
+            } else {
+                PassOutcome::Idle
+            }
+        },
+        work_waiting,
+    );
+}
+
+/// Reclaim process frames whose cross-CPU TTBR0 retention has quiesced: one
+/// bounded pass. Returns whether it retired a receipt or released a step's
+/// frames, so that another pass may find more to do.
+pub fn reclaim_deferred_process_resources() -> bool {
     let my_pass = next_reclaim_pass_id(
         RECLAIM_PASS_ID
             .fetch_add(1, Ordering::Relaxed)
@@ -18,11 +43,11 @@ pub fn reclaim_deferred_process_resources() {
         || crate::tracing::providers::teardown::scheduler_scope_active()
     {
         crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_CONTEXT_VIOLATIONS);
-        return;
+        return false;
     }
     #[cfg(feature = "boot_tests")]
     if BOOT_RECLAIM_TEST_OWNER.load(Ordering::Acquire) != 0 {
-        return;
+        return false;
     }
     crate::proof_cover!(ReclaimBracket);
     // #653: the bracket opens BEFORE the compare-exchange on purpose. The gap
@@ -43,7 +68,7 @@ pub fn reclaim_deferred_process_resources() {
         crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_DRAIN_NESTED_REFUSED);
         #[cfg(not(feature = "coreproof_mut_reclaim_bracket"))]
         reclaim_preempt_enable();
-        return;
+        return false;
     }
     #[cfg(feature = "coreproof_mut_reclaim_bracket")]
     reclaim_preempt_disable();
@@ -54,7 +79,8 @@ pub fn reclaim_deferred_process_resources() {
     crate::socket::object::drain_release_queue();
     crate::fs::ufs::wake_deferred();
     crate::fs::flock::wake_deferred();
-    reclaim_deferred_process_resources_for_pass(my_pass, false);
+    let progressed = reclaim_deferred_process_resources_for_pass(my_pass, false);
     RECLAIM_DRAIN_ACTIVE.store(false, Ordering::Release);
     reclaim_preempt_enable();
+    progressed
 }

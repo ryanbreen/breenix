@@ -2443,17 +2443,23 @@ impl exit_receipt::ExitTables for crate::process::Process {
 #[path = "reclaim_drain.rs"]
 mod reclaim_drain;
 pub use reclaim_drain::reclaim_deferred_process_resources;
+#[cfg(target_arch = "x86_64")]
+pub use reclaim_drain::reclaim_while_idle;
 
-fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bool) {
+/// One pass. Returns whether a selection retired a receipt or released its
+/// step's frames, so that another pass may find more to do
+/// (`reclaim_while_idle`).
+fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bool) -> bool {
     #[cfg(not(feature = "boot_tests"))]
     let _ = boot_test_owned;
     #[cfg(feature = "boot_tests")]
     if !boot_test_owned && BOOT_RECLAIM_TEST_OWNER.load(Ordering::Acquire) != 0 {
-        return;
+        return false;
     }
     if boot_daemon_only_refuses(boot_test_owned) {
-        return;
+        return false;
     }
+    let mut progressed = false;
     boot_note_daemon_admitted();
     unpark_sweep();
     boot_begin_reclaim_pass(boot_test_owned);
@@ -2531,6 +2537,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                 })
                     == crate::memory::process_memory::RetireProgress::Complete
                 {
+                    progressed = true;
                     crate::tracing::providers::teardown::record_reclaim(reclaim.pid);
                     boot_note_watched_reclaim(reclaim.pid);
                     // P6a retire arm: settle this row's receipt and, if the reap
@@ -2556,6 +2563,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                     }
                     drop(evicted);
                 } else {
+                    progressed = true;
                     crate::trace_count!(
                         crate::tracing::providers::teardown::PT_RETIRE_BUDGET_REQUEUED
                     );
@@ -2589,6 +2597,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
         }
     }
     boot_finish_reclaim_pass(boot_test_owned);
+    progressed
 }
 
 #[cfg(feature = "boot_tests")]
@@ -2598,7 +2607,7 @@ pub(crate) fn boot_reclaim_deferred_process_resources() {
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1),
     );
-    reclaim_deferred_process_resources_for_pass(my_pass, true);
+    let _ = reclaim_deferred_process_resources_for_pass(my_pass, true);
 }
 
 /// #653 delta (3): drive the production nested-refusal arm on purpose, so the

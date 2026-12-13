@@ -4598,7 +4598,9 @@ const PROCESS_PAGE_TABLE_CONSTRUCTORS: &[(&str, &str, usize)] = &[
 const DEFERRED_RECLAIM_DRAIN_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "fn run_deferred_reclamation", 1),
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_fork_aarch64", 1),
-    ("kernel/src/interrupts/context_switch.rs", "fn idle_loop", 1),
+    // DEV-359(3)(b): x86's idle loop drains through `reclaim_while_idle`, one
+    // bounded pass after another until a pass makes no progress or work waits.
+    ("kernel/src/task/reclaim_drain.rs", "#[cfg(target_arch=x86_64)] fn reclaim_while_idle", 1),
     ("kernel/src/process/mod.rs", "fn exit_process_and_retire", 1),
     // #713: sys_spawn drains before consuming another finite kernel-stack pool
     // slot, mirroring sys_fork_with_parent_context's own ordering.
@@ -8306,19 +8308,10 @@ fn validate_deferred_reclaim_drain_sites(
     let context_switch = source(sources, "kernel/src/interrupts/context_switch.rs");
     let interrupt_return = function_body(context_switch, "check_need_resched_and_switch");
     let idle = function_body(context_switch, "idle_loop");
-    if !call_offsets(
-        interrupt_return,
-        &code_mask(interrupt_return),
-        "reclaim_deferred_process_resources",
-    )
-    .is_empty()
-        || call_offsets(
-            idle,
-            &code_mask(idle),
-            "reclaim_deferred_process_resources",
-        )
-        .len()
-            != 1
+    let interrupt_return_mask = code_mask(interrupt_return);
+    if ["reclaim_deferred_process_resources", "reclaim_while_idle"].iter().any(|name| {
+        !call_offsets(interrupt_return, &interrupt_return_mask, name).is_empty()
+    }) || call_offsets(idle, &code_mask(idle), "reclaim_while_idle").len() != 1
     {
         failures.push("x86 drain entered interrupt-return context or left idle_loop".to_owned());
     }
@@ -13191,8 +13184,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     let x86_context = source(&sources, "kernel/src/interrupts/context_switch.rs");
     let moved_drain = x86_context
         .replacen(
-            "        crate::task::process_task::reclaim_deferred_process_resources();",
-            "        core::hint::spin_loop();",
+            "crate::task::process_task::reclaim_while_idle(",
+            "crate::task::scheduler::idle_spin(",
             1,
         )
         .replacen(

@@ -490,6 +490,9 @@ pub fn suite_boot_requested() -> bool {
 
 #[cfg(not(test))]
 pub fn mount_root() -> Result<(), Errno> {
+    // Boot-lifetime: allocated here, before any mount and any suite's memory
+    // reading, rather than by the boot's first BreenFS mount (DEV-357(4)(a)).
+    super::path_cache::init();
     if crate::boot::intent::explicit_mounts_requested() {
         return mount_explicit();
     }
@@ -566,6 +569,9 @@ pub(crate) fn release_path_cache() -> bool {
 
 #[cfg(not(test))]
 pub fn init_services() -> Result<(), Errno> {
+    // Boot-lifetime cache threads, before any suite's memory reading
+    // (DEV-359(3)(a)).
+    crate::memory::file_map::start_cache_services();
     for (_, fs) in storage()? {
         fs.init_service()?;
     }
