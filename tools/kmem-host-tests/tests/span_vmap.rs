@@ -1461,15 +1461,26 @@ struct Stamp {
     mapped: usize,
 }
 
-/// The pages libs/libbreenix/src/suite_memory.rs's verdict counts for one
-/// arena between two readings: the mapped pages it took (the free count's
-/// part) less its span credit, the slack growth up to the pages of the
-/// spans it newly mapped (`span_credit`); and whether its slack grew by more
-/// than one span (`span_slack_problem`).
-fn counted(before: Stamp, after: Stamp) -> (i64, bool) {
-    let grown = after.slack as i64 - before.slack as i64;
-    let newly = (after.spans as i64 - before.spans as i64) * 512;
-    (after.mapped as i64 - before.mapped as i64 - grown.min(newly.max(0)), grown > 512)
+/// The pages libs/libbreenix/src/suite_memory.rs's verdict counts for the
+/// span arenas between two readings, one aggregate as `span_credit` takes
+/// it: the mapped pages they took (the free count's part) less the span
+/// credit, the net span pages mapped less the live pages counted (live
+/// growth; frees in kept spans offset only that growth; frees whose span
+/// went back count, down to the span's pages); and whether any arena's
+/// slack grew by more than one span (`span_slack_problem`).
+fn counted(before: &[Stamp], after: &[Stamp]) -> (i64, bool) {
+    let (mut taken, mut credit_spans, mut grown, mut returned) = (0, 0, 0, 0);
+    for (b, a) in before.iter().zip(after) {
+        let spans = (a.spans as i64 - b.spans as i64) * 512;
+        let live = spans - (a.slack as i64 - b.slack as i64);
+        let back = if spans < 0 { live.min(0).max(spans) } else { 0 };
+        taken += a.mapped as i64 - b.mapped as i64;
+        credit_spans += spans;
+        grown += live - back;
+        returned += back;
+    }
+    let problem = before.iter().zip(after).any(|(b, a)| a.slack as i64 - b.slack as i64 > 512);
+    (taken - (credit_spans - grown.max(0) - returned), problem)
 }
 
 /// One preparation of the native panic screen (`gpu/panic/native.rs`
@@ -1545,12 +1556,10 @@ fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     let after = [reading_release(&world, &mut old), reading_release(&world, &mut new)];
     let gained = live(&old, &new) - live_before;
 
-    let mut total = 0;
-    for (arena, (&b, &a)) in before.iter().zip(&after).enumerate() {
-        let (pages, problem) = counted(b, a);
-        assert!(!problem, "arena {arena}'s slack grew by more than a span: {b:?} to {a:?}");
+    let (total, problem) = counted(&before, &after);
+    assert!(!problem, "an arena's slack grew by more than a span: {before:?} to {after:?}");
+    for (arena, a) in after.iter().enumerate() {
         assert!(a.slack <= READING_SLACK, "arena {arena} keeps {} pages no block holds", a.slack);
-        total += pages;
     }
     // Each arena may round its live bytes up by a page at each reading.
     assert!(total <= gained + 4, "the verdict counts {total} pages for {gained} live pages gained");
@@ -1646,10 +1655,49 @@ fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
     free_all(&mut arena, &freed, &world);
     let after = reading_release(&world, &mut arena);
     assert_eq!((after.spans, after.mapped, arena.held_pages()), (before.spans, before.mapped, 0));
-    let (pages, problem) = counted(before, after);
+    let (pages, problem) = counted(&[before], &[after]);
     assert!(!problem && pages <= 0, "the verdict counts {pages} pages for blocks freed");
     let kept: Vec<_> = kept.into_iter().map(|(_, &block)| block).collect();
     free_all(&mut arena, &kept, &world);
+}
+
+/// DEV-357(4)(b), the review of 663a8f790: thirty 40 KiB blocks in one arena,
+/// the before reading, 100 frames taken outside the spans and kept, the first
+/// ten blocks freed, the after reading. The arena keeps its span's pages
+/// mapped (its slack stays within a span), so the frees give back no frame
+/// and the verdict's span credit, the slack growth up to the span pages newly
+/// mapped, is 0: the 100 frames count. At 663a8f790 the reading release
+/// purged the freed pages (512 to 412 mapped), so the free count fell 0
+/// pages and the leak passed. `tests/suite_memory_span_slack_test.py`'s
+/// `the_simulators_leak_beside_frees_in_a_mapped_span_fails` passes these
+/// figures through the production runner verdict, which fails them.
+#[test]
+fn a_leak_beside_frees_in_a_mapped_span_counts_in_full() {
+    let world = World::new(WindowId::Span, 304, 8 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let block = Layout::from_size_align(40 << 10, 8).unwrap();
+    let blocks: Vec<(NonNull<u8>, usize)> =
+        (0..30).map(|_| (span_alloc(&world, &mut arena, block, &mut mapped), block.size())).collect();
+    let before = (reading_release(&world, &mut arena), world.frames_held(), arena.used_bytes());
+    let leak = world.take_frames(100).unwrap();
+    free_all(&mut arena, &blocks[..10], &world);
+    let after = (reading_release(&world, &mut arena), world.frames_held(), arena.used_bytes());
+    // The figures the runner test feeds the production verdict.
+    assert_eq!((before.0.spans, before.2, before.0.slack), (1, 1_229_040, 211));
+    assert_eq!((after.0.spans, after.2, after.0.slack), (1, 819_360, 311));
+    assert_eq!(after.0.mapped, before.0.mapped, "the reading release unmapped pages freed within a span of slack");
+    assert_eq!(after.1 - before.1, leak.len(), "the free count fell by other than the frames kept");
+    let (span, problem) = counted(&[before.0], &[after.0]);
+    assert!(!problem);
+    assert_eq!(span, 0, "the span layer took {span} pages net");
+    // The free count's fall less the span credit: the 100 frames, over the 48-page allowance.
+    let fall = after.1 as i64 - before.1 as i64;
+    let credit = (after.0.slack as i64 - before.0.slack as i64).min(((after.0.spans - before.0.spans) * 512) as i64);
+    assert_eq!(fall - credit, 100, "the verdict counts {} pages for 100 frames kept", fall - credit);
+    free_all(&mut arena, &blocks[10..], &world);
+    reading_release(&world, &mut arena);
+    assert_eq!(arena.spans(), 0);
 }
 
 /// Sweep 1 at 3b3cd6554 on the R240: ui-testing counted 360 pages against 48,
@@ -1693,14 +1741,14 @@ fn a_reading_release_gives_back_the_pages_a_recommit_mapped_once_they_are_free()
     free_all(&mut arena, &[(ptr, big.size())], &world);
     let after = (reading_release(&world, &mut arena), world.frames_held());
     assert_eq!(after, before, "a reading after a {run}-page run mapped for a freed block keeps its pages");
-    let (pages, problem) = counted(before.0, after.0);
+    let (pages, problem) = counted(&[before.0], &[after.0]);
     assert!(!problem && pages <= 0, "the verdict counts {pages} pages for a block allocated and freed");
 
     // Live across a reading, the block's pages stay and count; freed, they go.
     let ptr = span_alloc_recommitting(&world, &mut arena, big, &mut mapped);
     unsafe { ptr.as_ptr().write_bytes(0x5a, big.size()) };
     let during = reading_release(&world, &mut arena);
-    let (pages, _) = counted(before.0, during);
+    let (pages, _) = counted(&[before.0], &[during]);
     assert!(pages >= (big.size() / PAGE as usize) as i64, "the verdict counts {pages} pages for a live {}-byte block", big.size());
     assert!(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), big.size()) }.iter().all(|&b| b == 0x5a));
     // The reading held the run's free pages past the block, and that held
@@ -1860,7 +1908,7 @@ fn a_span_given_back_with_held_runs_and_mapped_again_keeps_no_pages() {
 
     let after = (reading_release(&world, &mut arena), arena.held_pages());
     assert_eq!(arena.recommitted_pages(), 0);
-    let (pages, problem) = counted(before.0, after.0);
+    let (pages, problem) = counted(&[before.0], &[after.0]);
     assert!(!problem && after.0.mapped <= before.0.mapped && pages <= 0,
         "the same live blocks map {} pages after, {} before ({before:?} to {after:?}): the verdict counts {pages}",
         after.0.mapped, before.0.mapped);

@@ -282,9 +282,12 @@ Example only: `operator:x:1000:1000:Operator:/home/operator:/bin/bsh` (S12), gro
 - **Recovery:** a test-root boot through metal-run runs as root on the RAM disk and can repair
   `/.breenix-shared`.
 
-The `console-login` challenge runs as `operator` on the persistent install: the `operator` category's
-`console-challenge` case logs in on the SOL console with the operator's password after a refused wrong one, computes
-the answer, reads the root-only screen check through `sudo` and logs out to a new prompt. Console-mode test-root
+The `console-login` challenge runs on the persistent install in the `operator` category's `console-challenge` case.
+The operator logs in on the SOL console with its password, computes the answer, and reads the root-only screen check
+through its passwordless wheel `sudo`. Because that rule does not prompt (#3196), the prompt path runs as a non-wheel
+account that the runner gives a `permit <name> as root` rule and removes afterwards. That account logs in after a
+refused wrong password, computes the answer, reads the screen check through `sudo` with its own password, and logs
+out to a new prompt. Console-mode test-root
 boots have no operator account and keep the wheel fixture `uw` ([logins and administration](login.md)). The ARM64
 desktop still runs as root; a graphical login is later main-path work.
 
@@ -338,7 +341,7 @@ arrive with the lane that implements it.
 | 3 | `accounts`: the library, the write protocol, the tools | suite `users`: `accounts` | A suite boot. Then `useradd` in a persistent session, an upgrade, and the account still present. |
 | 4 | `login`: `become`, any-account login, bsshd on the library, tty owners, `ROOT_LOGIN` | suite `users`: `login`, `ssh` | Console login as a fixture user on the test root. |
 | 5 | `admin`: su, sudo, policy, auth.log | suite `users`: `su`, `sudo` | A suite boot, with the auth.log lines in the serial capture. |
-| 6 | `operator-login`: operator from the site, root login off | suite `users`: `operator` (host-driven, from the boot host's OpenSSH and the console challenge) | `install-persistent`, then OpenSSH from the boot host with strict host-key checking. `id` shows `uid=1000(operator) gid=1000(operator) groups=1000(operator),10(wheel)`; `sudo -n true` is refused; `sudo id` with the password shows uid 0; SSH as root is refused; the console challenge passes as operator. |
+| 6 | `operator-login`: operator from the site, root login off | suite `users`: `operator` (host-driven, from the boot host's OpenSSH and the console challenge) | `install-persistent`, then OpenSSH from the boot host with strict host-key checking. `id` shows `uid=1000(operator) gid=1000(operator) groups=1000(operator),10(wheel)`; the operator's `sudo -n id -u` prints 0 under the wheel rule; for a non-wheel account with a password rule, `sudo -n true` is refused and `sudo id` with its password shows uid 0; SSH as root is refused; the console challenge passes for both accounts. |
 
 Milestone 6 is measured by a suite category because main-path efforts resolve `bootPath` measures against
 `docs/boot-path.json`, the ARM testing-kernel gate, which has no persistent modes; the persistent boot stages stay

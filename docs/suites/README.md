@@ -319,10 +319,12 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   spans=<n> used_bytes=<bytes> slack=<pages>` per arena, and before its verdict the runner prints
   `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before= span_slack_after=
   counted_short=`. The verdict passes when `counted_short` is within the allowance: the fall
-  in free pages less the span credit, which is each arena's slack growth but no more than the
-  span pages it newly mapped. A fresh span's unused pages come off; live bytes filling mapped
-  spans count page for page; blocks freed inside a span that stays mapped give back no frame,
-  so they earn no credit against a leak elsewhere. It fails the reading, naming the arena, when
+  in free pages less the span credit, which is the arenas' summed slack growth but no more than
+  the span pages each newly mapped, summed (one credit for the span layer, as for the slab
+  classes). A fresh span's unused pages come off; live bytes filling mapped spans count page
+  for page; blocks freed inside a span that stays mapped give back no frame, so they earn no
+  credit against a leak outside the spans; a block moved from one arena's mapped span to
+  another's counts no page. It fails the reading, naming the arena, when
   one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
   The runner takes a reading only when two complete releases in a row and a further one record
   the same free count and the same spans in each arena, and the reading takes that further
@@ -1710,7 +1712,8 @@ server-suite --boot SECOND --sha SHA --milestone server/logs --previous-boot FIR
 
 The preparation stores the service log's SHA-256 and guest boot ID in the first
 boot's private store. The runner refuses a previous boot that is still live or
-booted a different commit. Its six cases check the shipped table services' log headers
+booted a different commit. Its six cases check the log headers of the shipped table services
+init supervises that boot (a console boot leaves bwm out, and any other omission fails the case)
 and root:adm 0640 ownership, separate stdout/stderr records (including root daemon output kept off the console), rotation at 256 KiB,
 a counted oversized-line loss followed by intact output, blogd's live kernel
 records and ring-overrun report, and the previous boot's exact bytes before and
@@ -1759,7 +1762,9 @@ The runner owns the subsequent boots it starts through `metal-run`; keep the too
 lock for this sequence. Its six automated cases check unprivileged reboot and
 power-off refusal (including the kernel's EPERM), recovery after the kernel
 refuses a protected seed with the wrong mode (SSH and service control must return), then sudo reboot and sudo power-off
-using the site's operator password, then an autonomous reset in a panic fault kernel.
+as the operator, then an autonomous reset in a panic fault kernel. The operator's wheel rule needs no password
+(#3196), so each request runs `sudo -n /sbin/ACTION`. If sudo refuses, the case fails at once rather than waiting for
+the shutdown.
 The two orderly transitions start dependent fixture services, require dirty disk
 superblocks while mounted, and write nonce data on the root and home filesystems
 without calling sync. They require the dependent's exit record before its provider's,
@@ -2498,16 +2503,29 @@ host key from it, as the server suite does. Its cases:
   0700 and `authorized_keys` at 0600, holding every site key, including numbered public-key fields
   (compared by SHA-256, so no key reaches the transcript). <!-- claim-lint:ok: #2280 scripts/metal/server-suite Operator.case_account requires the digest of each configured key. -->
 - `ssh-id`: `id` shows the site's uid with the account's name as uid and gid, and the groups are exactly the
-  account's own and `10(wheel)`.
-- `sudo-n-refused`: `sudo -n true` exits 1 with `a password is required`.
-- `sudo-password-root`: in an interactive OpenSSH session, `sudo id` asks for the operator's password; typed, it
-  shows `uid=0(root) gid=0(root)`.
+  account's own and `10(wheel)`. The shipped `permit %wheel as root nopass` rule (#3196) makes `sudo -n id -u`
+  print `0`.
+- `sudo-n-refused`: `sudo -n true` exits 1 with `a password is required` for the password-rule account (below).
+- `sudo-password-root`: in an interactive OpenSSH session as the password-rule account, `sudo id` asks for that
+  account's password; typed, it shows `uid=0(root) gid=0(root)`.
 - `root-ssh-refused`: OpenSSH as root with the operator's key fails publickey authentication, and root's console
   listing of `/root/.ssh` shows no `authorized_keys`.
-- `console-challenge`: once root has logged out, the operator logs in on the SOL console after a refused wrong
-  password, `print("metal-login-ok", 6*7)` answers `metal-login-ok 42`, `sudo cat /proc/fbcon/check` with the
-  password shows `fbcon check: shadow and screen identical` and `fbcon row: metal-login-ok 42`, and logging out
-  brings back a login prompt.
+- `console-challenge`: once root has logged out, the operator logs in on the SOL console, answers
+  `print("metal-login-ok", 6*7)`, and reads the screen check with `sudo -n` and no password. Then the
+  password-rule account logs in after a refused wrong password, `print("metal-login-ok", 6*7)` answers
+  `metal-login-ok 42`, `sudo cat /proc/fbcon/check` with its password shows `fbcon check: shadow and screen
+  identical` and `fbcon row: metal-login-ok 42`, and logging out brings back a login prompt.
+
+The operator is in wheel, so its sudo does not prompt. The password cases therefore need another account. On first
+use the runner creates a non-wheel `pwrule<hex>` account through the operator's passwordless sudo. It sets a random
+password through `passwd`'s terminal prompt and authorizes the probe's temporary key for it. It then puts
+`permit pwrule<hex> as root` (no `nopass`) at the top of `/etc/sudo.policy`, under a fixture comment that names the
+account. Cleanup removes exactly those two lines, matched as whole lines, and then removes the account with
+`userdel -r`. If a line naming the account was changed, cleanup reports it and leaves the policy alone. Each policy
+write renames over the file only if it still holds the bytes the change was computed from; otherwise the runner
+starts again from the new contents, and after three attempts it reports and leaves the file untouched. sudo reads
+only this file and has no policy editor, so there is no lock to share. A policy that still holds the fixture comment
+refuses the run.
 
 Its records are `users-operator.json`; the score also needs the bsshd host-key record and the challenge's lines in
 the capture.

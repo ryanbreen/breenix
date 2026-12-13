@@ -52,6 +52,15 @@ mod namespace_alloc;
 pub mod rename;
 #[path = "live_inode.rs"]
 pub mod live_inode;
+#[path = "mapped_io_host.rs"]
+pub mod mapped_io;
+use mapped_io::data_commit_guard;
+#[path = "../../../kernel/src/fs/ext2/mapped_transfer.rs"]
+mod mapped_transfer;
+/// The mapped transfer's group-count publication, for the host checks.
+pub fn persist_mapped_counts(fs: &mut Ext2Fs, before: &[Ext2BlockGroupDesc]) -> Result<(), &'static str> {
+    mapped_transfer::persist_counts(fs, before)
+}
 use create_node::dir_entry_type;
 pub use block_group::*;
 pub use inode::*;

@@ -82,6 +82,10 @@ use alloc::vec::Vec;
 use super::vma_index::{VmaId, VmaIndex};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
+#[path = "file_map_retire.rs"]
+mod file_map_retire;
+#[path = "file_map_disk.rs"]
+mod file_map_disk;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
     structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB},
@@ -2484,34 +2488,8 @@ impl MapState {
         self.state.io.parks()
     }
 
-    /// Called under the mount write guard before I/O; failures retain custody.
-    pub(crate) fn note_disk_write(&self, epoch: u64) -> u64 {
-        self.state.disk_write_seq.fetch_add(1, Ordering::AcqRel);
-        self.state.disk_epoch.swap(epoch, Ordering::AcqRel)
-    }
-
     pub(crate) fn restore_disk_epoch(&self, epoch: u64) {
         self.state.disk_epoch.store(epoch, Ordering::Release);
-    }
-
-    pub(crate) fn disk_epoch(&self) -> u64 { self.state.disk_epoch.load(Ordering::Acquire) }
-
-    pub(crate) fn disk_write_seq(&self) -> u64 { self.state.disk_write_seq.load(Ordering::Acquire) }
-
-    /// Caller holds the mount guard. Metadata changes during the detached
-    /// barrier keep their own pending durability requirement.
-    pub(crate) fn record_data_durable(&self, before: u64) {
-        if self.disk_write_seq() == before {
-            self.state.disk_epoch.store(u64::MAX, Ordering::Release);
-        }
-    }
-
-    fn refresh(&self, inner: &MapInner) {
-        self.state.resident.store(
-            !inner.pages.is_empty() || !inner.poisoned.is_empty(),
-            Ordering::Release,
-        );
-        self.state.dirty.store(inner.pages.any_dirty(), Ordering::Release);
     }
 
     pub(crate) fn nonempty(&self) -> bool {
@@ -3080,28 +3058,6 @@ impl MapState {
 
     pub(crate) fn eviction_pending(&self) -> bool {
         self.state.eviction_pending.load(Ordering::Acquire)
-    }
-
-    /// An unlinked inode with no external handle has no reader or writer left.
-    /// Retire its cache independently of disk detachment, including dirty pages
-    /// whose contents no observer can recover. The caller holds the mount write
-    /// guard and has established that the orphan has no external handles.
-    pub(crate) fn discard_unobserved(&self, budget: &mut usize) -> bool {
-        let mut inner = self.state.inner.lock();
-        if !inner.bindings.is_empty() { return true; }
-        let mut count = inner.pages.len().min(*budget);
-        *budget -= count;
-        inner.pages.retain(|_, _| {
-            let keep = count == 0;
-            count = count.saturating_sub(1);
-            keep
-        });
-        if inner.pages.is_empty() {
-            inner.poisoned = PageVec::new();
-            inner.holes = PageVec::new();
-        }
-        self.refresh(&inner);
-        !inner.pages.is_empty()
     }
 
     /// Retire cache pages no binding covers. The filesystem write guard
@@ -4872,6 +4828,11 @@ pub(crate) fn readahead_charged() -> Cost {
     with_readahead(|queue| queue.budget.charged())
 }
 
+/// What the filled windows not yet retired hold resident.
+pub(crate) fn readahead_resident() -> Cost {
+    with_readahead(|queue| queue.budget.resident())
+}
+
 /// The outcome of offering one window to the queue.
 enum Queued {
     Window,
@@ -5091,6 +5052,7 @@ pub(crate) fn readahead_pass() -> bool {
     let refused = with_readahead(|queue| match queue.resident.try_reserve(1) {
         Ok(()) => {
             queue.budget.keep(cost, kept);
+            node.note_readahead_window();
             queue.resident.push_back(window);
             None
         }
@@ -5114,6 +5076,26 @@ fn resident_cost(map: &MapState, first: u64, last: u64) -> Cost {
     let page = PAGE_ENTRY_BYTES;
     let hole = core::mem::size_of::<(u64, ())>() as u64;
     Cost { frames: pages, bytes: pages * page + holes * hole }
+}
+
+/// Take `node`'s resident windows off the list as the node goes (its `Drop`),
+/// returning their charge. No window can reach the node's pages any more:
+/// they left with its cache, or stay with a cache its mount keeps, which the
+/// cache's own release and reclaim cover. No caller holds the list's lock
+/// while dropping a node: a queued job, which holds its node, is dropped only
+/// after the lock is released.
+pub(crate) fn forget_windows(node: &VNode) {
+    let node: *const VNode = node;
+    with_readahead(|queue| {
+        let ReadaheadQueue { budget, resident, .. } = queue;
+        resident.retain(|window| {
+            let named = core::ptr::eq(window.node.as_ptr(), node);
+            if named {
+                budget.retire(window.kept);
+            }
+            !named
+        });
+    });
 }
 
 /// Retire a filled window: its clean pages and Holes that no binding covers
@@ -5156,6 +5138,18 @@ pub(super) fn cache_worker_stack_pages() -> Option<(u64, u64)> {
     }
     let pages = super::kernel_stack::KERNEL_STACK_PAGES;
     Some((u64::from(daemon == DAEMON_RUNNING) * pages, u64::from(ahead == WORKER_RUNNING) * pages))
+}
+
+/// Start the page daemon and the readahead worker at boot, from the
+/// filesystem services' start once the scheduler runs (`vfs::init_services`).
+/// Both live for the boot, so their stacks are taken before any suite's
+/// memory reading, as the path cache's sets are (DEV-359(3)(a)), rather than
+/// by the boot's first BreenFS mount or first window. A later caller finds
+/// them running; a failed start is handled as at those callers.
+#[cfg(not(test))]
+pub(crate) fn start_cache_services() {
+    start_page_daemon();
+    let _ = start_readahead_worker();
 }
 
 /// Start the readahead worker thread once, at the first window offered.

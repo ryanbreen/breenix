@@ -1521,7 +1521,14 @@ pub fn idle_loop() -> ! {
         // dispatched as soon as it ends.
         crate::task::scheduler::release_outgoing_stack_from_idle();
         crate::task::scheduler::set_idle_housekeeping(true);
-        crate::task::process_task::reclaim_deferred_process_resources();
+        // Bounded reclaim passes, one after another until a pass makes no
+        // progress or work waits for this CPU: one pass a wake drained a large
+        // exited space at 16 leaves per 5 ms tick (DEV-359(3)(b)).
+        crate::task::process_task::reclaim_while_idle(|| {
+            crate::task::scheduler::is_need_resched()
+                || crate::task::scheduler::resched_requested_here()
+                || crate::task::scheduler::queued_here_published()
+        });
         // P6a PR-2, review finding B2. Retention at quiesce has to be sampled
         // from a context that exists AFTER every userspace thread is gone and
         // after the drain above has had passes to run; the idle loop is the only

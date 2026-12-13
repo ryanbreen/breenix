@@ -38,3 +38,20 @@ pub(super) fn publish(record: &Path, binary: &Path, applets: &[&str]) -> Result<
     };
     install().map_err(location)
 }
+
+/// The suites that read the record `publish` writes (`under_test.rs`).
+const CONSUMERS: [&str; 2] = ["libc", "utilities"];
+
+/// Whether a suite after `ids[index]` in the boot's sequence reads the
+/// published record, so its scratch must stay mounted past this suite.
+pub(super) fn consumed_after(ids: &[String], index: usize) -> bool {
+    ids.iter().skip(index + 1).any(|id| CONSUMERS.contains(&id.as_str()))
+}
+
+/// Whether the filesystem at the scratch path is the one this process
+/// mounted there: `mounted` is the device the mount reported when this
+/// process made it (empty if it made no mount), `at_path` and `parent` the
+/// devices of the path and its parent directory now.
+pub(super) fn owns_mount(mounted: Option<u64>, at_path: u64, parent: u64) -> bool {
+    mounted == Some(at_path) && at_path != parent
+}

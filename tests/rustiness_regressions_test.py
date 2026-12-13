@@ -1,105 +1,43 @@
-"""Run the affected production Rust with host stand-ins for kernel services."""
-import os
+"""Run the affected production Rust whole, standing in only for the calls it makes out of its file.
+
+DEV-359(4)(b): no case compiles a slice of production source. Each case builds one
+production file through `#[path]` and supplies the calls that file makes to the
+rest of the kernel or to its device:
+
+- audio partial writes: kernel/src/syscall/audio.rs, whose user-memory access
+  is `handlers::copy_from_user` and whose device is the VirtIO sound driver;
+- frame storage: kernel/src/block/cache_storage.rs under Miri, with the host
+  branch of its own `frames::Block`;
+- ELF headers: kernel/src/elf_headers.rs under Miri's alignment check, the reads
+  both x86 loaders in kernel/src/elf.rs make;
+- pixel guards: libs/libbreenix/src/graphics_framebuffer.rs over a host byte
+  buffer, with the framebuffer syscalls standing in.
+
+The sigpending and CoW-statistics output cases are retired. Their handlers live in
+signal.rs and handlers.rs, which do not build on the host, and hardware drives them:
+signals masks/sigpending (sys_sigpending's copy_to_user of the pending set) and the
+testing kernel's cow_sole_owner_test (sys_cow_stats), with time clocks/efault driving
+copy_to_user's EFAULT for an unmapped output on every target.
+"""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from gt710_gr_live_unwind_test import item
-
 ROOT = Path(__file__).resolve().parents[1]
-SYSCALL = ROOT / "kernel/src/syscall"
 BUILD = ROOT / "target/rustiness-host"
 TASKPOLICY = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
 
-# The test addresses are ordinary host addresses. The layout shim labels a
-# range as kernel memory, and the uaccess shim reports bytes left at a
-# simulated mapping boundary, just as the architecture-specific copy routine would.
-UACCESS = r"""
-#[derive(Debug, PartialEq)]
-pub enum SyscallResult { Ok(u64), Err(u64) }
 
-pub mod memory {
-    pub mod layout {
-        use std::cell::Cell;
+def run_test(fixture, name=None, *, expected=1, miri=False, miriflags="-Zmiri-symbolic-alignment-check"):
+    """Build `fixture` as a test crate and run it, or only its test `name`.
 
-        thread_local! {
-            static MAPPED: Cell<(u64, usize)> = const { Cell::new((0, 0)) };
-            static KERNEL: Cell<(u64, usize)> = const { Cell::new((0, 0)) };
-        }
-
-        pub const USER_STACK_REGION_END: u64 = u64::MAX;
-
-        pub fn set_regions(mapped: u64, len: usize, kernel: u64, kernel_len: usize) {
-            MAPPED.set((mapped, len));
-            KERNEL.set((kernel, kernel_len));
-        }
-
-        pub fn is_valid_user_range(addr: u64, len: usize) -> bool {
-            if len == 0 {
-                return true;
-            }
-            let Some(last) = addr.checked_add(len as u64 - 1) else {
-                return false;
-            };
-            let (kernel, kernel_len) = KERNEL.get();
-            addr != 0 && (last < kernel || addr >= kernel + kernel_len as u64)
-        }
-
-        pub fn is_valid_user_address(addr: u64) -> bool {
-            is_valid_user_range(addr, 1)
-        }
-
-        pub fn mapped_prefix(addr: u64, len: usize) -> usize {
-            let (base, size) = MAPPED.get();
-            addr.checked_sub(base).map_or(0, |offset| size.saturating_sub(offset as usize)).min(len)
-        }
-    }
-}
-"""
-
-WRITE_FIXTURE = r"""
-extern crate self as log;
-#[macro_export]
-macro_rules! debug { ($($arg:tt)*) => {} }
-
-pub mod userptr {
-    use crate::memory::layout::mapped_prefix;
-
-    unsafe fn write(dst: *mut u8, src: *const u8, len: usize) -> usize {
-        let copied = mapped_prefix(dst as u64, len);
-        if copied != 0 {
-            unsafe { std::ptr::copy_nonoverlapping(src, dst, copied); }
-        }
-        len - copied
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    use write as breenix_uaccess_copy;
-    #[cfg(target_arch = "aarch64")]
-    use write as breenix_uaccess_write;
-
-    // CHECKED_COPY
-}
-
-"""
-
-WRITE_COPY = (
-    "pub fn validate_user_ptr_read<",
-    "pub fn validate_user_ptr_write<",
-    "pub fn write_user_bytes(",
-    "pub fn write_user_prefix(",
-    "pub fn copy_to_user<",
-)
-
-
-def checked_copy(functions):
-    source = (SYSCALL / "userptr.rs").read_text()
-    return "\n".join(item(source, marker) for marker in functions)
-
-
-def run_test(fixture, name=None, *, miri=False, miriflags="-Zmiri-symbolic-alignment-check"):
+    The run must report `expected` tests passed: an `--exact` name that matches no
+    test exits 0 after running none, which would pass a renamed case vacuously.
+    """
+    fixture = fixture.replace("@ROOT@", str(ROOT))
     test_filter = ["--exact", name] if name is not None else []
     BUILD.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
@@ -111,126 +49,83 @@ def run_test(fixture, name=None, *, miri=False, miriflags="-Zmiri-symbolic-align
                 'edition = "2021"\n[lib]\npath = "regression.rs"\n[workspace]\n'
             )
             env = dict(os.environ, MIRIFLAGS=miriflags, RUSTFLAGS="-Dwarnings")
-            subprocess.run(TASKPOLICY + ["cargo", "miri", "test", name, "--", "--exact"],
-                           cwd=path, env=env, check=True, timeout=55)
-            return
-        subprocess.run(
-            TASKPOLICY + ["rustc", "--edition=2021", "--test", "-Dwarnings",
-                          "regression.rs", "-o", "regression"],
-            cwd=path, check=True, timeout=25,
-        )
-        subprocess.run([str(path / "regression")] + test_filter,
-                       cwd=path, check=True, timeout=25)
+            run = subprocess.run(TASKPOLICY + ["cargo", "miri", "test", "--lib", *([name] if name else []),
+                                               "--", *(["--exact"] if name else [])],
+                                 cwd=path, env=env, check=True, timeout=55, capture_output=True, text=True)
+        else:
+            subprocess.run(
+                TASKPOLICY + ["rustc", "--edition=2021", "--test", "-Dwarnings",
+                              "regression.rs", "-o", "regression"],
+                cwd=path, check=True, timeout=25,
+            )
+            run = subprocess.run([str(path / "regression")] + test_filter,
+                                 cwd=path, check=True, timeout=25, capture_output=True, text=True)
+        summary = f"test result: ok. {expected} passed; 0 failed; 0 ignored;"
+        if summary not in run.stdout:
+            raise AssertionError(f"expected {expected} passing test(s):\n{run.stdout}")
 
 
-class RustinessRegressions(unittest.TestCase):
-    def test_sigpending(self):
-        source = (SYSCALL / "signal.rs").read_text()
-        handler = item(source, "pub fn sys_sigpending(")
-        # The pending mask is a scheduler snapshot. Supply it directly and
-        # execute the handler's production path from snapshot to syscall result.
-        tail = handler[handler.index("    // Write pending signal set to userspace"):]
-        fixture = UACCESS + WRITE_FIXTURE + r"""
-#[allow(unused_imports)]
-use userptr::copy_to_user;
+AUDIO = r"""
+#![allow(dead_code)]
+extern crate alloc;
+use std::cell::{Cell, RefCell};
 
-fn return_pending(set: u64, pending: u64) -> SyscallResult {
-    // SIGNAL_TAIL
-
-#[test]
-fn sigpending_output_respects_mapping() {
-    let mut valid = 0u64;
-    let mut unmapped = 0u64;
-    let mut kernel = 0u64;
-    let valid_addr = &raw mut valid as u64;
-    let unmapped_addr = &raw mut unmapped as u64;
-    let kernel_addr = &raw mut kernel as u64;
-    memory::layout::set_regions(valid_addr, size_of::<u64>(), kernel_addr, size_of_val(&kernel));
-
-    assert_eq!(return_pending(valid_addr, 0x400), SyscallResult::Ok(0));
-    assert_eq!(valid, 0x400);
-    assert_eq!(return_pending(unmapped_addr, 0x400), SyscallResult::Err(14));
-    assert_eq!(return_pending(kernel_addr, 0x400), SyscallResult::Err(14));
+thread_local! {
+    /// The mapped user range, as (base, length).
+    static MAPPED: Cell<(u64, usize)> = const { Cell::new((0, 0)) };
+    /// The lengths the handler asked copy_from_user for.
+    static REQUESTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static REFUSE: Cell<Option<u64>> = const { Cell::new(None) };
+    static DEVICE_FAILS: Cell<bool> = const { Cell::new(false) };
 }
-"""
-        fixture = fixture.replace("// CHECKED_COPY", checked_copy(WRITE_COPY))
-        fixture = fixture.replace("// SIGNAL_TAIL", tail)
-        run_test(fixture, "sigpending_output_respects_mapping")
-
-
-    def test_cow_stats(self):
-        source = (SYSCALL / "handlers.rs").read_text()
-        types = item(source, "/// CowStats structure returned by sys_cow_stats")
-        handler = item(source, "pub fn sys_cow_stats(")
-        fixture = UACCESS.replace("pub mod memory {", "pub mod memory { pub use crate::cow_stats;")
-        fixture += WRITE_FIXTURE + r"""
-#[macro_export]
-macro_rules! error { ($($arg:tt)*) => {} }
 
 pub mod syscall {
-    pub use crate::userptr;
-}
+    #[derive(Debug, PartialEq)]
+    pub enum SyscallResult { Ok(u64), Err(u64) }
+    pub enum ErrorCode { IoError = 5 }
 
-pub mod cow_stats {
-    pub fn get_stats() -> super::CowStatsResult {
-        super::CowStatsResult {
-            total_faults: 13, manager_path: 11, direct_path: 2, pages_copied: 8, sole_owner_opt: 5,
+    #[path = "@ROOT@/kernel/src/syscall/audio.rs"]
+    pub mod audio;
+
+    pub mod handlers {
+        /// The handler's user-memory access: a copy of a range the process maps,
+        /// and EFAULT (14) for a null pointer or a range with an unmapped byte,
+        /// as kernel/src/syscall/handlers.rs's copy_from_user returns them.
+        pub fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, u64> {
+            if user_ptr == 0 {
+                return Err(14);
+            }
+            crate::REQUESTS.with_borrow_mut(|requests| requests.push(len));
+            if len == 0 {
+                return Ok(Vec::new());
+            }
+            let (base, size) = crate::MAPPED.get();
+            let end = user_ptr.checked_add(len as u64).ok_or(14u64)?;
+            if user_ptr < base || end > base + size as u64 {
+                return Err(14);
+            }
+            // SAFETY: the range lies in the test's own mapped buffer.
+            Ok(unsafe { core::slice::from_raw_parts(user_ptr as *const u8, len) }.to_vec())
         }
     }
 }
 
-// COW_STATS
-
-#[test]
-fn cow_stats_checks_all_output_bytes() {
-    use memory::layout::set_regions;
-
-    let mut valid = [0u64; 5];
-    let mut unmapped = [0u64; 5];
-    let mut kernel = [0u64; 5];
-    let valid_addr = valid.as_mut_ptr() as u64;
-    let unmapped_addr = unmapped.as_mut_ptr() as u64;
-    let kernel_addr = kernel.as_mut_ptr() as u64;
-
-    set_regions(valid_addr, size_of_val(&valid), kernel_addr, size_of_val(&kernel));
-    assert_eq!(sys_cow_stats(valid_addr), SyscallResult::Ok(0));
-    assert_eq!(valid, [13, 11, 2, 8, 5]);
-    assert_eq!(sys_cow_stats(unmapped_addr), SyscallResult::Err(14));
-    assert_eq!(sys_cow_stats(kernel_addr), SyscallResult::Err(14));
-
-    set_regions(valid_addr, size_of::<u64>(), kernel_addr, size_of_val(&kernel));
-    assert_eq!(sys_cow_stats(valid_addr), SyscallResult::Err(14));
-}
-"""
-        # Keep the production handler and ABI struct intact. The test supplies
-        # only the counters and the simulated user-copy backend.
-        fixture = fixture.replace("// CHECKED_COPY", checked_copy(WRITE_COPY))
-        fixture = fixture.replace("// COW_STATS", types + "\n" + handler)
-        run_test(fixture, "cow_stats_checks_all_output_bytes")
-
-
-    def test_audio_write(self):
-        source = (SYSCALL / "audio.rs").read_text()
-        handler = item(source, "pub fn sys_audio_write(")
-        fixture = UACCESS + r"""
-extern crate alloc;
-
-pub enum ErrorCode { Fault = 14, IoError = 5, OutOfMemory = 12 }
-
-mod process {
+pub mod process {
     pub mod privilege {
         pub enum Operation { Audio }
-        pub fn require(_: Operation) -> Result<(), u64> { Ok(()) }
+        pub fn require(_: Operation) -> Result<(), u64> {
+            crate::REFUSE.get().map_or(Ok(()), Err)
+        }
     }
 }
 
-mod drivers {
+pub mod drivers {
     pub mod virtio {
         pub mod pcm {
+            pub fn setup_stream() -> Result<(), &'static str> { Ok(()) }
             pub fn write_pcm(data: &[u8]) -> Result<usize, &'static str> {
-                let prefix = &data[..data.len().min(16 * 1024)];
-                assert!(prefix.iter().all(|&byte| byte == 0x42));
-                Ok(prefix.len())
+                assert!(data.iter().all(|&byte| byte == 0x42), "the device got bytes the caller did not write");
+                if crate::DEVICE_FAILS.get() { Err("device error") } else { Ok(data.len()) }
             }
         }
         #[cfg(target_arch = "x86_64")]
@@ -240,99 +135,69 @@ mod drivers {
     }
 }
 
-mod audio {
-    // AUDIO_WRITE
-}
+use syscall::{audio::sys_audio_write as write, SyscallResult};
 
-pub mod userptr {
-    use crate::memory::layout::mapped_prefix;
-
-    unsafe fn read(dst: *mut u8, src: *const u8, len: usize) -> usize {
-        let copied = mapped_prefix(src as u64, len);
-        if copied != 0 {
-            unsafe { std::ptr::copy_nonoverlapping(src, dst, copied); }
-        }
-        len - copied
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    use read as breenix_uaccess_copy;
-    #[cfg(target_arch = "aarch64")]
-    use read as breenix_uaccess_read;
-
-    // CHECKED_COPY
+fn requested() -> Vec<usize> {
+    REQUESTS.with_borrow_mut(std::mem::take)
 }
 
 #[test]
 fn audio_reads_only_mapped_pcm() {
-    use memory::layout::set_regions;
-
     let valid = [0x42u8; 16 * 1024 + 1];
-    let unmapped = [0x42u8; 4];
-    let kernel = [0x42u8; 4];
+    let elsewhere = [0x42u8; 4];
     let valid_addr = valid.as_ptr() as u64;
-    let unmapped_addr = unmapped.as_ptr() as u64;
-    let kernel_addr = kernel.as_ptr() as u64;
-    let write = audio::sys_audio_write;
 
-    set_regions(valid_addr, 4, kernel_addr, kernel.len());
+    MAPPED.set((valid_addr, 4));
     assert_eq!(write(valid_addr, 4), SyscallResult::Ok(4));
-    assert_eq!(write(unmapped_addr, 4), SyscallResult::Err(14));
-    assert_eq!(write(kernel_addr, 4), SyscallResult::Err(14));
+    assert_eq!(write(elsewhere.as_ptr() as u64, 4), SyscallResult::Err(14));
     assert_eq!(write(valid_addr, 5), SyscallResult::Err(14));
+    assert_eq!(write(0, 4), SyscallResult::Err(14));
+    assert_eq!(requested(), [4, 4, 5]);
+}
 
-    set_regions(valid_addr, 16 * 1024, kernel_addr, kernel.len());
-    assert_eq!(write(valid_addr, valid.len() as u64), SyscallResult::Ok(16 * 1024));
+#[test]
+fn audio_short_write_copies_only_the_pcm_prefix() {
+    // One byte past the device's 16 KiB write is unmapped: the handler asks
+    // for the prefix it submits and no more.
+    let valid = [0x42u8; 16 * 1024 + 1];
+    let addr = valid.as_ptr() as u64;
+    MAPPED.set((addr, 16 * 1024));
+    assert_eq!(write(addr, valid.len() as u64), SyscallResult::Ok(16 * 1024));
+    assert_eq!(requested(), [16 * 1024]);
 }
 
 #[test]
 fn audio_empty_pcm_ignores_slice_address() {
     let empty = Vec::<u8>::new();
-    let addr = empty.as_ptr() as u64;
-    memory::layout::set_regions(0, 0, addr, 1);
-
-    assert_eq!(audio::sys_audio_write(addr, 0), SyscallResult::Ok(0));
+    MAPPED.set((0, 0));
+    assert_eq!(write(empty.as_ptr() as u64, 0), SyscallResult::Ok(0));
 }
 
 #[test]
-fn audio_short_write_checks_only_the_pcm_prefix() {
-    use memory::layout::{is_valid_user_range, set_regions};
-
-    let valid = [0x42u8; 16 * 1024 + 1];
+fn audio_refusals_copy_nothing_and_device_errors_are_eio() {
+    let valid = [0x42u8; 8];
     let addr = valid.as_ptr() as u64;
-    let prefix_len = valid.len() - 1;
-    set_regions(addr, prefix_len, addr + prefix_len as u64, 1);
-
-    assert!(is_valid_user_range(addr, prefix_len));
-    assert!(!is_valid_user_range(addr, valid.len()));
-    assert_eq!(
-        audio::sys_audio_write(addr, valid.len() as u64),
-        SyscallResult::Ok(prefix_len as u64),
-    );
+    MAPPED.set((addr, valid.len()));
+    REFUSE.set(Some(1));
+    assert_eq!(write(addr, 8), SyscallResult::Err(1));
+    REFUSE.set(None);
+    assert_eq!(requested(), [] as [usize; 0]);
+    DEVICE_FAILS.set(true);
+    assert_eq!(write(addr, 8), SyscallResult::Err(5));
+    DEVICE_FAILS.set(false);
 }
 """
-        imports = source[source.index("use ") : source.index("/// sys_audio_init")]
-        fixture = fixture.replace("// AUDIO_WRITE", imports + handler)
-        fixture = fixture.replace("// CHECKED_COPY", checked_copy(("pub fn read_user_bytes(",)))
-        run_test(fixture)
 
-
-    def test_block_cache_frame_storage(self):
-        # The block cache's frame-backed buffer storage, with the host's
-        # stand-in for a block of frames (a page-aligned allocation the
-        # allocator leaves uninitialized, as frame_allocator::alloc_pages does).
-        source = (ROOT / "kernel/src/block/cache.rs").read_text()
-        storage = "\n".join(item(source, marker)
-                            for marker in ("mod frames {", "enum Storage {", "impl Storage {"))
-        fixture = r"""
+FRAME_STORAGE = r"""
 #![allow(dead_code, unexpected_cfgs)]
 extern crate alloc;
-use alloc::vec::Vec;
 
 #[derive(Debug)]
 pub enum BlockError { OutOfMemory }
 
-// STORAGE
+#[path = "@ROOT@/kernel/src/block/cache_storage.rs"]
+mod cache_storage;
+use cache_storage::Storage;
 
 #[test]
 fn a_frame_snapshot_views_only_bytes_it_wrote() {
@@ -345,44 +210,15 @@ fn a_frame_snapshot_views_only_bytes_it_wrote() {
         assert_eq!(storage.as_slice()[0], 7);
     }
 }
-""".replace("// STORAGE", storage)
-        # A reference to uninitialized bytes is undefined behaviour that a
-        # native run survives; Miri's recursive validation reports it where
-        # the reference is made (#3392 review).
-        run_test(fixture, "a_frame_snapshot_views_only_bytes_it_wrote", miri=True,
-                 miriflags="-Zmiri-recursive-validation")
-
-    def test_elf_headers(self):
-        source = (ROOT / "kernel/src/elf.rs").read_text()
-        types = (item(source, "pub struct Elf64Header {") + "\n"
-                 + item(source, "pub struct Elf64ProgramHeader {"))
-        types = types.replace("pub struct", "#[repr(C)]\npub struct")
-        offset = item(source, "fn program_header_offset(")
-
-        base_loader = item(source, "pub fn load_elf_at_base(")
-        process_loader = item(source, "pub fn load_elf_into_page_table(")
-        base_header = base_loader[base_loader.index("    // Verify ELF header"):
-                                  base_loader.index('    log::trace!("ELF header loaded");')]
-        process_header = process_loader[process_loader.index("    if data.len()"):
-                                        process_loader.index("    // Validate ELF header")]
-
-        def parse(name, loader, header):
-            program_header = loader[loader.index("        let ph_start ="):
-                                    loader.index("        // Check for PT_PHDR segment")]
-            return (f"fn {name}(data: &[u8]) -> Result<(u64, u32, u64), &'static str> {{\n"
-                    f"{header}\nlet i = 0;\n{program_header}\n"
-                    "Ok((header.entry, ph.p_type, ph.p_vaddr))\n}\n")
-
-        fixture = r"""
-extern crate self as log;
-use core::mem;
-#[macro_export]
-macro_rules! error { ($($arg:tt)*) => {} }
 """
-        fixture += types + "\n" + offset + "\n"
-        fixture += parse("parse_at_base", base_loader, base_header)
-        fixture += parse("parse_for_process", process_loader, process_header)
-        fixture += r"""
+
+ELF_HEADERS = r"""
+#![allow(dead_code)]
+
+#[path = "@ROOT@/kernel/src/elf_headers.rs"]
+mod elf_headers;
+use elf_headers::{read_header, read_program_header};
+
 #[test]
 fn elf_headers_from_misaligned_bytes() {
     #[repr(align(8))]
@@ -398,34 +234,45 @@ fn elf_headers_from_misaligned_bytes() {
     data[56..58].copy_from_slice(&1u16.to_le_bytes());
     data[64..68].copy_from_slice(&6u32.to_le_bytes());
     data[80..88].copy_from_slice(&0x0123_4000u64.to_le_bytes());
+    let data = &data[..];
 
-    let expected = Ok((0x0123_4567, 6, 0x0123_4000));
-    assert_eq!(parse_at_base(data), expected);
-    assert_eq!(parse_for_process(data), expected);
+    let header = read_header(data).expect("a 120-byte file holds a header");
+    let ph = read_program_header(data, &header, 0).expect("program header 0");
+    assert_eq!((header.entry, ph.p_type, ph.p_vaddr), (0x0123_4567, 6, 0x0123_4000));
+    assert!(read_header(&data[..63]).is_none());
+    assert_eq!(read_program_header(&data[..119], &header, 0).err(), Some("Program header out of bounds"));
 }
 """
-        # A misaligned reference is undefined behaviour that a native run can
-        # survive, so only Miri's alignment check makes this test fail on it.
-        run_test(fixture, "elf_headers_from_misaligned_bytes", miri=True)
 
-
-    def test_framebuffer_pixels(self):
-        source = (ROOT / "libs/libbreenix/src/graphics.rs").read_text()
-        # The whole production handle and its methods, over a host byte buffer.
-        # Only the syscall-backed constructors and flushes are stand-ins.
-        fixture = r"""
+FRAMEBUFFER = r"""
 #![allow(dead_code)]
-pub struct Error;
-pub struct FbInfo { pub height: u64, pub bytes_per_pixel: u64 }
-impl FbInfo { pub fn is_bgr(&self) -> bool { false } }
-pub fn fbinfo() -> Result<FbInfo, Error> { Err(Error) }
-pub fn fb_mmap_pane() -> Result<(*mut u8, u64), Error> { Err(Error) }
+use std::cell::Cell;
+
+pub mod error { pub struct Error; }
+use error::Error;
+
+thread_local! {
+    /// The pane fb_mmap_pane hands out: its bytes, width, height and bytes per pixel.
+    static PANE: Cell<(*mut u8, u64, u64, u64)> = const { Cell::new((core::ptr::null_mut(), 0, 0, 0)) };
+}
+
+pub struct FbInfo { pub height: u64, pub bytes_per_pixel: u64, pub pixel_format: u64 }
+impl FbInfo { pub fn is_bgr(&self) -> bool { self.pixel_format == 1 } }
+pub fn fbinfo() -> Result<FbInfo, Error> {
+    let (_, _, height, bytes_per_pixel) = PANE.get();
+    Ok(FbInfo { height, bytes_per_pixel, pixel_format: 0 })
+}
+pub fn fb_mmap_pane() -> Result<(*mut u8, u64), Error> {
+    let (ptr, width, _, _) = PANE.get();
+    Ok((ptr, width))
+}
 pub fn fb_flush() -> Result<(), Error> { Ok(()) }
 pub fn fb_flush_rect(_: i32, _: i32, _: i32, _: i32) -> Result<(), Error> { Ok(()) }
-"""
-        fixture += item(source, "pub struct Framebuffer {") + "\n"
-        fixture += item(source, "impl Framebuffer {") + "\n"
-        fixture += r"""
+
+#[path = "@ROOT@/libs/libbreenix/src/graphics_framebuffer.rs"]
+mod graphics_framebuffer;
+use graphics_framebuffer::Framebuffer;
+
 const GUARD: u8 = 0xAA;
 
 fn draw(bpp: u32) -> Vec<u8> {
@@ -434,9 +281,9 @@ fn draw(bpp: u32) -> Vec<u8> {
     let stride = WIDTH * bpp;
     // One guard byte past the last row.
     let mut bytes = vec![GUARD; (stride * HEIGHT) as usize + 1];
-    let mut fb = Framebuffer {
-        ptr: bytes.as_mut_ptr(), width: WIDTH, height: HEIGHT, stride, bpp, bgr: false,
-    };
+    PANE.set((bytes.as_mut_ptr(), u64::from(WIDTH), u64::from(HEIGHT), u64::from(bpp)));
+    let Ok(mut fb) = Framebuffer::new() else { panic!("the production constructor refused the pane") };
+    assert_eq!((fb.width(), fb.height(), fb.stride(), fb.bpp()), (WIDTH, HEIGHT, stride, bpp));
     fb.set_pixel(WIDTH - 1, 0, 0x4433_2211);
     fb.fill_rect(WIDTH - 1, 1, 1, 1, 0x8877_6655);
     bytes
@@ -455,7 +302,26 @@ fn framebuffer_writes_bpp_bytes_per_pixel() {
     assert_eq!(bytes[28..33], [0x55, 0x66, 0x77, 0x88, GUARD]);
 }
 """
-        run_test(fixture, "framebuffer_writes_bpp_bytes_per_pixel")
+
+
+class RustinessRegressions(unittest.TestCase):
+    def test_audio_write(self):
+        run_test(AUDIO, expected=4)
+
+    def test_block_cache_frame_storage(self):
+        # A reference to uninitialized bytes is undefined behaviour that a
+        # native run survives; Miri's recursive validation reports it where
+        # the reference is made (#3392 review).
+        run_test(FRAME_STORAGE, "a_frame_snapshot_views_only_bytes_it_wrote", miri=True,
+                 miriflags="-Zmiri-recursive-validation")
+
+    def test_elf_headers(self):
+        # A misaligned reference is undefined behaviour that a native run can
+        # survive, so only Miri's alignment check makes this test fail on it.
+        run_test(ELF_HEADERS, "elf_headers_from_misaligned_bytes", miri=True)
+
+    def test_framebuffer_pixels(self):
+        run_test(FRAMEBUFFER, "framebuffer_writes_bpp_bytes_per_pixel")
 
 
 if __name__ == "__main__":

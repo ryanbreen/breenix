@@ -249,6 +249,39 @@ class MetalSuiteStageTest(unittest.TestCase):
             self.assertEqual(files['suite-root.img'].read_bytes()[root_bytes:], packed.read_bytes())
             self.assertTrue(files['suite-disk.cfg'].read_bytes().startswith(disk.MAGIC_3))
 
+    def test_toolchain_scratch_keeps_its_recorded_length_in_slot_four(self):
+        # The toolchain stage sizes its BusyBox scratch past the E24 slot
+        # length; the delivery carries it whole in the scratch slot.
+        disk = existing.boot.metal_disk
+        facts_of = existing.boot.metal_prebuilt.facts
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / 'ext2.img'
+            root_bytes = 2048
+            image.write_bytes(bytes(1080) + b'\x53\xef' + bytes(root_bytes - 1082))
+            scratch_bytes = disk.FIXTURE_BYTES + (8 << 20)
+            built = {}
+            for role in disk.FIXTURE_ROLES:
+                path = root / f'breenfs-{role}.img'
+                with path.open('wb') as handle:
+                    handle.truncate(scratch_bytes if role == 'scratch' else disk.FIXTURE_BYTES)
+                built[path.name] = facts_of(path)
+            build = {'ext2': facts_of(image), 'filesystemFixtures': built,
+                     'toolchain': {'busyboxScratch': built['breenfs-scratch.img']}}
+            partition = '00000000-0000-0000-0000-000000000001'
+            with patch.object(disk.metal_persist, 'test_root', return_value=None), \
+                 patch.object(disk, 'test_partition_bytes', return_value=1 << 30), \
+                 patch.object(disk.metal_root, 'console_identity', return_value={}), \
+                 patch.object(disk.metal_root, 'stage_root', return_value={}), \
+                 patch.object(disk.m, 'power_token', return_value='test-token'):
+                facts, _ = disk.stage(root, root, '20261211T000000Z-metal', 'a' * 40, {}, build,
+                                      mode='suite', suite='toolchain,processes,signals,time',
+                                      the_layout={'partitions': {'test': {'guid': partition}}})
+            scratch = facts['fixtureSlices'][-1]
+            self.assertEqual((scratch['role'], scratch['offset'], scratch['length']),
+                             ('scratch', root_bytes + 3 * disk.FIXTURE_BYTES, scratch_bytes))
+            self.assertEqual(facts['stagedBytes'], root_bytes + 3 * disk.FIXTURE_BYTES + scratch_bytes)
+
     def test_self_host_fixture_matches_mac_git_trees_and_reserves_headroom(self):
         script = ROOT / 'scripts/rust-host/selfhost-fixture.py'
         self.assertTrue(script.is_file(), 'the self-host scratch fixture producer is missing')

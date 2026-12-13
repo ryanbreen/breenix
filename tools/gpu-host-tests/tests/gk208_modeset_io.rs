@@ -44,6 +44,15 @@ impl modeset::Io for Bar {
 }
 
 #[test]
+fn script_clone_copies_nested_calls_in_each_slot() {
+    use modeset::Op;
+    let nested = Op::Call(vec![Op::Register(0x610000, 1, 2), Op::Call(vec![Op::Delay(5), Op::Resume])]);
+    let scripts = [vec![nested.clone()], Vec::new(), vec![Op::Delay(7)], vec![Op::Resume, nested]];
+    let copy = modeset::try_clone_scripts(&scripts).unwrap();
+    assert_eq!(copy, scripts);
+}
+
+#[test]
 fn bar_flush() {
     for busy_reads in [0, 1, 17] {
         let mut bar = Bar::new(busy_reads);

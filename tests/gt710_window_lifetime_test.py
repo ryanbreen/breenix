@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
 from console_gpu_admission_test import x86
+from gpu_core_source import gpu_core_source
 
 
 class WindowLifetimes(unittest.TestCase):
@@ -42,7 +43,7 @@ class WindowLifetimes(unittest.TestCase):
             self.assertEqual(len(re.findall(guarded, body)), 2)
 
     def test_exit_exec_remnants_and_bounded_unref(self):
-        core = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
+        core = gpu_core_source()
         target = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
         ops = (ROOT / 'kernel/src/window/ops.rs').read_text()
         window = (ROOT / 'kernel/src/window/mod.rs').read_text()
