@@ -28,6 +28,7 @@
  */
 
 .section .text.syscall
+.balign 4
 .global syscall_entry_from_el0
 .global check_signals_on_syscall_return
 
