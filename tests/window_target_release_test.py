@@ -62,6 +62,8 @@ import subprocess
 import sys
 import tempfile
 
+from gpu_core_source import gpu_core_source
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -81,7 +83,7 @@ def function(source, name):
 
 
 targets_rs = (ROOT / "kernel/src/gpu/window_targets.rs").read_text()
-gpu_rs = (ROOT / "kernel/src/gpu/mod.rs").read_text()
+gpu_rs = gpu_core_source()
 ops_rs = (ROOT / "kernel/src/window/ops.rs").read_text()
 present_rs = (ROOT / "kernel/src/window/present.rs").read_text()
 

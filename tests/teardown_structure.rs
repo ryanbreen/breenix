@@ -20,6 +20,12 @@ fn repo_text(relative: &str) -> String {
         .unwrap_or_else(|_| panic!("read repository file {relative}"))
 }
 
+/// `process_task.rs` followed by `reclaim_queue.rs`, the child module that
+/// holds the reclaim queues' publisher, enqueue and unpark sweep.
+fn process_task_and_reclaim_queue() -> String {
+    repo_text("kernel/src/task/process_task.rs") + "\n" + &repo_text("kernel/src/task/reclaim_queue.rs")
+}
+
 /// Parse a `const NAME: u64 = 1_234;`-shaped declaration's numeric value out
 /// of source text. #522 C5 fix pass (V-6): a prior ratchet asserted a
 /// relationship between two `u64` literals bound directly in the TEST body
@@ -4592,7 +4598,9 @@ const PROCESS_PAGE_TABLE_CONSTRUCTORS: &[(&str, &str, usize)] = &[
 const DEFERRED_RECLAIM_DRAIN_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "fn run_deferred_reclamation", 1),
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_fork_aarch64", 1),
-    ("kernel/src/interrupts/context_switch.rs", "fn idle_loop", 1),
+    // DEV-359(3)(b): x86's idle loop drains through `reclaim_while_idle`, one
+    // bounded pass after another until a pass makes no progress or work waits.
+    ("kernel/src/task/reclaim_drain.rs", "#[cfg(target_arch=x86_64)] fn reclaim_while_idle", 1),
     ("kernel/src/process/mod.rs", "fn exit_process_and_retire", 1),
     // #713: sys_spawn drains before consuming another finite kernel-stack pool
     // slot, mirroring sys_fork_with_parent_context's own ordering.
@@ -8300,19 +8308,10 @@ fn validate_deferred_reclaim_drain_sites(
     let context_switch = source(sources, "kernel/src/interrupts/context_switch.rs");
     let interrupt_return = function_body(context_switch, "check_need_resched_and_switch");
     let idle = function_body(context_switch, "idle_loop");
-    if !call_offsets(
-        interrupt_return,
-        &code_mask(interrupt_return),
-        "reclaim_deferred_process_resources",
-    )
-    .is_empty()
-        || call_offsets(
-            idle,
-            &code_mask(idle),
-            "reclaim_deferred_process_resources",
-        )
-        .len()
-            != 1
+    let interrupt_return_mask = code_mask(interrupt_return);
+    if ["reclaim_deferred_process_resources", "reclaim_while_idle"].iter().any(|name| {
+        !call_offsets(interrupt_return, &interrupt_return_mask, name).is_empty()
+    }) || call_offsets(idle, &code_mask(idle), "reclaim_while_idle").len() != 1
     {
         failures.push("x86 drain entered interrupt-return context or left idle_loop".to_owned());
     }
@@ -11167,7 +11166,10 @@ fn phase_one_retirement_fence_and_lock_domains_are_structural() {
     assert!(park.contains("let snapshot_at_park = scheduler::RetirementSnapshot::capture();"));
     assert!(park.contains("let fence_at_park = snapshot_at_park.as_fence();"));
     assert!(!park.contains("reclaim.after_epoch"));
-    let unpark = function_body(process, "unpark_sweep_with_snapshot");
+    let unpark = function_body(
+        source(&sources, "kernel/src/task/reclaim_queue.rs"),
+        "unpark_sweep_with_snapshot",
+    );
     // The sweep holds only the parked queue, and hands each ended park to the
     // pending queue's publisher after that hold (#3385 review).
     assert!(!unpark.contains("PENDING_PROCESS_RECLAIMS"));
@@ -13182,8 +13184,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     let x86_context = source(&sources, "kernel/src/interrupts/context_switch.rs");
     let moved_drain = x86_context
         .replacen(
-            "        crate::task::process_task::reclaim_deferred_process_resources();",
-            "        core::hint::spin_loop();",
+            "crate::task::process_task::reclaim_while_idle(",
+            "crate::task::scheduler::idle_spin(",
             1,
         )
         .replacen(
@@ -14501,16 +14503,14 @@ fn validate_nonowning_reclaim_queue_acquisitions(process_task: &str) -> Result<(
 #[test]
 fn nonowning_reclaim_queue_paths_are_bounded_and_fail_closed() {
     assert_eq!(
-        validate_nonowning_reclaim_queue_acquisitions(&repo_text(
-            "kernel/src/task/process_task.rs"
-        )),
+        validate_nonowning_reclaim_queue_acquisitions(&process_task_and_reclaim_queue()),
         Ok(())
     );
 }
 
 #[test]
 fn reclaim_queue_validator_rejects_contention_abandonment() {
-    let process_task = repo_text("kernel/src/task/process_task.rs");
+    let process_task = process_task_and_reclaim_queue();
     let mutate = |from: &str, to: &str| {
         let mutated = process_task.replacen(from, to, 1);
         assert_ne!(mutated, process_task, "mutation anchor: {from}");
@@ -16359,7 +16359,8 @@ fn p6a_retire_arm_stays_outside_masked_and_queue_held_windows() {
         abandon.contains("retire_row") && abandon.contains("drop(evicted);"),
         "the abandon-path settle must use the retire arm and drop the row outside PM"
     );
-    let push = function_body(&process_task, "push_pending_or_abandon");
+    let reclaim_queue = repo_text("kernel/src/task/reclaim_queue.rs");
+    let push = function_body(&reclaim_queue, "push_pending_or_abandon");
     assert!(
         push.contains("RECLAIM_ABANDONED_UNQUEUED") && push.contains("settle_abandoned_retirement"),
         "an abandoned reclaim must be counted and must settle its row"

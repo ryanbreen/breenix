@@ -2,6 +2,7 @@
 extern crate alloc;
 
 use std::sync::{Arc, OnceLock};
+use std::borrow::Cow;
 #[path = "../../kernel/src/fs/attrs.rs"]
 pub mod attrs;
 #[path = "../../kernel/src/fs/errno.rs"]
@@ -40,7 +41,9 @@ const GENERATION: u64 = 100;
 const PARENTS: &[(u64, u64, &[u8])] = &[
     (200, GENERATION, b"bin"),
     (201, 200, b"deep"),
+    (10, GENERATION, b"etc"),
     (12, 10, b"config"),
+    (11, GENERATION, b"root"),
     (13, 11, b"data"),
 ];
 struct VNode {
@@ -73,11 +76,18 @@ enum Target {
 
 #[path = "../../kernel/src/fs/path_bytes.rs"]
 mod path_bytes;
-type Frame = path_bytes::Frame<Node, Option<Arc<VNode>>>;
+type Frame<'a> = path_bytes::Frame<'a, Node, Option<Arc<VNode>>>;
 
 mod mounts {
     use super::*;
     use mount_table::{Entry, MountTable};
+
+    pub struct NamespaceView;
+    impl NamespaceView {
+        pub fn root(&self) -> (usize, u64) {
+            (ROOT, table().get(ROOT).unwrap().root)
+        }
+    }
 
     pub fn table() -> &'static MountTable<()> {
         static TABLE: OnceLock<MountTable<()>> = OnceLock::new();
@@ -139,12 +149,6 @@ mod mounts {
     pub fn is_mount_root(id: usize, ino: u64) -> bool {
         table().get(id).is_some_and(|entry| entry.root == ino) || table().enter((id, ino)).is_some()
     }
-    pub fn bind_cover(key: (usize, u64)) -> Option<usize> {
-        table()
-            .iter()
-            .find(|entry| entry.bind == Some(key))
-            .map(|entry| entry.id)
-    }
     pub fn path_is_mount(path: &[u8]) -> bool {
         path == b"/proc" || path == b"/dev"
     }
@@ -176,7 +180,7 @@ fn assert_path(mount: usize, ino: u64, path: &[u8]) {
 
 #[test]
 fn generation_and_shared_directory_ancestry_stay_in_the_selected_namespace() {
-    assert_eq!(top(&[]), Node::Fs(Mount(ROOT), GENERATION));
+    assert_eq!(top(&[], &mounts::NamespaceView), Node::Fs(Mount(ROOT), GENERATION));
     for (mount, ino, path) in [
         (ROOT, GENERATION, b"/".as_slice()),
         (ROOT, 201, b"/bin/deep"),

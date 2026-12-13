@@ -276,5 +276,15 @@ with socket.socket(socket.AF_UNIX) as serial, socket.socket(socket.AF_UNIX) as e
         self.assertFalse((self.run / 'filesystem-reclaimed.json').exists())
 
 
+class BreenfsVolumeSize(unittest.TestCase):
+    def test_system_volume_holds_three_generations(self):
+        # A second upgrade keeps CURRENT and PREVIOUS while it writes NEXT; the
+        # build image's capacity bounds each generation (vm_install.prepare_capacity).
+        image = 357564416
+        self.assertGreaterEqual(VM['breenfs_size']('system', image), 3 * image + (64 << 20))
+        self.assertEqual(VM['breenfs_size']('home', image), 2 * image)
+        self.assertEqual(VM['breenfs_size']('home', 1 << 20), 64 << 20)
+
+
 if __name__ == '__main__':
     unittest.main()

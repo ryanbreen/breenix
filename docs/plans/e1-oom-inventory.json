@@ -124,7 +124,16 @@
     "BufferCache::stage",
     "BufferIndex::merge_leaves",
     "BufferIndex::try_insert",
-    "Index::insert_reserved",
+    "Index::insert_reserved"
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/cache_storage.rs",
+   "owner": "E1-18",
+   "error": "OutOfMemory for dirty staging; clean retention can run uncached",
+   "rollback": "dirty staging preserves prior bytes; refused clean snapshots (frames, or a slab copy below a frame) release their charge and publish no entry",
+   "functions": [
     "Storage::try_copy"
    ],
    "status": "converted"
@@ -1673,8 +1682,17 @@
    "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "DataFile::write",
     "sync_mount"
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/ext2/mapped_transfer.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
+   "functions": [
+    "DataFile::write"
    ],
    "status": "converted"
   },
@@ -3096,7 +3114,6 @@
     "Core::insert_res",
     "Core::publish",
     "Core::quarantine",
-    "Core::queue_sync",
     "Core::release_depth",
     "Core::reset_failed",
     "Core::retire_if_done",
@@ -3130,6 +3147,15 @@
     "sweep",
     "vertex_buffer_for",
     "warm_next"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/progress.rs",
+   "owner": "E1-19",
+   "error": "a counted drop, or the call's errno",
+   "rollback": "before the driver publishes the unit of work",
+   "functions": [
+    "Core::queue_sync"
    ]
   },
   {
@@ -5022,15 +5048,25 @@
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
+    "allocate_zeroed_frames",
+    "cleanup_mapped_pages",
+    "unmap_reservation"
+   ],
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls. Gap nodes come from a try_reserve and a refusal discards the cache, whose VMA and pending lists stay authoritative; placement reserves mmap_pending first.",
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/syscall/mmap_placement.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "before the VMA or page-table change is published",
+   "functions": [
     "MmapGaps::alloc_slot",
     "MmapGaps::cut",
     "MmapGaps::from_occupied",
     "MmapGaps::join",
-    "allocate_zeroed_frames",
-    "cleanup_mapped_pages",
     "place_below_hint",
-    "reserve_placement",
-    "unmap_reservation"
+    "reserve_placement"
    ],
    "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls. Gap nodes come from a try_reserve and a refusal discards the cache, whose VMA and pending lists stay authoritative; placement reserves mmap_pending first.",
    "status": "converted"
@@ -5245,8 +5281,18 @@
     "defer_fault_exit",
     "drain_deferred_fault_sigsegv_exits",
     "park_reclaim",
-    "push_pending_or_abandon",
     "spill_fault_exit"
+   ],
+   "status": "converted",
+   "reason": "The deferred fault-exit ring is fixed; each Vec push follows a try_reserve, or spills into the fixed ring, in the same function."
+  },
+  {
+   "file": "kernel/src/task/reclaim_queue.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "push_pending_or_abandon"
    ],
    "status": "converted",
    "reason": "The deferred fault-exit ring is fixed; each Vec push follows a try_reserve, or spills into the fixed ring, in the same function."
@@ -6384,6 +6430,17 @@
     "Allocation::drop",
     "Allocation::new"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/dma_owner.rs",
+   "owner": "E1-19",
+   "error": "Return false if the shorter chunk list is refused.",
+   "rollback": "Keep the existing chunk list on refusal; its empty chunks are still freed.",
+   "functions": [
+    "release_spare"
+   ],
+   "status": "converted",
+   "reason": "release_spare frees each chunk with no live record and truncates the chunk list after the last live one, which allocates nothing; it then reserves a list of exactly that length before it moves the chunks, so a refused reservation leaves the truncated list in place."
   },
   {
    "file": "kernel/src/gpu/dma_owner.rs",

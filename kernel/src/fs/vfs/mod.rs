@@ -6,7 +6,7 @@ use crate::fs::{attrs::InodeAttrs, errno::Errno};
 use crate::memory::file_map::{FillBatch, MapState};
 use crate::syscall::errno::EOPNOTSUPP;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::{any::Any, sync::atomic::AtomicU64};
+use core::{any::Any, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
 use spin::Mutex;
 
 pub use crate::fs::attrs::MountFlags;
@@ -71,6 +71,9 @@ pub struct VNode {
     pub filesystem: Arc<dyn FileSystem>,
     pub times: Mutex<NodeTimes>,
     backend_pin: Arc<dyn Any + Send + Sync>,
+    /// A filled readahead window named this node: its drop takes the
+    /// node's windows off the worker's list (`file_map::forget_windows`).
+    readahead_windows: AtomicBool,
 }
 impl VNode {
     pub fn new(
@@ -93,6 +96,7 @@ impl VNode {
             filesystem,
             times: Mutex::new(times),
             backend_pin: pin,
+            readahead_windows: AtomicBool::new(false),
         })
     }
 
@@ -120,6 +124,7 @@ impl VNode {
             filesystem,
             times: Mutex::new(times),
             backend_pin: pin,
+            readahead_windows: AtomicBool::new(false),
         })
     }
 
@@ -134,6 +139,7 @@ impl VNode {
             filesystem: self.filesystem.clone(),
             times: Mutex::new(times),
             backend_pin: pin,
+            readahead_windows: AtomicBool::new(false),
         }
     }
 
@@ -150,6 +156,7 @@ impl VNode {
             filesystem: self.filesystem.clone(),
             times: Mutex::new(*self.times.lock()),
             backend_pin: self.backend_pin.clone(),
+            readahead_windows: AtomicBool::new(false),
         })
         .map_err(|_| Errno(crate::syscall::errno::ENOMEM))
     }
@@ -157,6 +164,24 @@ impl VNode {
     /// Borrow the backend's retained inode handle without changing its lifetime.
     pub fn pin<T: Any>(&self) -> Option<&T> {
         self.backend_pin.downcast_ref()
+    }
+
+    /// A filled window naming this node joined the readahead worker's
+    /// resident list.
+    pub(crate) fn note_readahead_window(&self) {
+        self.readahead_windows.store(true, Ordering::Release);
+    }
+}
+
+/// A resident window names its node weakly. Once the node is gone no window
+/// can reach its pages to retire them, so one left on the list would only keep
+/// the node's allocation and its share of the readahead budget, until a later
+/// window needed the room (DEV-357(4)(c)).
+impl Drop for VNode {
+    fn drop(&mut self) {
+        if *self.readahead_windows.get_mut() {
+            crate::memory::file_map::forget_windows(self);
+        }
     }
 }
 

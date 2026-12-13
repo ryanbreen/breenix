@@ -58,6 +58,15 @@ def slots_module():
     return slots
 
 
+def breenfs_size(role, ext2_size):
+    """Bytes for the BreenFS volume that replaces an ext2 build image of ext2_size bytes."""
+    # Home: working space for COW metadata and a nearly full source volume.
+    # System: a second upgrade keeps CURRENT and PREVIOUS while it writes NEXT, and
+    # the build image's capacity bounds each generation, so three of them plus
+    # shared state and COW working space.
+    return max(64 << 20, ext2_size * (4 if role == 'system' else 2))
+
+
 def build_migration_images(run, tools):
     roles = ('system', 'home', 'breenfs-system', 'breenfs-home', 'test-root')
     guids = {role: str(uuid.uuid4()) for role in roles}
@@ -75,9 +84,7 @@ def build_migration_images(run, tools):
                        check=True, stdout=subprocess.DEVNULL)
     for role in ('system', 'home'):
         destination = 'breenfs-' + role
-        size = (run / (role + '.img')).stat().st_size
-        # Leave working space for COW metadata and a nearly full source volume.
-        size = max(64 << 20, size * 2)
+        size = breenfs_size(role, (run / (role + '.img')).stat().st_size)
         subprocess.run([Path(tools) / 'breenfs-mkfs', '--uuid', guids[destination].replace('-', ''),
                         '--size', str(size), run / (destination + '.img')], check=True)
     slots_module().write_json(run / 'volume-guids.json', guids)

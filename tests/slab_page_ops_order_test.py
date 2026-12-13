@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A reading release sees each slab page that moves around its stamp, and no other.
 
-A reading release (`release_kept_spans`, kernel/src/memory/large.rs) stamps each slab size
+A reading release (`release_kept_spans`, kernel/src/memory/large_spans.rs) stamps each slab size
 class's slabs and live objects (`kmem::stamp_slab_classes`), reads the free count, and is
 complete only if no slab page moved between its stamp and that read: it takes a token
 before the stamp (`release_slab_stamp_begin`) and checks it after the read

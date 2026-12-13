@@ -45,9 +45,25 @@ KERNEL_ASM_FILES = {
         ("privileged-a64.s", "privileged-a64.hex"),
     ),
 }
+
+
+def breenfs_journal_bytes():
+    """The v2 journal region breenfs-mkfs adds to each volume (kernel/src/fs/breenfs/journal.rs)."""
+    journal = (ROOT / "kernel/src/fs/breenfs/journal.rs").read_text()
+    blocks = re.search(r"pub const DEFAULT_REGION_BLOCKS: u64 = (\d+);", journal)
+    block = re.search(r"pub const BLOCK_SIZE: usize = (\d+);", (ROOT / "kernel/src/fs/breenfs/format.rs").read_text())
+    if blocks is None or block is None:
+        raise ValueError("cannot read the BreenFS journal region and block size")
+    return int(blocks[1]) * int(block[1])
+
+
 # 25.11d2-driver measured 39,576 KiB. E24's 64 MiB scratch geometry
-# leaves 25,960 KiB for filesystem overhead and guest allocation differences.
-BUSYBOX_SCRATCH_BYTES = 64 << 20
+# leaves 25,960 KiB for filesystem overhead (its global reserve among it)
+# and guest allocation differences, and R240 boot 20261123T234655Z-metal
+# built BusyBox in it. The v2 journal, default since 346bfdb05, takes its
+# region from the same volume (boot 20261211T225032Z-metal ran out of space
+# in build-applets-2), so the scratch carries the region on top.
+BUSYBOX_SCRATCH_BYTES = (64 << 20) + breenfs_journal_bytes()
 SUITE = Path("sbin/suite-toolchain")
 LIBEXEC = Path("usr/libexec/breenix")
 TOOLS = ("bas", "bld", "bar", "bnm")

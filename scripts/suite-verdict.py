@@ -662,10 +662,13 @@ def span_slack_check(suite, before_line, after_line, details):
     Each line's `span_slack` is its side's total; `details` are the serial's
     `SUITE_MEMORY_DETAIL <suite> <side> slack arena=<name> spans=<n> used_bytes=<b> slack=<p>`
     rows (`memory_details`). Lines without `span_slack` predate the count and credit 0.
-    `credit` is the pages that come off the free count's shortfall: per arena, its
-    slack growth, but no more than the span pages it newly mapped, the runner's
-    `span_credit` (a free inside a span that stays mapped gives back no frame, so it
-    earns no credit). `problem` is a string that fails the reading: rows missing or
+    `credit` is the pages that come off the free count's shortfall, the runner's
+    `span_credit`: the net span pages mapped less the live pages counted. Live growth
+    counts page for page; a free inside a span that stays mapped offsets only live
+    growth in the spans (a block moved between arenas), not a frame kept outside
+    them; a free whose span is given back counts, down to that span's pages, since
+    its frames came back. So a span one arena gives back funds no slack credit in
+    another (the review of a3160cb0c). `problem` is a string that fails the reading: rows missing or
     inconsistent, or an arena whose slack grew by more than the runner's bound,
     which it names. A caller that gives no rows (details None) for lines that carry
     `span_slack` gets a problem: the totals alone cannot apply the per-arena credit
@@ -701,9 +704,14 @@ def span_slack_check(suite, before_line, after_line, details):
             return 0, f"the {side} span slack rows do not sum to its span_slack={total}"
     if list(sides["before"]) != list(sides["after"]):
         return 0, "the span arenas differ between the readings"
-    credit = sum(min(sides["after"][name][1] - old_slack,
-                     max(0, (sides["after"][name][0] - old_spans) * SPAN_PAGES))
-                 for name, (old_spans, old_slack) in sides["before"].items())
+    mapped = grown = returned = 0
+    for name, (old_spans, old_slack) in sides["before"].items():
+        new_spans, new_slack = sides["after"][name]
+        spans = (new_spans - old_spans) * SPAN_PAGES
+        live = spans - (new_slack - old_slack)
+        back = max(min(live, 0), spans) if spans < 0 else 0
+        mapped, grown, returned = mapped + spans, grown + live - back, returned + back
+    credit = mapped - max(grown, 0) - returned
     try:
         limit = span_slack_growth_limit_pages()
     except (OSError, ValueError) as error:
