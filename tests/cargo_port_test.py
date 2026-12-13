@@ -201,8 +201,8 @@ class CargoPort(unittest.TestCase):
             machine = 'AArch64'
         require_paths(self, libc, messages, sysroot)
         record = json.loads(inventory.read_text())
-        # The x86-64 inventory records the original gaps. Its G3 receipt pins
-        # the rebuilt inputs used to prove closure against the installed headers.
+        # The x86-64 G3 closure fixture uses the rebuilt archives recorded
+        # in toolchain/rust-host/x1.json.
         receipts = ({crate['crate']: crate for crate in record['g3_closure']['crates']}
                     if arch == 'x86_64' else None)
         if receipts is not None:

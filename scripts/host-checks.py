@@ -235,7 +235,7 @@ PORT_INPUTS = {
     "tests/llvm_port_test.py": ("llvm",),
     "tests/rust_link_image_stage_test.py": ("k6",),
     "tests/rust_link_suite_test.py": ("k6", "images"),
-    "tests/rustc_port_test.py": ("k5", "kd", "cxx", "llvm", "x2"),
+    "tests/rustc_port_test.py": ("k5", "kd", "cxx", "llvm", "x2-x86_64", "x2-aarch64"),
 }
 PORT_STAGE_DEPS = {
     "fork": (),
@@ -248,7 +248,8 @@ PORT_STAGE_DEPS = {
     "k7": (),
     "k7-twins": ("k6",),
     "x1": ("kd",),
-    "x2": (),
+    "x2-x86_64": (),
+    "x2-aarch64": (),
 }
 
 
@@ -930,13 +931,14 @@ def run_one(check, root, results, env):
     text = log_path.read_text(errors="replace")
     skip = next((line for line in text.splitlines() if line.startswith("SKIP: ")), "") if code == 77 else ""
     status = "timeout" if timed_out else ("skip" if skip else "pass" if code == 0 else "fail")
+    # unittest's progress marks share stderr with the fixture notice.
+    case_skips = re.findall(r"(?m)^[.EFsxu]*(SKIP: [^\n]+)", text)
     record = {
         "id": check.id, "group": check.group, "command": check.command(), "argv": check.argv, "cwd": check.cwd,
         "exit": code, "status": status, "seconds": round(duration, 2), "started": round(started, 3),
         "ended": round(started + duration, 3), "counted": check.counted, "note": check.note,
         "stage": failure_stage(check, text) if status in ("fail", "timeout") else "",
-        "skipped_cases": list(dict.fromkeys(line for line in text.splitlines()
-                                            if line.startswith("SKIP: ") and line != skip)),
+        "skipped_cases": list(dict.fromkeys(line for line in case_skips if line != skip)),
         "diagnostic": skip or (first_diagnostic(text) if status in ("fail", "timeout") else ""),
         "warnings": warnings_in(text) if check.group.startswith("kernel") else [],
         "leftover_processes": leftovers, "log": log_path.name,

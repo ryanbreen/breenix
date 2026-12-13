@@ -222,16 +222,18 @@ def stage_x1():
     return env
 
 
-def stage_x2():
-    env = {}
-    for arch, key in (("x86_64", "BREENIX_X2_STAGE"), ("aarch64", "BREENIX_X2_AARCH64_STAGE")):
-        stage = path_input(key, INSTALLED / f"x2-{arch}/stage")
-        suffix = "" if arch == "x86_64" else "-aarch64"
-        record = read_json(RECORDS / f"x2{suffix}.json")
-        for name, info in record["artifacts"].items():
-            pinned(stage / ("bin" if name == "rustc" else "lib") / info["name"], info["sha256"])
-        env[key] = stage
-    return env
+def stage_x2(arch):
+    key = "BREENIX_X2_STAGE" if arch == "x86_64" else "BREENIX_X2_AARCH64_STAGE"
+    stage = path_input(key, INSTALLED / f"x2-{arch}/stage")
+    suffix = "" if arch == "x86_64" else "-aarch64"
+    record = read_json(RECORDS / f"x2{suffix}.json")
+    for name, info in record["artifacts"].items():
+        pinned(stage / ("bin" if name == "rustc" else "lib") / info["name"], info["sha256"])
+    for name, digest in record.get("link_maps_sha256", {}).items():
+        path = stage / "maps" / f"{name}.map"
+        if path.is_file():
+            pinned(path, digest)
+    return {key: stage}
 
 
 def load_stage(name):
@@ -246,7 +248,8 @@ def stage(name, assemble_k7):
         "fork": stage_fork, "k6": stage_k6, "k5": stage_k5, "kd": stage_kd,
         "images": stage_images, "cxx": stage_cxx, "llvm": stage_llvm,
         "k7": lambda: stage_k7(assemble_k7), "k7-twins": stage_k7_twins,
-        "x1": stage_x1, "x2": stage_x2,
+        "x1": stage_x1, "x2-x86_64": lambda: stage_x2("x86_64"),
+        "x2-aarch64": lambda: stage_x2("aarch64"),
     }
     env = actions[name]()
     with tempfile.NamedTemporaryFile(mode="w", dir=STAGES, delete=False) as output:

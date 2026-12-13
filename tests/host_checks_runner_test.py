@@ -507,6 +507,16 @@ class Arm64InputTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_python_group_stages_x2_architectures_independently(self):
+        checks, _ = hc.discover(hc.ROOT)
+        group = {check.id: check for check in hc.select(checks, groups=["python-tests"])}
+        x86 = "python-tests:stage-x2-x86_64"
+        arm = "python-tests:stage-x2-aarch64"
+        self.assertTrue({x86, arm}.issubset(group))
+        self.assertNotIn(x86, group[arm].after)
+        self.assertNotIn(arm, group[x86].after)
+        self.assertTrue({x86, arm}.issubset(group["python-tests:tests/rustc_port_test.py"].after))
+
     def test_python_group_stages_the_k6_capture_before_consumers(self):
         checks, _ = hc.discover(hc.ROOT)
         group = {check.id: check for check in hc.select(checks, groups=["python-tests"])}
@@ -584,6 +594,14 @@ class CoverageTests(unittest.TestCase):
             report = hc.build_report([check], [], {check.id: record}, {})
             self.assertIn("Skipped checks", report)
             self.assertIn("missing fixture.elf", report)
+
+    def test_case_skip_is_reported_after_unittest_progress(self):
+        with tempfile.TemporaryDirectory() as directory:
+            check = hc.Check(id="python-tests:fixture", group="python-tests",
+                             argv=[sys.executable, "-c", "print('..FSKIP: Case.test_x: missing input')"])
+            record = hc.run_one(check, ROOT, directory, dict(os.environ))
+            self.assertEqual(record["status"], "pass")
+            self.assertEqual(record["skipped_cases"], ["SKIP: Case.test_x: missing input"])
 
 
 if __name__ == "__main__":
