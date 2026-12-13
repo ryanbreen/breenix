@@ -111,7 +111,7 @@ pub(super) fn pace_ms() -> u64 {
         .filter_map(|path| std::fs::read_to_string(path).ok())
         .find_map(|s| s.trim().parse::<u32>().ok()).map(u64::from)
         .unwrap_or_else(|| MANIFEST.lines().find_map(|line| line.strip_prefix("# hold-ms "))
-            .and_then(|ms| ms.parse().ok()).expect("intent hold in inventory"))
+            .and_then(|ms| ms.trim().parse().ok()).expect("intent hold in inventory"))
 }
 
 pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u64, layout: Layout)
@@ -242,7 +242,7 @@ impl Frame {
             .map_or(0, |record| record.elapsed_us.saturating_sub(1));
         *visible_since = observed.map(|ns| ns - i128::from(crc_us) * 1_000);
         let hash = super::screen::canonical_hash(&mut pixels, mode)?;
-        super::screen::capture(suite, case, checkpoint, mode, hash, &pixels)?;
+        super::screen::capture_intent(suite, case, checkpoint, mode, hash, &pixels)?;
         if let Some(bytes) = crc { super::screen::intent_crc(bytes)?; }
         Ok((hash, mode, mode))
     }
@@ -265,6 +265,7 @@ pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: 
     mut upload: impl FnMut())
 {
     let mut display = Display { stage: suite == "breengel", taken: false };
+    let mut uploaded = false;
     let result = display.takeover().and_then(|mode| {
         let header = picture.source_header.as_ref().ok_or("intent-image-record")?;
         let image = libimg::Decoded::from_judged_record(header, &picture.pixels)?;
@@ -277,7 +278,10 @@ pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: 
             let captured = frame.present(image.clone(), mode, plan)
                 .and_then(|()| frame.snapshot(suite, case, &checkpoint, mode, &mut visible_since));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
-            if hold_page(pace, visible_since, &mut upload, super::monotonic_ns, time::sleep_ms).is_err() {
+            if hold_page(pace, visible_since, || {
+                upload();
+                uploaded = true;
+            }, super::monotonic_ns, time::sleep_ms).is_err() {
                 super::emit(&std::format!("SUITE {suite} ERROR intent hold failed for {case} {checkpoint}"));
             }
         }
@@ -286,4 +290,5 @@ pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: 
     if let Err(error) = result {
         super::screen::emit(&super::screen::format_record(suite, case, "intent", Err(error)));
     }
+    if !uploaded { upload(); }
 }
