@@ -127,7 +127,8 @@ def check(arch, deps, rustc, clang):
 
     def compile_ir(command, file, lines):
         file.write_text('\n'.join(lines) + '\n')
-        ir = subprocess.check_output([*command, str(file), '-o', '-'], cwd=work,
+        # Keep rustup in the checkout so the compile uses the hosted rlibs' toolchain.
+        ir = subprocess.check_output([*command, str(file), '-o', '-'], cwd=ROOT,
                                      text=True, timeout=15)
         return next(line for line in ir.splitlines() if line.startswith('@ABI = '))
 

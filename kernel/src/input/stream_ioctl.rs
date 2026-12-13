@@ -45,6 +45,7 @@ impl InputFile {
                 return Err(EINVAL as u64);
             }
             let mut ids = Vec::new();
+            ids.try_reserve_exact(selection.count as usize).map_err(|_| ENOMEM as u64)?;
             for n in 0..selection.count as u64 {
                 let addr = selection.devices.checked_add(n * 4).ok_or(EFAULT as u64)?;
                 let id = userptr::copy_from_user(addr as *const u32)?;

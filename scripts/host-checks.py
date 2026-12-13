@@ -227,6 +227,7 @@ HOST_TEST_TOOL_USERS = {
 TOOLCHAIN_DRIVER = "toolchain/tests/host-check.py"
 TOOLCHAIN_INPUT_CHECKS = {
     "tests/bld_allocation_budget.py", "tests/e6_abi_test.py", "tests/e6_runtime_test.py",
+    "tests/cargo_port_test.py", "tests/cxx_runtime_probe_test.py", "tests/rust_host_probe_test.py",
     "tests/libc_host_test.py", "tests/rust_host_libc_abi_test.py", "tests/rust_host_link_test.py",
     "tests/toolchain_bundle_test.py", "tests/toolchain_sysroot_test.py",
     "tests/toolchain_cc_corpus_test.py", "tests/toolchain_suite_linker_test.py",

@@ -113,11 +113,13 @@ fn stream_drain_keeps_exit_tail_and_bounds_partial_records() {
 #[test]
 fn transport_paths_are_gui_gated_and_helpers_close_the_writer() {
     let source = include_str!("../libs/libbreenix/src/suite.rs");
+    let wait = include_str!("../libs/libbreenix/src/suite_wait.rs");
     assert!(source.contains("if self.gui {\n            for category in self.categories"));
     assert!(source.contains("let mut results = if gui {"));
-    assert!(source.contains("run_case(case, limit_ms, self.id, &name, self.gui, &mut screen"));
+    assert!(source.contains("run_case(case, limit_ms, self.id, &name, self.gui, &mut screen, &mut feed)"));
     assert!(source.contains("ResultPipe::new(suite, name, case.checks, case.collects)"));
-    assert!(source.contains("if let Some(results) = results.as_mut() { results.drain(); }"));
+    assert!(source.contains("include!(\"suite_wait.rs\")"));
+    assert!(wait.contains("if let Some(results) = results.as_mut() { results.drain(); }"));
     assert!(source.contains("results.finish(outcome)"));
     let spawn = include_str!("../libs/libbreenix/src/suite_spawn.rs");
     assert!(spawn.contains("crate::suite::close_result_output();"));
@@ -127,7 +129,7 @@ fn transport_paths_are_gui_gated_and_helpers_close_the_writer() {
     assert!(!source.contains("io::fcntl_setfl(writer"));
     assert_eq!(source.matches("ResultPipe::new(").count(), 1);
     assert_eq!(source.matches("RESULT_FD.store(").count(), 1);
-    assert!(source.contains("results.as_ref().and_then(|r| r.poll_fd())"));
+    assert!(wait.contains("results.as_ref().and_then(|r| r.poll_fd())"));
 }
 
 fn item<'a>(source: &'a str, signature: &str) -> &'a str {

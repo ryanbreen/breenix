@@ -377,8 +377,8 @@ fn table_error(what: &str) -> String {
     format!(
         "{what}; a suite's source must run its table from main as `NAME.run()` and declare it as \
          `static NAME: Suite = suite(\"id\", \"Title\", &[category(\"id\", \"Title\", &[case(\"id\", \"Title\", function), ...]), ...])`, \
-         optionally followed by `.case_limit_ms(N)`, `.gui()` or `.defer_display()`, each category optionally \
-         followed by `.idle_before(N)` or gated by a target_arch cfg"
+         optionally followed by `.case_limit_ms(N)`, `.gui()`, `.defer_display()`, `.with_setup(callback)` or \
+         `.with_teardown(callback)`, each category optionally followed by `.idle_before(N)` or gated by a target_arch cfg"
     )
 }
 
@@ -666,12 +666,15 @@ fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category
         if let Some(argument) = native_suite_argument(call, file) { expr = argument; }
     }
     // Builder flags that leave the table as it is: a case time limit, `gui` (the suite's
-    // cases never skip, `gui_suites_never_skip`) and `defer_display`.
+    // cases never skip, `gui_suites_never_skip`), `defer_display` and lifecycle callbacks.
     // claim-lint:ok: tests/suite_manifests.rs gui_suites_never_skip enforces the no-skip rule.
     while let syn::Expr::MethodCall(method) = expr {
         let arity = match method.method.to_string().as_str() {
             "case_limit_ms" => 1,
             "gui" | "defer_display" => 0,
+            "with_setup" | "with_teardown" if method.turbofish.is_none()
+                && matches!(method.args.first(), Some(syn::Expr::Path(path))
+                    if path.qself.is_none() && path.attrs.is_empty()) => 1,
             _ if observer_method(method) => 1,
             _ => usize::MAX,
         };
@@ -1468,9 +1471,11 @@ fn the_table_main_runs_is_read() {
                 ),
             ]),
             category("two", "Second", &[ case("c", "Case c", c) ]),
-        ]).case_limit_ms(500).defer_display();
+        ]).case_limit_ms(500).defer_display().with_setup(prepare).with_teardown(finish);
         static UNUSED: Suite = suite("other", "Other", &[category("x", "X", &[case("y", "Y", y)])]);
         fn not_a_case() { let _ = case("loose", "Loose", a); }
+        fn prepare() {}
+        fn finish() -> Result<(), String> { Ok(()) }
         fn main() { S.run() }
     "#;
     let (suite, categories) = source_suite(source).unwrap();
@@ -1527,6 +1532,9 @@ fn tables_that_could_differ_from_what_runs_are_refused() {
         r#"static S: Suite = suite("d", "D", &[]); fn main() { if true { S.run() } }"#,
         r#"static S: Suite = suite("d", "D", &[]); fn main() {}"#,
         r#"static S: Suite = suite("d", "D", &[]).defer_display(true); fn main() { S.run() }"#,
+        r#"static S: Suite = suite("d", "D", &[]).with_setup({ prepare }); fn main() { S.run() }"#,
+        r#"static S: Suite = suite("d", "D", &[]).with_teardown({ finish }); fn main() { S.run() }"#,
+        r#"static S: Suite = suite("d", "D", &[]).with_teardown(finish, other); fn main() { S.run() }"#,
     ] {
         assert!(source_suite(source).is_err(), "{source}");
     }

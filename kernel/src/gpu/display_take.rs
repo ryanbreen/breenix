@@ -11,6 +11,9 @@ pub(super) fn take(group: u64, pid: u64, vt: usize) -> Result<(), i64> {
         if c.display.changing || c.display.outstanding != 0 {
             return None;
         }
+        if c.display.stack.try_reserve_exact(1).is_err() {
+            return Some(Err(ENOMEM));
+        }
         c.display.changing = true;
         Some(Ok(true))
     }).unwrap_or(Err(ENODEV))?;

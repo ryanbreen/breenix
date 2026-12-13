@@ -18,13 +18,17 @@ class ResetMode(unittest.TestCase):
         fixture = fixture.replace('impl Core {', 'impl Core {\n' + methods)
         take = item((ROOT / 'kernel/src/gpu/display_take.rs').read_text(), 'pub(super) fn take(')
         fixture = fixture.replace('mod display {\n use super::*;', 'mod display {\n use super::*;\n' + take)
-        fixture = fixture.replace('const EIO:i64=5;', 'const EBUSY:i64=16;const ENOMEM:i64=12;const EINVAL:i64=22;const EIO:i64=5;')
+        fixture = fixture.replace('const EIO:i64=5;', 'const EBUSY:i64=16;const EINVAL:i64=22;const EIO:i64=5;')
         fixture = fixture.replace('fn acquire(_:Option<u64>)->Result<Self,i64>{Ok(Self)}',
                                   'fn acquire(_:Option<u64>)->Result<Self,i64>{Ok(Self)} fn for_mutation(_:u64)->Result<Self,i64>{Ok(Self)}')
         fixture = fixture.replace('pub fn give_back_display(){crate::event("vt-back",0);}', '''
           pub fn give_back_display(){crate::event("vt-back",0);}
           pub fn take_display(_:u64,_:usize)->Result<(),i32>{Ok(())}
-          pub fn take_display_nested(_:u64,_:usize)->Result<(),i32>{Ok(())}
+          pub fn take_display_nested(_:u64,_:usize)->Result<(),i32>{
+           crate::with_core(|c| assert!(c.display.stack.len() < c.display.stack.capacity(),
+               "display takeover reached VT custody without a reserved owner slot"));
+           Ok(())
+          }
         ''')
         # Run the real SET_MODE syscall path if stage takeover needs it.
         mode = item(display, 'pub(super) fn set_mode(').replace('#[cfg(target_arch = "x86_64")]', '')
@@ -79,6 +83,9 @@ fn catalogue(c:&mut Core){
  assert_eq!(HOST.with(|h|h.borrow().mode),2);
  assert_eq!(with_core(|c|c.display.mode),Some(2));
  assert!(!events().iter().any(|(name,_)|*name=="stage-set-mode"),"takeover required a repair retry");
+ // A new owner needs capacity before the VT changes custody.
+ display::take(100,100,1).unwrap();
+ assert_eq!(with_core(|c|c.display.stack.last().unwrap().group),Some(100));
  // With no owner the same recovery returns to, and publishes, the kernel mode.
  with_core(|c|{c.display.stack.clear();c.display_reset();});
  display::restore().unwrap();

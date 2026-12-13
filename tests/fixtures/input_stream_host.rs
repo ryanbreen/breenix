@@ -59,12 +59,33 @@ mod compositor_input {
     }
 }
 
-use std::cell::Cell;
+use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell};
 
 thread_local! {
     static MASKED: Cell<bool> = const { Cell::new(false) };
     static CHECK_MASK: Cell<bool> = const { Cell::new(false) };
+    static REFUSE_GRAB_IDS: Cell<bool> = const { Cell::new(false) };
 }
+
+struct InputAllocator;
+
+unsafe impl GlobalAlloc for InputAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout == Layout::array::<u32>(3).unwrap()
+            && REFUSE_GRAB_IDS.try_with(Cell::get).unwrap_or(false)
+        {
+            return std::ptr::null_mut();
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: InputAllocator = InputAllocator;
 
 fn arch_without_interrupts<T>(f: impl FnOnce() -> T) -> T {
     let old = MASKED.replace(true);
@@ -361,6 +382,30 @@ mod transport {
             epoch: 1,
         });
         s
+    }
+
+    #[test]
+    fn pressure_grab_allocation_refusal_keeps_the_existing_grab() {
+        {
+            let mut state = STATE.lock();
+            *state = grabbed_state();
+            state.next_hardware = 2;
+        }
+        for _ in 0..2 {
+            register_hardware(hardware::Description { capabilities: Vec::new(), keyboard: None })
+                .unwrap();
+        }
+        let ids = [1u32, 2, 3];
+        let selection = input_abi::Selection {
+            devices: ids.as_ptr() as u64,
+            count: ids.len() as u32,
+            reserved: 0,
+        };
+        super::REFUSE_GRAB_IDS.set(true);
+        let result = descriptor().ioctl(ioctl::GRAB, std::ptr::from_ref(&selection) as u64);
+        super::REFUSE_GRAB_IDS.set(false);
+        assert_eq!(result, Err(ENOMEM as u64));
+        assert!(STATE.lock().grab.as_ref().unwrap().devices.is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 extern crate alloc;
 use alloc::{string::String, vec::Vec};
 use std::cell::RefCell;
-#[path="ROOT/kernel/src/gpu/text.rs"] mod text;
+#[path="../../kernel/src/gpu/text.rs"] mod text;
 mod sha256 {
 // SHA256
 }

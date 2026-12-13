@@ -848,8 +848,10 @@ fn recovered_slots(source: &Path) -> Result<([String; 3], bool), String> {
     Ok(([words[1].into(), words[2].into(), words[3].into()], carry))
 }
 
+#[cfg(not(test))]
 const REPLACE_USR_RESERVED_RUST_SELECTION: &str = "rust-current";
 
+#[cfg(not(test))]
 fn has_rust_selection(usr: &Path) -> Result<bool, String> {
     for dir in [usr.join("lib"), usr.join("lib/breenix")] {
         match fs::symlink_metadata(&dir) {
@@ -863,6 +865,7 @@ fn has_rust_selection(usr: &Path) -> Result<bool, String> {
 }
 
 /// The installer boots from the test image, with the persistent OS offline.
+#[cfg(not(test))]
 pub(crate) fn replace_usr(source: &Path, target: &Path) -> Result<Totals, String> {
     const STAGING: &str = ".breenix-replace-usr";
     let source = source.join("usr");
@@ -1048,8 +1051,7 @@ extern crate alloc;
 #[path = "../../../kernel/src/fs/ext2/generation.rs"]
 mod generation;
 #[cfg(all(test, not(feature = "paired-host-test")))]
-#[path = "../../../scripts/metal/efi-stub/src/slot_transaction.rs"]
-mod slots;
+use metal_efi::slot_transaction as slots;
 
 #[cfg(all(test, not(feature = "paired-host-test")))]
 mod tests {
@@ -1148,9 +1150,10 @@ mod tests {
         assert_eq!(tree.path(namespace.shared(namespace.root, b"etc").unwrap()), system.join(STORE).join("etc"));
         for name in layout::SHARED {
             let bound = namespace.shared(namespace.root, name.as_bytes()).unwrap();
+            let placeholder = generation::Tree::directory(&tree, namespace.root, name).unwrap();
             assert_eq!(tree.path(bound), system.join(STORE).join(name));
             assert_eq!(namespace.entry(bound, b"..", 2), Some(namespace.root));
-            assert_eq!(namespace.mount_name(bound), Some(name.as_bytes()));
+            assert_eq!(namespace.entry(namespace.root, name.as_bytes(), placeholder), Some(bound));
             assert!(namespace.mount_entry(namespace.root, name.as_bytes()));
         }
         assert_eq!(tree.path(namespace.shared(namespace.root, b"root").unwrap()), system.join("root"));
@@ -1713,6 +1716,12 @@ mod tests {
         let mut published = BTreeMap::new();
         for id in ["old", "new"] {
             let source = fixture.source(id);
+            // The installer generates a baseline from the copied payload. Build
+            // the expected record from the source before installing either tree.
+            local::record(&mut Copier {
+                totals: Totals::default(), skip: Vec::new(), linked: HashMap::new(),
+                buffer: Vec::new(), checkpoint: &mut || Ok(()),
+            }, &source, None).unwrap();
             // Record the source before installation, independently of whatever
             // selection later returns. Compare ownership available to this host:
             // unprivileged tests cannot chown to arbitrary uid/gid values.

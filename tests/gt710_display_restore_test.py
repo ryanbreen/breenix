@@ -63,7 +63,7 @@ def fixture_source(scripted_modes=False):
     readback = (readback[readback.index('    let window ='):readback.index('    let deadline =')]
         + readback[readback.index('    let _presentation ='):readback.index('    let _scanout =')])
     replacements = {
-        '@ROOT@': str(ROOT),
+        '"../../kernel/': f'"{ROOT}/kernel/',
         '// SCANOUT_HOLDS_IMPORT': 'use std::collections::BTreeSet;' if 'BTreeSet<u32>' in definitions else '',
         '// DEFINITIONS': definitions, '// CORE_METHODS': methods.replace('pub(super)', 'pub(crate)'),
         '// DISPLAY_FUNCTIONS': functions, '// SCREEN_METHODS': screen_methods,

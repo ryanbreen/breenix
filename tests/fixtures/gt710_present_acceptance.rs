@@ -1,7 +1,7 @@
 #![allow(dead_code)] // Unrelated resource-write and warm-up branches of extracted core methods.
 extern crate alloc;
 use std::collections::{BTreeMap, VecDeque};
-#[path="@ROOT@/kernel/src/gpu/rows.rs"] mod rows;
+#[path="../../kernel/src/gpu/rows.rs"] mod rows;
 use rows::Rows;
 mod abi {pub mod backend {pub const GK208:u32=6;}}
 mod fence_status {pub const OK:u32=0;pub const DEVICE_RESET:u32=4;pub const DEVICE_ERROR:u32=2;pub const FENCE_MISMATCH:u32=3;}
