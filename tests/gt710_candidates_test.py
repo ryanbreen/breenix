@@ -11,7 +11,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/screens/gt710-candidates
 
 class CandidateComparisonTest(unittest.TestCase):
     def test_native_regions_include_pixels_outside_the_other_mode(self):
-        compare = runpy.run_path(str(SCRIPT))['compare']
+        api = runpy.run_path(str(SCRIPT))
+        compare = api['compare']
         reference = Image.new('RGB', (800, 4), (20, 30, 40))
         candidate = reference.crop((0, 0, 800, 3))
         # Same luminance is still a change when the color channels differ.
@@ -34,6 +35,15 @@ class CandidateComparisonTest(unittest.TestCase):
                 self.assertEqual(crop.getpixel((784, 0)), (20, 30, 40, 255))
             self.assertEqual(compare(reference, reference, prefix),
                              dict(identical=True, differing_pixels=0, regions=[]))
+
+            # The smaller mode folds the 96x96 image into pages at scale one.
+            full = Image.new('RGB', (96, 96), (20, 30, 40))
+            full.putpixel((64, 64), (60, 70, 80))
+            page = api['project_intent_page'](full, (80, 80), 3, [])
+            self.assertEqual(page.size, (80, 80))
+            self.assertEqual(page.getpixel((24, 24)), (60, 70, 80))
+            self.assertEqual(page.getpixel((22, 22)), (255, 255, 255))
+            self.assertEqual(page.getpixel((0, 0)), (90, 90, 90))
 
 
 if __name__ == '__main__':

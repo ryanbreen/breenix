@@ -6,6 +6,8 @@ or their parent directories. Output boxes are half-open in top-left screen
 coordinates. Regions join differences along shared pixel edges. Large boxes
 are tiled without resampling, with the candidate on the left and transparent
 padding where a mode has no pixel at that coordinate.
+For native intent pages with a single full-size ARM64 source, the comparison
+uses that verified source laid out at scale one in the native mode.
 """
 import argparse
 import hashlib
@@ -20,6 +22,7 @@ from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_CROP = 1568
+INTENT = runpy.run_path(str(ROOT / 'scripts/metal/intent_manifest.py'))
 CASE = re.compile(r'SUITE gpu CASE (\S+) (PASS|(?P<failed>FAIL)) ms=\d+'
                   r'(?: sha256=[0-9a-f]{64})?(?(failed) msg=\S.*)')
 
@@ -123,6 +126,24 @@ def load_reference(path, width, height, digest):
         return image.copy()
 
 
+def project_intent_page(reference, mode, number, cells):
+    pages = INTENT['plans'](reference.size, mode, cells)
+    if not 1 <= number <= len(pages) or len(pages) == 1 or pages[number - 1]['scale'] != 1:
+        raise ValueError('expected a lossless native intent page')
+    page = pages[number - 1]
+    image = Image.new('RGB', mode, (90, 90, 90))
+    draw = ImageDraw.Draw(image)
+    for y in range(0, image.height, 16):
+        for x in range(0, image.width, 16):
+            if (x // 16 + y // 16) % 2:
+                draw.rectangle((x, y, x + 15, y + 15), fill=(122, 122, 122))
+    left, top, right, bottom = page['border']
+    draw.rectangle((left, top, right - 1, bottom - 1), outline=(255, 255, 255), width=2)
+    for (x, y, _, _), (sx, sy, width, height) in page['tiles']:
+        image.paste(reference.crop((sx, sy, sx + width, sy + height)), (x, y))
+    return image
+
+
 def write_manifest(boot, sources, output):
     scorer = runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))
     exporter = runpy.run_path(str(ROOT / 'tools/screen-gallery/export.py'))
@@ -161,6 +182,7 @@ def write_manifest(boot, sources, output):
         raise ValueError(f'missing GPU step end checkpoints: {sorted(expected_ends - observed)}')
 
     paths = reference_paths(sources)
+    intents = {(row['suite'], row['case']): row for row in INTENT['inventory']()}
     output.mkdir(parents=True, exist_ok=True)
     rows, matched = [], 0
     for suite, case, checkpoint, digest, mode, _ in records:
@@ -174,20 +196,35 @@ def write_manifest(boot, sources, output):
         if existing and (existing['mode'], existing['sha256']) == (mode, digest):
             matched += 1
             continue
-        arm = approved[('arm64', *key)]
+        arm_checkpoint = checkpoint
+        page = re.fullmatch(r'intent-p([1-9][0-9]*)', checkpoint)
+        if page and ('arm64', *key) not in approved:
+            arm_checkpoint = 'intent'
+        arm = approved[('arm64', suite, case, arm_checkpoint)]
         arm_mode, arm_digest = arm['mode'], arm['sha256']
-        arm_path = paths[(*key, arm_mode, arm_digest)]
+        arm_path = paths[(suite, case, arm_checkpoint, arm_mode, arm_digest)]
         reference = load_reference(arm_path, *map(int, arm_mode.split('x')), arm_digest)
         width, height = map(int, mode.split('x'))
         candidate = Image.frombytes('RGB', (width, height), pictures[digest][2], 'raw', 'BGRX')
         prefix = output / f'{len(rows):05d}'
         candidate_path = prefix.with_suffix('.png')
         candidate.save(candidate_path)
+        projected = None
+        if arm_checkpoint != checkpoint:
+            intent = intents[(suite, case)]
+            if reference.size != intent['size']:
+                raise ValueError(f'approved ARM64 intent is not a full-size source: {key}')
+            reference = project_intent_page(reference, (width, height), int(page[1]), INTENT['cells'](intent))
+            projected = str(prefix.with_suffix('.arm64-page.png'))
+            reference.save(projected)
+        comparison = compare(candidate, reference, prefix)
+        if projected:
+            comparison['projected_arm64_page_png'] = projected
         rows.append(dict(suite=suite, case=case, checkpoint=checkpoint, boot_id=boot_id,
                          mode=mode, width=width, height=height, sha256=digest,
                          candidate_png=str(candidate_path), case_verdict=verdicts[case],
                          arm64_png=str(arm_path), arm64_mode=arm_mode, arm64_sha256=arm_digest,
-                         comparison=compare(candidate, reference, prefix)))
+                         arm64_checkpoint=arm_checkpoint, comparison=comparison))
     if not rows and not matched:
         raise ValueError('GPU step capture contains no checkpoints')
     manifest = dict(version=1, boot_id=boot_id, commit=commit, already_matching=matched, rows=rows)
