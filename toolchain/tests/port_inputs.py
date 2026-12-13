@@ -16,6 +16,7 @@ STAGES = ROOT / "target/host-checks/toolchain-port"
 SETUP = "nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests"
 CACHE = Path.home() / "Library/Caches/breenix-e25"
 INSTALLED = Path.home() / ".local/share/breenix/toolchain"
+PINNED_INPUTS = Path.home() / ".local/share/breenix/pinned-inputs"
 MAC = "aarch64-apple-darwin"
 ARCHES = ("x86_64", "aarch64")
 
@@ -47,6 +48,42 @@ def path_input(key, default):
 
 def cache_input(name):
     return CACHE / "host-checks" / name
+
+
+def pinned_build_inputs():
+    receipts = sorted(RECORDS.glob("k5/*-rebuild.json")) + sorted(RECORDS.glob("x2-*-rebuild.json"))
+    for path in receipts:
+        record = read_json(path)
+        name = path.stem.removesuffix("-rebuild")
+        directory = Path(f"k5-{name}" if path.parent.name == "k5" else name)
+        if "seed_capture" in record:
+            for relative, sha256 in record["inputs_sha256"].items():
+                if relative.startswith("seed/"):
+                    yield directory / relative, sha256
+        release = record.get("hosted_release", {})
+        for filename, key in (("rust.profdata", "profile_sha256"), ("llvm.profdata", "llvm_profile_sha256")):
+            if key in release:
+                yield directory / filename, release[key]
+
+
+def pinned_build_input(sha256):
+    source = PINNED_INPUTS / sha256
+    if source.is_symlink():
+        raise ValueError(f"{source}: the backup store requires a file copy")
+    return pinned(source, sha256)
+
+
+def stage_pinned_build_inputs():
+    destination = STAGES / "pinned-build-inputs"
+    errors = []
+    for relative, sha256 in pinned_build_inputs():
+        try:
+            retain(pinned_build_input(sha256), destination / relative)
+        except (OSError, ValueError) as error:
+            errors.append(f"{relative}: {error}")
+    if errors:
+        raise ValueError("\n".join(errors))
+    return {}
 
 
 def output(*argv):
@@ -459,6 +496,7 @@ def stage_all(assemble_k7, llvm_tools, build_libc):
                       CMAKE_BUILD_PARALLEL_LEVEL="8", MAKEFLAGS="-j8")
     actions = {
         "python": stage_python,
+        "pinned-build-inputs": stage_pinned_build_inputs,
         "fork": stage_fork, "k6": stage_k6, "k5-compilers": stage_k5_compilers,
         "k5": stage_k5, "kd": stage_kd,
         "cxx": stage_cxx, "llvm": stage_llvm, "images": stage_images,

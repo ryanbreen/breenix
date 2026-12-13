@@ -203,11 +203,32 @@ K5 host checks read the rebuilt launchers, drivers, link maps and shared libc
 from these directories. Image staging uses the historical K5 and K7 records.
 Keep the historical ELF archives in their original locations.
 
+### Preserve compiler build inputs
+
+Keep a file copy of each recorded training profile and captured seed archive
+at `$HOME/.local/share/breenix/pinned-inputs/<sha256>`. The nightly backup
+covers this directory. `stage-python-tests` looks up each copy by its recorded
+SHA-256, verifies its contents, and stages it with its original archive name
+or its profile name in `target/host-checks/toolchain-port/pinned-build-inputs`.
+The port input host test checks the backup copies against the same receipts.
+
+For a re-link from retained inputs, use `k5-x86_64/seed` or `x2-aarch64/seed`
+under that staging directory for `--seed-std`. ARM64 K5 uses
+`k5-aarch64/rust.profdata` for the Rust profile and `k5-aarch64/llvm.profdata`
+for the LLVM profile. Keep the same seed bytes for both builds in a pair.
+
+The acceptance receipts record the seed capture commands. For the x86-64
+command, run `scripts/rust-fork.sh e6-library` and pass the parent of the
+returned library path as `--fork-snapshot`. The ARM64 command uses the Cargo
+environment and flags in the next section. The ARM64 K5 profile capture uses
+the instrumented guest and merge command documented below.
+
 ### DEV-372 host link inputs
 
 For x86-64 K5, use the E6 hosted sysroot archives and the reproduced KD libc
-in `x86_64-rebuild.json`. The receipt names the seven compiler archives missing
-from the historical K5 relink and records the 14-snapshot search result.
+in `x86_64-rebuild.json`. The receipt records the DEV-376 seed replacement and
+both build digests. It also names the seven compiler archives missing from the
+historical K5 relink and records the 14-snapshot search result.
 
 For ARM64 X2, use the recorded X2 shared libc, the current ARM64 hosted target
 and an offline stage-0 standard library seed. The historical launcher imports

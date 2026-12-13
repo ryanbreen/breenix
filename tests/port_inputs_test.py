@@ -20,6 +20,7 @@ class DurablePortInputsTest(unittest.TestCase):
         self.cache = root / "cache" / "host-checks"
         self.stages = root / "target" / "host-checks" / "toolchain-port"
         self.records = root / "records"
+        self.store = root / "pinned-inputs"
         self.enterContext(patch.dict(os.environ, {}, clear=True))
         self.enterContext(patch.multiple(port_inputs, CACHE=self.cache.parent,
                                          STAGES=self.stages, RECORDS=self.records))
@@ -66,6 +67,34 @@ class DurablePortInputsTest(unittest.TestCase):
         (path / "maps/rustc.map").write_bytes(b"corrupt map")
         with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
             port_inputs.stage_x2("x86_64")
+
+    def test_stages_seed_from_verified_backup_copy(self):
+        seed = b"pinned standard library"
+        sha256 = hashlib.sha256(seed).hexdigest()
+        self.record("k5/x86_64-rebuild.json", {
+            "seed_capture": {"command": "build the seed"},
+            "inputs_sha256": {"seed/libstd.rlib": sha256},
+        })
+        archived = self.store / sha256
+        self.store.mkdir()
+        with patch.object(port_inputs, "PINNED_INPUTS", self.store):
+            with self.assertRaisesRegex(ValueError, rf"missing port input: .*{sha256}"):
+                port_inputs.stage_pinned_build_inputs()
+            archived.write_bytes(seed)
+            port_inputs.stage_pinned_build_inputs()
+            staged = self.stages / "pinned-build-inputs/k5-x86_64/seed/libstd.rlib"
+            self.assertEqual(staged.read_bytes(), seed)
+            self.assertEqual(staged.resolve(), archived)
+            archived.write_bytes(b"different bytes at the pinned name")
+            with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
+                port_inputs.stage_pinned_build_inputs()
+
+
+class PinnedBuildInputsTest(unittest.TestCase):
+    def test_records_have_backup_copies(self):
+        for relative, sha256 in port_inputs.pinned_build_inputs():
+            with self.subTest(input=str(relative), sha256=sha256):
+                port_inputs.pinned_build_input(sha256)
 
 
 if __name__ == "__main__":
