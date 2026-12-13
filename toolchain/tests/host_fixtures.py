@@ -111,7 +111,7 @@ def retain_k6(arch, fixture, destination):
     pins, links = checker.fixture_records(arch)
     stored = {name: store_file(fixture / name, sha256) for name, sha256 in pins.items()}
     if fixture.is_dir():
-        # The caller checks the original layout and every original pin before publishing it.
+        # The caller verifies the retained layout against the K6 receipt.
         return fixture
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.is_dir():
@@ -151,10 +151,18 @@ def stage_linker_parity(build_dir, reference_env, k6):
                 dest = staged / arch
                 objects = dest / "objs"
                 objects.mkdir(parents=True)
-                for name in (corpus / "cases").read_text().splitlines():
-                    obj, _, _ = tools.reference.compile_c(arch, clang, corpus / f"{name}.c", (corpus,), scratch)
-                    obj.rename(objects / f"{name}.o")
-                tools.build_linker_objects(arch, clang, scratch, dest)
+                sources = [corpus / f"{name}.c" for name in (corpus / "cases").read_text().splitlines()]
+                for name in tools.LINKER_SOURCES:
+                    category = "linker-aarch64" if arch == "aarch64" and name.endswith(".s") else "linker"
+                    sources.append(corpus / category / name)
+                for source in sources:
+                    obj = objects / (source.stem + ".o")
+                    if source.suffix == ".c":
+                        compiled, _, _ = tools.reference.compile_c(arch, clang, source, (source.parent,), scratch)
+                        compiled.rename(obj)
+                    else:
+                        tools.reference.run([*clang, "--no-default-config", f"--target={arch}-unknown-none-elf",
+                                             "-Werror", "-x", "assembler", "-c", source, "-o", obj], scratch)
                 retain(Path(k6[key]) / "lib/tools/libc.a", dest / "libc.a")
                 for obj in objects.iterdir():
                     stored = store_file(obj, digest(obj))
