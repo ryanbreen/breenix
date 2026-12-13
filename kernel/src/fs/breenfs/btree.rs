@@ -1307,7 +1307,7 @@ pub struct EditPool {
 const KEPT_SHELLS: usize = 16;
 const KEPT_SPARES: [usize; 2] = [2, 5];
 /// What an operation's planned changes ask of the transaction's own state.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Demand {
     /// New node addresses: copies, split halves and new roots.
     pub addresses: u64,
@@ -1335,10 +1335,15 @@ impl EditPool {
         }
     }
     /// Between operations: no plan, copy, value or staged write, only the
-    /// shells and spares `clear` kept.
+    /// shells and spares `clear` kept. It checks the plan's room, `shrink`,
+    /// `demand`, `want_spares`, `copies`, `values`, `writes` and
+    /// `want_shells`, not only its room: a plan that only removes items
+    /// (`shrink`, `demand`, `want_spares`) is not idle, whether or not the
+    /// lock hold that made it applies it (#3724 review Nit 6).
     pub fn idle(&self) -> bool {
-        !self.planned() && self.copies.is_empty() && self.values.is_empty() && self.writes.is_empty()
-            && self.want_shells == 0
+        !self.planned() && self.shrink.is_empty() && self.demand == Demand::default()
+            && self.want_spares == [(0, 0); 2] && self.copies.is_empty() && self.values.is_empty()
+            && self.writes.is_empty() && self.want_shells == 0
     }
     /// The shells and spares the pool keeps.
     #[cfg(test)]
@@ -1454,6 +1459,19 @@ impl EditPool {
         self.shrink.push((addr, amount));
         Ok(())
     }
+}
+/// #3724 review Nit 6: a plan that only removes items holds no room entry,
+/// and the cache release must keep it.
+#[cfg(test)]
+#[test]
+fn a_removal_only_plan_is_not_idle() {
+    let mut pool = EditPool::default();
+    assert!(pool.idle());
+    pool.add_shrink(0x1000, 1).unwrap();
+    pool.demand.releases = 1;
+    assert!(!pool.idle(), "a removal-only plan read as idle");
+    pool.clear();
+    assert!(pool.idle());
 }
 type StagedWrite = (u64, BlockPtr, Arc<Node>, Option<Vec<u8>>);
 
