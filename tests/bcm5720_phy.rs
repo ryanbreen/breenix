@@ -118,7 +118,7 @@ fn keep_negotiated_firmware_link_even_with_a_latched_drop() {
     assert_eq!(f.phy_id().unwrap(), 0x0362_5f60);
     assert!(f.phy_link().unwrap());
     f.model.borrow_mut().latched_low = true;
-    f.phy_configure().unwrap();
+    f.phy_configure(false).unwrap();
     assert!(
         f.model.borrow().writes.is_empty(),
         "must preserve the live PHY"
@@ -126,6 +126,27 @@ fn keep_negotiated_firmware_link_even_with_a_latched_drop() {
     let link = f.phy_resolved().unwrap().unwrap();
     assert_eq!(link.mbps, 1000);
     assert!(link.full_duplex);
+}
+
+#[test]
+fn warm_reset_preserves_firmware_negotiation_through_a_status_transition() {
+    let f = Function::new(BMCR_AUTONEG_ENABLE);
+    let negotiated_at_handoff = f.phy_negotiated_at_handoff().unwrap();
+    assert!(negotiated_at_handoff);
+
+    // The controller's warm reset preserves PHY control, but the peer can
+    // start renegotiating before the driver samples status again.
+    f.model.borrow_mut().registers[MII_BMSR as usize] = BMSR_LINK;
+    assert!(f.phy_resolved().unwrap().is_none());
+    f.phy_configure(negotiated_at_handoff).unwrap();
+    assert!(
+        f.model.borrow().writes.is_empty(),
+        "must let the peer finish negotiating"
+    );
+
+    f.model.borrow_mut().registers[MII_BMSR as usize] |= BMSR_AUTONEG_COMPLETE;
+    let link = f.phy_resolved().unwrap().unwrap();
+    assert_eq!((link.mbps, link.full_duplex), (1000, true));
 }
 
 #[test]
@@ -139,7 +160,8 @@ fn forced_or_inactive_phy_restarts_only_after_current_link_drops() {
         BMCR_AUTONEG_ENABLE | BMCR_RESET,
     ] {
         let f = Function::new(control);
-        f.phy_configure().unwrap();
+        // An earlier negotiated link does not excuse a now-inactive PHY.
+        f.phy_configure(true).unwrap();
         let m = f.model.borrow();
         assert_eq!(m.writes.first(), Some(&(MII_BMCR, BMCR_RESET)));
         assert_eq!(m.registers[MII_ADVERTISE as usize], ADVERTISE_ALL);
@@ -159,8 +181,8 @@ fn loopback_timeout_does_not_restart_or_advertise() {
     let f = Function::new(0);
     f.model.borrow_mut().drop_delay = None;
     assert_eq!(
-        f.phy_configure(),
-        Err("the PHY link did not drop within 15 ms of loopback")
+        f.phy_configure(false).unwrap_err(),
+        "the PHY link did not drop within 15 ms of loopback"
     );
     let m = f.model.borrow();
     assert!(m.writes.iter().all(|&(reg, _)| reg != MII_ADVERTISE));
@@ -172,8 +194,8 @@ fn reset_timeout_does_not_program_the_phy() {
     let f = Function::new(0);
     f.model.borrow_mut().reset_delay = None;
     assert_eq!(
-        f.phy_configure(),
-        Err("the PHY reset did not complete within 100 ms")
+        f.phy_configure(false).unwrap_err(),
+        "the PHY reset did not complete within 100 ms"
     );
     assert_eq!(f.model.borrow().writes, [(MII_BMCR, BMCR_RESET)]);
 }
@@ -183,7 +205,7 @@ fn carrier_without_completed_negotiation_is_not_ready() {
     let f = Function::new(BMCR_AUTONEG_ENABLE);
     f.model.borrow_mut().registers[MII_BMSR as usize] = BMSR_LINK;
     assert!(f.phy_resolved().unwrap().is_none());
-    f.phy_configure().unwrap();
+    f.phy_configure(false).unwrap();
     let m = f.model.borrow();
     assert_eq!(m.writes.first(), Some(&(MII_BMCR, BMCR_RESET)));
     assert_eq!(m.registers[MII_ADVERTISE as usize], ADVERTISE_ALL);

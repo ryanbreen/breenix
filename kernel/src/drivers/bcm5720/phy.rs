@@ -23,6 +23,12 @@ pub struct Resolved {
     pub full_duplex: bool,
 }
 
+#[derive(Debug)]
+pub(super) enum Setup {
+    Preserved,
+    Restarted,
+}
+
 impl Function {
     fn mdio(&self, command: u32) -> Result<u32, &'static str> {
         self.write32(MI_COMMUNICATION, command | MI_COM_START_BUSY);
@@ -73,18 +79,28 @@ impl Function {
         Ok((u32::from(high) << 16) | u32::from(low))
     }
 
-    /// Keep an operational autonegotiated firmware link. The reset mailbox
-    /// deliberately preserves the PHY (Section 10, "Firmware Mailbox"); HTTP
-    /// boot has already negotiated it. Resetting it again destroys that handoff.
-    /// Otherwise use the guide's PHY setup sequence (Section 10, pp. 207-211).
-    pub(super) fn phy_configure(&self) -> Result<(), &'static str> {
+    fn phy_autoneg_active(&self) -> Result<bool, &'static str> {
         let control = self.phy_read(MII_BMCR)?;
         let inactive = BMCR_RESET | BMCR_LOOPBACK | BMCR_POWER_DOWN | BMCR_ISOLATE
             | BMCR_RESTART_AUTONEG;
-        if control & (inactive | BMCR_AUTONEG_ENABLE) == BMCR_AUTONEG_ENABLE
-            && self.phy_resolved()?.is_some()
+        Ok(control & (inactive | BMCR_AUTONEG_ENABLE) == BMCR_AUTONEG_ENABLE)
+    }
+
+    pub(super) fn phy_negotiated_at_handoff(&self) -> Result<bool, &'static str> {
+        Ok(self.phy_autoneg_active()? && self.phy_resolved()?.is_some())
+    }
+
+    /// The warm-reset mailbox preserves PHY configuration (Section 10,
+    /// "Firmware Mailbox"). If a working firmware link was observed before
+    /// reset and autonegotiation is still enabled, a transient status change
+    /// belongs to that negotiation. The worker still needs fresh resolution
+    /// before bringing the interface up. Use the full setup sequence for a
+    /// PHY without a usable handoff (Section 10, pp. 207-211).
+    pub(super) fn phy_configure(&self, negotiated_at_handoff: bool) -> Result<Setup, &'static str> {
+        if self.phy_autoneg_active()?
+            && (negotiated_at_handoff || self.phy_resolved()?.is_some())
         {
-            return Ok(());
+            return Ok(Setup::Preserved);
         }
 
         self.phy_write(MII_BMCR, BMCR_RESET)?;
@@ -124,7 +140,8 @@ impl Function {
 
         self.phy_write(MII_ADVERTISE, ADVERTISE_ALL)?;
         self.phy_write(MII_1000BASE_T_CONTROL, GIGABIT_ADVERTISE_FULL)?;
-        self.phy_write(MII_BMCR, BMCR_AUTONEG_ENABLE | BMCR_RESTART_AUTONEG)
+        self.phy_write(MII_BMCR, BMCR_AUTONEG_ENABLE | BMCR_RESTART_AUTONEG)?;
+        Ok(Setup::Restarted)
     }
 
     /// What autonegotiation resolved, once the link is up and negotiation has
