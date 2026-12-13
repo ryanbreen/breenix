@@ -61,19 +61,38 @@ fn corruption_probe_reads_the_synced_record_and_requires_eio() {
         (Err(io::Error::from_raw_os_error(2)), false),
         (Err(io::Error::from_raw_os_error(5)), true),
     ] {
+        // DEV-357(3d): the record's fsync (a journal entry), then sync(2) so
+        // it reaches the checkpoint the fault flips, then DONTNEED over it so
+        // the read goes past the page cache to the device, then the read.
         let mut log = vec![0; 4096];
-        let synced = std::cell::Cell::new(false);
+        let steps = std::cell::RefCell::new(Vec::new());
         let result = writer::probe_record(&mut log, 0x0123456789abcdef, 2, |log| {
             assert_eq!(log.len(), 8192);
-            synced.set(true);
+            steps.borrow_mut().push("fsync");
+            Ok(())
+        }, |_| {
+            steps.borrow_mut().push("sync");
+            Ok(())
+        }, |_, offset, len| {
+            assert_eq!((offset, len), (4096, 4096));
+            steps.borrow_mut().push("dontneed");
             Ok(())
         }, |_, offset, buffer| {
-            assert!(synced.get());
+            assert_eq!(*steps.borrow(), ["fsync", "sync", "dontneed"]);
             assert_eq!(offset, 4096);
             assert_eq!(buffer.len(), 4096);
             actual
         });
         assert_eq!(result.is_ok(), success);
+    }
+    // A failed sync(2) or DONTNEED fails the probe before its read.
+    for failing in ["sync", "dontneed"] {
+        let mut log = vec![0; 4096];
+        let result = writer::probe_record(&mut log, 1, 2, |_| Ok(()),
+            |_| if failing == "sync" { Err(io::Error::from_raw_os_error(5)) } else { Ok(()) },
+            |_, _, _| if failing == "dontneed" { Err(io::Error::from_raw_os_error(22)) } else { Ok(()) },
+            |_, _, _| panic!("read after a failed {failing}"));
+        assert!(result.is_err(), "{failing}");
     }
 }
 

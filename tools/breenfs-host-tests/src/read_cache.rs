@@ -91,6 +91,24 @@ fn two_files(tag: u8, id: usize, pages: [usize; 2]) -> (Arc<Fs>, [(Arc<VNode>, V
 /// A second read of a file the first read cached takes no mount lock (7.3):
 /// its pages come from the cache under `io` alone. Red on the old tree,
 /// whose `read` ran its passes under the mount lock on each call.
+/// DEV-357(3c): the filesystem suite's reread-from-cache on a BreenFS root
+/// counts page-cache read hits, as the buffer cache's `hits` row counts its
+/// own. A reread of a resident 16-page file copies each page from the cache,
+/// with no device read, and counts at least 16 hits. Other tests' reads share
+/// the counter, so only the lower bound is deterministic here.
+#[test]
+fn a_reread_of_resident_pages_counts_page_cache_hits() {
+    use crate::memory::file_map::read_hits;
+    let (disk, fs, node, bytes, blocks) = mounted(0x70, 3_407_000, &[(0, 16)]);
+    assert!(read_all(&fs, &node, bytes.len()) == bytes, "the first read differs from the file");
+    data_reads(&disk, &blocks);
+    let before = read_hits();
+    assert!(read_all(&fs, &node, bytes.len()) == bytes, "the reread differs from the file");
+    assert_eq!(data_reads(&disk, &blocks), 0, "the reread read the device");
+    let hits = read_hits() - before;
+    assert!(hits >= 16, "the reread of 16 resident pages counted {hits} page-cache hits");
+}
+
 #[test]
 fn a_read_of_a_cached_file_takes_no_mount_lock() {
     let (_disk, fs, node, bytes, _) = mounted(0x71, 3_407_001, &[(0, 16)]);

@@ -34,7 +34,12 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let path = root.join("kernel/src/memory/file_map.rs");
     println!("cargo:rerun-if-changed={}", path.display());
-    let source = fs::read_to_string(path).unwrap();
+    let mut source = fs::read_to_string(path).unwrap();
+    // file_map.rs's child module file_map_retire.rs holds two MapState methods;
+    // here they join the other methods in one impl, where `refresh` is private.
+    let retire = root.join("kernel/src/memory/file_map_retire.rs");
+    println!("cargo:rerun-if-changed={}", retire.display());
+    source.push_str(&fs::read_to_string(retire).unwrap().replace("    pub(super) fn refresh(", "    fn refresh("));
     let mut out = String::new();
     for marker in [
         "fn pages(",
@@ -130,12 +135,14 @@ fn main() {
         "pub(crate) fn readahead_cost(",
         "fn readahead_limit(",
         "pub(crate) fn readahead_charged(",
+        "pub(crate) fn readahead_resident(",
         "enum Queued",
         "fn queue_window(",
         "pub(crate) fn advise_willneed(",
         "pub(crate) fn advise_dontneed(",
         "pub(crate) fn readahead_pass(",
         "fn resident_cost(",
+        "pub(crate) fn forget_windows(",
         "fn retire_window(",
         "pub(crate) fn readahead_counts(",
         // The fill interface (E3-4): batches of claimed frames, their
@@ -149,6 +156,7 @@ fn main() {
         "pub fn fill_by_reads(",
         "pub mod fill_window",
         "pub(crate) fn fill_counts(",
+        "pub(crate) fn read_hits(",
         // Exec admission and the running-image write rule (E3-3) are production.
         "impl Drop for WriteOpen",
         "impl Drop for ExecLoad",
@@ -186,7 +194,7 @@ fn main() {
     // The fault's page choice and its absent-page count (E3-2) are production.
     // The running-image refusal (E3-3) mmap reports as ETXTBSY is production too.
     for marker in ["static ABSENT_BOUND", "static EXEC_COPY_FALLBACKS", "static ETXTBSY_REFUSALS",
-        "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
+        "static READ_HITS", "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
         "static READAHEAD_ISSUED", "static READAHEAD_FILLED", "static READAHEAD_DROPPED",
         "static READAHEAD_WAITS", "static NEXT_CLAIM",
         "const PG_DIRTY", "const PG_ICACHE_CLEAN", "const PG_READAHEAD", "const PG_RECEIPT:",

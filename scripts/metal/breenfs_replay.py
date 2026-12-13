@@ -111,7 +111,11 @@ def verify_aimed_window(serial, cut, window):
     first, _, after = serial[offset:].partition(b'\n')
     if first.rstrip(b'\r') != marker.encode():
         raise ValueError('aimed cut trigger differs from captured serial')
-    if b'[breenfs] commit-window ' in after or b'FSYNC ' in after:
+    # The window holds a checkpoint publication; its markers (another window
+    # or this one's "released") are what may not follow the trigger. FSYNC
+    # receipts may: on v2 each is a journal entry, written while the
+    # checkpoint is held, and the readback replays the journal (DEV-357(3d)).
+    if b'[breenfs] commit-window ' in after:
         raise ValueError('publication advanced past the cut trigger')
 
 

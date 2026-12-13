@@ -122,9 +122,10 @@ fn frame_site(location: &'static Location<'static>) -> u16 {
 
 /// The mobility class of the frames allocated in `file`: the block cache's
 /// buffers are clean metadata its shrinker can drop (5.5;
-/// docs/plans/e3-page-cache.md 14); the other files' frames follow their owner.
+/// docs/plans/e3-page-cache.md 14), whose frames block/cache_storage.rs
+/// requests; the other files' frames follow their owner.
 fn file_class(file: &str) -> Mobility {
-    if file == "block/cache.rs" {
+    if file == "block/cache_storage.rs" {
         Mobility::Reclaimable
     } else {
         class_of(FrameOwner::of_site(file, false))

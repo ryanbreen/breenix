@@ -148,12 +148,25 @@ mount, when no writable mount of the device is live, replays the same entries in
 the replay commits into a RAM overlay of the device (`journal_apply::MemoryOverlay`) and the
 mount reads that view, so nothing is written to the media. The overlay reads the base
 checkpoint's blocks through to the device, so the mount pins that generation on the device
-while it lives, and a writer that mounts later cannot reuse those blocks. A journalled
-volume has one mount at a time (DEV-298(3f), open question 7): a read-only mount of a
-journalled volume that is already mounted writable is refused with EBUSY, so no reader
-replays, or misses, a live writer's entries. Volumes without the journal keep v1's readers
-beside a writer. The simulator's `read-only-replay` case checks the refusal; with the
-refusal removed it fails ("a read-only mount beside a live writer was accepted").
+while it lives, and a writer that mounts later cannot reuse those blocks.
+
+Beside a live writer, a read-only mount reads checkpoints, as v1's readers do, and no reader
+replays, or misses, the writer's entries (DEV-356(4)(ii), which replaces DEV-298(3f)'s
+refusal; the filesystem suite's `mmap-msync`, `commit-without-fsync` and
+`readonly-snapshot-frozen` read a writer's committed state through such a mount). The
+constructor is counted on the device (`DeviceMounts::beside_readers`) before it reads a
+superblock, then asks the writer to publish its entries as a checkpoint and reads the
+superblock again. While any such reader is live, the writer's fsync takes a checkpoint
+instead of an entry (fallback `readers`). A writer that cannot be asked (its mount is being
+dropped) still gets the old EBUSY. The simulator's `read-only-replay` case and the host test
+`journal_space::a_read_only_mount_beside_the_writer_reads_its_fsynced_state` check it.
+
+Space is counted in checkpoints: FREE, the PENDING census and the open generation's grants.
+statfs and the `/proc/breenix/filesystems` row therefore publish the journal's entries as a
+checkpoint before they count, so what they report after an acknowledged fsync equals what a
+clean remount of the same durable state reports (DEV-356(4)(i); host test
+`journal_space::space_reported_after_a_journalled_fsync_equals_a_clean_remount`). A row
+whose publication was refused says `journal_unpublished=1`.
 
 ### 3.2 Why the prefix holds in M1
 
@@ -1171,9 +1184,8 @@ host tests run in vfs-host-tests (recovery_step.rs).
   256 KiB inline limit, beyond which it checkpoints).
 - fsync's journal write ran under the mount lock in M1; M2's group commit (3.8) moves it out.
 - Read-only mounts replay the journal into memory only when no writable mount of the volume
-  is live; beside a live writer a read-only mount of a journalled volume is refused (3.1,
-  DEV-298(3f)), and v1 volumes keep readers beside a writer, since the ruling's reason (a live
-  writer's unpublished entries) does not arise without a journal.
+  is live; beside a live writer a read-only mount reads a checkpoint the writer publishes for it (3.1,
+  DEV-356(4)(ii), replacing DEV-298(3f)'s refusal), and v1 volumes keep readers beside a writer unchanged.
 - Writability is still decided on *M* before any write, and the certificate is then priced
   again on M+1 when a replay or conversion committed. A below-R0 cut with a journal is
   evaluated twice, which keeps DEV-225(4a)'s refuse-before-writing rule.
@@ -1235,7 +1247,9 @@ land in M2. (4) Read-only mounts replay into memory (3.1, this round). (6) The t
 constants are confirmed against btree.rs before D10 retires.
 
 7. **Read-only mounts beside a live writer.** Decided by DEV-298(3f): one mount per
-   journalled volume; a read-only mount beside a live writer is refused (3.1).
+   journalled volume; a read-only mount beside a live writer is refused (3.1). Superseded by
+   DEV-356(4)(ii): such a reader reads a checkpoint the writer publishes for it, and the
+   writer's fsyncs take checkpoints while it lives (3.1).
 8. **Per-file entries against the whole-state crash rule (3.9).** Decided this round as (b),
    recorded for review. Options: (a) keep M1's
    rule (each entry logs each dirty file; K concurrent writers cost about K x 4 KiB per

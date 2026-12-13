@@ -28,17 +28,25 @@ HEADER_2 = struct.Struct('<16sQQ16s512s512s')
 UPLOAD_PREFIX = '/suite-disk/'
 FIXTURE_ROLES = ('read', 'corrupt-node', 'corrupt-data', 'scratch')
 FIXTURE_BYTES = 64 << 20
+# A BreenFS test root carries no ext2 mount, so the filesystem suite's
+# buffer-cache/write-through case gets this empty ext2 volume after the
+# scratch slice; the kernel mounts it at /srv (DEV-359(3)(e)). A commit whose
+# fixture builder makes no such image keeps the four slices.
+EXT2_ROLE = 'ext2'
+EXT2_FIXTURE = 'ext2-fixture.img'
 MAX_U64 = (1 << 64) - 1
 
 
 def validate_fixture_slices(root_bytes, partition_bytes, slices):
-    """Check the contiguous, partition-relative byte ranges in ARM discovery order."""
+    """Check the contiguous, partition-relative byte ranges in ARM discovery order, and the optional ext2 slice
+    after them."""
     sector = metal_image.SECTOR
+    roles = FIXTURE_ROLES + ((EXT2_ROLE,) if len(slices) == len(FIXTURE_ROLES) + 1 else ())
     if (not 0 < root_bytes <= partition_bytes <= MAX_U64 or root_bytes % sector
-            or partition_bytes % sector or len(slices) != len(FIXTURE_ROLES)):
+            or partition_bytes % sector or len(slices) != len(roles)):
         raise ValueError('invalid filesystem fixture geometry')
     end = root_bytes
-    for role, item in zip(FIXTURE_ROLES, slices):
+    for role, item in zip(roles, slices):
         offset, length = item['offset'], item['length']
         valid_length = (length >= FIXTURE_BYTES and length % 4096 == 0
                         if role == 'scratch' else length == FIXTURE_BYTES)
@@ -56,14 +64,19 @@ def test_partition_bytes(layout, guid):
     return (part['last'] - part['first'] + 1) * metal_image.SECTOR
 
 
-def append_fixtures(image, root_bytes, partition_bytes, inputs, built, *, scratch_bytes=FIXTURE_BYTES):
-    """Verify the build artifacts and bounds before extending the firmware delivery image."""
+def append_fixtures(image, root_bytes, partition_bytes, inputs, built, *, scratch_bytes=FIXTURE_BYTES, ext2=False):
+    """Verify the build artifacts and bounds before extending the firmware delivery image. With `ext2`, the
+    build's empty ext2 volume follows the scratch slice."""
     slices = [dict(role=role, offset=root_bytes + index * FIXTURE_BYTES,
                    length=scratch_bytes if role == 'scratch' else FIXTURE_BYTES)
               for index, role in enumerate(FIXTURE_ROLES)]
-    size = validate_fixture_slices(root_bytes, partition_bytes, slices)
     names = [f'breenfs-{role}.img' for role in FIXTURE_ROLES]
-    if set(built) != set(names):
+    if ext2:
+        scratch = slices[-1]
+        slices.append(dict(role=EXT2_ROLE, offset=scratch['offset'] + scratch['length'], length=FIXTURE_BYTES))
+        names.append(EXT2_FIXTURE)
+    size = validate_fixture_slices(root_bytes, partition_bytes, slices)
+    if set(built) - {EXT2_FIXTURE} != set(names) - {EXT2_FIXTURE} or (ext2 and EXT2_FIXTURE not in built):
         raise ValueError('the build must supply the complete filesystem fixture set')
     for name, item in zip(names, slices):
         path = inputs / name
@@ -86,7 +99,7 @@ def unpack_readback(image, root_bytes, slices):
     if validate_fixture_slices(root_bytes, size, slices) != size:
         raise ValueError('cold filesystem fixture payload length differs')
     root = image.with_name('readback-root.img')
-    scratch = slices[-1]
+    scratch, = (item for item in slices if item['role'] == 'scratch')
     with image.open('rb') as wire:
         for path, offset, remaining in ((root, 0, root_bytes),
                                         (image.with_name('breenfs-scratch.img'), scratch['offset'], scratch['length'])):
@@ -216,8 +229,12 @@ def stage(directory, inputs, boot_id, commit, site, build, mode='console', suite
             request.write_bytes(config_3(size + scratch['scratchBytes'], partition, root, size, wire_bytes))
         else:
             if use_fixtures:
+                # Slot four keeps its recorded length: the toolchain sizes its scratch.
+                scratch_bytes = built_fixtures.get('breenfs-scratch.img', {}).get('size', FIXTURE_BYTES)
+                # Only a BreenFS root lacks the ext2 mount write-through measures.
+                ext2 = root_fs == 'breenfs' and 'filesystem' in names and EXT2_FIXTURE in built_fixtures
                 size, slices = append_fixtures(image, size, test_partition_bytes(the_layout, partition),
-                                               inputs, built_fixtures)
+                                               inputs, built_fixtures, scratch_bytes=scratch_bytes, ext2=ext2)
                 facts.update(fixtureSlices=slices, stagedBytes=size)
             request.write_bytes(config_2(1, size, partition, bytes(512), root))
         facts['partition'] = partition

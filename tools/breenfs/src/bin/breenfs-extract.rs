@@ -1,4 +1,5 @@
-//! Read images through recovery and the shared filesystem reader.
+//! Read images through recovery, the kernel's journal replay (in memory)
+//! and the shared filesystem reader.
 use breenfs::block::{BlockDevice, BlockError};
 use breenfs::commit::DeviceStore;
 use breenfs::format::{self, Inode, Root, Superblock, BLOCK_SIZE};
@@ -10,8 +11,16 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+mod deps {
+    pub use breenfs::block::BlockDevice;
+    pub use breenfs::format::Superblock;
+    pub use breenfs::{journal_apply, recover};
+    pub use std::sync::Arc;
+}
+#[path = "../journal_readback.rs"]
+mod journal_readback;
 #[path = "../../../../libs/libbreenix/src/migration_manifest.rs"]
 mod migration_manifest;
 use migration_manifest::{hex, kind};
@@ -21,7 +30,7 @@ mod ownership;
 mod sparse;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const USAGE: &str = "breenfs-extract IMAGE ls PATH|cat PATH|dump|manifest\n       breenfs-extract IMAGE migration-manifest [--root NAME]\n       breenfs-extract manifest --dir DIR\n       breenfs-extract blocks IMAGE PATH\n       breenfs-extract owners IMAGE BLOCK\nOwner paths escape non-ASCII, whitespace and backslash bytes as \\xHH.";
+const USAGE: &str = "breenfs-extract IMAGE ls PATH|cat PATH|dump|manifest\n       breenfs-extract IMAGE migration-manifest [--root NAME]\n       breenfs-extract manifest --dir DIR\n       breenfs-extract blocks IMAGE PATH\n       breenfs-extract owners IMAGE BLOCK\nblocks and owners read the newest checkpoint; the other commands read it with its journal replayed in memory.\nOwner paths escape non-ASCII, whitespace and backslash bytes as \\xHH.";
 
 fn core<T, E: std::fmt::Debug>(r: std::result::Result<T, E>) -> Result<T> {
     r.map_err(|e| format!("breenfs: {e:?}").into())
@@ -137,7 +146,7 @@ fn entries(files: &Files<'_, DeviceStore<'_>>, dir: u64) -> Result<Vec<format::D
 }
 fn content(
     files: &Files<'_, DeviceStore<'_>>,
-    device: &Image,
+    device: &dyn BlockDevice,
     ino: u64,
     out: &mut impl Write,
 ) -> Result<()> {
@@ -174,7 +183,7 @@ struct Row {
     digest: String,
     identity: (u64, u64),
 }
-fn image_rows(files: &Files<'_, DeviceStore<'_>>, device: &Image) -> Result<Vec<Row>> {
+fn image_rows(files: &Files<'_, DeviceStore<'_>>, device: &dyn BlockDevice) -> Result<Vec<Row>> {
     let mut todo = vec![(b"/".to_vec(), 2)];
     let mut dirs = BTreeSet::new();
     let mut rows = Vec::new();
@@ -331,7 +340,7 @@ fn manifest(mut rows: Vec<Row>, layout: ManifestFormat, out: &mut impl Write) ->
     }
     Ok(())
 }
-fn named_root(device: &Image, sb: &Superblock, name: &[u8]) -> Result<u64> {
+fn named_root(device: &dyn BlockDevice, sb: &Superblock, name: &[u8]) -> Result<u64> {
     for (key, data) in core(ops::items(&DeviceStore(device), sb.space_root))? {
         if key.item_type == format::ROOT && core(Root::decode(&data))?.name == name {
             return Ok(key.offset);
@@ -339,7 +348,7 @@ fn named_root(device: &Image, sb: &Superblock, name: &[u8]) -> Result<u64> {
     }
     Err(format!("no root named {}", hex(name)).into())
 }
-fn dump(device: &Image, sb: &Superblock, out: &mut impl Write) -> Result<()> {
+fn dump(device: &dyn BlockDevice, sb: &Superblock, out: &mut impl Write) -> Result<()> {
     writeln!(
         out,
         "superblock generation={} uuid={} total_blocks={} free_blocks={}",
@@ -393,36 +402,47 @@ fn run(mut args: Vec<OsString>) -> Result<()> {
         if args.len() < 2 {
             return Err(USAGE.into());
         }
-        let device = Image::open(Path::new(&args[0]))?;
-        let sb = core(breenfs::recover::recover(&device, false))?;
+        let image = Arc::new(Image::open(Path::new(&args[0]))?);
         let command = args[1].to_str().ok_or("invalid command")?;
-        match (command, args.len()) {
-            ("blocks", 3) => ownership::blocks(&device, &sb, args[2].as_bytes(), &mut out)?,
-            ("owners", 3) => {
+        if let ("blocks" | "owners", 3) = (command, args.len()) {
+            // Physical placement: the blocks the newest checkpoint names on
+            // the image, before any journal entry is replayed onto it.
+            let sb = core(breenfs::recover::recover(image.as_ref(), false))?;
+            if command == "blocks" {
+                ownership::blocks(&image, &sb, args[2].as_bytes(), &mut out)?;
+            } else {
                 let block = args[2].to_str().ok_or("invalid block number")?.parse()?;
-                ownership::owners(&device, &sb, block, &mut out)?;
+                ownership::owners(&image, &sb, block, &mut out)?;
             }
-            ("dump", 2) => dump(&device, &sb, &mut out)?,
+            out.flush()?;
+            return Ok(());
+        }
+        // Content reads see what the next mount sees: the checkpoint with its
+        // journal's committed entries replayed in memory (DEV-357(3d)).
+        let read = journal_readback::readback(image)?;
+        let (device, sb) = (read.device.as_ref(), read.superblock);
+        match (command, args.len()) {
+            ("dump", 2) => dump(device, &sb, &mut out)?,
             ("manifest", 2) | ("migration-manifest", 2 | 4) => {
                 let root = match args.get(2) {
                     None => 1,
-                    Some(flag) if flag == "--root" => named_root(&device, &sb, args[3].as_bytes())?,
+                    Some(flag) if flag == "--root" => named_root(device, &sb, args[3].as_bytes())?,
                     _ => return Err(USAGE.into()),
                 };
-                let files = core(Files::new(DeviceStore(&device), &sb, root, false))?;
+                let files = core(Files::new(DeviceStore(device), &sb, root, false))?;
                 let layout = if command == "manifest" {
                     ManifestFormat::Fixture
                 } else {
                     ManifestFormat::Migration
                 };
-                manifest(image_rows(&files, &device)?, layout, &mut out)?;
+                manifest(image_rows(&files, device)?, layout, &mut out)?;
             }
             ("cat" | "ls", 3) => {
-                let files = core(Files::new(DeviceStore(&device), &sb, 1, false))?;
+                let files = core(Files::new(DeviceStore(device), &sb, 1, false))?;
                 let path = args[2].as_bytes();
                 let ino = resolve(&files, path, command == "cat")?;
                 if command == "cat" {
-                    content(&files, &device, ino, &mut out)?;
+                    content(&files, device, ino, &mut out)?;
                 } else {
                     let mut display = b"/".to_vec();
                     for part in parts(path) {

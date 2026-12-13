@@ -529,3 +529,46 @@ fn cpu_bound_commit_yields_at_its_next_point() {
     assert_eq!(context::yields(), 1, "a cleared request caused another yield");
     context::preempt_enable();
 }
+
+// DEV-357(4)(a): the path cache's sets are `'static`, so an unmount cannot
+// free them. The boot allocates them (`path_cache::init`, from `mount_root`),
+// so a BreenFS mount and unmount between two readings do not allocate them.
+// Left to the first mount, the host's 2,048 sets stayed after it: the mount
+// and unmount kept 690,648 bytes, against 2,520 with the boot's allocation. A process of its own: the sets are process-wide, and any earlier
+// mount in this process would have allocated them before the reading.
+#[test]
+fn a_mount_after_the_boot_allocation_keeps_no_path_cache_sets() {
+    const CHILD: &str = "BREENFS_PATH_CACHE_BOOT_CHILD";
+    // Far below the sets' 690,648 bytes; the mount itself leaves a few
+    // kilobytes on the host.
+    const BOUND: isize = 64 * 1024;
+    if std::env::var_os(CHILD).is_some() {
+        crate::fs::vfs::path_cache::init();
+        let before = live();
+        let (fs, cache, node) = fixture(b"scratch");
+        write(&fs, &node, 0, &[0x5a; 128]);
+        drop(node);
+        crate::fs::vfs::FileSystem::sync(fs.as_ref()).unwrap();
+        drop(fs);
+        drop(cache);
+        let kept = live() - before;
+        println!("path-cache boot residue {kept} bytes");
+        assert!(kept < BOUND, "the mount and unmount kept {kept} bytes");
+        return;
+    }
+    let test = module_path!().split_once("::").unwrap().1.to_owned()
+        + "::a_mount_after_the_boot_allocation_keeps_no_path_cache_sets";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture", "--test-threads", "1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    assert!(
+        output.status.success() && stdout.contains("path-cache boot residue"),
+        "child exited {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+}

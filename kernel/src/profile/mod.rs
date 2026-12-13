@@ -453,7 +453,7 @@ pub const SF_ORPHANS: usize = 12;
 pub const SF_CANCEL: usize = 13;
 pub const SF_TAKEN: usize = 14;
 pub const SF_FB: usize = 15;
-const SF_SLOTS: usize = SF_FB + 11;
+const SF_SLOTS: usize = SF_FB + 12;
 const WORK_SLOTS: usize = WORK_SF + SF_SLOTS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
@@ -778,6 +778,7 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "sf.fb.too-large",
     "sf.fb.region-full",
     "sf.fb.allocation",
+    "sf.fb.readers",
 ];
 const _: () = {
     let mut slot = 0;

@@ -1,6 +1,7 @@
 """Run the launcher with stub host services and inspect the QEMU command line it builds."""
 
 import hashlib
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import pwd
 import re
 import shlex
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
@@ -185,6 +187,19 @@ class BootInteractiveQmpTest(unittest.TestCase):
     def test_undeclared_suite_memory_keeps_512_mib(self):
         args, _ = self.launch("--no-display", mode=("--mode", "suite", "--suite", "smoke"))
         self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "-m"], ["512"])
+
+    def test_users_window_case_has_a_gpu_core_device(self):
+        (self.root / "scripts/users-hostssh.py").write_text('print(12345)\n')
+        for case in ((), ("--case", "proc-dev"), ("--case", "proc-dev/window-other-eperm")):
+            with self.subTest(case=case):
+                args, _ = self.launch("--no-display", *case, mode=("--mode", "suite", "--suite", "users"))
+                self.assertIn("virtio-gpu-gl-pci", args)
+                if not case:
+                    loopback = IPv4Address(socket.INADDR_LOOPBACK)
+                    self.assertIn(f"user,id=net0,hostfwd=tcp:{loopback}:12345-:22", args)
+        args, _ = self.launch("--no-display", "--case", "proc-dev/kmsg-user-eacces",
+                              mode=("--mode", "suite", "--suite", "users"))
+        self.assertNotIn("virtio-gpu-gl-pci", args)
 
     def test_cargo_selection_stages_hosted_runner_at_declared_memory(self):
         scripts = self.root / "scripts"

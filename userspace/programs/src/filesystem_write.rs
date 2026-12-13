@@ -302,10 +302,14 @@ pub fn rename_replace_atomic() -> CaseResult {
     })
 }
 
+// Each chmod dirties the directory, and sync(2) installs a checkpoint with
+// it. On a journalled (v2) volume the directory's fsync alone is a journal
+// entry, not a checkpoint (docs/plans/breenfs-v2/design.md 3.2 and 6).
 fn orphan_reuse_checkpoints(directory: &File) -> Result<(), String> {
     for mode in [0o700, 0o755] {
         io(directory.set_permissions(fs::Permissions::from_mode(mode)))?;
         io(directory.sync_all())?;
+        unsafe { raw::syscall0(libbreenix::syscall::nr::SYNC) };
     }
     Ok(())
 }
@@ -341,7 +345,7 @@ pub fn unlinked_open_file() -> CaseResult {
         absent(&scratch.work.join("orphan"))?;
         let directory = io(File::open(&scratch.work))?;
         // Close and unmount publish the release. Each chmod dirties the
-        // directory so its fsync publishes one of the two reuse checkpoints.
+        // directory so the sync after it publishes one of the two reuse checkpoints.
         let released = durable_generation()?;
         orphan_reuse_checkpoints(&directory)?;
         let promoted = durable_generation()?;

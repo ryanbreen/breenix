@@ -33,6 +33,7 @@ SCRATCH_HEADROOM = 192 * 1024 * 1024
 HOSTED_HEADROOM = 64 * 1024 * 1024
 HOSTED_TOOLCHAIN = '/usr/libexec/breenix/rustc'
 CARGO_CORPUS = '/usr/libexec/breenix/cargo'
+STAGING_PARENTS = ('/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix')
 
 
 def sha256(path):
@@ -83,12 +84,19 @@ def missing_directories(image, paths):
     debugfs, = require_e2fsprogs('debugfs')
     missing = []
     for path in dict.fromkeys(paths):
-        stat = subprocess.run([debugfs, '-R', f'stat {path}', image], capture_output=True, text=True,
+        stat = subprocess.run([debugfs, '-R', f'stat {path}', image],
+                              check=True, capture_output=True, text=True,
                               env={**os.environ, 'LC_ALL': 'C'})
-        if 'Inode:' not in stat.stdout:
+        header = stat.stdout.splitlines()
+        inode_type = re.match(r'^Inode:\s+\d+\s+Type:\s+(\S+)', header[0]) if header else None
+        if inode_type:
+            if inode_type[1] != 'directory':
+                raise ValueError(f'{path} on {image} is not a directory')
+        elif not stat.stdout and 'File not found by ext2_lookup' in stat.stderr:
             missing.append(path)
-        elif 'Type: directory' not in stat.stdout:
-            raise ValueError(f'{path} on {image} is not a directory')
+        else:
+            raise ValueError(f'cannot inspect directory {path} on {image}: '
+                             f'{header[0] if header else stat.stderr.strip()}')
     return missing
 
 
@@ -111,7 +119,7 @@ def stage(image, selection, suite, probe, process_probe, unwind_probe):
         fixture = directory / 'mmap-fixture'
         write_mmap_fixture(fixture)
         commands = directory / 'commands'
-        directories = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix', '/usr/libexec/breenix/rust-host']
+        directories = (*STAGING_PARENTS, '/usr/libexec/breenix/rust-host')
         commands.write_text(
             ''.join(f'mkdir {path}\n' for path in missing_directories(image, directories))
             + ''.join(f'rm {path}\nwrite "{elf.resolve()}" {path}\n'
@@ -345,9 +353,9 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
     grow_ext2(image, blocks)
     with tempfile.TemporaryDirectory(prefix='hosted-suite-stage-') as temporary:
         commands = Path(temporary) / 'commands'
-        parents = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix']
+        missing = missing_directories(image, (*STAGING_PARENTS, *directories))
         commands.write_text(
-            ''.join(f'mkdir {path}\n' for path in missing_directories(image, parents + directories))
+            ''.join(f'mkdir {path}\n' for path in missing)
             + ''.join(f'rm {path}\nwrite "{source.resolve()}" {path}\n'
                       f'set_inode_field {path} mode 010{mode}\n'
                       f'set_inode_field {path} uid 0\nset_inode_field {path} gid 0\n'

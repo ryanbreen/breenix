@@ -1162,13 +1162,15 @@ pub struct Suite {
     defer_display: bool,
     evidence_upload: bool,
     finalizer: Option<fn()>,
+    setup: Option<fn()>,
+    teardown: Option<fn() -> Result<(), String>>,
     case_observer: Option<fn(usize, usize, &str)>,
     #[cfg(target_arch = "x86_64")]
     judged_observer: Option<fn(&str, &JudgedFrame, bool)>,
 }
 
 pub const fn suite(id: &'static str, title: &'static str, categories: &'static [Category]) -> Suite {
-    Suite { id, title, categories, case_limit_ms: DEFAULT_CASE_LIMIT_MS, gui: false, defer_display: false, evidence_upload: false, finalizer: None, case_observer: None,
+    Suite { id, title, categories, case_limit_ms: DEFAULT_CASE_LIMIT_MS, gui: false, defer_display: false, evidence_upload: false, finalizer: None, setup: None, teardown: None, case_observer: None,
         #[cfg(target_arch = "x86_64")]
         judged_observer: None,
     }
@@ -1178,6 +1180,23 @@ impl Suite {
     /// Upload suite-owned evidence after cases and reclamation, before readiness.
     pub const fn with_finalizer(self, finalize: fn()) -> Suite {
         Suite { finalizer: Some(finalize), ..self }
+    }
+
+    /// Prepare suite-owned fixtures after a sequence's baseline or reset, after
+    /// START and the before memory reading and before the first case, in the
+    /// suite's own process, so its cases inherit them. A fixture's failure is
+    /// the cases' to report. A diagnostic repeat (`BREENIX_SUITE_REPEAT`)
+    /// prepares them before its repeated case instead.
+    pub const fn with_setup(self, setup: fn()) -> Suite {
+        Suite { setup: Some(setup), ..self }
+    }
+
+    /// Release suite-owned fixtures after the last case, before DONE and the
+    /// after memory reading, so neither reading holds what the setup prepared
+    /// for the cases. A failure is a `SUITE <id> ERROR teardown` line, which
+    /// fails the suite.
+    pub const fn with_teardown(self, teardown: fn() -> Result<(), String>) -> Suite {
+        Suite { teardown: Some(teardown), ..self }
     }
 
     /// Observe the parent at the initial boundary and after each completed case.
@@ -1368,7 +1387,12 @@ impl Suite {
         if let Some((ids, index)) = &place {
             sequence::prepare(ids, *index, total);
         }
+        let mut setup = self.setup.filter(|_| error.is_none());
         if let Some((name, runs)) = repeat_request(option_env!("BREENIX_SUITE_REPEAT"), self.id).filter(|_| error.is_none()) {
+            // A diagnostic repeat runs its case before START, with the fixtures.
+            if let Some(prepare) = setup.take() {
+                prepare();
+            }
             self.repeat(name, runs, &mut screen, &mut feed);
         }
         let suite_start = monotonic_ns();
@@ -1422,6 +1446,12 @@ impl Suite {
         } else {
             None
         };
+        // After the before reading, as the teardown comes before the after
+        // reading: the fixtures fall in neither reading, so neither offsets
+        // memory the cases kept (DEV-357(4)(a)).
+        if let Some(prepare) = setup {
+            prepare();
+        }
         if recording && screen.gui {
             crate::suite_stage::init(self);
             screen.prepare();
@@ -1503,6 +1533,11 @@ impl Suite {
                 }
                 if let Some(observe) = self.case_observer { observe(done, total, &name); }
                 if place.is_some() { sequence::progress_after(done); }
+            }
+        }
+        if let Some(teardown) = self.teardown {
+            if let Err(error) = teardown() {
+                emit(&std::format!("SUITE {} ERROR teardown {}", self.id, error));
             }
         }
         emit(&std::format!("SUITE {} DONE passed={} failed={} skipped={} total={}{}",

@@ -7,8 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
+from gpu_core_source import gpu_core_source
+
 ROOT = Path(__file__).resolve().parents[1]
-CORE = (ROOT / "kernel/src/gpu/mod.rs").read_text()
+CORE = gpu_core_source()
 
 
 def function(name):

@@ -114,6 +114,12 @@ def rollback(run):
     record = read(run)
     if record is None:
         raise ValueError('missing slot record')
+    if record['current'] is None and record['previous'] is None:
+        # The first NEXT falls back to the flat build root, which a
+        # run without a slot record boots.
+        entry(record['next'])
+        (Path(run) / 'slots.json').unlink()
+        return
     entry(record['current'])
     record['next'] = None
     write(run, record)

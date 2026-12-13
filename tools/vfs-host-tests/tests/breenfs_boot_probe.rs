@@ -108,6 +108,7 @@ mod restage {
     const ROLE_TEST_ROOT: u8 = 1;
     const ROLE_SYSTEM: u8 = 2;
     static FIXTURE_DEVICES: spin::Once<Vec<partition::Partition>> = spin::Once::new();
+    static EXT2_FIXTURE: spin::Once<partition::Partition> = spin::Once::new();
     static ROOT_ROLE: AtomicU8 = AtomicU8::new(0);
     std::thread_local! { static MEDIA: Disk = Disk::default(); }
 

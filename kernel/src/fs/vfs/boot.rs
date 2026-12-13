@@ -490,6 +490,9 @@ pub fn suite_boot_requested() -> bool {
 
 #[cfg(not(test))]
 pub fn mount_root() -> Result<(), Errno> {
+    // Boot-lifetime: allocated here, before any mount and any suite's memory
+    // reading, rather than by the boot's first BreenFS mount (DEV-357(4)(a)).
+    super::path_cache::init();
     if crate::boot::intent::explicit_mounts_requested() {
         return mount_explicit();
     }
@@ -549,6 +552,25 @@ pub fn mount_home() -> Result<(), Errno> {
     Ok(())
 }
 
+/// Mount the empty ext2 volume a BreenFS test root's filesystem suite boot
+/// carries after its fixtures (`block::ext2_fixture`) at /srv: the root and
+/// the fixtures are BreenFS, and buffer-cache/write-through measures ext2's
+/// writes (DEV-359(3)(e)). Ok(false) when the boot intent names no such
+/// volume.
+#[cfg(all(not(test), target_arch = "x86_64"))]
+pub fn mount_ext2_fixture() -> Result<bool, Errno> {
+    const PATH: &str = "/srv";
+    let Some(device) = crate::block::ext2_fixture() else {
+        return Ok(false);
+    };
+    // Probed by magic (fs_backend_boundary_structure boot_mounts_probe_by_magic);
+    // the build wrote an ext2 image.
+    let (cover, parent) = explicit_covers(PATH)?;
+    let point = ExplicitMount { id: registry::allocate_id()?, path: PATH, flags: Default::default(), cover, parent };
+    probe_mount(crate::fs::FORMATS, device, BootMount::Explicit(&point))?;
+    Ok(true)
+}
+
 #[cfg(not(test))]
 fn storage() -> Result<Vec<(usize, Arc<dyn FileSystem>)>, Errno> {
     super::mount::storage_mounts()
@@ -564,8 +586,17 @@ pub(crate) fn release_path_cache() -> bool {
     })
 }
 
+/// Each storage mount's in-memory caches (`FileSystem::release_caches`).
+#[cfg(not(test))]
+pub(crate) fn release_fs_caches() -> bool {
+    storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_caches().is_ok()))
+}
+
 #[cfg(not(test))]
 pub fn init_services() -> Result<(), Errno> {
+    // Boot-lifetime cache threads, before any suite's memory reading
+    // (DEV-359(3)(a)).
+    crate::memory::file_map::start_cache_services();
     for (_, fs) in storage()? {
         fs.init_service()?;
     }

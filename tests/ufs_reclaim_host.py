@@ -8,6 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 harness = r'''
 #[path = "@ROOT@/kernel/src/task/reclaim_drain.rs"]
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 mod reclaim_drain;
 use reclaim_drain::reclaim_deferred_process_resources;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -51,14 +52,15 @@ fn reclaim_preempt_disable() { PREEMPT_DEPTH.fetch_add(1, Ordering::Relaxed); }
 fn reclaim_preempt_enable() {
     assert!(PREEMPT_DEPTH.fetch_sub(1, Ordering::Relaxed) > 0);
 }
-fn reclaim_deferred_process_resources_for_pass(pass: u32, boot_test_owned: bool) {
+fn reclaim_deferred_process_resources_for_pass(pass: u32, boot_test_owned: bool) -> bool {
     assert!(pass > 0);
     assert!(!boot_test_owned);
+    false
 }
 #[test]
 fn idle_queue_holder_cannot_be_preempted_by_fork() {
     OWED.store(1, Ordering::Relaxed);
-    reclaim_deferred_process_resources();
+    assert!(!reclaim_deferred_process_resources());
     assert_eq!(DELIVERED.load(Ordering::Relaxed), 1);
     assert_eq!(PREEMPT_DEPTH.load(Ordering::Relaxed), 0);
     assert!(!RECLAIM_DRAIN_ACTIVE.load(Ordering::Relaxed));

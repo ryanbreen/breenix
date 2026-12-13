@@ -1199,6 +1199,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             writeln!(report, "fill_pages {}", pages).map_err(oom)?;
             writeln!(report, "fill_errors {}", errors).map_err(oom)?;
             writeln!(report, "fill_discarded {}", discarded).map_err(oom)?;
+            writeln!(report, "read_hits {}", crate::memory::file_map::read_hits()).map_err(oom)?;
             let [issued, filled, dropped, waits] = crate::memory::file_map::readahead_counts();
             writeln!(report, "readahead_issued {}", issued).map_err(oom)?;
             writeln!(report, "readahead_filled {}", filled).map_err(oom)?;
@@ -1207,6 +1208,11 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             let charged = crate::memory::file_map::readahead_charged();
             writeln!(report, "readahead_charged_frames {}", charged.frames).map_err(oom)?;
             writeln!(report, "readahead_charged_bytes {}", charged.bytes).map_err(oom)?;
+            // The filled windows not yet retired, which their nodes' drops
+            // also end (DEV-357(4)(c)).
+            let kept = crate::memory::file_map::readahead_resident();
+            writeln!(report, "readahead_resident_frames {}", kept.frames).map_err(oom)?;
+            writeln!(report, "readahead_resident_bytes {}", kept.bytes).map_err(oom)?;
             // The FileCache and reclaim (docs/plans/e3-page-cache.md 16).
             let [resident, scanned, isolated, freed, busy] = crate::memory::file_map::cache_counts();
             writeln!(report, "resident_pages {}", resident).map_err(oom)?;

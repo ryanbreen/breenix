@@ -49,6 +49,8 @@ const ROLE_SYSTEM: u8 = 2;
 
 #[cfg(target_arch = "x86_64")]
 static FIXTURE_DEVICES: spin::Once<alloc::vec::Vec<partition::Partition>> = spin::Once::new();
+#[cfg(target_arch = "x86_64")]
+static EXT2_FIXTURE: spin::Once<partition::Partition> = spin::Once::new();
 
 /// Prefer a supplied bootloader RAM disk; on physical x86 otherwise mount exactly the partition the boot intent
 /// names, and refuse any other hardware root (issue #1702).
@@ -189,7 +191,7 @@ fn named_root() -> Option<alloc::boxed::Box<dyn BlockDevice>> {
             return None;
         }
     }
-    let fixtures = match test_root_fixtures(&full_partition, device.num_blocks(), test_root) {
+    let (fixtures, ext2) = match test_root_fixtures(&full_partition, device.num_blocks(), test_root) {
         Ok(fixtures) => fixtures,
         Err(why) => {
             log::warn!("[storage] root refused: {}", why);
@@ -211,6 +213,9 @@ fn named_root() -> Option<alloc::boxed::Box<dyn BlockDevice>> {
         if !fixtures.is_empty() {
             FIXTURE_DEVICES.call_once(|| fixtures);
         }
+        if let Some(ext2) = ext2 {
+            EXT2_FIXTURE.call_once(|| ext2);
+        }
         log::info!("[block] hardware disk writes granted: the root the storage lane installed");
     }
     ROOT_ROLE.store(if test_root { ROLE_TEST_ROOT } else { ROLE_SYSTEM }, core::sync::atomic::Ordering::Release);
@@ -224,7 +229,7 @@ fn test_root_fixtures(
     partition: &partition::Partition,
     root_sectors: u64,
     test_root: bool,
-) -> Result<alloc::vec::Vec<partition::Partition>, &'static str> {
+) -> Result<(alloc::vec::Vec<partition::Partition>, Option<partition::Partition>), &'static str> {
     let intent = crate::boot::intent::captured().ok_or("the boot intent is missing")?;
     let sector = install::SECTOR as u64;
     let partition_bytes = if test_root {
@@ -243,7 +248,20 @@ fn test_root_fixtures(
     for slice in slices {
         fixtures.push(partition.slice(slice.offset / sector, slice.length / sector)?);
     }
-    Ok(fixtures)
+    let ext2 = match intent.ext2_fixture(partition_bytes)? {
+        Some(slice) => Some(partition.slice(slice.offset / sector, slice.length / sector)?),
+        None => None,
+    };
+    Ok((fixtures, ext2))
+}
+
+/// The empty ext2 volume a BreenFS test root's filesystem suite boot carries
+/// after its fixtures (DEV-359(3)(e)), for `vfs::mount_ext2_fixture`. It is
+/// not one of `devices()`: no fixture probe or disk index sees it.
+#[cfg(target_arch = "x86_64")]
+pub fn ext2_fixture() -> Option<alloc::boxed::Box<dyn BlockDevice>> {
+    let device = EXT2_FIXTURE.get()?.clone();
+    Some(alloc::boxed::Box::try_new(device).ok()?)
 }
 
 /// The storage record in the test root partition's first sector, which the delivery stub wrote last.

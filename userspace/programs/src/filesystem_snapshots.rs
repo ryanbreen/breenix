@@ -1,6 +1,6 @@
 //! Snapshot properties on the launcher's empty writable scratch volume.
 use breenix_suite::suite::{case_ms_left, check, value, CaseResult};
-use libbreenix::{fs as sysfs, types::Fd};
+use libbreenix::{fs as sysfs, syscall::{nr, raw}, types::Fd};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -272,11 +272,20 @@ fn stats(path: &Path) -> Result<sysfs::Statfs, String> {
     sysfs::fstatfs(Fd::from_raw(file.as_raw_fd() as u64)).map_err(|error| error.to_string())
 }
 
+/// One commit marker: the marker file changed and fsynced, then sync(2).
+/// Coordinator E24 ledger 445: a changed marker plus a commit advances the
+/// filesystem generation; snapshot wait alone does not drain quarantine. On
+/// a journalled (v2) volume an fsync is a journal entry, not a checkpoint
+/// (docs/plans/breenfs-v2/design.md 3.2 and 6); sync installs one (T5).
+fn commit_marker(scratch: &Scratch, byte: u8) -> Result<(), String> {
+    write_synced(&scratch.work().join("commit-marker"), &[byte])?;
+    unsafe { raw::syscall0(nr::SYNC) };
+    Ok(())
+}
+
 fn marker_commits(scratch: &Scratch, first_marker: u8) -> Result<u64, String> {
-    // Coordinator E24 ledger 445: a changed marker plus fsync advances the
-    // filesystem generation; snapshot wait alone does not drain quarantine.
     for byte in first_marker..3u8 {
-        write_synced(&scratch.work().join("commit-marker"), &[byte])?;
+        commit_marker(scratch, byte)?;
     }
     Ok(stats(&scratch.work())?.f_bfree)
 }
@@ -451,7 +460,7 @@ pub fn delete_resumes_after_remount() -> CaseResult {
             "setup error: no DEAD work remained after remount",
         )?;
         // Start the recovered reaper without waiting for the 5 s timer.
-        write_synced(&scratch.work().join("commit-marker"), &[0])?;
+        commit_marker(scratch, 0)?;
         command("wait", None, &scratch.work())?;
         check(
             dead_remaining(&scratch.work())? == 0,

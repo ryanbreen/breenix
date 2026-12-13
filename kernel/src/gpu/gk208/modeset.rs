@@ -826,7 +826,6 @@ pub enum Op {
     },
 }
 
-#[cfg(any(target_os = "none", target_os = "breenix"))]
 pub(super) fn try_clone_scripts(scripts: &[Vec<Op>; 4]) -> Result<[Vec<Op>; 4], &'static str> {
     fn copy(ops: &[Op]) -> Result<Vec<Op>, &'static str> {
         let mut output = Vec::new();
