@@ -2001,6 +2001,11 @@ fn mount_x86_boot_storage() {
     #[cfg(feature = "fs_fault_inject")]
     kernel::fs::vfs::fault::run_fs_fault_leg();
     if !explicit_mounts {
+        match kernel::fs::vfs::mount_ext2_fixture() {
+            Ok(true) => log::info!("[fs] ext2 fixture mounted at /srv"),
+            Ok(false) => {}
+            Err(e) => log::warn!("[fs] ext2 fixture not mounted: {:?}", e),
+        }
         // Noninteractive testing can supply a fixture; interactive needs a home disk.
         if cfg!(all(feature = "testing", not(feature = "interactive")))
             || (!kernel::block::hardware_read_only() && kernel::block::disk(3).is_some())

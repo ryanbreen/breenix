@@ -49,6 +49,9 @@ pub struct Captured {
     mount_entries: [Option<Mount>; 6],
     mount_count: usize,
     fixtures: [FixtureSlice; FIXTURE_ROLES.len()],
+    /// The empty ext2 volume after the scratch slice: a BreenFS test root's
+    /// only ext2 mount, for buffer-cache/write-through (DEV-359(3)(e)).
+    ext2_fixture: FixtureSlice,
     refused: Option<&'static str>,
 }
 
@@ -72,7 +75,7 @@ fn parse_format_2(body: &[u8], format_3: bool) -> Result<Captured, &'static str>
     }
     let text = core::str::from_utf8(&body[..end]).map_err(|_| "the boot intent is not text")?;
     let mut captured =
-        Captured { format_3, #[cfg(any(target_arch = "aarch64", test))] format_2: true, target: [0; TARGET_MAX], target_len: 0, cmdline:[0;256], cmdline_len:None, root: None, home: None, tests: None, userland: None, userland_len: 0, previous: None, previous_len: 0, mount_entries: [None; 6], mount_count: 0, fixtures: [EMPTY_FIXTURE; FIXTURE_ROLES.len()], refused: None };
+        Captured { format_3, #[cfg(any(target_arch = "aarch64", test))] format_2: true, target: [0; TARGET_MAX], target_len: 0, cmdline:[0;256], cmdline_len:None, root: None, home: None, tests: None, userland: None, userland_len: 0, previous: None, previous_len: 0, mount_entries: [None; 6], mount_count: 0, fixtures: [EMPTY_FIXTURE; FIXTURE_ROLES.len()], ext2_fixture: EMPTY_FIXTURE, refused: None };
     let mut target = false;
     let mut fixture_count = 0;
     for line in text.split('\n').filter(|line| !line.is_empty()) {
@@ -125,6 +128,21 @@ fn parse_format_2(body: &[u8], format_3: bool) -> Result<Captured, &'static str>
             "tests" if captured.tests.is_none() => {
                 let (offset, bytes) = value.split_once(' ').ok_or("tests needs an offset and a length")?;
                 captured.tests = Some((number(offset).ok_or("bad tests offset")?, number(bytes).ok_or("bad tests length")?));
+            }
+            "fixture" if !format_3 && value.ends_with(" ext2") => {
+                // Only after the complete four-slice set, directly after scratch.
+                let range = &value[..value.len() - " ext2".len()];
+                let (offset, length) = range.split_once(' ').ok_or("fixture needs an offset and a length")?;
+                let offset = number(offset).ok_or("bad fixture offset")? as u64;
+                let length = number(length).ok_or("bad fixture length")? as u64;
+                let scratch = captured.fixtures[FIXTURE_ROLES.len() - 1];
+                if fixture_count != FIXTURE_ROLES.len() || captured.fixtures[0].length == 0
+                    || captured.ext2_fixture.length != 0 || length != FIXTURE_BYTES
+                    || offset != scratch.offset + scratch.length
+                {
+                    return Err("the ext2 fixture must follow the complete fixture set");
+                }
+                captured.ext2_fixture = FixtureSlice { offset, length };
             }
             "fixture" if !format_3 => {
                 let (range, role) = value.rsplit_once(' ').ok_or("fixture needs a role")?;
@@ -203,6 +221,20 @@ impl Captured {
         Ok(slices)
     }
 
+    /// The ext2 volume after the fixture set, when the intent names one.
+    /// Parsing placed it directly after scratch; bind it to the partition.
+    #[cfg(any(target_arch = "x86_64", test))]
+    pub(crate) fn ext2_fixture(&self, partition_bytes: u64) -> Result<Option<FixtureSlice>, &'static str> {
+        let slice = self.ext2_fixture;
+        if slice.length == 0 {
+            return Ok(None);
+        }
+        if slice.offset.checked_add(slice.length).is_none_or(|end| end > partition_bytes) {
+            return Err("the ext2 fixture does not fit in the test root partition");
+        }
+        Ok(Some(slice))
+    }
+
     /// Distinguish a refused format-3 intent from a legacy boot.
     pub(crate) fn target(&self) -> &[u8] {
         &self.target[..self.target_len]
@@ -258,7 +290,7 @@ pub fn parse(bytes: &[u8]) -> Option<Captured> {
     if let Some(line) = bytes.strip_prefix(FORMAT_1) {
         if line.is_empty() || line.len() > TARGET_MAX { return None; }
         let mut captured =
-            Captured { format_3: false, #[cfg(any(target_arch = "aarch64", test))] format_2: false, target: [0; TARGET_MAX], target_len: line.len(), cmdline:[0;256], cmdline_len:None, root: None, home: None, tests: None, userland: None, userland_len: 0, previous: None, previous_len: 0, mount_entries: [None; 6], mount_count: 0, fixtures: [EMPTY_FIXTURE; FIXTURE_ROLES.len()], refused: None };
+            Captured { format_3: false, #[cfg(any(target_arch = "aarch64", test))] format_2: false, target: [0; TARGET_MAX], target_len: line.len(), cmdline:[0;256], cmdline_len:None, root: None, home: None, tests: None, userland: None, userland_len: 0, previous: None, previous_len: 0, mount_entries: [None; 6], mount_count: 0, fixtures: [EMPTY_FIXTURE; FIXTURE_ROLES.len()], ext2_fixture: EMPTY_FIXTURE, refused: None };
         captured.target[..line.len()].copy_from_slice(line);
         return Some(captured);
     }
@@ -282,6 +314,7 @@ pub fn parse(bytes: &[u8]) -> Option<Captured> {
         mount_entries: [None; 6],
         mount_count: 0,
         fixtures: [EMPTY_FIXTURE; FIXTURE_ROLES.len()],
+        ext2_fixture: EMPTY_FIXTURE,
         refused: Some(why),
     });
     Some(captured)

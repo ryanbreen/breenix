@@ -552,6 +552,23 @@ pub fn mount_home() -> Result<(), Errno> {
     Ok(())
 }
 
+/// Mount the empty ext2 volume a BreenFS test root's filesystem suite boot
+/// carries after its fixtures (`block::ext2_fixture`) at /srv: the root and
+/// the fixtures are BreenFS, and buffer-cache/write-through measures ext2's
+/// writes (DEV-359(3)(e)). Ok(false) when the boot carries none.
+#[cfg(all(not(test), target_arch = "x86_64"))]
+pub fn mount_ext2_fixture() -> Result<bool, Errno> {
+    const PATH: &str = "/srv";
+    let Some(device) = crate::block::ext2_fixture() else {
+        return Ok(false);
+    };
+    let ext2 = crate::fs::FORMATS.iter().find(|format| format.kind == "ext2").ok_or(Errno(ENODEV))?;
+    let (cover, parent) = explicit_covers(PATH)?;
+    let point = ExplicitMount { id: registry::allocate_id()?, path: PATH, flags: Default::default(), cover, parent };
+    probe_mount(core::slice::from_ref(ext2), device, BootMount::Explicit(&point))?;
+    Ok(true)
+}
+
 #[cfg(not(test))]
 fn storage() -> Result<Vec<(usize, Arc<dyn FileSystem>)>, Errno> {
     super::mount::storage_mounts()
