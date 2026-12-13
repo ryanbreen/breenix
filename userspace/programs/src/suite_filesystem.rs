@@ -155,7 +155,12 @@ fn page_cache_read_hits() -> Result<u64, String> {
     value.parse::<u64>().map_err(|e| format!("read_hits {value:?}: {e}"))
 }
 
-fn write_through() -> CaseResult {
+/// A new file on ext2, whose writes and flushes go through the buffer cache:
+/// the root's /tmp on an ext2 root, otherwise an ext2 mount the boot
+/// carries. A BreenFS v2 root writes its journal and flushes the device
+/// outside the buffer cache (design 3.2), so the cache's counters do not
+/// see its fsync (journal_space::a_journalled_fsync_bypasses_the_buffer_cache_counters).
+fn ext2_cache_file(name: &str) -> Result<(CacheFile, File), CaseError> {
     let root = filesystem_root::declared()?;
     let text = io(fs::read_to_string("/proc/mounts"))?;
     let rows: Vec<Vec<_>> = text.lines().map(|line| line.split_whitespace().collect())
@@ -171,10 +176,15 @@ fn write_through() -> CaseResult {
     };
     let directory = if ext2[1] == "/" { "/tmp" } else { ext2[1] };
     let path = CacheFile(PathBuf::from(directory)
-        .join(format!("filesystem-cache-write-through-{}", std::process::id())));
-    let mut file = io(File::create(&path.0))?;
+        .join(format!("filesystem-cache-{name}-{}", std::process::id())));
+    let file = io(File::create(&path.0))?;
     check(sysfs::fstatfs(Fd::from_raw(file.as_raw_fd() as u64))?.f_type == 0xef53,
-        "write-through file is not on ext2")?;
+        &format!("{name} file is not on ext2"))?;
+    Ok((path, file))
+}
+
+fn write_through() -> CaseResult {
+    let (_path, mut file) = ext2_cache_file("write-through")?;
     for byte in 0..4u8 {
         let before = cache_counters()?;
         let data = [byte; 4096];
@@ -188,8 +198,7 @@ fn write_through() -> CaseResult {
 }
 
 fn fsync_flush() -> CaseResult {
-    let path = CacheFile::new("fsync");
-    let mut file = io(File::create(&path.0))?;
+    let (_path, mut file) = ext2_cache_file("fsync")?;
     io(file.write_all(&[0x37; 4096]))?;
     let after_write = cache_counters()?;
     io(file.sync_all())?;

@@ -210,6 +210,35 @@ fn released_caches_give_back_the_idle_edit_pool() {
     assert_eq!(read(&fs, b"p39"), vec![0x5a; 3000]);
 }
 
+/// DEV-359(3)(e): the filesystem suite's buffer-cache/fsync-flush reads the
+/// buffer cache's device-write and flush counters (/proc/block/cache). A
+/// journalled fsync writes its entry and flushes the device directly
+/// (journal::write, design 3.2), so neither counter moves for it; a
+/// checkpoint writes and flushes through the cache. On a BreenFS root the
+/// case therefore measures an ext2 mount's fsync.
+#[test]
+fn a_journalled_fsync_bypasses_the_buffer_cache_counters() {
+    let device = journalled();
+    let cache = Arc::new(BufferCache::new(NoWait));
+    let fs = BreenFs::mount_writable(device.clone(), cache.clone(), 195, 1).unwrap();
+    FileSystem::sync(fs.as_ref()).unwrap();
+    let ino = fs.create(2, b"fsynced", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(ino).unwrap();
+    let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&node, request, &[0x37; 4096]).unwrap().bytes, 4096);
+    let journal = checkpoint(&device);
+    let before = cache.counters();
+    fs.fsync(&node, false).unwrap();
+    let after = cache.counters();
+    assert_eq!(checkpoint(&device), journal, "the fsync must be a journal entry, not a checkpoint");
+    assert_eq!((after.device_writes.count, after.flushes.count), (before.device_writes.count, before.flushes.count),
+        "a journalled fsync moved the buffer cache's counters");
+    FileSystem::sync(fs.as_ref()).unwrap();
+    let synced = cache.counters();
+    assert!(synced.device_writes.count > after.device_writes.count && synced.flushes.sequence > synced.device_writes.sequence,
+        "a checkpoint writes and then flushes through the cache");
+}
+
 /// files-io leaves 65-page writeback fixtures on a BreenFS root for the
 /// host to read back. A closed file's clean pages stay in the mount's cache
 /// index for its next open (e3-page-cache 4.2), as an inactive ext2 inode's
