@@ -286,8 +286,11 @@ specifications and IEEE 802.3 clauses 22, 28 and 40; its comments cite the guide
 - **Initialization.** The guide's initialization procedure, step by step, with one host send ring (64 entries), one
   standard receive producer ring (64) and receive return ring 0 (128), each ring, the status block and each
   buffer in a page of its own. Interrupts are MSI through the local APIC (`kernel/src/arch_impl/x86_64/msi.rs`).
-  A completed, operational autonegotiated PHY link survives the bootcode handshake
-  and is retained from firmware HTTP boot. Otherwise the PHY is reset and
+  The driver remembers a completed firmware negotiation across the bootcode
+  handshake. If PHY control still enables ordinary autonegotiation after the
+  reset, the driver lets it continue through a transient status change. The
+  worker requires a fresh negotiated link before enabling network service.
+  Without a usable handoff or current resolution, the PHY is reset and
   advertises 10, 100 and 1000 Mb/s; the loopback step requires current link-down
   (two reads of latch-low status) before restarting negotiation and fails if the
   link remains up after 1500 polls. Those polls include 15 ms of explicit

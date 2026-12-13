@@ -401,6 +401,8 @@ struct Port {
     std_producer: u32,
     return_consumer: u32,
     phy_configured_ms: u64,
+    phy_setup: phy::Setup,
+    negotiated_at_handoff: bool,
     /// The Receive BD Initiator Mode register before initialization set it.
     rbdi_at_init: u32,
     /// Return ring entries flagged in error, and the last one's error flags.
@@ -421,6 +423,9 @@ impl Port {
             phy_id,
             f.phy
         );
+        // Keep a positive handoff observation across the warm MAC reset.
+        // If the optional sample fails, setup can still assess the live PHY.
+        let negotiated_at_handoff = f.phy_negotiated_at_handoff().unwrap_or(false);
         let bootcode_ms = f.reset()?;
         log::info!("[bcm5720] reset complete: the bootcode answered in {bootcode_ms} ms");
         let mac = f.mac_address()?;
@@ -456,13 +461,15 @@ impl Port {
             std_producer: 0,
             return_consumer: 0,
             phy_configured_ms: 0,
+            phy_setup: phy::Setup::Preserved,
+            negotiated_at_handoff,
             rbdi_at_init: 0,
             rx_errored: 0,
             tx_ring_full: 0,
             rx_last_error_flags: 0,
         };
         port.initialize();
-        port.f.phy_configure()?;
+        port.phy_setup = port.f.phy_configure(negotiated_at_handoff)?;
         port.phy_configured_ms = now_ms();
         port.post_receive_buffers();
         IRQ_REGS[slot].store(port.f.regs, Ordering::Release);
@@ -919,8 +926,13 @@ impl Port {
                 }
             }
             if now_ms() - self.phy_configured_ms > LINK_TIMEOUT_MS {
+                let control = self.f.phy_read(MII_BMCR);
+                let latched_status = self.f.phy_read(MII_BMSR);
+                let current_status = self.f.phy_read(MII_BMSR);
+                let auxiliary = self.f.phy_read(MII_AUX_STATUS);
                 log::warn!(
-                    "[bcm5720] {bdf}: no link {LINK_TIMEOUT_MS} ms after PHY configuration"
+                    "[bcm5720] {bdf}: no link {LINK_TIMEOUT_MS} ms after PHY configuration: setup={:?} handoff={} BMCR={control:04x?} BMSR={latched_status:04x?}/{current_status:04x?} AUX={auxiliary:04x?}",
+                    self.phy_setup, self.negotiated_at_handoff
                 );
                 return;
             }
