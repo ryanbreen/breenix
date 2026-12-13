@@ -1,6 +1,7 @@
 """Exercise the shared policy and real launchers without building or booting guests.
 
-Prerequisites: run scripts/build-host-test-tools.sh; BREENIX_RUNS_BIN overrides the CLI.
+The CLI cases build the host-only breenix-runs tool when needed. BREENIX_RUNS_BIN
+can supply a prebuilt CLI.
 """
 import base64
 import binascii
@@ -55,12 +56,21 @@ class EffortTargetGuardTest(unittest.TestCase):
         (self.repo / 'docker').symlink_to(ROOT / 'docker', target_is_directory=True)
         (self.repo / 'tools').symlink_to(ROOT / 'tools', target_is_directory=True)
         shutil.copy(ROOT / 'docs/boot-path.json', self.repo / 'docs/boot-path.json')
-        self.binary = Path(os.environ.get('BREENIX_RUNS_BIN',
-            ROOT / 'tools/breenix-runs/.build/debug/breenix-runs'))
         self.env = dict(os.environ, BREENIX_ALLOW_X86_QEMU="1", BREENIX_RUNS_STORE=str(self.base / 'store'))
         for key in ('BREENIX_CATCHUP', 'BREENIX_SLOT_SESSION', 'BREENIX_TARGET_POLICY_CHECKED',
                     'BREENIX_HOST_ENTRY'):
             self.env.pop(key, None)
+
+    def runs_binary(self):
+        override = os.environ.get('BREENIX_RUNS_BIN')
+        package = ROOT / 'tools/breenix-runs'
+        binary = Path(override) if override is not None else package / '.build/debug/breenix-runs'
+        if override is None and not binary.is_file():
+            subprocess.run([ROOT / 'scripts/build-background.sh', 'swift', 'build',
+                            '--package-path', package, '--product', 'breenix-runs',
+                            '--jobs', os.environ.get('CARGO_BUILD_JOBS', '4')], cwd=ROOT, check=True)
+        self.assertTrue(binary.is_file(), f'Missing breenix-runs: {binary}')
+        return binary
 
     @staticmethod
     def configure(repo):
@@ -331,11 +341,11 @@ class EffortTargetGuardTest(unittest.TestCase):
         self.assert_refused(result, 'breengel/local')
 
     def test_lane_commit_pushed_under_another_name_is_refused(self):
-        self.assertTrue(self.binary.is_file(), 'Missing breenix-runs; run scripts/build-host-test-tools.sh from the repository root')
+        binary = self.runs_binary()
         self.git('switch', '-qc', 'breengel/local', 'main')
         local = self.commit('lane work pushed elsewhere')
         self.git('push', '-q', 'origin', 'HEAD:refs/heads/other/tmp')
-        result = self.invoke(str(self.binary), 'run', 'x86', '--sha', local, '--dry-run')
+        result = self.invoke(str(binary), 'run', 'x86', '--sha', local, '--dry-run')
         self.assert_refused(result, 'breengel/local')
 
     def test_unknown_prefix_is_not_an_effort(self):
@@ -451,7 +461,7 @@ class EffortTargetGuardTest(unittest.TestCase):
                                  {'target': target, 'catchup': catchup == '1', 'commit': self.scratch})
 
     def test_real_launcher_dry_invocations(self):
-        self.assertTrue(self.binary.is_file(), 'Missing breenix-runs; run scripts/build-host-test-tools.sh from the repository root')
+        binary = self.runs_binary()
         launchers = {
             'breenix-runs x86': ('x86', None),
             'run.sh --x86': ('x86', ['--x86']),
@@ -471,7 +481,7 @@ class EffortTargetGuardTest(unittest.TestCase):
                     if catchup is not None:
                         env['BREENIX_CATCHUP'] = catchup
                     if flags is None:
-                        args = [str(self.binary), 'run', 'x86', '--sha', sha, '--dry-run']
+                        args = [str(binary), 'run', 'x86', '--sha', sha, '--dry-run']
                         if name == 'catchup':
                             args.append('--catchup')
                             env.pop('BREENIX_CATCHUP')

@@ -167,10 +167,12 @@ serial.write_text(''.join('SUITE '+s+' DONE passed=1 failed=0 skipped=0 total=1\
     def test_vm_waiter_does_not_score_on_a_failed_suite(self):
         with tempfile.TemporaryDirectory() as tmp:
             serial = Path(tmp) / 'serial'
-            serial.write_text(f'[clock] UTC epoch={int(time.time())} source=PL031\n'
+            started = time.time()
+            serial.write_text(f'[clock] UTC epoch={int(started)} source=PL031\n'
                               '[BOOT_TESTS:FAIL:1]\n' + terminal('smoke', 1))
             child = subprocess.Popen([sys.executable, str(ROOT / 'scripts/wait-boot-done.py'), str(serial),
-                                      'suite', '--suite', 'smoke,crypto', '--timeout', '10'],
+                                      'suite', '--suite', 'smoke,crypto', '--timeout', '10',
+                                      '--started', str(started)],
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 time.sleep(1.2)
