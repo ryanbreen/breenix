@@ -41,7 +41,8 @@ def prepare_bunwind(inputs, lld, *, archive=None, rlib=None):
 def prepare_stage_two_bunwind(inputs, lld):
     # An old staticlib's core refers to the panic symbols of its own sysroot.
     # Use the current hosted compiler's core, as in the K7 Cargo link.
-    source = Path(__file__).resolve().parents[2] / 'libs/bunwind/src/lib.rs'
+    root = Path(__file__).resolve().parents[2]
+    source = root / 'libs/bunwind/src/lib.rs'
     target = Path(os.environ['RUST_TARGET_PATH']) / 'aarch64-breenix-hosted.json'
     env = {key: value for key, value in os.environ.items() if key != 'CARGO_MAKEFLAGS'}
     with tempfile.TemporaryDirectory(dir=inputs) as scratch:
@@ -51,6 +52,7 @@ def prepare_stage_two_bunwind(inputs, lld):
             '-Copt-level=3', '-Ccodegen-units=1', '-Crelocation-model=pic', '-Cpanic=abort',
             '-Coverflow-checks=yes', '-Cextra-filename=-hosted', '-Dwarnings',
             '--check-cfg=cfg(target_os,values("breenix"))', '--check-cfg=cfg(test)',
+            f'--remap-path-prefix={root}=/breenix',
             '--out-dir', scratch, source,
         ], check=True, env=env)
         return prepare_bunwind(inputs, lld, rlib=Path(scratch) / 'libbunwind-hosted.rlib')

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Preserve Rust bootstrap flags while applying hosted Cargo inputs."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -10,10 +11,20 @@ MAC = 'aarch64-apple-darwin'
 PROFILE_FLAGS = {'control': [], 'instrumented': ['-Cprofile-generate'], 'pgo': ['-Cprofile-use']}
 
 
-def hosted_arguments(args, env, target, compiler, library):
+def rustflags(env):
     encoded = env.get('CARGO_ENCODED_RUSTFLAGS')
     flags = env.get('RUSTFLAGS', '').split() if encoded is None else encoded.split('\x1f')
-    flags = [flag for flag in flags if flag]
+    return [flag for flag in flags if flag]
+
+
+def hosted_arguments(args, env, target, compiler, library):
+    flags = rustflags(env)
+    if 'BREENIX_RELEASE_REMAP' in env:
+        remap = env['BREENIX_RELEASE_REMAP'].split('\x1f')
+        flags.extend(remap)
+        # The hosted driver's metadata includes the native proc-macro hashes.
+        args.extend(('-Zhost-config', '-Ztarget-applies-to-host', '--config',
+                     'target-applies-to-host=false', '--config', f'host.rustflags={json.dumps(remap)}'))
     mode = env['BREENIX_RELEASE_MODE']
     if target == HOST:
         flags.append('-Crelocation-model=pic')
@@ -44,15 +55,19 @@ def main():
     target = Path(args[args.index('--target') + 1]).stem if '--target' in args else ''
     fork = Path(env['BREENIX_RELEASE_FORK'])
     library = str(fork / 'library/sysroot/Cargo.toml')
-    if target == env.get('BREENIX_RELEASE_HOST', HOST):
+    hosted = env.get('BREENIX_RELEASE_HOST', HOST)
+    if target == hosted:
         compiler = str(fork / 'compiler/rustc/Cargo.toml')
         hosted_arguments(args, env, target, compiler, library)
         if 'BREENIX_RELEASE_PROFILE_RT' in env:
             env['RUST_COMPILER_RT_FOR_PROFILER'] = env['BREENIX_RELEASE_PROFILE_RT']
-    if target == MAC and args[:1] == ['build'] and library in args:
-        libc = env.get('BREENIX_RELEASE_NATIVE_LIBC')
+    std_libc = {MAC: 'BREENIX_RELEASE_NATIVE_LIBC', hosted: 'BREENIX_RELEASE_HOSTED_LIBC'}
+    if target in std_libc and args[:1] == ['build'] and library in args:
+        libc = env.get(std_libc[target])
         if libc:
-            args.extend(('--config', f'patch.crates-io.libc.path="{libc}"'))
+            args.extend(('--config', f'patch.crates-io.libc.path={json.dumps(libc)}'))
+        if target == MAC and 'BREENIX_RELEASE_REMAP' in env:
+            env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join((*rustflags(env), env['BREENIX_RELEASE_REMAP']))
     os.execve(cargo, [cargo, *args], env)
 
 

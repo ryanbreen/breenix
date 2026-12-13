@@ -18,6 +18,7 @@ from kd_link import prepare_bunwind
 
 MAC = 'aarch64-apple-darwin'
 RECORDS = ROOT / 'toolchain/rust-host'
+PATCH_DIRECTORY = '.breenix-hosted-inputs'
 
 
 def run(*argv, **options):
@@ -31,6 +32,14 @@ def output(*argv):
 def wrapper(path, argv):
     path.write_text(f'#!/bin/sh\nexec {shlex.join(map(str, argv))} "$@"\n')
     path.chmod(0o755)
+    return path
+
+
+def link_directory(path, directory):
+    if not path.is_symlink():
+        path.symlink_to(directory, target_is_directory=True)
+    if path.resolve() != directory.resolve():
+        raise ValueError(f'{path}: points outside the selected build inputs')
     return path
 
 
@@ -49,7 +58,10 @@ def patched_cargo(args, record):
     patch_dir = args.cargo_inputs
     patch_dir.mkdir(parents=True, exist_ok=True)
     bindings = args.fork.parent / 'libs/libc'
-    packages = {'libc': {'path': str(bindings)}}
+    # Cargo hashes external path dependencies by absolute path before rustc
+    # remaps source locations. Keep the patches under the Rust workspace.
+    local_bindings = link_directory(patch_dir / 'libc-bindings', bindings)
+    packages = {'libc': {'path': str(local_bindings)}}
     libc_version = tomllib.loads((bindings / 'Cargo.toml').read_text())['package']['version']
     versions = {('libc', libc_version)}
     lock_text = (args.fork / 'Cargo.lock').read_text()
@@ -161,6 +173,17 @@ def profile_runtime(fork, scratch):
     return runtime
 
 
+def source_roots(args):
+    return (
+        (ROOT, '/breenix'),
+        (args.fork, '/breenix-rust'),
+        (args.fork.parent / 'libs/libc', '/breenix/libs/libc'),
+        (args.stage0 / 'lib/rustlib/src/rust', '/breenix-stage0'),
+        (args.cargo_home, '/breenix-cargo'),
+        (args.cargo_inputs, '/breenix-cargo-inputs'),
+    )
+
+
 def prepare(args, record):
     tools = args.stage0 / 'lib/rustlib' / MAC / 'bin'
     lld = tools / 'gcc-ld/ld.lld'
@@ -230,6 +253,8 @@ def prepare(args, record):
                BREENIX_RELEASE_CARGO=str(cargo), BREENIX_RELEASE_FORK=str(args.fork),
                BREENIX_RELEASE_CARGO_PATCHES=str(config), BREENIX_RELEASE_CARGO_LOCK=str(lock),
                BREENIX_RELEASE_SEED_STD=str(args.seed_std),
+               BREENIX_RELEASE_REMAP='\x1f'.join(f'--remap-path-prefix={path}={label}'
+                                                for path, label in source_roots(args)),
                RUSTC_DEBUGINFO_MAP=f'{scratch}=/breenix-build',
                BREENIX_KD_BUILD_DIR=str(kd), BREENIX_X2_RUNTIME=str(runtime),
                BREENIX_X2_STAGE=str(scratch / 'stage'), BREENIX_X2_ARCH=args.arch,
@@ -239,7 +264,11 @@ def prepare(args, record):
     if args.mode == 'instrumented':
         env['BREENIX_RELEASE_PROFILE_RT'] = str(profile_runtime(args.fork, scratch))
     if native_libc:
-        env['BREENIX_RELEASE_NATIVE_LIBC'] = str(native_libc)
+        # Bootstrap builds std in the nested library workspace. Its libc
+        # patch must be workspace-relative for both the hosted and Mac std.
+        library_patches = link_directory(args.fork / 'library' / PATCH_DIRECTORY, args.cargo_inputs)
+        env['BREENIX_RELEASE_HOSTED_LIBC'] = str(library_patches / 'libc-bindings')
+        env['BREENIX_RELEASE_NATIVE_LIBC'] = str(library_patches / native_libc.name)
     return config_file, env, target.stem
 
 
@@ -266,6 +295,8 @@ def main():
         parser.error('the stage-2 release recipe is for ARM64 K5')
     if args.out.exists():
         parser.error('the output directory must be fresh')
+    if args.cargo_inputs != args.fork / PATCH_DIRECTORY:
+        parser.error(f'--cargo-inputs must be {PATCH_DIRECTORY} inside the private Rust checkout')
     pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
     if output('git', '-C', args.fork, 'rev-parse', 'HEAD') != pin:
         raise ValueError('the compiler checkout differs from the hosted Rust pin')
@@ -304,10 +335,12 @@ def main():
         path = stage_dir / 'maps' / name
         pending = path.with_suffix('.normalized')
         temporary = re.compile(r'/breenix-build/tmp/rustc[\w]+/')
+        link_roots = ((args.out, '/breenix-build'), (args.hosted_llvm, '/breenix-llvm'),
+                      (args.cxx_build, '/breenix-cxx'), (args.seed_std, '/breenix-seed'))
         with path.open() as source, pending.open('w') as destination:
             for line in source:
-                line = line.replace(str(args.out) + '/', '/breenix-build/')
-                line = line.replace(str(args.hosted_llvm) + '/', '/breenix-llvm/')
+                for root, label in link_roots:
+                    line = line.replace(f'{root}/', f'{label}/')
                 destination.write(temporary.sub('/breenix-build/tmp/rustc/', line))
         pending.replace(path)
     files = {str(path.relative_to(stage_dir)): digest(path)

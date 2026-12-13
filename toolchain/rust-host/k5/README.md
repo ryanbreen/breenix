@@ -137,17 +137,32 @@ nice -n 15 python3 scripts/rust-host/cxx_runtime.py "$arch" --pic \
     --scratch "$runtime" --record "$runtime.json"
 ```
 
-Run the hosted link from the same pinned sources and prerequisite inputs in
-two clean build directories. Use the same `--cargo-inputs` directory for the
-patched sources, so their paths remain stable across the two builds. Pass
-the seed's `release/deps` directory as `--seed-std`, the KD directory with
-`libc.so`, `breenix-crt.o` and `hosted_dso_handle.o` as `--kd`, and the PIC
-unwind static library as `--bunwind`.
+For x86-64, build the PIC Bunwind archive with the pinned nightly. Remap its
+Rust standard library sources when building the core object that the driver
+links from this archive.
+
+```sh
+rust_src="$(rustup run nightly-2025-06-24 rustc --print sysroot)/lib/rustlib/src/rust"
+CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' \
+    -Crelocation-model=pic -Dwarnings "--remap-path-prefix=$PWD=/breenix" \
+    "--remap-path-prefix=$rust_src=/breenix-stage0")" \
+nice -n 15 rustup run nightly-2025-06-24 cargo build --locked --offline --release \
+    --lib -Z build-std=core --manifest-path libs/bunwind/Cargo.toml \
+    --target "$PWD/x86_64-breenix-hosted.json" --target-dir "$unwind" -j 8
+```
+
+Run the hosted link twice with the same pinned inputs at separate source,
+Cargo home and output paths. Use `$fork/.breenix-hosted-inputs` for the Cargo
+patches so Cargo hashes their workspace-relative paths. The ARM64 K5 build
+links these patches into the standard library's nested workspace for its
+hosted and Mac libc bindings. Pass the seed's `release/deps` directory as
+`--seed-std`, the KD directory with `libc.so`, `breenix-crt.o` and
+`hosted_dso_handle.o` as `--kd`, and the PIC unwind static library as `--bunwind`.
 
 ```sh
 nice -n 15 python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch" \
     --out "$build" --fork "$fork" --stage0 "$stage0" --cargo-home "$cargo_home" \
-    --cargo-inputs "$patches" --native-llvm-config "$native_config" \
+    --cargo-inputs "$fork/.breenix-hosted-inputs" --native-llvm-config "$native_config" \
     --hosted-llvm "$cross_llvm" --llvm-source "$llvm_source" --llvm-bin "$llvm_bin" \
     --cxx-build "$runtime/build" --seed-std "$seed_std" --kd "$kd" --bunwind "$bunwind"
 ```
@@ -155,7 +170,9 @@ nice -n 15 python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch"
 For ARM64 K5, use the [stage-2 profile recipe](../../../docs/plans/toolchain-pgo-20261207.md#build-recipe-and-time).
 Pass `--mode instrumented --profile <raw-directory>` for the instrumented
 build, then `--mode pgo --profile <merged-profile>` for each profile-use
-build. Use the corresponding release LLVM archives as `--hosted-llvm`.
+build. Use `hosted_release.profile_sha256` for the Rust profile and the
+release LLVM archives passed as `--hosted-llvm`. When the receipt records
+`hosted_release.llvm_profile_sha256` separately, use that profile for LLVM.
 The recipe takes the Mac standard library's libc bindings from the registry
 archive verified against the Rust lockfile, as the release recipe specifies
 for `BREENIX_RELEASE_NATIVE_LIBC`.
@@ -164,10 +181,13 @@ selects compiler-rt's ELF section boundaries and its optional binary ID
 fallback for Breenix. The generic runtime in the pinned LLVM tree fails to compile
 at `InstrProfilingPlatformOther.c:108` and `:110` because its bitmap
 boundary identifiers are undeclared.
-The recipe saves both link maps and the launcher, driver and libc under
-`stage/`. It normalizes the private build and LLVM directories and rustc's
-temporary subdirectory in the maps before writing `digests.json`. Compare
-the five staged files byte for byte before recording any replacement pin.
+The recipe remaps the Rust checkout, Cargo home, patch sources, stage-0 Rust
+sources and Breenix sources for the hosted crates and native proc macros.
+It saves both link maps and
+the launcher, driver and libc under `stage/`. The maps use fixed names for the
+private build, LLVM, C++ runtime and seed directories and rustc's temporary
+subdirectory. Compare the five staged files byte for byte before recording any
+replacement pin.
 The [x86-64 X2 acceptance record](../x2-x86_64-rebuild.json) retains the
 replaced pins and the digests from each build. Set `BREENIX_X2_STAGE` to
 either accepted `stage/` directory before running `stage-python-tests`.

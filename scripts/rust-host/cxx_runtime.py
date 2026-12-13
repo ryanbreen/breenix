@@ -53,8 +53,11 @@ def prepare_runtime_source(llvm, scratch):
 def configure_command(root, llvm, directory, arch, *, pic=False):
     if arch not in ARCHES:
         raise ValueError(f'unsupported architecture: {arch}')
-    flags = shlex.join(('-nostdlibinc', '-isystem', str(root / 'libs/libbreenix-libc/include'),
-                        POSIX_FLAG, '-D__breenix__=1'))
+    flags = ('-nostdlibinc', '-isystem', str(root / 'libs/libbreenix-libc/include'),
+             POSIX_FLAG, '-D__breenix__=1')
+    if pic:
+        flags += (f'-fmacro-prefix-map={llvm}=/breenix-cxx',)
+    flags = shlex.join(flags)
     triple = f'{arch}-unknown-none'
     relocation = ('-DCMAKE_POSITION_INDEPENDENT_CODE=ON',) if pic else ()
     return (*BACKGROUND, 'cmake', '-G', 'Ninja', '-S', str(llvm / 'runtimes'), '-B', str(directory),

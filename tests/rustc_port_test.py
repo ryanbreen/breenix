@@ -552,6 +552,24 @@ class RustcPort(unittest.TestCase):
     def test_errno_patch_preserves_registry_copy(self):
         self.assert_patch_preserves_registry_copy(ERRNO_PATCH, 'errno-0.3.12')
 
+    def test_rebuilt_hosted_links_omit_builder_home(self):
+        _, x2 = self.x2_record_and_stage('x86_64')
+        k5 = ROOT / 'userspace/programs/target/rustc/aarch64'
+        x2_record = json.loads((RECORDS.parent / 'x2-x86_64-rebuild.json').read_text())
+        k5_record = json.loads((RECORDS.parent / 'k5/aarch64.json').read_text())
+        k5_driver = k5_record['hosted_link']['driver']
+        x2_driver = x2_record['driver']
+        files = (x2 / 'bin/rustc', x2 / 'lib' / x2_driver,
+                 x2 / 'maps/rustc.map', x2 / 'maps' / f'{x2_driver}.map',
+                 k5 / 'rustc', k5 / k5_driver, k5 / 'rustc.map', k5 / f'{k5_driver}.map')
+        for path in files:
+            with self.subTest(artifact=path.name):
+                self.assertTrue(path.is_file(), f'missing {path}. Run {STAGE_COMMAND}')
+                with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0,
+                                                         access=mmap.ACCESS_READ) as contents:
+                    self.assertFalse(re.search(rb'[/]Users/[^/\x00\s]+/', contents),
+                                     'contains a private builder home path')
+
     def test_x2_driver_uses_breenix_errno_location(self):
         _, stage = self.x2_record_and_stage('x86_64')
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
