@@ -101,8 +101,9 @@ def stage_busybox_reference(llvm_bin):
     for name in ("ar", "nm", "strip", "objcopy", "objdump"):
         entry = f"llvm-{name}"
         retain(llvm_bin / entry, tools / entry)
+    sdk = output("xcrun", "--sdk", "macosx", "--show-sdk-path")
     run(ROOT / "scripts/build-libc-busybox.sh", "--arch", "x86_64", "--workload-reference",
-        BREENIX_CC_CLANG=tools / "clang")
+        BREENIX_CC_CLANG=tools / "clang", SDKROOT=sdk)
 
 
 def retain_k6(arch, fixture, destination):

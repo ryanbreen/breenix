@@ -127,6 +127,7 @@ def mac_fixture(directory, arch="x86_64"):
 def mac_environment():
     return {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
             "HOSTCC": str(Path(os.environ["BREENIX_TOOLCHAIN_CLANG"]).with_name("clang")),
+            "SDKROOT": subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip(),
             "BUSYBOX_JOBS": "8"}
 
 
