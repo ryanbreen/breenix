@@ -25,9 +25,13 @@ LOOPS = {
         'mapped_nodes': ('for entry in state.nodes.values()',),
         # drain_dirty's walk (DEV-312(3) moved it into drain_each).
         'drain_each': ('for &ino in &self.dirty_nodes',),
-        # commit_generation_up_to runs each attempt here (0dc9c767f).
-        'commit_generation_attempt': ('for ino in touched',
-                                      'for grant in core::mem::take(&mut frozen.grants)'),
+        # commit_generation_up_to runs each attempt here (0dc9c767f); the
+        # attempt's finish_publication prepares N, and write_and_install
+        # writes and installs it.
+        'commit_generation_attempt': (),
+        'finish_publication': (),
+        'write_and_install': ('for ino in touched',
+                              'for grant in core::mem::take(&mut frozen.grants)'),
         'abandon': ('for grant in frozen.grants',),
         # The refresh walk; the replay walk is replay_share's (E1-15b).
         'materialize': ('while steps < MATERIALIZE_STEPS',),

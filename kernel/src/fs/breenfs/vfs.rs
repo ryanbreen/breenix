@@ -8932,7 +8932,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let installed_units = next.free_capacity().1;
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
-        for ino in touched { refresh.insert_reserved(ino); }
+        // One point per touched inode: the set is transaction-sized (488).
+        for ino in touched {
+            preemption_point();
+            refresh.insert_reserved(ino);
+        }
         let mut retired_base = None;
         // INSTALL (601(4)): the second exclusion section. Swap the published
         // view to N and drop the frozen layer's reference: constant work.
