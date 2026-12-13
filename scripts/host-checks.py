@@ -228,6 +228,7 @@ HOST_TEST_TOOL_USERS = {
 
 PORT_INPUTS = {
     "tests/boot_interactive_qmp_test.py": ("images",),
+    "tests/busybox_diff_oracle_test.py": ("busybox",),
     "tests/cargo_image_stage_test.py": ("images", "k7"),
     "tests/cargo_port_test.py": ("k7", "x1"),
     "tests/cargo_suite_test.py": ("k5-compilers", "k7-twins"),
@@ -269,6 +270,7 @@ PORT_STAGE_DEPS = {
     "x2-aarch64": (),
     "e6": ("fork",),
     "bundles": ("e6",),
+    "busybox": ("fork",),
     "link-probes": ("fork",),
     "selfhost": ("k5-compilers", "k7-twins"),
     "reference-clang": ("fork",),

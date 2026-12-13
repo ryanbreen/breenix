@@ -16,7 +16,7 @@ STAGES = ROOT / "target/host-checks/toolchain-port"
 SETUP = "nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests"
 CACHE = Path.home() / "Library/Caches/breenix-e25"
 INSTALLED = Path.home() / ".local/share/breenix/toolchain"
-PINNED_INPUTS = INSTALLED.with_name("pinned-inputs")
+PINNED_INPUTS = Path.home() / ".local/share/breenix/pinned-inputs"
 MAC = "aarch64-apple-darwin"
 ARCHES = ("x86_64", "aarch64")
 
@@ -44,6 +44,55 @@ def required(path):
 
 def path_input(key, default):
     return Path(os.environ.get(key, default)).expanduser().resolve()
+
+
+def cache_input(name):
+    return CACHE / "host-checks" / name
+
+
+def pinned_build_inputs():
+    receipts = sorted(RECORDS.glob("k5/*-rebuild.json")) + sorted(RECORDS.glob("x2-*-rebuild.json"))
+    for path in receipts:
+        record = read_json(path)
+        name = path.stem.removesuffix("-rebuild")
+        directory = Path(f"k5-{name}" if path.parent.name == "k5" else name)
+        if "seed_capture" in record:
+            for relative, sha256 in record["inputs_sha256"].items():
+                if relative.startswith("seed/"):
+                    yield directory / relative, sha256
+        release = record.get("hosted_release", {})
+        for filename, key in (("rust.profdata", "profile_sha256"), ("llvm.profdata", "llvm_profile_sha256")):
+            if key in release:
+                yield directory / filename, release[key]
+    x1 = read_json(RECORDS / "k7/python-inputs.json")["x1"]
+    for arch in ARCHES:
+        k7 = read_json(RECORDS / "k7" / f"{arch}.json")
+        yield Path("k7") / arch / "bin/cargo", k7["cargo_sha256"]
+        yield Path("k7") / arch / "maps/cargo.map", k7["map_sha256"]
+        directory = Path(f"x1-{arch}")
+        yield directory / "cargo.jsonl", x1[arch]["cargo_messages"]
+        for relative, sha256 in x1[arch]["zlib_rs"].items():
+            yield directory / f"{arch}-breenix-hosted" / relative, sha256
+
+
+def pinned_build_input(sha256):
+    source = PINNED_INPUTS / sha256
+    if source.is_symlink():
+        raise ValueError(f"{source}: the backup store requires a file copy")
+    return pinned(source, sha256)
+
+
+def stage_pinned_build_inputs():
+    destination = STAGES / "pinned-build-inputs"
+    errors = []
+    for relative, sha256 in pinned_build_inputs():
+        try:
+            retain(pinned_build_input(sha256), destination / relative)
+        except (OSError, ValueError) as error:
+            errors.append(f"{relative}: {error}")
+    if errors:
+        raise ValueError("\n".join(errors))
+    return {}
 
 
 def output(*argv):
@@ -127,7 +176,7 @@ def stage_k5():
     for arch in ARCHES:
         key = f"BREENIX_K5_HOSTED_{arch.upper()}"
         destination = STAGES / f"k5-{arch}"
-        stage = path_input(key, destination)
+        stage = path_input(key, cache_input(destination.name))
         rebuild = read_json(RECORDS / "k5" / f"{arch}-rebuild.json")
         for relative, sha256 in rebuilt_files(rebuild).items():
             pinned(stage / relative, sha256)
@@ -229,7 +278,7 @@ def stage_k7(assemble):
     destination = STAGES / "k7"
     with tempfile.TemporaryDirectory(dir=STAGES) as directory:
         draft = Path(directory)
-        assemble(draft)
+        assemble(draft, default=cache_input("k7-stage"))
         for arch, suffix in (("x86_64", Path()), ("aarch64", Path("aarch64"))):
             record = read_json(RECORDS / "k7" / f"{arch}.json")
             for name, key in (("bin/cargo", "cargo_sha256"), ("lib/libc.so", "libc_sha256"),
@@ -250,12 +299,14 @@ def stage_k7_twins():
         suffix = arch.upper()
         record = read_json(RECORDS / "k7" / f"{arch}.json")
         base = STAGES / "k7-mac" / arch
+        cache = cache_input(f"k7-mac/{arch}")
         cargo_key = f"BREENIX_K7_MAC_CARGO_{suffix}"
-        cargo = pinned(path_input(cargo_key, base / "bin/cargo"), record["mac_cargo_sha256"])
+        cargo = pinned(path_input(cargo_key, cache / "bin/cargo"), record["mac_cargo_sha256"])
         env[cargo_key] = retain(cargo, base / "bin/cargo")
         std_key = f"BREENIX_K7_MAC_STDLIB_{suffix}"
-        rustlib = base / "lib/rustlib" / record["mac_target"] / "lib"
-        deps = required(path_input(std_key, rustlib))
+        relative = Path("lib/rustlib") / record["mac_target"] / "lib"
+        rustlib = base / relative
+        deps = required(path_input(std_key, cache / relative))
         std_pins = pins["mac_stdlib"][record["mac_target"]]
         library_files = {path.name for path in deps.iterdir()
                          if path.suffix in (".rlib", ".rmeta", ".dylib")}
@@ -271,15 +322,24 @@ def stage_k7_twins():
 def stage_x1():
     env = {}
     pins = read_json(RECORDS / "k7/python-inputs.json")["x1"]
+    cargo_key = "BREENIX_K7_CARGO_SOURCE"
+    cargo = path_input(cargo_key, cache_input("x1-cargo/cargo"))
+    required(cargo / ".git")
+    commit = output("git", "-C", cargo, "rev-parse", "--verify", "HEAD")
+    expected = {read_json(RECORDS / "k7" / f"{arch}.json")["cargo_commit"] for arch in ARCHES}
+    if expected != {commit}:
+        raise ValueError(f"{cargo}: Cargo checkout at {commit} differs from the pinned commit(s) "
+                         f"{', '.join(sorted(expected))}")
     k6 = load_stage("k6")
     for arch in ARCHES:
         suffix = arch.upper()
         base = STAGES / f"x1-{arch}"
+        cache = cache_input(base.name)
         target = f"{arch}-breenix-hosted"
         messages_key = f"BREENIX_X1_CARGO_MESSAGES_{suffix}"
-        messages = pinned(path_input(messages_key, base / "cargo.jsonl"), pins[arch]["cargo_messages"])
+        messages = pinned(path_input(messages_key, cache / "cargo.jsonl"), pins[arch]["cargo_messages"])
         build_key = f"BREENIX_X1_BUILD_{suffix}"
-        build = path_input(build_key, base / target)
+        build = path_input(build_key, cache / target)
         sysroot_key = f"BREENIX_X1_SYSROOT_{suffix}"
         fixture = k6["BREENIX_K6_FIXTURE" if arch == "x86_64" else "BREENIX_K6_AARCH64_FIXTURE"]
         sysroot = path_input(sysroot_key, Path(fixture) / "sysroot")
@@ -288,9 +348,11 @@ def stage_x1():
         env[messages_key] = retain(messages, base / "cargo.jsonl")
         env[build_key] = retain(build, base / target)
         env[sysroot_key] = retain(sysroot, base / "sysroot")
-    for key, name in (("BREENIX_K7_CARGO_SOURCE", "cargo"), ("BREENIX_K7_CARGO_HOME", "cargo-home")):
-        destination = STAGES / "x1-cargo" / name
-        env[key] = retain(path_input(key, destination), destination)
+    destination = STAGES / "x1-cargo"
+    env[cargo_key] = retain(cargo, destination / "cargo")
+    home_key = "BREENIX_K7_CARGO_HOME"
+    env[home_key] = retain(path_input(home_key, cache_input("x1-cargo/cargo-home")),
+                           destination / "cargo-home")
     kd = STAGES / "x1-kd"
     userspace("x86_64", "--kd-libc", BREENIX_KD_BUILD_DIR=kd)
     env["BREENIX_X1_LIBC_X86_64"] = kd / "libc.so"
@@ -324,7 +386,7 @@ def x2_key(arch):
 def stage_x2(arch):
     key = x2_key(arch)
     destination = STAGES / f"x2-{arch}"
-    stage = path_input(key, destination)
+    stage = path_input(key, cache_input(destination.name))
     for relative, sha256 in x2_files(arch).items():
         pinned(stage / relative, sha256)
     return {key: retain(stage, destination)}
@@ -394,6 +456,14 @@ def stage_link_probes():
             "BREENIX_HOST_CHECK_LINK_PROBES": "1"}
 
 
+def stage_busybox(build_libc):
+    arch = "aarch64"
+    build_libc(f"{arch}-breenix", dict(os.environ, CARGO_ENCODED_RUSTFLAGS="-Dwarnings"))
+    run(ROOT / "scripts/build-libc-busybox.sh", "--arch", arch)
+    required(ROOT / "userspace/programs" / arch / "libc-busybox.elf")
+    return {}
+
+
 def stage_selfhost(build_dir):
     from host_fixtures import stage_selfhost_fixture
 
@@ -458,6 +528,7 @@ def stage_all(assemble_k7, llvm_tools, build_libc, stages=()):
                       CMAKE_BUILD_PARALLEL_LEVEL="8", MAKEFLAGS="-j8")
     actions = {
         "python": stage_python,
+        "pinned-build-inputs": stage_pinned_build_inputs,
         "fork": stage_fork, "k6": stage_k6, "k5-compilers": stage_k5_compilers,
         "k5": stage_k5, "kd": stage_kd,
         "cxx": stage_cxx, "llvm": stage_llvm, "images": stage_images,
@@ -466,6 +537,7 @@ def stage_all(assemble_k7, llvm_tools, build_libc, stages=()):
         "x2-aarch64": lambda: stage_x2("aarch64"),
         "e6": lambda: stage_e6(build_dir),
         "bundles": lambda: stage_bundles(build_dir, llvm_tools, build_libc),
+        "busybox": lambda: stage_busybox(build_libc),
         "link-probes": stage_link_probes,
         "selfhost": lambda: stage_selfhost(build_dir),
         "reference-clang": stage_reference_clang,
