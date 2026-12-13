@@ -160,6 +160,16 @@
     "seed/libunwind-a91ccd669fd0ea54.rlib": "42c98b052ea13041da5d6483d72693c552f261470911b900885b15e4f35e2e41"
   },
   "seed_capture": {
-    "command": "nice -n 15 python3 scripts/stage-e6-sysroot.py --arch x86_64 --fork-snapshot \"$snapshot\" --output \"$seed_output\""
+    "ordinary_snapshot": {
+      "commit": "666252fd61839b9e9b1bc9e777a0c84c5cf3dc6d",
+      "overlay_sha256": "b03c23d06e30a9629219ee874ce56b3b7a6866438cbd6695974bec9976ba7e95",
+      "snapshot_sha256": "559ef8a9be979610704fb6a4dad4e61dd34f08ebe3f57f81a741b1da5391a5e7"
+    },
+    "hosted_snapshot": {
+      "commit": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
+      "overlay_sha256": "b03c23d06e30a9629219ee874ce56b3b7a6866438cbd6695974bec9976ba7e95",
+      "snapshot_sha256": "b6faf38c7fc64c1a2f7d914bff84d849aec4fb85fe522c3f99dae3aa04fcafdd"
+    },
+    "command": "seed_output=${1:?fresh output directory}; library=$(scripts/rust-fork.sh e6-library); snapshot=${library%/library}; CARGO_BUILD_JOBS=8 nice -n 15 python3 scripts/stage-e6-sysroot.py --arch x86_64 --fork-snapshot \"$snapshot\" --output \"$seed_output\""
   }
 }

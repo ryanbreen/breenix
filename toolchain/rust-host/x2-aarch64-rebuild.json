@@ -589,6 +589,11 @@
     "seed/libx2_hosted_sysroot-ebe0eea41c4d8c64.rlib": "565b03bd4adc81c6d14fc72043f472aa0df1ef47ef4c11e5075f9df3caa2d8c0"
   },
   "seed_capture": {
-    "command": "nice -n 15 \"$stage0/bin/cargo\" build --manifest-path \"$seed/Cargo.toml\" --release --offline --target \"$PWD/aarch64-breenix-hosted.json\" --target-dir \"$seed\" -Zbuild-std=std,panic_unwind -j 8"
+    "fork_snapshot": {
+      "commit": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
+      "overlay_sha256": null
+    },
+    "stage0_rustc_commit": "706f244db581212cabf2e619e0113d70999b2bbe",
+    "command": "seed=${1:?fresh seed directory}; fork=${2:?private hosted Rust checkout}; stage0=${3:?stage-0 sysroot}; cargo_home=${4:?offline Cargo home}\nmkdir \"$seed\"\nmkdir \"$seed/src\"\nprintf '%s\\n' '[package]' 'name = \"x2-hosted-sysroot\"' 'version = \"0.0.0\"' 'edition = \"2021\"' '[workspace]' > \"$seed/Cargo.toml\"\nprintf '%s\\n' '#![no_std]' > \"$seed/src/lib.rs\"\nflags=$(printf '%s\\037%s\\037%s\\037%s\\037%s\\037%s' -Crelocation-model=pic -Cembed-bitcode=yes \"--remap-path-prefix=$seed=/breenix-seed\" \"--remap-path-prefix=$fork=/breenix-rust\" \"--remap-path-prefix=$cargo_home=/breenix-cargo\" \"--remap-path-prefix=$stage0/lib/rustlib/src/rust=/breenix-stage0\")\nCARGO_ENCODED_RUSTFLAGS=\"$flags\" CARGO_HOME=\"$cargo_home\" RUSTC=\"$stage0/bin/rustc\" CARGO_PROFILE_RELEASE_PANIC=unwind __CARGO_TESTS_ONLY_SRC_ROOT=\"$fork/library\" nice -n 15 \"$stage0/bin/cargo\" build --manifest-path \"$seed/Cargo.toml\" --release --offline --target \"$PWD/aarch64-breenix-hosted.json\" --target-dir \"$seed\" -Zbuild-std=std,panic_unwind -j 8"
   }
 }

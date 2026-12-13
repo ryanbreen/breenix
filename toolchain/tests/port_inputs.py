@@ -319,6 +319,14 @@ def stage_k7_twins():
 def stage_x1():
     env = {}
     pins = read_json(RECORDS / "k7/python-inputs.json")["x1"]
+    cargo_key = "BREENIX_K7_CARGO_SOURCE"
+    cargo = path_input(cargo_key, cache_input("x1-cargo/cargo"))
+    required(cargo / ".git")
+    commit = output("git", "-C", cargo, "rev-parse", "--verify", "HEAD")
+    expected = {read_json(RECORDS / "k7" / f"{arch}.json")["cargo_commit"] for arch in ARCHES}
+    if expected != {commit}:
+        raise ValueError(f"{cargo}: Cargo checkout at {commit} differs from the pinned commit(s) "
+                         f"{', '.join(sorted(expected))}")
     k6 = load_stage("k6")
     for arch in ARCHES:
         suffix = arch.upper()
@@ -337,9 +345,11 @@ def stage_x1():
         env[messages_key] = retain(messages, base / "cargo.jsonl")
         env[build_key] = retain(build, base / target)
         env[sysroot_key] = retain(sysroot, base / "sysroot")
-    for key, name in (("BREENIX_K7_CARGO_SOURCE", "cargo"), ("BREENIX_K7_CARGO_HOME", "cargo-home")):
-        destination = STAGES / "x1-cargo" / name
-        env[key] = retain(path_input(key, cache_input(f"x1-cargo/{name}")), destination)
+    destination = STAGES / "x1-cargo"
+    env[cargo_key] = retain(cargo, destination / "cargo")
+    home_key = "BREENIX_K7_CARGO_HOME"
+    env[home_key] = retain(path_input(home_key, cache_input("x1-cargo/cargo-home")),
+                           destination / "cargo-home")
     kd = STAGES / "x1-kd"
     userspace("x86_64", "--kd-libc", BREENIX_KD_BUILD_DIR=kd)
     env["BREENIX_X1_LIBC_X86_64"] = kd / "libc.so"

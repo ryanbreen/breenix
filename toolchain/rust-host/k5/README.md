@@ -218,11 +218,19 @@ sets or `x2-aarch64/seed` for ARM64 X2 under that staging directory for
 `k5-aarch64/rust.profdata` for the Rust profile and `k5-aarch64/llvm.profdata`
 for the LLVM profile. Keep the same seed bytes for both builds in a pair.
 
-The acceptance receipts record the seed capture commands. For the x86-64
-command, run `scripts/rust-fork.sh e6-library` and pass the parent of the
-returned library path as `--fork-snapshot`. The ARM64 command uses the Cargo
-environment and flags in the next section. The ARM64 K5 profile capture uses
-the instrumented guest and merge command documented below.
+The acceptance receipts record the seed capture commands and their source
+identities. Run the commands from the repository root with absolute input and
+output paths. The ARM64 K5 profile capture uses the instrumented guest and
+merge command documented below.
+
+```sh
+seed_command() {
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["seed_capture"]["command"])' < "$1"
+}
+bash -euc "$(seed_command toolchain/rust-host/k5/x86_64-rebuild.json)" -- "$seed_output"
+bash -euc "$(seed_command toolchain/rust-host/x2-aarch64-rebuild.json)" -- \
+    "$seed" "$fork" "$stage0" "$cargo_home"
+```
 
 ### DEV-372 host link inputs
 
@@ -237,27 +245,11 @@ and an offline stage-0 standard library seed. The historical launcher imports
 The original seed is missing, and [the E6 transition](https://github.com/ryanbreen/breenix/commit/4b73c68c06a9)
 changed the hosted target's alignment feature and applied the standard library overlay.
 
-To produce that replacement seed, create a private Cargo package named
-`x2-hosted-sysroot` at version `0.0.0` with edition `2021`, an empty `[workspace]`
-and a `src/lib.rs` containing `#![no_std]`. Use the pinned stage-0 Cargo and rustc,
-the private fork's `library/` as `__CARGO_TESTS_ONLY_SRC_ROOT`, and the same
-offline `CARGO_HOME` as the compiler rebuild. Set `CARGO_PROFILE_RELEASE_PANIC=unwind`
-and use these compiler flags in order with unit separators in `CARGO_ENCODED_RUSTFLAGS`.
-
-```text
--Crelocation-model=pic
--Cembed-bitcode=yes
---remap-path-prefix=<seed-package>=/breenix-seed
---remap-path-prefix=<rust-fork>=/breenix-rust
---remap-path-prefix=<cargo-home>=/breenix-cargo
---remap-path-prefix=<stage0>/lib/rustlib/src/rust=/breenix-stage0
-```
-
-```sh
-nice -n 15 "$stage0/bin/cargo" build --manifest-path "$seed/Cargo.toml" \
-    --release --offline --target "$PWD/aarch64-breenix-hosted.json" \
-    --target-dir "$seed" -Zbuild-std=std,panic_unwind -j 8
-```
+The ARM64 seed command takes a fresh output directory, the private hosted Rust
+checkout at the recorded commit, the pinned stage-0 sysroot and the offline
+Cargo home used by the compiler rebuild. It builds the private
+`x2-hosted-sysroot` package against the checkout's `library/` with its original
+sources. The x86-64 command resolves both E6 snapshots with the recorded overlay.
 
 Use the resulting `aarch64-breenix-hosted/release/deps` for `--seed-std`
 and build the PIC Bunwind archive as above with the ARM64 hosted target.

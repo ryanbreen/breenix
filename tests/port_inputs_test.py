@@ -68,6 +68,26 @@ class DurablePortInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256 differs"):
             port_inputs.stage_x2("x86_64")
 
+    def test_x1_rejects_cargo_checkout_at_wrong_commit(self):
+        pins = {}
+        for arch in port_inputs.ARCHES:
+            cache = self.cache / f"x1-{arch}"
+            (cache / f"{arch}-breenix-hosted").mkdir(parents=True)
+            messages = cache / "cargo.jsonl"
+            messages.write_text("{}\n")
+            pins[arch] = {"cargo_messages": port_inputs.digest(messages), "zlib_rs": {}}
+            self.record(f"k7/{arch}.json", {"cargo_commit": "0" * 40})
+        self.record("k7/python-inputs.json", {"x1": pins})
+        os.environ["BREENIX_K7_CARGO_SOURCE"] = str(port_inputs.ROOT)
+        registry = self.cache / "x1-cargo/cargo-home"
+        registry.mkdir(parents=True)
+        sysroot = self.cache / "k6/sysroot"
+        sysroot.mkdir(parents=True)
+        k6 = {key: str(sysroot.parent) for key in ("BREENIX_K6_FIXTURE", "BREENIX_K6_AARCH64_FIXTURE")}
+        with patch.object(port_inputs, "load_stage", return_value=k6), patch.object(port_inputs, "userspace"):
+            with self.assertRaisesRegex(ValueError, "Cargo checkout.*pinned commit"):
+                port_inputs.stage_x1()
+
     def test_stages_pins_from_verified_backup_copies(self):
         seed = b"pinned standard library"
         sha256 = hashlib.sha256(seed).hexdigest()
