@@ -671,23 +671,36 @@ pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// counts no page: per arena, the second arena's fall counted page for page
 /// while the first's growth earned 0 pages (R240 boot
 /// 20261211T225032Z-metal: signals 123 and time 141 pages counted, with 40
-/// more and 32 fewer pages free). The cap is the net span pages mapped, a
-/// span given back taking from it, so a span one arena gives back funds no
-/// slack credit in another (the review of a3160cb0c: 100 frames kept
-/// outside the spans counted -12). With slack the spans' pages less the
-/// used pages, the count is then the pages kept outside the spans plus the
-/// live span pages' growth at 0 or above. 0 when the arenas differ between
-/// the readings, which fails the verdict anyway.
+/// more and 32 fewer pages free).
+///
+/// The credit is the net span pages mapped less the live pages counted.
+/// An arena's live change is its span pages mapped less its slack growth,
+/// slack being the spans' pages less the used pages. Live growth counts page
+/// for page. A free inside a span that stays mapped offsets only live growth
+/// in the spans (a block moved between arenas), not a frame kept outside
+/// them. A free whose span is given back counts, down to that span's pages:
+/// its frames came back (R240 boot 20261213T002557Z-metal, d1: a
+/// 2,095,416-byte block left arena 3 and its span went back). So the count
+/// is at least the pages kept outside the spans less the live pages of the
+/// spans given back, and a span one arena gives back funds no slack credit
+/// in another (the review of a3160cb0c: summing each arena's newly mapped
+/// pages, 100 frames kept outside the spans counted -12). 0 when the arenas
+/// differ between the readings, which fails the verdict anyway.
 fn span_credit(before: &Sample, after: &Sample) -> i64 {
     let (Some(old), Some(new)) = (before.counted("before"), after.counted("after")) else { return 0 };
     if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
         return 0;
     }
-    let (grown, mapped) = old.iter().zip(new).fold((0, 0), |(grown, mapped), (old, new)| (
-        grown + new.slack as i64 - old.slack as i64,
-        mapped + (new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64,
-    ));
-    grown.min(mapped)
+    let (mut mapped, mut grown, mut returned) = (0, 0, 0);
+    for (old, new) in old.iter().zip(new) {
+        let spans = (new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64;
+        let live = spans - (new.slack as i64 - old.slack as i64);
+        let back = if spans < 0 { live.min(0).max(spans) } else { 0 };
+        mapped += spans;
+        grown += live - back;
+        returned += back;
+    }
+    mapped - grown.max(0) - returned
 }
 
 /// Why the slab classes fail a reading pair: two readings with different

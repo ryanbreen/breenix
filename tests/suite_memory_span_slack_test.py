@@ -140,7 +140,7 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 10] = [
+    let scenarios: [(&str, fn()); 11] = [
         ("49-page live leak", a_live_leak_one_page_over_fails),
         ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
         ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
@@ -151,6 +151,7 @@ fn readings() {
         ("blocks moved between arenas", blocks_moved_between_arenas_count_no_pages),
         ("the simulator's 100-page leak", the_simulators_leak_beside_frees_in_a_mapped_span_fails),
         ("a span exchanged between arenas", a_span_exchanged_between_arenas_hides_no_leak),
+        ("a block leaving a span given back", a_block_leaving_a_span_given_back_counts_its_growth),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
@@ -315,8 +316,9 @@ fn the_simulators_leak_beside_frees_in_a_mapped_span_fails() {
 /// for 10 pages, and arena 0 frees 120 pages inside a span that stays
 /// mapped, so the span pages mapped stay flat. 100 frames are kept outside
 /// the spans. A span one arena gives back funds no credit for slack in
-/// another: the reading is 100 short and fails. Without arena 1's span the
-/// spans mapped fall by one and the count is the same.
+/// another: only its 2 live pages, whose frames came back with it, come
+/// off, and the reading is 98 short and fails. Without arena 1's span the
+/// count is the same.
 fn a_span_exchanged_between_arenas_hides_no_leak() {
     for maps_one in [true, false] {
         fixture::reset();
@@ -330,8 +332,25 @@ fn a_span_exchanged_between_arenas_hides_no_leak() {
         let after = reading();
         let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
         assert!(!reclaimed, "a span exchanged between arenas hid 100 frames (maps_one={maps_one}): {line}");
-        assert_eq!(memory::counted_shortfall(&before, &after), 100, "maps_one={maps_one}: {line}");
+        assert_eq!(memory::counted_shortfall(&before, &after), 98, "maps_one={maps_one}: {line}");
     }
+}
+
+/// R240 boot 20261213T002557Z-metal, d1: arena 3's one span held a
+/// 2,095,416-byte block at the before reading, and at the after reading the
+/// block had left and the span was given back, while the kernel heap's free
+/// bytes moved 45 KB: the block was reallocated outside the spans. Its span's
+/// 512 frames came back, so its live pages count against the frames the
+/// block took elsewhere: 552 frames kept outside the spans count 40.
+fn a_block_leaving_a_span_given_back_counts_its_growth() {
+    fixture::set(3, 1, 2_095_416);
+    let before = reading();
+    fixture::set(3, 0, 0);
+    fixture::OTHER.fetch_add(552, Ordering::Relaxed);
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(reclaimed, "a block that left a span given back counted its old span: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 40, "{line}");
 }
 '''.replace('@SOURCE@', source))
 
@@ -433,7 +452,18 @@ class ScorerVerdict(unittest.TestCase):
                     ok, why = score(serial(before, end, runner, other=(10, 110)))
                     self.assertFalse(ok, why)
                     if runner == 'FAIL':
-                        self.assertIn('100 counted', why)
+                        self.assertIn('98 counted', why)
+
+    def test_a_block_leaving_a_span_given_back_counts_its_growth(self):
+        # R240 boot 20261213T002557Z-metal, d1: a block that filled arena 3's span left it,
+        # the span was given back, and the block took 552 frames outside the spans.
+        before = {**ARENAS, '3': (1, 2_095_416)}
+        after = {**ARENAS, '3': (0, 0)}
+        ok, why = score(serial(before, after, 'PASS', other=(10, 562)))
+        self.assertTrue(ok, why)
+        ok, why = score(serial(before, after, 'FAIL', other=(10, 571)))
+        self.assertFalse(ok, why)
+        self.assertIn('49 counted', why)
 
     def test_live_bytes_inside_a_mapped_span_count_at_the_allowance(self):
         # The allowance's edge inside a span: arena 0's mapped span gains 49 pages of live

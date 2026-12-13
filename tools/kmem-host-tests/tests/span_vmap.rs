@@ -1464,15 +1464,23 @@ struct Stamp {
 /// The pages libs/libbreenix/src/suite_memory.rs's verdict counts for the
 /// span arenas between two readings, one aggregate as `span_credit` takes
 /// it: the mapped pages they took (the free count's part) less the span
-/// credit, the arenas' summed slack growth up to the net span pages mapped,
-/// a span given back taking from it; and whether any arena's slack grew by
-/// more than one span (`span_slack_problem`).
+/// credit, the net span pages mapped less the live pages counted (live
+/// growth; frees in kept spans offset only that growth; frees whose span
+/// went back count, down to the span's pages); and whether any arena's
+/// slack grew by more than one span (`span_slack_problem`).
 fn counted(before: &[Stamp], after: &[Stamp]) -> (i64, bool) {
-    let sum = |stamps: &[Stamp], field: fn(&Stamp) -> usize| stamps.iter().map(field).sum::<usize>() as i64;
-    let grown = sum(after, |s| s.slack) - sum(before, |s| s.slack);
-    let newly = (sum(after, |s| s.spans) - sum(before, |s| s.spans)) * 512;
+    let (mut taken, mut credit_spans, mut grown, mut returned) = (0, 0, 0, 0);
+    for (b, a) in before.iter().zip(after) {
+        let spans = (a.spans as i64 - b.spans as i64) * 512;
+        let live = spans - (a.slack as i64 - b.slack as i64);
+        let back = if spans < 0 { live.min(0).max(spans) } else { 0 };
+        taken += a.mapped as i64 - b.mapped as i64;
+        credit_spans += spans;
+        grown += live - back;
+        returned += back;
+    }
     let problem = before.iter().zip(after).any(|(b, a)| a.slack as i64 - b.slack as i64 > 512);
-    (sum(after, |s| s.mapped) - sum(before, |s| s.mapped) - grown.min(newly), problem)
+    (taken - (credit_spans - grown.max(0) - returned), problem)
 }
 
 /// One preparation of the native panic screen (`gpu/panic/native.rs`
