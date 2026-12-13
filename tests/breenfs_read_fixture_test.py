@@ -33,7 +33,8 @@ BREENFS_READ_ARGS=()
 printf '%s\\n' "${BREENFS_READ_ARGS[@]+${BREENFS_READ_ARGS[@]}}"
 '''
                 result = subprocess.run(['bash', '-c', script], text=True, capture_output=True,
-                                        env={'PATH': '/usr/bin:/bin', 'MODE': mode, 'SUITE': suites})
+                                        env={'PATH': '/usr/bin:/bin', 'MODE': mode, 'SUITE': suites,
+                                             'ROOT_FS': 'ext2'})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 args = result.stdout.splitlines() if enabled else result.stdout.strip().splitlines()
                 self.assertEqual(args, [
@@ -46,6 +47,40 @@ printf '%s\\n' "${BREENFS_READ_ARGS[@]+${BREENFS_READ_ARGS[@]}}"
         self.assertLess(fixture, launch.index('${FIXTURE_ARGS[@]+"${FIXTURE_ARGS[@]}"}'))
         self.assertLess(fixture, launch.index('${CAPTURE_ARGS[@]+"${CAPTURE_ARGS[@]}"}'))
         self.assertLess(fixture, launch.index('-device virtio-blk-device,drive=ext2'))
+
+    def test_a_breenfs_root_filesystem_boot_carries_the_ext2_volume_at_home(self):
+        """DEV-363(3): buffer-cache/write-through measures ext2's writes; a BreenFS root has no ext2 mount,
+        so the boot builds the empty ext2 volume and attaches it in the home slot, which the kernel mounts."""
+        source = (ROOT / 'scripts/boot-interactive.sh').read_text()
+        block = source.split('BREENFS_READ_ARGS=()', 1)[1].split('# End breenfs read fixture.', 1)[0]
+        for root_fs, expected in (
+            ('ext2', ([], ['/run/root.img', '/run'])),
+            ('breenfs', (['-device', 'virtio-blk-device,drive=home', '-drive',
+                          'if=none,id=home,format=raw,file=/run/ext2-fixture.img'],
+                         ['/run/root.img', '/run', '--ext2-fixture'])),
+        ):
+            with self.subTest(root_fs=root_fs):
+                script = '''set -euo pipefail
+ROOT=/repo
+SERIAL_LOG=/run/serial.log
+WRITABLE=/run/root.img
+run_build() { shift 2; printf 'build %s\\n' "$@"; }
+FIXTURE_ARGS=()
+'''+block+'''
+printf 'arg %s\\n' "${FIXTURE_ARGS[@]+${FIXTURE_ARGS[@]}}"
+'''
+                result = subprocess.run(['bash', '-c', script], text=True, capture_output=True,
+                                        env={'PATH': '/usr/bin:/bin', 'MODE': 'suite', 'SUITE': 'filesystem',
+                                             'ROOT_FS': root_fs})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                args = [line[4:] for line in lines if line.startswith('arg ') and line != 'arg ']
+                built = [line[6:] for line in lines if line.startswith('build ')]
+                self.assertEqual((args, built), expected)
+        # The home slot is the disk just before root, which the ARM64 kernel probes for /home.
+        launch = source[source.index('python3 "$ROOT/scripts/watch-qemu.py"'):]
+        home = launch.index('${FIXTURE_ARGS[@]+"${FIXTURE_ARGS[@]}"}')
+        self.assertLess(home, launch.index('-device virtio-blk-device,drive=ext2'))
 
 
 if __name__ == '__main__':
