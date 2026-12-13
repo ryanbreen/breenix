@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,32 @@ def existing(*paths):
     missing = [str(p) for p in paths if not Path(p).exists()]
     if missing:
         skip("missing " + ", ".join(missing))
+
+
+def stage_cargo_port(destination):
+    """Assemble the two K7 link sets, including the maps checked against their pins."""
+    stage = os.environ.get("BREENIX_K7_STAGE")
+    toolchain = Path.home() / ".local/share/breenix/toolchain"
+    legacy = Path.home() / "Library/Caches/breenix-e25/k7/stage1"
+    parts = {}
+    for arch, suffix in (("x86_64", Path()), ("aarch64", Path("aarch64"))):
+        if stage or (legacy / "bin/cargo").is_file():
+            source = Path(stage or legacy) / suffix
+        else:
+            source = toolchain / f"k7-{arch}/stage" / suffix
+        for name in ("bin/cargo", "lib/libc.so", "maps/cargo.map"):
+            artifact = source / name
+            if arch == "aarch64" and name == "lib/libc.so" and not artifact.is_file() and not stage:
+                # K5 and K7 pin the same ARM64 shared libc.
+                artifact = toolchain / "k5-aarch64-pgo/shared-libc/libc.so"
+            parts[suffix / name] = artifact
+    missing = [str(path) for path in parts.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError("K7 staging needs the pinned files: " + ", ".join(missing))
+    for name, source in parts.items():
+        link = destination / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(source.resolve())
 
 
 def pins(*names):
@@ -212,6 +239,31 @@ def run(script):
         return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", "--show-output"], cwd=TOOLCHAIN)
 
     match script:
+        case "tests/cargo_port_test.py":
+            with tempfile.TemporaryDirectory(prefix="host-check-k7-") as directory:
+                stage_cargo_port(Path(directory))
+                return subprocess.call([*prefix, script], cwd=ROOT,
+                                       env=dict(os.environ, BREENIX_K7_STAGE=directory))
+        case "tests/cxx_runtime_probe_test.py":
+            for arch in ("x86_64", "aarch64"):
+                subprocess.run([programs / "build.sh", "--arch", arch, "--cxx-runtime"],
+                               cwd=ROOT, check=True)
+            subprocess.run([programs / "build.sh", "--arch", "aarch64", "--hosted-bin",
+                            "suite-cxx-runtime", "--features", "cxx-runtime"], cwd=ROOT, check=True)
+            if not (ROOT / "target/ext2-aarch64.img").is_file():
+                subprocess.run([programs / "build.sh", "--arch", "aarch64"], cwd=ROOT, check=True)
+                subprocess.run([ROOT / "scripts/create_ext2_disk.sh", "--arch", "aarch64"],
+                               cwd=ROOT, check=True)
+            args = []
+        case "tests/rust_host_probe_test.py":
+            # Build the seed and its sequence ELFs together for the byte comparison.
+            subprocess.run([programs / "build.sh", "--arch", "aarch64"], cwd=ROOT, check=True)
+            for arch in ("aarch64", "x86_64"):
+                subprocess.run([programs / "build.sh", "--arch", arch, "--rust-host"],
+                               cwd=ROOT, check=True)
+            subprocess.run([ROOT / "scripts/create_ext2_disk.sh", "--arch", "aarch64"],
+                           cwd=ROOT, check=True)
+            args = []
         case "toolchain/tests/bar/run.py":
             clang, _ = llvm_tools()
             cargo_bins()

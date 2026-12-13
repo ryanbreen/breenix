@@ -6,9 +6,9 @@ use gpu_abi as abi;
 use abi::{Plain,backend};
 use display::owner;
 // SCANOUT_HOLDS_IMPORT
-#[path="@ROOT@/kernel/src/gpu/rows.rs"] mod rows;
+#[path="../../kernel/src/gpu/rows.rs"] mod rows;
 use rows::Rows;
-#[path="@ROOT@/kernel/src/gpu/gk208/mode_attempt.rs"] mod mode_attempt;
+#[path="../../kernel/src/gpu/gk208/mode_attempt.rs"] mod mode_attempt;
 #[macro_export] macro_rules! serial_println { ($($arg:tt)*) => {{ let _ = format!($($arg)*); }}; }
 fn now_ns() -> u64 { 100 }
 fn write_arg<T: abi::Plain>(arg: u64, value: &T) -> Result<(), i64> {
@@ -17,7 +17,7 @@ fn write_arg<T: abi::Plain>(arg: u64, value: &T) -> Result<(), i64> {
     Ok(())
 }
 const EINTR:i64=abi::errno::EINTR;
-const EIO:i64=5;const ENODEV:i64=19;const EPERM:i64=1;
+const EIO:i64=5;const ENODEV:i64=19;const EPERM:i64=1;const ENOMEM:i64=abi::errno::ENOMEM;
 #[derive(Clone,Copy)] struct LastWrite {ctx:u32,device_ctx:Option<u32>,fence:u64,serial:u64,answer:u32,kind:u32}
 struct Resource {width:u32,height:u32,lost:bool,holds:usize,last:Option<LastWrite>,generation:u64,invalid:bool}
 struct Context {issued:u32,done_upto:u32,ns:u32,early:Rows<u32,()>,outcomes:Rows<u32,(u32,u32)>}

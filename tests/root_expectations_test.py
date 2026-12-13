@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from ui_idle_capture_test import function
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +64,7 @@ class RootExpectationsTest(unittest.TestCase):
         count = re.search(r'let n = ([^;]+);', case)
         self.assertIsNotNone(count, 'cookie case fixture count not found')
         expression = count.group(1).replace(f'"{COOKIE_RECEIPT}"', 'receipt')
+        stats_fields = function('userspace/programs/src/suite_files_io.rs', 'fn stats_fields(')
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'expectations.rs'
             source.write_text(f'''
@@ -70,8 +72,16 @@ class RootExpectationsTest(unittest.TestCase):
 pub mod filesystem_root;
 #[path = "{ROOT}/userspace/programs/src/root_expectations.rs"]
 pub mod root_expectations;
+#[path = "{ROOT}/userspace/programs/src/breenfs_statfs_space.rs"]
+pub mod breenfs_statfs_space;
+use breenfs_statfs_space::SpaceInputs;
 use filesystem_root::RootFs;
 use root_expectations::{{for_root, CookieEncoding}};
+
+type CaseResult = Result<(), String>;
+fn root_contract() -> Result<root_expectations::Expectations, String> {{ Ok(for_root(RootFs::Ext2)) }}
+fn check(ok: bool, message: &str) -> CaseResult {{ if ok {{ Ok(()) }} else {{ Err(message.into()) }} }}
+{stats_fields}
 
 fn fixture_entries(receipt: &str) -> Result<usize, String> {{
     let _ = receipt;
@@ -101,7 +111,11 @@ fn main() {{
     assert_eq!(ext2.cookie_encoding, CookieEncoding::ByteOffsets);
     assert!(ext2.cookies_match(&[12, 24, 4200, 4408], 4096, 2));
     assert!(!ext2.cookies_match(&[12, 24, 200, 408], 4096, 2));
-    assert_eq!(ext2.available_blocks(8000, 16384, 17), Some(8000));
+    assert_eq!(ext2.reserve_blocks(16384), 0);
+    let mut statfs = [0xef53, 4096, 16384, 8000, 8000, 100, 90, 0, 255, 4096, 0x20, 0, 0, 0, 0];
+    assert_eq!(stats_fields(&statfs, None), Ok(()));
+    statfs[4] -= 1;
+    assert!(stats_fields(&statfs, None).is_err());
     assert!(ext2.inode_capacity(100, 90));
     assert!(!ext2.inode_capacity(0, 0));
 
@@ -127,10 +141,17 @@ fn main() {{
     assert!(!breenfs.cookies_match(&[1, 2, 3, 4, 6], 4096, 3));
     assert!(!breenfs.cookies_match(&[0, 2, 3], 4096, 1));
     // Design 2.8: total/200, clamped to 16 MiB..1 GiB, plus outstanding grants.
-    assert_eq!(breenfs.available_blocks(8000, 16384, 17), Some(3887));
-    assert_eq!(breenfs.available_blocks(100000, 10000000, 7), Some(49993));
-    assert_eq!(breenfs.available_blocks(1000000, 100000000, 0), Some(737856));
-    assert_eq!(breenfs.available_blocks(4095, 16384, 0), None);
+    let available = |free, total, charged| SpaceInputs {{
+        durable_generation: 1,
+        free,
+        reserve: breenfs.reserve_blocks(total),
+        charged,
+        single_root: None,
+    }}.available();
+    assert_eq!(available(8000, 16384, 17), Ok(3887));
+    assert_eq!(available(100000, 10000000, 7), Ok(49993));
+    assert_eq!(available(1000000, 100000000, 0), Ok(737856));
+    assert!(available(4095, 16384, 0).is_err());
     assert!(breenfs.inode_capacity(0, 0));
     assert!(!breenfs.inode_capacity(100, 90));
     // Design 2.1: filesystem identity, also required for a contained FIFO.

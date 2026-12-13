@@ -36,7 +36,7 @@ class PresentAcceptance(unittest.TestCase):
         first_scan = watchdog.index('        let mut after = Unbounded;', start)
         hung = watchdog[start:watchdog.index('        let mut after = Unbounded;', first_scan + 1)]
         fixture = (fixture.replace('// WATCHDOG', hung).replace('// WAIT_POLICY', policy)
-                   .replace('@ROOT@', str(ROOT)))
+                   .replace('"../../kernel/', f'"{ROOT}/kernel/'))
         fixture = fixture.replace('// METHODS', methods).replace('// PRESENT_ANSWER', answer).replace('// WAIT_POLL', poll)
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:

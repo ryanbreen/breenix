@@ -10,7 +10,6 @@ thread_local! {
 }
 const EINVAL: i64 = 22;
 const EBUSY: i64 = 16;
-const ENOMEM: i64 = 12;
 fn read_arg<T: Copy>(arg: u64, _: u64) -> Result<T, i64> {
     Ok(unsafe { *(arg as *const T) })
 }

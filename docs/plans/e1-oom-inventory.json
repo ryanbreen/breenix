@@ -301,7 +301,7 @@
    ]
   },
   {
-   "file": "kernel/src/console/mod.rs",
+   "file": "kernel/src/console/shown_rows.rs",
    "owner": "E1-19",
    "error": "the render thread logs that its metadata allocation failed and returns without drawing",
    "rollback": "before the render thread draws any row: ShownRows::new returns None before either list is filled",
@@ -309,7 +309,7 @@
     "ShownRows::new"
    ],
    "status": "converted",
-   "reason": "Both lists take their exact length with try_reserve_exact before resize, so the resizes stay within reserved room."
+   "reason": "The renderer's grid is limited to MAX_ROWS by MAX_COLS (255 each). ShownRows reserves exactly rows * cols cells and rows cursor entries before either resize. The renderer reuses the same storage on redraw."
   },
   {
    "file": "kernel/src/console/panel.rs",
@@ -2212,13 +2212,29 @@
     "Core::hold_scanout",
     "Core::presented",
     "State::new",
-    "back",
     "give",
     "present_as",
     "present_counts",
-    "restored",
-    "take"
+    "restored"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/display_restore.rs",
+   "owner": "E1-19",
+   "error": "return the restore error",
+   "rollback": "put the popped owner back without allocating and request restoration",
+   "functions": ["back"],
+   "status": "converted",
+   "reason": "The display transition excludes new owners while restore runs. The pop leaves one slot in the same stack, whose depth is at most four, for the error path's push."
+  },
+  {
+   "file": "kernel/src/gpu/display_take.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM",
+   "rollback": "refuse before changing VT custody or publishing a display owner",
+   "functions": ["take"],
+   "status": "converted",
+   "reason": "Takeover below the four-owner limit fallibly reserves the one new stack entry before starting the transition. Repeated takeover reuses the current owner."
   },
   {
    "file": "kernel/src/gpu/dma.rs",
@@ -3516,27 +3532,89 @@
    "error": "the input batch is dropped whole and counted",
    "rollback": "before the batch is published to readers",
    "functions": [
-    "Batch::push",
     "InputFile::create",
     "InputFile::inject",
-    "InputFile::ioctl",
     "InputFile::open",
     "InputFile::read_with_status",
-    "InputIndex::insert_reserved",
-    "State::publish",
-    "State::release_grab",
-    "State::remove_device",
-    "State::save_derivation",
     "batch",
     "drain_hardware",
-    "encode",
-    "ledger",
     "register_hardware",
     "release_service",
     "retire_descriptors",
-    "try_ledger",
     "wake_readers"
    ]
+  },
+  {
+   "file": "kernel/src/input/stream_batch.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM from reserve_batch",
+   "rollback": "drop the unpublished batch",
+   "functions": ["Batch::push"],
+   "status": "converted",
+   "reason": "Each push appends one Event and exactly 32 plus payload.len() bytes. reserve_batch reserves the record count and sum of those byte lengths up front for both the full batch and the grab holder's subset."
+  },
+  {
+   "file": "kernel/src/input/stream_batch.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM from reserve_batch",
+   "rollback": "drop the unpublished batch",
+   "functions": ["encode"],
+   "status": "converted",
+   "reason": "The seven little-endian event fields occupy 32 bytes total, already included in reserve_batch's byte budget for every record, including its payload."
+  },
+  {
+   "file": "kernel/src/input/stream_ioctl.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM",
+   "rollback": "return before copying the capability snapshot, changing the grab, or recording the outcome",
+   "functions": ["InputFile::ioctl"],
+   "status": "converted",
+   "reason": "The capability snapshot reserves exactly the device's capability count. GRAB validates count against MAX_CAPABILITIES (512) and reserves that many u32 IDs before reading them. DISPOSITION reserves one derived entry, trimmed to READER_EVENTS, or one recipient and its eventual release before recording a delivered press."
+  },
+  {
+   "file": "kernel/src/input/stream_query.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "drop the unpublished ledger snapshot and output",
+   "functions": ["try_ledger"],
+   "status": "converted",
+   "reason": "The snapshot reserves at most LEDGER_EVENTS (8192) rows. The output reserves 96 bytes per completed row. Two u64 decimal fields, the longest outcome and reason, three spaces and a newline fit within 76 bytes."
+  },
+  {
+   "file": "kernel/src/input/stream_state.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM from the caller's reservation",
+   "rollback": "refuse before publishing a reader, device, or derived outcome",
+   "functions": ["InputIndex::insert_reserved"],
+   "status": "converted",
+   "reason": "Replacing a key uses its current slot. Each reader or synthetic device reserves one slot, hardware registration reserves one per device in its admitted group, and derivations have READER_EVENTS + 1 slots for insert then trim."
+  },
+  {
+   "file": "kernel/src/input/stream_state.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM, counted as a whole-batch drop for hardware",
+   "rollback": "reserve all batch storage before assigning serials or publishing events",
+   "functions": ["State::publish"],
+   "status": "converted",
+   "reason": "The two batches reserve the incoming count and encoded bytes each. Injection caps the count at MAX_BATCH (1023) and payload per event at 256 bytes, hardware ingress admits at most 65 records including its drop marker, and device removal emits at most 265 records. Console and held-key storage reserve one entry per incoming key, and lost serials are bounded by the grab reader's READER_EVENTS plus the incoming count. The ledger retires before pushing above LEDGER_EVENTS. Each queued batch holds at least one event, so the reader's READER_EVENTS preallocated queue slots cover its event quota."
+  },
+  {
+   "file": "kernel/src/input/stream_state.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM at recipient admission",
+   "rollback": "refuse a delivered press before storing its recipient if its release cannot be reserved",
+   "functions": ["State::release_grab"],
+   "status": "converted",
+   "reason": "recipient_admission reserves release queue capacity for its current length plus every retained recipient including the new one. Release consumes at most one queue slot per extracted recipient, transferring one reserved slot from each recipient to the queue."
+  },
+  {
+   "file": "kernel/src/input/stream_state.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM",
+   "rollback": "keep the device and its pending removal for the service",
+   "functions": ["State::remove_device"],
+   "status": "converted",
+   "reason": "The removal batch fallibly reserves exactly one record per held key plus one SYN_REPORT, with no payload bytes. Held keys are unique by code. Synthetic and virtio sources accept at most 258 key codes; USB boot keyboards decode at most 256 usages plus eight modifiers and USB pointers have eight buttons. The largest removal batch is therefore at most 265 records. The device is removed only after publication succeeds."
   },
   {
    "file": "kernel/src/ipc/fd.rs",
@@ -6198,6 +6276,15 @@
    ],
    "status": "converted",
    "reason": "inode_retaining reserves for each pending timestamp update. passes takes the touch list at the end of the pass and drops it or consumes it applying stamps."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "if the scratch reservation fails, still evict kept caches",
+   "rollback": "leave the live-node cache pass untouched on refusal",
+   "functions": ["MountState::release_kept_caches"],
+   "status": "converted",
+   "reason": "The test-control release reserves one Arc slot per mount node while holding the mount lock. Each node yields at most one Arc, and the caller drops the scratch list after releasing the lock."
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
