@@ -43,6 +43,7 @@ def prepare_stage_two_bunwind(inputs, lld):
     # Use the current hosted compiler's core, as in the K7 Cargo link.
     source = Path(__file__).resolve().parents[2] / 'libs/bunwind/src/lib.rs'
     target = Path(os.environ['RUST_TARGET_PATH']) / 'aarch64-breenix-hosted.json'
+    env = {key: value for key, value in os.environ.items() if key != 'CARGO_MAKEFLAGS'}
     with tempfile.TemporaryDirectory(dir=inputs) as scratch:
         subprocess.run([
             os.environ['RUSTC_REAL'], '--sysroot', os.environ['RUSTC_SYSROOT'],
@@ -51,7 +52,7 @@ def prepare_stage_two_bunwind(inputs, lld):
             '-Coverflow-checks=yes', '-Cextra-filename=-hosted', '-Dwarnings',
             '--check-cfg=cfg(target_os,values("breenix"))', '--check-cfg=cfg(test)',
             '--out-dir', scratch, source,
-        ], check=True)
+        ], check=True, env=env)
         return prepare_bunwind(inputs, lld, rlib=Path(scratch) / 'libbunwind-hosted.rlib')
 
 
@@ -208,6 +209,9 @@ def main(args):
         if arm_stage_two(arch):
             unwind = prepare_stage_two_bunwind(inputs, lld)
             link.append('--no-undefined')
+            if link_set == 'k5':
+                jobs = int(os.environ['CARGO_BUILD_JOBS'])
+                link.extend((f'--threads={jobs}', f'--thinlto-jobs={jobs}'))
         else:
             bunwind = os.environ.get('BREENIX_X2_BUNWIND')
             bunwind = Path(bunwind) if arch == 'aarch64' or bunwind else None
