@@ -99,6 +99,7 @@ mod screen_upload {
 }
 mod screen {
     fn pending_path()->std::path::PathBuf { std::env::var("PENDING").unwrap().into() }
+    fn intent_pending_path()->std::path::PathBuf { pending_path().with_extension("intent") }
     fn crc_pending_path()->std::path::PathBuf { pending_path().with_extension("crc") }
     fn flush_crc(_: &std::path::Path, _: &str, _: &str,
         _: impl FnMut(&str,&[u8])->Result<String,String>) -> Vec<String> {Vec::new()}

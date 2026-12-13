@@ -49,12 +49,13 @@ struct Device {
     alias: bool,
     drop_writes: bool,
     writes: Vec<u64>,
+    selector_reads: usize,
 }
 impl Device {
     fn new() -> Self {
         Self { regs: [(0x1700,0x1234),(0x22438,1),(0x2243c,1),(0x22554,0),(0x11020c,1024),
                       (0x610010,0x003f0009)].into(), words: BTreeMap::new(),
-               alias:false,drop_writes:false,writes:Vec::new() }
+               alias:false,drop_writes:false,writes:Vec::new(),selector_reads:0 }
     }
     fn address(&self, reg:usize) -> u64 {
         let a = (u64::from(self.regs[&0x1700]) << 16) + (reg-0x700000) as u64;
@@ -63,6 +64,7 @@ impl Device {
 }
 impl memory::Access for Device {
     fn read(&mut self, reg:usize) -> u32 {
+        if reg == 0x1700 { self.selector_reads += 1; }
         if (0x700000..0x800000).contains(&reg) { *self.words.get(&self.address(reg)).unwrap_or(&0) }
         else { *self.regs.get(&reg).unwrap_or(&0) }
     }
@@ -101,6 +103,8 @@ fn physical_windows_restore_and_full_patterns_reject_aliases_and_dropped_writes(
                 }
             }
             assert_eq!(seen,2*layout.objects.iter().map(|o| o.range.size).sum::<u64>());
+            // Count the selector traffic independently of the required physical reads and writes.
+            assert!(d.selector_reads < seen as usize / 256, "{} selector reads for {seen} verified bytes", d.selector_reads);
             assert!(d.writes.iter().all(|a|layout.objects.iter().any(|o|o.range.start<=*a&&*a<o.range.end().unwrap())));
         } else { assert!(result.is_err(),"fault {fault} escaped full read-back"); }
     }

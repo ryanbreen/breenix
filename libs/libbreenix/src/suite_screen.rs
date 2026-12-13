@@ -234,6 +234,7 @@ pub(super) fn begin(suite: &str) -> ClockMap {
     *CAPTURE_PIXELS.lock().unwrap() = None;
     let _ = std::fs::remove_file(std::format!("{}.screen", super::judged_path()));
     let _ = std::fs::remove_file(pending_path());
+    let _ = std::fs::remove_file(intent_pending_path());
     ClockMap(ptr)
 }
 
@@ -549,12 +550,22 @@ fn capture_enabled() -> bool {
 
 pub(super) fn capture(suite: &str, case: &str, checkpoint: &str, mode: Mode,
     digest: [u8;32], pixels: &[u8]) -> Result<(), &'static str> {
+    capture_to(suite, case, checkpoint, mode, digest, pixels, pending_path)
+}
+
+pub(super) fn capture_intent(suite: &str, case: &str, checkpoint: &str, mode: Mode,
+    digest: [u8;32], pixels: &[u8]) -> Result<(), &'static str> {
+    capture_to(suite, case, checkpoint, mode, digest, pixels, intent_pending_path)
+}
+
+fn capture_to(suite: &str, case: &str, checkpoint: &str, mode: Mode,
+    digest: [u8;32], pixels: &[u8], path: fn() -> std::path::PathBuf) -> Result<(), &'static str> {
     if !capture_enabled() { return Ok(()); }
     use std::io::Write;
     let record = screen_capture::Record { suite,case,checkpoint,width: mode.width,height: mode.height,digest,pixels };
     if std::fs::metadata("/etc/breenix/evidence-route").is_ok() {
         let known = std::fs::read_to_string("/etc/breenix/screen-known").unwrap_or_default();
-        return super::screen_upload::queue(&pending_path(), &known, &record)
+        return super::screen_upload::queue(&path(), &known, &record)
             .map(|_| ()).map_err(|_| "capture-queue");
     }
     let bytes = screen_capture::encode(&record)?;
@@ -567,10 +578,12 @@ pub(super) fn capture(suite: &str, case: &str, checkpoint: &str, mode: Mode,
 }
 
 fn pending_path() -> std::path::PathBuf { std::format!("{}.screen-pixels", super::judged_path()).into() }
+fn intent_pending_path() -> std::path::PathBuf { std::format!("{}.intent-pixels", super::judged_path()).into() }
 
 pub(super) fn upload_pending(state: &mut Option<super::evidence::Upload>, suite: &'static str, case: &str) {
     for line in flush_crc(&crc_pending_path(), suite, case, |label, bytes| super::upload_diagnostic(suite,label,bytes)) { emit(&line); }
-    if !pending_path().exists() { return; }
+    let mut paths = [pending_path(), intent_pending_path()].into_iter().filter(|path| path.exists()).peekable();
+    if paths.peek().is_none() { return; }
     let upload = state.get_or_insert_with(|| {
         let multiple = super::sequence::read(suite).is_some_and(|(ids, _)| ids.len() > 1);
         let route = super::evidence_route(suite, multiple).map(|route| route.map(|mut route| {
@@ -586,7 +599,9 @@ pub(super) fn upload_pending(state: &mut Option<super::evidence::Upload>, suite:
         }
     };
     upload.set_bound(budget.limit(), super::evidence_check);
-    for line in super::screen_upload::flush(&pending_path(), upload, super::evidence_transfer) { emit(&line); }
+    for path in paths {
+        for line in super::screen_upload::flush(&path, upload, super::evidence_transfer) { emit(&line); }
+    }
 }
 
 fn crc_pending_path() -> std::path::PathBuf { std::format!("{}.screen-crc", super::judged_path()).into() }

@@ -248,15 +248,18 @@ class RunnerRoles(unittest.TestCase):
                             'crate::suite_stage::completed()', 'crate::suite_stage::finale()')
         self.assertIn('screen.draw(self, &title, &subtitle, &states, Verdict::Running(&progress), &feed, only);',
                       item(runner, 'if self.gui && case.supervisor.is_some()'))
-        self.assert_ordered(
-            runner, 'emit(&start_record(self.id, total, &suffix, &pace_suffix, proof));',
-            'for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }',
-            'screen::upload_pending(&mut screen_upload, self.id, &name);',
-            '''intent::show(self.id, &name, picture, intent_pace_ms, || {
+        collect = 'for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }'
+        self.assert_ordered(runner, 'emit(&start_record(self.id, total, &suffix, &pace_suffix, proof));', collect)
+        after_collect = runner.split(collect, 1)[1]
+        upload = after_collect.split('if self.gui && case.supervisor.is_some()', 1)[0]
+        self.assertEqual(upload.strip(), '''if let Some(picture) = intent_picture.as_deref() {
+                    intent::show(self.id, &name, picture, intent_pace_ms, || {
                         screen::upload_pending(&mut screen_upload, self.id, &name);
-                    });''',
-            'if screen.gui { let _ = crate::suite_stage::redraw(); }',
-        )
+                    });
+                    if screen.gui { let _ = crate::suite_stage::redraw(); }
+                } else {
+                    screen::upload_pending(&mut screen_upload, self.id, &name);
+                }''')
 
         self.assertIn('#[path = "suite_run_case.rs"]\nmod case_run;\nuse case_run::run_case;', source)
         wrapper = (ROOT / 'libs/libbreenix/src/suite_run_case.rs').read_text()

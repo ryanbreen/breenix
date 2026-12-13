@@ -1433,8 +1433,15 @@ class DriverTest(StateTest):
         d = self.driver
         d.args.mode, d.args.suite, d.args.screen_proof = 'suite', 'gpu,breengel', True
         for name, production in [('gpu', 420), ('breengel', 900), ('ui-testing', 1800)]:
-            holds = boot.intent_manifest.counts().get(name, 0)
-            self.assertEqual(boot.mode_deadline_seconds(d.args, name), production + holds * 1000 // 1000)
+            if name == 'gpu':
+                # Physical display layout and the configured page hold, with
+                # a quarter of the proof allowance still available at the end.
+                deadline = boot.mode_deadline_seconds(d.args, name)
+                self.assertEqual(deadline, 615)
+                self.assertGreaterEqual((deadline - production) * 3, 146 * 4)
+            else:
+                holds = boot.intent_manifest.counts().get(name, 0)
+                self.assertEqual(boot.mode_deadline_seconds(d.args, name), production + holds)
             d.args.screen_proof = False
             self.assertEqual(boot.mode_deadline_seconds(d.args, name), production)
             d.args.screen_proof = True
