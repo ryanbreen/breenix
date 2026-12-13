@@ -257,6 +257,7 @@ def run(script):
     if script.startswith("cargo:"):
         name = script.removeprefix("cargo:")
         cargo_bins()
+        test_args = ["--show-output"]
         if name == "bcc":
             env = e6_runtime_env()
             build_libc("x86_64-breenix-c", env)
@@ -269,7 +270,8 @@ def run(script):
             from host_fixtures import stage_busybox_reference
 
             stage_busybox_reference(llvm_tools()[0].parent)
-        return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", "--show-output"], cwd=TOOLCHAIN)
+            test_args.extend(["--test-threads", "1"])
+        return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", *test_args], cwd=TOOLCHAIN)
 
     match script:
         case "tests/cargo_port_test.py":

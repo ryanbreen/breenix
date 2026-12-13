@@ -529,6 +529,7 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn("port-check", check.argv)
                 self.assertTrue(set(stages).issubset(check.argv))
                 self.assertTrue({hc.port_stage_id(s) for s in stages}.issubset(check.after))
+        self.assertTrue(checks["rust-toolchain:bmake"].exclusive)
 
     def test_python_group_verifies_staging_without_running_its_builds(self):
         checks, _ = hc.discover(hc.ROOT)

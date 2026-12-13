@@ -624,8 +624,11 @@ def discover(root=ROOT):
             if group == "rust-toolchain" and (stages := REFERENCE_INPUTS.get(f"cargo:{name}", ())):
                 argv = ["python3", TOOLCHAIN_DRIVER, "port-check", f"cargo:{name}", *stages, "--driver"]
                 cwd = "."
+            # The Mac bmake fixtures build native generators within a phase deadline.
+            exclusive = group == "rust-toolchain" and name == "bmake"
             checks.append(Check(id=f"{group}:{name}", group=group, argv=argv, cwd=cwd,
-                                timeout=2400, lock=f"cargo:{workspace}", after=[port_stage_id(s) for s in stages]))
+                                timeout=2400, lock=f"cargo:{workspace}", after=[port_stage_id(s) for s in stages],
+                                exclusive=exclusive))
 
     # rust: standalone crates
     workspace_paths = {root.resolve()} | {c.resolve() for c in root_members}
