@@ -47,8 +47,8 @@
     }
   },
   "mac_rustc_sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6",
-  "hosted_rustc_sha256": "697b1abf682992538eda2d5191c3038bd9b6b2fd7b6264bb6425ed2b7a419546",
-  "hosted_driver_sha256": "28cb366f114101b195be84c2607d86f4d6780fe5e404048d0abcaa9e5b944d7c",
+  "hosted_rustc_sha256": "be6612a65889d8afad2e0668d4c0c447d7b189e3639f4b9b4ea435f5786c3b19",
+  "hosted_driver_sha256": "8313b13a75df20f92b2cc2b4c1d5ed47260f830671441f49ea942f54926b4f81",
   "sysroot": {
     "rustc_version": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)",
     "commit_hash": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
@@ -96,11 +96,11 @@
     }
   },
   "hosted_link": {
-    "driver": "librustc_driver-aebdfb271aa18a92.so",
+    "driver": "librustc_driver-aa80a0605dcfce9b.so",
     "libc_sha256": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
     "maps_sha256": {
-      "rustc.map": "a6320e5daf180dfc2308eee8b34dad5c651eaa816989039dd77553773548eff8",
-      "librustc_driver-aebdfb271aa18a92.so.map": "99489c40b0453499746aad918e6df9db3c071d9e4b7e90c18b2d0211bd679128"
+      "rustc.map": "ff9aeba90d2da0ca8bfb9ce6184b6bcef4c5fd03a0c062e69379394e0aa1da65",
+      "librustc_driver-aa80a0605dcfce9b.so.map": "9bad250abc5dfaf2af34cf59b604fd636ce53b648729db952b36904c169ebfcf"
     }
   },
   "hosted_release": {
@@ -111,7 +111,38 @@
     "opt_level": 3,
     "lto": "thin",
     "allocator": "system",
-    "profile_sha256": "165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f"
+    "profile_sha256": "08aa66b8b57e541cea3d056b862266fdd228f4a3946cd80dcfa6de1ba282623a",
+    "rebuild": {
+      "reason": "DEV-370(3) replaces the lost ARM64 K5 maps and profile. The two clean profile-use builds link identical artifacts from the replacement profile.",
+      "previous_sha256": {
+        "bin/rustc": "697b1abf682992538eda2d5191c3038bd9b6b2fd7b6264bb6425ed2b7a419546",
+        "lib/librustc_driver-aebdfb271aa18a92.so": "28cb366f114101b195be84c2607d86f4d6780fe5e404048d0abcaa9e5b944d7c",
+        "maps/rustc.map": "a6320e5daf180dfc2308eee8b34dad5c651eaa816989039dd77553773548eff8",
+        "maps/librustc_driver-aebdfb271aa18a92.so.map": "99489c40b0453499746aad918e6df9db3c071d9e4b7e90c18b2d0211bd679128"
+      },
+      "logs_sha256": {
+        "k5-arm-pgo-one": "3ae74210d15c57a12e22d6b336cfa5ad25f10d219a6ffd1d22e523c49f87f271",
+        "k5-arm-pgo-two": "41d18effc4026d5bfaf378f00554d89c687d7797aeb028b51b0a253dd4a26678",
+        "llvm-pgo-one": "141ae37c6738300676769894df853c2372979e485a7a50c2576b5931da0d4e07",
+        "llvm-pgo-two": "e57e56ca318fe0c6ef040b996a87b33c6cd017a6c4f470f6d34850ce9a0b46e0"
+      },
+      "builds_sha256": {
+        "k5-arm-pgo-one": {
+          "bin/rustc": "be6612a65889d8afad2e0668d4c0c447d7b189e3639f4b9b4ea435f5786c3b19",
+          "lib/libc.so": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
+          "lib/librustc_driver-aa80a0605dcfce9b.so": "8313b13a75df20f92b2cc2b4c1d5ed47260f830671441f49ea942f54926b4f81",
+          "maps/librustc_driver-aa80a0605dcfce9b.so.map": "9bad250abc5dfaf2af34cf59b604fd636ce53b648729db952b36904c169ebfcf",
+          "maps/rustc.map": "ff9aeba90d2da0ca8bfb9ce6184b6bcef4c5fd03a0c062e69379394e0aa1da65"
+        },
+        "k5-arm-pgo-two": {
+          "bin/rustc": "be6612a65889d8afad2e0668d4c0c447d7b189e3639f4b9b4ea435f5786c3b19",
+          "lib/libc.so": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
+          "lib/librustc_driver-aa80a0605dcfce9b.so": "8313b13a75df20f92b2cc2b4c1d5ed47260f830671441f49ea942f54926b4f81",
+          "maps/librustc_driver-aa80a0605dcfce9b.so.map": "9bad250abc5dfaf2af34cf59b604fd636ce53b648729db952b36904c169ebfcf",
+          "maps/rustc.map": "ff9aeba90d2da0ca8bfb9ce6184b6bcef4c5fd03a0c062e69379394e0aa1da65"
+        }
+      }
+    }
   },
   "profile_capture": {
     "reason": "DEV-370(3) replaces the lost ARM64 K5 profile using the original training workload and a fresh instrumented compiler.",
