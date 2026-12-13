@@ -212,8 +212,9 @@ SHA-256, verifies its contents, and stages it with its original archive name
 or its profile name in `target/host-checks/toolchain-port/pinned-build-inputs`.
 The port input host test checks the backup copies against the same receipts.
 
-For a re-link from retained inputs, use `k5-x86_64/seed` or `x2-aarch64/seed`
-under that staging directory for `--seed-std`. ARM64 K5 uses
+For a re-link from retained inputs, use `k5-x86_64/seed` for both x86-64
+sets or `x2-aarch64/seed` for ARM64 X2 under that staging directory for
+`--seed-std`. ARM64 K5 uses
 `k5-aarch64/rust.profdata` for the Rust profile and `k5-aarch64/llvm.profdata`
 for the LLVM profile. Keep the same seed bytes for both builds in a pair.
 
