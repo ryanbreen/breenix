@@ -109,34 +109,26 @@ def stage_k5_compilers():
         userspace(arch, "--rustc", BREENIX_RUSTC_PORT_BUILDS=hosted)
         env.update({
             f"BREENIX_K5_MAC_RUSTC_{suffix}": compiler,
-            f"BREENIX_K5_HOSTED_{suffix}": hosted / "hosted",
             f"BREENIX_K5_SYSROOT_{suffix}": Path(load_stage("k6")[k6]) / "sysroot",
         })
         if arch == "aarch64":
             env["BREENIX_ARM_K5_TWIN"] = cache
             libc = path_input("BREENIX_K5_LINK_LIBC_AARCH64", hosted / "shared-libc/libc.so")
             env["BREENIX_K5_LINK_LIBC_AARCH64"] = pinned(libc, record["hosted_link"]["libc_sha256"])
-        else:
-            env["BREENIX_RUSTC_PORT_BUILDS"] = hosted
     return env
 
 
 def stage_k5():
-    hosted = Path(load_stage("k5-compilers")["BREENIX_RUSTC_PORT_BUILDS"])
-    record = read_json(RECORDS / "k5/x86_64.json")["hosted_link"]
-    key = "BREENIX_K5_LINK_LIBC_X86_64"
-    expected = record["libc_sha256"]
-    retained = hosted / "hosted/lib/libc.so"
-    if os.environ.get(key) or "libc_rebuild" not in record:
-        return {key: pinned(path_input(key, retained), expected)}
-    if retained.is_file() and digest(retained) == expected:
-        return {key: retained}
-    destination = STAGES / "k5-link-libc" / expected
-    libc = destination / "libc.so"
-    if not libc.is_file():
-        userspace("x86_64", "--kd-libc", BREENIX_KD_BUILD_DIR=destination,
-                  BREENIX_KD_REPRODUCIBLE="1")
-    return {key: pinned(libc, expected)}
+    env = {}
+    for arch in ARCHES:
+        key = f"BREENIX_K5_HOSTED_{arch.upper()}"
+        destination = STAGES / f"k5-{arch}"
+        stage = path_input(key, destination)
+        rebuild = read_json(RECORDS / "k5" / f"{arch}-rebuild.json")
+        for relative, sha256 in rebuilt_files(rebuild).items():
+            pinned(stage / relative, sha256)
+        env[key] = retain(stage, destination)
+    return env
 
 
 def stage_kd():
@@ -204,7 +196,8 @@ def stage_cxx():
         record = read_json(RECORDS / "k3" / f"{arch}.json")
         for name, entry in record["archives"].items():
             pinned(directory / "build/lib" / name, entry["sha256"])
-        userspace(arch, "--cxx-runtime", BREENIX_CXX_RUNTIME_BUILDS=builds)
+        userspace(arch, "--cxx-runtime", BREENIX_CXX_RUNTIME_BUILDS=builds,
+                  BREENIX_CXX_RUNTIME_STAGE_LIBS="1")
     return {"BREENIX_CXX_RUNTIME_BUILDS": builds, "BREENIX_CXX_RUNTIME_ROOT": TARGET / "cxx-runtime"}
 
 
@@ -300,22 +293,23 @@ def stage_x1():
     return env
 
 
+def rebuilt_files(rebuild):
+    first, second = rebuild["builds_sha256"].values()
+    driver = rebuild["driver"]
+    expected = {"bin/rustc", "lib/libc.so", f"lib/{driver}",
+                "maps/rustc.map", f"maps/{driver}.map"}
+    if first != second or set(first) != expected:
+        raise ValueError("the two rebuild receipts must agree on all five files")
+    return first
+
+
 def x2_files(arch):
-    if arch == "x86_64":
-        record = read_json(RECORDS / "x2.json")
-        rebuild = read_json(RECORDS / "x2-x86_64-rebuild.json")
-        first, second = rebuild["builds_sha256"].values()
-        driver = rebuild["driver"]
-        expected = {"bin/rustc", "lib/libc.so", f"lib/{driver}",
-                    "maps/rustc.map", f"maps/{driver}.map"}
-        if (first != second or set(first) != expected
-                or first["lib/libc.so"] != record["artifacts"]["libc"]["sha256"]):
-            raise ValueError("the two X2 rebuild receipts must agree and retain the pinned libc")
-        return first
-    record = read_json(RECORDS / "x2-aarch64.json")
-    files = {f"{'bin' if name == 'rustc' else 'lib'}/{info['name']}": info["sha256"]
-             for name, info in record["artifacts"].items()}
-    files.update({f"maps/{name}.map": sha256 for name, sha256 in record["link_maps_sha256"].items()})
+    historical = "x2.json" if arch == "x86_64" else "x2-aarch64.json"
+    record = read_json(RECORDS / historical)
+    rebuild = read_json(RECORDS / f"x2-{arch}-rebuild.json")
+    files = rebuilt_files(rebuild)
+    if files["lib/libc.so"] != record["artifacts"]["libc"]["sha256"]:
+        raise ValueError("the X2 rebuild must retain the pinned libc")
     return files
 
 
@@ -328,9 +322,7 @@ def stage_x2(arch):
     destination = STAGES / f"x2-{arch}"
     stage = path_input(key, destination)
     for relative, sha256 in x2_files(arch).items():
-        path = stage / relative
-        if path.exists() or not relative.startswith("maps/"):
-            pinned(path, sha256)
+        pinned(stage / relative, sha256)
     return {key: retain(stage, destination)}
 
 

@@ -105,27 +105,7 @@
   },
   "hosted_link": {
     "driver": "librustc_driver-2e1bf4637bebadba.so",
-    "libc_sha256": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
-    "libc_rebuild": {
-      "previous_sha256": "d81da46633acbcf0c9ca33e976d9861fa607fc32e5736c042aa7a2b0d6a4fa35",
-      "reason": "DEV-368(2)(b). The original link libc was absent from the archived evidence and backup candidates. The host ELF check accepts reproducible replacement bytes from the E6 KD libc producer.",
-      "source_base": "087d0989d6320669c1efd96c82bcb48fe6b9a18a",
-      "command": [
-        "nice",
-        "-n",
-        "15",
-        "env",
-        "BREENIX_KD_REPRODUCIBLE=1",
-        "userspace/programs/build.sh",
-        "--arch",
-        "x86_64",
-        "--kd-libc"
-      ],
-      "builds_sha256": {
-        "kd-merged-one.1fH3CW": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b",
-        "kd-merged-two.EP7XPz": "c1ca8e3726ac85e74efdfb0bd56f4455606e7b0e9477f5ab36a011aa55d5e59b"
-      }
-    },
+    "libc_sha256": "d81da46633acbcf0c9ca33e976d9861fa607fc32e5736c042aa7a2b0d6a4fa35",
     "maps_sha256": {
       "rustc.map": "ee39b51660690fe050c99d3c872a3f7d002d3d004a427934d71874697e884282",
       "librustc_driver-2e1bf4637bebadba.so.map": "ebf035851e84789e25a620ceb47bd08549efe12cb5eb760715362ea1f689a52d"

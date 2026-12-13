@@ -575,9 +575,11 @@ PY
     for probe in "${probes[@]}"; do
         mv "$scratch/$probe" "$scratch/$probe.map" "$out_dir/"
     done
-    mkdir -p "$out_dir/lib"
-    cp "$runtime_build/lib/libc++.a" "$runtime_build/lib/libc++abi.a" "$libc" "$out_dir/lib/"
-    cp "$builtins" "$out_dir/lib/compiler_builtins.rlib"
+    if [[ "${BREENIX_CXX_RUNTIME_STAGE_LIBS:-0}" == 1 ]]; then
+        mkdir -p "$out_dir/lib"
+        cp "$runtime_build/lib/libc++.a" "$runtime_build/lib/libc++abi.a" "$libc" "$out_dir/lib/"
+        cp "$builtins" "$out_dir/lib/compiler_builtins.rlib"
+    fi
     exit 0
 fi
 

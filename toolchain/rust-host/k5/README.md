@@ -164,15 +164,15 @@ nice -n 15 python3 scripts/rust-host/rebuild_hosted_rustc.py "$link_set" "$arch"
     --out "$build" --fork "$fork" --stage0 "$stage0" --cargo-home "$cargo_home" \
     --cargo-inputs "$fork/.breenix-hosted-inputs" --native-llvm-config "$native_config" \
     --hosted-llvm "$cross_llvm" --llvm-source "$llvm_source" --llvm-bin "$llvm_bin" \
-    --cxx-build "$runtime/build" --seed-std "$seed_std" --kd "$kd" --bunwind "$bunwind"
+    --cxx-build "$runtime/build" --seed-std "$seed_std" --kd "$kd" --bunwind "$bunwind" --jobs 8
 ```
 
 For ARM64 K5, use the [stage-2 profile recipe](../../../docs/plans/toolchain-pgo-20261207.md#build-recipe-and-time).
 Pass `--mode instrumented --profile <raw-directory>` for the instrumented
 build, then `--mode pgo --profile <merged-profile>` for each profile-use
-build. Use `hosted_release.profile_sha256` for the Rust profile and the
-release LLVM archives passed as `--hosted-llvm`. When the receipt records
-`hosted_release.llvm_profile_sha256` separately, use that profile for LLVM.
+build. The [host acceptance record](aarch64-rebuild.json) specifies the Rust
+profile in `hosted_release.profile_sha256` and the profile used to build the
+LLVM archives passed as `--hosted-llvm` in `hosted_release.llvm_profile_sha256`.
 The recipe takes the Mac standard library's libc bindings from the registry
 archive verified against the Rust lockfile, as the release recipe specifies
 for `BREENIX_RELEASE_NATIVE_LIBC`.
@@ -188,9 +188,56 @@ the launcher, driver and libc under `stage/`. The maps use fixed names for the
 private build, LLVM, C++ runtime and seed directories and rustc's temporary
 subdirectory. Compare the five staged files byte for byte before recording any
 replacement pin.
-The [x86-64 X2 acceptance record](../x2-x86_64-rebuild.json) retains the
-replaced pins and the digests from each build. Set `BREENIX_X2_STAGE` to
-either accepted `stage/` directory before running `stage-python-tests`.
+Before `stage-python-tests`, point each variable at the `stage/` directory
+from either of the two builds in its acceptance receipt.
+
+| Set | Host staging variable | Receipt |
+| --- | --- | --- |
+| x86-64 K5 | `BREENIX_K5_HOSTED_X86_64` | [x86_64-rebuild.json](x86_64-rebuild.json) |
+| ARM64 K5 | `BREENIX_K5_HOSTED_AARCH64` | [aarch64-rebuild.json](aarch64-rebuild.json) |
+| x86-64 X2 | `BREENIX_X2_STAGE` | [x2-x86_64-rebuild.json](../x2-x86_64-rebuild.json) |
+| ARM64 X2 | `BREENIX_X2_AARCH64_STAGE` | [x2-aarch64-rebuild.json](../x2-aarch64-rebuild.json) |
+
+K5 host checks read the rebuilt launchers, drivers, link maps and shared libc
+from these directories. Image staging uses the historical K5 and K7 records.
+Keep the historical ELF archives in their original locations.
+
+### DEV-372 host link inputs
+
+For x86-64 K5, use the E6 hosted sysroot archives and the reproduced KD libc
+in `x86_64-rebuild.json`. The receipt names the seven compiler archives missing
+from the historical K5 relink and records the 14-snapshot search result.
+
+For ARM64 X2, use the recorded X2 shared libc, the current ARM64 hosted target
+and an offline stage-0 standard library seed. The historical launcher imports
+`std::rt::lang_start_internal` with a symbol hash that the surviving seed lacks.
+The original seed is missing, and [the E6 transition](https://github.com/ryanbreen/breenix/commit/4b73c68c06a9)
+changed the hosted target's alignment feature and applied the standard library overlay.
+
+To produce that replacement seed, create a private Cargo package named
+`x2-hosted-sysroot` at version `0.0.0` with edition `2021`, an empty `[workspace]`
+and a `src/lib.rs` containing `#![no_std]`. Use the pinned stage-0 Cargo and rustc,
+the private fork's `library/` as `__CARGO_TESTS_ONLY_SRC_ROOT`, and the same
+offline `CARGO_HOME` as the compiler rebuild. Set `CARGO_PROFILE_RELEASE_PANIC=unwind`
+and use these compiler flags in order with unit separators in `CARGO_ENCODED_RUSTFLAGS`.
+
+```text
+-Crelocation-model=pic
+-Cembed-bitcode=yes
+--remap-path-prefix=<seed-package>=/breenix-seed
+--remap-path-prefix=<rust-fork>=/breenix-rust
+--remap-path-prefix=<cargo-home>=/breenix-cargo
+--remap-path-prefix=<stage0>/lib/rustlib/src/rust=/breenix-stage0
+```
+
+```sh
+nice -n 15 "$stage0/bin/cargo" build --manifest-path "$seed/Cargo.toml" \
+    --release --offline --target "$PWD/aarch64-breenix-hosted.json" \
+    --target-dir "$seed" -Zbuild-std=std,panic_unwind -j 8
+```
+
+Use the resulting `aarch64-breenix-hosted/release/deps` for `--seed-std`
+and build the PIC Bunwind archive as above with the ARM64 hosted target.
 
 ### Capture the ARM64 K5 training profile
 
@@ -200,7 +247,7 @@ to build and boot a training guest. Copy the compiler to `$HOME/rust-pgo/bin`
 and its driver and pinned shared libc to `$HOME/rust-pgo/lib`. Verify the
 copied bytes against the instrumented build. Extract `libs/breenish-js`,
 `libs/libimg-encode`, `libs/libimg` and `libs/libpixcheck` from the training
-revision in `aarch64.json` under `$HOME/rust-pgo/src`, keeping their paths.
+revision in `aarch64-rebuild.json` under `$HOME/rust-pgo/src`, keeping their paths.
 
 Run the following in the guest with a fresh Cargo home and profile directory.
 

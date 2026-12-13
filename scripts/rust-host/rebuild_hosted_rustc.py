@@ -302,8 +302,12 @@ def main():
         raise ValueError('the compiler checkout differs from the hosted Rust pin')
     record = json.loads((RECORDS / 'x2.json').read_text())
     if args.link_set == 'k5':
-        selected = json.loads((RECORDS / 'k5' / f'{args.arch}.json').read_text())
-        libc_sha256 = selected['hosted_link']['libc_sha256']
+        if args.arch == 'x86_64':
+            selected = json.loads((RECORDS / 'k5/x86_64-rebuild.json').read_text())
+            libc_sha256 = selected['builds_sha256']['one']['lib/libc.so']
+        else:
+            selected = json.loads((RECORDS / 'k5/aarch64.json').read_text())
+            libc_sha256 = selected['hosted_link']['libc_sha256']
     else:
         selected = record if args.arch == 'x86_64' else json.loads((RECORDS / 'x2-aarch64.json').read_text())
         libc_sha256 = selected['artifacts']['libc']['sha256']
