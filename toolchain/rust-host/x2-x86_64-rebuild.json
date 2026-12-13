@@ -1,5 +1,5 @@
 {
-  "reason": "DEV-368(2)(b) and DEV-370(3) replace the lost R108 launcher, driver and maps. The review rebuilds remap build paths and reproduce the full set with the original shared libc.",
+  "reason": "DEV-376(2)(c). The x86-64 X2 driver and driver map shared the old K5 seed. The input lived only in T1d's worktree. Two clean builds against the replacement K5 seed agree on all five files and retain the pinned X2 shared libc.",
   "command": [
     "nice",
     "-n",
@@ -8,12 +8,38 @@
     "scripts/rust-host/rebuild_hosted_rustc.py",
     "x2",
     "x86_64",
+    "--out",
+    "<fresh-output>",
+    "--fork",
+    "<rust-fork>",
+    "--stage0",
+    "<stage0>",
+    "--cargo-home",
+    "<cargo-home>",
+    "--cargo-inputs",
+    "<rust-fork>/.breenix-hosted-inputs",
+    "--native-llvm-config",
+    "<native-llvm>/bin/llvm-config",
+    "--hosted-llvm",
+    "<cross-llvm>/build",
+    "--llvm-source",
+    "<llvm-project>/llvm",
+    "--llvm-bin",
+    "<llvm-20>/bin",
+    "--cxx-build",
+    "<pic-cxx>/build",
+    "--seed-std",
+    "<seed-stdlib-dir>",
+    "--kd",
+    "<kd>",
+    "--bunwind",
+    "<pic-bunwind>/libbunwind.a",
     "--jobs",
     "8"
   ],
   "source_base": "9a5d3c9801fdb13967e55aeb6b819b108311c4a7",
   "driver": "librustc_driver-5457539376d4b61a.so",
-  "driver_bytes": 262526168,
+  "driver_bytes": 262523168,
   "previous_sha256": {
     "bin/rustc": "727bce3feb9d1543bc7b22776ad348ee5041a2004b72a4d24b6e7a5ecdd5ac79",
     "lib/librustc_driver-2e1bf4637bebadba.so": "5c171c8849da5e892c4ca5ff7f5f3720ef4056c4e0782f1e1e5a21023d83a578",
@@ -21,23 +47,23 @@
     "maps/rustc.map": "bb93b5debc6378c257cf55ce04d96a6ec267b46e685c52c4a908249bb1bd57c5"
   },
   "logs_sha256": {
-    "remapped-x2-x86_64-one": "f7cf0151c0943feb8744c65191385979111212325f428ce66804a3bdbda9bf02",
-    "remapped-x2-x86_64-two": "657a37d8bf5d452d42fa2c1937abe54e60febb671fd0a6791ab725b381333dab"
+    "one": "e539d27eb29c27fff25983783e28c2b53eaea8aafc13522281b220a91e4f6a83",
+    "two": "eb7bcee90d8055bda71fb494a6564c9fc7e7c795ab5394261cda3b20d26f3bc2"
   },
   "builds_sha256": {
-    "remapped-x2-x86_64-one": {
-      "bin/rustc": "7a822e90a2aad893dec94ed7036c320661572a7b9caf20c7fcb18a7a752232a6",
+    "one": {
+      "bin/rustc": "135be793da324996e01d4004f4fb3f5e70cfa53f6d416181290848aeaaabab37",
       "lib/libc.so": "901053448643754db4c834d3af23f4759337c12483359d5d39bc90d3bbd86992",
-      "lib/librustc_driver-5457539376d4b61a.so": "e85a312681e4a94093f8ff419d5d6821de36e0689d3c13a0a00caa9a032a13b3",
-      "maps/librustc_driver-5457539376d4b61a.so.map": "fb9de247afbd9959d01aff8a78522aff400c35bf581a851afb9c7082c7975bbc",
-      "maps/rustc.map": "1f24ef0551940e69e17950e15f0eb31522b3067c3973646a91500e2b3a048320"
+      "lib/librustc_driver-5457539376d4b61a.so": "f97ebe98757bb3ff19e14a183b7e6f28a56e1b0c89915c4eacbf4e7036667bfe",
+      "maps/librustc_driver-5457539376d4b61a.so.map": "93a7bc7f11cf761b97cd440121750654afc09defd3dec847b024b2271c0f396c",
+      "maps/rustc.map": "23c0c2e025cee039d9cb05fdcdf8419a1cf4cab5d8a38c55cb9958051ac38d00"
     },
-    "remapped-x2-x86_64-two": {
-      "bin/rustc": "7a822e90a2aad893dec94ed7036c320661572a7b9caf20c7fcb18a7a752232a6",
+    "two": {
+      "bin/rustc": "135be793da324996e01d4004f4fb3f5e70cfa53f6d416181290848aeaaabab37",
       "lib/libc.so": "901053448643754db4c834d3af23f4759337c12483359d5d39bc90d3bbd86992",
-      "lib/librustc_driver-5457539376d4b61a.so": "e85a312681e4a94093f8ff419d5d6821de36e0689d3c13a0a00caa9a032a13b3",
-      "maps/librustc_driver-5457539376d4b61a.so.map": "fb9de247afbd9959d01aff8a78522aff400c35bf581a851afb9c7082c7975bbc",
-      "maps/rustc.map": "1f24ef0551940e69e17950e15f0eb31522b3067c3973646a91500e2b3a048320"
+      "lib/librustc_driver-5457539376d4b61a.so": "f97ebe98757bb3ff19e14a183b7e6f28a56e1b0c89915c4eacbf4e7036667bfe",
+      "maps/librustc_driver-5457539376d4b61a.so.map": "93a7bc7f11cf761b97cd440121750654afc09defd3dec847b024b2271c0f396c",
+      "maps/rustc.map": "23c0c2e025cee039d9cb05fdcdf8419a1cf4cab5d8a38c55cb9958051ac38d00"
     }
   },
   "superseded_same_root_sha256": {
@@ -46,5 +72,14 @@
     "lib/librustc_driver-9f507f3e1f872cd2.so": "e5bddeec3062835a4abaffaa2eabf6147e7d734bba988d09c20598041aca2254",
     "maps/librustc_driver-9f507f3e1f872cd2.so.map": "eef1f7d2a94a2d3c8b3c719aa22d5394cd6315631b13e6f6244565889d70b4a3",
     "maps/rustc.map": "98f9ff805693cbc2ac37b7f153c138f5e104f5e33ac441c379b2954c5550b6d0"
+  },
+  "recipe_commit": "bda42fdf4bba3f43c9b355c47055310d5c89630e",
+  "seed_record": "toolchain/rust-host/k5/x86_64-rebuild.json",
+  "previous_link_set_sha256": {
+    "bin/rustc": "7a822e90a2aad893dec94ed7036c320661572a7b9caf20c7fcb18a7a752232a6",
+    "lib/libc.so": "901053448643754db4c834d3af23f4759337c12483359d5d39bc90d3bbd86992",
+    "lib/librustc_driver-5457539376d4b61a.so": "e85a312681e4a94093f8ff419d5d6821de36e0689d3c13a0a00caa9a032a13b3",
+    "maps/librustc_driver-5457539376d4b61a.so.map": "fb9de247afbd9959d01aff8a78522aff400c35bf581a851afb9c7082c7975bbc",
+    "maps/rustc.map": "1f24ef0551940e69e17950e15f0eb31522b3067c3973646a91500e2b3a048320"
   }
 }
