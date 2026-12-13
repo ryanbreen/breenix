@@ -36,13 +36,14 @@ class CandidateComparisonTest(unittest.TestCase):
             self.assertEqual(compare(reference, reference, prefix),
                              dict(identical=True, differing_pixels=0, regions=[]))
 
-            # The smaller mode folds the 96x96 image into pages at scale one.
-            full = Image.new('RGB', (96, 96), (20, 30, 40))
-            full.putpixel((64, 64), (60, 70, 80))
-            page = api['project_intent_page'](full, (80, 80), 3, [])
+            # The last page has three source tiles and an empty fourth slot.
+            full = Image.new('RGB', (96, 160), (20, 30, 40))
+            full.putpixel((64, 128), (60, 70, 80))
+            page = api['project_intent_page'](full, (80, 80), 4, [])
             self.assertEqual(page.size, (80, 80))
-            self.assertEqual(page.getpixel((24, 24)), (60, 70, 80))
-            self.assertEqual(page.getpixel((22, 22)), (255, 255, 255))
+            self.assertEqual(page.getpixel((8, 40)), (60, 70, 80))
+            self.assertEqual(page.getpixel((40, 40)), (12, 19, 31))
+            self.assertEqual(page.getpixel((6, 6)), (255, 255, 255))
             self.assertEqual(page.getpixel((0, 0)), (90, 90, 90))
 
 

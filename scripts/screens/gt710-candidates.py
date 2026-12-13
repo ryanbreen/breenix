@@ -138,7 +138,8 @@ def project_intent_page(reference, mode, number, cells):
             if (x // 16 + y // 16) % 2:
                 draw.rectangle((x, y, x + 15, y + 15), fill=(122, 122, 122))
     left, top, right, bottom = page['border']
-    draw.rectangle((left, top, right - 1, bottom - 1), outline=(255, 255, 255), width=2)
+    draw.rectangle((left, top, right - 1, bottom - 1), fill=(12, 19, 31),
+                   outline=(255, 255, 255), width=2)
     for (x, y, _, _), (sx, sy, width, height) in page['tiles']:
         image.paste(reference.crop((sx, sy, sx + width, sy + height)), (x, y))
     return image
