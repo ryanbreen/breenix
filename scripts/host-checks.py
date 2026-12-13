@@ -225,9 +225,40 @@ HOST_TEST_TOOL_USERS = {
 }
 
 TOOLCHAIN_DRIVER = "toolchain/tests/host-check.py"
+PORT_INPUTS = {
+    "tests/boot_interactive_qmp_test.py": ("images",),
+    "tests/cargo_image_stage_test.py": ("images", "k7"),
+    "tests/cargo_port_test.py": ("k7", "x1"),
+    "tests/cargo_suite_test.py": ("k5", "k7-twins"),
+    "tests/cxx_runtime_test.py": ("cxx",),
+    "tests/k6_link_record_test.py": ("k6",),
+    "tests/llvm_port_test.py": ("llvm",),
+    "tests/rust_link_image_stage_test.py": ("k6",),
+    "tests/rust_link_suite_test.py": ("k6", "images"),
+    "tests/rustc_port_test.py": ("k5", "kd", "cxx", "llvm", "x2"),
+}
+PORT_STAGE_DEPS = {
+    "fork": (),
+    "k6": (),
+    "k5": ("k6",),
+    "kd": ("fork",),
+    "images": ("kd", "k5"),
+    "cxx": ("fork",),
+    "llvm": ("cxx",),
+    "k7": (),
+    "k7-twins": ("k6",),
+    "x1": ("kd",),
+    "x2": (),
+}
+
+
+def port_stage_id(name):
+    return f"python-tests:stage-{name}"
+
+
 TOOLCHAIN_INPUT_CHECKS = {
     "tests/bld_allocation_budget.py", "tests/e6_abi_test.py", "tests/e6_runtime_test.py",
-    "tests/cargo_port_test.py", "tests/cxx_runtime_probe_test.py", "tests/rust_host_probe_test.py",
+    "tests/cxx_runtime_probe_test.py", "tests/rust_host_probe_test.py",
     "tests/libc_host_test.py", "tests/rust_host_libc_abi_test.py", "tests/rust_host_link_test.py",
     "tests/toolchain_bundle_test.py", "tests/toolchain_sysroot_test.py",
     "tests/toolchain_cc_corpus_test.py", "tests/toolchain_suite_linker_test.py",
@@ -324,9 +355,18 @@ def python_kind(path):
 def python_check(root, group, path, timeout=900):
     rel = path.relative_to(root).as_posix()
     kind = python_kind(path)
+    if rel in PORT_INPUTS:
+        stages = PORT_INPUTS[rel]
+        argv = ["python3", TOOLCHAIN_DRIVER, "port-check", rel, *stages]
+        if kind == "unittest":
+            argv.append("--unittest")
+        return Check(id=f"{group}:{rel}", group=group, argv=argv,
+                     timeout=timeout, lock="cargo:toolchain", after=[port_stage_id(s) for s in stages],
+                     note="toolchain port fixture inputs")
     if rel in TOOLCHAIN_INPUT_CHECKS:
+        after = [port_stage_id("cxx")] if rel == "tests/cxx_runtime_probe_test.py" else []
         return Check(id=f"{group}:{rel}", group=group, argv=["python3", TOOLCHAIN_DRIVER, rel],
-                     timeout=timeout, lock="cargo:toolchain", note="toolchain input driver")
+                     timeout=timeout, lock="cargo:toolchain", after=after, note="toolchain input driver")
     if kind == "unittest":
         argv = ["python3", "-m", "unittest", rel]
     elif kind == "pytest":
@@ -460,6 +500,13 @@ def discover(root=ROOT):
                         note="the retired launchers, xtask, breenix-runs and sha512-crypt"))
 
     # python
+    stage_budgets = {"cxx": 4000, "llvm": 26000}
+    for stage, deps in PORT_STAGE_DEPS.items():
+        checks.append(Check(id=port_stage_id(stage), group="python-tests",
+                            argv=["python3", TOOLCHAIN_DRIVER, "port-stage", stage],
+                            timeout=stage_budgets.get(stage, 1800), lock="cargo:toolchain", counted=False,
+                            after=[port_stage_id(dep) for dep in deps],
+                            note="stages toolchain port fixture inputs"))
     tests_py = [p for p in sorted((root / "tests").glob("*.py"))]
     checks += _python_group(root, "python-tests", tests_py, exclusions)
     scripts_py = sorted({*_walk(root, "scripts", "test_*.py"), *_walk(root, "scripts", "*_test.py")})

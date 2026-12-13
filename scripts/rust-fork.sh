@@ -108,6 +108,12 @@ try:
             snapshot(source, hosted_checkout(destination), hosted)
         sys.exit(0)
     if command == 'sync':
+        args = sys.argv[3:]
+        with_llvm = '--with-llvm' in args
+        if with_llvm:
+            args.remove('--with-llvm')
+        if args and (len(args) != 2 or args[0] != '--branch'):
+            raise RuntimeError('usage: rust-fork.sh sync [--with-llvm] [--branch rust-std/<lane>]')
         # Resolve a pre-existing shared link before replacing it. Never change its target.
         source = os.environ.get('BREENIX_RUST_FORK_SOURCE')
         if source is None and checkout.exists():
@@ -127,9 +133,6 @@ try:
         if checkout.is_symlink():
             checkout.unlink()
         if not checkout.exists():
-            args = sys.argv[3:]
-            if args and (len(args) != 2 or args[0] != '--branch'):
-                raise RuntimeError('usage: rust-fork.sh sync [--branch rust-std/<lane>]')
             branch = ['-b', args[1]] if args else ['--detach']
             run(source, 'worktree', 'add', '--no-checkout', *branch, str(checkout), pin['commit'])
             run(checkout, 'sparse-checkout', 'set', 'library')
@@ -140,6 +143,13 @@ try:
             if git(checkout, 'rev-parse', 'HEAD') != pin['commit']:
                 run(checkout, 'checkout', '--detach', pin['commit'])
         modules = [row.split('\t', 1)[1] for row in git(checkout, 'ls-tree', '-r', 'HEAD', 'library').splitlines() if row.startswith('160000 ')]
+        if with_llvm:
+            sparse = subprocess.run(['git', '-C', str(checkout), 'config', '--bool', 'core.sparseCheckout'],
+                                    capture_output=True, text=True)
+            if sparse.stdout.strip() == 'true':
+                # A gitlink is not a directory until the submodule is populated.
+                run(checkout, 'sparse-checkout', 'add', '--skip-checks', 'compiler', 'src/llvm-project')
+            modules.append('src/llvm-project')
         if modules:
             run(checkout, 'submodule', 'update', '--init', '--depth', '1', *modules)
         if hosted:

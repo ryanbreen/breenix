@@ -70,6 +70,35 @@ The ARM64 hosted executable uses the same interpreter and shared libc
 contract and links bunwind. [`aarch64.json`](aarch64.json) records its
 twin, hosted sysroot, artifact digests and ELF inventory.
 
+## Host check inputs
+
+Run `nice -n 15 python3 scripts/host-checks.py run --group python-tests --jobs 8`.
+The group stages the Rust fork and its pinned LLVM gitlink with
+`scripts/rust-fork.sh sync --with-llvm`. The K6 verifier checks the retained
+links and twin sysroots against the K5 and K6 records. The userspace builder
+stages the hosted compilers, loader, C++ and LLVM links, and image runners.
+The toolchain host driver checks the two K7 Cargo binaries, libc files and
+link maps against the K7 records before exposing them to the tests.
+
+Supply retained build locations through the following environment variables.
+The stage uses the default E25 cache and local toolchain layouts when the
+locations match those documented in the K5, K6 and rig guides.
+
+| Inputs | Location overrides |
+| --- | --- |
+| K3 and K4 build directories | `BREENIX_CXX_RUNTIME_BUILDS`, `BREENIX_LLVM_PORT_BUILDS` |
+| K5 hosted compiler, twin and historical link libc | `BREENIX_K5_BUILD_*`, `BREENIX_K5_TWIN_*`, `BREENIX_K5_LINK_LIBC_*` |
+| K6 capture | `BREENIX_K6_FIXTURE`, `BREENIX_K6_AARCH64_FIXTURE` |
+| K7 guest stage and original link maps | `BREENIX_K7_STAGE`, `BREENIX_K7_MAP_*` |
+| K7 Mac Cargo, native rlibs, Cargo checkout and offline registry | `BREENIX_K7_MAC_CARGO_*`, `BREENIX_K7_MAC_STDLIB_*`, `BREENIX_K7_CARGO_SOURCE`, `BREENIX_K7_CARGO_HOME` |
+| X1 Cargo messages, retained target build directory and hosted sysroot | `BREENIX_X1_CARGO_MESSAGES_*`, `BREENIX_X1_BUILD_*`, `BREENIX_X1_SYSROOT_*` |
+| X2 original link sets | `BREENIX_X2_STAGE`, `BREENIX_X2_AARCH64_STAGE` |
+
+Replace `*` with `X86_64` or `AARCH64`. An X1 build directory ends in
+`<arch>-breenix-hosted`. The test resolves archive paths relative to that
+directory and checks the bytes against the committed X1 inventory. A
+single-check run can use `--with-deps` to run its staging commands.
+
 ## X1 archive probe
 
 Use an APFS clone of the K5 twin build directory. Keep the pinned fork, Cargo

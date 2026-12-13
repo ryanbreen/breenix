@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 import unittest
 
-from host_check_inputs import require_env, require_paths
+from host_check_inputs import arch_input, require_env, require_paths
 from unittest import mock
 from pathlib import Path
 
@@ -30,6 +30,7 @@ ERRNO_PATCH = RECORDS.parent / 'k5/patches/errno-0.3.12-breenix.patch'
 
 sys.path.insert(0, str(ROOT / "scripts/rust-host"))
 from rustc_port import guest_environment
+import hosted_libc_abi
 import e6_toolchain
 
 
@@ -80,10 +81,13 @@ class RustcPort(unittest.TestCase):
                      'opterr', 'optopt', 'atexit', '__cxa_atexit', 'getauxval',
                      '__errno_location', '__breenix_libc_init'):
             self.assertEqual(owners(name), ['libc.so'], name)
-        for name in ('AUXV', 'PROCESS', 'RUNTIME_READY', 'EARLY_ERRNO', 'TLS_IMAGE',
+        for name in ('AUXV', 'RUNTIME_READY', 'EARLY_ERRNO', 'TLS_IMAGE',
                      'STACK_CACHE', 'INPUT', 'OUTPUT', 'ERROR', 'AT_EXIT', 'AT_QUICK_EXIT'):
             self.assertEqual(owners(r'_ZN1c.*' + str(len(name)) + name +
                                     r'17h[0-9a-f]+E(?:\..*)?'), ['libc.so'], name)
+        for module in ('7pthread', '6stdlib11alloc_cache'):
+            self.assertEqual(owners(r'_ZN1c' + module + r'7PROCESS17h[0-9a-f]+E(?:\..*)?'),
+                             ['libc.so'], module)
         self.assertRegex(readelf(dso_handle, '--symbols'),
                          r'OBJECT\s+GLOBAL\s+HIDDEN\s+\d+\s+__dso_handle\b')
 
@@ -108,8 +112,11 @@ class RustcPort(unittest.TestCase):
         self.assertEqual(visible_definitions(libc, '--dyn-syms'), expected)
 
         pin = json.loads((RECORDS.parent / 'hosted-libc-aarch64.json').read_text())
+        reference = Path(arch_input('BREENIX_K5_LINK_LIBC', 'aarch64', libc))
+        require_paths(self, reference)
         self.assertEqual(pin['sha256'], {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-                                        for path in (libc, crt, dso_handle)})
+                                        for path in (reference, crt, dso_handle)})
+        hosted_libc_abi.check(llvm, reference, libc)
 
     def test_arm_k5_pinned_inputs(self):
         fork = ROOT / 'rust-fork'
@@ -150,7 +157,7 @@ class RustcPort(unittest.TestCase):
 
     def test_guest_target_loads_twin_sysroot(self):
         cache = Path.home() / 'Library/Caches/breenix-e25/k5/twin'
-        mac_rustc = Path(os.environ.get('BREENIX_K5_MAC_RUSTC', cache / 'mac/bin/rustc'))
+        mac_rustc = Path(arch_input('BREENIX_K5_MAC_RUSTC', 'x86_64', cache / 'mac/bin/rustc'))
         capture = Path(os.environ.get('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture('x86_64')))
         sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', capture / 'sysroot'))
         expected = e6_toolchain.sysroot_pins(e6_toolchain.load('x86_64'), 'x86_64')
@@ -197,7 +204,7 @@ class RustcPort(unittest.TestCase):
         self.assertEqual(len(drivers), 1, drivers)
         driver, = drivers
         cache = Path(os.environ.get('BREENIX_RUSTC_PORT_BUILDS', ROOT / 'build/rustc-port'))
-        libc = cache / 'hosted/lib/libc.so'
+        libc = Path(arch_input('BREENIX_K5_LINK_LIBC', 'x86_64', cache / 'hosted/lib/libc.so'))
 
         def readelf(elf, *args):
             return subprocess.check_output([llvm / 'llvm-readelf', *args, elf],
@@ -263,8 +270,8 @@ class RustcPort(unittest.TestCase):
 
     def test_twin_rlibs_match_twin_compiler(self):
         cache = Path.home() / 'Library/Caches/breenix-e25/k5/twin'
-        mac_rustc = Path(os.environ.get('BREENIX_K5_MAC_RUSTC', cache / 'mac/bin/rustc'))
-        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        mac_rustc = Path(arch_input('BREENIX_K5_MAC_RUSTC', 'x86_64', cache / 'mac/bin/rustc'))
+        sysroot = Path(arch_input('BREENIX_K5_SYSROOT', 'x86_64', cache / 'sysroot'))
         require_paths(self, mac_rustc, sysroot)
         verbose = subprocess.check_output([mac_rustc, '-vV'], text=True, timeout=5,
                                           env=guest_environment(ROOT))
@@ -295,7 +302,7 @@ class RustcPort(unittest.TestCase):
                              rf"\(([0-9a-f]{{7,40}}) {re.escape(version['commit-date'])}\)", banner)
         self.assertIsNotNone(match, banner)
         self.assertTrue(commit.startswith(match[1]))
-        hosted = Path(os.environ.get('BREENIX_K5_HOSTED', cache / 'hosted'))
+        hosted = Path(arch_input('BREENIX_K5_HOSTED', 'x86_64', cache / 'hosted'))
         driver, = (hosted / 'lib').glob('librustc_driver-*.so')
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
         headers = subprocess.check_output(
@@ -325,8 +332,8 @@ class RustcPort(unittest.TestCase):
         drivers = list(stage.glob('librustc_driver-*.so'))
         self.assertEqual(len(drivers), 1, drivers)
         driver, = drivers
-        libc = Path(os.environ.get('BREENIX_KD_BUILD_DIR',
-                                   ROOT / 'userspace/programs/target/kd/aarch64')) / 'libc.so'
+        kd = Path(os.environ.get('BREENIX_KD_BUILD_DIR', ROOT / 'userspace/programs/target/kd/aarch64'))
+        libc = Path(arch_input('BREENIX_K5_LINK_LIBC', 'aarch64', kd / 'libc.so'))
 
         def readelf(elf, *args):
             return subprocess.check_output([llvm / 'llvm-readelf', *args, elf],
@@ -392,8 +399,9 @@ class RustcPort(unittest.TestCase):
 
     def test_aarch64_twin_rlibs_match_twin_compiler(self):
         cache = Path.home() / 'Library/Caches/breenix-e25/ak5'
-        mac_rustc = Path(os.environ.get('BREENIX_K5_MAC_RUSTC', cache / 'build/aarch64-apple-darwin/stage1/bin/rustc'))
-        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        mac_rustc = Path(arch_input('BREENIX_K5_MAC_RUSTC', 'aarch64',
+                                   cache / 'build/aarch64-apple-darwin/stage1/bin/rustc'))
+        sysroot = Path(arch_input('BREENIX_K5_SYSROOT', 'aarch64', cache / 'sysroot'))
         require_paths(self, mac_rustc, sysroot)
         verbose = subprocess.check_output([mac_rustc, '-vV'], text=True, timeout=5,
                                           env=guest_environment(ROOT))
@@ -424,7 +432,7 @@ class RustcPort(unittest.TestCase):
                              rf"\(([0-9a-f]{{7,40}}) {re.escape(version['commit-date'])}\)", banner)
         self.assertIsNotNone(match, banner)
         self.assertTrue(commit.startswith(match[1]))
-        hosted = Path(os.environ.get('BREENIX_K5_HOSTED', cache / 'hosted'))
+        hosted = Path(arch_input('BREENIX_K5_HOSTED', 'aarch64', cache / 'hosted'))
         driver, = (hosted / 'lib').glob('librustc_driver-*.so')
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
         headers = subprocess.check_output(

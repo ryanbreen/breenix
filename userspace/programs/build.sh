@@ -565,6 +565,9 @@ PY
     for probe in "${probes[@]}"; do
         mv "$scratch/$probe" "$scratch/$probe.map" "$out_dir/"
     done
+    mkdir -p "$out_dir/lib"
+    cp "$runtime_build/lib/libc++.a" "$runtime_build/lib/libc++abi.a" "$libc" "$out_dir/lib/"
+    cp "$builtins" "$out_dir/lib/compiler_builtins.rlib"
     exit 0
 fi
 

@@ -507,6 +507,14 @@ class Arm64InputTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_python_group_stages_the_k6_capture_before_consumers(self):
+        checks, _ = hc.discover(hc.ROOT)
+        group = {check.id: check for check in hc.select(checks, groups=["python-tests"])}
+        stage = "python-tests:stage-k6"
+        self.assertIn(stage, set(group))
+        for name in ("k6_link_record_test", "rust_link_image_stage_test", "rust_link_suite_test"):
+            self.assertIn(stage, group[f"python-tests:tests/{name}.py"].after)
+
     def test_a_feature_a_script_builds_needs_a_profile(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
