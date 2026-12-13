@@ -51,8 +51,10 @@ Use the Cargo binaries in the target-specific release directories under
 bootstrap's `stage0-tools` directory. Stage the hosted result under
 `bin/cargo` and the shared libc under
 `lib/libc.so` beside the linker's `maps/cargo.map`. Point
-`BREENIX_K7_STAGE` to the x86 stage directory for the host checks, with
-the corresponding ARM files under its `aarch64/` subdirectory.
+the host checks at `~/Library/Caches/breenix-e25/host-checks/k7-stage` by
+copying the x86-64 set into that directory and the ARM64 set into its
+`aarch64/` subdirectory. Compare the six files against the two K7 receipts
+before retaining them there.
 
 ```sh
 python3 -m unittest \
@@ -85,28 +87,31 @@ and syncs the Rust fork and its pinned LLVM gitlink. It checks
 the retained compiler inputs, runs the C++ and LLVM producers in sequence when
 their builds are missing, and links the image fixtures. It also produces the
 E6 sysroots and runtimes, both toolchain bundles, the KD archive, the hosted
-link probes, and the Mac self-host receipts. The Python group verifies the
+link probes, the ARM64 libc BusyBox fixture and the Mac self-host receipts.
+The BusyBox fixture uses `scripts/build-libc-busybox.sh --arch aarch64`
+with the ARM64 libc archive. The Python group verifies the
 fork and reads the staging manifests for the current commit. Missing
 manifests fail and name the staging command.
 
-Supply retained build locations to the staging command through the following
-environment variables. K3 through K7 also use the E25 cache and local
-toolchain layouts documented in the K5, K6 and rig guides. The command
-publishes the selected K7 Mac inputs under
-`target/host-checks/toolchain-port/k7-mac/<arch>`, the X1 inputs under
-`x1-<arch>` and `x1-cargo`, and the X2 link sets under `x2-<arch>`. These
-paths share the staging root and can be reused by later staging runs.
+Keep the pinned host inputs under `~/Library/Caches/breenix-e25/host-checks`.
+Staging verifies the retained bytes and publishes worktree links under
+`target/host-checks/toolchain-port`. K3 through K6 also use the E25 cache
+and local toolchain layouts documented in the K5, K6 and rig guides.
+The environment variables below select alternate inputs that must match
+the same committed pins.
 
-| Inputs | Location overrides |
-| --- | --- |
-| K3 and K4 build directories | `BREENIX_CXX_RUNTIME_BUILDS`, `BREENIX_LLVM_PORT_BUILDS` |
-| K5 hosted compiler, twin and historical link libc | `BREENIX_K5_BUILD_*`, `BREENIX_K5_TWIN_*`, `BREENIX_K5_LINK_LIBC_*` |
-| K6 capture | `BREENIX_K6_FIXTURE`, `BREENIX_K6_AARCH64_FIXTURE` |
-| K7 guest stage and original link maps | `BREENIX_K7_STAGE`, `BREENIX_K7_MAP_*` |
-| K7 Mac Cargo, native rlibs, Cargo checkout and offline registry | `BREENIX_K7_MAC_CARGO_*`, `BREENIX_K7_MAC_STDLIB_*`, `BREENIX_K7_CARGO_SOURCE`, `BREENIX_K7_CARGO_HOME` |
-| X1 Cargo messages, retained target build directory and hosted sysroot | `BREENIX_X1_CARGO_MESSAGES_*`, `BREENIX_X1_BUILD_*`, `BREENIX_X1_SYSROOT_*` |
-| X2 original link sets | `BREENIX_X2_STAGE`, `BREENIX_X2_AARCH64_STAGE` |
-| Retained Mac self-host work directory | `BREENIX_SELFHOST_WORK` |
+| Inputs | Host-check cache layout | Location overrides |
+| --- | --- | --- |
+| K3 and K4 build directories | See the K3 and K4 records | `BREENIX_CXX_RUNTIME_BUILDS`, `BREENIX_LLVM_PORT_BUILDS` |
+| K5 host acceptance sets | `k5-<arch>` | `BREENIX_K5_HOSTED_*` |
+| K5 compiler, twin and historical link libc | See the K5 guide | `BREENIX_K5_BUILD_*`, `BREENIX_K5_TWIN_*`, `BREENIX_K5_LINK_LIBC_*` |
+| K6 capture | See the K6 guide | `BREENIX_K6_FIXTURE`, `BREENIX_K6_AARCH64_FIXTURE` |
+| K7 guest stage and original link maps | `k7-stage` | `BREENIX_K7_STAGE`, `BREENIX_K7_MAP_*` |
+| K7 Mac Cargo and native rlibs | `k7-mac/<arch>/bin/cargo` and `k7-mac/<arch>/lib/rustlib/<mac-target>/lib` | `BREENIX_K7_MAC_CARGO_*`, `BREENIX_K7_MAC_STDLIB_*` |
+| K7 Cargo checkout and offline registry | `x1-cargo/cargo` and `x1-cargo/cargo-home` | `BREENIX_K7_CARGO_SOURCE`, `BREENIX_K7_CARGO_HOME` |
+| X1 Cargo messages, retained target build directory and hosted sysroot | `x1-<arch>/cargo.jsonl` and `x1-<arch>/<arch>-breenix-hosted`. Sysroot from K6. | `BREENIX_X1_CARGO_MESSAGES_*`, `BREENIX_X1_BUILD_*`, `BREENIX_X1_SYSROOT_*` |
+| X2 host acceptance sets | `x2-<arch>` | `BREENIX_X2_STAGE`, `BREENIX_X2_AARCH64_STAGE` |
+| Retained Mac self-host work directory | Built by staging | `BREENIX_SELFHOST_WORK` |
 
 Replace `*` with `X86_64` or `AARCH64`. For K7, supply the Mac
 `stage1-std/<mac-target>/release/deps` directory containing the rlibs.

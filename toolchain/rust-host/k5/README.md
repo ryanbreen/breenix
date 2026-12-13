@@ -186,17 +186,18 @@ sources and Breenix sources for the hosted crates and native proc macros.
 It saves both link maps and
 the launcher, driver and libc under `stage/`. The maps use fixed names for the
 private build, LLVM, C++ runtime and seed directories and rustc's temporary
-subdirectory. Compare the five staged files byte for byte before recording any
-replacement pin.
-Before `stage-python-tests`, point each variable at the `stage/` directory
-from either of the two builds in its acceptance receipt.
+subdirectory. For a build against the committed acceptance receipts, add
+`--publish` to the compiler rebuild command. It verifies the five staged
+files against both recorded builds and copies a matching set to
+`~/Library/Caches/breenix-e25/host-checks`. A build with a different SHA-256
+stays in its scratch directory with `digests.json` for diagnosis.
 
-| Set | Host staging variable | Receipt |
-| --- | --- | --- |
-| x86-64 K5 | `BREENIX_K5_HOSTED_X86_64` | [x86_64-rebuild.json](x86_64-rebuild.json) |
-| ARM64 K5 | `BREENIX_K5_HOSTED_AARCH64` | [aarch64-rebuild.json](aarch64-rebuild.json) |
-| x86-64 X2 | `BREENIX_X2_STAGE` | [x2-x86_64-rebuild.json](../x2-x86_64-rebuild.json) |
-| ARM64 X2 | `BREENIX_X2_AARCH64_STAGE` | [x2-aarch64-rebuild.json](../x2-aarch64-rebuild.json) |
+| Set | Cache directory | Host staging override | Receipt |
+| --- | --- | --- | --- |
+| x86-64 K5 | `k5-x86_64` | `BREENIX_K5_HOSTED_X86_64` | [x86_64-rebuild.json](x86_64-rebuild.json) |
+| ARM64 K5 | `k5-aarch64` | `BREENIX_K5_HOSTED_AARCH64` | [aarch64-rebuild.json](aarch64-rebuild.json) |
+| x86-64 X2 | `x2-x86_64` | `BREENIX_X2_STAGE` | [x2-x86_64-rebuild.json](../x2-x86_64-rebuild.json) |
+| ARM64 X2 | `x2-aarch64` | `BREENIX_X2_AARCH64_STAGE` | [x2-aarch64-rebuild.json](../x2-aarch64-rebuild.json) |
 
 K5 host checks read the rebuilt launchers, drivers, link maps and shared libc
 from these directories. Image staging uses the historical K5 and K7 records.
