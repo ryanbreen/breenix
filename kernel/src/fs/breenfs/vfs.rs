@@ -420,6 +420,10 @@ pub mod measurement {
         let state = fs.inner.state.lock();
         (state.write_join.capacity(), state.files.journal.as_ref().map_or(0, |journal| journal.bytes.capacity()))
     }
+    /// The shells and spares the open transaction's edit pool keeps.
+    pub fn edit_pool_kept<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> usize {
+        fs.inner.state.lock().files.files.pool_kept()
+    }
     /// The NodeState entries the mount keeps, and the spare chunks its map
     /// keeps for later inserts.
     pub fn node_states<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> (usize, usize) {
@@ -11473,6 +11477,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             if let Some(journal) = state.files.journal.as_mut().filter(|journal| journal.bytes.is_empty()) {
                 journal.bytes = Vec::new();
             }
+            // Between operations the open transaction's edit pool keeps the
+            // shells and spares its last plans sized (DEV-359(3)(c)).
+            state.files.files.release_idle_pool();
         }
         drop(reached);
         self.inner.decoded.clear();

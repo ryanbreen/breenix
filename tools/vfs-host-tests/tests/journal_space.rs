@@ -178,6 +178,38 @@ fn released_caches_give_back_the_mounts_buffers_and_closed_node_states() {
     assert_eq!(read(&fs, b"kept5"), vec![0x5a; 3000]);
 }
 
+/// DEV-359(3)(c): after files-io on a BreenFS root the open transaction's
+/// edit pool kept the shells and spares its last plan sized (up to 16
+/// shells and 7 spares with room for their nodes' growth), which the
+/// cache release left. An idle pool holds no live data: the release gives
+/// it back, and the next operation's plan allocates again.
+#[test]
+fn released_caches_give_back_the_idle_edit_pool() {
+    let device = journalled();
+    let fs = writer(&device, 196);
+    FileSystem::sync(fs.as_ref()).unwrap();
+    // Creates plan in the open transaction; the unlinks after them are held
+    // by the front end.
+    for i in 0..40 {
+        file(&fs, format!("p{i}").as_bytes(), &[0x5a; 3000]);
+    }
+    for i in 0..20 {
+        let name = format!("p{i}");
+        let ino = fs.lookup(2, name.as_bytes()).unwrap();
+        fs.remove(2, name.as_bytes(), Remove { directory: false, expected: ino, owner: 0,
+            parent: fs.getattr(2).unwrap().attrs }).unwrap();
+    }
+    // As at the suite's reading: the open generation's operations are not
+    // yet published, so its transaction holds the pool its plans filled.
+    assert!(measurement::edit_pool_kept(&fs) != 0, "the fixture must leave the edit pool's kept shells");
+    FileSystem::release_caches(fs.as_ref()).unwrap();
+    assert_eq!(measurement::edit_pool_kept(&fs), 0, "the release kept the idle edit pool");
+    file(&fs, b"later", &[0x5b; 3000]);
+    FileSystem::sync(fs.as_ref()).unwrap();
+    assert_eq!(read(&fs, b"later"), vec![0x5b; 3000]);
+    assert_eq!(read(&fs, b"p39"), vec![0x5a; 3000]);
+}
+
 /// files-io leaves 65-page writeback fixtures on a BreenFS root for the
 /// host to read back. A closed file's clean pages stay in the mount's cache
 /// index for its next open (e3-page-cache 4.2), as an inactive ext2 inode's
