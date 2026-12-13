@@ -187,7 +187,6 @@ impl Frame {
             if r != 0 { return Err("intent-submit"); }
             if gpu::wait(handle, submitted.fence, 10_000_000_000).0 != 0 { return Err("intent-wait"); }
         }
-        self.takeover()?;
         let (r, presented) = gpu::present(handle, self.target);
         let success = crate::suite_gpu_backend::backend_values(gpu::caps().1.backend).ok_or("intent-backend")?.success;
         if r != 0 || presented.answer != success { return Err("intent-present"); }
@@ -227,17 +226,18 @@ impl Frame {
 }
 
 pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: u64) {
-    let result = gpu::current_mode().map_err(|_| "intent-mode").and_then(|mode| {
+    let mut display = Display { stage: suite == "breengel", taken: false };
+    let result = display.takeover().and_then(|mode| {
         let header = picture.source_header.as_ref().ok_or("intent-image-record")?;
         let image = libimg::Decoded::from_judged_record(header, &picture.pixels)?;
         let plans = picture_pages(suite, case, [image.width(), image.height()], [mode.width, mode.height])?;
         let count = plans.len();
         for (i, plan) in plans.into_iter().enumerate() {
             let checkpoint = if count == 1 { "intent".into() } else { std::format!("intent-p{}", i+1) };
-            let mut frame = Frame::new(suite);
+            let mut frame = Frame::new();
             let captured = frame.present(image.clone(), mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
-            if frame.display && time::sleep_ms(pace).is_err() {
+            if time::sleep_ms(pace).is_err() {
                 super::emit(&std::format!("SUITE {suite} ERROR intent hold failed for {case} {checkpoint}"));
             }
         }

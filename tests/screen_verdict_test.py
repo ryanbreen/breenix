@@ -103,6 +103,31 @@ class ScreenVerdictTest(unittest.TestCase):
             scorer.score(self.manifest, 'SUITE gpu START cases=2', {'version': 2, 'entries': [arm, gt]},
                          run={'platform': 'metal', 'arch': 'x86_64'}, target='arm64')
 
+    def test_native_fold_requires_every_page_and_every_exact_approval(self):
+        case = 'performance/readback-time-2560'
+        manifest = {'id': 'gpu', 'categories': [
+            {'id': 'performance', 'cases': [{'id': 'readback-time-2560'}]}]}
+        copied = dict(self.entry, case=case, checkpoint='intent', targets=['arm64', 'gt710'],
+                      mode='2560x1600')
+        rows = [dict(copied, checkpoint=f'intent-p{page}', mode='1280x1024',
+                     targets=['gt710']) for page in range(1, 5)]
+        start = ['SUITE gpu START cases=1 screen_proof=on', f'SUITE gpu CASE {case} PASS ms=1']
+        lines = [f"SUITE gpu SCREEN {case} {row['checkpoint']} sha256={DIGEST} "
+                 'mode=1280x1024 binding=1280x1024' for row in rows]
+
+        def score(records, entries):
+            return scorer.score(manifest, '\n'.join(start + records), {'version': 2, 'entries': entries},
+                                run={'screenProof': True}, target='gt710')
+
+        with self.assertRaisesRegex(ValueError, 'missing checkpoint .* intent-p4'):
+            score(lines[:-1], [copied])
+        with self.assertRaisesRegex(ValueError, 'unapproved checkpoint .* intent-p1'):
+            score(lines, [copied])
+        arm = dict(copied, targets=['arm64'])
+        self.assertEqual(score(lines, [arm, *rows]), (4, []))
+        with self.assertRaisesRegex(ValueError, 'digest or mode mismatch .* intent-p4'):
+            score([*lines[:-1], lines[-1].replace(DIGEST, 'b' * 64)], [arm, *rows])
+
     def test_offscreen_end_is_a_target_capability(self):
         table = {'version': 2, 'entries': [dict(self.entry, targets=['arm64'])],
                  'hardwareAbsent': [{'target': 'gt710', 'suite': 'gpu', 'case': 'draw/one',

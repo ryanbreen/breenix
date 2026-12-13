@@ -26,6 +26,27 @@ pub(super) fn lease_ready(ready: bool) -> Result<(), String> {
     if ready { Ok(()) } else { Err("lease-wait-expired".into()) }
 }
 
+/// The metal receiver replies with empty 200 and closes its write side.
+/// Read through the FIN so the guest does not retain the active-close TCP row.
+pub(super) fn read_receipt(mut read: impl FnMut(&mut [u8]) -> Result<usize, String>) -> Result<(), String> {
+    let mut response = [0u8; 4096];
+    let mut used = 0;
+    while used < response.len() {
+        let bytes = read(&mut response[used..])?;
+        if bytes == 0 { break; }
+        used += bytes;
+        let headers = &response[..used];
+        if let Some(end) = headers.windows(4).position(|window| window == b"\r\n\r\n") {
+            if !headers.starts_with(b"HTTP/1.1 200 ") || end + 4 != used {
+                break;
+            }
+            if read(&mut [0])? == 0 { return Ok(()); }
+            break;
+        }
+    }
+    Err("http-status".into())
+}
+
 #[derive(Clone)]
 pub(super) struct Route {
     pub host: String,

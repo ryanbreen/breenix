@@ -347,13 +347,14 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
         if previous and previous['sha256'] == row['sha256'] and previous['mode'] == row['mode'] and 'native' in previous:
             entry['native'] = previous['native']
         entries[reference_key] = entry
-    # U11 folds the 2560x1600 large-target intent into four pages at this mode.
-    # Retire its copied GT 710 key only when this decision approves every page.
-    if coordinator and all(
-            (decision := decisions.get(('gpu', 'readback/large-target', f'intent-p{page}'))) is not None and
-            decision['verdict'] == 'approve' and decision['mode'] == '1280x1024'
-            for page in range(1, 5)):
-        entries.pop(('gt710', 'gpu', 'readback/large-target', 'intent'), None)
+    # Keep the copied key until there is a coordinator approval for every U11 page.
+    if coordinator:
+        intents = SCREEN_TABLE['intent_layout']()
+        for case, pages in intents['r240_gpu_folds']().items():
+            if all((row := entries.get(('gt710', 'gpu', case, page))) is not None
+                   and row['approval']['by'] == COORDINATOR
+                   and row['mode'] == intents['R240_GPU_MODE'] for page in pages):
+                entries.pop(('gt710', 'gpu', case, 'intent'), None)
     # A shared row stays shared until a decision changes one target's key.
     grouped = {}
     for (who, *key), row in sorted(entries.items(), key=lambda item: (item[0][1:], item[0][0])):

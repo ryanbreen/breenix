@@ -568,11 +568,9 @@ pub(super) fn capture(suite: &str, case: &str, checkpoint: &str, mode: Mode,
 
 fn pending_path() -> std::path::PathBuf { std::format!("{}.screen-pixels", super::judged_path()).into() }
 
-pub(super) fn upload_pending(suite: &'static str, case: &str) {
+pub(super) fn upload_pending(state: &mut Option<super::evidence::Upload>, suite: &'static str, case: &str) {
     for line in flush_crc(&crc_pending_path(), suite, case, |label, bytes| super::upload_diagnostic(suite,label,bytes)) { emit(&line); }
-    static UPLOAD: Mutex<Option<super::evidence::Upload>> = Mutex::new(None);
     if !pending_path().exists() { return; }
-    let mut state = UPLOAD.lock().unwrap();
     let upload = state.get_or_insert_with(|| {
         let multiple = super::sequence::read(suite).is_some_and(|(ids, _)| ids.len() > 1);
         let route = super::evidence_route(suite, multiple).map(|route| route.map(|mut route| {
