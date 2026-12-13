@@ -139,6 +139,7 @@ python3 scripts/screens/approve.py --target gt710 --verdicts /path/to/verdicts.j
   /path/to/candidates/manifest.json /path/to/gt710-decisions.json
 ```
 
+<!-- claim-lint:ok: scripts/screens/approve.py and tests/screens_approve_test.py define and exercise the DEV-364 field schema. -->
 Use the same verified candidate PNG manifest format. The decision file names
 `target: "gt710"`, the coordinator's `by` value for DEV-362 or DEV-364, the
 `candidates` ID, `boot_id`, `capture_commit`, `verdicts_sha256` (the hash of
@@ -148,8 +149,8 @@ that boot and the judge's checkpoint and digest. Both judge formats use
 `suite`, `case`, `checkpoint`, `sha256`, `verdict` (`APPROVE` or `REJECT`) and
 `reason`. The author `coordinator (DEV-362, operator delegation)` uses
 `regions_checked`. The author `coordinator (DEV-364, operator delegation)` uses
-the judge's structured `proof`, which names the boot, candidate dimensions
-and per-picture proof. An approval requires a passing case and both picture
+the judge's `proof` field to record the boot, candidate dimensions and pixel
+comparison measurements. An approval requires a passing case and both picture
 digests verified by the judge. DEV-364 GPU candidate dimensions must match
 one of the R240's native modes, including 2560×2048. Only `APPROVE` writes a reference.
 The judge's file is retained byte for byte as `approvals/verdicts-<SHA-256>.json`

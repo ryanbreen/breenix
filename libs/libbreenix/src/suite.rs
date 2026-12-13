@@ -1525,8 +1525,9 @@ impl Suite {
                 for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }
                 screen::upload_pending(&mut screen_upload, self.id, &name);
                 if let Some(picture) = intent_picture.as_deref() {
-                    intent::show(self.id, &name, picture, intent_pace_ms);
-                    screen::upload_pending(&mut screen_upload, self.id, &name);
+                    intent::show(self.id, &name, picture, intent_pace_ms, || {
+                        screen::upload_pending(&mut screen_upload, self.id, &name);
+                    });
                     if screen.gui { let _ = crate::suite_stage::redraw(); }
                 }
                 if self.gui && case.supervisor.is_some() {

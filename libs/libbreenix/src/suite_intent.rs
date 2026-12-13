@@ -225,7 +225,22 @@ impl Frame {
     }
 }
 
-pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: u64) {
+pub(super) fn hold_page<E>(pace: u64, upload: impl FnOnce(), now: impl Fn() -> Option<i128>,
+    wait: impl FnOnce(u64) -> Result<(), E>) -> Result<(), E>
+{
+    let started = now();
+    upload();
+    let elapsed_ns = started.zip(now()).map_or(0, |(start, end)| (end - start).max(0));
+    // Round elapsed time down so the whole hold still meets the configured pace.
+    let elapsed_ms = u64::try_from(elapsed_ns / 1_000_000).unwrap_or(u64::MAX);
+    let remaining = pace.saturating_sub(elapsed_ms);
+    if remaining != 0 { wait(remaining)?; }
+    Ok(())
+}
+
+pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: u64,
+    mut upload: impl FnMut())
+{
     let mut display = Display { stage: suite == "breengel", taken: false };
     let result = display.takeover().and_then(|mode| {
         let header = picture.source_header.as_ref().ok_or("intent-image-record")?;
@@ -237,7 +252,7 @@ pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: 
             let mut frame = Frame::new();
             let captured = frame.present(image.clone(), mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
-            if time::sleep_ms(pace).is_err() {
+            if hold_page(pace, &mut upload, super::monotonic_ns, time::sleep_ms).is_err() {
                 super::emit(&std::format!("SUITE {suite} ERROR intent hold failed for {case} {checkpoint}"));
             }
         }

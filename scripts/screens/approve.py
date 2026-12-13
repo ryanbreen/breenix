@@ -370,7 +370,7 @@ def import_decisions(table, path, manifest, approval, target=None, verdicts=None
         if previous and previous['sha256'] == row['sha256'] and previous['mode'] == row['mode'] and 'native' in previous:
             entry['native'] = previous['native']
         entries[reference_key] = entry
-    # Keep the copied key until there is a coordinator approval for every U11 page.
+    # Retire the copied key once each U11 page has coordinator approval.
     if coordinator:
         intents = SCREEN_TABLE['intent_layout']()
         for case, pages in intents['r240_gpu_folds']().items():
