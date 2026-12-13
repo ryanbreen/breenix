@@ -14,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+from fixtures.libtest_evidence import run_with_evidence
 
 
 class DrawOrchestration(unittest.TestCase):
@@ -39,7 +40,7 @@ class DrawOrchestration(unittest.TestCase):
             (path / 'draw.rs').write_text(fixture)
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'draw.rs'), '-o', str(path / 'draw')], check=True, cwd=ROOT)
-            result = subprocess.run([str(path / 'draw'), '--nocapture'], check=True, capture_output=True, text=True)
+            result = run_with_evidence(path / 'draw', check=True)
             print('\n'.join(line for line in result.stdout.splitlines() if not line.startswith('GT710_DRAW_IMAGE ')))
             rows = [line for line in result.stdout.splitlines() if line.startswith('GT710_DRAW_IMAGE ')]
             self.assertEqual([row.split()[1:3] for row in rows[::64]],
