@@ -735,13 +735,13 @@ extern "x86-interrupt" fn divide_by_zero_handler(mut stack_frame: InterruptStack
     // A held console draws this fatal report (ruling DEV-235).
     crate::console::panic_began();
     log::error!("EXCEPTION: DIVIDE BY ZERO\n{:#?}", stack_frame);
-    #[cfg(feature = "test_divide_by_zero")]
-    {
-        log::info!("TEST_MARKER: DIVIDE_BY_ZERO_HANDLED");
-        // For testing, we'll exit cleanly instead of panicking
-        finish_fault_test();
-    }
-    #[cfg(not(feature = "test_divide_by_zero"))]
+    // A divide error in kernel mode is a kernel bug, so it is fatal; Ring 3's
+    // divide errors returned above with SIGFPE. The test_divide_by_zero
+    // profile that ended here was deleted under ruling DEV-60(16): no code
+    // has raised a kernel divide error since 781251e918ff. The block below
+    // stays a block, and this comment spans that profile's lines, so the
+    // panic keeps the line and column its location record in the kernel
+    // image carries.
     {
         // Decrement preempt count before panic
         crate::per_cpu::preempt_enable();
@@ -772,18 +772,18 @@ extern "x86-interrupt" fn invalid_opcode_handler(mut stack_frame: InterruptStack
         stack_frame.instruction_pointer.as_u64(),
         stack_frame
     );
-    #[cfg(feature = "test_invalid_opcode")]
-    {
-        log::info!("TEST_MARKER: INVALID_OPCODE_HANDLED");
-        finish_fault_test();
-    }
-    #[cfg(not(feature = "test_invalid_opcode"))]
+    // An invalid opcode in kernel mode is a kernel bug, so this CPU halts;
+    // Ring 3's returned above with SIGILL. The test_invalid_opcode profile
+    // that ended here was deleted under ruling DEV-60(16): no code has
+    // raised a kernel invalid opcode since 781251e918ff. This comment spans
+    // that profile's lines, so every later log and panic in this file keeps
+    // the line its location record in the kernel image carries.
     loop {
         use crate::arch_impl::CpuOps;
         crate::arch_impl::current::cpu::X86Cpu::halt();
     }
 
-    // Note: preempt_enable() not called here since we enter infinite loop or exit
+    // Note: preempt_enable() is not called here since the loop never ends
 }
 
 /// #MF: an unmasked x87 exception, reported at the next x87 instruction. From
@@ -1465,12 +1465,12 @@ extern "x86-interrupt" fn page_fault_handler(
 
     log::error!("{:#?}", stack_frame);
 
-    #[cfg(feature = "test_page_fault")]
-    {
-        log::info!("TEST_MARKER: PAGE_FAULT_HANDLED");
-        finish_fault_test();
-    }
-    #[cfg(not(feature = "test_page_fault"))]
+    // A kernel-mode page fault that nothing above resolved is a kernel bug,
+    // so it is fatal. The test_page_fault profile that ended here was
+    // deleted under ruling DEV-60(16): no code has raised a deliberate kernel
+    // page fault since 781251e918ff. The block below stays a block, and this
+    // comment spans that profile's lines, so the panic keeps the line and
+    // column its location record in the kernel image carries.
     {
         // Kernel page fault - this is a bug, panic
         panic!(
@@ -1904,20 +1904,3 @@ pub fn validate_pic_irq0_unmasked() -> (bool, u8, &'static str) {
 
 // LAPIC spurious interrupts have no in-service bit and must not receive EOI.
 extern "x86-interrupt" fn apic_spurious_handler(_frame: InterruptStackFrame) {}
-
-/// Ends a kernel built with one of the exception-handler test features once
-/// its handler has printed the case's TEST_MARKER line. `exit_qemu` ends a
-/// QEMU run through the debug-exit port; on hardware, where that port does
-/// nothing, the CPU parks here so the faulting instruction is not re-run.
-#[cfg(any(
-    feature = "test_divide_by_zero",
-    feature = "test_invalid_opcode",
-    feature = "test_page_fault"
-))]
-fn finish_fault_test() -> ! {
-    crate::exit_qemu(crate::QemuExitCode::Success);
-    loop {
-        use crate::arch_impl::CpuOps;
-        crate::arch_impl::current::cpu::X86Cpu::halt();
-    }
-}
