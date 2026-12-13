@@ -1,0 +1,1193 @@
+{
+  "target": "gt710",
+  "by": "coordinator (DEV-362, operator delegation)",
+  "candidates": "b671563a3ff87c1c192accaa4ef61371f91d6addb0b0d67e06fd466ab5116f11",
+  "boot_id": "20261213T050138Z-metal",
+  "capture_commit": "4d3e72c69e97ed6dd88d70c63faf9c0dd3aa5a3b",
+  "verdicts_sha256": "30542615270cc8e1e012f1aae5552dc16356d60a066fde58c41021ad0b02c4c5",
+  "entries": [
+    {
+      "case": "device/no-fallback",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "ef2746fd8d380895c891e2dabc15d61d1eaa2a24bd657d95eb6f49adaffe91a8",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/context-create",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6cb3a2e498b5f95c14d0793f7e4b271343d5231f2e5b9c58460f5c8501dbd4a7",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/validation-atomic",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "ef2746fd8d380895c891e2dabc15d61d1eaa2a24bd657d95eb6f49adaffe91a8",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/stream-overflow",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "ef2746fd8d380895c891e2dabc15d61d1eaa2a24bd657d95eb6f49adaffe91a8",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/fence-order",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "12078f04e4d008210a8e71b2c29624de52c9f3d25113def92fd56b4ee051587d",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/fence-wait",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "5667f36a56db0747ceec9119dbabec93bb52c00fbdf5e26f1e3a9168e20a1e74",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/multi-context",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "dfcffc3ea533e1204c6995d5b2a4fa955bc7beae338857305881e4f2798fd3b8",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/ring-backpressure",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "1fb7622f32499543caf4030f2857c4b30bf47a4fd2a0a80fb5c9b481fbab72f8",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/device-error-eio",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "744a494bd78f1a59cce1665f1a219bf88e880d642d0c55ad3193173d60c21129",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/recovery-after-error",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "d48d989978c62638d4dec184cf78dc93e8e2ad2fff9cf644a0ef9b2559e24421",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/frame-one-syscall",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "46dd9a8eb1f0b62729289a888cab0de4473878c224222b4902145d593d68e30f",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/fence-echo-checked",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "744a494bd78f1a59cce1665f1a219bf88e880d642d0c55ad3193173d60c21129",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/watchdog-quarantine",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "744a494bd78f1a59cce1665f1a219bf88e880d642d0c55ad3193173d60c21129",
+      "suite": "gpu"
+    },
+    {
+      "case": "submit/device-reset-recovers",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6d1d53779b164fba4ba6045d861b66eaf0f828e78345af8b0368288bd76b430f",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/full-target",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "262121ea212d1e1ca9a0ff3372531dcaeeb36cd83399be5d5eaec8f908b284d5",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/full-target",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "bfd0ebf62a93d1992f6ba6b795afcf75475753d4a1a97e10185f61f04a2aabd8",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/poison-unwritten",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/poison-unwritten",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/scenes-aba",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "91d4b80e50f962ce38a43b96c4016fb259cc0c0071a69d714039d4979114659a",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/scenes-aba",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "5878dec64f905f25b7440279a7b839657e15e98773337664c75c0d6e936007d4",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/partial-rect",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "16a8c1a7e9ed00543c43787a52903add3f5d24cc24b635694c5a981b5ad8ca97",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/partial-rect",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "0b1ccf56565fbbfd8d1e64915b4d35e465fc572fcb913f063a7a909e644abdaa",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/padded-stride",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "16a8c1a7e9ed00543c43787a52903add3f5d24cc24b635694c5a981b5ad8ca97",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/padded-stride",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "0b1ccf56565fbbfd8d1e64915b4d35e465fc572fcb913f063a7a909e644abdaa",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/format-canonical",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/format-canonical",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/record-fields",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "15afe7ec7af5a3ce6cbf6f3a7222465284e7afba6df8301f6a42f927c8648e8c",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/record-fields",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "a88eb3e1a2b3bb77fe1abc7e13aa61407e912fdd46756f38f62050b1577d6ce1",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/device-path",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "f095d432310538877da50533a7062ae2682396dc65ccc9d8980d1653e8f3050d",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/device-path",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "813ff8c81f549d0c833b0c1b5558a3dd35311ad5e17e9f14026c293a04b42972",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fence-identity",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fence-identity",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/ordered-after-draws",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "824064def075dc4cc994f5b8d365b55b963172fe355e812e434782efb62e9149",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/ordered-after-draws",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "f0e83fafd0e7751ea19e7e0ddfdc582c179758a2b53836cdba960a740451a00d",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-skip-transfer",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-skip-transfer",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-stale-fence",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-stale-fence",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-wrong-resource",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-wrong-resource",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-corrupt-pixel",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-corrupt-pixel",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6237d38a8bb8ffaf738a5ca0ba4f17a27434196bfdd4213eaff0bf6bc1ca5b28",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-suppress-draw",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "ca264b1995cac54f808494a3a479237d115d60445b5455f9919f80e6bc67c3fe",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/fault-suppress-draw",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "216c5c9097fee777ba61bc85fee4d0d75de884aab9f9878e6a43d1d964a2c77f",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/error-invalidates-targets",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "8e0218e14e88917ad650534ebac0ebf0ffed8153aee723e3e90b566d7f75aed6",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/error-invalidates-targets",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "c0ced7207e55e9c9aa5877793b309e342e8442f826467f977d9322a619ed80f5",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/efault",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "5c56a179e5a1c7af98cc4092033acf2cd54964731373b0d6bab2c53234d05a67",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/efault",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "86e838814e0cee40d5c46fb43a4c4e03a7c49716bc1c8d6071271721707190ef",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/large-target",
+      "checkpoint": "intent-p1",
+      "mode": "1280x1024",
+      "sha256": "8c7e0a0c03b3f65899cf3cc15fb7f0a06e09dc87e2582bd4664d734103a06033",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/large-target",
+      "checkpoint": "intent-p2",
+      "mode": "1280x1024",
+      "sha256": "1c2b59c6656297ee1f6b2e646017eeca62ac6943d1aef811da1da02f4ab553bf",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/large-target",
+      "checkpoint": "intent-p3",
+      "mode": "1280x1024",
+      "sha256": "1f0f4a88c18e976e6eab1b8b2d721c1de93c289d679c9f1f569ea29fdc4f3c71",
+      "suite": "gpu"
+    },
+    {
+      "case": "readback/large-target",
+      "checkpoint": "intent-p4",
+      "mode": "1280x1024",
+      "sha256": "605be627234f6f52b8e7cb1bab8accaf42326ce0e73569d163be556c5f8ff8f8",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/upload-visibility",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "f07c182f195cad70d0e3e3240a6690ba5b6cc4e48afa6f72764650bea417812d",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/copy-region",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "0cb8483d63d5e1725276b5c6c632b270290cbaaf5f5613150ee2525f88a506a3",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/copy-region",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "484600b31777833562544ca59e220ca83bd1c5c0fa05a867d9bd676b7bdbae39",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/copy-overlap",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "afbec0cf992e32f7396faff1f6cc900275f8c21e20b4e654e71bf606d7feb4bd",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/copy-overlap",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "73a44860fcfdd18711266f6c98134995442f0eea22f68a19502b0a2fd53259e8",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/immutable-while-pinned",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "806dc38e419a17ab5c906340fa78fcb11c3e68e3135d7e52ab8b26cc724aae58",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/immutable-while-pinned",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "597206971eba0dcfcbbec06af9069c5c099416566ea5696bd181807b4f85acbe",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/destroy-deferred",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "c3f976c87aa0f0845bbc7c6fcf9c00d24eace2d422d6ceae9ac024928b4a6db2",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/destroy-deferred",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "27cda0cd6fbae3e1c50d421d296f8656e6c5de4dc5d88abe723b8425fc632124",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/r8-atlas",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "56a5fbcfe1e30e520e5201dd0fa33f7ab324d39389a2031f7bf0f4263fb4b267",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/r8-atlas",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "78ca0d41ebdf0c108790851bc67c51c14cb6cd7adfec83ce2095e8b9334d04ad",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/fault-wrong-texture",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "a00380786171f01cb2d2d70cda718e70c38a6e5ccea3d10b2b13e2c1471a354e",
+      "suite": "gpu"
+    },
+    {
+      "case": "textures/fault-wrong-texture",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "2b417f1b393f7d32c079b49d5348b29d89ba30d66530e6472a2a7b9933f766dd",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/clear-exact",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "262121ea212d1e1ca9a0ff3372531dcaeeb36cd83399be5d5eaec8f908b284d5",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/clear-exact",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "bfd0ebf62a93d1992f6ba6b795afcf75475753d4a1a97e10185f61f04a2aabd8",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/unorm-roundtrip",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "b4074dfdb69f6ce9b0772e747bcbed93c54389cc32f67b9610495489a4fae76a",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/unorm-roundtrip",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "47862d6ddd577257742da42ed27ed76ad8549c28a528ed2f74d94e1511962ae8",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/texel-fetch-exact",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "f01db985c592c25f3084db4278d6693fef22e24c1cd605af60b39da909dfd00f",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/texel-fetch-exact",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "b5773f80f7a74202b7a8c2e2bc43e2f8e5226d73f2220d604b7da92f7c3434fb",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/integer-ops",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "731b84c60a5addc6a02ca97f3f0bd54c8ac55289bc9e8d8e6f1b85772c8f3956",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/integer-ops",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f2514f80f7b367e8a2953dbb6e585f893b5178fdee08b61a09107f9e7ce581a",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/wide-arithmetic",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "c8428f0af85d72253fb7bd9110be20840a984dfdc0198c2492b42c144daae5db",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/wide-arithmetic",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "f097f09131703c99bca43ec6496b6e493be46899ff335e684c668e6ce0a00692",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/binary32-emulation",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "b56db7e8bf769f70a29bdf888e241f1c8dbb8d434cc82ca40e6a430feb249647",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/binary32-emulation",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "647952349067f0d4d60866375a5a1c300b62c1b124056aba492f2d92938c3437",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/int-float-exact",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "65b7bb77f15d6140c69a9571be3d9ecc8e6744f5c471c02a4d50d9d62725005b",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/fragcoord-integer",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "2cf4a456e8466a83fcef1d38ceeaaa797b5d62289d1b0b74b0d01f7b5179e454",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/fragcoord-integer",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "6d8dd7845439895c748266d8feebb5ef96a4de072d886794a82e726f883d3f36",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/rect-coverage",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "639408a5bf9a8b58513c77db05146c3949ef3fd66487272cd1bb770bd9aaf055",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/rect-coverage",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "8a0868d48508ea3ff9ab60095d7f0bd3f19c3bbaa95d9a0f999c0e490ff74b56",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/rect-edges",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "88fae8a5d8398c01390293a79685a30a4b08a78872016306d40a1e0578b07ec4",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/rect-edges",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "f5b1fd0389051641c88b408f8e42f112153f1d42af118a3dbbfd113a4cf3792e",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/scissor-exact",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "683a540609c589bac93c2f586d13fa762c2e3acd60b161ac528263d9349f7b98",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/scissor-exact",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "1c4624ce25c3ae982e741ccfc58795a740a2edee64ff704f5ad4ce8d994c9198",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/viewport-exact",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "7b617bb07413567038af8ec1bebec1357344789ec17d19da1a99438d0b79c4a8",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/viewport-exact",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "0aca47b8d635e421c0e51b3c919ac06a92ff967d616c02bedfd65e605fdc614c",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/alpha-write",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "9f5d184fb55f14127e8ce38c25eb55f23b0c319c668542e77a3662c67c43b180",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/alpha-write",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "d0ef2c8c9655d7bfeb9b784f42029ac44e19152a99b737658244b15bd6ebf4cf",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/swizzle-bgra-rgba",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "15a9780a96577a4a5a2d992ec000ad7682e35d0971fe53f6817384a5e347acd9",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/swizzle-bgra-rgba",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "de845c6fc7bc2f291bf3142855af3a3c62915b2d8594a7f77a846c458b61f65a",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/no-dither",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "366dd617891dae387916d71c2f0d97bae909ff3bbf233aa4a3e1b0b35ce307b5",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/no-dither",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "e9b1eb378a0191c362e753988c3f953e66fe281709605aaf6e6e6c480edfc8f6",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/no-srgb",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "f01db985c592c25f3084db4278d6693fef22e24c1cd605af60b39da909dfd00f",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/no-srgb",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "b5773f80f7a74202b7a8c2e2bc43e2f8e5226d73f2220d604b7da92f7c3434fb",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/determinism",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "e29dc2e46635d078a7285313fe6b3106998ec39fb3095bea4208609cd0b43b3a",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/determinism",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "195834382c839bbc087708d2644e9dc9f50aeab697deb51603b2e439d09e2a8b",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/cross-context",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "e29dc2e46635d078a7285313fe6b3106998ec39fb3095bea4208609cd0b43b3a",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/cross-context",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "195834382c839bbc087708d2644e9dc9f50aeab697deb51603b2e439d09e2a8b",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/large-coordinates",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "d9855f28d4e33f8b53771827dd49082736a42b927a290cfb3873590f62238278",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/large-coordinates",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "be062f49e3b78963ffbeecd26dad354a3415c69b4b75e994fbb69dae0b658bdb",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/filtered-sampler-refused",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "641025cf47982b5e28c7b06108182d3152b9e9cd38664ad6d02832ae720d5548",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/filtered-sampler-refused",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "b89cd0c797968b9130217268dbefa67a240d986405485e0fcb892e2dea145f6a",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/fixed-blend-off",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "c383d79d19fb61e25ae34c6677f32a9183b31ac7ae1b8ebe7730d49d82a5ae19",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/fixed-blend-off",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "cd6962e7378724115c209630b605bae9966e8d2e0639a19b581521c654448d54",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/profile-violation-detected",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "641025cf47982b5e28c7b06108182d3152b9e9cd38664ad6d02832ae720d5548",
+      "suite": "gpu"
+    },
+    {
+      "case": "profile/profile-violation-detected",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "b89cd0c797968b9130217268dbefa67a240d986405485e0fcb892e2dea145f6a",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/solid-rects",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "fc6cd23a41309f9568284091ff4086231cee853f102cb40e6f9119f2b318a93d",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/solid-rects",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "ad07e0789922fe2ab37388481ec163d34c5f63a629e44b5947c28c2a6a0fc296",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/rect-batch",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "a6f25ec9ecbb755d658d0e6993a2a1af4c131be60257641dd78d05ad50d86a50",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/rect-batch",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "cefd095c39440e67d14926bdcb441d8389a3d8132f953083f573360557b9aff7",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/copy",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "a4c87d5c4dd272bd0c54fcfe0e452858e7f0c6e739e6fe754cfbdbd008aa5c2c",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/copy",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "ea441d2beb3fc5b1d85d5dd76c0c677781bdc7ddb4ef1cdb7591b3188e9145a6",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/copy-clip",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "00744491a409797cd2ede1d75ab73aa7b67119d0f60d643173234147f9d4601e",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/copy-clip",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "438fc8c0af48d2b434c7aad6b79c56e3861f6c734d5284f0a24caf907a41798d",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/copy-scaled",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "0a178b59468f64532b3eab1bec22be5224b9b8cc62c9a08e4e8d4f0c672f49f9",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/copy-scaled",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "483b086e89df26327fe1763addac7c416002b60dd7fd4d5497d405a3664829c4",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/over-premultiplied",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "6c4a85d61234710531d0c30e758c9006e3ca63cfa2ea3cc2876cdd888f085e81",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/over-premultiplied",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "57a4119d0202f5557f31fe96a802cce9feaeeaad3d50eb6a6aaac1896b59b40a",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/over-straight",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "6c4a85d61234710531d0c30e758c9006e3ca63cfa2ea3cc2876cdd888f085e81",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/over-straight",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "57a4119d0202f5557f31fe96a802cce9feaeeaad3d50eb6a6aaac1896b59b40a",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/over-overlap",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "7468e43bcbbd87fc6d47cdc5acba31ea596624356f8732fa8a762a61b73a290f",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/over-overlap",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "a33ec336a239d5e96398f0e633e3a1201a896448662044315e7fd8d2fe2c472b",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-blend",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "df6007d6d7e2e8debabe6b9d2e1d1e45867791904bc1c6abeac9a4b345af2682",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-blend",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "0b22ead29bc31aa3633f91ae706ba74198069847f6a38d4f8671cb1272f3c755",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-lcd",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "c1f92875edfddb346ecdeb1d8efd5bc03d95dc25f7aab8f3b23a17e1b0469298",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-lcd",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f330d43c9dc2adb09c8f8140abd79a40d15ee9f013bad5e166f9d88106bf6db",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-spans-square",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "0583013ac109a7953dcf257f55ebe2914db1ba2824e311f855e055cc7e4af2a0",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-spans-square",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "acdae7e3ccce4485fef33f18e089e47190f22c48a40ea1c0336472e0498c7838",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-spans-winding",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "7cfb5442148d01b25e8796e3c09259f7c09417293956eb0de46acc5c2084122a",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-spans-winding",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "dda3c6d1fd2621d5d825cab0cc7800c44474a6597479e4391b5ba294c61d8acc",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-spans-corpus",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "2198c84461e47b1ee994b6f11c683c0b5f5d6aaf27b09c75b12847a1f0b69e0e",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/coverage-spans-corpus",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "c23f34a9165ce27670e54739cd66429d885ce7fcd6c781d431436430dbca4a53",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/bitmap-text",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "39cd87c5fe9cace7196a23a076ec99c3127d15046ea68cf6f91ea5eb5fc4cd99",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/bitmap-text",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "13f6e5eb4f8184281d470abd0396bb5444851ff6656f586363aa29bfa631626f",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/line-bresenham",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "fbadebec09907a9c92e084f188d6adc23f82e3a319b9ac8c2f2d53dbe370b929",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/line-bresenham",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "9fe0f33024d15b63c6d07f587d3da3e2a52740f67d5a322b89b49f387a95454d",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/line-clip",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "fd389aa74e005fafe3c31d8874e64bd9c23baf9f40bf82663448ee5fabb1d161",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/line-clip",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "1e7ef9d5c5b37bb512526e8271821b855e59db4c74ceddcbb57d019db8999235",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/line-extreme",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "4189a9b27b7fd0c5bd9844b30763424d8de059598bd6a850517447a9ad8d65cb",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/line-extreme",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "46e9db61585ad7c70c2abe4c37df2846f49a73e89a61d43e879daf6f66ad7425",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/circle-fill",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "f8bc55538ca6257858fdea9009bc1e4ff6695aa261b3af306a4c6e3dd7e6607f",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/circle-fill",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "b4cf4b7bb299cd8d05670d72b8eb7ce9b3920875f29e6f8c25d58d6825525e6c",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/circle-outline",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "666c8d57d97865cf0e5a1bfe5de22a332a1c0cf1ac898f9f5b7a1eae9cc9f30e",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/circle-outline",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "40f2e72a5390f76618606d3f0d4446c993aea52dbf7eb48f8c8a68a19d1d56b7",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/rounded-rect",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "1d0b9373cb13d4b08e6809b32922bc45c42f00cd6f0eb19cc869b83ed400e500",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/rounded-rect",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "e1d34dce55871b29e29be291bba09fea940b93710ce2c8bc4fc11097203dc7da",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/gradient",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "647db3c451847a12bf4c941fe37988cff680eb06b20ec85b236f9120e8239df1",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/gradient",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "c039b454dfcd4c44ff6d9be09f419b1758519d1d625d385619c763a462ed2fcf",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/triangle-integer",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "70726f23f4930f12975df78a7e5dc04a291ee04c91c907f56bf9c82ebd9a3ad3",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/triangle-integer",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "a3ac8e41acf37910349d35110fb507474ad80459e0e0f3a41c53ca0db682f866",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/box-filter",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "cc357aac243a821c1a244bd5f073a55927a63fe475d2f5a8e836ca633098bd7d",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/box-filter",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "7f74bbb8ddc61d8f31109c6a1fe21933b1b0c8434891e418a529a1b3d4dcc121",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/nearest-scale",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "bb4e3ce65966a5654cd77d2b865348208e11363dca09a3d10d39c0d25008aeac",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/nearest-scale",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "a938b465faec18958601af20dcde0d3e70c841e367ca2e3d8e066ec286afc93b",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/clip-nested",
+      "checkpoint": "end",
+      "mode": "1280x1024",
+      "sha256": "ad647c67a4ef33d43c9bab98d5d1d98032e84f8b3b86b7c008e0468e95525ad7",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/clip-nested",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "139434e0696f80c70c9d4f800e26e9406016dc41112f3c7168946d75518f1010",
+      "suite": "gpu"
+    },
+    {
+      "case": "pipelines/order",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "096f23fabac3e4f085df2c7c7fe06cc29e1ec5ca9f6d00f9182b7c1e5aeee0a0",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/handle-private",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f9b025103ebcdf9ffecf87c660faa643cfdbf57ac2e6eb6ab1eeead8cda29ec",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/handle-guess",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f9b025103ebcdf9ffecf87c660faa643cfdbf57ac2e6eb6ab1eeead8cda29ec",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/fork-no-handles",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f9b025103ebcdf9ffecf87c660faa643cfdbf57ac2e6eb6ab1eeead8cda29ec",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/kill-mid-submit",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "5f784ed07142bd6c6883a7b2a31360a3ebaae59dea75068d3b55149b0828a8ae",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/quota-memory",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "28644d35ef7094ca1503d36214d9d5f6c9f7984e0317883b051cdf164b59a537",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/foreign-target-draw",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f9b025103ebcdf9ffecf87c660faa643cfdbf57ac2e6eb6ab1eeead8cda29ec",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/fuzz-streams",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "02dd0c0db2fa7a9b3f718ff93f3c701ebf61108c6a09dd03ad7b7448738f8467",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/efault-submit",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f9b025103ebcdf9ffecf87c660faa643cfdbf57ac2e6eb6ab1eeead8cda29ec",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/efault-readonly",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "4f9b025103ebcdf9ffecf87c660faa643cfdbf57ac2e6eb6ab1eeead8cda29ec",
+      "suite": "gpu"
+    },
+    {
+      "case": "isolation/killable-wait",
+      "checkpoint": "intent",
+      "mode": "1280x1024",
+      "sha256": "0d0d32831f09be6b09f4401fb365c311cac826e34451deca53927fedd6c0b047",
+      "suite": "gpu"
+    }
+  ]
+}

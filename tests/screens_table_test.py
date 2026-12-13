@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Validate the shared screen table and its operator or delegated agent approval evidence."""
+"""Validate the shared screen table and its retained approval evidence."""
 import json
 import re
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ CASE = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*\Z')
 MODE = re.compile(r'[1-9][0-9]*x[1-9][0-9]*\Z')
 DELEGATION = ('can you have an agent do most of these approvals and validations? '
               'most of these seem like they would be super easy for you to verify without my help.')
+COORDINATOR = 'coordinator (DEV-362, operator delegation)'
 
 
 def require(condition, message):
@@ -52,18 +54,17 @@ def read_json(path):
 
 def validate(table_path):
     table = read_json(table_path)
-    fields(table, {'version', 'entries'}, {'about'})
-    require(type(table['version']) is int and table['version'] == 1, 'invalid version')
+    version = table['version']
+    fields(table, {'version', 'entries'}, {'about', 'hardwareAbsent'} if version == 2 else {'about'})
+    runpy.run_path(str(ROOT / 'scripts/screen-verdict.py'))['table_index'](table)
     require('about' not in table or nonempty(table['about']), 'invalid about')
     require(type(table['entries']) is list, 'entries must be an array')
-    seen = set()
+    coordinator_check = None
     for row in table['entries']:
-        fields(row, {'suite', 'case', 'checkpoint', 'mode', 'sha256', 'intent', 'approval'}, {'native'})
+        required = {'suite', 'case', 'checkpoint', 'mode', 'sha256', 'intent', 'approval'}
+        fields(row, required | ({'targets'} if version == 2 else set()), {'native'})
         require(matches(NAME, row['suite']) and matches(CASE, row['case']) and
                 matches(NAME, row['checkpoint']), 'invalid checkpoint identity')
-        key = (row['suite'], row['case'], row['checkpoint'])
-        require(key not in seen, 'duplicate checkpoint')
-        seen.add(key)
         require(matches(MODE, row['mode']) and matches(HEX64, row['sha256']) and
                 nonempty(row['intent']), 'invalid picture fields')
         approval = row['approval']
@@ -71,8 +72,10 @@ def validate(table_path):
         required = {'by', 'file', 'candidates', 'capture_run', 'capture_commit'}
         if approval.get('by') == 'agent':
             required |= {'evidence', 'delegation'}
+        if approval.get('by') == COORDINATOR:
+            required |= {'verdicts_file'}
         fields(approval, required)
-        require(approval['by'] in ('operator', 'agent'), 'invalid approval author')
+        require(approval['by'] in ('operator', 'agent', COORDINATOR), 'invalid approval author')
         require(matches(HEX64, approval['candidates']) and nonempty(approval['capture_run']) and
                 matches(HEX40, approval['capture_commit']), 'invalid approval metadata')
         filename = approval['file']
@@ -84,7 +87,16 @@ def validate(table_path):
         evidence = read_json(path)
         require(type(evidence) is dict and evidence.get('candidates') == approval['candidates'] and
                 type(evidence.get('entries')) is list, 'approval candidates mismatch or missing entries')
-        if approval['by'] == 'agent':
+        if approval['by'] == COORDINATOR:
+            if coordinator_check is None:
+                coordinator_check = runpy.run_path(str(ROOT / 'scripts/screens/approve.py'))['coordinator_reference']
+            name = approval['verdicts_file']
+            require(type(name) is str and re.fullmatch(r'approvals/verdicts-[0-9a-f]{64}\.json', name),
+                    'invalid verdict file path')
+            verdict_path = table_path.parent / name
+            require(verdict_path.resolve().parent == approval_dir and verdict_path.is_file(), 'missing verdict file')
+            coordinator_check(row, approval, evidence, verdict_path.read_bytes())
+        elif approval['by'] == 'agent':
             require(nonempty(approval['evidence']) and approval['delegation'] == DELEGATION,
                     'agent requires evidence and G29 delegation')
             require(evidence.get('by') in ('agent', 'operator'), 'agent attribution mismatch')
@@ -105,9 +117,10 @@ def validate(table_path):
             require(any(type(item) is dict and item.get('by', evidence.get('by', 'operator')) == 'operator' and
                         all(item.get(k) == row[k] for k in ('suite', 'case', 'checkpoint', 'sha256'))
                         for item in evidence['entries']), 'operator attribution mismatch')
-        require(any(type(item) is dict and all(item.get(k) == row[k] for k in
-                    ('suite', 'case', 'checkpoint', 'sha256')) and item.get('verdict') == 'approve'
-                    for item in evidence['entries']), 'digest not approved')
+        if approval['by'] != COORDINATOR:
+            require(any(type(item) is dict and all(item.get(k) == row[k] for k in
+                        ('suite', 'case', 'checkpoint', 'sha256')) and item.get('verdict') == 'approve'
+                        for item in evidence['entries']), 'digest not approved')
         native = row.get('native', [])
         require(type(native) is list, 'native must be an array')
         native_keys = set()

@@ -15,6 +15,7 @@ NAME = r'[a-z0-9]+(?:-[a-z0-9]+)*'
 CASE = rf'{NAME}/{NAME}'
 MODE = r'[1-9][0-9]*x[1-9][0-9]*'
 HEX64 = r'[0-9a-f]{64}'
+TARGETS = ('arm64', 'gt710')
 SECONDARY_ABSENT_REASON = 'gk208-rg-no-words-u13'
 DETAIL = r' errno=[1-9][0-9]* eio_reason=[0-9]+ failed_submission=[0-9]+'
 RECORD = re.compile(
@@ -52,7 +53,55 @@ def proof_mode(suite, serial, run):
     return guest
 
 
-def score(manifest, serial, table, native=False, config=None, captures=None, ineligible=None, run=None, backend=None):
+def table_index(table):
+    """Expand explicitly shared references into independent target keys."""
+    approved, absent = {}, {}
+    version = table['version']
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError('unsupported table version')
+    for row in table['entries']:
+        targets = row['targets'] if version == 2 else [None]
+        if version == 2 and (type(targets) is not list or not targets or
+                             any(target not in TARGETS for target in targets)):
+            raise ValueError('invalid reference targets')
+        for target in targets:
+            key = (target, row['suite'], row['case'], row['checkpoint'])
+            if key in approved:
+                raise ValueError(f'duplicate screen reference {key}')
+            approved[key] = row
+    if version == 2:
+        for row in table.get('hardwareAbsent', []):
+            key = (row['target'], row['suite'], row['case'], row['checkpoint'])
+            if (row.keys() != {'target', 'suite', 'case', 'checkpoint', 'reason', 'surface', 'display'}
+                    or key[0] not in TARGETS or key[3] != 'end' or row['reason'] != 'oversized-offscreen'
+                    or not all(re.fullmatch(MODE, row[field]) for field in ('surface', 'display'))):
+                raise ValueError(f'invalid hardware-absent checkpoint {key}')
+            surface, display = (tuple(map(int, row[field].split('x'))) for field in ('surface', 'display'))
+            if not any(s > d for s, d in zip(surface, display)) or key in approved or key in absent:
+                raise ValueError(f'invalid or duplicate hardware-absent checkpoint {key}')
+            absent[key] = row
+    return approved, absent
+
+
+def reference_target(table, run, target):
+    # A retained boot can carry its own v1 definition. Its historical verdict
+    # uses the shared table it was originally measured against.
+    if table['version'] == 1:
+        if target is not None:
+            raise ValueError('version 1 screen table has no target keys')
+        return None
+    platform, arch = run.get('platform'), run.get('arch')
+    declared = {('qemu', 'aarch64'): 'arm64', ('metal', 'x86_64'): 'gt710'}.get((platform, arch))
+    if (platform is not None or arch is not None) and (declared is None or target not in (None, declared)):
+        raise ValueError('screen reference target differs from run platform or architecture')
+    target = declared if target is None else target
+    if target not in TARGETS:
+        raise ValueError('screen reference target required')
+    return target
+
+
+def score(manifest, serial, table, native=False, config=None, captures=None, ineligible=None, run=None, backend=None,
+          *, target=None):
     suite = manifest['id']
     proof = proof_mode(suite, serial, {} if run is None else run)
     declared = None if run is None else run.get('backend')
@@ -62,18 +111,15 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
         raise ValueError('caller and run backends disagree')
     cases = {f"{category['id']}/{case['id']}" for category in manifest['categories']
              for case in category['cases']}
-    approved = {}
-    table_keys = set()
-    for entry in table['entries']:
-        if entry['suite'] == suite:
-            key = (entry['case'], entry['checkpoint'])
-            if key in table_keys or key[0] not in cases:
-                raise ValueError(f'invalid or duplicate table entry {key}')
-            table_keys.add(key)
-            if proof or key[1] == 'end':
-                approved[key] = entry
-    if table['version'] != 1:
-        raise ValueError('unsupported table version')
+    references, hardware_absent = table_index(table)
+    target = reference_target(table, {} if run is None else run, target)
+    if native and target not in (None, 'gt710'):
+        raise ValueError('native CRC scoring requires the GT 710 target')
+    for _, name, case, checkpoint in (*references, *hardware_absent):
+        if name == suite and case not in cases:
+            raise ValueError(f'invalid table entry {(case, checkpoint)}')
+    approved = {(case, checkpoint): row for (who, name, case, checkpoint), row in references.items()
+                if who == target and name == suite and (proof or checkpoint == 'end')}
     records = {}
     reported = set()
     seen = set()
@@ -102,6 +148,8 @@ def score(manifest, serial, table, native=False, config=None, captures=None, ine
             if bw < w or bh < h:
                 raise ValueError('binding smaller than mode')
         key = (record['case'], record['checkpoint'])
+        if (target, suite, *key) in hardware_absent:
+            raise ValueError(f'unexpected hardware-absent checkpoint {key[0]} {key[1]}')
         if not proof and re.fullmatch(r'intent(?:-p[1-9][0-9]*)?',key[1]):
             raise ValueError('intent checkpoint in production capture')
         if key[0] not in cases:
@@ -157,6 +205,7 @@ def main():
     parser.add_argument('serial_log', type=Path)
     parser.add_argument('--table', type=Path, default=ROOT / 'docs/suites/frames/screens.json')
     parser.add_argument('--run', type=Path, help='boot run.json')
+    parser.add_argument('--target', choices=TARGETS, help='screen reference target (required without run metadata for v2)')
     parser.add_argument('--native', action='store_true')
     parser.add_argument('--backend', type=int, choices=(4, 5, 6), help='capture backend (native CRC matching defaults to 6)')
     parser.add_argument('--config', help='SHA-256 of native output configuration (required with --native)')
@@ -170,7 +219,8 @@ def main():
         ineligible = []
         count, extra = score(manifest, args.serial_log.read_text(encoding='utf-8'), table,
                              args.native, args.config, args.host_captures, ineligible,
-                             json.loads(args.run.read_text(encoding='utf-8')) if args.run else {}, args.backend)
+                             json.loads(args.run.read_text(encoding='utf-8')) if args.run else {}, args.backend,
+                             target=args.target)
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         print(f'SCREENS FAIL: {exc}')
         return 1
