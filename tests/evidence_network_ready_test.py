@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from gt710_gr_live_unwind_test import item
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +51,7 @@ fn main() {
 }
 '''
         evidence = (ROOT / 'libs/libbreenix/src/suite_evidence.rs').read_text()
-        lease = evidence[evidence.index('pub(super) fn lease_ready('):evidence.index('#[derive(Clone)]')]
+        lease = item(evidence, 'pub(super) fn lease_ready(')
         rust = rust.replace('LEASE', lease).replace('BODY', body)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

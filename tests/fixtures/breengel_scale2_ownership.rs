@@ -252,10 +252,11 @@ fn breengel_later_case_keeps_scale2_after_kernel_return() {
     for native in [false, true] {
         start(native);
         let expected = if native { 2 } else { 1 };
-        // The intent frame's idempotent takeover is followed by a root giveback
-        // on drop. A second page takes ownership before selecting its retained mode.
-        intent::page();
-        intent::page();
+        // Each picture keeps custody across pages and returns the display on drop.
+        // The next picture must reselect the stage's retained mode.
+        intent::picture();
+        assert_eq!(with_core(|c| c.display.mode), Some(1));
+        intent::picture();
         assert_eq!(with_core(|c| c.display.mode), Some(1));
         stage::child("runner-reclaim").unwrap();
         // Ordinary child exit restores the root's requested mode.
@@ -295,6 +296,12 @@ mod suite_stage {
 mod intent {
     use super::*;
     mod gpu {
+        pub use crate::stage::gpu::modes;
+
+        pub fn current_mode() -> Result<super::abi::Mode, i64> {
+            super::with_core(|c| c.display.modes[c.display.mode as usize]).ok_or(super::ENODEV)
+        }
+
         pub fn resource_destroy(_: u64) -> i64 {
             0
         }
@@ -310,14 +317,19 @@ mod intent {
         env!("BREENIX_SOURCE"),
         "/libs/libbreenix/src/suite_intent_frame.rs"
     ));
-    pub fn page() {
-        let mut frame = Frame::new("breengel");
-        frame.takeover().unwrap();
+    pub fn picture() {
+        let mut lease = Display { stage: true, taken: false };
+        let mode = lease.takeover().unwrap();
         let expected = if NATIVE.with(|n| n.get()) { 2 } else { 1 };
         assert_eq!(
-            with_core(|c| c.display.mode),
-            Some(expected),
-            "intent page lost scale2"
+            Some(mode),
+            with_core(|c| c.display.modes[expected as usize]),
+            "intent layout received the wrong mode"
         );
+        for _ in 0..2 {
+            drop(Frame::new());
+            assert!(display::owner(1), "intent page drop released the display");
+            assert_eq!(with_core(|c| c.display.mode), Some(expected), "intent page lost scale2");
+        }
     }
 }
