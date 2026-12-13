@@ -671,10 +671,13 @@ pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// counts no page: per arena, the second arena's fall counted page for page
 /// while the first's growth earned 0 pages (R240 boot
 /// 20261211T225032Z-metal: signals 123 and time 141 pages counted, with 40
-/// more and 32 fewer pages free). Each arena's newly mapped pages are summed
-/// at 0 or above, so a span given back earns the credit it earned per
-/// arena, and the sum is at least the per-arena credits summed. 0 when the
-/// arenas differ between the readings, which fails the verdict anyway.
+/// more and 32 fewer pages free). The cap is the net span pages mapped, a
+/// span given back taking from it, so a span one arena gives back funds no
+/// slack credit in another (the review of a3160cb0c: 100 frames kept
+/// outside the spans counted -12). With slack the spans' pages less the
+/// used pages, the count is then the pages kept outside the spans plus the
+/// live span pages' growth at 0 or above. 0 when the arenas differ between
+/// the readings, which fails the verdict anyway.
 fn span_credit(before: &Sample, after: &Sample) -> i64 {
     let (Some(old), Some(new)) = (before.counted("before"), after.counted("after")) else { return 0 };
     if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
@@ -682,7 +685,7 @@ fn span_credit(before: &Sample, after: &Sample) -> i64 {
     }
     let (grown, mapped) = old.iter().zip(new).fold((0, 0), |(grown, mapped), (old, new)| (
         grown + new.slack as i64 - old.slack as i64,
-        mapped + ((new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64).max(0),
+        mapped + (new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64,
     ));
     grown.min(mapped)
 }

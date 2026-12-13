@@ -663,10 +663,11 @@ def span_slack_check(suite, before_line, after_line, details):
     `SUITE_MEMORY_DETAIL <suite> <side> slack arena=<name> spans=<n> used_bytes=<b> slack=<p>`
     rows (`memory_details`). Lines without `span_slack` predate the count and credit 0.
     `credit` is the pages that come off the free count's shortfall: the arenas'
-    summed slack growth, but no more than the span pages each newly mapped, summed,
-    the runner's `span_credit` (a free inside a span that stays mapped gives back no
-    frame, so it earns no credit against a frame kept outside the spans; a block
-    moved between arenas counts no page). `problem` is a string that fails the reading: rows missing or
+    summed slack growth, but no more than the net span pages mapped, a span given back
+    taking from it, the runner's `span_credit` (a free inside a span that stays mapped
+    gives back no frame, so it earns no credit against a frame kept outside the spans;
+    a block moved between arenas counts no page; a span one arena gives back funds no
+    credit in another, the review of a3160cb0c). `problem` is a string that fails the reading: rows missing or
     inconsistent, or an arena whose slack grew by more than the runner's bound,
     which it names. A caller that gives no rows (details None) for lines that carry
     `span_slack` gets a problem: the totals alone cannot apply the per-arena credit
@@ -703,7 +704,7 @@ def span_slack_check(suite, before_line, after_line, details):
     if list(sides["before"]) != list(sides["after"]):
         return 0, "the span arenas differ between the readings"
     credit = min(sum(sides["after"][name][1] - old_slack for name, (_, old_slack) in sides["before"].items()),
-                 sum(max(0, (sides["after"][name][0] - old_spans) * SPAN_PAGES)
+                 sum((sides["after"][name][0] - old_spans) * SPAN_PAGES
                      for name, (old_spans, _) in sides["before"].items()))
     try:
         limit = span_slack_growth_limit_pages()

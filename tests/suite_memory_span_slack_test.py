@@ -140,7 +140,7 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 9] = [
+    let scenarios: [(&str, fn()); 10] = [
         ("49-page live leak", a_live_leak_one_page_over_fails),
         ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
         ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
@@ -150,6 +150,7 @@ fn readings() {
         ("a span mapped between releases", a_span_mapped_between_releases_hides_no_leak),
         ("blocks moved between arenas", blocks_moved_between_arenas_count_no_pages),
         ("the simulator's 100-page leak", the_simulators_leak_beside_frees_in_a_mapped_span_fails),
+        ("a span exchanged between arenas", a_span_exchanged_between_arenas_hides_no_leak),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
@@ -309,6 +310,29 @@ fn the_simulators_leak_beside_frees_in_a_mapped_span_fails() {
     assert!(!reclaimed, "100 frames kept beside blocks freed in a mapped span passed: {line}");
     assert_eq!(memory::counted_shortfall(&before, &after), 100, "{line}");
 }
+
+/// The review of a3160cb0c: arena 2 gives its span back, arena 1 maps one
+/// for 10 pages, and arena 0 frees 120 pages inside a span that stays
+/// mapped, so the span pages mapped stay flat. 100 frames are kept outside
+/// the spans. A span one arena gives back funds no credit for slack in
+/// another: the reading is 100 short and fails. Without arena 1's span the
+/// spans mapped fall by one and the count is the same.
+fn a_span_exchanged_between_arenas_hides_no_leak() {
+    for maps_one in [true, false] {
+        fixture::reset();
+        fixture::set(0, 1, 300 * PAGE);
+        fixture::set(2, 1, 2 * PAGE);
+        let before = reading();
+        fixture::set(0, 1, 180 * PAGE);
+        if maps_one { fixture::set(1, 1, 10 * PAGE); }
+        fixture::set(2, 0, 0);
+        fixture::OTHER.fetch_add(100, Ordering::Relaxed);
+        let after = reading();
+        let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+        assert!(!reclaimed, "a span exchanged between arenas hid 100 frames (maps_one={maps_one}): {line}");
+        assert_eq!(memory::counted_shortfall(&before, &after), 100, "maps_one={maps_one}: {line}");
+    }
+}
 '''.replace('@SOURCE@', source))
 
 
@@ -397,6 +421,19 @@ class ScorerVerdict(unittest.TestCase):
         ok, why = score(serial(before, after, 'FAIL', other=(10, 59)))
         self.assertFalse(ok, why)
         self.assertIn('49 counted', why)
+
+    def test_a_span_exchanged_between_arenas_hides_no_leak(self):
+        # The review of a3160cb0c: arena 2 gives its span back, arena 1 maps one, and
+        # arena 0 frees 120 pages in its kept span; 100 frames are kept outside the spans.
+        before = {**ARENAS, '0': (1, 300 * 4096), '2': (1, 2 * 4096), 'shared': (0, 0)}
+        after = {**before, '0': (1, 180 * 4096), '2': (0, 0)}
+        for name, end in (('exchanged', {**after, '1': (1, 10 * 4096)}), ('given back', after)):
+            for runner in ('PASS', 'FAIL'):
+                with self.subTest(span=name, runner=runner):
+                    ok, why = score(serial(before, end, runner, other=(10, 110)))
+                    self.assertFalse(ok, why)
+                    if runner == 'FAIL':
+                        self.assertIn('100 counted', why)
 
     def test_live_bytes_inside_a_mapped_span_count_at_the_allowance(self):
         # The allowance's edge inside a span: arena 0's mapped span gains 49 pages of live
