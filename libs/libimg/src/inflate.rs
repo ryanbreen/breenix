@@ -419,7 +419,20 @@ pub fn adler32(input: &[u8]) -> u32 {
     }
     (b << 16) | a
 }
+/// The most output one byte of a deflate stream can carry: a 258-byte match (RFC 1951
+/// §3.2.5) costs at least a one-bit length code and a one-bit distance code.
+const MAX_EXPANSION: usize = 258 * 8 / 2;
 pub fn zlib_decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
+    zlib(input, limit, false)
+}
+/// `zlib_decompress` for an output that must be exactly `len` bytes, such as a PNG's
+/// filtered rows. The output is taken at `len` before the first byte, one allocation
+/// rather than a doubling series of reallocations, unless `input` is too short to
+/// inflate to `len`; such a stream fails as it does in `zlib_decompress`.
+pub fn zlib_decompress_exact(input: &[u8], len: usize) -> Result<Vec<u8>, InflateError> {
+    zlib(input, len, true)
+}
+fn zlib(input: &[u8], limit: usize, exact: bool) -> Result<Vec<u8>, InflateError> {
     if input.len() < 2 {
         return Err(Truncated);
     }
@@ -442,6 +455,9 @@ pub fn zlib_decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, InflateErr
     // Preserve the exact compressed endpoint, rather than treating trailing data
     // as a checksum: RFC 1950 permits bytes following the zlib stream.
     let mut i = Inflater::new(limit);
+    if exact && limit <= input.len().saturating_mul(MAX_EXPANSION) {
+        i.output.try_reserve_exact(limit).map_err(|_| OutOfMemory)?;
+    }
     let mut end = 2;
     for &b in &input[2..] {
         work::step();

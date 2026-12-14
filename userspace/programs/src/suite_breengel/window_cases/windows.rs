@@ -1046,14 +1046,17 @@ fn windows_capture_across_destroy() -> CaseResult {
     };
     // Every block the readings use is taken here, before the warm-up rounds, and nothing
     // between the warm-up and the end reading takes another, so the measured rounds
-    // start from the heap the warm-up left. Each round decodes its input PNG, and libimg
-    // grows the decoded rows (196,864 bytes) by realloc from 4096 bytes. libc grows that
+    // start from the heap the warm-up left. Each round decodes its input PNG. libimg grew
+    // the decoded rows (196,864 bytes) by realloc from 4096 bytes, and libc grows such a
     // block in place over free slots of its size class, to a 48-slot run of 49 pages, or
     // moves it when a slot is taken. A block taken between the warm-up and the rounds
     // (the 4096-byte status buffer, a MemFree read's string) moved the run onto pages the
     // warm-up never wrote, shared with the runner or never mapped, and they stayed in the
     // case's arenas: on the R240 at 8090eef3c 212 kB fewer free, the case's own 53 copies.
     // claim-lint:ok: tests/libc-malloc-interim-cases.rs a_block_taken_between_identical_rounds_moves_their_growth_onto_new_pages.
+    // Identical rounds moved it too, from the bin the case inherits (3a6f3f211: 268 kB,
+    // 53 copies), so libimg now takes the rows whole, a mapping of their own each round.
+    // claim-lint:ok: tests/libc-malloc-interim-cases.rs rows_grown_in_place_drift_past_identical_rounds_and_rows_taken_whole_do_not.
     // The frames and kmem reports just outside the MemFree reads, for a failure to say
     // what moved.
     let kmem_bytes = report_bytes(kmem_into).cite("17.3")?;

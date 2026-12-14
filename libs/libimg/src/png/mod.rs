@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 use crate::{
     crc::crc32_parts,
-    inflate::{zlib_decompress, InflateError},
+    inflate::{zlib_decompress_exact, InflateError},
     work,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,7 +397,7 @@ pub fn decode(input: &[u8]) -> Result<Image, PngError> {
     }
     let h = header.ok_or(ChunkOrder)?;
     let expected = h.expected();
-    let raw = zlib_decompress(&data, expected).map_err(|e| match e {
+    let raw = zlib_decompress_exact(&data, expected).map_err(|e| match e {
         InflateError::OutputLimit => Bomb,
         InflateError::Truncated => Truncated,
         InflateError::OutOfMemory => OutOfMemory,
