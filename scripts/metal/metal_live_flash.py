@@ -796,7 +796,7 @@ def run_paired(runner, args):
                 marker = None
                 deadline = from_reboot + DEADLINE
                 injected = args.inject == 'paired-no-commit'
-                # SSH attempts after the reboot request that nothing answered.
+                # SSH attempts after the reboot request that got no answer.
                 unanswered = 0
                 rollback_at = reboot_at
                 while time.monotonic() < deadline:
@@ -865,7 +865,7 @@ def run_paired(runner, args):
                                previousRoot=entry['previousRoot'], inventorySha256=inventory_sha,
                                manifestVersion=version, manifestBytes=len(body), **changes,
                                commandToSsh=round(at_ssh - start, 3), rebootToSsh=round(at_ssh - from_reboot, 3),
-                               inject=args.inject, tool=tool_sha, rebootAt=round(reboot_at, 3),
+                               inject=args.inject, tool=tool_sha, retainedRoots=roots, rebootAt=round(reboot_at, 3),
                                rollbackAt=round(rollback_at, 3) if outcome == 'rolled-back' else None,
                                unansweredSsh=unanswered, trialAnswered=trial_boot is not None)
                 service('tee', directory + '/live-flash.json', input=json.dumps(receipt) + '\n',

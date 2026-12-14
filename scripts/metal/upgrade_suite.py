@@ -71,18 +71,6 @@ class UpgradeSuite:
         if result.returncode and not optional: raise ValueError('missing boot receipt: ' + name)
         return result.stdout if result.returncode == 0 else ''
 
-    def launch(self, arguments):
-        result = self.host['command']([__import__('sys').executable,
-                                      str(Path(self.host['__file__']).with_name('metal-run')), *arguments], timeout=15000)
-        if result.returncode: raise ValueError('metal-run refused: ' + result.stderr[-500:])
-        for line in result.stdout.splitlines():
-            try: value = json.loads(line)
-            except ValueError: continue
-            if 'id' in value:
-                self.boots.append(value['id'])
-                return value['id']
-        raise ValueError('metal-run returned no boot ID')
-
     def wait(self, boot, name, timeout=15000, allowed_status=('0',)):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -155,40 +143,104 @@ class UpgradeSuite:
         self.wait(self.active, 'ended', timeout=180, allowed_status=('0', '143'))
         self.active = None
 
+    def deploy(self, inject):
+        """Run one paired deploy in this persistent session; return metal-run's receipt."""
+        arguments = ['install-persistent', '--paired', '--branch', self.args.branch, '--sha', self.args.sha]
+        if inject: arguments += ['--inject', inject]
+        result = self.host['command']([__import__('sys').executable,
+                                      str(Path(self.host['__file__']).with_name('metal-run')), *arguments], timeout=15000)
+        receipt = None
+        for line in result.stdout.splitlines():
+            try: value = json.loads(line)
+            except ValueError: continue
+            if isinstance(value, dict) and 'token' in value and 'result' in value: receipt = value
+        if receipt is None:
+            raise ValueError('paired deploy left no receipt (exit ' + str(result.returncode) + '): ' + result.stderr[-500:])
+        if receipt.get('lease') != self.active or receipt.get('commit') != self.args.sha or receipt.get('inject') != inject:
+            raise ValueError('paired deploy receipt names another session, commit or fault')
+        return receipt
+
+    def s21(self, generation, power_on):
+        """Strict operator SSH with the baseline's pinned host key, timed from the deploy's power event."""
+        receipt = dict(boot=self.active, powerOn=power_on, passed=False, sshAttempts=0)
+        def ssh(command, output=None):
+            receipt['sshAttempts'] += 1
+            result = self.probe.ssh(command)
+            self.probe.require(result, output)
+            return result.stdout
+        try:
+            ssh('id -u', self.site['OPERATOR_UID'])
+            mounts = ssh('/bin/cat /proc/mounts')
+            roots = [line.split()[0] for line in mounts.splitlines() if line.split()[1:3] == ['/', 'breenfs']]
+            if len(roots) != 1 or not re.fullmatch(r'gen-[A-Za-z0-9-]{1,64}', roots[0]):
+                raise ValueError('the writable root mount names no generation')
+            state = ssh('cat /run/breenix/services')
+            _, services = self.host['parse_state'](state)
+            for name in self.host['Services'].REQUIRED:
+                row = services.get(name, {})
+                if row.get('starts', 0) < 1 or (name != 'ntp' and (row.get('state') != 'running' or not row.get('pid'))):
+                    raise ValueError('service not started: ' + name)
+            ssh('/bin/ls -a "$HOME"')
+            receipt.update(authenticated=True, strictHostKey=True, servicesStarted=True, homeReadable=True,
+                           generation=roots[0][4:], fingerprint=self.fingerprint, mounts=mounts, serviceState=state)
+            receipt['completedAt'] = time.time()
+            receipt['passed'] = power_on < receipt['completedAt'] <= power_on + 600 and roots[0][4:] == generation
+        except Exception as error:
+            receipt.update(error=type(error).__name__ + ': ' + str(error), completedAt=time.time())
+        return receipt
+
     def attempt(self, broken, bootable=False):
+        # DEV-385(3)(ii): each case deploys a pair in the running persistent session.
+        # It needs only a live console and probe, which it restores itself.
+        name = 'probe-failure' if bootable else 'broken' if broken else 'good'
+        inject = 'upgrade-service-down' if bootable else 'upgrade-no-ssh' if broken else None
+        if self.console is None or self.probe is None:
+            self.connect()
         before = self.snapshot()
-        self.stop()
-        arguments = ['install-persistent', '--migration-image', '--branch', self.args.branch, '--sha', self.args.sha]
-        if broken: arguments += ['--inject', 'upgrade-service-down' if bootable else 'upgrade-no-ssh']
-        boot = self.launch(arguments)
-        result = json.loads(self.wait(boot, 'upgrade-result.json'))
-        install = json.loads(self.read(boot, 'run.json'))
-        if install.get('toolsCommit') != self.args.sha or self.read(boot, 'commit').strip() != self.args.sha:
-            raise ValueError('install kernel and deployed tools differ from the category head')
-        if result.get('previousGeneration') != before['generation']:
+        offset = len(self.read(self.active, 'serial.txt'))
+        # The deploy reboots the machine, ending this console login.
+        console, self.console = self.console, None
+        console.logout()
+        receipt = self.deploy(inject)
+        tools = json.loads(self.read(self.active, 'run.json')).get('toolsCommit')
+        result = dict(install=self.active, deploy=receipt, toolsCommit=tools,
+                      outcome={'committed': 'verified'}.get(receipt['result'], receipt['result']),
+                      candidateGeneration=receipt['root'][4:], previousGeneration=receipt['previousRoot'][4:],
+                      retainedRoots=receipt['retainedRoots'], reclaimed=receipt['reclaimed'])
+        self.results[name] = result
+        if result['previousGeneration'] != before['generation']:
             raise ValueError('upgrade did not retain the original paired generation')
-        for name in ('verification', 'rollback'):
-            if not result.get(name): continue
-            child = result[name]['boot']
-            self.boots.append(child)
-            run = json.loads(self.read(child, 'run.json'))
-            if run.get('toolsCommit') != self.args.sha or run.get('upgradeParent') != boot:
-                raise ValueError('verification used another tool commit or install')
-            events = [json.loads(line) for line in self.read(child, 'events.jsonl').splitlines()]
-            powers = [e['t'] for e in events if e.get('event') == 'power-on']
-            if result[name].get('passed') and powers != [result[name].get('powerOn')]:
-                raise ValueError('probe does not refer to the recorded power-on')
+        if result['outcome'] == 'verified':
+            result['verification'] = self.s21(result['candidateGeneration'], receipt['rebootAt'])
+        else:
+            # The candidate's own probe is the deploy's: its SSH attempts after the reboot.
+            result['verification'] = dict(generation=result['candidateGeneration'], passed=False,
+                                          authenticated=receipt['trialAnswered'], sshAttempts=receipt['unansweredSsh'])
+            result['rollback'] = self.s21(result['previousGeneration'], receipt['rollbackAt'])
         if bootable:
-            capture = self.read(result['verification']['boot'], 'serial.txt')
-            result['candidateBooted'] = 'Jumping to kernel entry point at' in capture and 'Breenix login: ' in capture
-        self.active = self.launch(['boot', '--persistent'])
+            capture = self.read(self.active, 'serial.txt')[offset:]
+            start = capture.find('breenix-manager: live flash: trial ' + receipt['token'] + ' ')
+            end = capture.find('breenix-manager: started:', start)
+            trial = capture[start:end if end >= 0 else len(capture)] if start >= 0 else ''
+            result['candidateBooted'] = 'Jumping to kernel entry point at' in trial and 'Breenix login: ' in trial
         self.connect()
         after = self.snapshot()
         expected = result['previousGeneration'] if broken else result['candidateGeneration']
         if after['generation'] != expected: raise ValueError('default slot did not select its paired userland')
         result['observations'] = [before, after]
-        self.results['probe-failure' if bootable else 'broken' if broken else 'good'] = result
         self.host['upgrade_cases']['upgrade'](result, broken, self.baseline, bootable=bootable)
+
+    def physical_reclamation(self):
+        """A root good's deploy kept and broken's released is one broken's reclaim deleted."""
+        good, broken = self.results.get('good'), self.results.get('broken')
+        if not good or not broken:
+            raise ValueError('reclamation needs the good and broken deploy receipts')
+        released = sorted(set(good['retainedRoots']) - set(broken['retainedRoots']))
+        if not released:
+            raise ValueError('physical reclamation needs an unreferenced completed generation')
+        if not set(released) <= set(broken['reclaimed']):
+            raise ValueError('the paired installer did not reclaim ' + ', '.join(released))
+        self.results['physicalReclamation'] = dict(generations=released, install=broken['install'])
 
     def generation_proofs(self):
         """Compile and execute production installer fault cases on the boot host's build container."""
@@ -227,17 +279,16 @@ class UpgradeSuite:
             self.generation_proofs()
             self.host['upgrade_cases']['generations'](self.results['generationProof'], name == 'reclamation')
             if name == 'reclamation':
-                old = self.results['good']['recoveredReferences']['PREVIOUS']
-                broken = self.results['broken']
-                if old in ('flat', 'empty') or old in broken['recoveredReferences'].values():
-                    raise ValueError('physical reclamation needs an unreferenced completed generation')
-                serial = self.read(broken['install'], 'serial.txt')
-                if not re.search(r'(?m)^\[persistent\] reclaimed: ' + re.escape(old) + r'\r?$', serial):
-                    raise ValueError('physical installer did not reclaim the unreferenced generation')
-                self.results['physicalReclamation'] = dict(generation=old, install=broken['install'])
+                self.physical_reclamation()
+
+    def restore_console(self):
+        # A failed case can end after its deploy logged the console out.
+        if self.active and self.console is None and self.baseline:
+            self.connect()
 
     def cleanup(self):
         try:
+            self.restore_console()
             if self.active and self.console:
                 root = ('if [ -e ' + self.root_file + ' ]; then test "$(cat ' + self.root_file + ')" = '
                         + self.token + ' && rm ' + self.root_file + '; fi')

@@ -337,7 +337,7 @@ class PairedFlashTest(unittest.TestCase):
                            '[init] log boot-id=7-8-9\n')
         # DEV-385(3)(ii): remote-upgrade's broken and probe-failure cases drive the paired
         # deploy. A broken loader rolls back without help; a candidate without a working
-        # SSH daemon boots but never answers, so the host resets it.
+        # SSH daemon boots without answering SSH, so the host resets it.
         cases = [(None, True, False), (None, False, False),
                  ('upgrade-service-down', False, False), ('upgrade-no-ssh', False, True)]
         for inject, ssh_available, unaided in cases:

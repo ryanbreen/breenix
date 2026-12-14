@@ -591,7 +591,7 @@ class DriverPersistentTest(unittest.TestCase):
     def test_verify_boot_after_a_promotion_keeps_stages_printed_before_the_reload(self):
         # T1 (DEV-385(3)(iv)): the boot is planned with the pre-promotion CURRENT. The slot line
         # reloads the promoted commit's definition after the manager's screen readback printed,
-        # and that stage never prints again in this boot.
+        # and the manager prints that stage once per boot.
         d = self.driver
         d.args.mode = d.args.payload = 'persistent'
         d.args.verify = True
