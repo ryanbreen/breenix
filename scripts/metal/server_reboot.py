@@ -21,6 +21,26 @@ def verify_root_readback(root, token, output):
 
 
 
+def writable_mounts(before):
+    """Read the checkpoint published by Report::State on each writable mount."""
+    generations = {}
+    for mount in ('root', 'home'):
+        rows = [line for line in before.splitlines() if line.startswith(mount + ' ')]
+        if len(rows) != 1:
+            raise ValueError('missing or ambiguous filesystem state for ' + mount)
+        if rows[0] == mount + ' mounted=dirty':
+            continue
+        match = re.fullmatch(mount + r' breenfs durable_generation=([1-9][0-9]*) dirty_bytes=[0-9]+ read_only=0 '
+                             r'last_scrub_generation=[0-9]+ last_scrub_errors=[0-9]+ free_blocks=[0-9]+ '
+                             r'pending_blocks=(?:[0-9]+|unavailable) journal_unpublished=0(?: .*)?', rows[0])
+        if not match:
+            raise ValueError('no writable checkpoint or dirty ext2 state for ' + mount)
+        generations[mount] = int(match[1])
+    if len(generations) == 1:
+        raise ValueError('inconsistent root and home filesystem formats')
+    return generations
+
+
 def run(api, args):
     cases = api['REBOOT']
     print('SUITE server START cases=' + str(len(cases)), flush=True)
@@ -159,10 +179,8 @@ def run(api, args):
                         if all(services.get(s, {}).get('state') == 'running' for s in ('reboot-base', 'reboot-child')): break
                         if time.monotonic() >= deadline: raise ValueError('shutdown fixtures never started')
                         time.sleep(.2)
-                    # Check the on-disk dirty state before shutdown, as well as clean state after it.
                     before = console.run('cat /proc/breenix/filesystems')
-                    if not all(re.search(r'^' + m + r' mounted=dirty\r?$', before, re.M) for m in ('root', 'home')):
-                        raise ValueError('writable mounts did not clear the on-disk clean state')
+                    generations = writable_mounts(before)
                     console.logout()
                     # The operator's wheel rule needs no password (#3196).
                     request = api['PowerRequest'](probe, name)
@@ -206,12 +224,20 @@ def run(api, args):
                         raise ValueError('supervisor did not stop the dependent before its provider')
                     if not all('[storage] ' + m + ' prior state=clean' in fresh for m in ('root', 'home')):
                         raise ValueError('next boot did not find both filesystems clean')
+                    if generations:
+                        after = writable_mounts(console.run('cat /proc/breenix/filesystems'))
+                        if any(after.get(m, -1) < g for m, g in generations.items()):
+                            raise ValueError('BreenFS checkpoint regressed across shutdown')
+                        if any(marker in fresh for marker in ('[breenfs] recovered-superblock',
+                                                             '[breenfs] skipped generation')):
+                            raise ValueError('BreenFS needed recovery during mount')
                     text = console.run('sha256sum ' + root + '/order ' + root + '/data')
                     verify_root_readback(root, token, text)
                     probe.require(probe.ssh('cat ' + home + '/data'), token)
                     probe.require(probe.ssh('rm -r ' + home))
                     console.run('rm -r ' + root)
                     records['transitions'].append(dict(action=name, before=previous, after=current, token=token,
+                                                       generationsBefore=generations, generationsAfter=after if generations else {},
                                                        beforeSerial=old, afterSerial=fresh, events=events,
                                                        beforeRun=json.loads(read(previous, 'run.json')),
                                                        afterRun=json.loads(read(current, 'run.json')), exit=None if name == 'reboot' else read(previous, 'exit-status').strip(),

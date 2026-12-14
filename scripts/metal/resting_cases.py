@@ -16,6 +16,17 @@ def persistent(run, sha):
         raise ValueError('persistent evidence has the wrong kernel, tools or boot kind')
 
 
+PREEMPT_SECONDS = 120
+PREEMPT_FAILURE = 'queued test did not cleanly preempt persistent session'
+
+
+def preempted_at(events, queued):
+    closed = next((e['t'] for e in events if e['event'] == 'closed'), 0)
+    if not 0 < closed - queued <= PREEMPT_SECONDS:
+        raise ValueError(PREEMPT_FAILURE)
+    return closed
+
+
 def clean(receipt, sha):
     persistent(receipt['run'], sha)
     request = receipt['preemption']
@@ -30,8 +41,9 @@ def clean(receipt, sha):
     for mount in ('root', 'home'):
         if '[shutdown] ' + mount + ' clean read-only' not in receipt['serial']:
             raise ValueError('preemption did not make ' + mount + ' clean read-only')
-    shutdown = next(e['t'] for e in events if e['event'] == 'requested-shutdown')
-    if shutdown <= receipt['queuedAt'] or receipt['testClaimedAt'] <= shutdown:
+    shutdown = next(e['t'] for e in events if e['event'] == 'requested-shutdown' and e.get('action') == 'poweroff')
+    closed = preempted_at(events, receipt['queuedAt'])
+    if not receipt['queuedAt'] < shutdown <= closed <= receipt['testClaimedAt'] or receipt['testClaimedAt'] <= shutdown:
         raise ValueError('test did not wait for the queued clean shutdown')
     if any(e['event'] in ('nmi', 'driver-error', 'console-gap-start', 'reaper') for e in events):
         raise ValueError('preemption used recovery or lost capture')

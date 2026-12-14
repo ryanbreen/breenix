@@ -70,6 +70,16 @@ class Lab:
     def ended(self, boot):
         return bool(self.read(boot, 'ended'))
 
+    def queued_at(self, source, test):
+        lease = self.lease()
+        if lease.get('id') != source:
+            raise ValueError('baseline lost lease before queue admission was observed')
+        for entry in lease.get('queue', []):
+            if entry['id'] == test:
+                return entry['enqueued']
+        if self.ended(test):
+            raise ValueError('test ended before queue admission')
+
     def pin(self):
         self.wait(lambda: 'bsshd: listening on ' in self.read(self.current, 'serial.txt'), 600, 'SSH never started')
         console = self.api['Console'](lambda *c, **kw: self.runner['in_metal'](self.env, *c, **kw),
@@ -92,8 +102,8 @@ class Lab:
             return result.stdout.strip()
         return self.wait(read, 600, 'persistent SSH transport never became ready')
 
-    def idle(self, source):
-        self.wait(lambda: self.ended(source), 1800, 'test did not finish')
+    def idle(self, source, seconds=1800):
+        self.wait(lambda: self.ended(source), seconds, 'test did not finish')
         def candidate():
             lease = self.lease()
             return lease.get('id') if lease.get('id') != source and lease.get('kind') == 'persistent' else None
@@ -138,22 +148,38 @@ def run(api, args):
         for name, _ in checks['CASES'][:-1]:
             started = time.monotonic()
             try:
+                if name in ('one-shot', 'reboot-return', 'watchdog-return'):
+                    # A failed assertion can leave a usable idle session, but
+                    # a failed handoff can leave a different lane on the box.
+                    lease = lab.lease()
+                    if (lease.get('id') != lab.current or lease.get('kind') != 'persistent'
+                            or lease.get('queue') or not json.loads(lab.read(lab.current, 'run.json')).get('resting')):
+                        raise ValueError('no uncontested resting lease for ' + name)
                 if name == 'clean-preempt':
                     source = lab.current
-                    queued = time.time()
                     test = lab.launch('boot', '--branch', args.branch, '--sha', args.sha, '--no-wait')
                     records['testBoot'] = test
-                    lab.wait(lambda: lab.ended(source), 120, 'queued test did not cleanly preempt persistent session')
+                    # Share the test completion budget with admission. Polling
+                    # latency must not buy extra time after the queue timestamp.
+                    finish_by = time.monotonic() + 1800
+                    queued = lab.wait(lambda: lab.queued_at(source, test), 1800, 'test never joined the lease queue')
+                    records['queuedAt'] = queued
+                    remaining = queued + checks['PREEMPT_SECONDS'] - time.time()
+                    lab.wait(lambda: lab.ended(source), max(0, remaining), checks['PREEMPT_FAILURE'])
+                    events = lab.events(source)
+                    checks['preempted_at'](events, queued)
                     lab.wait(lambda: any(e['event'] == 'lease-claimed' for e in lab.events(test)), 60, 'test never acquired released lease')
                     preemption = lab.wait(lambda: lab.read(source, 'preemption.json'), 30, 'queued test has no preemption receipt')
                     value = dict(run=json.loads(lab.read(source, 'run.json')), exit=lab.read(source, 'exit-status').strip(),
-                        serial=lab.read(source, 'serial.txt'), events=lab.events(source), queuedAt=queued,
+                        serial=lab.read(source, 'serial.txt'), events=events, queuedAt=queued,
                         test=test, preemption=json.loads(preemption),
                         testClaimedAt=next(e['t'] for e in lab.events(test) if e['event'] == 'lease-claimed'))
                     checks['clean'](value, args.sha)
                 elif name == 'idle-return':
+                    if 'testBoot' not in records:
+                        raise ValueError('no test boot to return from')
                     test = records['testBoot']
-                    value = lab.idle(test)
+                    value = lab.idle(test, max(0, finish_by - time.monotonic()))
                     if lab.read(test, 'exit-status').strip() != '0':
                         raise ValueError('preempting test boot failed')
                     build = json.loads(lab.read(test, 'delivery.json'))['build']
@@ -163,8 +189,10 @@ def run(api, args):
                 elif name == 'one-shot':
                     before = lab.slots()
                     once = lab.launch('boot', '--persistent', '--entry', 'previous', '--no-wait')
-                    lab.current = once
                     lab.wait(lambda: 'bsshd: listening on ' in lab.read(once, 'serial.txt'), 600, 'previous slot did not reach SSH')
+                    if lab.lease().get('id') != once:
+                        raise ValueError('one-shot lost the machine lease')
+                    lab.current = once
                     once_run = json.loads(lab.read(once, 'run.json'))
                     old_id = lab.boot_id()
                     lab.power('reboot')
@@ -209,20 +237,27 @@ def run(api, args):
                 result, reason = 'PASS', ''
             except Exception as error:
                 result, reason = 'FAIL', str(error)
+                if name == 'clean-preempt' and 'testBoot' in records:
+                    # A claimed test can still supply idle-return evidence.
+                    # Cancel only our own waiter if it is still queued.
+                    test = records['testBoot']
+                    try:
+                        if any(q['id'] == test for q in lab.lease().get('queue', [])):
+                            subprocess.run(['python3', str(Path(api['__file__']).with_name('metal-run')),
+                                            'stop', test], check=True)
+                    except Exception as cleanup:
+                        records['cleanup'] = False
+                        reason += ' (queue cleanup failed: ' + str(cleanup) + ')'
             records['cases'].append(dict(id='resting-state/' + name, result=result, reason=reason,
                 ms=int((time.monotonic() - started) * 1000)))
             print('SUITE server CASE resting-state/' + name + ' ' + result + ' msg=' + reason, flush=True)
             records['session'] = lab.current
             records['known'] = lab.probe.known.read_text()
             lab.save('server-resting-state.json', records)
-            if result == 'FAIL':
-                # Cancel only this runner's queued boot; preserve the live baseline.
-                test = records.get('testBoot')
-                if test and not lab.ended(test):
-                    subprocess.run(['python3', str(Path(api['__file__']).with_name('metal-run')), 'stop', test], check=True)
-                return 1
         started = time.monotonic()
         try:
+            if lab.lease().get('id') != lab.current:
+                raise ValueError('returned session does not hold the lease')
             run = json.loads(lab.read(lab.current, 'run.json'))
             entries = [e['entry'] for e in lab.events(lab.current) if e['event'] == 'slot-boot']
             value = dict(boot=lab.current, run=run, bootId=lab.boot_id(), lease=lab.lease().get('id'),
@@ -236,7 +271,9 @@ def run(api, args):
             ms=int((time.monotonic() - started) * 1000)))
         lab.save('server-resting-state.json', records)
         print('SUITE server CASE resting-state/returned-ssh ' + result + ' msg=' + reason, flush=True)
-        if result == 'FAIL':
+        passed = sum(case['result'] == 'PASS' for case in records['cases'])
+        if passed != len(records['cases']):
+            print(f'SUITE server DONE passed={passed} failed={6-passed} skipped=0 total=6', flush=True)
             return 1
         checks['validate'](records['evidence'], args.sha)
         # The original baseline retains the definition and authenticated pinning capture.
