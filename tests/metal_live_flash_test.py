@@ -694,6 +694,55 @@ class FlashPathTest(unittest.TestCase):
                                         for _, remote in sent), sent)
                     self.assertEqual(box, local)
 
+    def test_paired_deploy_without_a_named_version_keeps_the_box_toolchain(self):
+        # DEV-385(3)(i): with no BREENIX_E6_DEVBOX the deploy reads the version the running
+        # root selects, and the runtime its manifest lists, into the staged layout, so the
+        # build's toolchain.py release checks them against the commit's E6 pins.
+        tools = Path(__file__).resolve().parents[1] / 'scripts/metal'
+        sys.path.insert(0, str(tools))
+        self.addCleanup(sys.path.remove, str(tools))
+        carry = runpy.run_path(str(tools / 'metal_live_flash.py')).get('box_toolchain')
+        self.assertIsNotNone(carry, 'metal_live_flash has no box_toolchain')
+        with tempfile.TemporaryDirectory() as root:
+            staged = self.staged_devbox(Path(root) / 'staged')
+            runtime = staged.parent.parent / 'runtime' / staged.name
+            box = {'/usr/lib/breenix/rust-current': (staged.name + '\n').encode(),
+                   f'/opt/breenix/rust/{staged.name}/MANIFEST.json': (staged / 'MANIFEST.json').read_bytes(),
+                   '/lib/ld-breenix.so': (runtime / 'ld-breenix.so').read_bytes(),
+                   '/lib/libc.so': (runtime / 'libc.so').read_bytes()}
+            guard = 'test "$(cat /run/breenix/boot-id)" = 1-2-3 && '
+            for name, files, expected in (('selected', box, 'carried'),
+                                          ('no selection', {}, None),
+                                          ('changed runtime', dict(box, **{'/lib/libc.so': b'other'}), 'differs')):
+                with self.subTest(name):
+                    read = []
+
+                    def guest(script, **kwargs):
+                        self.assertTrue(script.startswith(guard), script)
+                        path = shlex.split(script[len(guard):])[-1]
+                        read.append(path)
+                        if path not in files:
+                            return subprocess.CompletedProcess([], 1, b'', b'No such file')
+                        return subprocess.CompletedProcess([], 0, files[path], b'')
+
+                    directory = Path(root) / name.replace(' ', '-')
+                    directory.mkdir()
+                    if expected == 'differs':
+                        with self.assertRaisesRegex(ValueError, 'differs'):
+                            carry(guest, guard, directory)
+                        continue
+                    version = carry(guest, guard, directory)
+                    if expected is None:
+                        self.assertIsNone(version)
+                        self.assertEqual(read, ['/usr/lib/breenix/rust-current'])
+                        continue
+                    self.assertEqual(version, directory / 'toolchain' / staged.name)
+                    self.assertEqual((version / 'MANIFEST.json').read_bytes(), (staged / 'MANIFEST.json').read_bytes())
+                    for library in ('ld-breenix.so', 'libc.so'):
+                        copied = directory / 'runtime' / staged.name / library
+                        self.assertEqual(copied.read_bytes(), (runtime / library).read_bytes())
+                        self.assertEqual(copied.stat().st_mode & 0o7777, 0o755)
+
 
 if __name__ == '__main__':
     unittest.main()
