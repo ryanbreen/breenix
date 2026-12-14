@@ -469,7 +469,7 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertEqual(facts['partition'], test_root)
         self.assertEqual(set(files), {'suite-disk.cfg', 'suite-root.img'})
         # DEV-2(3c): the watchdog's recovery boots writable CURRENT under this automated boot's
-        # own lease, so every persistent layout, the closed BreenFS one included, is refused
+        # own lease, so each of the three persistent layouts, the closed BreenFS one included, is refused
         # before power. The guard's premise is that isolation, not an ext2 root (DEV-385(3)(iii)).
         records = persistent_disk_records()
         cases = [('closed BreenFS', records[3]['layout']), ('migration layout', records[2]['layout']),
