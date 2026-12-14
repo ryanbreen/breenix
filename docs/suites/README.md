@@ -1821,15 +1821,20 @@ fingerprint, then performs a good upgrade (`good`), an upgrade whose candidate s
 (`probe-failure`, `--inject upgrade-service-down`). The latter requires captured kernel entry and a console login
 prompt in the trial boot as well as failed SSH attempts before automatic rollback. The runner's own strict SSH
 probe, with the baseline's pinned host key, must pass within 600 seconds of the deploy's reboot request (the
-candidate) or of the rollback's start (the previous pair); the candidate's attempts are the deploy's unanswered
-SSH attempts after its reboot. The broken case requires the deploy's automatic rollback, not a runner-issued
+candidate) or of the rollback's start (the previous pair). It must reach the boot the deploy selected (its boot
+ID), sync, and pass the writable-root mount and write-fence checks of a `--verify` boot on that boot's serial.
+The candidate's attempts are the deploy's unanswered SSH attempts after its reboot; for `probe-failure`, those
+made while the candidate ran. After `good`, the box must hold that deploy's committed token. A deploy that exits
+nonzero, or whose receipt names other tools than the category head, fails its case and keeps its receipt. The broken case requires the deploy's automatic rollback, not a runner-issued
 rollback command. Each case logs in to the console again after its deploy, so one case's failure leaves the next
 one a working console. Each final boot must select the expected paired userland and retain the pinned key and
 sentinel bytes. The category's other two cases compile the exact-head production installer on the boot host and
 execute its ENOSPC, I/O, interruption, paired-rollback and reclamation fault cases. The alias fixture uses
 real duplicate directory identities in a private Linux mount namespace and requires both retained data
 preservation and ordinary orphan/scratch deletion. Reclamation also requires the deploy receipts to show that
-broken's reclaim deleted each root good's deploy retained and broken's no longer did.
+each deploy reclaimed the roots earlier deploys retained or tried and it no longer retains. The manager promotes
+good's trial at broken's reboot, after broken's reclaim, so `probe-failure` is the deploy that deletes the old
+previous generation, and at least one released root must be a completed generation.
 A missing or unexecuted case
 fails. The five ordered case records and deploy/probe receipts are retained as `server-remote-upgrade.json` in
 the baseline boot's store. The runner removes its sentinels and stops the baseline session through `metal-run`.

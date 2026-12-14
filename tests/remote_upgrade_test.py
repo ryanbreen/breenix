@@ -196,8 +196,8 @@ class PairedUpgradeCases(unittest.TestCase):
         self.assertTrue(all(check['serial'].startswith('breenix-manager: started:') for check in state['checks']))
         self.assertEqual(suite.results['physicalReclamation'], dict(
             generations=['gen-' + g['Q']], install=self.LEASE,
-            released=[dict(generation='gen-' + g['G2'], deploy='probe-failure'),
-                      dict(generation='gen-' + g['Q'], deploy='probe-failure')]))
+            released=[dict(generation='gen-' + g['Q'], deploy='probe-failure'),
+                      dict(generation='gen-' + g['G2'], deploy='probe-failure')]))
 
     def test_reclamation_without_the_upgrades_fails_with_a_reason(self):
         _, suite, _ = self.suite()
