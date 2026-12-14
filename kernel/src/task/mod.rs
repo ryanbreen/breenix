@@ -159,3 +159,6 @@ impl Task {
         self.future.as_mut().poll(context)
     }
 }
+
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub(crate) mod window_pin;

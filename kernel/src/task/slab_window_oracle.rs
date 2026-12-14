@@ -635,6 +635,7 @@ fn subject(boundary: Boundary) {
             Some(crate::arch_impl::aarch64::constants::SGI_TEST_ACTION)
         }
         Partner::Migrate => {
+            super::window_pin::SLAB.begin(tid, CPU_A, CPU_B);
             if !crate::task::scheduler::set_user_affinity(
                 tid,
                 Some(crate::task::thread::CpuPin::per_cpu_worker(CPU_B)),
@@ -883,6 +884,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         None
     };
     kthread_join(&t).map_err(|_| "could not join T")?;
+    super::window_pin::SLAB.end();
     if let Some(first) = first {
         kthread_join(&first).map_err(|_| "could not join a partner")?;
     }
@@ -1255,6 +1257,11 @@ pub fn run() -> TestResult {
     let _ = on_cpu(CPU_A, "swo_clean_a", slab_fixture::drain_local);
     let _ = on_cpu(CPU_B, "swo_clean_b", slab_fixture::drain_local);
     slab_fixture::shrink();
+    let (refused, held, delivered) = super::window_pin::SLAB.counts();
+    crate::serial_println!(
+        "[WINDOW_PIN:slab:migration_refused={}:held={}:delivered={}]",
+        refused, held, delivered
+    );
     crate::serial_println!("[SLAB_WINDOW:verdict={}]", if first.is_some() { "FAIL" } else { "pass" });
     match first {
         Some(failure) => TestResult::Fail(failure),

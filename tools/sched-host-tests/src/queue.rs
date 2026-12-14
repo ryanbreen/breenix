@@ -237,8 +237,12 @@ fn promote_best_of(_: &mut Held, _: usize) {}
 fn retain_on_home(_: &mut Held, _: u64) -> bool {
     false
 }
-fn retain_affine(_: &mut Held, _: u64, _: usize) -> bool {
-    false
+use crate::task::window_pin;
+const HOME_TRIES: usize = 1;
+static PINNED_PUBLISH_DISCARDED: AtomicU64 = AtomicU64::new(0);
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+fn count_pinned_migration_refusal(_: u64) {
+    REFUSED.fetch_add(1, Ordering::Relaxed);
 }
 fn observe_exit_kick(_: u64) -> bool {
     panic!("fixture has no exits")
@@ -640,6 +644,37 @@ fn wake_revalidates_owner_and_drains_busy_owner_once() {
             wake(&mut owner, TID, Wake::Generic),
             Woken::Done(WakeResult::Transitioned)
         ));
+    });
+}
+
+#[test]
+fn injected_requeue_belongs_to_the_source_even_when_a_peer_steals() {
+    fixture(|| {
+        CPU.set(1);
+        let mut source = try_remote(1).unwrap();
+        set_owner(TID, 1);
+        source.thread(TID).unwrap().cpu_affinity = Some(Pin { cpu: 2, per_cpu_worker: true });
+        window_pin::SLAB.begin(TID, 1, 2);
+        window_pin::PREEMPT.begin(OTHER_TID, 1, 2);
+        let home = try_remote(2).unwrap();
+        CPU.set(0);
+        assert!(retain_affine(&mut source, TID, 0));
+        assert_eq!(REFUSED.load(Ordering::Relaxed), 0);
+        assert_eq!(PINNED_HOLDS_OUTSTANDING[2].load(Ordering::Acquire), 1);
+        CPU.set(1);
+        drop(source);
+        CPU.set(2);
+        let mut home = home;
+        let before = super::PINNED_WAKES_DELIVERED.load(Ordering::Relaxed);
+        apply_isr_wakeups(&mut home);
+        assert_eq!(home.queue().pop_front(), Some(TID));
+        assert_eq!(super::PINNED_WAKES_DELIVERED.load(Ordering::Relaxed), before);
+        assert_eq!(window_pin::SLAB.counts(), (1, 1, 1));
+        assert_eq!(window_pin::PREEMPT.counts(), (0, 0, 0));
+        window_pin::dispatched(TID, 2);
+        assert!(retain_affine(&mut home, TID, 0));
+        assert_eq!(REFUSED.load(Ordering::Relaxed), 1);
+        window_pin::PREEMPT.end();
     });
 }
 

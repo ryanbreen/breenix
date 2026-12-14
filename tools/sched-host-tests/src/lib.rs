@@ -24,7 +24,12 @@ mod arch_impl {
 }
 
 #[cfg(test)]
+#[path = "../../../kernel/src/task/window_pin.rs"]
+pub mod window_pin;
+
+#[cfg(test)]
 mod task {
+    pub use crate::window_pin;
     pub mod park {
         pub fn arrive_timeout(_: &mut crate::queue::Thread) {
             panic!("fixture has no timed I/O wait");
@@ -41,6 +46,8 @@ mod task {
     }
 
     pub mod thread {
+        pub static CPU_PINS_STAMPED: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
         pub enum TimerPop {
             WakeTimeSet,
             WakeTimeCleared,
