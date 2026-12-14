@@ -468,11 +468,23 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertEqual((magic, action, size, partition), (metal_disk.MAGIC_2, 1, 4096, uuid.UUID(test_root).bytes_le))
         self.assertEqual(facts['partition'], test_root)
         self.assertEqual(set(files), {'suite-disk.cfg', 'suite-root.img'})
-        d.args.inject = 'watchdog-feeder-hang'
-        with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks:
-            with self.assertRaisesRegex(boot.Finish, 'watchdog.*persistent'):
-                d.preflight()
-            checks.assert_not_called()
+        # DEV-2(3c): the watchdog's recovery boots writable CURRENT under this automated boot's
+        # own lease, so each of the three persistent layouts, the closed BreenFS one included, is refused
+        # before power. The guard's premise is that isolation, not an ext2 root (DEV-385(3)(iii)).
+        records = persistent_disk_records()
+        cases = [('closed BreenFS', records[3]['layout']), ('migration layout', records[2]['layout']),
+                 ('ext2 layout', records[1]['layout'])]
+        for fault in boot.WATCHDOG_FAULTS:
+            for name, recorded in cases:
+                with self.subTest(fault=fault, layout=name):
+                    metal_persist.update_disk(layout=recorded)
+                    d.args.inject = fault
+                    with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks, \
+                         patch.object(m, 'failed_checks', return_value=[]), \
+                         patch.object(boot.metal_migration, 'require_closed', return_value=None):
+                        with self.assertRaisesRegex(boot.Finish, 'watchdog.*persistent'):
+                            d.preflight()
+                        checks.assert_not_called()
 
     def test_install_and_slot_intents_use_the_recorded_layout(self):
         d = self.driver
@@ -582,6 +594,37 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertIn('manager-slot', d.seen)
         with self.assertRaises(boot.Finish):
             d.on_slot_boot(f'breenix-manager: booting current {b}', 2)
+
+    def test_verify_boot_after_a_promotion_keeps_stages_printed_before_the_reload(self):
+        # T1 (DEV-385(3)(iv)): the boot is planned with the pre-promotion CURRENT. The slot line
+        # reloads the promoted commit's definition after the manager's screen readback printed,
+        # and the manager prints that stage once per boot.
+        d = self.driver
+        d.args.mode = d.args.payload = 'persistent'
+        d.args.verify = True
+        old, new = 'a' * 40, 'b' * 40
+        d.args.commit = old
+        (m.STATE / 'persistent' / new / 'definition').mkdir(parents=True)
+        (d.dir / 'definition').mkdir(exist_ok=True)
+        metal_persist.update_disk(slots={'current': {'commit': new}})
+        screen = ('breenix-manager: screen read back identical', 'contains')
+        ready = ('bsshd: listening', 'contains')
+
+        def load():
+            d.required_stages = [[screen, ready]]
+
+        with patch.object(d, 'load_definition', side_effect=load):
+            load()
+            d.on_line('breenix-manager: started: firmware fixture revision 1', observed_at=101)
+            d.on_line('breenix-manager: screen read back identical: 25 rows, 2000 glyph cells match the font',
+                      observed_at=102)
+            d.on_line('breenix-manager: booting current ' + new, observed_at=103)
+            # Once the slot's definition is chosen no reload can follow, so later lines are not kept.
+            self.assertEqual(d.stage_lines, [])
+            d.on_line('[init] log boot-id=1-2-3', observed_at=104)
+        self.assertEqual(d.args.commit, new)
+        self.assertEqual(d.required_stages, [[ready]])
+        self.assertEqual(d.stage_lines, [])
 
     def test_migration_boot_matches_the_staged_slot_commit_and_role(self):
         d = self.driver

@@ -1101,8 +1101,12 @@ mod rehearsal {
         assert!(model.frozen.get());
         m.paired(&model, &["abort", ID4]).unwrap();
         assert!(!model.frozen.get() && model.roots.borrow().contains_key(&format!("gen-{ID4}")));
-        m.paired(&model, &["reclaim", &format!("gen-{ID1}")])
-            .unwrap();
+        // The host's remote-upgrade reclamation case reads the names reclaim deleted.
+        assert_eq!(
+            m.paired(&model, &["reclaim", &format!("gen-{ID1}")])
+                .unwrap(),
+            format!("reclaimed gen-{ID4}")
+        );
         assert!(!model.roots.borrow().contains_key(&format!("gen-{ID4}")));
 
         // A write to the running root during the deploy: publish refuses, thaws and deletes

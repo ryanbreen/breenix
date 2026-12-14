@@ -1812,21 +1812,39 @@ tools commit, and run:
 server-suite --boot BASELINE --sha SHA --branch BRANCH --milestone server/remote-upgrade
 ```
 
-The runner owns the boots it creates through `metal-run`, under the caller's branch-tools lock. It creates
+On the R240's writable root each upgrade case is a whole-system paired deploy
+(`metal-run install-persistent --paired`) run inside the baseline session, under the caller's branch-tools lock;
+the deploys' reboots stay within that session. The runner creates
 nonce-named sentinels in `/root` and the operator's home, records their SHA-256 values and the protected host-key
-fingerprint, then performs a good upgrade, an upgrade with a deliberately invalid NEXT loader, and a bootable upgrade
-with the candidate bsshd removed. The latter requires captured kernel entry and a console login prompt
-as well as actual failed SSH attempts before automatic rollback. Each case
-requires the install flow's own S21 result; the broken case requires automatic rollback, not a runner-issued
-rollback command. Each final default boot must select the expected paired userland and retain the pinned key and
+fingerprint, then performs a good upgrade (`good`), an upgrade whose candidate slot has an invalid loader
+(`broken`, `--inject upgrade-no-ssh`), and a bootable upgrade whose candidate `/usr/sbin/bsshd` cannot run
+(`probe-failure`, `--inject upgrade-service-down`). The latter requires captured kernel entry and a console login
+prompt in the trial boot as well as failed SSH attempts before automatic rollback. The runner's own strict SSH
+probe, with the baseline's pinned host key, must pass within 600 seconds of the deploy's reboot request (the
+candidate) or of the rollback's start (the previous pair). It must reach the boot the deploy selected (its boot
+ID), sync, and pass the writable-root mount and write-fence checks of a `--verify` boot on that boot's serial.
+The candidate's attempts are the deploy's unanswered SSH attempts after its reboot; for `probe-failure`, those
+made while the candidate ran. After `good`, the box must hold that deploy's committed token. A deploy that exits
+nonzero, or whose receipt names other tools than the category head, fails its case and keeps its receipt. The broken case requires the deploy's automatic rollback, not a runner-issued
+rollback command. Each case logs in to the console again after its deploy, so one case's failure leaves the next
+one a working console. Each final boot must select the expected paired userland and retain the pinned key and
 sentinel bytes. The category's other two cases compile the exact-head production installer on the boot host and
 execute its ENOSPC, I/O, interruption, paired-rollback and reclamation fault cases. The alias fixture uses
 real duplicate directory identities in a private Linux mount namespace and requires both retained data
-preservation and ordinary orphan/scratch deletion. Reclamation also requires the
-physical installer to report removal of the completed generation that falls out of the recovered slot references.
+preservation and ordinary orphan/scratch deletion. Before each deploy the suite reads the boot host's slot
+records itself: the CURRENT and PREVIOUS generations and those of unresolved paired attempts, with the running
+generation, are the roots that deploy keeps. Reclamation replays the category's deploys in order and requires each
+to have reclaimed each root an earlier deploy kept or tried that its slot records no longer keep, and no root that
+they keep, whatever its receipt lists as retained. The manager promotes good's trial at broken's reboot, after
+broken's reclaim, so `probe-failure` is the deploy that deletes the old previous generation, and at least one
+released root must be a completed generation, one a CURRENT or PREVIOUS slot named. When earlier cases failed
+before deploying, reclamation runs plain paired deploys of its own (at most three) until one does. That needs CURRENT and
+PREVIOUS on distinct roots when the category starts; after a kernel-only flash both share one, and a paired
+deploy promoted before the baseline gives them distinct roots. The deployed tools must be the category head
+before each deploy, and a console gap or capture-incomplete event in the session fails the category.
 A missing or unexecuted case
-fails. The five ordered case records and install/probe receipts are retained as `server-remote-upgrade.json` in
-the baseline boot's store. The runner removes its sentinels and stops its final boot through `metal-run`.
+fails. The five ordered case records and deploy/probe receipts are retained as `server-remote-upgrade.json` in
+the baseline boot's store. The runner removes its sentinels and stops the baseline session through `metal-run`.
 These are automated host cases; they require no attended steps and do not establish torn-write durability on ext2.
 
 ### Persistent resting state (S20, amended by S25)

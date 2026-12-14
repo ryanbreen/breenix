@@ -335,6 +335,19 @@ class QemuUpgrade(UpgradeSuite):
         finally:
             self.machines[result['install']].write('upgrade-result.json', result)
 
+    def physical_reclamation(self):
+        old = self.results['good']['recoveredReferences']['PREVIOUS']
+        broken = self.results['broken']
+        if old in ('flat', 'empty') or old in broken['recoveredReferences'].values():
+            raise ValueError('physical reclamation needs an unreferenced completed generation')
+        serial = self.read(broken['install'], 'serial.txt')
+        if not re.search(r'(?m)^\[persistent\] reclaimed: ' + re.escape(old) + r'\r?$', serial):
+            raise ValueError('physical installer did not reclaim the unreferenced generation')
+        self.results['physicalReclamation'] = dict(generation=old, install=broken['install'])
+
+    def restore_console(self):
+        pass
+
     def generation_proofs(self):
         """Execute the existing installer harness in a disposable local Linux container.
 
