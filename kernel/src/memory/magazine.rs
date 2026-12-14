@@ -725,9 +725,18 @@ impl<B: Backing> Kmem<B> {
     /// incomplete, since a later release could give those back and offset
     /// a leak between two readings (the review of #3421).
     pub fn release_cached(&self) -> (usize, bool) {
+        self.release_cached_observed(|_| {})
+    }
+
+    /// `release_cached`, calling `between(cpu)` after it drains CPU `cpu`:
+    /// where the host model puts a CPU's allocations and frees after its
+    /// drain, as x86, which masks only the releasing CPU's interrupts, lets
+    /// the other CPUs run through the release.
+    pub fn release_cached_observed(&self, mut between: impl FnMut(usize)) -> (usize, bool) {
         let mut drained = true;
         for cpu in 0..self.slot_count() {
             drained &= self.drain(cpu, false);
+            between(cpu);
         }
         let pages = self.shrink_for_reading();
         (pages, drained && self.reclaimable_for_reading() == 0)
