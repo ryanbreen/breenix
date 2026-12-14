@@ -23,21 +23,18 @@ ROOT = Path(__file__).resolve().parents[1]
 host = runpy.run_path(str(ROOT / 'scripts/metal/server-suite'))
 
 
-class SuspendedPersistentSuite(unittest.TestCase):
-    def test_all_host_milestones_are_skipped_without_boot_or_evidence(self):
+class PersistentSuite(unittest.TestCase):
+    def test_metal_milestones_require_boot_and_commit(self):
         import contextlib
         import io
         for milestone, category in host['MILESTONES'].items():
             if category == 'transfer':
                 continue
             with self.subTest(milestone=milestone), patch.object(sys, 'argv', ['server-suite', '--milestone', milestone]):
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    self.assertEqual(host['main'](), 0)
-                lines = output.getvalue().splitlines()
-                self.assertEqual(len(lines), len(host['CATEGORIES'][category]) + 1)
-                self.assertTrue(all(line.startswith('SKIP ') for line in lines[:-1]))
-                self.assertEqual(lines[-1], 'Not counted: S27 suspends persistent sessions')
+                with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as exit_:
+                    host['main']()
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn('--boot ID and --sha full commit required', error.getvalue())
 
 
 def transfer_test_boot_identity():

@@ -147,9 +147,7 @@ class ServerTarget(unittest.TestCase):
             self.assertEqual(len(saved['faultBoots']), 2)
             self.assertEqual(filing.call_args.args[0][1:5], ['record', 'qemu', 'persistent', 'server'])
 
-    def test_upgrade_dispatch_and_metal_skip_parity(self):
-        import contextlib
-        import io
+    def test_upgrade_dispatch_on_qemu_and_metal(self):
         sha = 'a' * 40
         argv = ['server-suite', '--target', 'qemu', '--run-dir', '/unused',
                 '--boot', '20261101T120000Z-qemu', '--sha', sha,
@@ -162,14 +160,12 @@ class ServerTarget(unittest.TestCase):
         with patch.object(sys, 'argv', argv), patch.object(HOST['runpy'], 'run_path', side_effect=load):
             self.assertEqual(HOST['main'](), 73)
         self.assertEqual(calls, ['upgrade_cases.py', 'server_upgrade_vm.py'])
-        argv = ['server-suite', '--target', 'metal', '--milestone', 'server/remote-upgrade']
-        output = io.StringIO()
-        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(output), \
-             patch.object(HOST['runpy'], 'run_path', side_effect=AssertionError('metal skip dispatched')):
-            self.assertEqual(HOST['main'](), 0)
-        expected = ''.join(f'SKIP server remote-upgrade/{name}: S27 suspends persistent sessions\n'
-                           for name, _ in HOST['REMOTE_UPGRADE'])
-        self.assertEqual(output.getvalue(), expected + 'Not counted: S27 suspends persistent sessions\n')
+        calls.clear()
+        argv = ['server-suite', '--target', 'metal', '--boot', BOOT, '--sha', sha,
+                '--milestone', 'server/remote-upgrade']
+        with patch.object(sys, 'argv', argv), patch.object(HOST['runpy'], 'run_path', side_effect=load):
+            self.assertEqual(HOST['main'](), 73)
+        self.assertEqual(calls, ['upgrade_cases.py', 'upgrade_suite.py'])
 
     def test_vm_generation_proofs_keep_exact_head_receipt_shape(self):
         helper = runpy.run_path(str(ROOT / 'scripts/metal/server_upgrade_vm.py'))
@@ -797,8 +793,7 @@ class ServerTarget(unittest.TestCase):
             env = dict(VIGIL_CLI=str(cli), CALLS=str(calls), VIGIL_BOOT_ID='', VIGIL_TEST_HOME=str(run))
             globals_ = HOST['main'].__globals__
             replacements = dict(QemuTarget=Machine, MetalTarget=Machine, Probe=Stub, ConsoleInput=Stub,
-                                Services=Stub, Logs=Stub, TimeCases=Stub, Operator=Stub, score=lambda *a: 'PASS',
-                                S27_SUSPENDS_PERSISTENT=False)
+                                Services=Stub, Logs=Stub, TimeCases=Stub, Operator=Stub, score=lambda *a: 'PASS')
             with patch.dict(os.environ, env), patch.dict(globals_, replacements), \
                  patch.object(Path, 'home', return_value=run), contextlib.redirect_stdout(io.StringIO()):
                 for category in ('ssh-keys', 'services', 'logs', 'time', 'console-input', 'operator'):
