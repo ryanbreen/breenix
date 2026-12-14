@@ -862,6 +862,37 @@ fn a_magazine_built_after_a_reading_release_takes_no_page() {
     assert_eq!(world.kmem.magazine_pages(), released);
 }
 
+/// The review of #3763 (Major 1): x86 masks only the releasing CPU's interrupts, so
+/// another CPU runs through a reading release. CPU 1, allocating and freeing once just
+/// after its drain, makes a magazine from a room slab before the shrinker's top-up, and
+/// the top-up then grows the room past it: the magazine caches hold one page more than
+/// a quiet release leaves, which the reading would count as "kinds magazines +1". Such
+/// a release must report itself incomplete, so the reading retries it; the next quiet
+/// release leaves the magazine caches as they were.
+#[test]
+fn a_magazine_made_between_a_drain_and_the_top_up_makes_the_release_incomplete() {
+    let world = World::registered(4);
+    let layout = bytes(64);
+    world.on(1);
+    let object = world.alloc(layout);
+    world.free(object, layout);
+    assert!(world.kmem.release_cached().1, "a release with every lock free reported itself incomplete");
+    let released = world.kmem.magazine_pages();
+    let (_, complete) = world.kmem.release_cached_observed(|cpu| {
+        if cpu == 1 {
+            let object = world.alloc(layout);
+            world.free(object, layout);
+        }
+    });
+    let pages = world.kmem.magazine_pages();
+    assert!(
+        !complete,
+        "a release that CPU 1's magazine crossed reported itself complete with {pages} magazine pages against {released}"
+    );
+    assert!(world.kmem.release_cached().1, "a quiet release after it reported itself incomplete");
+    assert_eq!(world.kmem.magazine_pages(), released, "the quiet release left the magazine caches different pages");
+}
+
 /// DEV-351: a suite's memory reading counts the descriptor cache page for page, so a
 /// reading release must leave it holding only as many slabs as its descriptors need.
 /// A slab takes its descriptor from whichever descriptor slab has room when it is made,

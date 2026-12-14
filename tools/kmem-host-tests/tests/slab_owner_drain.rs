@@ -860,3 +860,58 @@ fn either_daif_interrupt_bit_alone_holds_the_drain_interrupt_off() {
         assert_eq!(daif_holds_drain_off(daif), held, "{what}: daif {daif:#x}");
     }
 }
+
+/// A suite memory reading's release as ARM64's `kmem::release_slab_caches` runs it,
+/// with `kmem` frozen as `Release` and each of its `cpus` owners answering at once:
+/// the owners move their magazines to the depots, then the reading's shrinker.
+/// Returns whether the release was complete.
+fn reading_release(kmem: &Kmem<SimPages>, cpus: usize) -> bool {
+    let mut env = Env::on(0, false);
+    let turn = kmem.freeze_begin(FreezeKind::Release, &mut env).expect("a release turn");
+    for cpu in 0..cpus {
+        interrupt(kmem, cpu);
+    }
+    assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::Complete));
+    let (_, room) = kmem.shrink_for_reading();
+    let complete = room && kmem.reclaimable_for_reading() == 0;
+    kmem.freeze_end(turn);
+    complete
+}
+
+/// DEV-392(3), breengel windows/churn on ARM64 QEMU at 349cdf88a ("kinds magazines
+/// +1" and 18 frames at kmem.rs:302): a reading release retires the magazines, and
+/// an owner's first allocation and free of a class after it make up to two, the
+/// loaded one filled from the slabs and, as that free finds it full, an empty one
+/// beside the full one it spills (an owner that finds a filled magazine in the
+/// depot takes that one instead). Four owners touching each of the 25 classes make
+/// up to 200 magazines of the smallest size, 144 bytes with the slab's rounding, 28
+/// to a page. A release that kept one empty magazine slab left room for 28, so the
+/// pages a reading counts followed how many classes the CPUs touched between the
+/// release and the reading, which the scheduling decides. Here each owner touches
+/// each class after the release, and the magazines take no page; the next release
+/// gives back what they hold and counts the same pages again.
+#[test]
+fn magazines_each_owner_makes_for_every_class_after_a_reading_release_take_no_page() {
+    const CPUS: usize = 4;
+    let kmem = world(CPUS);
+    let touch = |kmem: &Kmem<SimPages>| {
+        for cpu in 0..CPUS {
+            for c in 0..CLASSES.len() {
+                let object = kmem.owner_alloc(c, Some(cpu), true).expect("an object");
+                kmem.owner_free(object, c, Some(cpu));
+            }
+        }
+    };
+    touch(kmem);
+    assert!(reading_release(kmem, CPUS), "a release with every lock free reported itself incomplete");
+    let released = kmem.magazine_pages();
+    touch(kmem);
+    assert_eq!(
+        kmem.magazine_pages(),
+        released,
+        "the magazines {CPUS} owners made for each of {} classes after the release took pages",
+        CLASSES.len()
+    );
+    assert!(reading_release(kmem, CPUS), "the second release reported itself incomplete");
+    assert_eq!(kmem.magazine_pages(), released, "the second release left the magazine caches different pages");
+}
