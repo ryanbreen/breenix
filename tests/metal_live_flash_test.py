@@ -71,12 +71,16 @@ class PairedFlashTest(unittest.TestCase):
         network = Mock(side_effect=AssertionError('paired deploy used the network installer'))
         scope.update(live_flash=live, boot=network)
         parser = runner['argument_parser']()
-        args = parser.parse_args(['install-persistent', '--paired', '--inject', 'paired-no-commit'])
-        self.assertEqual(runner['install_persistent'](args), 0)
-        live.assert_called_once_with(args)
-        args.recovery = True
-        with self.assertRaises(SystemExit):
-            runner['install_persistent'](args)
+        # remote-upgrade's broken and probe-failure faults run on the paired deploy.
+        for inject in ('paired-no-commit', 'upgrade-no-ssh', 'upgrade-service-down'):
+            with self.subTest(inject=inject):
+                live.reset_mock()
+                args = parser.parse_args(['install-persistent', '--paired', '--inject', inject])
+                self.assertEqual(runner['install_persistent'](args), 0)
+                live.assert_called_once_with(args)
+                args.recovery = True
+                with self.assertRaises(SystemExit):
+                    runner['install_persistent'](args)
 
     def test_stage_before_begin_and_verify_only_the_selected_pair(self):
         calls = []
@@ -89,11 +93,14 @@ class PairedFlashTest(unittest.TestCase):
         def paired(*words):
             calls.append(('paired', *words))
             return {'protocol': 'BREENIX-PAIRED 1', 'have': '', 'apply': '{"carried": [], "deletedOnBox": [], "onBox": []}',
+                    'reclaim': 'reclaimed gen-' + self.staged,
                     'verify': 'paired verify ' + self.trial + ' rows=1 sha256=' + 'b' * 64}.get(words[0], '')
 
         roots = ['gen-' + self.current, 'gen-' + self.previous]
-        self.flash['stage_pair'](self.trial, path, b'tool', inventory, roots, put, paired,
-                                 lambda have: calls.append(('upload', have)), 'b' * 64)
+        changes = self.flash['stage_pair'](self.trial, path, b'tool', inventory, roots, put, paired,
+                                           lambda have: calls.append(('upload', have)), 'b' * 64)
+        # The deploy's receipt names what reclaim deleted (remote-upgrade reclamation).
+        self.assertEqual(changes['reclaimed'], ['gen-' + self.staged])
         self.assertEqual(calls[:5], [
             ('put', path, b'tool', '0700'),
             ('put', '/root/.breenix-flash/' + self.trial + '/inventory.tsv', inventory, '0600'),
@@ -154,6 +161,35 @@ class PairedFlashTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'toolchain selection and runtime.*' + missing):
                         self.flash['prepare_inventory'](stage, inputs)
                     self.assertFalse((stage / 'inventory.tsv').exists())
+
+    def test_the_service_down_fault_replaces_only_the_candidate_daemon(self):
+        # remote-upgrade probe-failure: the candidate boots to init and its console, and
+        # its SSH daemon cannot run. A changed digest makes apply replace the box's copy.
+        import metal_root
+        mke2fs, = metal_root.require_e2fsprogs('mke2fs')
+        with tempfile.TemporaryDirectory() as root:
+            tree, inputs, before, after = (Path(root) / part for part in ('tree', 'inputs', 'before', 'after'))
+            for part in (inputs, before, after):
+                part.mkdir()
+            for path in ('sbin/init', 'usr/sbin/bsshd'):
+                (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                (tree / path).write_bytes(b'\x7fELF ' + path.encode())
+                (tree / path).chmod(0o755)
+            subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', str(tree), str(inputs / 'ext2.img'), '4M'],
+                           check=True)
+            self.flash['prepare_inventory'](before, inputs)
+            self.flash['disable_daemon'](inputs / 'ext2.img', after)
+            self.flash['prepare_inventory'](after, inputs)
+            rows = [{line.split('\t')[0]: line.rstrip('\n').split('\t')
+                     for line in (stage / 'inventory.tsv').read_text().splitlines()} for stage in (before, after)]
+            daemon = b'/usr/sbin/bsshd'.hex()
+            self.assertEqual({k: v for k, v in rows[0].items() if k != daemon},
+                             {k: v for k, v in rows[1].items() if k != daemon})
+            old, new = rows[0][daemon], rows[1][daemon]
+            fault = self.flash['SERVICE_DOWN']
+            self.assertEqual((new[1], new[2], new[3], new[4]), ('reg', old[2], '0', '0'))
+            self.assertEqual((int(new[6]), new[8]), (len(fault), hashlib.sha256(fault).hexdigest()))
+            self.assertFalse(fault.startswith(b'\x7fELF') or fault.startswith(b'#!'))
 
     def test_the_kernel_format_source_declares_a_mask_the_manager_reads(self):
         import metal_root
@@ -299,15 +335,26 @@ class PairedFlashTest(unittest.TestCase):
                            f'breenix-manager: live flash: rollback {self.token}\n'
                            f'breenix-manager: booting current {prior_commit}\n'
                            '[init] log boot-id=7-8-9\n')
-        for ssh_available in [True, False]:
+        # DEV-385(3)(ii): remote-upgrade's broken and probe-failure cases drive the paired
+        # deploy. A broken loader rolls back without help; a candidate without a working
+        # SSH daemon boots but never answers, so the host resets it.
+        cases = [(None, True, False), (None, False, False),
+                 ('upgrade-service-down', False, False), ('upgrade-no-ssh', False, True)]
+        for inject, ssh_available, unaided in cases:
             events = []
             phase = 'current'
             serial = ''
             observed_ssh = False
+            receipts = []
+            prepared = []
             def guest(script, **kwargs):
                 nonlocal phase, serial
                 if script.endswith('/sbin/reboot'):
-                    if phase == 'current':
+                    if phase == 'current' and unaided:
+                        phase = 'post'
+                        serial = rollback_serial
+                        events.append('initial-reboot')
+                    elif phase == 'current':
                         self.assertIn('/var/lib/accounts/pending', script)
                         phase = 'trial'
                         serial = trial_serial
@@ -322,7 +369,11 @@ class PairedFlashTest(unittest.TestCase):
             guest.install_uploader = lambda data: None
 
             def facts(_):
-                nonlocal observed_ssh
+                nonlocal observed_ssh, phase
+                if phase == 'post':
+                    # The machine is still in POST: this SSH attempt gets no answer.
+                    phase = 'rollback'
+                    return None
                 if phase == 'rollback':
                     observed_ssh = True
                     return '7-8-9', current, 'rw'
@@ -336,6 +387,8 @@ class PairedFlashTest(unittest.TestCase):
                 status = 0
                 if words[0] == 'python3':
                     command = words[2]
+                    if command == 'prepare':
+                        prepared.append(words[3:])
                     if command in ('site', 'prepare', 'record'):
                         value = json.dumps(context if command == 'site' else build).encode()
                     elif command == 'installer':
@@ -354,20 +407,23 @@ class PairedFlashTest(unittest.TestCase):
                     value = b'inventory'
                 elif words[0] == 'tee':
                     self.assertTrue(observed_ssh)
-                    self.assertEqual(json.loads(kwargs['input'])['result'], 'rolled-back')
+                    receipts.append(json.loads(kwargs['input']))
+                    self.assertEqual(receipts[-1]['result'], 'rolled-back')
                     events.append('receipt')
                 return subprocess.CompletedProcess([], status, value, b'')
 
             runner = dict(host_env=lambda: {}, in_metal=service, STATE='/state', TOOLS='/tools',
                           resolve=lambda env, branch: self.commit, build=Mock(return_value=0),
                           paired_tools_commit=lambda: self.commit)
-            args = argparse.Namespace(branch=None, sha=None, inject=None)
-            with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as mocks:
+            args = argparse.Namespace(branch=None, sha=None, inject=inject)
+            with self.subTest(inject=inject, ssh_available=ssh_available), \
+                    tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as mocks:
                 writer = Mock()
                 mocks.enter_context(patch.dict(flash, {
                     'guest_access': lambda _: contextlib.nullcontext(guest),
                     'guest_facts': facts, 'publish': writer,
-                    'stage_pair': lambda *args: dict(carried=[], deletedOnBox=[], onBox=[]),
+                    'stage_pair': lambda *args: dict(carried=[], deletedOnBox=[], onBox=[],
+                                                     reclaimed=['gen-' + self.previous]),
                     'tempfile_image': lambda *args: contextlib.nullcontext(None),
                     'DEADLINE': 20,
                 }))
@@ -377,10 +433,26 @@ class PairedFlashTest(unittest.TestCase):
                     mocks.enter_context(patch('time.' + key, value))
                 mocks.enter_context(patch('secrets.token_hex', return_value=self.token))
                 mocks.enter_context(patch('pathlib.Path.home', return_value=Path(root)))
-                self.assertEqual(self.flash['run_paired'](runner, args), 1)
-                self.assertEqual(events, ['initial-reboot', 'guarded-reboot' if ssh_available else 'lease-reset',
-                                          'receipt'])
+                # An undamaged candidate that rolls back is a failed deploy; a fault's
+                # rollback is the expected outcome.
+                self.assertEqual(self.flash['run_paired'](runner, args), int(inject is None))
+                self.assertEqual(events, ['initial-reboot'] + ([] if unaided else [
+                    'guarded-reboot' if ssh_available else 'lease-reset']) + ['receipt'])
                 self.assertNotIn('committed', [call.args[1] for call in writer.call_args_list])
+                broken, options = prepared[0][4], list(prepared[0][6:])
+                self.assertEqual(broken, str(int(inject == 'upgrade-no-ssh')))
+                self.assertEqual(options, ['--paired'] + (['--service-down'] if inject == 'upgrade-service-down'
+                                                          else []))
+                # The suite builds its S21 receipts from these: when the reboot and the
+                # rollback began, and how many SSH attempts the candidate left unanswered.
+                receipt = receipts[0]
+                self.assertEqual(receipt['inject'], inject)
+                self.assertEqual(receipt['trialAnswered'], ssh_available)
+                self.assertEqual(receipt['unansweredSsh'] >= 1, not ssh_available)
+                self.assertEqual(receipt['rollbackAt'] == receipt['rebootAt'], unaided)
+                self.assertLessEqual(receipt['rebootAt'], receipt['rollbackAt'])
+                self.assertEqual(receipt['tool'], hashlib.sha256(b'tool').hexdigest())
+                self.assertEqual(receipt['reclaimed'], ['gen-' + self.previous])
 
     def test_forced_rollback_waits_for_both_halves_of_the_old_pair(self):
         for trial_boot in (None, '4-5-6'):
