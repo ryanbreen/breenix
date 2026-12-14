@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metal_tools_test as existing
 from metal_persistent_test import disk_read_result, persistent_disk_records
+import metal_live_flash  # noqa: E402
 import metal_persist  # noqa: E402
 import metal_score  # noqa: E402
 
@@ -47,7 +48,9 @@ class PairedUpgradeCases(unittest.TestCase):
     SHA = 'a' * 40
     LEASE = '20261214T100000Z-metal'
     GENERATIONS = dict(Q='20261214T080000Z-metal', P='20261214T090000Z-metal', G1='20261214T110000Z-metal',
-                       G2='20261214T120000Z-metal', G3='20261214T130000Z-metal')
+                       G2='20261214T120000Z-metal', G3='20261214T130000Z-metal', G4='20261214T140000Z-metal')
+    # The candidate root of each deploy, in deploy order.
+    CANDIDATES = ('G1', 'G2', 'G3', 'G4')
     TOKENS = {None: '1' * 32, 'upgrade-no-ssh': '2' * 32, 'upgrade-service-down': '3' * 32}
     # The boot each deploy's S21 probe must reach: good's trial, and the rollbacks.
     BOOTS = {None: '4-5-6', 'upgrade-no-ssh': '7-8-9', 'upgrade-service-down': '7-8-a'}
@@ -58,20 +61,17 @@ class PairedUpgradeCases(unittest.TestCase):
         suite = module['UpgradeSuite'].__new__(module['UpgradeSuite'])
         g = self.GENERATIONS
         now = module['time'].time()
-        # The box starts on CURRENT P with PREVIOUS Q. good's trial G1 is acknowledged but
-        # still running when broken deploys, so broken keeps P, Q and G1; broken's reboot
-        # promotes G1, so probe-failure's deploy is the one that reclaims Q and broken's G2.
+        # The box starts on CURRENT P with PREVIOUS Q. Each deploy reclaims the roots that no
+        # slot, unresolved attempt or the running system keeps; its reboot first promotes an
+        # acknowledged trial. In case order: good's trial G1 is acknowledged but still running
+        # when broken deploys, so broken keeps P, Q and G1; broken's reboot promotes G1, so
+        # probe-failure's deploy is the one that reclaims Q and broken's G2.
         deploys = {
-            None: dict(result='committed', root='gen-' + g['G1'], previousRoot='gen-' + g['P'],
-                       retainedRoots=['gen-' + g['P'], 'gen-' + g['Q']], reclaimed=[], rebootAt=now - 120,
+            None: dict(result='committed', rebootAt=now - 120,
                        rollbackAt=None, unansweredSsh=4, candidateUnanswered=2, trialAnswered=True),
-            'upgrade-no-ssh': dict(result='rolled-back', root='gen-' + g['G2'], previousRoot='gen-' + g['G1'],
-                                   retainedRoots=['gen-' + g['G1'], 'gen-' + g['P'], 'gen-' + g['Q']],
-                                   reclaimed=[], rebootAt=now - 100, rollbackAt=now - 100, unansweredSsh=30,
+            'upgrade-no-ssh': dict(result='rolled-back', rebootAt=now - 100, rollbackAt=now - 100, unansweredSsh=30,
                                    candidateUnanswered=0, trialAnswered=False),
-            'upgrade-service-down': dict(result='rolled-back', root='gen-' + g['G3'], previousRoot='gen-' + g['G1'],
-                                         retainedRoots=['gen-' + g['G1'], 'gen-' + g['P']],
-                                         reclaimed=['gen-' + g['Q'], 'gen-' + g['G2']], rebootAt=now - 700,
+            'upgrade-service-down': dict(result='rolled-back', rebootAt=now - 700,
                                          rollbackAt=now - 90, unansweredSsh=290, candidateUnanswered=250,
                                          trialAnswered=False),
         }
@@ -81,7 +81,8 @@ class PairedUpgradeCases(unittest.TestCase):
         state = dict(current=g['P'], serial='Breenix login: \n', connects=0, commands=[], checks=[],
                      boot='1-2-3', committed='', lose_start=False, exit=0, tools=self.SHA, pin=self.SHA,
                      fence='[block] write fence: AHCI port 0 LBA ' + ranges + '\n', drop=None,
-                     lose_rollback_start=False)
+                     lose_rollback_start=False, slots=dict(current=g['P'], previous=g['Q']), attempts=[],
+                     disk={g['P'], g['Q']}, deploys=0, boots=set(), receipt=None, logout_fails=False)
         baseline = dict(commit=self.SHA, fingerprint='SHA256:pin', rootSentinel='r' * 64, homeSentinel='h' * 64)
         start = 'breenix-manager: started: test\n'
 
@@ -96,9 +97,27 @@ class PairedUpgradeCases(unittest.TestCase):
             state['commands'].append(words)
             inject = words[words.index('--inject') + 1] if '--inject' in words else None
             token, boot = self.TOKENS[inject], self.BOOTS[inject]
+            if boot in state['boots']:
+                boot += '-' + str(state['deploys'])
+            state['boots'].add(boot)
+            candidate = g[self.CANDIDATES[state['deploys']]]
+            state['deploys'] += 1
+            kept = {state['slots']['current'], state['slots']['previous'], *state['attempts'], state['current']}
+            reclaimed = sorted(state['disk'] - kept)
+            state['disk'] = (state['disk'] - set(reclaimed)) | {candidate}
             receipt = dict(deploys[inject], token=token, commit=self.SHA, lease=self.LEASE, inject=inject,
-                           tool='b' * 64, toolsCommit=state['tools'], bootId=boot)
+                           tool='b' * 64, toolsCommit=state['tools'], bootId=boot, root='gen-' + candidate,
+                           previousRoot='gen-' + state['current'], retainedRoots=['gen-' + r for r in sorted(kept)],
+                           reclaimed=['gen-' + r for r in reclaimed])
+            if state['receipt']:
+                state['receipt'](inject, receipt)
+            # The deploy's reboot: the manager promotes an acknowledged trial first.
+            for promoted in state['attempts']:
+                state['slots'] = dict(current=promoted, previous=state['slots']['current'])
+            state['attempts'] = [candidate] if inject is None else []
             trial = start + 'breenix-manager: live flash: trial ' + token + ' ' + self.SHA + '\n'
+            if inject is not None:
+                state['current'] = state['slots']['current']
             if inject is None:
                 state['current'], state['committed'] = receipt['root'][4:], token
                 state['serial'] += (trial + 'INFO : Jumping to kernel entry point at VirtAddr(0x1)\n'
@@ -142,7 +161,9 @@ class PairedUpgradeCases(unittest.TestCase):
 
         class Console:
             def logout(self):
-                pass
+                if state['logout_fails']:
+                    state['logout_fails'] = False
+                    raise ValueError('SOL logout fixture failed')
 
         def connect():
             state['connects'] += 1
@@ -156,6 +177,16 @@ class PairedUpgradeCases(unittest.TestCase):
             # The boot host runs metal-boot's writable-root checks where the metal tools live;
             # here the generated program runs against this fixture's layout.
             self.assertEqual(words[:2], ('python3', '-c'))
+            if 'input' not in kwargs:
+                # The boot host's slot records and unresolved paired attempts.
+                slots = {name: dict(userland=root) for name, root in state['slots'].items()}
+                attempts = [dict(userland=root, status='acknowledged') for root in state['attempts']]
+                output = io.StringIO()
+                with patch.object(metal_persist, 'read_disk', return_value={'layout': layout, 'slots': slots}), \
+                     patch.object(metal_live_flash, 'unresolved_attempts', return_value=attempts), \
+                     patch.object(sys, 'stdout', output), patch.object(sys, 'path', sys.path.copy()):
+                    exec(words[2], {})
+                return SimpleNamespace(returncode=0, stdout=output.getvalue(), stderr='')
             state['checks'].append(json.loads(kwargs['input']))
             with patch.object(metal_persist, 'read_disk', return_value={'layout': layout}), \
                  patch.object(sys, 'stdin', io.StringIO(kwargs['input'])), patch.object(sys, 'path', sys.path.copy()):
@@ -230,21 +261,62 @@ class PairedUpgradeCases(unittest.TestCase):
             released=[dict(generation='gen-' + g['Q'], deploy='probe-failure'),
                       dict(generation='gen-' + g['G2'], deploy='probe-failure')]))
 
-    def test_reclamation_without_the_upgrades_fails_with_a_reason(self):
-        _, suite, _ = self.suite()
-        for name in (None, 'good', 'broken'):
-            if name:
-                suite.run_case(name)
-            with self.subTest(after=name), self.assertRaisesRegex(
-                    ValueError, 'reclamation needs the good, broken and probe-failure deploy receipts'):
+    def test_reclamation_deploys_until_a_completed_generation_is_released(self):
+        # DEV-385(3)(ii): reclamation does not depend on the upgrade cases. With fewer earlier
+        # deploys it runs plain paired deploys of its own until the slot records release one.
+        g = self.GENERATIONS
+        for earlier, extra in (((), 3), (('good',), 2), (('good', 'broken'), 1)):
+            with self.subTest(earlier=earlier):
+                _, suite, state = self.suite()
+                for name in earlier:
+                    suite.run_case(name)
                 suite.run_case('reclamation')
+                self.assertEqual(state['deploys'], len(earlier) + extra)
+                self.assertEqual(state['commands'][len(earlier):], [
+                    ['install-persistent', '--paired', '--branch', 'metal-persist/test', '--sha', self.SHA]] * extra)
+                self.assertEqual(suite.results['physicalReclamation']['generations'], ['gen-' + g['Q']])
+
+    def test_a_case_that_failed_before_its_deploy_does_not_fail_reclamation(self):
+        _, suite, state = self.suite()
+        suite.run_case('good')
+        state['logout_fails'] = True
+        with self.assertRaisesRegex(ValueError, 'SOL logout fixture failed'):
+            suite.run_case('broken')
+        suite.run_case('probe-failure')
+        suite.run_case('reclamation')
+        # probe-failure's reboot promoted good's trial; reclamation's own deploy released Q.
+        self.assertEqual(state['deploys'], 3)
+        self.assertEqual(suite.results['physicalReclamation']['generations'], ['gen-' + self.GENERATIONS['Q']])
 
     def test_a_reclaim_that_kept_a_released_generation_fails(self):
-        _, suite, _ = self.suite()
+        _, suite, state = self.suite()
+        g = self.GENERATIONS
+
+        def keep_q(inject, receipt):
+            if inject == 'upgrade-service-down':
+                receipt['reclaimed'] = ['gen-' + g['G2']]
+
+        state['receipt'] = keep_q
         for name in ('good', 'broken', 'probe-failure'):
             suite.run_case(name)
-        suite.results['probe-failure']['reclaimed'] = ['gen-' + self.GENERATIONS['G2']]
-        with self.assertRaisesRegex(ValueError, 'did not reclaim gen-' + self.GENERATIONS['Q']):
+        with self.assertRaisesRegex(ValueError, 'did not reclaim gen-' + g['Q']):
+            suite.run_case('reclamation')
+
+    def test_a_reclaim_of_a_root_the_slots_keep_fails_whatever_the_receipt_says(self):
+        # The receipt swaps P (now PREVIOUS) for Q in both lists; the suite's own slot read
+        # before the deploy still names P as kept.
+        _, suite, state = self.suite()
+        g = self.GENERATIONS
+
+        def swap(inject, receipt):
+            if inject == 'upgrade-service-down':
+                receipt['retainedRoots'] = ['gen-' + g['G1'], 'gen-' + g['Q']]
+                receipt['reclaimed'] = ['gen-' + g['P'], 'gen-' + g['G2']]
+
+        state['receipt'] = swap
+        for name in ('good', 'broken', 'probe-failure'):
+            suite.run_case(name)
+        with self.assertRaisesRegex(ValueError, 'reclaimed gen-' + g['P'] + ', which the slot records keep'):
             suite.run_case('reclamation')
 
     def test_rollback_output_does_not_prove_the_candidate_booted(self):
