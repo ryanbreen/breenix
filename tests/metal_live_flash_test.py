@@ -337,10 +337,25 @@ class PairedFlashTest(unittest.TestCase):
                            '[init] log boot-id=7-8-9\n')
         # DEV-385(3)(ii): remote-upgrade's broken and probe-failure cases drive the paired
         # deploy. A broken loader rolls back without help; a candidate without a working
-        # SSH daemon boots without answering SSH, so the host resets it.
-        cases = [(None, True, False), (None, False, False),
-                 ('upgrade-service-down', False, False), ('upgrade-no-ssh', False, True)]
-        for inject, ssh_available, unaided in cases:
+        # SSH daemon boots without answering SSH, so the host resets it. A fault's trial is
+        # never acknowledged, and a fault trial that answers SSH fails the deploy.
+        #   mode: answers (SSH, wrong root), silent (no SSH), unaided (manager rolls back),
+        #   late (manager rolled back, SSH only after the host's reset), verified (the trial
+        #   passes confirmation), unhealthy (authenticated, PID 1 check fails).
+        # Expected: return code, events after the initial reboot, trial answered, rollback
+        # forced by the host, unanswered attempts after the reboot, attempts while the
+        # candidate ran.
+        cases = [
+            (None, 'answers', 1, ['guarded-reboot'], True, True, False, False),
+            (None, 'silent', 1, ['lease-reset'], False, True, True, True),
+            ('upgrade-service-down', 'silent', 0, ['lease-reset'], False, True, True, True),
+            ('upgrade-no-ssh', 'unaided', 0, [], False, False, True, False),
+            ('upgrade-no-ssh', 'late', 0, ['lease-reset'], False, False, True, False),
+            ('upgrade-service-down', 'answers', 1, ['guarded-reboot'], True, True, False, False),
+            ('upgrade-service-down', 'verified', 1, ['guarded-reboot'], True, True, False, False),
+            ('upgrade-service-down', 'unhealthy', 1, ['lease-reset'], True, True, False, False),
+        ]
+        for inject, mode, code, steps, answered, forced, unanswered, during in cases:
             events = []
             phase = 'current'
             serial = ''
@@ -350,7 +365,7 @@ class PairedFlashTest(unittest.TestCase):
             def guest(script, **kwargs):
                 nonlocal phase, serial
                 if script.endswith('/sbin/reboot'):
-                    if phase == 'current' and unaided:
+                    if phase == 'current' and mode in ('unaided', 'late'):
                         phase = 'post'
                         serial = rollback_serial
                         events.append('initial-reboot')
@@ -371,15 +386,25 @@ class PairedFlashTest(unittest.TestCase):
             def facts(_):
                 nonlocal observed_ssh, phase
                 if phase == 'post':
-                    # The machine is still in POST: this SSH attempt gets no answer.
-                    phase = 'rollback'
+                    # The machine is in POST, or its recovered system's SSH is late:
+                    # this attempt gets no answer.
+                    if mode == 'unaided':
+                        phase = 'rollback'
                     return None
                 if phase == 'rollback':
                     observed_ssh = True
                     return '7-8-9', current, 'rw'
                 if phase == 'trial':
-                    return ('4-5-6', 'gen-wrong', 'rw') if ssh_available else None
+                    if mode in ('answers', 'verified'):
+                        return '4-5-6', 'gen-wrong' if mode == 'answers' else 'gen-' + self.trial, 'rw'
+                    return None
                 return '1-2-3', current, 'rw'
+
+            def probe(_):
+                if mode == 'unhealthy' and phase == 'trial':
+                    return 1, '4-5-6', None
+                found = facts(_)
+                return (0, found[0], found) if found else (255, None, None)
 
             def service(_, *words, **kwargs):
                 nonlocal phase, serial
@@ -416,17 +441,20 @@ class PairedFlashTest(unittest.TestCase):
                           resolve=lambda env, branch: self.commit, build=Mock(return_value=0),
                           paired_tools_commit=lambda: self.commit)
             args = argparse.Namespace(branch=None, sha=None, inject=inject)
-            with self.subTest(inject=inject, ssh_available=ssh_available), \
+            with self.subTest(inject=inject, mode=mode), \
                     tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as mocks:
                 writer = Mock()
-                mocks.enter_context(patch.dict(flash, {
+                patched = {
                     'guest_access': lambda _: contextlib.nullcontext(guest),
-                    'guest_facts': facts, 'publish': writer,
+                    'guest_facts': facts, 'trial_probe': probe, 'publish': writer,
                     'stage_pair': lambda *args: dict(carried=[], deletedOnBox=[], onBox=[],
                                                      reclaimed=['gen-' + self.previous]),
                     'tempfile_image': lambda *args: contextlib.nullcontext(None),
                     'DEADLINE': 20,
-                }))
+                }
+                if mode == 'verified':
+                    patched['confirmed_pair'] = lambda *args: True
+                mocks.enter_context(patch.dict(flash, patched))
                 for key, value in [('monotonic', Mock(side_effect=range(100))),
                                    ('time', Mock(side_effect=range(1000, 1100))),
                                    ('strftime', Mock(return_value=self.trial.removesuffix('-metal'))),
@@ -435,24 +463,28 @@ class PairedFlashTest(unittest.TestCase):
                 mocks.enter_context(patch('secrets.token_hex', return_value=self.token))
                 mocks.enter_context(patch('pathlib.Path.home', return_value=Path(root)))
                 # An undamaged candidate that rolls back is a failed deploy; a fault's
-                # rollback is the expected outcome.
-                self.assertEqual(self.flash['run_paired'](runner, args), int(inject is None))
-                self.assertEqual(events, ['initial-reboot'] + ([] if unaided else [
-                    'guarded-reboot' if ssh_available else 'lease-reset']) + ['receipt'])
+                # rollback is the expected outcome unless its trial answered SSH.
+                self.assertEqual(self.flash['run_paired'](runner, args), code)
+                self.assertEqual(events, ['initial-reboot', *steps, 'receipt'])
                 self.assertNotIn('committed', [call.args[1] for call in writer.call_args_list])
                 broken, options = prepared[0][4], list(prepared[0][6:])
                 self.assertEqual(broken, str(int(inject == 'upgrade-no-ssh')))
                 self.assertEqual(options, ['--paired'] + (['--service-down'] if inject == 'upgrade-service-down'
                                                           else []))
                 # The suite builds its S21 receipts from these: when the reboot and the
-                # rollback began, and how many SSH attempts the candidate left unanswered.
+                # rollback began, and the SSH attempts nothing answered, in total and while
+                # the candidate ran.
                 receipt = receipts[0]
                 self.assertEqual(receipt['inject'], inject)
-                self.assertEqual(receipt['trialAnswered'], ssh_available)
-                self.assertEqual(receipt['unansweredSsh'] >= 1, not ssh_available)
-                self.assertEqual(receipt['rollbackAt'] == receipt['rebootAt'], unaided)
+                self.assertEqual(receipt['trialAnswered'], answered)
+                self.assertEqual(receipt['unansweredSsh'] >= 1, unanswered)
+                self.assertEqual(receipt['candidateUnanswered'] >= 1, during)
+                self.assertLessEqual(receipt['candidateUnanswered'], receipt['unansweredSsh'])
+                # A rollback the manager began itself is timed from the reboot request.
+                self.assertEqual(receipt['rollbackAt'] > receipt['rebootAt'], forced)
                 self.assertLessEqual(receipt['rebootAt'], receipt['rollbackAt'])
                 self.assertEqual(receipt['tool'], hashlib.sha256(b'tool').hexdigest())
+                self.assertEqual(receipt['toolsCommit'], self.commit)
                 self.assertEqual(receipt['reclaimed'], ['gen-' + self.previous])
                 # remote-upgrade reclamation compares what each deploy kept.
                 self.assertEqual(receipt['retainedRoots'], [current])
@@ -786,15 +818,26 @@ class FlashPathTest(unittest.TestCase):
                    '/lib/ld-breenix.so': (runtime / 'ld-breenix.so').read_bytes(),
                    '/lib/libc.so': (runtime / 'libc.so').read_bytes()}
             guard = 'test "$(cat /run/breenix/boot-id)" = 1-2-3 && '
+            # Only a confirmed absence means "no selection"; a selection that cannot be
+            # read (SSH failure, the boot ID guard) stops the deploy.
             for name, files, expected in (('selected', box, 'carried'),
                                           ('no selection', {}, None),
+                                          ('unreadable selection', box, 'could not read'),
                                           ('changed runtime', dict(box, **{'/lib/libc.so': b'other'}), 'differs')):
                 with self.subTest(name):
                     read = []
 
                     def guest(script, **kwargs):
                         self.assertTrue(script.startswith(guard), script)
-                        path = shlex.split(script[len(guard):])[-1]
+                        command = script[len(guard):]
+                        if 'rust-current' in command:
+                            read.append('/usr/lib/breenix/rust-current')
+                            if name == 'unreadable selection':
+                                return subprocess.CompletedProcess([], 255, b'', b'Connection refused')
+                            selection = files.get('/usr/lib/breenix/rust-current')
+                            return subprocess.CompletedProcess(
+                                [], 0, b'BREENIX-NO-SELECTION\n' if selection is None else selection, b'')
+                        path = shlex.split(command)[-1]
                         read.append(path)
                         if path not in files:
                             return subprocess.CompletedProcess([], 1, b'', b'No such file')
@@ -802,8 +845,8 @@ class FlashPathTest(unittest.TestCase):
 
                     directory = Path(root) / name.replace(' ', '-')
                     directory.mkdir()
-                    if expected == 'differs':
-                        with self.assertRaisesRegex(ValueError, 'differs'):
+                    if expected in ('differs', 'could not read'):
+                        with self.assertRaisesRegex(ValueError, expected):
                             carry(guest, guard, directory)
                         continue
                     version = carry(guest, guard, directory)
