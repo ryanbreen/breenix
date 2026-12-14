@@ -33,6 +33,11 @@ mod task {
 
     pub mod scheduler {
         pub fn expire_signal_timers_arm64() {}
+
+        /// The window wait's yield: a resched at the model CPU's next tick.
+        pub fn yield_current() {
+            crate::reclaim_busy_window_check::yield_current();
+        }
     }
 
     pub mod thread {

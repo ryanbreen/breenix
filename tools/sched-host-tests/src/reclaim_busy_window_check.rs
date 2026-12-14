@@ -41,6 +41,10 @@ pub(crate) fn now_ns() -> u64 {
     NOW_NS.get()
 }
 
+pub(crate) fn yield_current() {
+    NEED_RESCHED.set(true);
+}
+
 /// The coordinator halts until the next tick. At that tick the scheduler
 /// either returns to it or, once its quantum is spent or a resched was asked
 /// for, queues it behind the spinner, which then runs a full quantum.
