@@ -306,6 +306,16 @@ GUARDED = ["qemu-system-aarch64", "qemu-system-x86_64", "prlctl", "vmrun", "ssh"
 TOOL_DIRS = ["/opt/homebrew/opt/llvm/bin", "/opt/homebrew/opt/e2fsprogs/sbin", "/opt/homebrew/opt/e2fsprogs/bin"]
 
 
+# These checks start a second Cargo invocation in another workspace.
+EXTRA_LOCKS = {
+    "rust-root-tests:self_host_tools": "cargo:toolchain",
+    "python-tests:tests/rust_host_link_test.py": "cargo:userspace/programs",
+    "python-tests:tests/suite_verdict_test.py": "cargo:libs/libbreenix/suite",
+    "python-tests:tests/ui_stored_frames_test.py": "cargo:tools/gfx-refgen",
+    "rust-host-crates:tools/ui-host-tests": "cargo:tools/gfx-refgen",
+}
+
+
 @dataclasses.dataclass
 class Check:
     id: str
@@ -321,6 +331,10 @@ class Check:
     required_files: tuple[str, ...] = ()
     guard_allow: tuple[str, ...] = ()
     exclusive: bool = False
+
+    @property
+    def locks(self):
+        return tuple(key for key in (self.lock, EXTRA_LOCKS.get(self.id)) if key)
 
     def command(self):
         prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in sorted(self.env.items()))
@@ -416,9 +430,28 @@ def python_check(root, group, path, timeout=900):
         # Each builds tools/breenfs binaries in that crate's own target directory.
         "tests/breenfs_corrupt_fixture_test.py": "cargo:tools/breenfs",
         "tests/breenfs_root_image_test.py": "cargo:tools/breenfs",
+        "tests/metal_persistent_test.py": "cargo:tools/breenfs",
+        "tests/suite_verdict_test.py": "cargo:tools/breenfs",
+        "tests/breenfs_unmount_host.py": "cargo:tools/vfs-host-tests",
+        "tests/persistent_namespace_host.py": "cargo:tools/vfs-host-tests",
+        "tests/console_reply_lock_test.py": "cargo:root",
+        "tests/ext2_mount_data_io_test.py": "cargo:tools/ext2-host-tests",
+        "tests/gpu_native_fence_test.py": "cargo:tools/gpu-host-tests",
         "tests/i6300esb_mmio_test.py": "cargo:kernel-arm64",
+        "tests/libc_crate_layout_test.py": "cargo:libs/libc",
+        "tests/libc_gpu_features_test.py": "cargo:libs/libbreenix-libc",
         "tests/rust_link_suite_test.py": "cargo:toolchain",
+        "tests/userland_workspace_test.py": "cargo:userland",
     }.get(rel)
+    # Shared helpers select the manifest for all their callers. Some scratch
+    # manifests also explicitly reuse the UI crate's target directory.
+    source = path.read_text(errors="replace")
+    if "from ui_host_check import" in source or "tools/ui-host-tests/target" in source:
+        lock = "cargo:tools/ui-host-tests"
+    elif "from fixtures.ext2_host_cases import" in source:
+        lock = "cargo:tools/ext2-host-tests"
+    elif "from gt710_synthetic import" in source and "run_gpu_host_test" in source:
+        lock = "cargo:tools/gpu-host-tests"
     after = [HOST_TEST_TOOLS] if rel in HOST_TEST_TOOL_USERS else []
     if rel in QEMU_IMAGE_CHECKS:
         group = "qemu-images"
@@ -1045,13 +1078,12 @@ def run_checks(checks, root, results, jobs, progress=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = {}
         def ready(check):
-            return (not (check.lock and check.lock in running_locks)
+            return (running_locks.isdisjoint(check.locks)
                     and not any(dep in selected and dep not in done for dep in check.after))
 
         def start(check):
             pending.remove(check)
-            if check.lock:
-                running_locks.add(check.lock)
+            running_locks.update(check.locks)
             futures[pool.submit(run_one, check, root, results, env)] = check
 
         while pending or futures:
@@ -1077,8 +1109,7 @@ def run_checks(checks, root, results, jobs, progress=None):
                 record = future.result()
                 outcomes[check.id] = record
                 done.add(check.id)
-                if check.lock:
-                    running_locks.discard(check.lock)
+                running_locks.difference_update(check.locks)
                 if progress:
                     progress(record, len(done), len(selected))
     return outcomes
