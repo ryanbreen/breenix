@@ -214,6 +214,9 @@ Each ARM64 sweep also includes one strict boot of a kernel built with
 
 ```sh
 scripts/boot-interactive.sh --mode suite --suite smoke --case process/getpid
+# The suite launcher builds the normal kernel; the strict gate needs boot_tests.
+cargo build --release --features boot_tests --target aarch64-breenix-kernel.json \
+    -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64
 docker/qemu/run-aarch64-boot-test-strict.sh 1
 ```
 
