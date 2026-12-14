@@ -1172,7 +1172,8 @@ def console_evidence(serial, board, memory):
             raise ValueError('logical console allocation and handoff evidence missing')
         return {}
     catalogue = display_catalogue(board)
-    display_snapshots(rows, catalogue)
+    saved = saved_frames(rows, catalogue)
+    display_snapshots(rows, catalogue, saved)
     w, h, _ = catalogue[1]
     console = rows[0].get('console')
     def extent(r):
@@ -1190,6 +1191,8 @@ def console_evidence(serial, board, memory):
     for r in rows:
         allocation = r.get('allocation')
         w, h, _ = catalogue[r['mode']]
+        if r['sequence'] in saved:
+            w, h = saved[r['sequence']]
         rows_per_block = 1 if r['block_height'] == 0 else 8*r['block_height']
         size = (r['pitch']*((h+rows_per_block-1)//rows_per_block*rows_per_block)+4095)//4096*4096
         if (not extent(allocation) or allocation != [r['requested'], size]
@@ -2749,12 +2752,21 @@ def clock_evidence(serial):
                 print(row['phase'] + ' VBIOS current=' + perf['current']['status'] + ' pstate=' + str(perf['current']['pstate']))
 
 
+def temperature_trip(serial):
+    for fields in re.findall(r'^(?:\[(?: INFO|INTR|BUFF)\] gt710: )?GT710_CLOCK_TEMPERATURE (.+)$', serial, re.M):
+        row = dict(re.findall(r'(\w+)=([^ ]+)', fields))
+        if 'celsius' not in row or int(row['celsius']) >= 85 or row.get('tripped') != 'false':
+            return True
+    return False
+
+
 def performance_evidence(serial, parsed, names, required, manifest):
     if required != names or [len(c['cases']) for c in manifest['categories']] != [12,22,19,19,22,26,25,16,9]:
         raise ValueError('performance requires all 170 cases and the nine category counts')
     # K10: readable POST clocks do not establish the full-clock claim.
     startup=one(r'^GT710_CLOCK_STARTUP (.+)$',serial,'full-clock startup')
     if (dict(re.findall(r'(\w+)=([^ ]+)',startup[1])).get('full')!='true'
+            or temperature_trip(serial)
             or re.search(r'^GT710_CLOCK_(?:FALLBACK|GUARD|CRITICAL) ',serial,re.M)):
         raise ValueError('performance requires full clocks without fallback, guard trip or critical stop')
     if not counter_evidence(serial):
@@ -2945,10 +2957,48 @@ def runtime_display(serial, preferred):
     rows = [json.loads(m[1]) for m in re.finditer(r'^GT710_DISPLAY_V1 (.+)$', serial, re.M)]
     if not rows or {r.get('mode') for r in rows} != set(range(len(catalogue))):
         raise ValueError('runtime display needs every listed logical mode')
-    return display_snapshots(rows, catalogue)
+    # record() precedes transition() for the same latch. A retained per-mode
+    # snapshot can therefore also be the last saved-frame restore.
+    transitions = [json.loads(m[1]) for m in re.finditer(r'^GT710_CONSOLE_V1 (.+)$', serial, re.M)]
+    saved = saved_frames(transitions, catalogue)
+    joined = {}
+    if saved:
+        display_snapshots(transitions, catalogue, saved)
+        by_sequence = {r['sequence']: r for r in transitions}
+        for r in rows:
+            if type(r.get('sequence')) is not int:
+                raise ValueError('invalid runtime display sequence')
+            seq = r['sequence'] + 1
+            if seq in saved and all(r.get(k) == by_sequence[seq][k] for k in
+                    ('mode', 'resource', 'head', 'requested', 'active', 'notifier', 'raster')):
+                joined[seq - 1] = saved[seq]
+    return display_snapshots(rows, catalogue, joined)
 
 
-def display_snapshots(rows, catalogue):
+def saved_frames(rows, catalogue):
+    # display_restore::restore selects the owner's mode immediately before
+    # bind_saved. Require the original flip's exact storage in both banks.
+    frames, saved = {}, {}
+    previous = {}
+    for r in rows:
+        try:
+            if r.get('event') == 'flip' and r['resource'] != 0xffffffff:
+                prior = frames.get(r['resource'])
+                if (prior and previous.get('event') == 'mode' and previous['resource'] == 0xffffffff
+                        and previous['mode'] == r['mode'] and previous['raster'] == r['raster']
+                        and previous['head'] == r['head'] and prior['mode'] != r['mode']
+                        and all(prior[k] == r[k] for k in ('head', 'requested', 'allocation',
+                                'pitch', 'block_height', 'format', 'active', 'armed'))):
+                    saved[r['sequence']] = catalogue[prior['mode']][:2]
+                else:
+                    frames[r['resource']] = r
+            previous = r
+        except (KeyError, TypeError, IndexError) as error:
+            raise ValueError('malformed saved frame history') from error
+    return saved
+
+
+def display_snapshots(rows, catalogue, saved):
     sequences = []
     for r in rows:
         try:
@@ -2957,6 +3007,12 @@ def display_snapshots(rows, catalogue):
                 raise ValueError('runtime display mode is not listed')
             w, h, scale = catalogue[mode]
             rw, rh = w // scale, h // scale
+            # Viewport::for_saved keeps 1:1 or 2:1, otherwise clips 1:1.
+            w, h = saved.get(r['sequence'], (w, h))
+            iw, ih, ow, oh = w, h, rw, rh
+            if (w, h) not in ((rw, rh), (2*rw, 2*rh)):
+                iw = ow = min(w, rw)
+                ih = oh = min(h, rh)
             pitch, bh, fmt = r['pitch'], r['block_height'], r['format']
             if (type(pitch) is not int or pitch != w * 4 or bh not in (0, 1, 2, 4, 8, 16, 32) or fmt not in (0, 1)):
                 raise ValueError('invalid runtime display storage')
@@ -2970,7 +3026,7 @@ def display_snapshots(rows, catalogue):
                     or r['active'] != r['armed'] or r['active'][0] << 8 != r['requested']
                     or r['active'][1] != w | h << 16 or r['active'][4] == 0
                     or r['active'][2] != storage or r['active'][3] != (0xcf00 if fmt == 0 else 0xd500)
-                    or r['viewport_active'] != [0, 0, 0, w | h << 16, 0, rw | rh << 16, rw | rh << 16, rw | rh << 16]
+                    or r['viewport_active'] != [0, 0, 0, iw | ih << 16, 0, ow | oh << 16, ow | oh << 16, ow | oh << 16]
                     or r['viewport_armed'] != r['viewport_active'] or r['firmware_writes'] != 0):
                 raise ValueError('runtime display latch, viewport, completion or firmware writes differ')
             blank, end = r['raster']
@@ -4207,6 +4263,7 @@ def step_capture(directory, sha, step_number, suite, prefix, max_step):
         raise ValueError('incomplete or fatal WM capture')
     startup = one(r'^GT710_CLOCK_STARTUP (.+)$', serial, 'WM full-clock startup')
     if (dict(re.findall(r'(\w+)=([^ ]+)', startup[1])).get('full') != 'true'
+            or temperature_trip(serial)
             or re.search(r'^GT710_CLOCK_(?:FALLBACK|GUARD|CRITICAL) ', serial, re.M)
             or set(re.findall(r'\bgt710\.clocks=(\w+)', serial)) - {'full'}):
         raise ValueError('WM requires gt710.clocks=full')

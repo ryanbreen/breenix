@@ -371,7 +371,7 @@ fn guard_thread(base:usize) {
     // before sampling and sleeping. This worker is outside interrupt paths.
     unsafe {crate::arch_enable_interrupts();}
     let mut guard=policy::Guard::new();
-    let mut logged=None;
+    let mut next_log=0;
     loop {
         let t=read_temperature(base);
         let trip=guard.sample(t);
@@ -379,9 +379,11 @@ fn guard_thread(base:usize) {
         // A startup fallback with an unconfirmed restore also needs retrying.
         if TRIPPED.load(Ordering::Acquire) {guard.sample(Err("startup fallback"));}
         let now=now_ns();
-        if logged!=Some(t) || trip {
-            crate::serial_println!("GT710_CLOCK_TEMPERATURE monotonic_ns={} celsius={} tripped={}",now,t.unwrap_or(u32::MAX),guard.tripped());
-            logged=Some(t);
+        // Sample every tick, but report only once a minute and on the trip edge.
+        if now >= next_log || trip {
+            log::info!(target: "gt710", "GT710_CLOCK_TEMPERATURE monotonic_ns={} celsius={} tripped={}",
+                now, t.unwrap_or(u32::MAX), guard.tripped());
+            next_log=now.saturating_add(60_000_000_000);
         }
         if guard.critical(t) {
             HALTED.store(true,Ordering::Release);

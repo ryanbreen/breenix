@@ -33,6 +33,38 @@ def text(rows, prefix='GT710_DISPLAY_V1 '):
 
 
 class RuntimeCatalogue(unittest.TestCase):
+    def test_saved_frame_clips_to_restored_owner_raster(self):
+        # G2: the parent presented 2078 before selecting mode 0. Giving
+        # back the display restores its mode, then rebinds that same frame.
+        handoff, frame, mode = row(1), row(1), row(0)
+        console = [handoff['requested'], 5242880]
+        handoff.update(sequence=1, event='handoff', resource=0xffffffff,
+                       console=console, allocation=console)
+        frame.update(sequence=3040, event='flip', resource=2078, requested=190709760,
+                     block_height=16, console=console, allocation=[190709760, 5242880])
+        frame['active'] = frame['armed'] = [744960, 67110144, 20484, 52992, 3]
+        mode.update(sequence=3048, event='mode', resource=0xffffffff, console=console,
+                    allocation=[mode['requested'], 3145728])
+        saved = dict(frame, sequence=3050, mode=0, raster=mode['raster'],
+                     viewport_active=mode['viewport_active'], viewport_armed=mode['viewport_armed'])
+        def score(rows):
+            serial = 'GT710_NATIVE_HANDOFF latch=1\n' + text(rows, 'GT710_CONSOLE_V1 ')
+            return API['console_evidence'](serial, BOARD, dict(total=1 << 30, reserved=[], objects=[]))
+        history = [handoff, frame, mode]
+        self.assertEqual(score(history + [saved])[3050], saved)
+        transitions = text(history + [saved], 'GT710_CONSOLE_V1 ')
+        final = [row(1), row(2), dict(saved, sequence=3049)]
+        self.assertEqual(API['runtime_display'](BOARD_TEXT + transitions + text(final), MODES[1]), final)
+        with self.assertRaises(ValueError):
+            API['runtime_display'](BOARD_TEXT + text(final), MODES[1])
+        for change in [dict(resource=2079), dict(pitch=4096), dict(allocation=[190709760, 3932160]),
+                       dict(viewport_active=frame['viewport_active'], viewport_armed=frame['viewport_armed']),
+                       dict(armed=mode['armed']), dict(raster=frame['raster'])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                score(history + [dict(saved, **change)])
+        with self.assertRaises(ValueError):
+            score([handoff, frame, saved])
+
     def test_new_catalogue_and_strict_latch_comparisons(self):
         check = API['runtime_display']
         rows = [row(i) for i in range(3)]

@@ -194,7 +194,7 @@ impl AdmissionWait {
     }
 
     /// Whether a waiter is linked on this queue now (boot-test oracles).
-    #[cfg(feature = "boot_tests")]
+    #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
     pub(crate) fn has_waiters(&self) -> bool {
         self.waiters.lock().head.is_some()
     }

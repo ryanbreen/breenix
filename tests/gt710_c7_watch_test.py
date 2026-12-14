@@ -2,12 +2,57 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import runpy
+import subprocess
+import tempfile
 
 spec = importlib.util.spec_from_file_location('watch', Path(__file__).resolve().parents[1] / 'scripts/metal/gt710_c7_watch.py')
 watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
 
 class Watch(unittest.TestCase):
+    def test_temperature_during_canonical_echo(self):
+        root = Path(__file__).resolve().parents[1]
+        driver = root / 'kernel/src/gpu/gk208'
+        source = (driver / 'production.rs').read_text().split('fn guard_thread(')[1]
+        # Run the worker's sampling and reporting code with a scripted
+        # sensor and clock. Stop before the hardware shutdown path.
+        body = source[source.index('let mut guard'):source.index('if guard.critical')]
+        program = r'''
+use std::sync::atomic::{AtomicBool, Ordering};
+static TRIPPED: AtomicBool = AtomicBool::new(false);
+#[path="POLICY"] pub mod policy;
+#[macro_export] macro_rules! serial_println { ($($arg:tt)*) => { println!($($arg)*) } }
+#[macro_export] macro_rules! info {
+    (target: $target:literal, $($arg:tt)*) => { println!("[ INFO] {}: {}", $target, format_args!($($arg)*)) }
+}
+pub use crate as log;
+fn main() {
+    let base = 0;
+    let mut tick = 0u64;
+    BODY
+        if tick == 241 { break; }
+        tick += 1;
+    }
+}
+'''.replace('POLICY', str(driver / 'production_policy.rs')).replace('BODY', body.replace(
+            'read_temperature(base)', 'Ok(if tick == 241 {85} else {28 + (tick % 2) as u32 + base})'
+        ).replace('now_ns()', 'tick * 250_000_000'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'guard.rs'
+            path.write_text(program)
+            subprocess.run(['rustc', '--edition=2021', '-Dwarnings', path, '-o', path.with_suffix('')], check=True)
+            lines = subprocess.check_output([path.with_suffix('')], text=True).splitlines()
+        echo = runpy.run_path(str(root / 'scripts/metal/server-suite'))['canonical_echo']
+        self.assertEqual(echo('a'*8 + '\r\n' + lines[0] + '\r\n' + 'a'*56), 'a'*64)
+        self.assertEqual(len(lines), 3)
+        self.assertIn('monotonic_ns=60000000000 ', lines[1])
+        self.assertIsNone(watch.stop_reason(lines[0]))
+        self.assertEqual(watch.stop_reason(lines[-1]), 'thermal-guard-trip')
+        trip = runpy.run_path(str(root / 'scripts/metal/gt710-suite'))['temperature_trip']
+        self.assertFalse(trip(lines[0]))
+        self.assertTrue(trip('\n'.join(lines)))
+
     def test_startup_requires_full_clocks_and_counter(self):
         good = 'GT710_CLOCK_STARTUP full=true gpc_khz=1306451 gpc_counter_khz=81650 memory_khz=900001 temperature_c=34 status=ok'
         self.assertIsNone(watch.stop_reason(good))
