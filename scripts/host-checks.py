@@ -309,6 +309,7 @@ TOOL_DIRS = ["/opt/homebrew/opt/llvm/bin", "/opt/homebrew/opt/e2fsprogs/sbin", "
 # These checks start a second Cargo invocation in another workspace.
 EXTRA_LOCKS = {
     "rust-root-tests:self_host_tools": "cargo:toolchain",
+    "python-tests:tests/rust_host_link_test.py": "cargo:userspace/programs",
     "python-tests:tests/suite_verdict_test.py": "cargo:libs/libbreenix/suite",
     "python-tests:tests/ui_stored_frames_test.py": "cargo:tools/gfx-refgen",
     "rust-host-crates:tools/ui-host-tests": "cargo:tools/gfx-refgen",
@@ -439,7 +440,6 @@ def python_check(root, group, path, timeout=900):
         "tests/i6300esb_mmio_test.py": "cargo:kernel-arm64",
         "tests/libc_crate_layout_test.py": "cargo:libs/libc",
         "tests/libc_gpu_features_test.py": "cargo:libs/libbreenix-libc",
-        "tests/rust_host_link_test.py": "cargo:userspace/programs",
         "tests/rust_link_suite_test.py": "cargo:toolchain",
         "tests/userland_workspace_test.py": "cargo:userland",
     }.get(rel)
