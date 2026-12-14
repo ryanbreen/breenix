@@ -428,6 +428,7 @@ class PairedFlashTest(unittest.TestCase):
                     'DEADLINE': 20,
                 }))
                 for key, value in [('monotonic', Mock(side_effect=range(100))),
+                                   ('time', Mock(side_effect=range(1000, 1100))),
                                    ('strftime', Mock(return_value=self.trial.removesuffix('-metal'))),
                                    ('sleep', Mock())]:
                     mocks.enter_context(patch('time.' + key, value))
