@@ -24,8 +24,11 @@ Gus Kit drawing app.
 ## Progress
 
 The effort path defines 25 efforts, each with an outcome and milestones. A
-milestone is measured by boot-path stages or by suite categories that must
-pass. The plan lists ARM64 QEMU, Parallels, and VMware as targets for 25 of 25
+milestone has one measure: boot-path stages (13 milestones), suite categories
+that must pass (188), or POSIX system interfaces that must each be backed by a
+dispatched syscall (10, one per POSIX-area effort from Files & I/O through
+Networking). Kernel bring-up's seventh milestone is a retained x86 hardware
+profile, outside main-path scoring. The plan lists ARM64 QEMU, Parallels, and VMware as targets for 25 of 25
 efforts. The window
 manager, UI test framework, and GUI applications are also measured on x86-64
 bare metal. For the unattended server, users and permissions, copy-on-write
