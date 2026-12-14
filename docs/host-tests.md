@@ -101,3 +101,24 @@ Swift tests require the packaged app: run
 On macOS, run compilation subprocesses under `scripts/build-background.sh`
 while keeping test executables and discovery at normal priority. The
 production-cleanliness host checks build their own kernel images; the root host run does not require a prior guest boot.
+
+## Opt-in Mac determinism checks
+
+From a fresh checkout with the pinned port inputs available, run these commands
+at the repository root. If the full staging command already succeeded at this
+commit, run only the `port-check` command with the same exports.
+
+```sh
+export CARGO_BUILD_JOBS=4 RAYON_NUM_THREADS=8 RUST_TEST_THREADS=8
+nice -n 15 python3 toolchain/tests/host-check.py stage-python-tests k6 k5-compilers k7-twins selfhost
+nice -n 15 python3 toolchain/tests/host-check.py port-check scripts/rust-host/determinism.py k5-compilers k7-twins selfhost
+```
+
+The `selfhost` stage combines E6 tool inputs and K6 hosted inputs in
+`selfhost-fixtures/<arch>`. The Mac receipts pin this combination. The raw K6
+directories alone lack the tool sysroot libraries.
+
+`port-check` loads the current commit's manifests. The runner compiles
+`tests/determinism.rs` once and runs x86-64 and AArch64 in separate processes,
+each with its staged K5 rustc and K7 Cargo. Each case compares seven outputs
+between two builds and checks both builds against the architecture's receipt.

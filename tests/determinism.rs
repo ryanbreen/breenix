@@ -1,4 +1,4 @@
-//! Opt-in Mac twin comparison: compile with rustc --test, then run with --ignored.
+//! Opt-in Mac twin comparison. See "Opt-in Mac determinism checks" in docs/host-tests.md.
 use std::fs;
 use std::process::Command;
 
@@ -8,8 +8,10 @@ const OUTPUTS: [&str; 7] = ["bas", "bld", "bar", "bnm", "bmake", "bcc", "libbobj
 #[test]
 #[ignore = "opt-in Mac twin comparison; ruling 161"]
 fn two_directories_same_bytes() {
-    let fixture = std::env::var_os("BREENIX_K6_FIXTURE")
-        .expect("set BREENIX_K6_FIXTURE for the opt-in Mac twin comparison");
+    let fixture = std::env::var_os("BREENIX_SELFHOST_FIXTURE_X86_64").expect(
+        "missing staged selfhost-fixtures/x86_64 (BREENIX_SELFHOST_FIXTURE_X86_64). \
+         Run the staging and port-check commands in docs/host-tests.md",
+    );
     let root = std::env::current_dir().unwrap();
     let work = std::env::temp_dir().join(format!("breenix-selfhost-{}", std::process::id()));
     fs::create_dir(&work).unwrap();
@@ -72,8 +74,10 @@ fn two_directories_same_bytes() {
 #[test]
 #[ignore = "opt-in Mac twin comparison; ruling 161"]
 fn two_directories_same_bytes_aarch64() {
-    let fixture = std::env::var_os("BREENIX_K6_AARCH64_FIXTURE")
-        .expect("set BREENIX_K6_AARCH64_FIXTURE for the opt-in Mac twin comparison");
+    let fixture = std::env::var_os("BREENIX_SELFHOST_FIXTURE_AARCH64").expect(
+        "missing staged selfhost-fixtures/aarch64 (BREENIX_SELFHOST_FIXTURE_AARCH64). \
+         Run the staging and port-check commands in docs/host-tests.md",
+    );
     let root = std::env::current_dir().unwrap();
     let work = std::env::temp_dir().join(format!("breenix-selfhost-{}", std::process::id()));
     fs::create_dir(&work).unwrap();
