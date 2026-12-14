@@ -260,9 +260,7 @@ def score(manifest, effort_path, records, serial, boot, sha, fatal_patterns):
             if transition['action'] == 'reboot' and (transition['before'] != transition['after'] or not any(
                     e['event'] == 'requested-reboot-ready' and e.get('commit') == sha for e in transition['events'])):
                 raise ValueError('reboot did not return to this persistent session autonomously')
-            for mount in ('home', 'root'):
-                if '[shutdown] ' + mount + ' clean read-only' not in transition['beforeSerial'] or '[storage] ' + mount + ' prior state=clean' not in transition['afterSerial']:
-                    raise ValueError('transition has no durable clean filesystem evidence')
+            runpy.run_path(str(Path(__file__).with_name('server_reboot.py')))['check_transition'](transition)
             if any(re.search(pattern, transition[field]) for pattern in fatal_patterns + [r'KERNEL PANIC:'] for field in ('beforeSerial', 'afterSerial')):
                 raise ValueError('fatal output in a clean shutdown transition')
         panic = records.get('panicBoot', {})

@@ -14,6 +14,25 @@ resting = runpy.run_path(str(TOOLS / 'server_resting.py'))
 
 
 class RunnerTest(unittest.TestCase):
+    def test_shutdown_to_selection(self):
+        old = ''.join(f'[shutdown] {m} breenfs generation={g} result=committed\r\n'
+                      for m, g in [('home', 25), ('root', 18)])
+        new = ''.join(f'[breenfs] mount={m} selected={g} repair=0 replay=0 records=0\r\n'
+                      for m, g in [('root', 18), ('home', 25)])
+        check = reboot['check_transition']
+        def verify(a, b):
+            check(dict(beforeSerial=a, afterSerial=b, generationsBefore=dict(root=17, home=23),
+                       generationsAfter=dict(root=20, home=28)))
+        verify(old, new)
+        for bad in (new.replace('=18', '=19'), new.replace('repair=0', 'repair=1'),
+                    new.replace('replay=0 records=0', 'replay=1 records=2'), new + new):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(old, bad)
+        for bad in (old.replace('committed', 'failed errno=5', 1),
+                    old + '[shutdown] home breenfs failed read-only; uncommitted changes may be lost\n'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(bad, new)
+
     def test_writable_mounts(self):
         # E-reboot.log, 20261214T073458Z-metal. The log records the
         # failures, not the proc payload. Reconstruct the producer's fields.
@@ -43,7 +62,7 @@ class RunnerTest(unittest.TestCase):
         lab.launch.side_effect = [test, ValueError('previous unavailable')]
         lab.lease.side_effect = lambda: dict(id=source, kind='persistent', queue=(
             [dict(id='other', enqueued=990), dict(id=test, enqueued=joined)]
-            if joined <= now[0] < closed and not lab.idle.called else []))
+            if joined <= now[0] < closed and not stop.called else []))
         lab.ended.side_effect = lambda boot: now[0] >= closed
         lab.events.side_effect = lambda boot: (
             [dict(event='lease-claimed', t=closed + 1)] if boot == test else
@@ -52,7 +71,7 @@ class RunnerTest(unittest.TestCase):
              dict(event='closed', t=closed)])
         lab.read.side_effect = lambda boot, name: {
             'run.json': json.dumps(run), 'exit-status': '0',
-            'serial.txt': '[shutdown] home clean read-only\n[shutdown] root clean read-only',
+            'serial.txt': '' if now[0] < closed else '[shutdown] home clean read-only\n[shutdown] root clean read-only',
             'preemption.json': json.dumps(dict(waiter=test, complete=True, authenticated=True, strictHostKey=True))
         }[name]
         lab.boot_id.return_value = '1-2-3'
@@ -72,11 +91,16 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(len(records['cases']), 6)
         if closed - joined > 120:
             self.assertEqual(stop.call_args.args[0][-2:], ['stop', test])
+            lab.idle.assert_not_called()
+            self.assertIn('not run', records['cases'][1]['reason'])
+            self.assertIn('cancelled', records['cases'][1]['reason'])
+            self.assertEqual(records['cases'][1]['result'], 'FAIL')
         else:
             stop.assert_not_called()
-        self.assertEqual(lab.idle.call_args.args[0], test)
+            self.assertEqual(lab.idle.call_args.args[0], test)
         watchdog.assert_called_once()
-        self.assertEqual(records['cases'][-1]['result'], 'PASS')
+        self.assertEqual(records['cases'][-1]['result'], 'FAIL')
+        self.assertIn('no session returned', records['cases'][-1]['reason'])
         return records
 
     def test_delayed_queue_and_independent_cases(self):

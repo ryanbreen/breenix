@@ -21,6 +21,49 @@ def verify_root_readback(root, token, output):
 
 
 
+def committed(serial):
+    """An orderly shutdown must account for both devices in one format."""
+    rows = {}
+    for line in serial.splitlines():
+        if 'uncommitted changes may be lost' in line or re.search(r'\[shutdown\] .*result=failed', line):
+            raise ValueError('filesystem teardown failed')
+        if not re.match(r'^\[shutdown\] (root|home) (breenfs|clean)', line):
+            continue
+        match = re.fullmatch(r'\[shutdown\] (root|home) (?:clean read-only|breenfs generation=([1-9][0-9]*) result=committed)', line)
+        if not match or match[1] in rows:
+            raise ValueError('invalid or duplicate shutdown record')
+        rows[match[1]] = int(match[2]) if match[2] else None
+    if rows.keys() != {'root', 'home'} or bool(rows['root']) != bool(rows['home']):
+        raise ValueError('missing or mixed shutdown records')
+    return rows if rows['root'] else {}
+
+
+def clean_return(old, fresh):
+    final = committed(old)
+    if not final:
+        if not all('[storage] ' + m + ' prior state=clean' in fresh for m in ('root', 'home')):
+            raise ValueError('next boot did not find both filesystems clean')
+        return final
+    if (any(marker in fresh for marker in ('[breenfs] recovered-superblock', '[breenfs] skipped generation'))
+            or re.search(r'\[breenfs\] recovery-evaluation .*receipts=[1-9]', fresh)):
+        raise ValueError('BreenFS needed recovery during mount')
+    for mount, generation in final.items():
+        prefix = '[breenfs] mount=' + mount + ' '
+        rows = [line for line in fresh.splitlines() if line.startswith(prefix)]
+        if rows != [prefix + f'selected={generation} repair=0 replay=0 records=0']:
+            raise ValueError('missing, mismatched or recovered BreenFS mount for ' + mount)
+    return final
+
+
+def check_transition(transition):
+    final = clean_return(transition['beforeSerial'], transition['afterSerial'])
+    before = transition.get('generationsBefore', {})
+    after = transition.get('generationsAfter', {})
+    if (before.keys() != final.keys() or after.keys() != final.keys()
+            or any(not 0 < before[m] <= g <= after[m] for m, g in final.items())):
+        raise ValueError('BreenFS checkpoint regressed or changed format across shutdown')
+
+
 def writable_mounts(before):
     """Read the checkpoint published by Report::State on each writable mount."""
     generations = {}
@@ -205,8 +248,6 @@ def run(api, args):
                         raise ValueError('boot loop did not record the request as an ordinary boot end')
                     if name == 'reboot' and not any(e['event'] == 'requested-reset-observed' for e in events):
                         raise ValueError('no reset observed after the ACPI request')
-                    if not all('[shutdown] ' + m + ' clean read-only' in old for m in ('home', 'root')):
-                        raise ValueError('shutdown did not flush and remount both filesystems read-only')
                     if name != 'reboot':
                         current = machine.start_persistent()
                     else:
@@ -222,22 +263,16 @@ def run(api, args):
                     stops = [old.find('[shutdown] stopping ' + service) for service in ('reboot-child', 'reboot-base')]
                     if not (0 <= stops[0] < stops[1]):
                         raise ValueError('supervisor did not stop the dependent before its provider')
-                    if not all('[storage] ' + m + ' prior state=clean' in fresh for m in ('root', 'home')):
-                        raise ValueError('next boot did not find both filesystems clean')
-                    if generations:
-                        after = writable_mounts(console.run('cat /proc/breenix/filesystems'))
-                        if any(after.get(m, -1) < g for m, g in generations.items()):
-                            raise ValueError('BreenFS checkpoint regressed across shutdown')
-                        if any(marker in fresh for marker in ('[breenfs] recovered-superblock',
-                                                             '[breenfs] skipped generation')):
-                            raise ValueError('BreenFS needed recovery during mount')
+                    after = writable_mounts(console.run('cat /proc/breenix/filesystems')) if generations else {}
+                    check_transition(dict(beforeSerial=old, afterSerial=fresh,
+                                          generationsBefore=generations, generationsAfter=after))
                     text = console.run('sha256sum ' + root + '/order ' + root + '/data')
                     verify_root_readback(root, token, text)
                     probe.require(probe.ssh('cat ' + home + '/data'), token)
                     probe.require(probe.ssh('rm -r ' + home))
                     console.run('rm -r ' + root)
                     records['transitions'].append(dict(action=name, before=previous, after=current, token=token,
-                                                       generationsBefore=generations, generationsAfter=after if generations else {},
+                                                       generationsBefore=generations, generationsAfter=after,
                                                        beforeSerial=old, afterSerial=fresh, events=events,
                                                        beforeRun=json.loads(read(previous, 'run.json')),
                                                        afterRun=json.loads(read(current, 'run.json')), exit=None if name == 'reboot' else read(previous, 'exit-status').strip(),
@@ -327,10 +362,7 @@ def score_qemu(records, boot, sha, fatal_patterns):
               not any(e.get('event') == 'SHUTDOWN' and e.get('data', {}).get('reason') == 'guest-shutdown'
                       for e in events[events.index(receipts[0]) + 1:])):
             raise ValueError('poweroff did not end ordinarily before relaunch')
-        for mount in ('home', 'root'):
-            if ('[shutdown] ' + mount + ' clean read-only' not in transition['beforeSerial'] or
-                    '[storage] ' + mount + ' prior state=clean' not in transition['afterSerial']):
-                raise ValueError('transition has no durable clean filesystem evidence')
+        check_transition(transition)
         if any(re.search(pattern, transition[field]) for pattern in fatal_patterns + [r'KERNEL PANIC:']
                for field in ('beforeSerial', 'afterSerial')):
             raise ValueError('fatal output in a clean shutdown transition')
