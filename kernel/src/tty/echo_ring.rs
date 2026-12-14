@@ -14,7 +14,7 @@
 //! producer does not take the consumer flag, and a consumer does not take the
 //! producer flag.
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 /// Echo bytes a terminal holds before it discards more. A canonical line is at
 /// most 4096 bytes, so a stopped terminal keeps the echo of a whole line.
@@ -91,15 +91,25 @@ impl EchoRing {
     }
 
     /// Hand the queued bytes to `sink`, in order, including bytes queued while
-    /// it runs. Returns without waiting when another consumer is draining: that
-    /// drain takes these bytes too.
-    pub fn drain(&self, mut sink: impl FnMut(&[u8])) {
-        while self.consuming
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok()
-        {
+    /// it runs, for as long as `ready` holds. `ready` is checked before each
+    /// chunk, so output stopped during a drain leaves the rest queued for the
+    /// drain that follows the resume. Returns without waiting when another
+    /// consumer is draining: that drain takes these bytes too.
+    pub fn drain(&self, ready: impl Fn() -> bool, mut sink: impl FnMut(&[u8])) {
+        loop {
+            // The fences pair a resume's store with this drain's release of
+            // `consuming`: either the resume's drain takes `consuming`, or this
+            // drain's `ready` check after the release sees the resume.
+            fence(Ordering::SeqCst);
+            if !ready()
+                || self.consuming
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+                    .is_err()
+            {
+                return;
+            }
             let mut chunk = [0u8; DRAIN_CHUNK];
-            loop {
+            while ready() {
                 let n = self.take(&mut chunk);
                 if n == 0 {
                     break;
@@ -107,7 +117,8 @@ impl EchoRing {
                 sink(&chunk[..n]);
             }
             self.consuming.store(false, Ordering::SeqCst);
-            if !self.has_queued() {
+            fence(Ordering::SeqCst);
+            if !ready() || !self.has_queued() {
                 return;
             }
         }

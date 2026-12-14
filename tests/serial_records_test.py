@@ -101,7 +101,7 @@ impl Tty {
 static PENDING_ECHO: echo_ring::EchoRing = echo_ring::EchoRing::new();
 fn drained(ring: &echo_ring::EchoRing) -> Vec<u8> {
     let mut out = Vec::new();
-    ring.drain(|bytes| out.extend_from_slice(bytes));
+    ring.drain(|| true, |bytes| out.extend_from_slice(bytes));
     out
 }
 /// The ring keeps order across its wrap, keeps at most its capacity, and a
@@ -133,7 +133,7 @@ fn echo_ring_across_threads() {
     });
     let mut seen = 0;
     while seen < TOTAL {
-        RING.drain(|bytes| {
+        RING.drain(|| true, |bytes| {
             for &byte in bytes {
                 assert_eq!(byte, (seen % 251) as u8, "byte {seen} arrived out of order");
                 seen += 1;

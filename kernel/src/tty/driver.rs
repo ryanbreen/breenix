@@ -938,7 +938,7 @@ impl TtyDevice {
         // serial backpressure and older fragments from thread context.
         if self.is_console() && crate::per_cpu::in_interrupt() { return; }
         if self.transmission_stopped() { return; }
-        let drain = || self.pending_echo.drain(|bytes| self.emit_echo_sinks(bytes));
+        let drain = || self.pending_echo.drain(|| !self.transmission_stopped(), |bytes| self.emit_echo_sinks(bytes));
         // Acquire assembly before consuming echo, so contention retains its
         // original FIFO position in the fixed pending ring.
         if self.is_console() {
