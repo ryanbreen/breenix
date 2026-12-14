@@ -96,8 +96,9 @@ fn allocation_errors_return_without_aborting() {
 /// (196,864 bytes) went through six reallocations, and Breenix libc grows such a block in
 /// place over arena slots wherever its first slot lands, a place that depends on the
 /// heap the decode starts from (breengel windows/capture-across-destroy, R240 at
-/// 3a6f3f211). A header declaring more rows than its data can inflate to reserves no
-/// block of 1 MiB or more ahead and fails as before.
+/// 3a6f3f211). A header declaring more rows than its data could inflate to at the
+/// largest expansion (1032 bytes per input byte) reserves no block of 1 MiB or more
+/// ahead and fails as before.
 /// claim-lint:ok: the assertions below (0 reallocations; 0 allocations of 1 MiB or more).
 #[test]
 fn png_rows_inflate_into_one_block_of_their_size() {

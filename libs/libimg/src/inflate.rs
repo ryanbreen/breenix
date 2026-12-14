@@ -426,11 +426,15 @@ pub fn zlib_decompress(input: &[u8], limit: usize) -> Result<Vec<u8>, InflateErr
     zlib(input, limit, false)
 }
 /// `zlib_decompress` for an output that must be exactly `len` bytes, such as a PNG's
-/// filtered rows. The output is taken at `len` before the first byte, one allocation
-/// rather than a doubling series of reallocations, unless `input` is too short to
-/// inflate to `len`; such a stream fails as it does in `zlib_decompress`.
+/// filtered rows; a shorter stream is `Truncated`. The output is taken at `len` before
+/// the first byte, one allocation rather than a doubling series of reallocations, unless
+/// `input` is too short to inflate to `len` even at the largest expansion.
 pub fn zlib_decompress_exact(input: &[u8], len: usize) -> Result<Vec<u8>, InflateError> {
-    zlib(input, len, true)
+    let output = zlib(input, len, true)?;
+    if output.len() != len {
+        return Err(Truncated);
+    }
+    Ok(output)
 }
 fn zlib(input: &[u8], limit: usize, exact: bool) -> Result<Vec<u8>, InflateError> {
     if input.len() < 2 {
