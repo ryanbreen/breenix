@@ -1113,7 +1113,11 @@ build writes them into the new root only after `scripts/devbox/toolchain.py rele
 commit's E6 pins. A box whose toolchain is not the commit's needs a staged version named by
 `BREENIX_E6_DEVBOX`. The trial stays up after SSH
 confirms the generation and the installer reads back the staged inventory. `--inject paired-no-commit`
-exercises the automatic rollback. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
+exercises the automatic rollback. `--inject upgrade-no-ssh` gives the trial slot an invalid loader, and
+`--inject upgrade-service-down` a `/usr/sbin/bsshd` that cannot run (server remote-upgrade's broken and
+probe-failure cases); each exits 0 only after the rollback. The deploy's receipt (`live-flash.json` in the
+session's record) records the roots it retained and reclaimed, the reboot and rollback start times, and the
+SSH attempts the trial left unanswered. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
 their respective roots. `metal-run boot --persistent --entry previous` selects the previous pair once.
 Kernel-only flashes reuse the selected root. Run paired deployments under the operator's R240 deploy lock.
 The command also holds the boot host's live-flash lock. Paired deployment and rollback keep `/home` and shared
