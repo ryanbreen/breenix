@@ -17,6 +17,15 @@ INSTALLER_TESTS = (
 )
 
 
+# The boot host's slot records: the CURRENT and PREVIOUS generations, and those of unresolved
+# paired attempts (metal_live_flash.unresolved_attempts).
+RECOVERED_ROOTS = ('import sys,json;sys.path.insert(0,"/opt/breenix-metal");'
+                   'import metal_lib,metal_persist,metal_live_flash as f;'
+                   's=metal_persist.read_disk().get("slots") or {};u=metal_persist.slot_userland;'
+                   'print(json.dumps(dict(slots=[u(s.get(k)) for k in ("current","previous")],'
+                   'attempts=[u(e) for e in f.unresolved_attempts(metal_lib,s)])))')
+
+
 def capture_gaps(events):
     """The driver's console-gap and capture-incomplete events (metal-boot heal_console)."""
     return [event for event in events
@@ -160,12 +169,38 @@ class UpgradeSuite:
             if status not in ('0', '143'): raise ValueError('category boot ended with status ' + status)
             self.active = None
 
-    def deploy(self, inject):
-        """Run one paired deploy in this persistent session; return metal-run's receipt and exit status."""
+    def recovered_roots(self):
+        """The roots the boot host's own records keep: the CURRENT and PREVIOUS slots' generations,
+        and those of unresolved paired attempts. Read by the suite, not taken from a receipt."""
+        result = self.remote('python3', '-c', RECOVERED_ROOTS, stdin=None)
+        if result.returncode:
+            raise ValueError('cannot read the recovered slot records: ' + result.stderr.strip()[-300:])
+        value = json.loads(result.stdout)
+        return {key: sorted({'gen-' + root for root in value[key] if root}) for key in ('slots', 'attempts')}
+
+    def paired(self, name, inject):
+        """One paired deploy from a checked login. The roots the slot records keep just before it,
+        with the running generation, join the reclamation history with the deploy's own result."""
         # The deploy builds its installer from the deployed tools; pin them before it stages anything.
         tools = self.runner['paired_tools_commit']()
         if tools != self.args.sha:
             raise ValueError('the deployed tools commit ' + tools + ' is not the category head')
+        if self.console is None or self.probe is None:
+            self.connect()
+        before = self.snapshot()
+        recovered = self.recovered_roots()
+        offset = len(self.read(self.active, 'serial.txt'))
+        # The deploy reboots the machine, ending this console login.
+        console, self.console = self.console, None
+        console.logout()
+        receipt, status = self.deploy(inject)
+        self.results.setdefault('deploys', []).append(dict(
+            case=name, slots=recovered['slots'], root=receipt['root'], reclaimed=receipt['reclaimed'],
+            kept=sorted(set(recovered['slots']) | set(recovered['attempts']) | {'gen-' + before['generation']})))
+        return before, offset, receipt, status
+
+    def deploy(self, inject):
+        """Run one paired deploy in this persistent session; return metal-run's receipt and exit status."""
         arguments = ['install-persistent', '--paired', '--branch', self.args.branch, '--sha', self.args.sha]
         if inject: arguments += ['--inject', inject]
         result = self.host['command']([__import__('sys').executable,
@@ -253,14 +288,7 @@ class UpgradeSuite:
         # It needs only a live console and probe, which it restores itself.
         name = 'probe-failure' if bootable else 'broken' if broken else 'good'
         inject = 'upgrade-service-down' if bootable else 'upgrade-no-ssh' if broken else None
-        if self.console is None or self.probe is None:
-            self.connect()
-        before = self.snapshot()
-        offset = len(self.read(self.active, 'serial.txt'))
-        # The deploy reboots the machine, ending this console login.
-        console, self.console = self.console, None
-        console.logout()
-        receipt, status = self.deploy(inject)
+        before, offset, receipt, status = self.paired(name, inject)
         # The tools that built and ran this deploy, from its own receipt.
         result = dict(install=self.active, deploy=receipt, toolsCommit=receipt.get('toolsCommit'),
                       outcome={'committed': 'verified'}.get(receipt['result'], receipt['result']),
@@ -303,29 +331,40 @@ class UpgradeSuite:
         result['observations'] = [before, after]
         self.host['upgrade_cases']['upgrade'](result, broken, self.baseline, bootable=bootable)
 
-    def physical_reclamation(self):
-        """Each deploy reclaims the roots earlier deploys kept or tried that it no longer keeps.
-
-        The manager promotes good's acknowledged trial at broken's reboot, after broken's
-        reclaim ran, so the old PREVIOUS is released at probe-failure's deploy.
-        """
-        order = ('good', 'broken', 'probe-failure')
-        if any(name not in self.results for name in order):
-            raise ValueError('reclamation needs the good, broken and probe-failure deploy receipts')
-        known, gone, failed, released = set(), set(), set(), []
-        for name in order:
-            result = self.results[name]
-            kept = set(result['retainedRoots'])
-            due = known - gone - kept - {result['deploy']['root']}
-            missing = sorted(due - set(result['reclaimed']))
+    def released_generations(self):
+        """Replay this category's deploys in order. Each must reclaim every root an earlier deploy
+        kept or tried that the slot records no longer keep, and none that they keep. A completed
+        generation is a released root that a CURRENT or PREVIOUS slot once named."""
+        known, gone, named, released = set(), set(), set(), []
+        for entry in self.results.get('deploys', []):
+            kept, reclaimed = set(entry['kept']), set(entry['reclaimed'])
+            wrong = sorted(reclaimed & (kept | {entry['root']}))
+            if wrong:
+                raise ValueError('the paired installer reclaimed ' + ', '.join(wrong) + ', which the slot records keep')
+            due = known - gone - kept
+            missing = sorted(due - reclaimed)
             if missing:
                 raise ValueError('the paired installer did not reclaim ' + ', '.join(missing))
-            released += [dict(generation=root, deploy=name) for root in sorted(due)]
-            gone |= set(result['reclaimed'])
-            known |= kept | {result['deploy']['root']}
-            if result['outcome'] != 'verified':
-                failed.add(result['deploy']['root'])
-        completed = [entry['generation'] for entry in released if entry['generation'] not in failed]
+            released += [dict(generation=root, deploy=entry['case']) for root in sorted(due)]
+            gone |= reclaimed
+            known |= kept | {entry['root']}
+            named |= set(entry['slots'])
+        return [entry['generation'] for entry in released if entry['generation'] in named], released
+
+    def physical_reclamation(self):
+        """The manager promotes an acknowledged trial at the next deploy's reboot, so the PREVIOUS
+        it displaces is released by the deploy after that. When the earlier cases left fewer
+        deploys than that (DEV-385(3)(ii)), reclamation runs plain paired deploys of its own."""
+        completed, released = self.released_generations()
+        for _ in range(3):
+            if completed:
+                break
+            receipt, status = self.paired('reclamation', None)[2:]
+            if status or receipt['result'] != 'committed' or receipt.get('toolsCommit') != self.args.sha:
+                raise ValueError('reclamation deploy ended ' + str(receipt['result']) + ' (exit ' + str(status)
+                                 + ', tools ' + str(receipt.get('toolsCommit')) + ')')
+            self.connect()
+            completed, released = self.released_generations()
         if not completed:
             raise ValueError('physical reclamation needs an unreferenced completed generation')
         self.results['physicalReclamation'] = dict(generations=completed, released=released, install=self.active)

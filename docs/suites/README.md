@@ -1831,10 +1831,14 @@ one a working console. Each final boot must select the expected paired userland 
 sentinel bytes. The category's other two cases compile the exact-head production installer on the boot host and
 execute its ENOSPC, I/O, interruption, paired-rollback and reclamation fault cases. The alias fixture uses
 real duplicate directory identities in a private Linux mount namespace and requires both retained data
-preservation and ordinary orphan/scratch deletion. Reclamation also requires the deploy receipts to show that
-each deploy reclaimed the roots earlier deploys retained or tried and it no longer retains. The manager promotes
-good's trial at broken's reboot, after broken's reclaim, so `probe-failure` is the deploy that deletes the old
-previous generation, and at least one released root must be a completed generation. That needs CURRENT and
+preservation and ordinary orphan/scratch deletion. Before each deploy the suite reads the boot host's slot
+records itself: the CURRENT and PREVIOUS generations and those of unresolved paired attempts, with the running
+generation, are the roots that deploy keeps. Reclamation replays the category's deploys in order and requires each
+to have reclaimed each root an earlier deploy kept or tried that its slot records no longer keep, and no root that
+they keep, whatever its receipt lists as retained. The manager promotes good's trial at broken's reboot, after
+broken's reclaim, so `probe-failure` is the deploy that deletes the old previous generation, and at least one
+released root must be a completed generation, one a CURRENT or PREVIOUS slot named. When earlier cases failed
+before deploying, reclamation runs plain paired deploys of its own (at most three) until one does. That needs CURRENT and
 PREVIOUS on distinct roots when the category starts; after a kernel-only flash both share one, and a paired
 deploy promoted before the baseline gives them distinct roots. The deployed tools must be the category head
 before each deploy, and a console gap or capture-incomplete event in the session fails the category.
