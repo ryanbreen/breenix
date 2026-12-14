@@ -928,8 +928,8 @@ which fetches the boot URL as before. The stub's suite-disk request (format 2) n
 the stub writes the image through that partition's own Block I/O, so its writes cannot leave the partition, with the
 storage record in the partition's first sector written last, as before. A cold disk readback reads the test root
 partition. A tests boot's RAM disk is its intent followed by the BXTEST image.
-The kernel opens its write fence for the test root's LBA range. The watchdog fault kernel also stages only
-the test root. Under DEV-387, the manager may recover into writable CURRENT after the controller resets
+The kernel opens its write fence for the test root's LBA range. The watchdog fault kernel uses a RAM disk
+and stages no disk partition. Under DEV-387, the manager may recover into writable CURRENT after the controller resets
 the machine on a version-3 BreenFS layout with a closed migration. Preflight refuses the fault before power
 on older layouts and while migration is open. The verdict requires the recovered kernel's
 `[fs] root mounted from the system partition` line on BreenFS.
