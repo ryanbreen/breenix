@@ -468,24 +468,27 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertEqual((magic, action, size, partition), (metal_disk.MAGIC_2, 1, 4096, uuid.UUID(test_root).bytes_le))
         self.assertEqual(facts['partition'], test_root)
         self.assertEqual(set(files), {'suite-disk.cfg', 'suite-root.img'})
-        # DEV-387: the fault kernel still stages only the test root (above). Its recovery
+        # DEV-387: unlike the tests boot above, the fault boot stages no partition. Its recovery
         # boots writable CURRENT, as panic-reset's next session does, so the closed migration's
         # BreenFS layout reaches the machine checks. An unfinished migration, or a layout whose
         # CURRENT is not that BreenFS root, is still refused before power.
         records = persistent_disk_records()
-        unfinished = ValueError('BreenFS upgrades require a BreenFS install intent from the closed migration')
-        cases = [('closed BreenFS', records[3]['layout'], None, True),
-                 ('unfinished migration', records[3]['layout'], unfinished, False),
-                 ('migration layout', records[2]['layout'], None, False),
-                 ('ext2 layout', records[1]['layout'], None, False)]
+        migration = boot.metal_migration
+        returned = migration.RECORDED_RETURN
+        cycle = dict(layout=records[2]['layout'], boots=dict.fromkeys(migration.PHASES, returned))
+        cases = [('closed BreenFS', records[3]['layout'], returned, True),
+                 ('unfinished migration', records[3]['layout'], None, False),
+                 ('migration layout', records[2]['layout'], returned, False),
+                 ('ext2 layout', records[1]['layout'], returned, False)]
         for fault in boot.WATCHDOG_FAULTS:
-            for name, recorded, closed_error, admitted in cases:
+            for name, recorded, closure, admitted in cases:
                 with self.subTest(fault=fault, layout=name):
-                    metal_persist.update_disk(layout=recorded)
+                    metal_persist.update_disk(layout=recorded, ext2Reclaimed=dict(migration=returned))
+                    m.write_json(m.STATE / 'persistent-migration.json', dict(cycle, closed=closure))
                     d.args.inject = fault
                     with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks, \
                          patch.object(m, 'failed_checks', return_value=[]), \
-                         patch.object(boot.metal_migration, 'require_closed', side_effect=closed_error) as closed:
+                         patch.object(migration, 'require_closed', wraps=migration.require_closed) as closed:
                         if admitted:
                             d.preflight()
                             checks.assert_called_once()
