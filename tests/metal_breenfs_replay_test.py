@@ -83,7 +83,7 @@ else:
             dict(event='power-off', t=5, off=off),
         ]
         if gap:
-            events.insert(2, dict(event='console-gap-start', t=3))
+            events.insert(2, dict(event=gap, t=3))
         (self.work / 'events.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         cut = dict(cutAt=4, powerOffConfirmed=off)
         if aimed:
@@ -127,9 +127,11 @@ else:
                 self.assertIn(message, result.stderr)
 
     def test_replay_refuses_unbound_or_incomplete_capture(self):
-        result = self.score('replay', START + ack(1), record(1), gap=True)
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('console gap', result.stderr)
+        for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+            with self.subTest(event=event):
+                result = self.score('replay', START + ack(1), record(1), gap=event)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('console gap', result.stderr)
 
         result = self.score('replay', START + b'kernel: ' + ack(1), record(1))
         self.assertEqual(result.returncode, 1, result.stdout)

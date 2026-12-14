@@ -51,7 +51,17 @@ pub fn recover_within(device: &dyn BlockDevice, writable: bool, expired: &dyn Fn
     recover_capped(device, writable, None, Some(expired)).map_err(|failure| failure.error)?.into_superblock(writable)
 }
 
-pub(crate) struct Recovered {
+/// The chosen cut precedes repair, journal replay and orphan cleanup.
+#[derive(Default)]
+pub struct Recovery {
+    pub selected: u64,
+    pub repair: bool,
+    pub replay: bool,
+    pub records: u64,
+}
+
+pub struct Recovered {
+    pub recovery: Recovery,
     pub(crate) superblock: Superblock,
     pub(crate) journal_rejected: bool,
 }
@@ -252,6 +262,7 @@ fn recover_capped(
         }
     }
     let (chosen_block, mut chosen) = chosen.ok_or_else(|| Failure::new(Error::NoGeneration, "generation", rejected, "valid-generation"))?;
+    let mut recovery = Recovery { selected: chosen.generation, ..Recovery::default() };
     if writable && !journal_rejected {
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
@@ -303,6 +314,7 @@ fn recover_capped(
         #[cfg(any(test, target_os = "none", target_os = "breenix"))]
         let restored = (chosen.slot, chosen.generation);
         changed |= repaired.contains(&true);
+        recovery.repair = changed;
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
@@ -310,8 +322,10 @@ fn recover_capped(
         // before the cleanup service opens its first transaction.
         let space = chosen.space_root.addr;
         if chosen.incompat & format::INCOMPAT_JOURNAL != 0 {
-            let (replayed, _) = super::journal_apply::replay(device, chosen)
+            let (replayed, done) = super::journal_apply::replay(device, chosen)
                 .map_err(|error| Failure::new(error, "journal-replay", space, "replayable-journal"))?;
+            recovery.replay = done.entries != 0;
+            recovery.records = done.records;
             chosen = replayed;
         }
         // If replay committed M+1, the cleanup service starts from M+1
@@ -338,20 +352,23 @@ fn recover_capped(
                 readers.reuse_bound.load(core::sync::atomic::Ordering::Acquire)
             });
             let space = chosen.space_root.addr;
+            recovery.repair |= !certificate.receipts().is_empty();
             service::replay(device, &mut chosen, &certificate, bound, &service::single_root_price, |sb, _| {
                 if let Some(readers) = &readers {
                     (readers.published)(sb);
                 }
             })
             .map_err(|error| service_failure(error, "recovery-commit", space))?;
-            return Ok(Recovered { superblock: chosen, journal_rejected });
+            return Ok(Recovered { superblock: chosen, journal_rejected, recovery });
         }
         if single_root {
-            return Ok(Recovered { superblock: chosen, journal_rejected });
+            return Ok(Recovered { superblock: chosen, journal_rejected, recovery });
         }
+        let before = chosen.generation;
         chosen = reclaim_orphans(device, chosen, &readers)?;
+        recovery.repair |= chosen.generation != before;
     }
-    Ok(Recovered { superblock: chosen, journal_rejected })
+    Ok(Recovered { superblock: chosen, journal_rejected, recovery })
 }
 
 /// The receipt of a restored ring copy, which the aimed power cut's recovery

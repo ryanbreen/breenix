@@ -290,6 +290,12 @@ class ServerTarget(unittest.TestCase):
             value = copy.deepcopy(records)
             mutate(value['faultBoots'][0])
             with self.subTest(refusal=i), self.assertRaises(ValueError): score(value)
+        for stream in ('events', 'afterEvents'):
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                value = copy.deepcopy(records)
+                value['faultBoots'][0][stream].append(dict(event=event))
+                with self.subTest(stream=stream, event=event), self.assertRaises(ValueError):
+                    score(value)
         # The existing metal verdict contract remains the metal contract.
         metal = dict(baseline, target='metal')
         metal_records = copy.deepcopy(records)
@@ -790,7 +796,8 @@ class ServerTarget(unittest.TestCase):
                 def prepare(self): return {}
                 def cleanup(self): pass
                 def logout(self): pass
-            env = dict(VIGIL_CLI=str(cli), CALLS=str(calls), VIGIL_BOOT_ID='', VIGIL_TEST_HOME=str(run))
+            env = dict(VIGIL_CLI=str(cli), CALLS=str(calls), VIGIL_BOOT_ID='', VIGIL_TEST_HOME=str(run),
+                       BREENIX_VIGIL_CPUS='')
             globals_ = HOST['main'].__globals__
             replacements = dict(QemuTarget=Machine, MetalTarget=Machine, Probe=Stub, ConsoleInput=Stub,
                                 Services=Stub, Logs=Stub, TimeCases=Stub, Operator=Stub, score=lambda *a: 'PASS')

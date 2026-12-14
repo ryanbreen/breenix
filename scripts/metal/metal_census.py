@@ -139,7 +139,7 @@ def extract_record(record, destination):
         raise ValueError('record did not finish successfully')
     for line in (record / 'events.jsonl').read_text().splitlines():
         event = json.loads(line)
-        if 'console-gap' in event.get('event', ''):
+        if 'console-gap' in event.get('event', '') or event.get('event') == 'capture-incomplete':
             raise ValueError('record has a console gap')
     census = Census()
     for line in (record / 'serial.txt').read_text().splitlines():

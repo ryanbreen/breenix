@@ -341,7 +341,8 @@ class ResourcesReport(unittest.TestCase):
     def test_console_requires_every_case_passing_and_handoff_bound(self):
         self.assertEqual(API['resources_console'](transcript('console'), boot('console'), events()), 330000)
         for ev in [events(330.001), events(0), events(-1), events()+[events()[0]],
-                   events()+[dict(event='console-gap')], events(float('nan'))]:
+                   events(float('nan')), *(events() + [dict(event=g)] for g in
+                                           ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'))]:
             with self.subTest(events=ev), self.assertRaises(ValueError):
                 API['resources_console'](transcript('console'), boot('console'), ev)
         for text in [transcript('console').replace('PASS ms=1', 'FAIL ms=1 msg=bad', 1),
@@ -410,7 +411,8 @@ class ResourcesReport(unittest.TestCase):
             measured = metal['score'](d)['milestones']['metal-gt710/resources']
             self.assertEqual((measured['passed'], measured['reached'], measured['total']), (True, 3, 3))
             for name, value in [('dirty', '1'), ('commit', 'b'*40), ('ended', ''), ('exit-status', '2'), ('exit-status', '124'),
-                                ('events.jsonl', json.dumps(dict(event='console-gap'))+'\n')]:
+                                *(('events.jsonl', '\n'.join(map(json.dumps, events() + [dict(event=g)])))
+                                  for g in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'))]:
                 old = (gpu/name).read_text(); (gpu/name).write_text(value)
                 with self.subTest(file=name), self.assertRaises(ValueError): API['resources_capture'](d, SHA)
                 (gpu/name).write_text(old)

@@ -333,7 +333,14 @@ class DiskTest(existing.StateTest):
         with patch.object(disk.metal_image, 'assemble', side_effect=lambda image, _: image.touch()), \
              patch.object(disk.metal_image, 'stub_efi', return_value={}):
             disk.prepare_readback(self.directory, self.inputs, source.name, 'b' * 40, 'readback', self.site, self.inputs / 'stub.efi')
-        self.assertEqual(existing.m.read_json(self.directory / 'readback.json')['sourceStatus'], 1)
+            self.assertEqual(existing.m.read_json(self.directory / 'readback.json')['sourceStatus'], 1)
+            log = source / 'events.jsonl'
+            original = log.read_text()
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                log.write_text(original + json.dumps(dict(event=event)) + '\n')
+                with self.subTest(event=event), self.assertRaisesRegex(ValueError, 'completed disk suite'):
+                    disk.prepare_readback(self.directory, self.inputs, source.name, 'b' * 40, 'readback',
+                                          self.site, self.inputs / 'stub.efi')
 
     def test_cold_readback_refuses_an_intervening_boot_even_with_the_same_root(self):
         source, facts = self.readback_source(0, 'suite complete', provisional=True)

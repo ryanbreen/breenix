@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import runpy
 import tempfile
 import unittest
@@ -10,6 +11,22 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/screens/gt710-candidates
 
 
 class CandidateComparisonTest(unittest.TestCase):
+    def test_incomplete_capture_cannot_supply_candidates(self):
+        write = runpy.run_path(str(SCRIPT))['write_manifest']
+        sha = 'a' * 40
+        run = dict(platform='metal', arch='x86_64', suite='gpu', mode='suite', kind='boot',
+                   evidenceEligible=True, toolsCommit=sha, commit=sha,
+                   build=dict(commit=sha, profile='production', features=[]))
+        with tempfile.TemporaryDirectory() as tmp:
+            boot = Path(tmp)
+            for name, value in [('serial.txt', ''), ('run.json', json.dumps(run)), ('dirty', '0'),
+                                ('commit', sha), ('ended', '1')]:
+                (boot / name).write_text(value)
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                (boot / 'events.jsonl').write_text(json.dumps(dict(event=event)))
+                with self.subTest(event=event), self.assertRaisesRegex(ValueError, 'console gaps'):
+                    write(boot, [], boot / 'output')
+
     def test_native_page_counts_pixels_beyond_the_arm64_source(self):
         api = runpy.run_path(str(SCRIPT))
         reference = Image.new('RGB', (64, 32), (20, 30, 40))

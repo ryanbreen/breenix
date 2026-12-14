@@ -295,7 +295,7 @@ def prepare_readback(directory, stage, source_id, commit, boot_id, site, stub):
     common = (facts and run.get('disk') == 'root' and run.get('mode') == 'suite'
               and (source / 'ended').exists() and off.get('off') is True
               and (source / 'commit').read_text().strip() == commit
-              and not any(event['event'] == 'console-gap-start' for event in events)
+              and not any(event['event'] in breenfs_replay.CAPTURE_GAPS for event in events)
               and any(event['event'] == 'disk-root-record' and event.get('matchesLastInstall') is True
                       for event in events))
     power_cut = bool(run.get('powerCut'))

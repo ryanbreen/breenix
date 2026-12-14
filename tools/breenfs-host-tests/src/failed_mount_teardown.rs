@@ -62,7 +62,7 @@ pub(super) fn init_log() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         log::set_logger(&LOG).unwrap();
-        log::set_max_level(log::LevelFilter::Error);
+        log::set_max_level(log::LevelFilter::Info);
     });
     MESSAGES.with(|messages| *messages.borrow_mut() = Some(Vec::new()));
 }
@@ -194,6 +194,33 @@ fn clean_inode_lookup_does_not_allocate_a_replay_page() {
     assert_eq!(fs.read_only(), Ok(false));
     assert_eq!(fs.getattr(2).unwrap().times.atime.sec, 90_000);
     assert_eq!(fs.abandon(frozen, "prepare-reap", Errno(EIO)), Err(Errno(EIO)));
+}
+
+#[test]
+fn requested_shutdown_refuses_final_flush_failure() {
+    init_log();
+    let disk = disk_fixture();
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 77, 1).unwrap();
+    fs.init_service().unwrap();
+    fs.create(2, b"pending", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    disk.1.store(true, Ordering::Release);
+    assert_eq!(fs.requested_shutdown("root", u64::MAX), Err(Errno(EIO)));
+    assert!(messages().iter().any(|line| line.starts_with("[shutdown] root breenfs generation=")
+        && line.ends_with("result=failed errno=5")));
+    assert_eq!(fs.requested_shutdown("root", u64::MAX), Err(Errno(EIO)));
+}
+
+#[test]
+fn requested_shutdown_reports_the_durable_checkpoint() {
+    init_log();
+    let disk = disk_fixture();
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 78, 1).unwrap();
+    fs.init_service().unwrap();
+    fs.create(2, b"pending", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
+    fs.requested_shutdown("home", u64::MAX).unwrap();
+    let selected = super::super::recover::recover(disk.as_ref(), false).unwrap().generation;
+    let expected = alloc::format!("[shutdown] home breenfs generation={selected} result=committed");
+    assert_eq!(messages().iter().filter(|line| line.starts_with("[shutdown]")).collect::<Vec<_>>(), [&expected]);
 }
 
 fn failed_mount(error: ops::Error) {

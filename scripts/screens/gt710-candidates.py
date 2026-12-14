@@ -216,7 +216,7 @@ def write_manifest(boot, sources, output, all_gpu=False):
             or (boot / 'dirty').read_text().strip() != '0'
             or (boot / 'commit').read_text().strip() != run['commit']
             or not (boot / 'ended').read_text().strip()
-            or 'console-gap' in (boot / 'events.jsonl').read_text()):
+            or re.search(r'console-gap|capture-incomplete', (boot / 'events.jsonl').read_text())):
         raise ValueError('expected a clean, completed R240 capture without console gaps')
     if not scorer['proof_mode']('gpu', serial, run):
         raise ValueError('expected screen-proof mode')

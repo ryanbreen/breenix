@@ -315,11 +315,12 @@ pub(crate) fn mount_volatile_if_needed(
     let device = device()?;
     format_volatile(device.as_ref())?;
     let (tmp_id, run_id) = (registry::allocate_id()?, registry::allocate_id()?);
-    let fs = BreenFs::mount_writable_cached(
+    let fs = BreenFs::mount_boot(
         device,
         crate::block::cache_kernel::system_cache(),
         tmp_id,
-        1,
+        "/tmp",
+        true,
     )?;
     let source = fs.root()?;
     let make_entry = |id, path: &[u8], cover| {
@@ -613,11 +614,14 @@ pub fn shutdown() -> Result<(), Errno> {
         .saturating_add(10_000_000_000);
     let mut mounts = storage()?;
     mounts.reverse();
+    let mut result = Ok(());
     for (id, fs) in mounts {
-        let name = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
-        fs.shutdown(if name.0 == "/" { "root" } else { "home" }, deadline)?;
+        let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
+        let name = match info.0.as_str() { "/" => "root", "/home" => "home", path => path };
+        // Finish the other barriers under the same deadline even on failure.
+        result = result.and(fs.requested_shutdown(name, deadline));
     }
-    Ok(())
+    result
 }
 
 #[cfg(not(test))]

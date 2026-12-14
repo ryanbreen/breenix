@@ -315,6 +315,12 @@ class ScreenAcceptance(unittest.TestCase):
             report = self.api['accept'](HEAD, {'arm-gpu': root / 'arm-gpu', 'gpu': root / 'gpu'})
             self.assertNotIn('events.jsonl', report['captures']['arm-gpu']['failure'])
             self.assertIn('events.jsonl', report['captures']['gpu']['failure'])
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                events = [dict(event=event), dict(event='power-off', off=True), dict(event='closed')]
+                (root / 'gpu/events.jsonl').write_text('\n'.join(map(json.dumps, events)))
+                report = self.api['accept'](HEAD, {'gpu': root / 'gpu'})
+                with self.subTest(event=event):
+                    self.assertIn('lacks clean close', report['captures']['gpu']['failure'])
 
     def test_native_raster_join_uses_the_edid_dimensions(self):
         from gt710_runtime_catalogue_test import API, BOARD_TEXT, row, text

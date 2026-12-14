@@ -95,12 +95,13 @@ class TwoBootAcceptance(unittest.TestCase):
             pair(path)
             API['core_capture'](path, SHA)
             for directory in [path, path / 'core-diagnostic', path / 'core-producer']:
+                gaps = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
                 for name, value in [('exit-status', '1'), ('ended', ''), ('dirty', '1'),
                                     ('commit', 'b' * 40),
-                                    ('events.jsonl', '{"event":"console-gap"}\n')]:
+                                    *(('events.jsonl', json.dumps(dict(event=g)) + '\n') for g in gaps)]:
                     file = directory / name
                     original = file.read_text()
-                    file.write_text(value)
+                    file.write_text(original + value if name == 'events.jsonl' else value)
                     with self.subTest(capture=directory.name, file=name), self.assertRaises(ValueError):
                         API['core_capture'](path, SHA)
                     file.write_text(original)

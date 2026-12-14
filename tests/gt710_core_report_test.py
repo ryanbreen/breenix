@@ -303,7 +303,8 @@ class CoreReport(unittest.TestCase):
             report=dict(boot=primary['id'],commit=SHA,milestone='metal-gt710/gpu-core',producerBoot=boot['id'],cases=cases)
             self.assertIn('3 cases passed',API['score'](manifest,effort,report,serial,primary,SHA,[],producer))
             for name,text in [('commit','b'*40),('dirty','1'),('ended',''),('exit-status','1'),('exit-status','124'),
-                              ('events.jsonl',json.dumps(dict(event='console-gap'))+'\n')]:
+                              *(('events.jsonl', files['events.jsonl'] + json.dumps(dict(event=g)) + '\n')
+                                for g in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'))]:
                 (companion/name).write_text(text)
                 with self.subTest(name=name),self.assertRaises(ValueError): API['core_capture'](path,SHA)
                 (companion/name).write_text(files[name])

@@ -24,6 +24,25 @@ host = runpy.run_path(str(ROOT / 'scripts/metal/server-suite'))
 
 
 class PersistentSuite(unittest.TestCase):
+    def test_transfer_and_resting_reboot_refuse_incomplete_captures(self):
+        reboot = runpy.run_path(str(ROOT / 'scripts/metal/resting_cases.py'))['reboot']
+        sha = 'a' * 40
+        run = dict(bootedCommit=sha, toolsCommit=sha, mode='persistent', evidenceEligible=True)
+        events = [dict(event='requested-reset-observed'), dict(event='requested-reboot-ready')]
+        receipt = dict(beforeRun=run, afterRun=run, beforeId='a', afterId='b', entry='current',
+                       events=events, authenticated=True, strictHostKey=True)
+        reboot(receipt, sha)
+        args = SimpleNamespace(target='metal', boot='fixture')
+        with patch.dict(host['score_transfer_run'].__globals__, MetalTarget=unittest.mock.Mock()) as api:
+            machine = api['MetalTarget'].return_value
+            machine.ended.return_value = True
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                machine.read.return_value = json.dumps(dict(event=event))
+                with self.subTest(transfer=event), self.assertRaisesRegex(ValueError, 'console gap'):
+                    host['score_transfer_run'](args)
+                with self.subTest(reboot=event), self.assertRaisesRegex(ValueError, 'lost capture'):
+                    reboot(dict(receipt, events=events + [dict(event=event)]), sha)
+
     def test_metal_milestones_require_boot_and_commit(self):
         import contextlib
         import io
@@ -906,9 +925,26 @@ class WatchdogRecovery(existing.StateTest):
         self.assertFalse(d.watchdog_verdict(dict(self.receipt, trigger=101)))
         self.assertFalse(d.watchdog_verdict(dict(self.receipt, bootId='1-2-3')))
 
+    def test_breenfs_recovery_is_read_from_the_kernel_line_for_its_root(self):
+        # DEV-387: on the BreenFS layout the recovered kernel mounts the system
+        # partition explicitly; the named ext2 root line belongs to the older layouts.
+        from metal_persistent_test import persistent_disk_records
+        d = self.driver
+        existing.boot.metal_persist.update_disk(layout=persistent_disk_records()[3]['layout'])
+        ext2 = '[storage] root partition: system synthetic'
+        breenfs = '[fs] root mounted from the system partition'
+        for line, passed in ((breenfs, True), (ext2, False), ('missing', False)):
+            with self.subTest(line=line):
+                existing.m.write_text(d.dir / 'serial.txt', self.serial.replace(ext2, line))
+                self.assertIs(bool(d.watchdog_verdict(self.receipt)), passed)
+        # The trigger's own boot does not supply the recovered boot's mount line.
+        existing.m.write_text(d.dir / 'serial.txt', breenfs + '\n' + self.serial.replace(ext2, 'missing'))
+        self.assertFalse(d.watchdog_verdict(self.receipt))
+
     def test_lab_intervention_cannot_pass_and_observation_sends_no_power(self):
         d = self.driver
-        for event in ('power-on', 'power-off', 'nmi', 'console-gap-start', 'nmi-capture-done'):
+        for event in ('power-on', 'power-off', 'nmi', 'nmi-capture-done',
+                      'console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
             existing.m.write_text(d.dir / 'events.jsonl', json.dumps(dict(event=event, t=200)) + '\n')
             self.assertFalse(d.watchdog_verdict(self.receipt))
         with patch.object(existing.m, 'rf') as power, patch.object(existing.m, 'now', return_value=300):

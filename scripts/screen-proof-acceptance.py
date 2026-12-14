@@ -427,7 +427,7 @@ def accept(commit, captures, phase='checkpoints', candidates=None, profile='arm'
                 events = [json.loads(l) for l in (path / 'events.jsonl').read_text().splitlines()]
                 if (not any(e.get('event') == 'power-off' and e.get('off') is True for e in events)
                         or not events or events[-1].get('event') != 'closed'
-                        or any(e.get('event') in ('fatal', 'console-gap') for e in events)):
+                        or any(e.get('event') in native['INVALID_CAPTURE_EVENTS'] for e in events)):
                     raise ValueError('native capture lacks clean close and confirmed power-off')
                 serial = native['capture_serial'](path)
             else:

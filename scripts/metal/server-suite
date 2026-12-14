@@ -29,6 +29,8 @@ import threading
 
 from urllib.parse import urlsplit
 
+CAPTURE_GAPS = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+
 SSH_KEYS = (
     ('port-22', 'SSH identification arrives on port 22 before the client sends anything'),
     ('host-key', "OpenSSH keyscan matches the Ed25519 fingerprint in this boot's protected service log"),
@@ -260,9 +262,7 @@ def score(manifest, effort_path, records, serial, boot, sha, fatal_patterns):
             if transition['action'] == 'reboot' and (transition['before'] != transition['after'] or not any(
                     e['event'] == 'requested-reboot-ready' and e.get('commit') == sha for e in transition['events'])):
                 raise ValueError('reboot did not return to this persistent session autonomously')
-            for mount in ('home', 'root'):
-                if '[shutdown] ' + mount + ' clean read-only' not in transition['beforeSerial'] or '[storage] ' + mount + ' prior state=clean' not in transition['afterSerial']:
-                    raise ValueError('transition has no durable clean filesystem evidence')
+            runpy.run_path(str(Path(__file__).with_name('server_reboot.py')))['check_transition'](transition)
             if any(re.search(pattern, transition[field]) for pattern in fatal_patterns + [r'KERNEL PANIC:'] for field in ('beforeSerial', 'afterSerial')):
                 raise ValueError('fatal output in a clean shutdown transition')
         panic = records.get('panicBoot', {})
@@ -310,7 +310,7 @@ def score_transfer_run(args):
         read = machine.read
         boot = machine.identity()
         events = (read('events.jsonl', required=False) or '').splitlines()
-        if any(json.loads(line)['event'] == 'console-gap' for line in events):
+        if any(json.loads(line)['event'] in CAPTURE_GAPS for line in events):
             raise ValueError('transfer capture has a console gap')
     else:
         read = lambda name: (args.run_dir / name).read_text()
@@ -2640,7 +2640,7 @@ def main():
     # Re-read the live capture after the last operation; authentication errors never mask a kernel failure.
     serial = read('serial.txt')
     records['consoleGaps'] = [json.loads(line) for line in read('events.jsonl').splitlines()
-                              if json.loads(line).get('event') == 'console-gap']
+                              if json.loads(line).get('event') in CAPTURE_GAPS]
     try:
         # The watchdog hands off its baseline lease. Preserve its read without
         # interpreting the lease belonging to the later fault boot.

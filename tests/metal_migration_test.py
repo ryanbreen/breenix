@@ -130,6 +130,10 @@ class MetalMigrationTest(existing.StateTest):
         off = dict(event='power-off', off=True)
         self.assertEqual(metal_migration.prove_history(
             rows, boots, lambda _: [admitted, power_on, answer, off, closed]), [child])
+        for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+            log = [admitted, power_on, answer, dict(event=event), off, closed]
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                metal_migration.prove_history(rows, boots, lambda _: log)
         for log in ([power_on, answer, off, closed], [admitted, power_on, answer, closed],
                     [admitted, power_on, dict(event='manager-answer', answer=f'persistent {child} current'),
                      off, closed]):
