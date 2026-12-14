@@ -59,6 +59,11 @@ use crate::task::kthread::{
     kthread_join, kthread_park, kthread_run, kthread_run_on_cpu, kthread_unpark,
 };
 use crate::task::process_task::{self, BootReclaimWatch};
+
+// Declared here rather than in `task/mod.rs`: a line added there moves the
+// panic locations below it, which default kernels carry in their loaded bytes.
+#[path = "reclaim_busy_window.rs"]
+mod reclaim_busy_window;
 use crate::task::scheduler;
 use crate::{arch_disable_interrupts, arch_enable_interrupts, arch_halt_with_interrupts};
 
@@ -503,10 +508,12 @@ fn run_coordinator() {
     STAGE.store(4, Ordering::Release);
     if member_retired.is_ok() {
         verdict.enqueued += 1;
-        wait_until(
+        if !reclaim_busy_window::wait_window(
             || process_task::boot_reclaim_watch_state() != BootReclaimWatch::Pending,
             RETIRE_BACKSTOP_MS,
-        );
+        ) {
+            BACKSTOPS.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let retired_at = now_ns();
     verdict.retired_by = process_task::boot_reclaim_watch_state();

@@ -33,6 +33,11 @@ mod task {
 
     pub mod scheduler {
         pub fn expire_signal_timers_arm64() {}
+
+        /// The window wait's yield: a resched at the model CPU's next tick.
+        pub fn yield_current() {
+            crate::reclaim_busy_window_check::yield_current();
+        }
     }
 
     pub mod thread {
@@ -110,6 +115,27 @@ fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 fn note_pinned_hold(_: u64, _: usize) {
     panic!("fixture has no held timer wake");
+}
+
+#[cfg(test)]
+#[path = "../../../kernel/src/task/reclaim_busy_window.rs"]
+mod reclaim_busy_window;
+
+#[cfg(test)]
+mod reclaim_busy_window_check;
+
+/// The window wait's halt: one tick of the model CPU.
+#[cfg(test)]
+fn arch_halt_with_interrupts() {
+    reclaim_busy_window_check::halt_until_tick();
+}
+
+#[cfg(test)]
+mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) {
+        let now = crate::reclaim_busy_window_check::now_ns();
+        (now / 1_000_000_000, now % 1_000_000_000)
+    }
 }
 
 #[cfg(test)]
