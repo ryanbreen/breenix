@@ -62,8 +62,14 @@ mod serial {
         if let Some(&last) = bytes.last() { super::serial_writer::wrote(writer, last); }
     }
 }
+/// Bytes another CPU admits to the discipline while this one drains echo.
+static ADMITTED_DURING_DRAIN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 mod console {
-    pub fn write_tty(bytes: &[u8], mut emit: impl FnMut(&[u8])) { emit(bytes); }
+    pub fn write_tty(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+        emit(bytes);
+        let admitted = core::mem::take(&mut *super::ADMITTED_DURING_DRAIN.lock());
+        for byte in admitted { super::Tty.to_echo_sinks(&[byte]); }
+    }
     pub fn write_vt(_: usize, _: &[u8]) { unreachable!(); }
 }
 struct Tty;
@@ -157,6 +163,15 @@ fn exercise(write_unprocessed: fn(&[u8])) {
     IN_IRQ.store(false, std::sync::atomic::Ordering::Relaxed);
     Tty.drain_echo();
     assert_eq!(*WIRE.lock(), b"irq prompt> ab", "thread drain lost IRQ echo order");
+    serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
+    // DEV-381(1): input admitted while another drain is writing echo out must
+    // still be echoed, after the echo being written.
+    WIRE.lock().clear();
+    write_unprocessed(b"read> ");
+    ADMITTED_DURING_DRAIN.lock().extend_from_slice(b"exit");
+    Tty.to_echo_sinks(b"eee");
+    Tty.drain_echo();
+    assert_eq!(*WIRE.lock(), b"read> eeeexit", "echo admitted during a drain was lost");
     serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
     // Crossing both former chunk boundaries must still be one port handoff.
     WIRE.lock().clear();
