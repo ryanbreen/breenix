@@ -381,8 +381,15 @@ fn guard_thread(base:usize) {
         let now=now_ns();
         // Sample every tick, but report only once a minute and on the trip edge.
         if now >= next_log || trip {
-            log::info!(target: "gt710", "GT710_CLOCK_TEMPERATURE monotonic_ns={} celsius={} tripped={}",
-                now, t.unwrap_or(u32::MAX), guard.tripped());
+            let celsius = t.unwrap_or(u32::MAX);
+            if trip {
+                log::warn!(target: "gt710", "GT710_CLOCK_TEMPERATURE monotonic_ns={} celsius={} tripped=true",
+                    now, celsius);
+            } else {
+                // Keep the bracketed serial row out of both tty1 and canonical echo.
+                crate::diag_println!("[DEBUG] gt710: GT710_CLOCK_TEMPERATURE monotonic_ns={} celsius={} tripped={}",
+                    now, celsius, guard.tripped());
+            }
             next_log=now.saturating_add(60_000_000_000);
         }
         if guard.critical(t) {

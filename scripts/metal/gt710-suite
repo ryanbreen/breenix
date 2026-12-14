@@ -2756,7 +2756,7 @@ def clock_evidence(serial):
 
 
 def temperature_trip(serial):
-    for fields in re.findall(r'^(?:\[(?: INFO|INTR|BUFF)\] gt710: )?GT710_CLOCK_TEMPERATURE (.+)$', serial, re.M):
+    for fields in re.findall(r'^(?:\[(?:DEBUG| WARN| INFO|INTR|BUFF)\] gt710: )?GT710_CLOCK_TEMPERATURE (.+)$', serial, re.M):
         row = dict(re.findall(r'(\w+)=([^ ]+)', fields))
         if 'celsius' not in row or int(row['celsius']) >= 85 or row.get('tripped') != 'false':
             return True
