@@ -189,8 +189,9 @@ session: SSH by keys only, supervised services and logs, time
 synchronization, clean reboot, watchdog recovery, the resting state that a
 queued test boot preempts, and remote upgrades with rollback. The kernel's
 own GT 710 driver covers display modes, command channels, copy-engine
-transfers, and graphics contexts. The shared GPU suite does not yet run on the
-R240; it waits for the native backend's last milestone.
+transfers, and graphics contexts. The shared GPU suite runs on the R240 when
+selected by name (`--suite gpu`), but the native backend is not yet admitted
+for it: `--suite all` leaves it out until the backend's milestone 8.7.
 [Server categories](docs/suites/README.md#server-host-driven-persistent-categories) ·
 [GT 710](docs/metal/gt710.md)
 
