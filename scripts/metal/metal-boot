@@ -337,6 +337,11 @@ class Driver:
         self.unit = unit_name(self.id)
         self.tmux = ['tmux', '-L', 'metal-' + self.id]
         self.watchdog_trigger = None
+        # Lines the stage lists have seen from the manager's start to its slot line (persistent
+        # check boots only), so a definition reloaded at the slot line still counts the stages
+        # already printed. Buffering stops once the slot's definition is chosen.
+        self.stage_lines = []
+        self.buffer_stages = False
         self.power_cut = None
         self.bit_flip = bool(getattr(args, 'breenfs_bit_flip', False))
         self.writer_nonce = None
@@ -2011,9 +2016,9 @@ class Driver:
                 if ('breenfs-fence' in self.seen or not metal_score.breenfs_fence_matches(line, layout)):
                     raise Finish(m.EXIT_SHORT, 'the boot lacks the exact BreenFS system and home write fence')
                 self.seen.add('breenfs-fence')
-        for stages in self.required_stages:
-            if stages and marker_matches(stages[0], line):
-                stages.pop(0)
+        self.match_stages(line)
+        if self.buffer_stages:
+            self.stage_lines.append(line)
         suite_done = (re.fullmatch(r'SUITE_SEQUENCE DONE suites=\d+', line) if len(suites(self.args)) > 1
                       else re.fullmatch(r'SUITE_SEQUENCE READY ' + re.escape(self.args.suite or ''), line)
                       ) if self.args.mode == 'suite' else True
@@ -2236,6 +2241,16 @@ class Driver:
             self.args.commit = commit
             m.write_text(self.dir / 'commit', commit + '\n')
             self.load_definition()
+            # The manager printed its own stages before this line; the reloaded lists count them.
+            for seen in self.stage_lines:
+                self.match_stages(seen)
+        self.stage_lines.clear()
+        self.buffer_stages = False
+
+    def match_stages(self, line):
+        for stages in self.required_stages:
+            if stages and marker_matches(stages[0], line):
+                stages.pop(0)
 
     def challenge_persistent(self, text):
         """A persistent boot with --run: log in over SOL with the console account, type each command at a fresh
@@ -2361,6 +2376,8 @@ class Driver:
         self.on_slot_line(line, observed_at)
         self.on_slot_boot(line, observed_at)
         if MANAGER_STARTED in line:
+            self.stage_lines.clear()
+            self.buffer_stages = persistent(self.args) and not session(self.args)
             self.seen.discard('live-flash-trial')
             self.manager_started = self.manager_started or observed_at
             self.event('manager-started', observed_at=observed_at, seconds=seconds)

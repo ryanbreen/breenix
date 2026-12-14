@@ -159,7 +159,8 @@ impl<'w> Session<'w> {
             .map_err(|err| format!("cannot delete {name}: {err}"))
     }
 
-    fn reclaim(&self, retained: &[String]) -> Result<(), String> {
+    /// Delete the roots no slot, attempt or running system keeps, naming each on `out`.
+    fn reclaim(&self, retained: &[String], out: &mut dyn Write) -> Result<(), String> {
         let roots = self.writer.roots()?;
         if retained.iter().any(|root| !roots.contains_key(root)) {
             return Err("a retained slot's root is missing".into());
@@ -167,6 +168,7 @@ impl<'w> Session<'w> {
         for (name, (number, _)) in &roots {
             if reclaimable(name, *number, retained, &self.booted) {
                 self.delete(name)?;
+                writeln!(out, "reclaimed {name}").map_err(io_error)?;
             }
         }
         let tools = self
@@ -419,7 +421,7 @@ impl<'w> Session<'w> {
             if !args.iter().all(|name| valid_root(name)) {
                 return Err("invalid retained root".into());
             }
-            return self.reclaim(args);
+            return self.reclaim(args, out);
         }
         let Some((id, rest)) = args.split_first().filter(|(id, _)| is_metal_generation(id)) else {
             return Err("invalid paired generation ID".into());
