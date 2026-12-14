@@ -4512,7 +4512,8 @@ fn rescue_retention_census() {
 fn forced_retention_probe(offline: bool) {
     let source = repo_text("kernel/src/task/scheduler.rs");
     let helper = retention_helper_name(&source).expect("retention helper");
-    let mut harness = String::from(
+    let mut harness = window_pin_module();
+    harness.push_str(
         r#"
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::VecDeque;
@@ -4604,6 +4605,7 @@ fn send_resched_ipi_to_cpu(&self, cpu: usize) { assert!(cpu < MAX_CPUS); }
     ] {
         let body = function_body(&source, name)
             .expect("production/probe method body")
+            .replace("all(feature = \"boot_tests\", target_arch = \"aarch64\")", "all()")
             .replace(
                 "#[cfg(all(target_arch = \"aarch64\", feature = \"boot_tests\"))]",
                 "#[cfg(any())]",
@@ -4656,6 +4658,23 @@ pub fn run(offline: bool) {
         assert_eq!(s.thread.run_start_ticks, 100);
         assert!(s.retain_cpu_affine_thread(7, 0));
         assert_eq!(PINNED_MIGRATION_REFUSED.load(Ordering::Relaxed), 2);
+        // Simulate a second placement proposal before the injected move
+        // reaches home. The other oracle's subject must not get this event.
+        s.per_cpu_queues[home].clear();
+        window_pin::PREEMPT.begin(8, 0, home);
+        window_pin::SLAB.begin(7, 0, home);
+        s.cpu_state[home].last_schedule_ticks = 0;
+        assert!(s.retain_cpu_affine_thread(7, 0));
+        assert_eq!(PINNED_HOLDS_OUTSTANDING[home].load(Ordering::Relaxed), 1);
+        assert_eq!(PINNED_MIGRATION_REFUSED.load(Ordering::Relaxed), 2);
+        assert_eq!(PINNED_HOME_CPU_UNAVAILABLE.load(Ordering::Relaxed), 0);
+        assert!(!PINNED_HOME_CPU_UNAVAILABLE_MARKED.load(Ordering::Relaxed));
+        assert_eq!(window_pin::SLAB.counts(), (1, 1, 0));
+        assert_eq!(window_pin::PREEMPT.counts(), (0, 0, 0));
+        Scheduler::set_selected_running(&mut s.thread, home);
+        s.cpu_state[home].last_schedule_ticks = 100;
+        assert!(s.retain_cpu_affine_thread(7, 0));
+        assert_eq!(PINNED_MIGRATION_REFUSED.load(Ordering::Relaxed), 3);
     }
     println!("forced-{}-home: queue={} discard={} pin_cleared={} held=0 refused={} first_marker=false PASS", if offline { "offline" } else { "stalled" }, s.pin_guard_oracle_where(7), PINNED_PUBLISH_DISCARDED.load(Ordering::Relaxed), s.thread.cpu_affinity.is_none(), PINNED_MIGRATION_REFUSED.load(Ordering::Relaxed));
 }
@@ -4664,6 +4683,10 @@ pub fn run(offline: bool) {
     harness.push_str(&format!("fn main() {{ scheduler::run({offline}); }}\n"));
     let stdout = run_host_probe(&harness, &format!("retention-probe-{offline}"));
     assert!(!stdout.contains("[PINNED_HOME_CPU_UNAVAILABLE:first:"));
+}
+
+fn window_pin_module() -> String {
+    format!("pub mod window_pin {{\n{}\n}}\n", repo_text("kernel/src/task/window_pin.rs"))
 }
 
 /// Compile `harness` with host rustc (warnings denied), run it, and return its
@@ -4714,7 +4737,8 @@ fn forced_offline_home_declines_retention() {
 #[test]
 fn pinned_hold_credits_deliver_once_on_the_home_cpu() {
     let source = repo_text("kernel/src/task/scheduler.rs");
-    let mut harness = String::from(
+    let mut harness = window_pin_module();
+    harness.push_str(
         r#"
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::VecDeque;
@@ -4761,6 +4785,7 @@ fn is_in_deferred_requeue(&self, _tid: u64) -> bool { false }
     ] {
         let body = function_body(&source, name)
             .expect("production method body")
+            .replace("all(feature = \"boot_tests\", target_arch = \"aarch64\")", "all()")
             .replace("#[cfg(target_arch = \"aarch64\")]", "#[cfg(all())]");
         harness.push_str(&format!("{signature} {body}\n"));
     }
@@ -4857,6 +4882,19 @@ pub fn run() {
     assert!(s.per_cpu_queues.iter().all(|q| !q.contains(&9) && !q.contains(&10)));
     println!();
     println!("pinned-hold-credits: holds=5 delivered={} PASS", delivered());
+
+    // Two waiting wakes for the same CPU. Only the deliberate move's
+    // delivery follows its hold into the oracle account.
+    dispatch_and_release(&mut s, 1, 7);
+    s.threads[2].state = ThreadState::Ready;
+    window_pin::PREEMPT.begin(7, 0, 1);
+    hold(&s, 0, 7);
+    hold(&s, 0, 9);
+    assert_eq!(holds(), [0, 2, 0, 0]);
+    assert_eq!(enter(&mut s, 1), full_pass);
+    assert_eq!(queue(&s, 1), [7, 9]);
+    assert_eq!(delivered(), 5);
+    assert_eq!(window_pin::PREEMPT.counts(), (0, 1, 1));
 }
 }
 fn main() { scheduler::run(); }

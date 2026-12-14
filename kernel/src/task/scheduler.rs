@@ -4238,6 +4238,8 @@ impl Scheduler {
         if let Some(pin) = thread.cpu_affinity.as_mut() {
             if pin.cpu == cpu {
                 pin.relocating = false;
+                #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+                super::window_pin::dispatched(thread.id(), cpu);
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -7766,6 +7768,11 @@ impl Scheduler {
         if home < MAX_CPUS {
             PINNED_HOLDS_OUTSTANDING[home].fetch_add(1, Ordering::Relaxed);
         }
+        // Even the injected hold needs the real credit and home scan.
+        #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+        if super::window_pin::held(thread_id, Self::current_cpu_id(), home) {
+            return;
+        }
         let holds = PINNED_HOME_CPU_UNAVAILABLE.fetch_add(1, Ordering::Relaxed) + 1;
         if !PINNED_HOME_CPU_UNAVAILABLE_MARKED.swap(true, Ordering::Relaxed) {
             // One record, one shot: this runs under the scheduler lock with
@@ -7862,7 +7869,13 @@ impl Scheduler {
                 pin.relocating = false;
             }
             self.per_cpu_queues[cpu].push_back(tid);
-            PINNED_WAKES_DELIVERED.fetch_add(1, Ordering::Relaxed);
+            #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+            let injected = super::window_pin::delivered(tid, cpu);
+            #[cfg(not(all(feature = "boot_tests", target_arch = "aarch64")))]
+            let injected = false;
+            if !injected {
+                PINNED_WAKES_DELIVERED.fetch_add(1, Ordering::Relaxed);
+            }
             ENQUEUE_SAME_LOCK_OK.fetch_add(1, Ordering::Relaxed);
         }
         PINNED_HOLDS_OUTSTANDING[cpu].store(0, Ordering::Relaxed);
@@ -7996,7 +8009,15 @@ impl Scheduler {
         if pin.relocating {
             self.end_pin_relocation(thread_id);
         } else {
-            count_pinned_migration_refusal(thread_id);
+            // A second proposal from A before T runs on B can arrive
+            // after the first placement consumed the relocation mark.
+            #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+            let injected = super::window_pin::refused(thread_id, taking_cpu, pin.cpu);
+            #[cfg(not(all(feature = "boot_tests", target_arch = "aarch64")))]
+            let injected = false;
+            if !injected {
+                count_pinned_migration_refusal(thread_id);
+            }
         }
         if self.cpu_accepts_wakeups(pin.cpu) {
             // The home CPU can take it. Place it there rather than where the

@@ -395,6 +395,7 @@ fn subject(boundary: Boundary) {
         restore();
         return finish(T_NOT_ON_A);
     }
+    super::window_pin::PREEMPT.begin(tid, CPU_A, CPU_B);
     if !crate::task::scheduler::set_user_affinity(
         tid,
         Some(crate::task::thread::CpuPin::per_cpu_worker(CPU_B)),
@@ -561,6 +562,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         None
     };
     kthread_join(&t).map_err(|_| "could not join T")?;
+    super::window_pin::PREEMPT.end();
     if let Some(u) = u {
         kthread_join(&u).map_err(|_| "could not join U")?;
     }
@@ -727,6 +729,11 @@ pub fn run() -> TestResult {
             );
         }
     }
+    let (refused, held, delivered) = super::window_pin::PREEMPT.counts();
+    crate::serial_println!(
+        "[WINDOW_PIN:preempt:migration_refused={}:held={}:delivered={}]",
+        refused, held, delivered
+    );
     match first {
         Some(failure) => TestResult::Fail(failure),
         None => TestResult::Pass,
