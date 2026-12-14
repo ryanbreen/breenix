@@ -1119,6 +1119,13 @@ impl Drop for WritableOwner {
 pub struct BreenFs<W: Wait + 'static> {
     inner: Arc<Mount<W>>,
 }
+fn storage_record(details: core::fmt::Arguments<'_>) {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    crate::serial_println!("\n{}", details);
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    log::info!("{}", details);
+}
+
 struct Mount<W: Wait + 'static> {
     events: Arc<NodeEvents>,
     path_cache: Arc<PathCache>,
@@ -5762,7 +5769,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         mount: usize,
         root_id: u64,
     ) -> Result<Arc<Self>, Errno> {
-        Self::mount_with(device, Cache::Shared(cache), mount, root_id, None, false, false, false)
+        Self::mount_with(device, Cache::Shared(cache), mount, root_id, None, false, None, false)
     }
     /// Writable recovery repairs the rings before opening the first transaction.
     /// The caller starts the per-mount worker through init_service().
@@ -5772,16 +5779,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         mount: usize,
         root_id: u64,
     ) -> Result<Arc<Self>, Errno> {
-        Self::mount_with(device, Cache::Shared(cache), mount, root_id, None, true, false, false)
-    }
-    /// Kernel read mounts borrow the system cache.
-    pub fn mount_cached(
-        device: Arc<dyn BlockDevice>,
-        cache: &'static BufferCache<W>,
-        mount: usize,
-        root_id: u64,
-    ) -> Result<Arc<Self>, Errno> {
-        Self::mount_with(device, Cache::Kernel(cache), mount, root_id, None, false, false, false)
+        Self::mount_with(device, Cache::Shared(cache), mount, root_id, None, true, None, false)
     }
     /// Writable kernel mounts borrow the system cache, as read mounts do.
     pub fn mount_writable_cached(
@@ -5790,7 +5788,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         mount: usize,
         root_id: u64,
     ) -> Result<Arc<Self>, Errno> {
-        Self::mount_with(device, Cache::Kernel(cache), mount, root_id, None, true, true, false)
+        Self::mount_with(device, Cache::Kernel(cache), mount, root_id, None, true, Some("root"), false)
+    }
+    pub fn mount_boot(
+        device: Arc<dyn BlockDevice>,
+        cache: &'static BufferCache<W>,
+        mount: usize,
+        path: &str,
+        writable: bool,
+    ) -> Result<Arc<Self>, Errno> {
+        let name = match path { "/" => "root", "/home" => "home", other => other };
+        Self::mount_with(device, Cache::Kernel(cache), mount, 1, None, writable, Some(name), false)
     }
     /// Recover the selected OS and the default tree's data under one writer.
     pub(crate) fn mount_persistent_cached(
@@ -5799,7 +5807,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         mount: usize,
         name: &[u8],
     ) -> Result<Arc<Self>, Errno> {
-        Self::mount_with(device, Cache::Kernel(cache), mount, 1, Some(name), true, true, true)
+        Self::mount_with(device, Cache::Kernel(cache), mount, 1, Some(name), true, Some("root"), true)
     }
 
     pub(crate) fn default_root_inode(&self) -> u64 {
@@ -5833,14 +5841,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         data: Option<&[u8]>, writable: bool,
     ) -> Result<Arc<Self>, Errno> {
         let name = super::mount_args::parse_root(data).map_err(|e| Errno(e as i32))?;
-        Self::mount_with(device, Cache::Shared(cache), mount, 1, name, writable, false, false)
+        Self::mount_with(device, Cache::Shared(cache), mount, 1, name, writable, None, false)
     }
     pub fn mount_named_cached(
         device: Arc<dyn BlockDevice>, cache: &'static BufferCache<W>, mount: usize,
         data: Option<&[u8]>, writable: bool,
     ) -> Result<Arc<Self>, Errno> {
         let name = super::mount_args::parse_root(data).map_err(|e| Errno(e as i32))?;
-        Self::mount_with(device, Cache::Kernel(cache), mount, 1, name, writable, false, false)
+        Self::mount_with(device, Cache::Kernel(cache), mount, 1, name, writable, None, false)
     }
     /// Install a checkpoint when the journal holds entries no checkpoint
     /// contains (DEV-356(4)(i)). Space is counted in checkpoints: FREE, the
@@ -6084,9 +6092,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         root_id: u64,
         root_name: Option<&[u8]>,
         writable: bool,
-        boot: bool,
+        boot_name: Option<&str>,
         with_default: bool,
     ) -> Result<Arc<Self>, Errno> {
+        let boot = boot_name.is_some();
         if writable && device.is_read_only() {
             return Err(Errno(EROFS));
         }
@@ -6134,6 +6143,16 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             break recovered;
         };
+        let mut recovery = recovered.recovery;
+        let finish = |fs: Arc<Self>, recovery: recover::Recovery| {
+            let name: &dyn core::fmt::Display = match &boot_name {
+                Some(name) => name,
+                None => &mount,
+            };
+            storage_record(format_args!("[breenfs] mount={} selected={} repair={} replay={} records={}",
+                name, recovery.selected, u8::from(recovery.repair), u8::from(recovery.replay), recovery.records));
+            Ok(fs)
+        };
         let durable = recovered.superblock;
         let writable = writable && !recovered.journal_rejected;
         let owner = owner.filter(|_| writable);
@@ -6148,21 +6167,25 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Err(Errno(EBUSY));
         }
         if !writable {
-            if let Some((overlay, replayed)) = Self::replay_read_only(&device, &mounts, &durable)? {
+            if let Some((overlay, replayed, records)) = Self::replay_read_only(&device, &mounts, &durable)? {
                 drop(publication);
                 let overlay_mounts = DeviceMounts::get(overlay.identity())?;
                 let overlay_publication = overlay_mounts.publication.recover();
                 *overlay_mounts.published.lock() = Some(replayed.clone());
                 // The replayed view follows no writer: it is not counted.
                 drop(beside);
-                return Self::mount_recovered(overlay, cache, mount, root_id, root_name, writable, boot, with_default,
-                    owner, None, &overlay_mounts, overlay_publication, replayed);
+                recovery.replay = true;
+                recovery.records = records;
+                let fs = Self::mount_recovered(overlay, cache, mount, root_id, root_name, writable, boot, with_default,
+                    owner, None, &overlay_mounts, overlay_publication, replayed)?;
+                return finish(fs, recovery);
             }
         }
-        Self::mount_recovered(
+        let fs = Self::mount_recovered(
             device, cache, mount, root_id, root_name, writable, boot, with_default, owner, beside, &mounts, publication,
             durable,
-        )
+        )?;
+        finish(fs, recovery)
     }
     /// A read-only mount's journal replay (design 3.1, review Minor 7 on
     /// #3594): the entries that apply on top of `durable` are replayed and
@@ -6175,7 +6198,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         device: &Arc<dyn BlockDevice>,
         mounts: &Arc<DeviceMounts>,
         durable: &Superblock,
-    ) -> Result<Option<(Arc<dyn BlockDevice>, Superblock)>, Errno> {
+    ) -> Result<Option<(Arc<dyn BlockDevice>, Superblock, u64)>, Errno> {
         if durable.incompat & format::INCOMPAT_JOURNAL == 0
             || mounts.writer.lock().as_ref().is_some_and(|writer| writer.strong_count() != 0)
         {
@@ -6189,7 +6212,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let pin = mounts.pin(durable.generation)?;
         overlay.hold(Box::try_new(pin).map_err(|_| Errno(ENOMEM))?);
-        Ok(Some((overlay, replayed)))
+        Ok(Some((overlay, replayed, done.records)))
     }
     fn mount_receipt(device: &dyn BlockDevice, boot: bool, details: core::fmt::Arguments<'_>) {
         #[cfg(any(target_os = "none", target_os = "breenix"))]
@@ -10412,6 +10435,105 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         Ok(())
     }
+    fn stop_mount(&self, removal: Option<&str>, deadline: u64) -> Result<(), Errno> {
+        // Once shutdown changes admission it must finish its barrier even
+        // if SIGKILL arrives, as with the other lock-owning kernel sections.
+        #[cfg(not(test))]
+        let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
+        // Mapping writeback can request commits before admission closes below.
+        // Those shutdown generations must not perform background reclamation.
+        self.inner.state.lock().reap_shutdown = true;
+        // Writeback uses mutation admission, so stage before closing it.
+        let mapped = self.sync_mappings(Some(deadline));
+        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) {
+            self.inner.state.lock().reap_shutdown = false;
+            // No storage failure occurred. Preserve admission, service and
+            // dirty pins so the caller can retry teardown without data loss.
+            return mapped;
+        }
+        // Close mutation admission before requesting the final generation.
+        // The worker remains live until that generation's receipt completes.
+        let signal = &self.inner.signal;
+        let (waited_before, waits_before) = {
+            let mut state = self.inner.state.lock();
+            if state.closed {
+                if signal.stop.load(Ordering::Acquire) && !signal.started.load(Ordering::Acquire)
+                    && !self.inner.scrub_signal.started.load(Ordering::Acquire) {
+                    let result = if state.failed {
+                        Err(Errno(EIO))
+                    } else {
+                        Ok(())
+                    };
+                    for entry in state.nodes.values_mut() {
+                        entry.mapped = None;
+                    }
+                    // The kept caches hold this mount's filesystem (4.2).
+                    let kept = state.with_caches_mut(core::mem::take);
+                    drop(state);
+                    drop(kept);
+                    return teardown_result(removal, result);
+                }
+                return Err(Errno(EBUSY));
+            }
+            state.closed = true;
+            state.memory_waiting()
+        };
+        self.stop_scrub(deadline)?;
+        let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
+        if let Err(error) = result {
+            let mut state = self.inner.state.lock();
+            // N can install between the sync's deadline and this lock, which
+            // clears the parked slot and the memory wait (review C2): the
+            // timeout was spent waiting for memory if N waited when the sync
+            // began, a step was refused during it, or N waits now.
+            let (waiting, waits) = state.memory_waiting();
+            let waited = waited_before || waiting || waits != waits_before;
+            // An allocation refusal is not a storage failure (DEV-79(3b),
+            // review C7): the sync's retention was refused, or its deadline
+            // passed while N waits for memory. Reopen admission and report
+            // ENOMEM, so the caller can retry teardown, as after a refused
+            // writeback above. The scrub stopped above stays stopped.
+            let refused = !state.failed && (error == Errno(ENOMEM) || (error == Errno(ETIMEDOUT) && waited));
+            if refused {
+                state.closed = false;
+                state.reap_shutdown = false;
+                return Err(Errno(ENOMEM));
+            }
+            state.fail("shutdown-sync", error);
+        }
+        // A generation parked for memory still holds receipts and grants:
+        // abandon it here, before the worker stops (review C7).
+        let parked = self.inner.state.lock().parked.take();
+        if let Some(parked) = parked {
+            let _ = self.abandon(parked, "parked", Errno(EIO));
+        }
+        signal.stop.store(true, Ordering::Release);
+        signal.worker.wake();
+        #[cfg(test)]
+        signal.started.store(false, Ordering::Release);
+        while signal.started.load(Ordering::Acquire) {
+            let observed = signal.epoch();
+            if monotonic_ns() >= deadline {
+                return Err(Errno(ETIMEDOUT));
+            }
+            if signal.started.load(Ordering::Acquire) {
+                signal.wait(observed, Some(deadline))?;
+            }
+        }
+        // Drop service-owned VNodes before VFS checks external mount custody.
+        // A live binding still owns its VNode; init_service re-pins it if the
+        // caller refuses unmount and resumes this mount.
+        let kept = {
+            let mut state = self.inner.state.lock();
+            for entry in state.nodes.values_mut() {
+                entry.mapped = None;
+            }
+            // The kept caches hold this mount's filesystem (4.2).
+            state.with_caches_mut(core::mem::take)
+        };
+        drop(kept);
+        teardown_result(removal, result)
+    }
     fn stop_scrub(&self, deadline: u64) -> Result<(), Errno> {
         let signal = &self.inner.scrub_signal;
         signal.stop.store(true, Ordering::Release);
@@ -11156,104 +11278,20 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(())
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
-        // Once shutdown changes admission it must finish its barrier even
-        // if SIGKILL arrives, as with the other lock-owning kernel sections.
-        #[cfg(not(test))]
-        let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
-        // Mapping writeback can request commits before admission closes below.
-        // Those shutdown generations must not perform background reclamation.
-        self.inner.state.lock().reap_shutdown = true;
-        // Writeback uses mutation admission, so stage before closing it.
-        // Failed mounts still take M1's explicit-loss teardown path below.
-        let mapped = self.sync_mappings(Some(deadline));
-        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) {
-            self.inner.state.lock().reap_shutdown = false;
-            // No storage failure occurred. Preserve admission, service and
-            // dirty pins so the caller can retry teardown without data loss.
-            return mapped;
-        }
-        // Close mutation admission before requesting the final generation.
-        // The worker remains live until that generation's receipt completes.
-        let signal = &self.inner.signal;
-        let (waited_before, waits_before) = {
-            let mut state = self.inner.state.lock();
-            if state.closed {
-                if signal.stop.load(Ordering::Acquire) && !signal.started.load(Ordering::Acquire)
-                    && !self.inner.scrub_signal.started.load(Ordering::Acquire) {
-                    let result = if state.failed {
-                        Err(Errno(EIO))
-                    } else {
-                        Ok(())
-                    };
-                    for entry in state.nodes.values_mut() {
-                        entry.mapped = None;
-                    }
-                    // The kept caches hold this mount's filesystem (4.2).
-                    let kept = state.with_caches_mut(core::mem::take);
-                    drop(state);
-                    drop(kept);
-                    return teardown_result(name, result);
-                }
-                return Err(Errno(EBUSY));
-            }
-            state.closed = true;
-            state.memory_waiting()
-        };
-        self.stop_scrub(deadline)?;
-        let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
-        if let Err(error) = result {
-            let mut state = self.inner.state.lock();
-            // N can install between the sync's deadline and this lock, which
-            // clears the parked slot and the memory wait (review C2): the
-            // timeout was spent waiting for memory if N waited when the sync
-            // began, a step was refused during it, or N waits now.
-            let (waiting, waits) = state.memory_waiting();
-            let waited = waited_before || waiting || waits != waits_before;
-            // An allocation refusal is not a storage failure (DEV-79(3b),
-            // review C7): the sync's retention was refused, or its deadline
-            // passed while N waits for memory. Reopen admission and report
-            // ENOMEM, so the caller can retry teardown, as after a refused
-            // writeback above. The scrub stopped above stays stopped.
-            let refused = !state.failed && (error == Errno(ENOMEM) || (error == Errno(ETIMEDOUT) && waited));
-            if refused {
-                state.closed = false;
-                state.reap_shutdown = false;
-                return Err(Errno(ENOMEM));
-            }
-            state.fail("shutdown-sync", error);
-        }
-        // A generation parked for memory still holds receipts and grants:
-        // abandon it here, before the worker stops (review C7).
-        let parked = self.inner.state.lock().parked.take();
-        if let Some(parked) = parked {
-            let _ = self.abandon(parked, "parked", Errno(EIO));
-        }
-        signal.stop.store(true, Ordering::Release);
-        signal.worker.wake();
-        #[cfg(test)]
-        signal.started.store(false, Ordering::Release);
-        while signal.started.load(Ordering::Acquire) {
-            let observed = signal.epoch();
-            if monotonic_ns() >= deadline {
-                return Err(Errno(ETIMEDOUT));
-            }
-            if signal.started.load(Ordering::Acquire) {
-                signal.wait(observed, Some(deadline))?;
+        self.stop_mount(Some(name), deadline)
+    }
+    fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        let result = self.stop_mount(None, deadline);
+        if self.inner.owner.is_some() {
+            let generation = self.inner.state.lock().durable.generation;
+            match result {
+                Ok(()) => storage_record(format_args!(
+                    "[shutdown] {} breenfs generation={} result=committed", name, generation)),
+                Err(error) => storage_record(format_args!(
+                    "[shutdown] {} breenfs generation={} result=failed errno={}", name, generation, error.0)),
             }
         }
-        // Drop service-owned VNodes before VFS checks external mount custody.
-        // A live binding still owns its VNode; init_service re-pins it if the
-        // caller refuses unmount and resumes this mount.
-        let kept = {
-            let mut state = self.inner.state.lock();
-            for entry in state.nodes.values_mut() {
-                entry.mapped = None;
-            }
-            // The kept caches hold this mount's filesystem (4.2).
-            state.with_caches_mut(core::mem::take)
-        };
-        drop(kept);
-        teardown_result(name, result)
+        result
     }
     fn report(
         &self,
@@ -12609,6 +12647,9 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.writer.shutdown(name, deadline)
     }
+    fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        self.writer.requested_shutdown(name, deadline)
+    }
     fn report(&self, report: Report, name: &str, text: &mut alloc::string::String) -> Result<(), Errno> {
         self.writer.report(report, name, text)
     }
@@ -13150,9 +13191,9 @@ fn record_kind(value: u8) -> Result<NodeKind, Errno> {
     }
 }
 // Called only after mutation admission closes and the commit worker stops.
-// A failed transaction cannot be repaired by retrying sync. Report its unknown
-// durability, then let mount removal or reboot proceed; fsync still returns EIO.
-fn teardown_result(name: &str, result: Result<(), Errno>) -> Result<(), Errno> {
+// Only ordinary mount removal may discard an irrecoverably failed writer.
+fn teardown_result(removal: Option<&str>, result: Result<(), Errno>) -> Result<(), Errno> {
+    let Some(name) = removal else { return result };
     match result {
         Err(Errno(EIO)) => {
             log::error!(

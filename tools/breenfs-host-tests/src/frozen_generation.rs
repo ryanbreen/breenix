@@ -1573,6 +1573,28 @@ fn journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome() {
     }
 }
 
+#[test]
+fn mount_reports_selection_before_journal_replay() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 38601);
+    let ino = fs.create(2, b"journal", NewNode::Regular {
+        attrs: InodeAttrs::new(0o644, 0, 0),
+    }).unwrap();
+    let node = fs.open(ino).unwrap();
+    write(&fs, &node, b'J');
+    fs.fsync(&node, false).unwrap();
+    let selected = fs.inner.state.lock().durable.generation;
+    super::failed_mount_teardown::init_log();
+    let mounted = mount(Arc::new(Disk::new(disk.image())), true, 38602);
+    assert!(mounted.inner.state.lock().durable.generation > selected);
+    let rows = super::failed_mount_teardown::messages();
+    let prefix = alloc::format!("[breenfs] mount=38602 selected={selected} repair=0 replay=1 records=");
+    assert!(rows.iter().any(|row| row.strip_prefix(&prefix)
+        .is_some_and(|n| n.parse::<u64>().unwrap() > 0)), "{rows:?}");
+}
+
 // Review of #3678: the journal records no opens, so its replay of an unlink
 // cannot tell an open file from a closed one. An unlink of an open, data-less
 // file followed by a change to that file must still replay: the replay keeps

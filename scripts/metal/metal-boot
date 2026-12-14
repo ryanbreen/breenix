@@ -401,7 +401,7 @@ class Driver:
         self.shutdown_token = None
         self.shutdown_action = None
         self.requested_reset_at = None
-        self.clean_mounts = set()
+        self.clean_mounts = {}
         self.panic_oracle = False
         self.fatal_at = None
         self.fatal_patterns = []
@@ -1906,10 +1906,15 @@ class Driver:
             challenge = re.fullmatch(r'\[init\] shutdown nonce=([a-f0-9]{64})', line)
             if challenge:
                 self.shutdown_token = hashlib.sha256((self.shutdown_seed + challenge[1]).encode()).hexdigest()
-            clean = re.fullmatch(r'\[shutdown\] (home|root) clean read-only', line)
-            if clean: self.clean_mounts.add(clean[1])
+                self.clean_mounts.clear()
+            clean = re.fullmatch(r'\[shutdown\] (home|root) (clean read-only|breenfs generation=[1-9][0-9]* result=committed)', line)
+            if clean:
+                self.clean_mounts[clean[1]] = 'breenfs' if clean[2].startswith('breenfs') else 'ext2'
+            elif 'uncommitted changes may be lost' in line or re.match(r'\[shutdown\] .*result=failed', line):
+                self.clean_mounts.clear()
             request = re.fullmatch(r'\[shutdown\] requested (reboot|poweroff) token=([a-f0-9]{64})', line)
-            if request and self.shutdown_token is not None and hmac.compare_digest(request[2], self.shutdown_token) and self.clean_mounts == {'home', 'root'}:
+            if (request and self.shutdown_token is not None and hmac.compare_digest(request[2], self.shutdown_token)
+                    and self.clean_mounts.keys() == {'home', 'root'} and len(set(self.clean_mounts.values())) == 1):
                 self.shutdown_action = request[1]
                 if request[1] == 'reboot':
                     self.seen.discard('manager-slot')

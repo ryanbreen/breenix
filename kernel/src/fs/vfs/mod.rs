@@ -486,6 +486,10 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn hold_writer(&self, held: &dyn Fn()) -> Result<(), Errno> { let _ = held; Err(Errno(EOPNOTSUPP)) }
     fn init_service(&self) -> Result<(), Errno> { Ok(()) }
     fn shutdown(&self, _name: &str, _deadline: u64) -> Result<(), Errno> { Err(Errno(EOPNOTSUPP)) }
+    /// An orderly power transition must preserve every final sync error.
+    fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        self.shutdown(name, deadline)
+    }
     fn report(&self, _report: Report, _name: &str, _text: &mut alloc::string::String) -> Result<(), Errno> { Ok(()) }
     /// Snapshot retained mapped pages for a failed suite memory check.
     fn report_mapping_cache(&self, _text: &mut alloc::string::String) -> Result<(), Errno> { Ok(()) }

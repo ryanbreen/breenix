@@ -26,6 +26,18 @@ class ShutdownTest(sessions.existing.StateTest):
         self.driver.kernel_started = 101
         self.driver.on_line("[init] shutdown nonce=" + "b" * 64, observed_at=102)
 
+    def test_breenfs_requires_both_commits_and_current_token(self):
+        d = self.driver
+        request = '[shutdown] requested reboot token='
+        d.on_line('[shutdown] home breenfs generation=23 result=committed', observed_at=110)
+        d.on_line(request + d.shutdown_token, observed_at=111)
+        self.assertIsNone(d.shutdown_action)
+        d.on_line('[shutdown] root breenfs generation=17 result=committed', observed_at=112)
+        d.on_line(request + '0' * 64, observed_at=113)
+        self.assertIsNone(d.shutdown_action)
+        d.on_line(request + d.shutdown_token, observed_at=114)
+        self.assertEqual(d.shutdown_action, 'reboot')
+
     def test_clean_request_waits_for_a_real_reset(self):
         d = self.driver
         d.args.mode = 'persistent'

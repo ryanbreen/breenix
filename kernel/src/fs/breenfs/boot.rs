@@ -29,11 +29,7 @@ fn mount(
 ) -> Result<Arc<dyn FileSystem>, Errno> {
     if let BootMount::Explicit(point) = target {
         let cache = crate::block::cache_kernel::system_cache();
-        let fs = if point.flags.read_only {
-            BreenFs::mount_cached(device.into(), cache, point.id, 1)?
-        } else {
-            BreenFs::mount_writable_cached(device.into(), cache, point.id, 1)?
-        };
+        let fs = BreenFs::mount_boot(device.into(), cache, point.id, point.path, !point.flags.read_only)?;
         registry::register(point.entry(fs.clone())?)?;
         return Ok(fs);
     }

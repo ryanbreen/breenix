@@ -298,6 +298,9 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
         self.inner.shutdown(name, deadline)
     }
+    fn requested_shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
+        self.inner.requested_shutdown(name, deadline)
+    }
     fn report(
         &self,
         report: Report,

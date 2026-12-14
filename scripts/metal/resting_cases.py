@@ -1,5 +1,16 @@
 """S20's machine-event assertions. Receipts come from the real boot loop."""
 import re
+import runpy
+from pathlib import Path
+
+storage = runpy.run_path(str(Path(__file__).with_name('server_reboot.py')))
+
+
+def reset_storage(serial):
+    old, marker, fresh = serial.rpartition('UEFI bootloader started')
+    if not marker:
+        raise ValueError('missing autonomous boot boundary')
+    storage['clean_return'](old, fresh)
 
 CASES = (
     ('clean-preempt', 'A queued test preempts the persistent session only after a clean shutdown'),
@@ -16,6 +27,17 @@ def persistent(run, sha):
         raise ValueError('persistent evidence has the wrong kernel, tools or boot kind')
 
 
+PREEMPT_SECONDS = 120
+PREEMPT_FAILURE = 'queued test did not cleanly preempt persistent session'
+
+
+def preempted_at(events, queued):
+    closed = next((e['t'] for e in events if e['event'] == 'closed'), 0)
+    if not 0 < closed - queued <= PREEMPT_SECONDS:
+        raise ValueError(PREEMPT_FAILURE)
+    return closed
+
+
 def clean(receipt, sha):
     persistent(receipt['run'], sha)
     request = receipt['preemption']
@@ -27,11 +49,10 @@ def clean(receipt, sha):
     events = receipt['events']
     if not any(e['event'] == 'requested-shutdown' and e.get('action') == 'poweroff' for e in events):
         raise ValueError('preemption has no authenticated clean power-off receipt')
-    for mount in ('root', 'home'):
-        if '[shutdown] ' + mount + ' clean read-only' not in receipt['serial']:
-            raise ValueError('preemption did not make ' + mount + ' clean read-only')
-    shutdown = next(e['t'] for e in events if e['event'] == 'requested-shutdown')
-    if shutdown <= receipt['queuedAt'] or receipt['testClaimedAt'] <= shutdown:
+    storage['committed'](receipt['serial'])
+    shutdown = next(e['t'] for e in events if e['event'] == 'requested-shutdown' and e.get('action') == 'poweroff')
+    closed = preempted_at(events, receipt['queuedAt'])
+    if not receipt['queuedAt'] < shutdown <= closed <= receipt['testClaimedAt'] or receipt['testClaimedAt'] <= shutdown:
         raise ValueError('test did not wait for the queued clean shutdown')
     if any(e['event'] in ('nmi', 'driver-error', 'console-gap-start', 'reaper') for e in events):
         raise ValueError('preemption used recovery or lost capture')
@@ -45,9 +66,7 @@ def returned(receipt, sha):
         raise ValueError('idle return did not follow the completed test')
     if not receipt['authenticated'] or not receipt['strictHostKey'] or not receipt['queueEmpty']:
         raise ValueError('idle return has no empty queue and authenticated SSH proof')
-    for mount in ('root', 'home'):
-        if '[storage] ' + mount + ' prior state=clean' not in receipt['serial']:
-            raise ValueError('idle persistent mount was not clean')
+    storage['clean_return'](receipt['shutdownSerial'], receipt['serial'])
 
 
 def one_shot(receipt, sha):
@@ -58,6 +77,8 @@ def one_shot(receipt, sha):
     persistent(receipt['resetRun'], sha)
     if receipt['resetEntries'] != ['previous', 'current'] or receipt['beforeId'] == receipt['afterId']:
         raise ValueError('a reset in the same lease repeated the one-shot choice')
+    storage['clean_return'](receipt['preemptSerial'], receipt['onceSerial'])
+    reset_storage(receipt['resetSerial'])
     returned(receipt['returned'], sha)
 
 
@@ -66,6 +87,7 @@ def reboot(receipt, sha):
     persistent(receipt['afterRun'], sha)
     if receipt['beforeId'] == receipt['afterId'] or receipt['entry'] != 'current':
         raise ValueError('reboot did not produce a fresh current persistent boot')
+    reset_storage(receipt['resetSerial'])
     names = [e['event'] for e in receipt['events']]
     if 'requested-reset-observed' not in names or 'requested-reboot-ready' not in names:
         raise ValueError('reboot did not return autonomously')
@@ -79,6 +101,7 @@ def watchdog(receipt, sha):
     if receipt.get('passed') is not True or receipt.get('commit') != sha:
         raise ValueError('watchdog recovery did not pass at this commit')
     returned(receipt['returned'], sha)
+    storage['clean_return'](receipt['preemptSerial'], receipt['recoveredSerial'])
     ssh = receipt['receipt']
     if ssh['case'] != 'feeder-hang' or not 0 < ssh['sshAt'] - ssh['trigger'] <= 600:
         raise ValueError('watchdog did not return unaided within S19 deadline')
