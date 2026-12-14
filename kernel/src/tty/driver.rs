@@ -344,7 +344,7 @@ pub struct TtyDevice {
 
     output_stopped: AtomicBool,
     input_flow_stopped: AtomicBool,
-    pending_echo: Mutex<super::pty::pair::PtyBuffer>,
+    pending_echo: super::echo_ring::EchoRing,
 
     /// #822: `foreground_pgrp`'s value, published for interrupt-context
     /// readers, so that the 2 of them take 0 acquisitions of that mutex.
@@ -383,7 +383,7 @@ impl TtyDevice {
             adopt_pending: AtomicBool::new(false),
             output_stopped: AtomicBool::new(false),
             input_flow_stopped: AtomicBool::new(false),
-            pending_echo: Mutex::new(super::pty::pair::PtyBuffer::new()),
+            pending_echo: super::echo_ring::EchoRing::new(),
             foreground_pgrp_snapshot: AtomicU64::new(FOREGROUND_PGRP_UNSET),
         })
     }
@@ -888,9 +888,7 @@ impl TtyDevice {
     }
 
     pub fn flush_output(&self) {
-        let mut pending = self.pending_echo.lock();
-        let mut scratch = [0; 256];
-        while pending.read(&mut scratch) != 0 {}
+        self.pending_echo.discard();
         if self.is_console() {
             crate::serial::flush_output();
         }
@@ -904,7 +902,7 @@ impl TtyDevice {
             &crlf[..]
         } else { &crlf[1..] };
         if self.transmission_stopped() {
-            if let Some(mut pending) = self.pending_echo.try_lock() { pending.write(unit); }
+            self.pending_echo.push(unit);
             return;
         }
         self.to_echo_sinks(unit);
@@ -920,11 +918,10 @@ impl TtyDevice {
         }
     }
 
-    // Queue before draining so new echo stays behind deferred echo.
+    // Queue before draining so new echo stays behind deferred echo. A drain
+    // already writing echo out does not refuse it: that drain writes it too.
     fn to_echo_sinks(&self, unit: &[u8]) {
-        let Some(mut pending) = self.pending_echo.try_lock() else { return; };
-        pending.write(unit);
-        drop(pending);
+        self.pending_echo.push(unit);
         self.drain_echo();
     }
 
@@ -941,15 +938,7 @@ impl TtyDevice {
         // serial backpressure and older fragments from thread context.
         if self.is_console() && crate::per_cpu::in_interrupt() { return; }
         if self.transmission_stopped() { return; }
-        let Some(mut pending) = self.pending_echo.try_lock() else { return; };
-        let mut drain = || {
-            let mut scratch = [0; 256];
-            loop {
-                let n = pending.read(&mut scratch);
-                if n == 0 { break; }
-                self.emit_echo_sinks(&scratch[..n]);
-            }
-        };
+        let drain = || self.pending_echo.drain(|bytes| self.emit_echo_sinks(bytes));
         // Acquire assembly before consuming echo, so contention retains its
         // original FIFO position in the fixed pending ring.
         if self.is_console() {

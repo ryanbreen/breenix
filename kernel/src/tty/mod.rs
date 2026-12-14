@@ -8,6 +8,7 @@
 
 pub mod ctty;
 pub mod driver;
+mod echo_ring;
 pub mod ioctl;
 mod input_activity;
 pub mod input_clock;

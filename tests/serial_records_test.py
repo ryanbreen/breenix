@@ -82,16 +82,52 @@ impl Tty {
     EMIT_ECHO
     DRAIN_ECHO
 }
-struct Echo(std::collections::VecDeque<u8>);
-impl Echo {
-    fn write(&mut self, bytes: &[u8]) { self.0.extend(bytes); }
-    fn read(&mut self, bytes: &mut [u8]) -> usize {
-        let n = bytes.len().min(self.0.len());
-        for slot in &mut bytes[..n] { *slot = self.0.pop_front().unwrap(); }
-        n
-    }
+#[path = "ECHO_RING_SOURCE"] mod echo_ring;
+static PENDING_ECHO: echo_ring::EchoRing = echo_ring::EchoRing::new();
+fn drained(ring: &echo_ring::EchoRing) -> Vec<u8> {
+    let mut out = Vec::new();
+    ring.drain(|bytes| out.extend_from_slice(bytes));
+    out
 }
-static PENDING_ECHO: Mutex<Echo> = Mutex::new(Echo(std::collections::VecDeque::new()));
+/// The ring keeps order across its wrap, keeps at most its capacity, and a
+/// flush discards only what was queued before it.
+fn echo_ring_bounds_and_flush() {
+    let ring = Box::new(echo_ring::EchoRing::new());
+    let size = echo_ring::ECHO_RING_BYTES;
+    assert_eq!(ring.push(&vec![b'a'; size - 3]), size - 3);
+    assert_eq!(drained(&ring).len(), size - 3);
+    let wrapped: Vec<u8> = (0..size + 10).map(|i| (i % 251) as u8).collect();
+    assert_eq!(ring.push(&wrapped), size, "a full ring took more than its capacity");
+    assert_eq!(drained(&ring), wrapped[..size], "the ring reordered echo across its wrap");
+    ring.push(b"flushed");
+    ring.discard();
+    ring.push(b"kept");
+    assert_eq!(drained(&ring), b"kept", "a flush kept old echo or lost new echo");
+}
+/// One producer and one consumer on separate threads: every byte arrives once,
+/// in order, with neither side waiting on the other.
+fn echo_ring_across_threads() {
+    static RING: echo_ring::EchoRing = echo_ring::EchoRing::new();
+    const TOTAL: usize = 1 << 20;
+    let producer = std::thread::spawn(|| {
+        let mut sent = 0;
+        while sent < TOTAL {
+            let byte = [(sent % 251) as u8];
+            sent += RING.push(&byte);
+        }
+    });
+    let mut seen = 0;
+    while seen < TOTAL {
+        RING.drain(|bytes| {
+            for &byte in bytes {
+                assert_eq!(byte, (seen % 251) as u8, "byte {seen} arrived out of order");
+                seen += 1;
+            }
+        });
+    }
+    producer.join().unwrap();
+    assert!(drained(&RING).is_empty(), "the consumer saw more bytes than were sent");
+}
 const SERIAL_ATOMIC_OUTPUT_BYTES: usize = 256;
 SEGMENTS
 PRODUCER
@@ -183,11 +219,14 @@ fn exercise(write_unprocessed: fn(&[u8])) {
     assert!(WIRE.lock().windows(expected.len()).any(|s| s == expected), "long record split");
 }
 fn main() {
+    echo_ring_bounds_and_flush();
+    echo_ring_across_threads();
     exercise(write_unprocessed);
     exercise(|bytes| Tty.to_sinks(bytes));
 }
 '''
         harness = (harness.replace('WRITER', str(ROOT / 'kernel/src/serial_writer.rs'))
+                   .replace("ECHO_RING_SOURCE", str(ROOT / "kernel/src/tty/echo_ring.rs"))
                    .replace('COOKED', function(tty, 'fn to_sinks('))
                    .replace('    ECHO\n', function(tty, 'fn to_echo_sinks(').replace('self.pending_echo', 'PENDING_ECHO') + '\n')
                    .replace('EMIT_ECHO', function(tty, 'fn emit_echo_sinks('))
