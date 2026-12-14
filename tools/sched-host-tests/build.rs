@@ -89,6 +89,8 @@ fn queue_operations(kernel: &Path, out: &Path) {
         "pub(super) fn release_held_place(",
         "fn apply_wake(",
         "fn place_held(",
+        "fn retain_affine(",
+        "fn try_home(",
         "pub(super) fn apply_isr_wakeups(",
         "fn reclaim_stalled(",
         "fn steal_from(",
@@ -152,6 +154,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
     fs::write(
         out.join("queue_operations.rs"),
         code.replace("#[cfg(target_arch = \"aarch64\")]", "")
+            .replace("#[cfg(not(all(target_arch = \"aarch64\", feature = \"boot_tests\")))]", "#[cfg(any())]")
             .replace("#[cfg(target_arch = \"x86_64\")]", "#[cfg(any())]")
             .replace("#[cfg(all(target_arch = \"aarch64\", feature = \"boot_tests\"))]", "")
             .replace("#[cfg(feature = \"boot_tests\")]", "")

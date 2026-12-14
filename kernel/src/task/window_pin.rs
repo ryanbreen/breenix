@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 pub static PREEMPT: Move = Move::new();
 pub static SLAB: Move = Move::new();
+pub static EXIT_KICK: Move = Move::new();
 
 pub struct Move {
     tid: AtomicU64,
@@ -51,7 +52,7 @@ impl Move {
 }
 
 fn subject(tid: u64, home: usize) -> Option<&'static Move> {
-    [&PREEMPT, &SLAB]
+    [&PREEMPT, &SLAB, &EXIT_KICK]
         .into_iter()
         .find(|m| tid != 0 && m.tid.load(Relaxed) == tid && m.home.load(Relaxed) == home)
 }

@@ -824,7 +824,15 @@ fn retain_affine(source: &mut Held, tid: u64, taking: usize) -> bool {
         thread.cpu_affinity = None;
         return false;
     }
-    count_pinned_migration_refusal(tid);
+    // ARM64 saves T on A's queue. A can pop it, or a peer can steal
+    // from A. The source queue identifies the move in either case.
+    #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
+    let injected = crate::task::window_pin::refused(tid, source.cpu, pin.cpu);
+    #[cfg(not(all(target_arch = "aarch64", feature = "boot_tests")))]
+    let injected = false;
+    if !injected {
+        count_pinned_migration_refusal(tid);
+    }
     if pin.cpu == source.cpu {
         source.enqueue(tid, false);
         return true;
@@ -837,6 +845,12 @@ fn retain_affine(source: &mut Held, tid: u64, taking: usize) -> bool {
     }
     // Its home's lock stayed busy: hold the wake for it rather than queue a
     // pinned thread anywhere else.
+    #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
+    if injected && crate::task::window_pin::held(tid, source.cpu, pin.cpu) {
+        hold(tid, WAKE_PLACE, pin.cpu);
+        request_resched(pin.cpu);
+        return true;
+    }
     super::note_pinned_hold(tid, pin.cpu);
     request_resched(pin.cpu);
     true
@@ -1337,7 +1351,13 @@ fn place_held(local: &mut Held, tid: u64, home: usize) -> bool {
     // Moved with both locks held: the old owner's (`remote`) and this CPU's.
     local.enqueue(tid, false);
     drop(remote);
-    super::PINNED_WAKES_DELIVERED.fetch_add(1, Ordering::Relaxed);
+    #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
+    let injected = crate::task::window_pin::delivered(tid, home);
+    #[cfg(not(all(target_arch = "aarch64", feature = "boot_tests")))]
+    let injected = false;
+    if !injected {
+        super::PINNED_WAKES_DELIVERED.fetch_add(1, Ordering::Relaxed);
+    }
     ENQUEUE_SAME_LOCK_OK.fetch_add(1, Ordering::Relaxed);
     true
 }

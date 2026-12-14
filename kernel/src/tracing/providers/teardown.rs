@@ -8510,16 +8510,26 @@ pub fn exit_kick_protocol_gate_test() -> crate::test_framework::registry::TestRe
     struct CoordinatorPin(u64);
     impl Drop for CoordinatorPin {
         fn drop(&mut self) {
+            crate::task::window_pin::EXIT_KICK.end();
             crate::task::scheduler::set_user_affinity(self.0, None);
         }
     }
     let Some(coordinator_tid) = crate::task::scheduler::current_thread_id() else {
         return TestResult::Fail("exit-kick reservation-loss coordinator has no thread");
     };
-    if !crate::task::scheduler::set_user_affinity(
-        coordinator_tid,
-        Some(crate::task::thread::CpuPin::per_cpu_worker(PUBLISHER_B_CPU)),
-    ) {
+    let placement = &crate::task::window_pin::EXIT_KICK;
+    let pinned = crate::arch_without_interrupts(|| {
+        let source = crate::task::scheduler::current_cpu();
+        if source != PUBLISHER_B_CPU {
+            placement.begin(coordinator_tid, source, PUBLISHER_B_CPU);
+        }
+        crate::task::scheduler::set_user_affinity(
+            coordinator_tid,
+            Some(crate::task::thread::CpuPin::per_cpu_worker(PUBLISHER_B_CPU)),
+        )
+    });
+    if !pinned {
+        placement.end();
         return TestResult::Fail("exit-kick reservation-loss coordinator could not be pinned");
     }
     let coordinator_pin = CoordinatorPin(coordinator_tid);
@@ -8540,6 +8550,12 @@ pub fn exit_kick_protocol_gate_test() -> crate::test_framework::registry::TestRe
         );
     }
 
+    placement.end();
+    let (refused, held, delivered) = placement.counts();
+    crate::serial_println!(
+        "[WINDOW_PIN:exit_kick:migration_refused={}:held={}:delivered={}]",
+        refused, held, delivered
+    );
     let payload_before = (
         reservation_slot.pid.load(Ordering::Relaxed),
         reservation_slot.at.load(Ordering::Relaxed),

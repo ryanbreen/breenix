@@ -161,4 +161,4 @@ impl Task {
 }
 
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
-mod window_pin;
+pub(crate) mod window_pin;
