@@ -378,6 +378,7 @@ class PairedUpgradeCases(unittest.TestCase):
             failing.logout = lambda: (_ for _ in ()).throw(ValueError('logout failed'))
             suite.console = failing
             suite.wait = lambda *args, **kwargs: 'ended'
+            suite.read = lambda boot, name, optional=False: '143' if name == 'exit-status' else read(boot, name)
             with self.assertRaisesRegex(ValueError, 'logout failed'):
                 suite.stop()
             self.assertEqual(len(stops), 1)

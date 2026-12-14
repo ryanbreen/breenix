@@ -17,6 +17,12 @@ INSTALLER_TESTS = (
 )
 
 
+def capture_gaps(events):
+    """The driver's console-gap and capture-incomplete events (metal-boot heal_console)."""
+    return [event for event in events
+            if event.get('event') in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')]
+
+
 def installer_test_archive(repo, sha, output):
     # Keep module directories and symlink targets at their repository paths.
     return ['git', '-C', str(repo), 'archive', '--format=tar', '-o', str(output), sha, '--',
@@ -149,10 +155,17 @@ class UpgradeSuite:
                                           str(Path(self.host['__file__']).with_name('metal-run')), 'stop', self.active])
             if result.returncode: raise ValueError('cannot stop this category boot')
             self.wait(self.active, 'ended', timeout=180, allowed_status=('0', '143'))
+            # wait() returns on `ended`; the final status must still be a clean stop.
+            status = self.read(self.active, 'exit-status', optional=True).strip()
+            if status not in ('0', '143'): raise ValueError('category boot ended with status ' + status)
             self.active = None
 
     def deploy(self, inject):
         """Run one paired deploy in this persistent session; return metal-run's receipt and exit status."""
+        # The deploy builds its installer from the deployed tools; pin them before it stages anything.
+        tools = self.runner['paired_tools_commit']()
+        if tools != self.args.sha:
+            raise ValueError('the deployed tools commit ' + tools + ' is not the category head')
         arguments = ['install-persistent', '--paired', '--branch', self.args.branch, '--sha', self.args.sha]
         if inject: arguments += ['--inject', inject]
         result = self.host['command']([__import__('sys').executable,
@@ -177,7 +190,13 @@ class UpgradeSuite:
         start = serial.rfind('breenix-manager: started:', 0, ends[0])
         if start < 0:
             raise ValueError('boot ' + boot_id + ' has no manager start in the capture')
-        return serial[serial.rfind('\n', 0, start) + 1:ends[0]]
+        segment = serial[serial.rfind('\n', 0, start) + 1:ends[0]]
+        # One manager start, one selection and one kernel: a segment that also holds another
+        # boot's init means SOL lost this boot's own manager start.
+        if (segment.count('[init] log boot-id=') != 1
+                or not re.search(r'breenix-manager: (booting (current|previous) |live flash: trial )', segment)):
+            raise ValueError('the capture does not hold boot ' + boot_id + ' with its own manager start')
+        return segment
 
     def root_checks(self, mounts, boot_id):
         """metal-boot's writable-root checks, run where the metal tools are installed."""
@@ -408,7 +427,7 @@ def run(args, host):
                 if run.get('toolsCommit') != args.sha or not run.get('evidenceEligible'):
                     raise ValueError('category boot is ineligible or used another tools commit')
                 events = [json.loads(line) for line in target.read(boot_id, 'events.jsonl').splitlines()]
-                records['consoleGaps'].extend(dict(event, boot=boot_id) for event in events if event.get('event') == 'console-gap')
+                records['consoleGaps'].extend(dict(event, boot=boot_id) for event in capture_gaps(events))
                 capture = target.read(boot_id, 'serial.txt')
                 if any(re.search(pattern, capture) for pattern in fatal):
                     raise ValueError('fatal output in category boot ' + boot_id)

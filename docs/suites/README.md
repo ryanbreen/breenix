@@ -1834,7 +1834,10 @@ real duplicate directory identities in a private Linux mount namespace and requi
 preservation and ordinary orphan/scratch deletion. Reclamation also requires the deploy receipts to show that
 each deploy reclaimed the roots earlier deploys retained or tried and it no longer retains. The manager promotes
 good's trial at broken's reboot, after broken's reclaim, so `probe-failure` is the deploy that deletes the old
-previous generation, and at least one released root must be a completed generation.
+previous generation, and at least one released root must be a completed generation. That needs CURRENT and
+PREVIOUS on distinct roots when the category starts; after a kernel-only flash both share one, and a paired
+deploy promoted before the baseline gives them distinct roots. The deployed tools must be the category head
+before each deploy, and a console gap or capture-incomplete event in the session fails the category.
 A missing or unexecuted case
 fails. The five ordered case records and deploy/probe receipts are retained as `server-remote-upgrade.json` in
 the baseline boot's store. The runner removes its sentinels and stops the baseline session through `metal-run`.

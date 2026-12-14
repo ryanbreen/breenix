@@ -531,9 +531,10 @@ def root_facts(lines):
 def trial_probe(guest):
     """One SSH attempt during a paired trial: (exit status, boot ID, facts).
 
-    Exit 255 is OpenSSH's own failure: nothing answered. Any other status means a
-    session ran, so its boot ID is read before the PID 1 check that guest_facts
-    applies; an authenticated but unhealthy system still counts as an answer.
+    The boot ID is read before the PID 1 check that guest_facts applies, so an
+    authenticated but unhealthy system still names itself, and so does one whose
+    connection drops after printing it (exit 255 with output). Exit 255 with no
+    output is OpenSSH's own failure: nothing answered.
     """
     result = guest('cat /run/breenix/boot-id && ' + HEALTH + ' && cat /proc/mounts')
     lines = result.stdout.decode(errors='replace').splitlines()
@@ -541,11 +542,17 @@ def trial_probe(guest):
     return result.returncode, answered, root_facts(lines[1:]) if result.returncode == 0 else None
 
 
+# Lines that end a trial: another manager start, a rollback, CURRENT booting, or the
+# candidate returning to the manager. Any one of them ends it even if SOL lost the others.
+TRIAL_ENDS = ('breenix-manager: started:', 'breenix-manager: live flash: rollback',
+              'breenix-manager: booting current', 'breenix-manager: live flash: candidate returned')
+
+
 def candidate_running(serial, token):
-    """The trial for token has reached its init, and no manager has started since."""
+    """The trial for token has reached its init, and no other selection has followed it."""
     at = serial.rfind(f'breenix-manager: live flash: trial {token} ')
     after = serial[at:] if at >= 0 else ''
-    return '[init] log boot-id=' in after and 'breenix-manager: started:' not in after
+    return '[init] log boot-id=' in after and not any(end in after for end in TRIAL_ENDS)
 
 
 def invoke_paired(guest, tool_path, guard, *args):
@@ -827,20 +834,28 @@ def run_paired(runner, args):
                 # SSH attempts after the reboot request that got no answer, in total
                 # and while the candidate was running.
                 unanswered = candidate_unanswered = 0
-                # A session that authenticated on a system other than the old boot or
-                # the manager's rollback boot.
-                answered = False
+                # Boot IDs that answered a session (an empty entry for a session that ran
+                # without printing one), judged once the rollback boot is known; and whether a session to
+                # the running candidate timed out after connecting.
+                responses = []
+                hung = False
                 rollback_at = reboot_at
                 while time.monotonic() < deadline:
                     serial = read_serial()
                     observed = monitor(serial, token, boot_id)
                     status, answer, facts = trial_probe(guest)
-                    if status == 255:
+                    running = candidate_running(serial, token)
+                    if answer is not None:
+                        # A boot ID means a remote command ran, even if the connection
+                        # dropped afterwards.
+                        responses.append(answer)
+                    elif status == 255:
                         unanswered += 1
-                        candidate_unanswered += candidate_running(serial, token)
-                    elif status != 124:
-                        recovered = observed[2] if observed and observed[0] == 'rollback' else None
-                        answered |= answer is None or answer not in (boot_id, recovered)
+                        candidate_unanswered += running
+                    elif status == 124:
+                        hung |= running
+                    else:
+                        responses.append(None)
                     if observed and facts and facts[0] == observed[2]:
                         phase, fallback, selected_boot = observed
                         recorded = query('record', token)
@@ -899,6 +914,11 @@ def run_paired(runner, args):
                 if marker and outcome == 'rolled-back' and guest(f'test ! -e {marker}').returncode:
                     raise ValueError('the failed trial marker is visible after rollback')
                 operation('state', token, 'acknowledged' if outcome == 'committed' else outcome, check=True)
+                # Any answer from a boot other than the old system and the selected one
+                # after the reboot came from the candidate.
+                known = {boot_id} | ({selected_boot} if outcome == 'rolled-back' else set())
+                trial_answered = (trial_boot is not None or hung
+                                  or any(answer is None or answer not in known for answer in responses))
                 at_ssh = time.monotonic()
                 receipt = dict(result=outcome, token=token, commit=commit, previous=entry['baseCommit'],
                                bootId=selected_boot, lease=lease, pid1='/sbin/init', root='gen-' + id,
@@ -908,7 +928,7 @@ def run_paired(runner, args):
                                inject=args.inject, tool=tool_sha, retainedRoots=roots, rebootAt=round(reboot_at, 3),
                                rollbackAt=round(rollback_at, 3) if outcome == 'rolled-back' else None,
                                unansweredSsh=unanswered, candidateUnanswered=candidate_unanswered,
-                               trialAnswered=answered or trial_boot is not None, toolsCommit=tools_commit)
+                               trialAnswered=trial_answered, toolsCommit=tools_commit)
                 service('tee', directory + '/live-flash.json', input=json.dumps(receipt) + '\n',
                         text=True, capture_output=True, check=True)
                 print(json.dumps(receipt), flush=True)
