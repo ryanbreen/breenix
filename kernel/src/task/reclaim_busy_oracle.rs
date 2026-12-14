@@ -59,7 +59,11 @@ use crate::task::kthread::{
     kthread_join, kthread_park, kthread_run, kthread_run_on_cpu, kthread_unpark,
 };
 use crate::task::process_task::{self, BootReclaimWatch};
-use crate::task::reclaim_busy_window;
+
+// Declared here rather than in `task/mod.rs`: a line added there moves the
+// panic locations below it, which default kernels carry in their loaded bytes.
+#[path = "reclaim_busy_window.rs"]
+mod reclaim_busy_window;
 use crate::task::scheduler;
 use crate::{arch_disable_interrupts, arch_enable_interrupts, arch_halt_with_interrupts};
 

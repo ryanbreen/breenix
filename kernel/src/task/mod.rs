@@ -59,9 +59,6 @@ pub mod preempt_window_witness;
 /// the reclaim daemon drain.
 #[cfg(feature = "boot_tests")]
 pub mod reclaim_busy_oracle;
-/// The reclaim oracle's window wait, apart so a host model can drive it.
-#[cfg(feature = "boot_tests")]
-pub(crate) mod reclaim_busy_window;
 #[cfg(feature = "boot_tests")]
 pub mod ret_zero_pc_oracle;
 /// Whether the slab window oracle's drain ran on the interrupt it injected.
