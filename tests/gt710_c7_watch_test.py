@@ -19,23 +19,47 @@ class Watch(unittest.TestCase):
         # sensor and clock. Stop before the hardware shutdown path.
         body = source[source.index('let mut guard'):source.index('if guard.critical')]
         program = r'''
+extern crate alloc;
 use std::sync::atomic::{AtomicBool, Ordering};
 static TRIPPED: AtomicBool = AtomicBool::new(false);
 #[path="POLICY"] pub mod policy;
-#[macro_export] macro_rules! serial_println { ($($arg:tt)*) => { println!($($arg)*) } }
-#[macro_export] macro_rules! info {
-    (target: $target:literal, $($arg:tt)*) => { println!("[ INFO] {}: {}", $target, format_args!($($arg)*)) }
-}
+#[path="GRID_PATH"] pub mod grid;
+mod raster { pub fn nearest_colour(_: [u8; 3]) -> u8 { unreachable!() } }
+#[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { println!($($arg)*) } }
 pub use crate as log;
+#[macro_export] macro_rules! info {
+    (target: $target:literal, $($arg:tt)*) => { record!("INFO", $target, $($arg)*) }
+}
+#[macro_export] macro_rules! warn {
+    (target: $target:literal, $($arg:tt)*) => { record!("WARN", $target, $($arg)*) }
+}
 fn main() {
+    // Model the fully initialized x86 logger on an unclaimed tty1.
+    let mut tty = grid::Grid::new();
+    tty.set_storage(vec![grid::BLANK; 800].leak(), vec![grid::BLANK; 800].leak());
+    tty.set_size(100, 8);
+    let before = tty.generation();
+    macro_rules! record {
+        ($level:literal, $target:literal, $($arg:tt)*) => {{
+            let text = format!($($arg)*);
+            println!("[{:>5}] {}: {}", $level, $target, text);
+            tty.write_kernel(format!("{:>5}: {}", $level, text).as_bytes(), true);
+            tty.write_kernel(b"\n", false);
+        }}
+    }
     let base = 0;
     let mut tick = 0u64;
     BODY
-        if tick == 241 { break; }
+        if tick == 241 {
+            assert_ne!(tty.generation(), before, "trip missing from tty1");
+            break;
+        }
+        assert_eq!(tty.generation(), before, "periodic sample drew on tty1");
         tick += 1;
     }
 }
-'''.replace('POLICY', str(driver / 'production_policy.rs')).replace('BODY', body.replace(
+'''.replace('GRID_PATH', str(root / 'kernel/src/console/grid.rs')).replace(
+            'POLICY', str(driver / 'production_policy.rs')).replace('BODY', body.replace(
             'read_temperature(base)', 'Ok(if tick == 241 {85} else {28 + (tick % 2) as u32 + base})'
         ).replace('now_ns()', 'tick * 250_000_000'))
         with tempfile.TemporaryDirectory() as directory:
@@ -47,10 +71,14 @@ fn main() {
         self.assertEqual(echo('a'*8 + '\r\n' + lines[0] + '\r\n' + 'a'*56), 'a'*64)
         self.assertEqual(len(lines), 3)
         self.assertIn('monotonic_ns=60000000000 ', lines[1])
+        self.assertTrue(lines[-1].startswith('[ WARN] gt710: '))
         self.assertIsNone(watch.stop_reason(lines[0]))
         self.assertEqual(watch.stop_reason(lines[-1]), 'thermal-guard-trip')
         trip = runpy.run_path(str(root / 'scripts/metal/gt710-suite'))['temperature_trip']
         self.assertFalse(trip(lines[0]))
+        hot = lines[1].replace('celsius=28 ', 'celsius=85 ')
+        self.assertTrue(trip(hot))
+        self.assertEqual(watch.stop_reason(hot), 'thermal-guard-trip')
         self.assertTrue(trip('\n'.join(lines)))
 
     def test_startup_requires_full_clocks_and_counter(self):
