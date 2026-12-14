@@ -230,8 +230,8 @@ pub fn init(physical_memory_offset: VirtAddr, memory_regions: &'static MemoryReg
 
     log::info!("Memory management initialized");
 
-    #[cfg(all(target_arch = "x86_64", feature = "boot_tests"))]
-    frame_allocator::run_x86_frame_custody_gate();
+    // The frame gate needs the boot CPU's page cache, published later in
+    // kernel_main. Only the page-table gate can run before CPU enumeration.
     #[cfg(all(target_arch = "x86_64", feature = "boot_tests"))]
     process_memory::run_x86_page_table_custody_gate();
 }

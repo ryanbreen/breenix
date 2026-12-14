@@ -7105,7 +7105,15 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
     {
         return Err(());
     }
+    // Case D needs a published boot-CPU cache. The global free counts
+    // require the gate to finish before the handoff to the SMP boot stage.
     let memory_init = function_body(source(sources, "kernel/src/memory/mod.rs"), "init");
+    let main = source(sources, "kernel/src/main.rs");
+    let boot = normalized_code(function_body(main, "kernel_main"));
+    let gate_name = "run_x86_frame_custody_gate";
+    let slots = boot.find("memory::kmem::init_cpu_slots(").ok_or(())?;
+    let publish = boot.find("memory::kmem::register_cpu();").ok_or(())?;
+    let injection = boot.find("memory::frame_allocator::run_x86_frame_custody_gate();").ok_or(())?;
 
     const DOUBLE_RETURN_ASSERTION: &str = "if return_lease(lease) != ReturnOutcome::Returned\n        || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease\n        || free_list_len_for_gate() != free_before + 1\n        || !listed_free(lease.frame)\n        || !healthy_round_trip()\n    {";
     const STALE_FIXTURE_ASSERTION: &str =
@@ -7195,10 +7203,10 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
         && healthy_guard.contains("TestResult::Fail(")
         && serial < parallel
         && function_body(registry, "test_timer_init").contains("test_timer_ticks()")
-        && memory_init
-            .matches("frame_allocator::run_x86_frame_custody_gate();")
-            .count()
-            == 1)
+        && direct_call_offsets(memory_init, gate_name).is_empty()
+        && direct_call_offsets(main, gate_name).len() == 1
+        && slots < publish && publish < injection
+        && direct_call_offsets(&boot, "start_application_processors").is_empty())
         .then_some(())
         .ok_or(())
 }

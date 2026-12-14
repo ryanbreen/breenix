@@ -247,6 +247,10 @@ fn kernel_main(boot_info: &'static mut bootloader_api::BootInfo) -> ! {
     // 5.4a). No other processor has started.
     memory::kmem::init_cpu_slots(kernel::arch_impl::x86_64::smp::madt_cpu_count() as usize);
     memory::kmem::register_cpu();
+    // Inject into the published boot CPU cache while no other CPU can
+    // change the gate's global free-frame counts.
+    #[cfg(feature = "boot_tests")]
+    memory::frame_allocator::run_x86_frame_custody_gate();
     // The frames and kmem reports' room, sized for the arenas just installed.
     kernel::fs::procfs::reserve_reports();
 
