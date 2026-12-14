@@ -28,6 +28,134 @@ class UpgradeSuiteStop(unittest.TestCase):
             suite.wait('own-boot', 'ended', allowed_status=('0', '143'))
 
 
+class PairedUpgradeCases(unittest.TestCase):
+    """DEV-385(3)(ii): on a writable root the metal cases drive the paired deploy."""
+
+    SHA = 'a' * 40
+    LEASE = '20261214T100000Z-metal'
+    GENERATIONS = dict(Q='20261214T080000Z-metal', P='20261214T090000Z-metal', G1='20261214T110000Z-metal',
+                       G2='20261214T120000Z-metal', G3='20261214T130000Z-metal')
+
+    def suite(self):
+        import json
+        module = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/metal/upgrade_suite.py'))
+        suite = module['UpgradeSuite'].__new__(module['UpgradeSuite'])
+        g = self.GENERATIONS
+        now = module['time'].time()
+        deploys = {
+            None: dict(result='committed', root='gen-' + g['G1'], previousRoot='gen-' + g['P'],
+                       retainedRoots=['gen-' + g['P'], 'gen-' + g['Q']], reclaimed=[], rebootAt=now - 120,
+                       rollbackAt=None, unansweredSsh=4, trialAnswered=True),
+            'upgrade-no-ssh': dict(result='rolled-back', root='gen-' + g['G2'], previousRoot='gen-' + g['G1'],
+                                   retainedRoots=['gen-' + g['G1'], 'gen-' + g['P']], reclaimed=['gen-' + g['Q']],
+                                   rebootAt=now - 100, rollbackAt=now - 100, unansweredSsh=30, trialAnswered=False),
+            'upgrade-service-down': dict(result='rolled-back', root='gen-' + g['G3'], previousRoot='gen-' + g['G1'],
+                                         retainedRoots=['gen-' + g['G1'], 'gen-' + g['P']],
+                                         reclaimed=['gen-' + g['G2']], rebootAt=now - 700, rollbackAt=now - 90,
+                                         unansweredSsh=290, trialAnswered=False),
+        }
+        state = dict(current=g['P'], serial='Breenix login: \n', connects=0, commands=[])
+        baseline = dict(commit=self.SHA, fingerprint='SHA256:pin', rootSentinel='r' * 64, homeSentinel='h' * 64)
+
+        def command(arguments, **kwargs):
+            words = arguments[2:]
+            state['commands'].append(words)
+            inject = words[words.index('--inject') + 1] if '--inject' in words else None
+            receipt = dict(deploys[inject], token='1' * 32, commit=self.SHA, lease=self.LEASE, inject=inject,
+                           tool='b' * 64, bootId='7-8-9')
+            if receipt['result'] == 'committed':
+                state['current'] = receipt['root'][4:]
+            if inject == 'upgrade-service-down':
+                state['serial'] += ('breenix-manager: started: test\n'
+                                    'breenix-manager: live flash: trial ' + '1' * 32 + ' ' + self.SHA + '\n'
+                                    'INFO : Jumping to kernel entry point at VirtAddr(0x1)\n'
+                                    'Breenix login: \n'
+                                    'breenix-manager: started: test\n'
+                                    'breenix-manager: live flash: rollback ' + '1' * 32 + '\n')
+            return SimpleNamespace(returncode=0, stdout='[metal-run] armed\n' + json.dumps(receipt) + '\n', stderr='')
+
+        class Probe:
+            def ssh(self, script, **kwargs):
+                output = {'id -u': '1000\n', '/bin/cat /proc/mounts': 'gen-' + state['current'] + ' / breenfs rw 0 0\n',
+                          'cat /run/breenix/services': 'services\n', '/bin/ls -a "$HOME"': '.\n'}[script]
+                return SimpleNamespace(returncode=0, stdout=output, stderr='')
+
+            def require(self, result, output=None):
+                if result.returncode or output is not None and result.stdout.strip() != output:
+                    raise ValueError('probe refused')
+
+        class Console:
+            def logout(self):
+                pass
+
+        def connect():
+            state['connects'] += 1
+            suite.console, suite.probe = Console(), Probe()
+
+        def read(boot, name, optional=False):
+            self.assertEqual(boot, self.LEASE)
+            return dict(serial=state['serial'], run=json.dumps(dict(toolsCommit=self.SHA)))[name.split('.')[0].replace('-', '')]
+
+        suite.args = SimpleNamespace(sha=self.SHA, branch='metal-persist/test', boot=self.LEASE)
+        suite.active = suite.anchor = self.LEASE
+        suite.boots, suite.results = [self.LEASE], {}
+        suite.site = dict(OPERATOR_UID='1000')
+        suite.fingerprint, suite.baseline = 'SHA256:pin', baseline
+        suite.console, suite.probe = Console(), Probe()
+        suite.connect, suite.read = connect, read
+        suite.snapshot = lambda: dict(baseline, generation=state['current'], boot=self.LEASE)
+        suite.generation_proofs = lambda: suite.results.setdefault('generationProof', {
+            name: dict(exit=0, executed=True) for name in ('enospc', 'io', 'interruption', 'paired-rollback',
+                                                            'reclamation', 'directory-aliases')})
+        suite.host = dict(command=command, __file__='/tools/server-suite',
+                          upgrade_cases=runpy.run_path(str(Path(__file__).resolve().parents[1]
+                                                           / 'scripts/metal/upgrade_cases.py')),
+                          parse_state=lambda text: (None, {name: dict(starts=1, state='running', pid=5)
+                                                           for name in ('bsshd', 'ntp')}),
+                          Services=SimpleNamespace(REQUIRED=['bsshd', 'ntp']))
+        return module, suite, state
+
+    def test_each_case_deploys_a_pair_in_the_running_session(self):
+        _, suite, state = self.suite()
+        for name in ('good', 'broken', 'probe-failure', 'reclamation'):
+            if name == 'broken':
+                # The previous case's teardown left no console: the next case reconnects.
+                suite.console = None
+            with self.subTest(name=name):
+                suite.run_case(name)
+        injects = [None, 'upgrade-no-ssh', 'upgrade-service-down']
+        self.assertEqual(state['commands'], [
+            ['install-persistent', '--paired', '--branch', 'metal-persist/test', '--sha', self.SHA]
+            + (['--inject', inject] if inject else []) for inject in injects])
+        # Each deploy reboots the machine, so each case logs in to its console again, and
+        # broken first reconnects the console good's teardown left behind.
+        self.assertEqual(state['connects'], 4)
+        g = self.GENERATIONS
+        good, broken, probe = (suite.results[name] for name in ('good', 'broken', 'probe-failure'))
+        self.assertEqual((good['outcome'], good['verification']['generation']), ('verified', g['G1']))
+        self.assertEqual(good['verification']['powerOn'], suite.results['good']['deploy']['rebootAt'])
+        self.assertEqual((broken['outcome'], broken['rollback']['generation']), ('rolled-back', g['G1']))
+        self.assertEqual(broken['verification'], dict(generation=g['G2'], passed=False, authenticated=False,
+                                                      sshAttempts=30))
+        self.assertEqual(probe['rollback']['powerOn'], probe['deploy']['rollbackAt'])
+        self.assertIs(probe['candidateBooted'], True)
+        self.assertEqual(suite.results['physicalReclamation'], dict(generations=['gen-' + g['Q']],
+                                                                    install=self.LEASE))
+
+    def test_reclamation_without_the_upgrades_fails_with_a_reason(self):
+        _, suite, _ = self.suite()
+        with self.assertRaisesRegex(ValueError, 'reclamation needs the good and broken deploy receipts'):
+            suite.run_case('reclamation')
+
+    def test_a_reclaim_that_kept_the_released_generation_fails(self):
+        _, suite, _ = self.suite()
+        for name in ('good', 'broken'):
+            suite.run_case(name)
+        suite.results['broken']['reclaimed'] = []
+        with self.assertRaisesRegex(ValueError, 'did not reclaim'):
+            suite.run_case('reclamation')
+
+
 class UpgradeWorker(unittest.TestCase):
     def test_install_ended_does_not_end_child_probe_and_worker_failure_retries(self):
         import json

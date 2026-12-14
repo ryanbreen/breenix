@@ -454,6 +454,8 @@ class PairedFlashTest(unittest.TestCase):
                 self.assertLessEqual(receipt['rebootAt'], receipt['rollbackAt'])
                 self.assertEqual(receipt['tool'], hashlib.sha256(b'tool').hexdigest())
                 self.assertEqual(receipt['reclaimed'], ['gen-' + self.previous])
+                # remote-upgrade reclamation compares what each deploy kept.
+                self.assertEqual(receipt['retainedRoots'], [current])
 
     def test_forced_rollback_waits_for_both_halves_of_the_old_pair(self):
         for trial_boot in (None, '4-5-6'):
