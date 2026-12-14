@@ -63,7 +63,8 @@ class PanicRoute(unittest.TestCase):
             API['read_panic_capture'](path,sha)
             for name, text in [('exit-status','124'),('ended',''),('dirty','1'),('commit',capture),
                                ('run.json',json.dumps(dict(boot,toolsCommit=capture))),
-                               ('events.jsonl','\n'.join(map(json.dumps,[dict(event='console-gap')]+events))),
+                               *(('events.jsonl', '\n'.join(map(json.dumps, [dict(event=g)] + events)))
+                                 for g in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')),
                                ('events.jsonl',json.dumps(events[-1])),
                                ('serial.txt',VALID.replace('shown=1','shown=0'))]:
                 with self.subTest(file=name):

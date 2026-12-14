@@ -181,6 +181,23 @@ class DriverTest(unittest.TestCase):
             '[stdout] bsshd: host key ED25519 ' + PIN + ' (loaded)\n',
             self.ops.machine.identity() | dict(id='initial'), SHA, []).startswith('PASS:'))
 
+    def test_upgrade_audit_keeps_gaps_with_their_boot(self):
+        machine = self.ops.machine
+        (machine.run / 'qemu-profile').write_text('fixture')
+        for name in ('docs/suites/server.json', 'docs/efforts/path.json', 'docs/boot-path.json'):
+            machine.files['definition/' + name] = (ROOT / name).read_text()
+        gaps = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+        machine.files['events.jsonl'] = '\n'.join(json.dumps(dict(event=g)) for g in (*gaps, 'closed'))
+        args = SimpleNamespace(run_dir=machine.run, boot=machine.boot, sha=SHA)
+        api = dict(API, QemuTarget=lambda *_: machine)
+        run = self.module['run']
+        with patch.dict(run.__globals__, QemuUpgrade=lambda *_: self.driver, print=unittest.mock.Mock()), \
+             patch.object(self.driver, 'prepare'), patch.object(self.driver, 'run_case'), \
+             patch.object(self.driver, 'cleanup'), patch.object(self.module['subprocess'], 'run'):
+            run(api, args)
+        records = json.loads(machine.files['server-remote-upgrade.json'])
+        self.assertEqual(records['consoleGaps'], [dict(event=g, boot=machine.boot) for g in gaps])
+
     def test_expired_launch_never_gets_a_fresh_probe_deadline(self):
         probe = Probe(self.ops, Path(self.scratch.name))
         probe.run_case('host-key', '')
