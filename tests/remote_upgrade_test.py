@@ -1,4 +1,5 @@
 """Exercise the actual install driver's S21 verification and rollback control flow."""
+import io
 from pathlib import Path
 import runpy
 import sys
@@ -9,6 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metal_tools_test as existing
 from metal_persistent_test import disk_read_result, persistent_disk_records
+import metal_persist  # noqa: E402
+import metal_score  # noqa: E402
 
 
 class UpgradeSuiteStop(unittest.TestCase):
@@ -18,11 +21,21 @@ class UpgradeSuiteStop(unittest.TestCase):
         suite.active = 'own-boot'
         suite.console = None
         suite.host = {'command': lambda _: SimpleNamespace(returncode=0), '__file__': '/tmp/server-suite'}
-        reads = iter(['', '143', 'finished'])
+        reads = iter(['', '143', 'finished', '143'])
         suite.read = lambda *args, **kwargs: next(reads)
         with patch.object(module['time'], 'sleep'):
             suite.stop()
         self.assertIsNone(suite.active)
+        # A boot that ended after a lost console (capture-incomplete, 137) is not a clean stop.
+        suite.active = 'own-boot'
+        reads = iter(['finished', '137'])
+        with self.assertRaisesRegex(ValueError, '137'):
+            suite.stop()
+        # The audit keeps the console-gap and capture-incomplete events the driver writes.
+        events = [dict(event=name) for name in ('console-gap-start', 'console-gap-end', 'capture-incomplete',
+                                                'console-gap', 'power-on')]
+        self.assertEqual([event['event'] for event in module['capture_gaps'](events)],
+                         ['console-gap-start', 'console-gap-end', 'capture-incomplete', 'console-gap'])
         suite.read = lambda boot, name, **kwargs: '124' if name == 'exit-status' else ''
         with self.assertRaisesRegex(ValueError, '124'):
             suite.wait('own-boot', 'ended', allowed_status=('0', '143'))
@@ -38,7 +51,6 @@ class PairedUpgradeCases(unittest.TestCase):
     TOKENS = {None: '1' * 32, 'upgrade-no-ssh': '2' * 32, 'upgrade-service-down': '3' * 32}
     # The boot each deploy's S21 probe must reach: good's trial, and the rollbacks.
     BOOTS = {None: '4-5-6', 'upgrade-no-ssh': '7-8-9', 'upgrade-service-down': '7-8-a'}
-    FENCE = '[block] write fence: 10-20 30-40\n'
 
     def suite(self):
         import json
@@ -63,9 +75,13 @@ class PairedUpgradeCases(unittest.TestCase):
                                          rollbackAt=now - 90, unansweredSsh=290, candidateUnanswered=250,
                                          trialAnswered=False),
         }
+        layout = persistent_disk_records()[3]['layout']
+        ranges = ', '.join(f"{layout['partitions'][role]['first']}-{layout['partitions'][role]['last']}"
+                           for role in metal_score.BREENFS_ROLES)
         state = dict(current=g['P'], serial='Breenix login: \n', connects=0, commands=[], checks=[],
-                     boot='1-2-3', committed='', lose_start=False, exit=0, tools=self.SHA,
-                     fence=self.FENCE)
+                     boot='1-2-3', committed='', lose_start=False, exit=0, tools=self.SHA, pin=self.SHA,
+                     fence='[block] write fence: AHCI port 0 LBA ' + ranges + '\n', drop=None,
+                     lose_rollback_start=False)
         baseline = dict(commit=self.SHA, fingerprint='SHA256:pin', rootSentinel='r' * 64, homeSentinel='h' * 64)
         start = 'breenix-manager: started: test\n'
 
@@ -96,9 +112,12 @@ class PairedUpgradeCases(unittest.TestCase):
                 state['serial'] += (trial + 'INFO : Jumping to kernel entry point at VirtAddr(0x1)\n'
                                     + recovered(token, boot)[len(start):])
             else:
+                rollback = recovered(token, boot)
+                if state['lose_rollback_start']:
+                    # SOL lost the rollback's manager start and its kernel's fence line.
+                    rollback = rollback[len(start):].replace(state['fence'], '')
                 state['serial'] += (trial + 'INFO : Jumping to kernel entry point at VirtAddr(0x1)\n'
-                                    + state['fence'] + '[init] log boot-id=4-5-b\nBreenix login: \n'
-                                    + recovered(token, boot))
+                                    + state['fence'] + '[init] log boot-id=4-5-b\nBreenix login: \n' + rollback)
             state['boot'] = boot
             return SimpleNamespace(returncode=state['exit'], stdout='[metal-run] armed\n' + json.dumps(receipt) + '\n',
                                    stderr='')
@@ -106,7 +125,12 @@ class PairedUpgradeCases(unittest.TestCase):
         class Probe:
             def ssh(self, script, **kwargs):
                 output = {'id -u': '1000\n', 'cat /run/breenix/boot-id': state['boot'] + '\n',
-                          '/bin/cat /proc/mounts': 'gen-' + state['current'] + ' / breenfs rw 0 0\n',
+                          '/bin/cat /proc/mounts': ''.join(
+                              line for line in ['gen-' + state['current'] + ' / breenfs rw 0 0\n',
+                                                'home /home breenfs rw,nosuid,nodev 0 0\n']
+                              + ['shared ' + path + ' breenfs rw 0 0\n'
+                                 for path in ('/etc', '/var', '/opt', '/srv', '/tmp', '/run', '/root')]
+                              if line.split()[1] != state['drop']),
                           'cat /run/breenix/services': 'services\n', '/bin/ls -a "$HOME"': '.\n',
                           '/usr/bin/sync': '',
                           'sudo -n /bin/cat /root/.breenix-flash/committed': state['committed'] + '\n'}[script]
@@ -129,16 +153,23 @@ class PairedUpgradeCases(unittest.TestCase):
             return dict(serial=state['serial'], run=json.dumps(dict(toolsCommit=self.SHA)))[name.split('.')[0].replace('-', '')]
 
         def remote(*words, **kwargs):
-            # The boot host runs metal-boot's writable-root checks where the metal tools live.
+            # The boot host runs metal-boot's writable-root checks where the metal tools live;
+            # here the generated program runs against this fixture's layout.
             self.assertEqual(words[:2], ('python3', '-c'))
-            for check in ('verify_mounts', 'writable_root=True', 'exact_breenfs_fence', 'read_disk'):
-                self.assertIn(check, words[2])
-            data = json.loads(kwargs['input'])
-            state['checks'].append(data)
-            fenced = data['serial'].count('[block] write fence: ') == 1
-            return SimpleNamespace(returncode=int(not fenced), stdout='', stderr='' if fenced else 'no fence\n')
+            state['checks'].append(json.loads(kwargs['input']))
+            with patch.object(metal_persist, 'read_disk', return_value={'layout': layout}), \
+                 patch.object(sys, 'stdin', io.StringIO(kwargs['input'])), patch.object(sys, 'path', sys.path.copy()):
+                try:
+                    exec(words[2], {})
+                except SystemExit as error:
+                    if error.code not in (None, 0):
+                        return SimpleNamespace(returncode=1, stdout='', stderr=str(error.code) + '\n')
+                except ValueError as error:
+                    return SimpleNamespace(returncode=1, stdout='', stderr=str(error) + '\n')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
 
         suite.args = SimpleNamespace(sha=self.SHA, branch='metal-persist/test', boot=self.LEASE)
+        suite.runner = dict(paired_tools_commit=lambda: state['pin'])
         suite.active = suite.anchor = self.LEASE
         suite.boots, suite.results = [self.LEASE], {}
         suite.site = dict(OPERATOR_UID='1000')
@@ -226,7 +257,7 @@ class PairedUpgradeCases(unittest.TestCase):
         self.assertIs(suite.results['probe-failure']['candidateBooted'], False)
 
     def test_s21_needs_the_selected_boot_and_its_write_fence(self):
-        for change in ('boot', 'fence'):
+        for change in ('boot', 'fence', 'range', 'mounts'):
             _, suite, state = self.suite()
             if change == 'boot':
                 # Another boot of the same generation answers.
@@ -234,13 +265,35 @@ class PairedUpgradeCases(unittest.TestCase):
                 suite.probe.ssh = lambda script, **kwargs: (
                     SimpleNamespace(returncode=0, stdout='9-9-9\n', stderr='')
                     if script == 'cat /run/breenix/boot-id' else answer(script, **kwargs))
-            else:
+            elif change == 'fence':
                 state['fence'] = ''
+            elif change == 'range':
+                # A fence that grants another LBA range.
+                state['fence'] = state['fence'].replace(', ', ', 1')
+            else:
+                # A missing shared bind mount.
+                state['drop'] = '/etc'
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'S21'):
                 suite.run_case('good')
             verification = suite.results['good']['verification']
             self.assertIs(verification['passed'], False)
             self.assertIn('error', verification)
+
+    def test_a_rollback_without_its_own_manager_start_and_fence_fails_s21(self):
+        _, suite, state = self.suite()
+        for name in ('good', 'broken'):
+            suite.run_case(name)
+        state['lose_rollback_start'] = True
+        with self.assertRaisesRegex(ValueError, 'S21'):
+            suite.run_case('probe-failure')
+        self.assertIs(suite.results['probe-failure']['rollback']['passed'], False)
+
+    def test_tools_other_than_the_category_head_do_not_deploy(self):
+        _, suite, state = self.suite()
+        state['pin'] = 'c' * 40
+        with self.assertRaisesRegex(ValueError, 'tools commit'):
+            suite.run_case('good')
+        self.assertEqual(state['commands'], [])
 
     def test_a_deploy_that_fails_or_used_other_tools_fails_its_case_with_its_receipt(self):
         for key, value, message in (('exit', 1, 'exited 1'), ('tools', 'c' * 40, 'tools commit')):
