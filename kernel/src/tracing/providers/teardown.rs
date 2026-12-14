@@ -8554,7 +8554,9 @@ pub fn exit_kick_protocol_gate_test() -> crate::test_framework::registry::TestRe
     let (refused, held, delivered) = placement.counts();
     crate::serial_println!(
         "[WINDOW_PIN:exit_kick:migration_refused={}:held={}:delivered={}]",
-        refused, held, delivered
+        refused,
+        held,
+        delivered
     );
     let payload_before = (
         reservation_slot.pid.load(Ordering::Relaxed),
