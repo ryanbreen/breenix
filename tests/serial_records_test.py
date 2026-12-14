@@ -62,30 +62,87 @@ mod serial {
         if let Some(&last) = bytes.last() { super::serial_writer::wrote(writer, last); }
     }
 }
+/// Bytes another CPU admits to the discipline while this one drains echo.
+static ADMITTED_DURING_DRAIN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 mod console {
-    pub fn write_tty(bytes: &[u8], mut emit: impl FnMut(&[u8])) { emit(bytes); }
+    pub fn write_tty(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+        emit(bytes);
+        let admitted = core::mem::take(&mut *super::ADMITTED_DURING_DRAIN.lock());
+        for byte in admitted { super::Tty.to_echo_sinks(&[byte]); }
+        let stopped = core::mem::take(&mut *super::STOP_AND_ADMIT_DURING_DRAIN.lock());
+        if !stopped.is_empty() {
+            super::STOPPED.store(true, std::sync::atomic::Ordering::Release);
+            for byte in stopped { super::Tty.echo_char(byte, &super::Termios); }
+        }
+    }
     pub fn write_vt(_: usize, _: &[u8]) { unreachable!(); }
+}
+/// Bytes another CPU admits after stopping output (TCOOFF) while this one
+/// drains echo.
+static STOP_AND_ADMIT_DURING_DRAIN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Termios;
+impl Termios {
+    fn is_opost(&self) -> bool { true }
+    fn is_onlcr(&self) -> bool { true }
 }
 struct Tty;
 impl Tty {
     fn is_console(&self) -> bool { true }
     fn vt(&self) -> usize { 0 }
-    fn transmission_stopped(&self) -> bool { false }
+    fn transmission_stopped(&self) -> bool { STOPPED.load(std::sync::atomic::Ordering::Acquire) }
     COOKED
+    ECHO_CHAR
     ECHO
     EMIT_ECHO
     DRAIN_ECHO
 }
-struct Echo(std::collections::VecDeque<u8>);
-impl Echo {
-    fn write(&mut self, bytes: &[u8]) { self.0.extend(bytes); }
-    fn read(&mut self, bytes: &mut [u8]) -> usize {
-        let n = bytes.len().min(self.0.len());
-        for slot in &mut bytes[..n] { *slot = self.0.pop_front().unwrap(); }
-        n
-    }
+#[path = "ECHO_RING_SOURCE"] mod echo_ring;
+static PENDING_ECHO: echo_ring::EchoRing = echo_ring::EchoRing::new();
+fn drained(ring: &echo_ring::EchoRing) -> Vec<u8> {
+    let mut out = Vec::new();
+    ring.drain(|| true, |bytes| out.extend_from_slice(bytes));
+    out
 }
-static PENDING_ECHO: Mutex<Echo> = Mutex::new(Echo(std::collections::VecDeque::new()));
+/// The ring keeps order across its wrap, keeps at most its capacity, and a
+/// flush discards only what was queued before it.
+fn echo_ring_bounds_and_flush() {
+    let ring = Box::new(echo_ring::EchoRing::new());
+    let size = echo_ring::ECHO_RING_BYTES;
+    assert_eq!(ring.push(&vec![b'a'; size - 3]), size - 3);
+    assert_eq!(drained(&ring).len(), size - 3);
+    let wrapped: Vec<u8> = (0..size + 10).map(|i| (i % 251) as u8).collect();
+    assert_eq!(ring.push(&wrapped), size, "a full ring took more than its capacity");
+    assert_eq!(drained(&ring), wrapped[..size], "the ring reordered echo across its wrap");
+    ring.push(b"flushed");
+    ring.discard();
+    ring.push(b"kept");
+    assert_eq!(drained(&ring), b"kept", "a flush kept old echo or lost new echo");
+}
+/// One producer and one consumer on separate threads: every byte arrives once,
+/// in order, with neither side waiting on the other.
+fn echo_ring_across_threads() {
+    static RING: echo_ring::EchoRing = echo_ring::EchoRing::new();
+    const TOTAL: usize = 1 << 20;
+    let producer = std::thread::spawn(|| {
+        let mut sent = 0;
+        while sent < TOTAL {
+            let byte = [(sent % 251) as u8];
+            sent += RING.push(&byte);
+        }
+    });
+    let mut seen = 0;
+    while seen < TOTAL {
+        RING.drain(|| true, |bytes| {
+            for &byte in bytes {
+                assert_eq!(byte, (seen % 251) as u8, "byte {seen} arrived out of order");
+                seen += 1;
+            }
+        });
+    }
+    producer.join().unwrap();
+    assert!(drained(&RING).is_empty(), "the consumer saw more bytes than were sent");
+}
 const SERIAL_ATOMIC_OUTPUT_BYTES: usize = 256;
 SEGMENTS
 PRODUCER
@@ -158,6 +215,27 @@ fn exercise(write_unprocessed: fn(&[u8])) {
     Tty.drain_echo();
     assert_eq!(*WIRE.lock(), b"irq prompt> ab", "thread drain lost IRQ echo order");
     serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
+    // DEV-381(1): input admitted while another drain is writing echo out must
+    // still be echoed, after the echo being written.
+    WIRE.lock().clear();
+    write_unprocessed(b"read> ");
+    ADMITTED_DURING_DRAIN.lock().extend_from_slice(b"exit");
+    Tty.to_echo_sinks(b"eee");
+    Tty.drain_echo();
+    assert_eq!(*WIRE.lock(), b"read> eeeexit", "echo admitted during a drain was lost");
+    serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
+    // Output stopped during a drain: echo admitted after the stop stays queued
+    // until output resumes, even though the drain was already running.
+    WIRE.lock().clear();
+    write_unprocessed(b"stop> ");
+    STOP_AND_ADMIT_DURING_DRAIN.lock().push(b'b');
+    Tty.to_echo_sinks(b"a");
+    Tty.drain_echo();
+    assert_eq!(*WIRE.lock(), b"stop> a", "a running drain wrote echo admitted after output stopped");
+    STOPPED.store(false, std::sync::atomic::Ordering::Release);
+    Tty.drain_echo();
+    assert_eq!(*WIRE.lock(), b"stop> ab", "resume lost echo queued while output was stopped");
+    serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
     // Crossing both former chunk boundaries must still be one port handoff.
     WIRE.lock().clear();
     let long = [b'x'; 2048];
@@ -168,12 +246,16 @@ fn exercise(write_unprocessed: fn(&[u8])) {
     assert!(WIRE.lock().windows(expected.len()).any(|s| s == expected), "long record split");
 }
 fn main() {
+    echo_ring_bounds_and_flush();
+    echo_ring_across_threads();
     exercise(write_unprocessed);
     exercise(|bytes| Tty.to_sinks(bytes));
 }
 '''
         harness = (harness.replace('WRITER', str(ROOT / 'kernel/src/serial_writer.rs'))
+                   .replace("ECHO_RING_SOURCE", str(ROOT / "kernel/src/tty/echo_ring.rs"))
                    .replace('COOKED', function(tty, 'fn to_sinks('))
+                   .replace('ECHO_CHAR', function(tty, 'fn echo_char(').replace('self.pending_echo', 'PENDING_ECHO'))
                    .replace('    ECHO\n', function(tty, 'fn to_echo_sinks(').replace('self.pending_echo', 'PENDING_ECHO') + '\n')
                    .replace('EMIT_ECHO', function(tty, 'fn emit_echo_sinks('))
                    .replace('DRAIN_ECHO', function(tty, 'fn drain_echo(').replace('self.pending_echo', 'PENDING_ECHO'))
