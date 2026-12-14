@@ -25,8 +25,8 @@ docker/qemu/run-aarch64-boot-test-strict.sh 1
 
 Keep the boot ID, serial and strict verdict with the sweep. Require the gate
 to pass independently of the registry result. It also checks the busy-CPU
-reclaim oracle and requires an all-zero pinned-placement census throughout
-the boot with no first-hold marker.
+reclaim oracle and requires 6 of 6 pinned-placement fields to read 0 in each
+sample with no first-hold marker.
 
 ## Manifest: `docs/suites/<id>.json`
 

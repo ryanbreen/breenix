@@ -43,8 +43,6 @@ pub mod context;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod lockup;
 pub mod scheduler;
-#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
-mod window_pin;
 // Registered unconditionally: the in-path recorders it exposes are called from
 // the aarch64 dispatch path in every profile, and compile to empty inline
 // no-ops without `percpu_stack_custody_oracle`.
@@ -161,3 +159,6 @@ impl Task {
         self.future.as_mut().poll(context)
     }
 }
+
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+mod window_pin;

@@ -4220,10 +4220,8 @@ impl Scheduler {
                 cpu
             );
         }
-        // Fork names a child's thread `<process name>_main`, and the child keeps
-        // the times-reset exec helper's process name until it execs, so a
-        // thread first dispatched under this name is a child the helper forked.
-        // Keep the 80 ms masked-delay regression leg off production builds.
+        // Until exec, the fork child keeps the helper's name with a _main
+        // suffix. Only the regression build delays its first dispatch.
         #[cfg(feature = "force_cpu_accounting_delay")]
         if thread.run_start_ticks == 0
             && thread.name.rsplit('/').next() == Some("processes-exec_test_main")
@@ -7775,11 +7773,8 @@ impl Scheduler {
         }
         let holds = PINNED_HOME_CPU_UNAVAILABLE.fetch_add(1, Ordering::Relaxed) + 1;
         if !PINNED_HOME_CPU_UNAVAILABLE_MARKED.swap(true, Ordering::Relaxed) {
-            // One record, one shot: this runs under the scheduler lock with
-            // interrupts masked, where the logger's lock would deadlock. The
-            // tid and its home CPU are on the line because "something got held"
-            // is not actionable and "this worker's home stopped dispatching"
-            // is.
+            // The logger would deadlock under the masked scheduler lock.
+            // Identify the first affected worker and its unavailable home.
             let mut line = crate::tracing::output::Record::new();
             line.text("[PINNED_HOME_CPU_UNAVAILABLE:first:tid=");
             line.dec(thread_id);
@@ -7796,11 +7791,9 @@ impl Scheduler {
     /// Whether `tid` is a wake this CPU is holding, in the exact shape
     /// `hold_pinned_wake_for_home` leaves behind.
     ///
-    /// Derived, not recorded. A held wake is not entered in a side list, so
-    /// there is no list to size, to overflow, or to leave stale when the thread
-    /// is woken, requeued or terminated by some other path in the meantime:
-    /// each of those changes the shape and the thread stops matching. The
-    /// predicate asks the same 5 reachability questions the strand oracle asks
+    /// Derive this from live state so a wake, requeue or termination cannot
+    /// leave a stale entry in a separate list. Check the same reachability
+    /// dimensions as the strand oracle
     /// -- queued, current, previous, pending_next, deferred -- plus the pin.
     /// claim-lint:ok: 5 of 5 dimensions of `reachability_dimensions` in this
     /// file are tested here, counted by reading both lists in this round
@@ -7889,18 +7882,12 @@ impl Scheduler {
     /// reach this guard, as do the migration census' other placement paths.
     /// The answer decides whether the caller's proposed placement stands:
     ///
-    /// * `false` -- the caller places the thread exactly as it would have. An
-    ///   unpinned thread takes this answer on 1 of 1 reachable arm, so its path
-    ///   through a migration site is unchanged apart from the 1 thread lookup
-    ///   that answers "no pin".
-    /// * `true` -- the guard has already disposed of the thread: it is on the
-    ///   queue of the CPU its pin names, or its wake is held for that CPU. The
-    ///   caller must not place it again.
+    /// * `false` lets the caller place the thread as proposed.
+    /// * `true` means the guard queued or held it for its home CPU.
+    ///   The caller must not place it again.
     ///
-    /// The rule is one sentence: a `per_cpu_worker` pin is a claim that the
-    /// thread services one CPU's per-CPU state, so the thread is placed on that
-    /// CPU and on no other. What varies between the arms below is only what to
-    /// do when that CPU cannot take it right now.
+    /// A `per_cpu_worker` services CPU-local state. If its CPU cannot take
+    /// work now, the guard must preserve the placement until it can.
     /// claim-lint:ok: 11 of 11 sites of the slice 3d census call this before
     /// their push, counted by
     /// `tests/loopback_pump_structure.rs::pin_blind_migration_census_matches_the_slice_3e_table`
@@ -7972,16 +7959,8 @@ impl Scheduler {
             return false;
         }
         if pin.cpu >= self.online_cpu_count() {
-            // Slice 3d ruling (1) at a second face: an out-of-range pin is
-            // counted and the row corrected, rather than leaving a row naming a
-            // queue that 0 CPUs dispatch from. 0 producers reach this arm --
-            // `spawn_on_cpu` asserts an online target, `add_thread_inner`
-            // discards an out-of-range pin at publication, and 0 of the 2
-            // child-creation paths inherit one -- so a reading above zero says
-            // a third writer of the field appeared.
-            // claim-lint:ok: 1 of 1 mutating writer of `Thread::cpu_affinity`
-            // is `spawn_on_cpu` and 14 of 15 `Thread` build sites carry `None`,
-            // both counted by grep over kernel/src in slice 3d's round
+            // Count and clear even an injected pin if its home is offline.
+            // Leaving it in place would name a queue that cannot dispatch.
             PINNED_PUBLISH_DISCARDED.fetch_add(1, Ordering::Relaxed);
             if let Some(thread) = self.get_thread_mut(thread_id) {
                 thread.cpu_affinity = None;
