@@ -103,10 +103,11 @@ class CensusTest(unittest.TestCase):
             record.mkdir()
             (record / 'ended').touch()
             (record / 'serial.txt').write_text('\n'.join(lines))
-            (record / 'events.jsonl').write_text(json.dumps({'event': 'console-gap-start'}) + '\n')
             (record / 'exit-status').write_text('0\n')
-            with self.assertRaises(ValueError):
-                extract_record(record, root / 'facts')
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                (record / 'events.jsonl').write_text(json.dumps({'event': event}) + '\n')
+                with self.subTest(event=event), self.assertRaisesRegex(ValueError, 'console gap'):
+                    extract_record(record, root / event)
             (record / 'events.jsonl').write_text('')
             (record / 'exit-status').write_text('137\n')
             with self.assertRaises(ValueError):

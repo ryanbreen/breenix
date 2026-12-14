@@ -52,6 +52,8 @@ def safe_failed_attempt(boot, record, log):
             or log[-1].get('status') != int(status) or record.get('bootManagerAbort')):
         return False
     names = [row['event'] for row in log]
+    if not metal_score.CAPTURE_GAPS.isdisjoint(names):
+        return False
     if 'migration-not-powered' in names:
         return (not {'power-on', 'power-on-error', 'manager-answer'} & set(names)
                 and not any(row['event'] == 'baseline' and row.get('power') != 'Off' for row in log))
@@ -60,7 +62,7 @@ def safe_failed_attempt(boot, record, log):
     if (not COMMIT.fullmatch(commit or '')
             or record.get('toolsCommit') != commit
             or not any(row['event'] == 'migration-admitted' and row.get('phase') == phase for row in log)
-            or 'power-on' not in names or 'capture-incomplete' in names or 'power-on-error' in names):
+            or 'power-on' not in names or 'power-on-error' in names):
         return False
     answers = [row.get('answer') for row in log if row['event'] == 'manager-answer']
     power_off = [row for row in log if row['event'] == 'power-off']
@@ -508,7 +510,7 @@ def failed_retirement_operation(boot, run, log):
 def refused_before_power(boot, run, log):
     return (failed_retirement_operation(boot, run, log)
             and not any(row['event'] in ('power-on', 'power-on-error', 'power-off', 'manager-answer',
-                                         'slot-boot', 'capture-incomplete')
+                                         'slot-boot', *metal_score.CAPTURE_GAPS)
                         or row['event'] == 'baseline' and row.get('power') != 'Off' for row in log))
 
 
@@ -543,8 +545,8 @@ def stopped_upgrade_slot(layout):
                 or receipts[1].get('answer') != f'test {STOPPED_UPGRADE}'
                 or receipts[2].get('action') != 'upgrade' or receipts[2].get('commit') != STOPPED_UPGRADE_COMMIT
                 or receipts[4].get('off') is not True
-                or any(row['event'] in ('slot-boot', 'slots', 'power-on-error', 'capture-incomplete', 'console-gap',
-                                       'console-gap-start', 'fatal', 'watchdog-persistent',
+                or any(row['event'] in ('slot-boot', 'slots', 'power-on-error', *metal_score.CAPTURE_GAPS,
+                                       'fatal', 'watchdog-persistent',
                                        'persistent-verification-next', 'persistent-rollback-next') for row in log)
                 or not metal_score.exact_breenfs_fence((boot / 'serial.txt').read_text().splitlines(), layout)):
             return None
@@ -573,7 +575,7 @@ def retryable_kernel_next(layout, slots, commit):
         return False
     try:
         log = events(boot)
-        if any(row['event'] in ('capture-incomplete', 'persistent-verification-next', 'persistent-rollback-next')
+        if any(row['event'] in (*metal_score.CAPTURE_GAPS, 'persistent-verification-next', 'persistent-rollback-next')
                for row in log):
             return False
         written, decided, off, closed = [row for row in log if row['event'] in
@@ -625,7 +627,7 @@ def upgrade_proof(first, second, commit):
                     or closed != [('driver', 0)] or not off or off[-1] is not True
                     or run.get('id') != boot.name or run.get('toolsCommit') != commit
                     or run.get('breenfsUpgrade') != cycle['closed'] or run.get('bootManagerAbort')
-                    or run.get('inject') or any(row['event'] == 'capture-incomplete' for row in log)):
+                    or run.get('inject') or any(row['event'] in metal_score.CAPTURE_GAPS for row in log)):
                 raise ValueError(f'upgrade boot has no successful clean shutdown record: {boot.name}')
             if boot == directory:
                 links = [row.get('verification') for row in log
@@ -706,7 +708,7 @@ def reclaim_history(returned, active, upgrades):
         closed = [row for row in log if row['event'] == 'closed']
         # An install closes before its driver links the verification child.
         if (run.get('id') != ident or not (boot / 'ended').is_file() or len(closed) != 1
-                or run.get('bootManagerAbort') or any(row['event'] == 'capture-incomplete' for row in log)):
+                or run.get('bootManagerAbort') or any(row['event'] in metal_score.CAPTURE_GAPS for row in log)):
             raise ValueError(f'incomplete rescue-slot history after return: {ident}')
         if ident == STOPPED_UPGRADE:
             if ident not in upgrade_answers and stopped_upgrade_slot(state().get('layout')):
@@ -722,7 +724,7 @@ def reclaim_history(returned, active, upgrades):
         elif run.get('payload') == metal_persist.RECLAIM_PAYLOAD:
             allowed = (failed_retirement_operation(boot, run, log) and answers == [f'test {ident}']
                        and not selections and sum(row['event'] == 'power-on' for row in log) == 1
-                       and not any(row['event'] in ('power-on-error', 'console-gap-start', 'watchdog-persistent')
+                       and not any(row['event'] in ('power-on-error', 'watchdog-persistent')
                                    for row in log))
         else:
             allowed = (answers == [f'test {ident}'] and not selections and run.get('kind') in ('boot', 'fault-test')
@@ -774,7 +776,7 @@ def record_reclaimed(boot_id, proof, previous):
             or run.get('bootManagerAbort') or run.get('commit') != proof['commit']
             or run.get('toolsCommit') != proof['toolsCommit']
             or receipts != [('manager-answer', f'test {boot_id}'), ('ext2-gpt-readback', None), ('power-off', True)]
-            or any(row['event'] in ('capture-incomplete', 'console-gap-start') for row in log)):
+            or any(row['event'] in metal_score.CAPTURE_GAPS for row in log)):
         raise ValueError('ext2 reclaim is missing firmware readback or clean power-off evidence')
     with m.locked('lease'), m.locked('disk'):
         lease = m.read_lease() or {}

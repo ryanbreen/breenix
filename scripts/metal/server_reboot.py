@@ -303,7 +303,7 @@ def run(api, args):
         boot = json.loads(read(current, 'run.json'))
         serial = read(current, 'serial.txt')
         records['consoleGaps'] = [json.loads(line) for line in read(current, 'events.jsonl').splitlines()
-                                  if json.loads(line)['event'] == 'console-gap']
+                                  if json.loads(line)['event'] in api['CAPTURE_GAPS']]
         try:
             verdict = api['score'](json.loads(read(current, 'definition/docs/suites/server.json')),
                                    json.loads(read(current, 'definition/docs/efforts/path.json')), records, serial,

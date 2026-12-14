@@ -1329,8 +1329,15 @@ class Driver:
 
     # Read-only checks before power-on.
     def preflight(self):
-        if self.args.inject in WATCHDOG_FAULTS and metal_persist.layout():
-            raise Finish(m.EXIT_CANCELLED, 'the watchdog fault would boot the writable persistent install after reset')
+        # DEV-387 permits recovery into writable CURRENT only after the BreenFS migration closes.
+        if self.args.inject in WATCHDOG_FAULTS and (layout := metal_persist.layout()):
+            try:
+                if layout['version'] != 3:
+                    raise ValueError('its CURRENT is not on the BreenFS root')
+                metal_migration.require_closed(layout)
+            except ValueError as error:
+                raise Finish(m.EXIT_CANCELLED, 'the watchdog fault would reset into the persistent install: '
+                             + str(error)) from error
         self.phase_name = 'preflight'
         self.phase('Checking the machine')
         try:
@@ -2799,9 +2806,15 @@ class Driver:
         after = serial.split('[watchdog-fault] trigger ', 1)[-1]
         before = serial.split('[watchdog-fault] trigger ', 1)[0]
         forbidden = {'power-on', 'power-off', 'power-off-observed', 'nmi', 'nmi-capture-done',
-                     'console-gap-start', 'driver-error', 'persistent-verification-error'}
+                     'driver-error', 'persistent-verification-error'}
+        if any(e.get('event') in metal_score.CAPTURE_GAPS for e in events):
+            return False
         assisted = any(e.get('event') in forbidden and trigger <= e['t'] <= at for e in events)
         ids = re.findall(r'\[init\] log boot-id=([a-f0-9-]+)', serial)
+        # The BreenFS root is mounted explicitly; the named-root line belongs to ext2 layouts.
+        layout = metal_persist.layout()
+        root = ('[fs] root mounted from the system partition' if layout and layout['version'] == 3
+                else '[storage] root partition: system ')
         return (receipt.get('boot') == self.id and receipt.get('commit') == self.args.commit
                 and receipt.get('case') == self.args.inject.removeprefix('watchdog-')
                 and receipt.get('trigger') == trigger
@@ -2811,7 +2824,7 @@ class Driver:
                 and '[watchdog] armed seconds=120 action=hard-reset' in before
                 and '[watchdog] healthy feeds=6' in before
                 and '[watchdog] previous-expired=1' in after
-                and '[storage] root partition: system ' in after
+                and root in after
                 and len(ids) >= 2 and ids[0] != ids[-1] and receipt.get('bootId') == ids[-1]
                 and not assisted and not self.gap and self.fatal_at is None)
 

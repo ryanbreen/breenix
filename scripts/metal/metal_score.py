@@ -11,6 +11,7 @@ from metal_persist import BREENFS_ROLES, check_layout
 
 # The test runner names the marker each test will print before the test runs; that promise reaches no stage.
 ANNOUNCEMENT = 'kernel::test_exec:'
+CAPTURE_GAPS = frozenset(('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'))
 # Host records whose milestone differs from their suite/category name.
 HOST_MILESTONES = {'users-operator.json': 'users/operator-login'}
 WRITE_FENCE = '[block] write fence: '
@@ -256,11 +257,11 @@ def score(directory):
             if suite == 'server' and category == 'transfer':
                 # S22: the boot driver validated the retained image build.
                 sha = run.get('build', {}).get('commit')
-                if 'console-gap' in events:
+                if events & CAPTURE_GAPS:
                     raise ValueError('transfer capture has a console gap')
             if suite == 'gt710' and (not (directory / 'ended').exists()
                     or (directory / 'exit-status').read_text().strip() != '0'
-                    or (directory / 'dirty').read_text().strip() != '0' or 'console-gap' in events):
+                    or (directory / 'dirty').read_text().strip() != '0' or events & CAPTURE_GAPS):
                 raise ValueError('GT 710 cases need a completed clean successful capture')
             if suite == 'gt710' and category.startswith('breengel-'):
                 host['resources_identity'](run, 'breengel', sha)
@@ -283,7 +284,7 @@ def score(directory):
             results[milestone] = dict(reached=total, total=total, passed=True, reason=reason)
         except (OSError, ValueError, KeyError, StopIteration, TypeError, AttributeError) as error:
             results[milestone] = dict(reached=0, total=1, passed=False, reason=str(error))
-    return {'bootShape': shape, 'milestones': results, 'captureComplete': 'console-gap' not in events}
+    return {'bootShape': shape, 'milestones': results, 'captureComplete': CAPTURE_GAPS.isdisjoint(events)}
 
 
 def tests_verdict(directory, serial):
@@ -323,7 +324,7 @@ def score_tests(directory, run, read):
         results[milestone['id']] = {'reached': len(stages) - len(missing), 'total': len(stages),
                                     'passed': not missing, 'missing': missing}
     return {'bootShape': boot_shape(run.get('disk')), 'definition': 'docs/boot-path.json',
-            'milestones': results, 'captureComplete': 'console-gap' not in events,
+            'milestones': results, 'captureComplete': CAPTURE_GAPS.isdisjoint(events),
             'testReport': {'passed': passed, 'reason': reason}}
 
 

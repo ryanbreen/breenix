@@ -12,6 +12,8 @@ def reset_storage(serial):
         raise ValueError('missing autonomous boot boundary')
     storage['clean_return'](old, fresh)
 
+CAPTURE_GAPS = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+
 CASES = (
     ('clean-preempt', 'A queued test preempts the persistent session only after a clean shutdown'),
     ('idle-return', 'An empty test queue returns to the current persistent install without a caller boot'),
@@ -54,7 +56,7 @@ def clean(receipt, sha):
     closed = preempted_at(events, receipt['queuedAt'])
     if not receipt['queuedAt'] < shutdown <= closed <= receipt['testClaimedAt'] or receipt['testClaimedAt'] <= shutdown:
         raise ValueError('test did not wait for the queued clean shutdown')
-    if any(e['event'] in ('nmi', 'driver-error', 'console-gap-start', 'reaper') for e in events):
+    if any(e['event'] in ('nmi', 'driver-error', *CAPTURE_GAPS, 'reaper') for e in events):
         raise ValueError('preemption used recovery or lost capture')
 
 
@@ -91,7 +93,7 @@ def reboot(receipt, sha):
     names = [e['event'] for e in receipt['events']]
     if 'requested-reset-observed' not in names or 'requested-reboot-ready' not in names:
         raise ValueError('reboot did not return autonomously')
-    if any(n in names for n in ('power-on', 'power-off', 'nmi', 'console-gap-start', 'driver-error')):
+    if any(n in names for n in ('power-on', 'power-off', 'nmi', *CAPTURE_GAPS, 'driver-error')):
         raise ValueError('reboot needed host recovery or lost capture')
     if not receipt['authenticated'] or not receipt['strictHostKey']:
         raise ValueError('reboot has no authenticated SSH receipt')
