@@ -208,9 +208,11 @@ python3 scripts/host-checks.py groups
 python3 scripts/host-checks.py run --group python-scripts
 ```
 
-Guest boot gates check initialization stages. Effort suites run in the guest
-as PID 1 and report individual case results over serial, with a scored
-panel on screen. To watch one case on ARM64 QEMU, use the suite launcher.
+Guest boot gates check initialization stages. Most effort suites run in the
+guest as PID 1 and report individual case results over serial, with a scored
+panel on screen. The GUI apps suite runs as a child of init, which stays
+PID 1. The server and GT 710 suites, and some filesystem and users
+categories, run from the boot host instead. To watch one case on ARM64 QEMU, use the suite launcher.
 Each ARM64 sweep also includes one strict boot of a kernel built with
 `--features boot_tests`.
 [Boot path](docs/boot-path.md) · [Suite contract](docs/suites/README.md) ·
