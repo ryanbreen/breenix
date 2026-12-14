@@ -3,63 +3,106 @@
 Breenix is a POSIX-oriented operating system with a kernel written in Rust. It
 runs on ARM64 in QEMU, Parallels Desktop, and VMware Fusion, and on x86-64 only
 on bare metal. It has a clean-room C library, a port of the Rust standard
-library, the Breenish shell, and POSIX utilities.
+library, the Breenish shell (`bsh`), POSIX utilities, users and permissions,
+an SSH server, and a native C toolchain.
+[Shell guide](docs/user-guide/bsh-shell-guide.md) · [Users design](docs/users/design.md) ·
+[x86 execution policy](docs/x86-execution-policy.md)
 
 BreenFS is Breenix's copy-on-write B-tree filesystem. It supports atomic commits,
-data and metadata checksums, and snapshots. The desktop uses BreenGL for 2D
-graphics and `bwm` to compose windows and route input. Apps include the
-`bterm` terminal, the `blauncher` app launcher, and the Gus Kit drawing app.
-[BreenFS format](docs/fs/breenfs-format.md) · [BreenGL](docs/gui/breengel.md) ·
-[Window manager](docs/gui/bwm.md)
+data and metadata checksums with scrub, snapshots, and writable clones. QEMU
+boots can use it as the root filesystem, and on the x86-64 server `/` and
+`/home` are BreenFS. Power-cut tests cut a writer mid-commit, check the stopped
+disk against the records the writer acknowledged, and boot recovery on the same disk.
+[BreenFS design](docs/fs/breenfs-design.md) · [BreenFS format](docs/fs/breenfs-format.md) ·
+[Power-cut writer](docs/suites/README.md#filesystem-power-cut-writer)
+
+The desktop uses BreenGL for 2D graphics and `bwm` to compose windows and route
+input. Apps include the `bterm` terminal, the `blauncher` app launcher, and the
+Gus Kit drawing app.
+[BreenGL](docs/gui/breengel.md) · [Window manager](docs/gui/bwm.md)
 
 ## Progress
 
-As of November 23, 2026, the project tracking board shows E0–E24 complete on
-both architectures. E25 is in progress. Counts are completed milestones over
-total milestones on each board tab.
-
-| Effort | ARM64 | x86-64 bare metal |
-| --- | ---: | ---: |
-| E0 Kernel bring-up | 6/6 | 6/6 |
-| E1 Files & I/O | 11/11 | 11/11 |
-| E2 Directories & links | 10/10 | 10/10 |
-| E3 Processes | 9/9 | 9/9 |
-| E4 Signals | 10/10 | 10/10 |
-| E5 Time & timers | 5/5 | 5/5 |
-| E6 Memory | 6/6 | 6/6 |
-| E7 Threads | 8/8 | 8/8 |
-| E8 IPC | 6/6 | 6/6 |
-| E9 Terminals & job control | 6/6 | 6/6 |
-| E10 Networking & sockets | 8/8 | 8/8 |
-| E11 C library | 8/8 | 8/8 |
-| E12 Rust std | 6/6 | 6/6 |
-| E13 Shell & POSIX utilities | 5/5 | 5/5 |
-| E14 Developer SDK | 5/5 | 5/5 |
-| E15 Users and permissions | 6/6 | 6/6 |
-| E16 Unattended server | 7/7 | 8/8 |
-| E17 Screen console & virtual terminals | 6/6 | 6/6 |
-| E18 GPU driver bring-up | 5/5 | 5/5 |
-| E19 GPU rendering | 9/9 | 7/7 (GT 710) |
-| E20 BreenGL graphics library | 14/14 | 4/4 |
-| E21 Window manager | 13/13 | 13/13 |
-| E22 UI test framework | 10/10 | 10/10 |
-| E23 GUI applications | 11/11 | 11/11 |
-| E24 Copy-on-write filesystem | 11/11 | 11/11 |
-| E25 Building on the box | 8/12 in progress | 8/12 in progress |
-
-On the ARM tab, E0–E14 and E17–E20 cover ARM64 QEMU, Parallels, and VMware.
-E15, E16, and E21–E24 cover ARM64 QEMU only. The separate x86 bare-metal
-bring-up track is complete. It shows bring-up 4/4, userspace 5/5,
-networking 9/9, storage 3/3, and local console 4/4.
+The effort path defines 25 efforts, each with an outcome and milestones. A
+milestone has one measure: boot-path stages (13 milestones), suite categories
+that must pass (188), or POSIX system interfaces that must each be backed by a
+dispatched syscall (10, one per POSIX-area effort from Files & I/O through
+Networking). Kernel bring-up's seventh milestone is a retained x86 hardware
+profile, outside main-path scoring. The plan lists ARM64 QEMU, Parallels, and VMware as targets for 25 of 25
+efforts. The window
+manager, UI test framework, and GUI applications are also measured on x86-64
+bare metal. For the unattended server, users and permissions, copy-on-write
+filesystem, and building on the box, x86-64 bare metal leads and the ARM64
+targets catch up. Milestone state is scored from boot evidence by tooling
+outside this repository, so this table lists milestones, not completion.
 [Effort definitions and measurement](docs/efforts/README.md) ·
-[Main effort plan](docs/efforts/path.json) · [Bare-metal plan](docs/efforts/metal.json)
+[Main effort plan](docs/efforts/path.json)
 
-E25 is a C toolchain written in Rust that is built for and runs on Breenix.
-It includes `bcc` (C compiler), `bas` (assembler), `bld` (static linker),
-`bar` (archiver), `bnm` (symbol listing), `bmake` (build tool), and `brt`
-(compiler runtime). Recent changes added native builds of small C projects
-on both architectures; C11 coverage (25.9) passed on both architectures.
-[Toolchain workspace](toolchain/Cargo.toml) · [C11 coverage](toolchain/docs/c11-coverage.md)
+| Effort | Milestones | Also on x86-64 bare metal |
+| --- | ---: | --- |
+| Kernel bring-up | 7 | |
+| Files & I/O | 11 | |
+| Directories & links | 10 | |
+| Processes | 9 | |
+| Signals | 10 | |
+| Time & timers | 5 | |
+| Memory | 6 | |
+| Threads | 8 | |
+| IPC | 6 | |
+| Terminals & job control | 6 | |
+| Networking & sockets | 8 | |
+| C library | 8 | |
+| Rust std | 6 | |
+| Shell & POSIX utilities | 5 | |
+| Developer SDK | 5 | |
+| GPU rendering | 9 | |
+| Screen console & virtual terminals | 6 | |
+| BreenGL graphics library | 14 | |
+| Window manager | 13 | Yes |
+| UI test framework | 9 | Yes |
+| GUI applications | 11 | Yes |
+| Unattended server | 9 | Yes, leads |
+| Users and permissions | 6 | Yes, leads |
+| Copy-on-write filesystem | 13 | Yes, leads |
+| Building on the box | 12 | Yes, leads |
+
+The separate x86-64 bare-metal path has six efforts: bring-up (4 milestones),
+userspace (5), networking (9), storage (3), local console (4), and GT 710
+graphics bring-up (28).
+[Bare-metal plan](docs/efforts/metal.json)
+
+The latest full-suite runs recorded in the repository are from December 10,
+2026. On ARM64 QEMU, the first run at `d977ae6ba` passed 3,033 of 3,035 cases.
+After fixes to two cases, re-runs of the two affected suites brought the result
+to 19 of 19 suites and 3,035 of 3,035 cases. On the R240, the run at
+`bcd1b57d9` passed 2,860 of 2,865 cases in 18 suites. Later boots passed each
+of the five failed cases, and the breengel suite's memory reading was still
+over its allowance.
+[ARM64 run](docs/plans/arm64-regression-20261210.md) ·
+[R240 run](docs/plans/r240-regression-20261210.md)
+
+The building-on-the-box effort is a C toolchain written in Rust that is built
+for and runs on Breenix. `bcc` is a C compiler with x86-64 and AArch64 code
+generation. `bas` assembles x86-64 and AArch64 ELF64 objects, `bld` links
+static and relocatable ELF64 files, `bar` writes deterministic archives, `bnm`
+lists symbols, `bmake` is a POSIX make, and `brt` is the compiler runtime
+(atomic libcalls and binary128 arithmetic). Breenix also runs hosted builds of
+`rustc`, Cargo, and LLVM, which rebuild these tools on the box. The C11 cases
+passed on both architectures on November 23, 2026.
+[Toolchain workspace](toolchain/Cargo.toml) · [Toolchain suite](docs/suites/toolchain.json) ·
+[Self-host suite](docs/suites/self-host.json) · [C11 coverage](toolchain/docs/c11-coverage.md)
+
+### Performance against Linux
+
+The ARM64 QEMU rig runs the same benchmarks on Breenix and on a stock Linux in
+the same VM shape, with BreenFS on Breenix and ext4 on Linux. Its headline is
+the geometric mean of per-row Breenix-to-Linux ratios over the OS table's
+process, memory, disk, and network rows, oriented so that above 1, Breenix is
+slower. Headline j, on main
+`027197b56` on December 10, 2026, was 0.898 with a 95% bootstrap interval of
+[0.830, 0.924] over 13 rows.
+[Rig method](userland/bbench/RIG.md) · [Headline j](docs/plans/headline-j-20261210.md) ·
+[Geomean script](userland/bbench/geomean.py)
 
 ## Build and boot ARM64
 
@@ -89,7 +132,8 @@ resolve to this checkout's `libs/libc`.
 ### QEMU
 
 Build the production kernel and userspace image without starting a VM, then
-boot those artifacts to the serial shell.
+boot those artifacts to the serial shell. Add `--root-fs breenfs` to boot with
+a BreenFS root instead of ext2.
 
 ```sh
 scripts/boot-interactive.sh --mode shell --build-only
@@ -123,29 +167,63 @@ rustup target add aarch64-unknown-uefi
 
 The x86-64 target is a Dell PowerEdge R240 with a GeForce GT 710 GPU. The
 `metal-run` boot loop stages the kernel and boot image for UEFI HTTP boot,
-captures serial output, and powers the machine off when the run ends. The
-project uses this machine for build and test runs.
-[Bare-metal boot loop](docs/metal/README.md) · [GT 710](docs/metal/gt710.md) ·
-[x86 execution policy](docs/x86-execution-policy.md)
+captures serial output, and powers the machine off when the run ends. A test
+boot rewrites only the disk's test root partition.
+[Bare-metal boot loop](docs/metal/README.md)
+
+The disk also holds a persistent install. A Breenix boot manager on the EFI
+system partition asks the boot host whether a test boot is pending, then either
+starts the test path or boots the current or previous kernel slot. A kernel-only
+flash replaces the kernel slot and keeps the system root. A paired upgrade
+deploys a kernel slot together with a writable BreenFS clone of the running
+system, commits or rolls back the two together, and keeps `/home` and shared
+state such as `/etc` and `/root` outside the generation. The install moved
+from ext2 to BreenFS through a migration that compares manifests of both copies
+before cutover. Under ruling S27, persistent sessions, installs, and the resting state run only
+when the operator asks for one, and the machine stays off between test boots.
+[Boot manager and persistent install](docs/metal/README.md#boot-manager-and-persistent-install) ·
+[Paired generations](docs/metal/paired-generations.md)
+
+The unattended server suite runs from the boot host against a persistent
+session: SSH by keys only, supervised services and logs, time
+synchronization, clean reboot, watchdog recovery, the resting state that a
+queued test boot preempts, and remote upgrades with rollback. The kernel's
+own GT 710 driver covers display modes, command channels, copy-engine
+transfers, and graphics contexts. The shared GPU suite runs on the R240 when
+selected by name (`--suite gpu`), but the native backend is not yet admitted
+for it, so an aggregate suite run leaves it out until the backend's milestone 8.7.
+[Server categories](docs/suites/README.md#server-host-driven-persistent-categories) ·
+[GT 710](docs/metal/gt710.md)
 
 ## Tests
 
-Host checks cover Rust and Python code, including image tooling, suite
-manifests, and verdict processing. The host test guide lists prerequisites
-and commands for the root integration tests and standalone host test crates.
-[Host tests](docs/host-tests.md)
+Host checks cover Rust, Python, Swift, and kernel build profiles, including
+image tooling, suite manifests, and verdict processing. `scripts/host-checks.py`
+lists and runs them by group. The host test guide lists prerequisites and the
+inputs to stage before a full run.
+[Host tests](docs/host-tests.md) · [Host check runner](scripts/host-checks.py)
 
 ```sh
-python3 tests/suite_verdict_test.py
+python3 scripts/host-checks.py groups
+python3 scripts/host-checks.py run --group python-scripts
 ```
 
-Guest boot gates check initialization stages. Effort suites run in the guest
-as PID 1 and report individual case results over serial, with a scored
-panel on screen. To watch one case on ARM64 QEMU, use the suite launcher.
-[Boot path](docs/boot-path.md) · [Suite contract](docs/suites/README.md)
+Guest boot gates check initialization stages. Most effort suites run in the
+guest as PID 1 and report individual case results over serial, with a scored
+panel on screen. The GUI apps suite runs as a child of init, which stays
+PID 1. The server and GT 710 suites, and some filesystem and users
+categories, run from the boot host instead. To watch one case on ARM64 QEMU, use the suite launcher.
+Each ARM64 sweep also includes one strict boot of a kernel built with
+`--features boot_tests`.
+[Boot path](docs/boot-path.md) · [Suite contract](docs/suites/README.md) ·
+[ARM64 sweep checks](docs/suites/README.md#required-arm64-sweep-checks)
 
 ```sh
 scripts/boot-interactive.sh --mode suite --suite smoke --case process/getpid
+# The suite launcher builds the normal kernel; the strict gate needs boot_tests.
+cargo build --release --features boot_tests --target aarch64-breenix-kernel.json \
+    -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64
+docker/qemu/run-aarch64-boot-test-strict.sh 1
 ```
 
 ## Developer SDK
@@ -163,10 +241,11 @@ an ext2 image. An application can build outside the Breenix source tree.
 | `kernel/` | ARM64 and x86-64 kernel, drivers, and filesystem code |
 | `libs/` | Syscall wrappers, C library, graphics, and UI libraries |
 | `userspace/` | Shell, utilities, desktop apps, and guest suites |
+| `userland/` | Rust std programs, including the SSH server and the `bbench` benchmarks |
 | `toolchain/` | Native C toolchain and its test corpus |
 | `sdk/` | SDK builder, drivers, templates, and tests |
 | `parallels-loader/` | ARM64 UEFI loader for Parallels and VMware |
-| `scripts/`, `xtask/` | Build, image, boot, and test tooling |
+| `scripts/`, `xtask/`, `docker/` | Build, image, boot, and test tooling |
 | `tests/`, `tools/` | Host tests, run inspector, and other development tools |
 | `docs/` | Boot contracts, effort plans, suite manifests, and subsystem guides |
 
