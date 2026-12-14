@@ -630,6 +630,26 @@ impl SlabCache {
         pages
     }
 
+    /// Grow the cache until it holds `count` empty slabs, if its lock is free
+    /// now. Each slab's descriptor and page are taken as `grow` takes them
+    /// with `wait` false, so no lock is waited for (6.6), and the first one
+    /// that cannot be had ends the growth. Returns the empty slabs the cache
+    /// is still short of.
+    pub fn hold_empty<B: Backing>(&self, count: usize, backing: &B, descriptors: &SlabCache) -> usize {
+        let Some(mut lists) = self.lists.try_lock() else {
+            return count.saturating_sub(self.empty.load(Ordering::Relaxed));
+        };
+        while lists.empty.len < count {
+            let Ok(slab) = self.grow(false, backing, descriptors) else { break };
+            // SAFETY: a new slab is on no list and has handed out no object
+            // (`format` sets its in-use count to `reserved`), so it is empty;
+            // the lock guards the list.
+            unsafe { lists.empty.link(slab, EMPTY) };
+            self.empty.fetch_add(1, Ordering::Relaxed);
+        }
+        count.saturating_sub(lists.empty.len)
+    }
+
     /// The descriptor cache's slabs holding a descriptor, past
     /// ceil(descriptors / room): what `pack` would give back. 0 for a cache
     /// whose slabs hold no descriptor of their own.
