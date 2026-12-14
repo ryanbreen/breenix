@@ -451,7 +451,7 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertIn('manager-slot', d.seen)
         self.assertEqual(metal_persist.read_disk()['slots'], dict(current=pending, previous=current))
 
-    def test_automated_boot_stages_only_test_root_and_refuses_live_watchdog_recovery(self):
+    def test_automated_boot_stages_only_test_root_and_lets_watchdog_recovery_reach_current(self):
         d = self.driver
         layout = persistent_disk_records()[3]['layout']
         metal_persist.update_disk(layout=layout)
@@ -468,11 +468,16 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertEqual((magic, action, size, partition), (metal_disk.MAGIC_2, 1, 4096, uuid.UUID(test_root).bytes_le))
         self.assertEqual(facts['partition'], test_root)
         self.assertEqual(set(files), {'suite-disk.cfg', 'suite-root.img'})
-        d.args.inject = 'watchdog-feeder-hang'
-        with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks:
-            with self.assertRaisesRegex(boot.Finish, 'watchdog.*persistent'):
-                d.preflight()
-            checks.assert_not_called()
+        # DEV-385(3)(iii): the fault kernel still stages only the test root (above). Its recovery
+        # boots writable CURRENT, as panic-reset's next session does, so the persistent layout
+        # no longer refuses it before the machine checks.
+        for fault in boot.WATCHDOG_FAULTS:
+            with self.subTest(fault=fault):
+                d.args.inject = fault
+                with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks, \
+                     patch.object(m, 'failed_checks', return_value=[]):
+                    d.preflight()
+                    checks.assert_called_once()
 
     def test_install_and_slot_intents_use_the_recorded_layout(self):
         d = self.driver
