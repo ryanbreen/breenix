@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -874,8 +874,9 @@ class WatchdogRecovery(existing.StateTest):
     def test_completed_fault_waits_for_its_lease_release(self):
         boot = self.driver.id
         trigger = 100.123456
-        receipt = dict(self.receipt, sshAt=200, trigger=trigger)
+        receipt = dict(self.receipt, sshAt=200, trigger=trigger, cleanShutdown=True)
         saved = False
+        power = Mock()
         leases = []
         def remote(*args, **kwargs):
             nonlocal saved
@@ -883,6 +884,8 @@ class WatchdogRecovery(existing.StateTest):
                 saved = True
                 self.assertEqual(json.loads(kwargs['input']), receipt)
                 return SimpleNamespace(returncode=0)
+            if not power.called:
+                return SimpleNamespace(returncode=0, stdout=json.dumps(dict(id=boot)))
             leases.append(1)
             return SimpleNamespace(returncode=0 if len(leases) == 1 else 1,
                                    stdout=json.dumps(dict(id=boot)))
@@ -890,17 +893,67 @@ class WatchdogRecovery(existing.StateTest):
         target = host['Watchdog'](probe, None, remote, None, None, 'baseline', self.sha, 'fixture')
         target.stopped = True
         def read(_, name):
-            return {'events.jsonl': json.dumps(dict(event='watchdog-trigger', t=round(trigger, 3), trigger=trigger)),
+            events = [dict(event='watchdog-trigger', t=round(trigger, 3), trigger=trigger)]
+            if power.called:
+                events.append(dict(event='requested-shutdown', action='poweroff'))
+            return {'events.jsonl': '\n'.join(map(json.dumps, events)),
                     'serial.txt': '[watchdog] previous-expired=1',
                     'run.json': json.dumps(dict(watchdogRecoveredCommit=self.sha)),
-                    'ended': 'done' if saved else '',
+                    'ended': 'done' if saved and power.called else '',
+                    'exit-status': '0',
                     'watchdog-verdict.json': json.dumps(dict(passed=True, boot=boot, commit=self.sha, receipt=receipt))}[name]
         target.read = read
         launch = lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(dict(id=boot)))
-        with patch.dict(target.run_case.__globals__, command=launch), \
+        with patch.dict(target.run_case.__globals__, command=launch, PowerRequest=power), \
              patch.object(host['time'], 'time', return_value=200), patch.object(host['time'], 'sleep'):
             target.run_case('feeder-hang')
+            power.assert_called_once_with(probe, 'poweroff')
         self.assertEqual(len(leases), 2)
+
+    def test_failed_recovery_allows_clean_shutdown_before_forcing_power_off(self):
+        d, m = self.driver, existing.m
+        d.event('watchdog-trigger', trigger=100)
+        # SSH answers with the old identity. Recovery fails, but the guest can still accept poweroff.
+        probe = Mock()
+        probe.ssh.return_value = SimpleNamespace(returncode=0, stdout='1-2-3')
+        def remote(command, path, **kwargs):
+            if command == 'tee':
+                m.write_text(d.dir / 'watchdog-ssh.json', kwargs['input'])
+                d.check_deadlines()
+            lease = {} if (d.dir / 'ended').exists() else dict(id=d.id)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(lease))
+        target = host['Watchdog'](probe, None, remote, None, None, 'baseline', self.sha, 'fixture')
+        target.stopped = True
+        target.read = lambda _, name: (d.dir / name).read_text() if (d.dir / name).exists() else ''
+        launch = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(dict(id=d.id))))
+        def failed_shutdown(probe, action):
+            self.assertEqual(action, 'poweroff')
+            self.assertFalse(m.read_json(d.dir / 'watchdog-verdict.json')['passed'])
+            reset.assert_not_called()
+            with patch.object(m, 'now', return_value=571), \
+                 self.assertRaisesRegex(existing.boot.Finish, 'clean shutdown deadline'):
+                d.check_deadlines()
+            self.assertTrue(d.power_off(False))
+            m.write_text(d.dir / 'ended', 'done')
+            return Mock()
+        with patch.dict(target.run_case.__globals__, command=launch, PowerRequest=failed_shutdown), \
+             patch.object(host['time'], 'time', return_value=450), patch.object(m, 'now', return_value=451), \
+             patch.object(m, 'rf') as reset, patch.object(m, 'power_state', side_effect=['On', 'Off']), \
+             self.assertRaisesRegex(ValueError, 'watchdog recovery evidence failed'):
+            target.run_case('feeder-hang')
+        reset.assert_called_once()
+        self.assertEqual(reset.call_args.args[2], {'ResetType': 'ForceOff'})
+        events = [json.loads(line) for line in (d.dir / 'events.jsonl').read_text().splitlines()]
+        self.assertIn('watchdog-shutdown-failed', [e['event'] for e in events])
+
+    def test_missing_ssh_fails_at_deadline_but_leaves_time_for_shutdown(self):
+        d, m = self.driver, existing.m
+        with patch.object(m, 'now', return_value=701):
+            d.check_deadlines()
+        self.assertFalse(m.read_json(d.dir / 'watchdog-verdict.json')['passed'])
+        with patch.object(m, 'now', return_value=731), self.assertRaisesRegex(
+                existing.boot.Finish, 'clean shutdown deadline'):
+            d.check_deadlines()
 
     def test_late_watchdog_evidence_is_reannounced_to_the_importer(self):
         directory = self.driver.dir

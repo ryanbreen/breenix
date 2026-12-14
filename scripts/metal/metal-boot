@@ -2859,15 +2859,18 @@ class Driver:
                 if m.read_json(self.dir / 'watchdog-verdict.json', {}) != verdict:
                     m.write_json(self.dir / 'watchdog-verdict.json', verdict)
                     self.event('watchdog-verdict', passed=passed)
-                if passed and receipt.get('cleanShutdown'):
-                    if m.now() - receipt['sshAt'] > 120:
+                if receipt.get('cleanShutdown'):
+                    if m.now() > min(receipt['sshAt'] + 120, self.watchdog_trigger + 630):
                         raise Finish(m.EXIT_SHORT, 'watchdog clean shutdown deadline passed')
                     return
                 raise Finish(m.EXIT_DONE if passed else m.EXIT_SHORT, 'watchdog recovery observation complete')
             if m.now() - self.watchdog_trigger > 600:
-                m.write_json(self.dir / 'watchdog-verdict.json', dict(passed=False, commit=self.args.commit,
-                    boot=self.id, reason='no unaided SSH within 600 seconds'))
-                raise Finish(m.EXIT_SHORT, 'watchdog recovery deadline passed')
+                # Score at 600 s. Reserve 30 s for shutdown and 30 s for power-off before the lease ceiling.
+                if not (self.dir / 'watchdog-verdict.json').exists():
+                    m.write_json(self.dir / 'watchdog-verdict.json', dict(passed=False, commit=self.args.commit,
+                        boot=self.id, reason='no unaided SSH within 600 seconds'))
+                if m.now() - self.watchdog_trigger > 630:
+                    raise Finish(m.EXIT_SHORT, 'watchdog clean shutdown deadline passed without SSH recovery')
             return
         if persistent(self.args):
             return self.persistent_deadlines()
@@ -3062,6 +3065,8 @@ class Driver:
             m.quarantine_lease(self.id, 'driver power-off failed (injected)')
             return False
         started = m.now()
+        if self.watchdog_trigger is not None and self.shutdown_action != 'poweroff':
+            self.event('watchdog-shutdown-failed', fallback='ForceOff', reason='no authenticated clean power-off')
         off = m.force_off_and_wait(immediate=True) if immediate else m.force_off_and_wait()
         self.event('power-off', off=off, seconds=round(m.now() - started, 1))
         if off:
