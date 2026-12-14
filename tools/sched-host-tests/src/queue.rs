@@ -374,6 +374,10 @@ fn fixture(run: impl FnOnce()) {
         ..Scheduler::default()
     });
     assert!(RQ_LOCKS.iter().all(|lock| !lock.is_locked()));
+    // A test can change the simulated CPU while a queue guard is live.
+    for held in &SCHEDULER_HELD {
+        held.store(0, Ordering::Relaxed);
+    }
     for owed in &DISPATCH_OWED {
         owed.store(false, Ordering::SeqCst);
     }
@@ -556,10 +560,6 @@ fn pivot_token_releases_acquired_queue_even_if_cpu_identity_changes() {
         assert!(!RQ_LOCKS[1].is_locked());
         assert!(RQ_LOCKS[2].is_locked());
         drop(unrelated);
-        // Reconstructing a token in the fallback releases the same lock. The
-        // fixture switched its observation between acquisition and Drop.
-        SCHEDULER_HELD[1].store(0, Ordering::Relaxed);
-        SCHEDULER_HELD[2].store(0, Ordering::Relaxed);
     });
 }
 

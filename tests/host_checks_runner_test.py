@@ -73,6 +73,22 @@ class PythonKindTests(unittest.TestCase):
         stack = hc.python_check(ROOT, "python-tests", ROOT / "tests/arm64_breenfs_boot_stack_test.py")
         self.assertEqual(stack.lock, "cargo:kernel-arm64")
 
+    def test_python_checks_share_their_cargo_target_lock(self):
+        for crate, names in {
+            "tools/vfs-host-tests": ("breenfs_unmount_host", "persistent_namespace_host"),
+            "tools/ext2-host-tests": ("ext2_mount_data_io_test", "ext2_create_io_test"),
+            "tools/gpu-host-tests": ("gpu_native_fence_test", "gt710_bar_flush_test"),
+            "tools/ui-host-tests": ("ui_capture_test", "guskit_layout_test"),
+            "tools/breenfs": ("metal_persistent_test", "suite_verdict_test"),
+            "root": ("console_reply_lock_test",),
+        }.items():
+            for name in names:
+                with self.subTest(name=name):
+                    check = hc.python_check(ROOT, "python-tests", ROOT / "tests" / f"{name}.py")
+                    self.assertIn(f"cargo:{crate}", check.locks)
+        frames = hc.python_check(ROOT, "python-tests", ROOT / "tests/ui_stored_frames_test.py")
+        self.assertCountEqual(frames.locks, ["cargo:tools/ui-host-tests", "cargo:tools/gfx-refgen"])
+
     def test_timed_port_checks_run_exclusively(self):
         for name in ("boot_interactive_qmp_test.py", "cxx_runtime_test.py"):
             with self.subTest(name=name):

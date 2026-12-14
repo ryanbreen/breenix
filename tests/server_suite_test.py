@@ -30,7 +30,10 @@ class PersistentSuite(unittest.TestCase):
         run = dict(bootedCommit=sha, toolsCommit=sha, mode='persistent', evidenceEligible=True)
         events = [dict(event='requested-reset-observed'), dict(event='requested-reboot-ready')]
         receipt = dict(beforeRun=run, afterRun=run, beforeId='a', afterId='b', entry='current',
-                       events=events, authenticated=True, strictHostKey=True)
+                       events=events, authenticated=True, strictHostKey=True,
+                       resetSerial='[shutdown] home clean read-only\n[shutdown] root clean read-only\n'
+                                   'UEFI bootloader started\n[storage] root prior state=clean\n'
+                                   '[storage] home prior state=clean\n')
         reboot(receipt, sha)
         args = SimpleNamespace(target='metal', boot='fixture')
         with patch.dict(host['score_transfer_run'].__globals__, MetalTarget=unittest.mock.Mock()) as api:
