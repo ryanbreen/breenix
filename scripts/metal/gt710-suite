@@ -4716,17 +4716,25 @@ def alpha_runtime_identity(capture, head):
     return capture, changed
 
 
-def alpha_capture_proof(directory, sha, pr, category='alpha'):
-    """Bind the step's two completed captures to the observed open PR head (G13)."""
-    if pr.get('state') != 'OPEN' or pr.get('headRefOid') != sha:
-        raise ValueError('alpha acceptance requires the current open PR head')
+def alpha_capture_proof(directory, sha, head, category='alpha'):
+    """Bind both completed captures to the observed PR or main head (G13)."""
+    main = head.get('ref') == 'origin/main'
+    if main:
+        if head.get('oid') != sha or category not in ('presentation', 'performance'):
+            raise ValueError('presentation and performance require the current origin/main head')
+        target = {'main': {}}
+    else:
+        if head.get('state') != 'OPEN' or head.get('headRefOid') != sha or not head.get('headRefName'):
+            raise ValueError('alpha acceptance requires the current open PR head')
+        target = {'branch': {'name': head['headRefName']}}
     capture_sha, changed = alpha_capture_identity(directory, sha)
     producer = resources_capture(directory, capture_sha)
     gpu = resources_suite(producer['gpu']['serial'], producer['gpu']['boot'], STEP_SELECTIONS[category])
     console_ms = resources_console(producer['console']['serial'], producer['console']['boot'],
                                    producer['console']['events'])
-    proof = dict(head=sha, captureCommit=capture_sha, retainedRuntimeDiff=changed, pr=pr, boots=[], consoleHandoffToDoneMS=console_ms,
+    proof = dict(head=sha, captureCommit=capture_sha, retainedRuntimeDiff=changed, boots=[], consoleHandoffToDoneMS=console_ms,
                  gpuElapsedMS=gpu['elapsed_ms'])
+    proof['main' if main else 'pr'] = head
     proof['hostOnlyDiff'] = [name for name in changed if name.startswith(('scripts/', 'tests/'))]
     selected = json.loads((Path(__file__).resolve().parents[2] / 'docs/gui' / STEP_SELECTIONS[category]).read_text())['cases']
     if category == 'isolation':
@@ -4740,8 +4748,8 @@ def alpha_capture_proof(directory, sha, pr, category='alpha'):
                              total=len(selected))
     for suite, capture in producer.items():
         boot, serial, events = capture['boot'], capture['serial'], capture['events']
-        if boot.get('target', {}).get('branch', {}).get('name') != pr.get('headRefName'):
-            raise ValueError('alpha capture branch differs from PR head branch')
+        if boot.get('target') != target:
+            raise ValueError('capture target differs from the scored head target')
         status = capture['exit_status']
         done = one(r'^SUITE ' + suite + r' DONE passed=(\d+) failed=(\d+) skipped=(\d+) total=(\d+)$',
                    serial, 'alpha ' + suite + ' DONE')
@@ -4774,11 +4782,11 @@ def alpha_capture_proof(directory, sha, pr, category='alpha'):
     return proof
 
 
-def alpha_acceptance(directory, sha, pr, category='alpha'):
+def alpha_acceptance(directory, sha, head, category='alpha'):
     """Score existing hardware cases and this step against the same pair of captures."""
     step_categories = ('resources', 'alpha', 'shapes', 'isolation', 'presentation', 'performance') if category == 'performance' else ('resources', 'alpha', 'shapes', 'isolation', 'presentation') if category == 'presentation' else ('resources', 'alpha', 'shapes', 'isolation') if category == 'isolation' else (('resources', 'alpha', 'shapes') if category == 'shapes' else ('resources', 'alpha'))
     presentation = category in ('presentation', 'performance')
-    proof = alpha_capture_proof(directory, sha, pr, category)
+    proof = alpha_capture_proof(directory, sha, head, category)
     capture_sha = proof['captureCommit']
     producer = resources_capture(directory, capture_sha)
     root = Path(__file__).resolve().parents[2]
@@ -4894,10 +4902,14 @@ def main():
     parser.add_argument('--performance', action='store_true', help='score PR 8.7 full GPU suite')
     parser.add_argument('--presentation', action='store_true', help='score PR 8.6 with retained production captures and a final-head panic companion')
     parser.add_argument('--alpha', action='store_true', help='score PR 8.3 alpha/suite and the unchanged PR 8.2 resources rows from the same captures')
-    parser.add_argument('--acceptance-directory', type=Path, help='score a locally retained console capture and its resources-producer at the current PR head')
-    parser.add_argument('--pr', type=int, help='open PR whose live head must match --sha for local alpha acceptance')
+    parser.add_argument('--acceptance-directory', type=Path, help='score a locally retained console capture and its resources-producer at the current head')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--pr', type=int, help='open PR whose live head must match --sha for local acceptance')
+    source.add_argument('--main', action='store_true', help='bind presentation or performance acceptance to live origin/main')
     parser.add_argument('--core-boot', help='completed --gt710-category core diagnostic boot for row/dispatch')
     args = parser.parse_args()
+    if args.main and not (args.acceptance_directory and (args.presentation or args.performance)):
+        parser.error('--main requires --acceptance-directory and --presentation or --performance')
     if args.scorer_head is not None:
         import subprocess
         root = Path(__file__).resolve().parents[2]
@@ -4942,19 +4954,27 @@ def main():
     if args.acceptance_directory:
         import subprocess
         root = Path(__file__).resolve().parents[2]
-        if not (args.alpha or args.shapes or args.isolation or args.presentation or args.performance) or not args.pr or not re.fullmatch('[a-f0-9]{40}', args.sha or ''):
-            parser.error('--acceptance-directory requires --alpha, --shapes, --isolation or --presentation, --pr and --sha')
+        if (not (args.alpha or args.shapes or args.isolation or args.presentation or args.performance)
+                or not (args.pr or args.main) or not re.fullmatch('[a-f0-9]{40}', args.sha or '')):
+            parser.error('--acceptance-directory requires a scoring step, --pr or --main, and --sha')
         if (subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() != args.sha
                 or subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=root, text=True).strip()):
             raise ValueError('alpha scorer must run from the clean requested head')
-        def current_pr():
+        def current_head():
+            if args.main:
+                # A local tracking ref can lag the remote even in a clean checkout.
+                remote = subprocess.check_output(['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main'],
+                                                 cwd=root, text=True)
+                if remote.splitlines() != [args.sha + '\trefs/heads/main']:
+                    raise ValueError('live origin/main differs from --sha')
+                return dict(ref='origin/main', oid=args.sha)
             return json.loads(subprocess.check_output(['gh', 'pr', 'view', str(args.pr), '--json',
                 'number,state,headRefOid,headRefName,url'], cwd=root, text=True))
         proof = dict(head=args.sha, passed=False)
         try:
-            pr = current_pr()
-            proof = alpha_acceptance(args.acceptance_directory, args.sha, pr, 'performance' if args.performance else 'presentation' if args.presentation else 'isolation' if args.isolation else 'shapes' if args.shapes else 'alpha')
-            if current_pr() != pr:
+            head = current_head()
+            proof = alpha_acceptance(args.acceptance_directory, args.sha, head, 'performance' if args.performance else 'presentation' if args.presentation else 'isolation' if args.isolation else 'shapes' if args.shapes else 'alpha')
+            if current_head() != head:
                 raise ValueError('PR head or state changed during acceptance scoring')
             for boot in proof['boots']:
                 print(f'{boot["suite"]} boot={boot["id"]} capture={boot["commit"]} '
@@ -4966,7 +4986,8 @@ def main():
             for check in proof['checks']:
                 print(f'scorer {check["suite"]}/{check["category"]} '
                       f'PASS {check["count"]}/{check["count"]}: {check["reason"]}')
-            print(f'PR #{pr["number"]} current head={pr["headRefOid"]}; '
+            label = 'origin/main' if args.main else f'PR #{head["number"]}'
+            print(f'{label} current head={args.sha}; '
                   f'console handoff-to-done={proof["consoleHandoffToDoneMS"]} ms; '
                   f'GPU elapsed={proof["gpuElapsedMS"]} ms; selected={proof["selected"]}; '
                   f'GT710 checks={sum(c["count"] for c in proof["checks"])} PASS')

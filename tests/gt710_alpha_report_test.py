@@ -1,5 +1,7 @@
 """PR 8.3 selection and retained-capture scorer refusal checks."""
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -75,6 +77,52 @@ def retained_capture(directory):
 
 
 class AlphaReport(unittest.TestCase):
+    def test_main_acceptance_binds_both_boot_targets_and_rechecks_live_ref(self):
+        from gt710_performance_report_test import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'commit').write_text(SHA)
+            producer = {}
+            for suite, path in [('console', directory), ('gpu', directory / 'resources-producer')]:
+                path.mkdir(exist_ok=True)
+                serial = fixture() if suite == 'gpu' else transcript('console')
+                lifecycle = events() + [dict(event='decided', status=0), dict(event='power-off', off=True),
+                    dict(event='suite-verdict', status=0), dict(event='closed', endedBy='driver', status=0)]
+                (path / 'serial.txt').write_text(serial)
+                (path / 'events.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in lifecycle))
+                (path / 'gt710-pixels.rle').write_bytes(b'pixels')
+                producer[suite] = dict(boot=dict(boot(suite), target={'main': {}}),
+                                       serial=serial, events=lifecycle, exit_status=0)
+
+            def score(path, sha, head, category):
+                self.assertEqual(category, step)
+                proof = API['alpha_capture_proof'](path, sha, head, category)
+                return dict(proof, passed=True, checks=[])
+
+            live = SHA + '\trefs/heads/main\n'
+            moved = 'b' * 40 + '\trefs/heads/main\n'
+            for step, reads, wrong_target in [('presentation', [live, live], False),
+                                              ('performance', [live, live], False),
+                                              ('presentation', [moved], False),
+                                              ('performance', [live, moved], False),
+                                              ('presentation', [live], True)]:
+                producer['gpu']['boot']['target'] = {'branch': {'name': 'main'}} if wrong_target else {'main': {}}
+                success = not wrong_target and moved not in reads
+                argv = ['gt710-suite', '--' + step, '--acceptance-directory', tmp, '--sha', SHA, '--main']
+                with self.subTest(step=step, reads=reads), patch('sys.argv', argv), \
+                     patch('subprocess.check_output', side_effect=[SHA, '', *reads]) as git, \
+                     patch.dict(API['main'].__globals__, alpha_acceptance=score,
+                                resources_capture=lambda *_: producer), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(API['main'](), 0 if success else 1, out.getvalue())
+                    proof = json.loads((directory / 'acceptance.json').read_text())
+                    self.assertIs(proof['passed'], success)
+                    if success:
+                        self.assertEqual(proof['main'], dict(ref='origin/main', oid=SHA))
+                    else:
+                        self.assertIn('target' if wrong_target else 'origin/main', proof['error'])
+                    self.assertEqual([call.args[0] for call in git.call_args_list[2:]],
+                                     [['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main']] * len(reads))
+
     def test_selection_and_registered_row(self):
         step = json.loads((ROOT / 'docs/gui/gt710-step-8-3.json').read_text())
         self.assertEqual((step['id'], step['suite']), ('gt710-step-8-3', 'gpu'))

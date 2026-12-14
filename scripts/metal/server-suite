@@ -131,7 +131,6 @@ CATEGORIES = {'ssh-keys': SSH_KEYS, 'transfer': TRANSFER, 'services': SERVICES, 
 SUITES = {'ssh-keys': 'server', 'transfer': 'server', 'services': 'server', 'logs': 'server', 'time': 'server', 'reboot': 'server', 'remote-upgrade': 'server', 'watchdog': 'server', 'resting-state': 'server', 'operator': 'users', 'console-input': 'server'}
 MILESTONES = {'server/transfer': 'transfer', 'server/ssh-keys': 'ssh-keys', 'server/services': 'services', 'server/logs': 'logs',
               'server/time': 'time', 'server/reboot': 'reboot', 'server/remote-upgrade': 'remote-upgrade', 'server/watchdog': 'watchdog', 'server/resting-state': 'resting-state', 'users/operator-login': 'operator', 'server/console-input': 'console-input'}
-S27_SUSPENDS_PERSISTENT = True
 # The console lines the operator's console challenge leaves in the capture (docs/metal/boot-path.json, console-login).
 OPERATOR_CONSOLE_LINES = ('Login incorrect', 'metal-login-ok 42', 'fbcon check: shadow and screen identical',
                           'fbcon row: metal-login-ok 42')
@@ -2494,16 +2493,9 @@ def main():
         if args.target == 'qemu' and args.run_dir is None:
             parser.error('transfer needs --run-dir on QEMU')
         return score_transfer_run(args)
-    # S27 suspends metal categories that need a persistent session.
-    if S27_SUSPENDS_PERSISTENT and args.target == 'metal':
-        for name, _ in CATEGORIES[category]:
-            print(f'SKIP {SUITES[category]} {category}/{name}: S27 suspends persistent sessions')
-        print('Not counted: S27 suspends persistent sessions')
-        return 0
     if args.target == 'qemu' and args.run_dir is None: parser.error('--run-dir required for qemu')
     if not re.fullmatch(boot_pattern, args.boot or '') or not re.fullmatch(r'[a-f0-9]{40}', args.sha or ''):
         parser.error('--boot ID and --sha full commit required')
-    category = MILESTONES[args.milestone]
     if args.target == 'qemu' and category not in ('ssh-keys', 'services', 'logs', 'time', 'console-input', 'reboot', 'watchdog', 'remote-upgrade', 'operator'):
         parser.error('milestone is not yet implemented for qemu (resting-state is out of scope)')
     if args.milestone == 'server/resting-state':
@@ -2511,7 +2503,6 @@ def main():
         return runpy.run_path(str(Path(__file__).with_name('server_resting.py')))['run'](globals(), args)
     if args.milestone == 'server/reboot':
         return runpy.run_path(str(Path(__file__).with_name('server_reboot.py')))['run'](globals(), args)
-    category = MILESTONES[args.milestone]
     if category == 'watchdog' and not args.branch: parser.error('--branch required for watchdog fault images')
     if category == 'watchdog' and args.target == 'qemu':
         return runpy.run_path(str(Path(__file__).with_name('server_watchdog.py')))['run'](globals(), args)

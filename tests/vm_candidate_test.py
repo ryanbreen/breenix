@@ -27,7 +27,7 @@ class CandidateTest(unittest.TestCase):
                 shutil.copy(ROOT / 'scripts/metal' / name, root / 'scripts/metal' / name)
             for name, body in {
                 'bin/taskpolicy': '#!/bin/sh\nshift\nexec "$@"\n',
-                'bin/cargo': '#!/bin/sh\nmkdir -p target/aarch64-breenix-kernel/release\nprintf kernel > target/aarch64-breenix-kernel/release/kernel-aarch64\n',
+                'bin/cargo': '#!/bin/sh\nmkdir -p target/aarch64-breenix-kernel/release\nprintf %s "$BUILD_ID" > target/aarch64-breenix-kernel/release/kernel-aarch64\n',
                 'userspace/programs/build.sh': '#!/bin/sh\nexit 0\n',
                 'scripts/create_ext2_disk.sh': '#!/bin/sh\nmkdir -p target\ncp fixture.img target/ext2-aarch64.img\n',
             }.items():
@@ -53,7 +53,19 @@ class CandidateTest(unittest.TestCase):
             site = root / 'site'
             site.write_text('OPERATOR_USER=fixture\nOPERATOR_UID=1234\nOPERATOR_PASSWORD=test\nOPERATOR_PASSWORD_HASH=$6$fixture$' + 'A'*86 + '\nOPERATOR_SSH_PUBLIC_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nCONSOLE_USER=root\nCONSOLE_PASSWORD=test\nROOT_PASSWORD_HASH=$6$fixture$' + 'B'*86 + '\nSNTP_SERVERS=192.0.2.1\n')
             site.chmod(0o600)
-            env = dict(os.environ, PATH=str(root / 'bin') + ':' + os.environ['PATH'], BREENIX_VM_SITE=str(site))
+            env = dict(os.environ, PATH=str(root / 'bin') + ':' + os.environ['PATH'],
+                       BREENIX_VM_SITE=str(site), BUILD_ID='kernel')
+            # Seal the build's private copy, then let another build replace the shared output.
+            shared = root / 'target/aarch64-breenix-kernel/release/kernel-aarch64'
+            subprocess.run(['cargo', 'build'], cwd=root, env=env, check=True)
+            shutil.copyfile(shared, run / 'kernel')
+            (run / 'home.img').touch()
+            (run / 'power-token').write_bytes(b'token')
+            commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            subprocess.run(['python3', '-B', root / 'scripts/vm-artifacts.py', 'seal', root, run, commit],
+                           cwd=root, env=env, check=True)
+            env['BUILD_ID'] = 'rebuilt'
+            subprocess.run(['cargo', 'build'], cwd=root, env=env, check=True)
             cmd = [str(root / 'scripts/vm-persistent.sh'), 'qemu', 'stage-candidate', '--run-dir', str(run)]
             for extra in (['--inject', 'bad'], ['--mode', 'console'], ['--inject']):
                 self.assertNotEqual(subprocess.run(cmd + extra, env=env, capture_output=True).returncode, 0)
@@ -78,6 +90,10 @@ class CandidateTest(unittest.TestCase):
                 self.assertEqual('/bsshd/' in listing, fault != 'upgrade-service-down')
                 self.assertEqual((run / 'candidate-kernel').read_bytes() == b'kernel', fault != 'upgrade-no-ssh')
                 self.assertEqual(hashlib.sha256((run / 'system.img').read_bytes()).hexdigest(), before)
+            (run / 'kernel').write_bytes(b'replaced')
+            rejected = subprocess.run(cmd, cwd=root, env=env, text=True, capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn('kernel differs from the sealed build', rejected.stderr)
 
 
 if __name__ == '__main__':
