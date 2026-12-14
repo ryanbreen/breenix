@@ -893,7 +893,7 @@ fn wake_target(source: &mut Held, tid: u64) -> Target {
     Target::Cpu(least_loaded(me), false)
 }
 
-/// Queue and kick the destination CPU, or hold the wake and return None.
+/// Queue and kick the destination CPU or hold the wake for later delivery.
 fn place_woken(local: &mut Held, source: Option<&mut Held>, tid: u64, target: Target, promote: bool) -> Option<usize> {
     let home = match target {
         Target::Cpu(cpu, pinned) => match place(local, source, tid, cpu, promote, pinned) {
@@ -910,8 +910,8 @@ fn place_woken(local: &mut Held, source: Option<&mut Held>, tid: u64, target: Ta
 }
 
 /// Queue on target, promoting late timers when eligible (#766). A busy
-/// target sends unpinned work to local. For pinned work return None so
-/// the caller holds the wake. Otherwise return the CPU to interrupt.
+/// target sends unpinned work to local. Signal a held wake for pinned
+/// work in that case. Otherwise return the CPU to interrupt.
 fn place(
     local: &mut Held,
     mut source: Option<&mut Held>,
