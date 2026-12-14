@@ -69,15 +69,30 @@ mod console {
         emit(bytes);
         let admitted = core::mem::take(&mut *super::ADMITTED_DURING_DRAIN.lock());
         for byte in admitted { super::Tty.to_echo_sinks(&[byte]); }
+        let stopped = core::mem::take(&mut *super::STOP_AND_ADMIT_DURING_DRAIN.lock());
+        if !stopped.is_empty() {
+            super::STOPPED.store(true, std::sync::atomic::Ordering::Release);
+            for byte in stopped { super::Tty.echo_char(byte, &super::Termios); }
+        }
     }
     pub fn write_vt(_: usize, _: &[u8]) { unreachable!(); }
+}
+/// Bytes another CPU admits after stopping output (TCOOFF) while this one
+/// drains echo.
+static STOP_AND_ADMIT_DURING_DRAIN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Termios;
+impl Termios {
+    fn is_opost(&self) -> bool { true }
+    fn is_onlcr(&self) -> bool { true }
 }
 struct Tty;
 impl Tty {
     fn is_console(&self) -> bool { true }
     fn vt(&self) -> usize { 0 }
-    fn transmission_stopped(&self) -> bool { false }
+    fn transmission_stopped(&self) -> bool { STOPPED.load(std::sync::atomic::Ordering::Acquire) }
     COOKED
+    ECHO_CHAR
     ECHO
     EMIT_ECHO
     DRAIN_ECHO
@@ -209,6 +224,18 @@ fn exercise(write_unprocessed: fn(&[u8])) {
     Tty.drain_echo();
     assert_eq!(*WIRE.lock(), b"read> eeeexit", "echo admitted during a drain was lost");
     serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
+    // Output stopped during a drain: echo admitted after the stop stays queued
+    // until output resumes, even though the drain was already running.
+    WIRE.lock().clear();
+    write_unprocessed(b"stop> ");
+    STOP_AND_ADMIT_DURING_DRAIN.lock().push(b'b');
+    Tty.to_echo_sinks(b"a");
+    Tty.drain_echo();
+    assert_eq!(*WIRE.lock(), b"stop> a", "a running drain wrote echo admitted after output stopped");
+    STOPPED.store(false, std::sync::atomic::Ordering::Release);
+    Tty.drain_echo();
+    assert_eq!(*WIRE.lock(), b"stop> ab", "resume lost echo queued while output was stopped");
+    serial::write_bytes_atomic(serial::Writer::Tty, b"\n");
     // Crossing both former chunk boundaries must still be one port handoff.
     WIRE.lock().clear();
     let long = [b'x'; 2048];
@@ -228,6 +255,7 @@ fn main() {
         harness = (harness.replace('WRITER', str(ROOT / 'kernel/src/serial_writer.rs'))
                    .replace("ECHO_RING_SOURCE", str(ROOT / "kernel/src/tty/echo_ring.rs"))
                    .replace('COOKED', function(tty, 'fn to_sinks('))
+                   .replace('ECHO_CHAR', function(tty, 'fn echo_char(').replace('self.pending_echo', 'PENDING_ECHO'))
                    .replace('    ECHO\n', function(tty, 'fn to_echo_sinks(').replace('self.pending_echo', 'PENDING_ECHO') + '\n')
                    .replace('EMIT_ECHO', function(tty, 'fn emit_echo_sinks('))
                    .replace('DRAIN_ECHO', function(tty, 'fn drain_echo(').replace('self.pending_echo', 'PENDING_ECHO'))
