@@ -98,6 +98,9 @@ if [ "$op" = build ]; then
         BREENIX_REPRODUCIBLE_EXT2=1 taskpolicy -b "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64
         [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'sources changed during build' >&2; exit 1; }
         system="$ROOT/target/ext2-aarch64.img"
+    elif [ -f "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" ]; then
+        # Snapshot the diagnostic default now. Imported images remain ineligible.
+        cp "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" "$run/kernel"
     fi
     cp "$system" "$run/system.img"
     cp "$account" "$run/operator-account"
@@ -177,8 +180,6 @@ if [ "$op" = stage-candidate ]; then
     source_commit=$(git -C "$ROOT" rev-parse HEAD)
     export CARGO_BUILD_JOBS=4
     unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
-    (cd "$ROOT" && taskpolicy -b cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem -p kernel --bin kernel-aarch64)
-    cp "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" "$candidate_tmp/kernel"
     taskpolicy -b "$ROOT/userspace/programs/build.sh" --arch aarch64
     (cd "$ROOT" && BREENIX_REPRODUCIBLE_EXT2=1 taskpolicy -b "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64)
     [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'sources changed during build' >&2; exit 1; }
@@ -200,9 +201,6 @@ if [ "$op" = stage-candidate ]; then
         debugfs -w -R 'rm /usr/sbin/bsshd' "$candidate_tmp/image" >/dev/null 2>&1
         debugfs -R 'stat /usr/sbin/bsshd' "$candidate_tmp/image" > "$candidate_tmp/stat" 2> "$candidate_tmp/error"
         ! grep -q 'Inode:' "$candidate_tmp/stat" && grep -q 'File not found' "$candidate_tmp/error" || { echo 'SSH fault did not remove the candidate daemon' >&2; exit 1; }
-    fi
-    if [ "$inject" = upgrade-no-ssh ]; then
-        printf 'deliberately invalid verification kernel\n' > "$candidate_tmp/kernel"
     fi
     python3 -B "$ROOT/scripts/vm-artifacts.py" seal-candidate "$ROOT" "$run" "$candidate_tmp" "$source_commit" "$inject"
     exit 0
@@ -251,10 +249,7 @@ PY
 fi
 if [ "$op" = install ]; then mode=console; fi
 if [ "$op" = fault-boot ]; then kernel="$run/fault-kernel"; fi
-if [ -z "$kernel" ]; then
-    kernel="$run/kernel"
-    [ -f "$kernel" ] || kernel="$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64"
-fi
+if [ -z "$kernel" ]; then kernel="$run/kernel"; fi
 [ -f "$run/system.img" ] && [ -f "$run/home.img" ] || { echo 'missing image' >&2; exit 1; }
 [ ${#run} -lt 90 ] || { echo 'run path is too long for unix sockets' >&2; exit 1; }
 # Re-exec under the slot supervisor before taking the run lock.
