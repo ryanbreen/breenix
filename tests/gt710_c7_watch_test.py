@@ -49,12 +49,15 @@ fn main() {
     }
     let base = 0;
     let mut tick = 0u64;
+    let fallback = std::env::args().nth(1).as_deref() == Some("fallback");
+    TRIPPED.store(fallback, Ordering::Release);
     BODY
-        if tick == 241 {
+        if fallback || tick == 241 {
             assert_ne!(tty.generation(), before, "trip missing from tty1");
-            break;
+        } else {
+            assert_eq!(tty.generation(), before, "periodic sample drew on tty1");
         }
-        assert_eq!(tty.generation(), before, "periodic sample drew on tty1");
+        if tick == 241 { break; }
         tick += 1;
     }
 }
@@ -67,6 +70,11 @@ fn main() {
             path.write_text(program)
             subprocess.run(['rustc', '--edition=2021', '-Dwarnings', path, '-o', path.with_suffix('')], check=True)
             lines = subprocess.check_output([path.with_suffix('')], text=True).splitlines()
+            fallback = subprocess.check_output([path.with_suffix(''), 'fallback'], text=True).splitlines()
+        self.assertEqual(fallback, [
+            '[ WARN] gt710: GT710_CLOCK_TEMPERATURE monotonic_ns=0 celsius=28 tripped=true',
+            '[DEBUG] gt710: GT710_CLOCK_TEMPERATURE monotonic_ns=60000000000 celsius=28 tripped=true',
+        ])
         echo = runpy.run_path(str(root / 'scripts/metal/server-suite'))['canonical_echo']
         self.assertEqual(echo('a'*8 + '\r\n' + lines[0] + '\r\n' + 'a'*56), 'a'*64)
         self.assertEqual(len(lines), 3)
