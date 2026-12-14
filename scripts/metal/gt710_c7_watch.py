@@ -81,7 +81,7 @@ def stop_reason(line, startup_only=False):
             return 'temperature-85C'
         if startup_only:
             return 'startup-observed'
-    if line.startswith('GT710_CLOCK_TEMPERATURE '):
+    if re.match(r'^(?:\[(?: INFO|INTR|BUFF)\] gt710: )?GT710_CLOCK_TEMPERATURE ', line):
         row = dict(re.findall(r'(\w+)=([^ ]+)', line))
         if int(row['celsius'])>=85 or row['tripped']=='true':
             return 'thermal-guard-trip'

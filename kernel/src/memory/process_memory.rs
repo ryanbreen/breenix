@@ -3362,10 +3362,13 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
     {
         use crate::tracing::providers::teardown;
 
+        // Compare like-for-like: the shared allocator keeps an empty slab
+        // per class even after the last custody object has been freed.
         let used_before = {
-            let stats = crate::memory::frame_allocator::memory_stats();
-            stats
-                .managed_frames
+            if !crate::memory::kmem::release_slab_caches() {
+                return TestResult::Fail("F4/x86: incomplete slab release before mapping");
+            }
+            crate::memory::frame_allocator::memory_stats().managed_frames
                 .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
         };
         let leaf_recorded_before = teardown::LEAF_MAPPINGS_RECORDED.aggregate();
@@ -3383,10 +3386,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         let double_before = teardown::FRAME_RETURN_REFUSED_DOUBLE.aggregate();
         let stale_before = teardown::FRAME_RETURN_REFUSED_STALE.aggregate();
         let untracked_before = teardown::FRAME_RETURN_REFUSED_UNTRACKED.aggregate();
-        // `ProcessPageTable::new` also maps the clock page (#3642): one
-        // external leaf, recorded and released with the table, whose shared
-        // frame the release does not return; its tables are in the recorded
-        // custody below.
+        // The clock leaf is external. Its tables count, its shared frame stays.
         let clock_leaves = crate::time::user_clock::leaves_per_table();
         let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
         let (nodes_made_before, nodes_freed_before) = leaf_tree_counts_for_gate();
@@ -3419,9 +3419,10 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         drop(unpublished);
 
         let used_after = {
-            let stats = crate::memory::frame_allocator::memory_stats();
-            stats
-                .managed_frames
+            if !crate::memory::kmem::release_slab_caches() {
+                return TestResult::Fail("F4/x86: incomplete slab release after retirement");
+            }
+            crate::memory::frame_allocator::memory_stats().managed_frames
                 .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
         };
         let (nodes_made, nodes_freed) = leaf_tree_counts_for_gate();
@@ -3438,8 +3439,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() - undecided_before,
             teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refused_before,
         );
-        // The leaf-record tree has one node or chunk per table, its root's
-        // included.
+        // One leaf-record node or chunk per table, including the root.
         if nodes_made != nodes_made_before + recorded_pre + 1
             || nodes_freed != nodes_freed_before + recorded_pre + 1
         {

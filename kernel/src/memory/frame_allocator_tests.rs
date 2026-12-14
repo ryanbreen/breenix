@@ -132,8 +132,8 @@ fn allocate_past_live_candidates(frames: &[PhysFrame; 3]) -> Option<Option<Frame
 /// ARM64's verdict from the gate's run on the boot CPU before the secondary
 /// CPUs start (`run_aarch64_frame_custody_gate`, DEV-244(3)). The gate
 /// compares the global free count across each step, which only the gate's
-/// own claims and returns may move: x86 runs it from `memory::init` for the
-/// same reason. Run later, as a boot-test thread beside the other CPUs, their
+/// own claims and returns may move. Both architectures run it just after
+/// boot CPU cache registration. Run later, beside the other CPUs, their
 /// frames moved that count between two reads (1 of 50 service-gate boots on
 /// main before #3536, 2 of 50 at #3539's head).
 #[cfg(target_arch = "aarch64")]
