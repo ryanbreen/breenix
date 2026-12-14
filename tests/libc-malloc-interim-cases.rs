@@ -404,3 +404,84 @@ fn a_block_taken_between_identical_rounds_moves_their_growth_onto_new_pages() {
     assert_eq!(new_pages_in_measured_rounds(&[50], false), 0);
     assert_eq!(new_pages_in_measured_rounds(&[], false), 0);
 }
+
+/// The arena pages (of any class) 20 decode rounds cover that 3 identical rounds before them did not,
+/// on a fresh thread whose 4096-byte bin holds 4 slots a runner thread took (0, 1, 13
+/// and 21 of 70), with no block taken between the rounds. Each round takes the file and
+/// the IDAT data, then the rows: grown by realloc from 4096 bytes when `grown`, as libimg
+/// grew them before `zlib_decompress_exact`, or taken at 196,864 bytes.
+fn new_arena_pages_after_identical_rounds(grown: bool) -> usize {
+    use stdlib::malloc::*;
+    unsafe fn arena_pages(p: *mut u8, len: usize, pages: &mut std::collections::BTreeSet<usize>) {
+        if stdlib::alloc_cache::is_arena_tag(p.cast::<usize>().sub(1).read()) {
+            block_pages(p, len, pages);
+        }
+    }
+    unsafe fn round(pages: &mut std::collections::BTreeSet<usize>, grown: bool) {
+        let file = malloc(3869);
+        file.write_bytes(1, 3869);
+        arena_pages(file, 3869, pages);
+        let data = malloc(3800);
+        data.write_bytes(2, 3800);
+        arena_pages(data, 3800, pages);
+        let mut len = if grown { 4096 } else { 196_864 };
+        let mut rows = malloc(len);
+        rows.write_bytes(3, len);
+        arena_pages(rows, len, pages);
+        while len < 196_864 {
+            let next = (2 * len).min(196_864);
+            rows = realloc(rows, next);
+            assert!(!rows.is_null());
+            rows.add(len).write_bytes(3, next - len);
+            len = next;
+            arena_pages(rows, len, pages);
+        }
+        free(rows);
+        free(data);
+        free(file);
+    }
+    let blocks = std::thread::spawn(|| unsafe {
+        let blocks: Vec<usize> = (0..70).map(|_| malloc(4000).expose_provenance()).collect();
+        for (slot, &block) in blocks.iter().enumerate() {
+            if ![0, 1, 13, 21].contains(&slot) {
+                free(std::ptr::with_exposed_provenance_mut(block));
+            }
+        }
+        [0, 1, 13, 21].map(|slot| blocks[slot])
+    }).join().unwrap();
+    let new = std::thread::spawn(move || unsafe {
+        for block in blocks {
+            free(std::ptr::with_exposed_provenance_mut(block));
+        }
+        let mut warm = std::collections::BTreeSet::new();
+        for _ in 0..3 {
+            round(&mut warm, grown);
+        }
+        let mut measured = std::collections::BTreeSet::new();
+        for _ in 0..20 {
+            round(&mut measured, grown);
+        }
+        measured.difference(&warm).count()
+    }).join().unwrap();
+    unsafe { __breenix_malloc_release_cached() };
+    assert!(MAPPINGS.lock().unwrap().is_empty());
+    new
+}
+
+/// breengel windows/capture-across-destroy on the R240 at 3a6f3f211: 268 kB fewer free,
+/// the case's own 53 copies, with no block taken between its warm-up and measured
+/// rounds. Grown rows start at the slot the bin hands out and grow in place until a
+/// live slot stops them, then move to a larger class or a mapping of their own. Here
+/// the 3 warm-up rounds' rows move to their own mapping at 64 KiB; the bin turns over,
+/// and from the first measured round the data block stops them at 32 KiB, so they move
+/// into a 32 KiB-class arena block and grow over 7 of its slots, 49 pages no earlier
+/// round wrote. In a forked case, arena pages it shares with its runner become copies
+/// when written. Rows taken whole are a mapping of their own each round, and the file and
+/// data blocks leave the bin as they found it.
+/// claim-lint:ok: the assertions below, run by tests/libc_malloc_interim_host.py.
+#[test]
+fn rows_grown_in_place_drift_past_identical_rounds_and_rows_taken_whole_do_not() {
+    let moved = new_arena_pages_after_identical_rounds(true);
+    assert!(moved >= 48, "grown rows moved onto {moved} new pages");
+    assert_eq!(new_arena_pages_after_identical_rounds(false), 0);
+}
