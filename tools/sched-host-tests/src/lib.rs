@@ -113,6 +113,27 @@ fn note_pinned_hold(_: u64, _: usize) {
 }
 
 #[cfg(test)]
+#[path = "../../../kernel/src/task/reclaim_busy_window.rs"]
+mod reclaim_busy_window;
+
+#[cfg(test)]
+mod reclaim_busy_window_check;
+
+/// The window wait's halt: one tick of the model CPU.
+#[cfg(test)]
+fn arch_halt_with_interrupts() {
+    reclaim_busy_window_check::halt_until_tick();
+}
+
+#[cfg(test)]
+mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) {
+        let now = crate::reclaim_busy_window_check::now_ns();
+        (now / 1_000_000_000, now % 1_000_000_000)
+    }
+}
+
+#[cfg(test)]
 mod tracing {
     pub fn trace_timestamp() -> u64 {
         0
