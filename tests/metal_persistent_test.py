@@ -583,6 +583,33 @@ class DriverPersistentTest(unittest.TestCase):
         with self.assertRaises(boot.Finish):
             d.on_slot_boot(f'breenix-manager: booting current {b}', 2)
 
+    def test_verify_boot_after_a_promotion_keeps_stages_printed_before_the_reload(self):
+        # T1 (DEV-385(3)(iv)): the boot is planned with the pre-promotion CURRENT. The slot line
+        # reloads the promoted commit's definition after the manager's screen readback printed,
+        # and that stage never prints again in this boot.
+        d = self.driver
+        d.args.mode = d.args.payload = 'persistent'
+        d.args.verify = True
+        old, new = 'a' * 40, 'b' * 40
+        d.args.commit = old
+        (m.STATE / 'persistent' / new / 'definition').mkdir(parents=True)
+        (d.dir / 'definition').mkdir(exist_ok=True)
+        metal_persist.update_disk(slots={'current': {'commit': new}})
+        screen = ('breenix-manager: screen read back identical', 'contains')
+        ready = ('bsshd: listening', 'contains')
+
+        def load():
+            d.required_stages = [[screen, ready]]
+
+        with patch.object(d, 'load_definition', side_effect=load):
+            load()
+            d.on_line('breenix-manager: started: firmware fixture revision 1', observed_at=101)
+            d.on_line('breenix-manager: screen read back identical: 25 rows, 2000 glyph cells match the font',
+                      observed_at=102)
+            d.on_line('breenix-manager: booting current ' + new, observed_at=103)
+        self.assertEqual(d.args.commit, new)
+        self.assertEqual(d.required_stages, [[ready]])
+
     def test_migration_boot_matches_the_staged_slot_commit_and_role(self):
         d = self.driver
         d.args.payload = 'persistent'
