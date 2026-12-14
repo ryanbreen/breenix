@@ -337,9 +337,11 @@ class Driver:
         self.unit = unit_name(self.id)
         self.tmux = ['tmux', '-L', 'metal-' + self.id]
         self.watchdog_trigger = None
-        # Lines the stage lists have seen since the manager last started (check boots only), so
-        # a definition reloaded at the slot line still counts the stages already printed.
+        # Lines the stage lists have seen from the manager's start to its slot line (persistent
+        # check boots only), so a definition reloaded at the slot line still counts the stages
+        # already printed. Buffering stops once the slot's definition is chosen.
         self.stage_lines = []
+        self.buffer_stages = False
         self.power_cut = None
         self.bit_flip = bool(getattr(args, 'breenfs_bit_flip', False))
         self.writer_nonce = None
@@ -1327,6 +1329,18 @@ class Driver:
 
     # Read-only checks before power-on.
     def preflight(self):
+        layout = metal_persist.layout()
+        if self.args.inject in WATCHDOG_FAULTS and layout:
+            # The controller's reset boots CURRENT, as a power cut would. Only the closed
+            # migration's BreenFS root is accepted for that (DEV-385(3)(iii)); an unfinished
+            # migration or an older layout keeps the fault off the persistent install.
+            try:
+                if layout['version'] != 3:
+                    raise ValueError('its CURRENT is not on the BreenFS root')
+                metal_migration.require_closed(layout)
+            except ValueError as error:
+                raise Finish(m.EXIT_CANCELLED, 'the watchdog fault would reset into the persistent install: '
+                             + str(error)) from error
         self.phase_name = 'preflight'
         self.phase('Checking the machine')
         try:
@@ -2013,7 +2027,7 @@ class Driver:
                     raise Finish(m.EXIT_SHORT, 'the boot lacks the exact BreenFS system and home write fence')
                 self.seen.add('breenfs-fence')
         self.match_stages(line)
-        if not session(self.args):
+        if self.buffer_stages:
             self.stage_lines.append(line)
         suite_done = (re.fullmatch(r'SUITE_SEQUENCE DONE suites=\d+', line) if len(suites(self.args)) > 1
                       else re.fullmatch(r'SUITE_SEQUENCE READY ' + re.escape(self.args.suite or ''), line)
@@ -2240,6 +2254,8 @@ class Driver:
             # The manager printed its own stages before this line; the reloaded lists count them.
             for seen in self.stage_lines:
                 self.match_stages(seen)
+        self.stage_lines.clear()
+        self.buffer_stages = False
 
     def match_stages(self, line):
         for stages in self.required_stages:
@@ -2371,6 +2387,7 @@ class Driver:
         self.on_slot_boot(line, observed_at)
         if MANAGER_STARTED in line:
             self.stage_lines.clear()
+            self.buffer_stages = persistent(self.args) and not session(self.args)
             self.seen.discard('live-flash-trial')
             self.manager_started = self.manager_started or observed_at
             self.event('manager-started', observed_at=observed_at, seconds=seconds)
@@ -2790,6 +2807,10 @@ class Driver:
                      'console-gap-start', 'driver-error', 'persistent-verification-error'}
         assisted = any(e.get('event') in forbidden and trigger <= e['t'] <= at for e in events)
         ids = re.findall(r'\[init\] log boot-id=([a-f0-9-]+)', serial)
+        # The BreenFS root is mounted explicitly; the named-root line belongs to ext2 layouts.
+        layout = metal_persist.layout()
+        root = ('[fs] root mounted from the system partition' if layout and layout['version'] == 3
+                else '[storage] root partition: system ')
         return (receipt.get('boot') == self.id and receipt.get('commit') == self.args.commit
                 and receipt.get('case') == self.args.inject.removeprefix('watchdog-')
                 and receipt.get('trigger') == trigger
@@ -2799,7 +2820,7 @@ class Driver:
                 and '[watchdog] armed seconds=120 action=hard-reset' in before
                 and '[watchdog] healthy feeds=6' in before
                 and '[watchdog] previous-expired=1' in after
-                and '[storage] root partition: system ' in after
+                and root in after
                 and len(ids) >= 2 and ids[0] != ids[-1] and receipt.get('bootId') == ids[-1]
                 and not assisted and not self.gap and self.fatal_at is None)
 

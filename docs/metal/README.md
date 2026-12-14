@@ -931,7 +931,9 @@ partition. A tests boot's RAM disk is its intent followed by the BXTEST image.
 The kernel opens its write fence for the test root's LBA range. A watchdog fault kernel also stages only the
 test root. After the controller's reset its recovery boots writable CURRENT, as the session that follows the
 reboot category's panic-reset fault boot does. Both end like any persistent session, and BreenFS keeps the
-last durable generation across that power-off.
+last durable generation across that power-off. The fault boot is admitted only on the closed migration's
+BreenFS layout; during an unfinished migration, or on an older layout, preflight refuses it before power. Its
+verdict reads the recovered kernel's `[fs] root mounted from the system partition` line on that layout.
 
 Filesystem suite boots append the ARM64 QEMU fixture images to the staged root image. The root record
 keeps the root image's own length. The format-2 intent records each partition-relative range as
