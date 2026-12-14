@@ -544,6 +544,50 @@ def install_toolchain(guest, guard, version):
     return toolchain_id
 
 
+def box_toolchain(guest, guard, directory):
+    """Lay out the toolchain the running root selects as a staged devbox version.
+
+    A paired deploy with no BREENIX_E6_DEVBOX keeps the box's toolchain (DEV-385(3)(i)):
+    the selection's MANIFEST.json and the /lib runtime files it lists are read over the
+    pinned SSH session into <directory>/toolchain/<id> and <directory>/runtime/<id>,
+    scripts/devbox/toolchain.py's layout. The build's `toolchain.py release` then checks
+    the version against this commit's E6 pins before the root carries it. A root without
+    a selection gives None, and the deploy keeps today's rules for it.
+    """
+    selection = guest(guard + 'cat /usr/lib/breenix/rust-current')
+    toolchain_id = selection.stdout.decode(errors='replace').strip() if selection.returncode == 0 else ''
+    if not toolchain_id:
+        return None
+    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
+        raise ValueError('the running root selects an invalid toolchain ID')
+
+    def read(path):
+        result = guest(guard + 'sudo -n /bin/cat ' + shlex.quote(path), timeout=120)
+        if result.returncode:
+            raise ValueError(f'could not read {path} from the running root')
+        return result.stdout
+
+    data = read(f'{RUST}/{toolchain_id}/MANIFEST.json')
+    manifest = json.loads(data)
+    if manifest.get('id') != toolchain_id:
+        raise ValueError(f'{RUST}/{toolchain_id}/MANIFEST.json does not identify {toolchain_id}')
+    version = directory / 'toolchain' / toolchain_id
+    runtime = directory / 'runtime' / toolchain_id
+    version.mkdir(parents=True)
+    runtime.mkdir(parents=True)
+    (version / 'MANIFEST.json').write_bytes(data)
+    for name, facts in sorted(manifest['runtime'].items()):
+        if not re.fullmatch(r'/lib/[a-z][a-z0-9.-]*', name):
+            raise ValueError(f'unsafe toolchain runtime path {name!r}')
+        content = read(name)
+        if len(content) != facts['size'] or hashlib.sha256(content).hexdigest() != facts['sha256']:
+            raise ValueError(f'the running root\'s {name} differs from toolchain {toolchain_id}')
+        path = runtime / Path(name).name
+        path.write_bytes(content)
+        path.chmod(int(facts['mode'], 8))
+    return version
+
+
 def stage_objects(operation, guest, id, have):
     if any(not re.fullmatch(r'(?:[0-9a-f]{2})+', row) for row in have.splitlines()):
         raise ValueError('invalid paired have receipt')
@@ -584,6 +628,7 @@ def run_paired(runner, args):
     state_dir = Path.home() / '.local/state/breenix-metal'
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     stages = []
+    staging = None
     try:
         with (state_dir / 'live-flash.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -594,6 +639,15 @@ def run_paired(runner, args):
                 if not old or old[2] != 'rw':
                     raise ValueError('persistent SSH did not identify a healthy writable generation')
                 boot_id, booted, _ = old
+                devbox = os.environ.get('BREENIX_E6_DEVBOX')
+                if not devbox:
+                    # DEV-385(3)(i): keep the toolchain the running root selects.
+                    staging = tempfile.mkdtemp(prefix='paired-devbox-')
+                    kept = box_toolchain(guest, f'test "$(cat /run/breenix/boot-id)" = {boot_id} && ',
+                                         Path(staging))
+                    if kept:
+                        devbox = str(kept)
+                        print(f'[metal-run] keeping the running root\'s toolchain {kept.name}', flush=True)
                 branch = args.branch or 'main'
                 commit = args.sha or runner['resolve'](env, branch)
                 if args.sha:
@@ -607,7 +661,8 @@ def run_paired(runner, args):
                     tool_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(time.time() + 1)) + '-metal'
                 for build_id, sha in dict([(id, commit), (tool_id, tools_commit)]).items():
                     stages.append(build_id)
-                    if runner['build'](build_id, sha, live=True, paired_tools=build_id == tool_id):
+                    if runner['build'](build_id, sha, live=True, paired_tools=build_id == tool_id,
+                                       devbox=devbox):
                         raise ValueError(f'paired input build failed for {sha}')
                 token = secrets.token_hex(16)
                 receipt = guest(f'sudo -n /bin/cat {GUEST}/committed')
@@ -635,7 +690,6 @@ def run_paired(runner, args):
                 paired = lambda *words: invoke_paired(guest, tool_path, guard, *words)
                 if guest(guard + f'sudo -n mkdir -p -m 700 {GUEST} {GUEST}/tools {GUEST}/tools/{tool_sha} {GUEST}/{id}').returncode:
                     raise ValueError('could not prepare paired deploy directories')
-                devbox = os.environ.get('BREENIX_E6_DEVBOX')
                 if devbox:
                     installed = install_toolchain(guest, guard, Path(devbox))
                     print(f'[metal-run] toolchain {installed} is in {RUST}', flush=True)
@@ -779,6 +833,8 @@ def run_paired(runner, args):
     finally:
         for id in stages:
             service('rm', '-rf', f'{state}/stage/{id}')
+        if staging:
+            shutil.rmtree(staging, ignore_errors=True)
 
 def run(runner, args):
     if getattr(args, 'paired', False):

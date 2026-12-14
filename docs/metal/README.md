@@ -1106,7 +1106,12 @@ An interruption during publication can leave a partially replaced `/usr`. Repeat
 replacement from the test image before starting a persistent session.
 
 `metal-run install-persistent --paired [--sha SHA | --branch BRANCH]` clones the running BreenFS root and
-stages the kernel with the new generation's `/bin`, `/sbin`, `/lib` and `/usr`. The trial stays up after SSH
+stages the kernel with the new generation's `/bin`, `/sbin`, `/lib` and `/usr`. This is the whole-system
+upgrade of a writable root. Without `BREENIX_E6_DEVBOX` it keeps the toolchain the running root selects: it
+reads that version's `MANIFEST.json` and the `/lib` runtime it lists over the pinned SSH session, and the
+build writes them into the new root only after `scripts/devbox/toolchain.py release` matches them to the
+commit's E6 pins. A box whose toolchain is not the commit's needs a staged version named by
+`BREENIX_E6_DEVBOX`. The trial stays up after SSH
 confirms the generation and the installer reads back the staged inventory. `--inject paired-no-commit`
 exercises the automatic rollback. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
 their respective roots. `metal-run boot --persistent --entry previous` selects the previous pair once.

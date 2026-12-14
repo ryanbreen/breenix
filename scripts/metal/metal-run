@@ -738,7 +738,8 @@ def push_devbox(env, tools, version):
 
 
 def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=False, smb_helper=False,
-          migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False):
+          migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
+          devbox=None):
     """Detached: build in the metal build container, stream the inputs into the boot's stage folder, signal the driver."""
     validate_id(boot_id)
     env = host_env()
@@ -780,7 +781,8 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
         incus('file', 'push', str(stub / name), f"{env['BUILD_INSTANCE']}{target}", check=True)
     started = time.time()
     pin_environment = []
-    devbox = os.environ.get('BREENIX_E6_DEVBOX')
+    # run_paired names the version: BREENIX_E6_DEVBOX's, or the one the running root selects.
+    devbox = devbox or os.environ.get('BREENIX_E6_DEVBOX')
     if devbox and live and not kernel_only:
         # incus exec passes no environment, so the paired root's build gets a copy of the
         # staged version's MANIFEST.json and runtime (scripts/devbox/toolchain.py release).
