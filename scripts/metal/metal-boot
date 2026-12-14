@@ -1327,8 +1327,6 @@ class Driver:
 
     # Read-only checks before power-on.
     def preflight(self):
-        if self.args.inject in WATCHDOG_FAULTS and metal_persist.layout():
-            raise Finish(m.EXIT_CANCELLED, 'the watchdog fault would boot the writable persistent install after reset')
         self.phase_name = 'preflight'
         self.phase('Checking the machine')
         try:
