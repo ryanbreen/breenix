@@ -793,10 +793,8 @@ fn retain_on_home(source: &mut Held, tid: u64) -> bool {
     false
 }
 
-/// `Scheduler::retain_cpu_affine_thread`, for a thread `source`'s CPU owns that
-/// is about to run on `taking`: a per-CPU worker pinned elsewhere goes to its
-/// home instead, and true says it was placed. Its home's lock is only tried;
-/// when it is busy the worker stays where it was.
+/// Return true if this guard placed the worker at home or held it for
+/// delivery there. The caller may run it on `taking` only on false.
 fn retain_affine(source: &mut Held, tid: u64, taking: usize) -> bool {
     if crate::task::thread::CPU_PINS_STAMPED.load(Ordering::Relaxed) == 0 {
         return false;
@@ -843,8 +841,7 @@ fn retain_affine(source: &mut Held, tid: u64, taking: usize) -> bool {
         request_resched(pin.cpu);
         return true;
     }
-    // Its home's lock stayed busy: hold the wake for it rather than queue a
-    // pinned thread anywhere else.
+    // Both accounts publish the same held wake when the home lock is busy.
     #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
     if injected && crate::task::window_pin::held(tid, source.cpu, pin.cpu) {
         hold(tid, WAKE_PLACE, pin.cpu);
@@ -856,15 +853,13 @@ fn retain_affine(source: &mut Held, tid: u64, taking: usize) -> bool {
     true
 }
 
-/// How many times a pinned thread's placement tries its home CPU's lock
-/// before it holds the wake for that CPU instead.
+/// Home lock attempts before holding a pinned wake.
 #[cfg(target_arch = "x86_64")]
 const HOME_TRIES: usize = 256;
 #[cfg(target_arch = "aarch64")]
 const HOME_TRIES: usize = 1;
 
-/// `cpu`'s lock, tried `HOME_TRIES` times: a pinned thread may run nowhere
-/// else, so a briefly held lock is worth waiting out, a stopped holder not.
+/// Bound the wait even if the home CPU stops while holding the lock.
 fn try_home(cpu: usize) -> Option<Held> {
     for _ in 0..HOME_TRIES {
         if let Some(held) = try_remote(cpu) {
@@ -879,14 +874,11 @@ fn try_home(cpu: usize) -> Option<Held> {
 enum Target {
     /// This CPU's queue; true when the thread is pinned to it.
     Cpu(usize, bool),
-    /// Nowhere yet: it is pinned to this CPU, which does not accept wakeups,
-    /// and its wake is held for it.
+    /// The pinned CPU cannot accept this wake yet.
     Hold(usize),
 }
 
-/// Where a woken thread `tid`, owned by `source`'s CPU and current on no CPU,
-/// runs: `Scheduler::find_target_cpu_for_wakeup`, from the published
-/// summaries.
+/// Choose a CPU for a noncurrent thread using the published summaries.
 fn wake_target(source: &mut Held, tid: u64) -> Target {
     let me = super::current_cpu_id_raw();
     if let Some(pin) = source.thread(tid).and_then(|thread| thread.cpu_affinity) {
@@ -901,8 +893,7 @@ fn wake_target(source: &mut Held, tid: u64) -> Target {
     Target::Cpu(least_loaded(me), false)
 }
 
-/// Place a woken thread where `target` says (`place`), or hold its wake, and
-/// interrupt the CPU it went to. Returns the CPU it was queued on.
+/// Queue and kick the destination CPU, or hold the wake and return None.
 fn place_woken(local: &mut Held, source: Option<&mut Held>, tid: u64, target: Target, promote: bool) -> Option<usize> {
     let home = match target {
         Target::Cpu(cpu, pinned) => match place(local, source, tid, cpu, promote, pinned) {
@@ -918,12 +909,9 @@ fn place_woken(local: &mut Held, source: Option<&mut Held>, tid: u64, target: Ta
     None
 }
 
-/// Queue the woken thread `tid`, owned by `source`'s CPU (`local`'s when
-/// None), on `target`; with `promote`, at the head when `target`'s promotion
-/// is open (a late timer wake, #766). An unpinned thread goes to `local`'s
-/// queue when `target`'s lock is busy; a `pinned` one runs nowhere but
-/// `target`, and None says its lock stayed busy, for the caller to hold the
-/// wake. Returns the CPU it was queued on, which the caller interrupts.
+/// Queue on target, promoting late timers when eligible (#766). A busy
+/// target sends unpinned work to local. For pinned work return None so
+/// the caller holds the wake. Otherwise return the CPU to interrupt.
 fn place(
     local: &mut Held,
     mut source: Option<&mut Held>,
@@ -970,16 +958,14 @@ fn kick(cpu: usize) {
     }
 }
 
-/// `kick` for a thread `place` just queued on `cpu` under `cpu`'s lock. The
-/// selection that takes `cpu` out of idle holds that lock, so it sees the
-/// thread, or this kick, coming after it, reads `cpu` busy and sends.
+/// The destination lock orders enqueue against idle selection. Either
+/// selection sees the thread or this kick sees the CPU busy and sends.
 fn kick_queued(cpu: usize) {
     if cpu != super::current_cpu_id_raw() {
         request_resched_queued(cpu);
     }
 }
 
-/// `Scheduler::note_timer_pop`, for an entry of `held`'s heap.
 fn note_timer_pop(held: &mut Held, wake_time: u64, tid: u64) {
     if let Some(thread) = held.thread(tid) {
         let wake_time_set = thread.wake_time_ns == Some(wake_time);
@@ -1311,12 +1297,9 @@ fn apply_wake(local: &mut Held, tid: u64, bits: u64) {
     }
 }
 
-/// Queue a pinned thread whose wake was held for its home CPU, `home`, once
-/// this pass runs there: `Scheduler::deliver_pinned_wakes_for_this_cpu` for
-/// one thread. True when nothing is left to do: placed, or no longer waiting
-/// for a placement (placed by another path, blocked again, gone). False to
-/// keep it held: this is not its home, its owner's lock is busy, or another
-/// CPU is still leaving its stack.
+/// Return true after delivery or if the thread stopped waiting. Keep the
+/// wake held on a foreign CPU, while the owner lock is busy, or while
+/// another CPU is leaving the stack.
 fn place_held(local: &mut Held, tid: u64, home: usize) -> bool {
     if home != local.cpu {
         return false;
@@ -1368,10 +1351,7 @@ pub(super) fn apply_isr_wakeups(local: &mut Held) {
     drain_wake_inbox(local.cpu, |tid, bits| apply_wake(local, tid, bits));
 }
 
-/// How many times a wake made outside a scheduling pass tries the lock of the
-/// CPU that owns its thread before it publishes the wake (`hold`). A lock
-/// held for an ordinary pass is free within this many tries; one held by a
-/// CPU whose vCPU has stopped is not, and the waker does not wait for it.
+/// Owner lock attempts before an external waker publishes to the inbox.
 const OWNER_TRIES: usize = 256;
 
 /// Wake `tid` with `kind` from outside a scheduling pass. When the lock of the
