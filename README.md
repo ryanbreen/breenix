@@ -191,7 +191,7 @@ queued test boot preempts, and remote upgrades with rollback. The kernel's
 own GT 710 driver covers display modes, command channels, copy-engine
 transfers, and graphics contexts. The shared GPU suite runs on the R240 when
 selected by name (`--suite gpu`), but the native backend is not yet admitted
-for it: `--suite all` leaves it out until the backend's milestone 8.7.
+for it, so an aggregate suite run leaves it out until the backend's milestone 8.7.
 [Server categories](docs/suites/README.md#server-host-driven-persistent-categories) ·
 [GT 710](docs/metal/gt710.md)
 
