@@ -427,7 +427,7 @@ def run(api, args):
             for boot in target.boots:
                 capture = target.read(boot, 'serial.txt')
                 events = [json.loads(line) for line in target.read(boot, 'events.jsonl').splitlines()]
-                records['consoleGaps'].extend(dict(e, boot=boot) for e in events if e.get('event') == 'console-gap')
+                records['consoleGaps'].extend(dict(e, boot=boot) for e in _upgrade['capture_gaps'](events))
                 if any(re.search(pattern, capture) for pattern in fatal): raise ValueError('fatal output in ' + boot)
                 captures.append(capture)
             records['cleanup'] = True

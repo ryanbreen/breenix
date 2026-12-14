@@ -94,6 +94,9 @@ import runpy
 import functools
 import tempfile
 
+CAPTURE_GAPS = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+INVALID_CAPTURE_EVENTS = (*CAPTURE_GAPS, 'fatal')
+
 # Canonical record digests; independent C/Rust check: tests/gt710_gr_tables_test.py.
 GR_INIT_LISTS = [
     dict(name='mmio', count=115, sha256='7e944a30c8d9f35bfefef91d0a73e4c1135510ad2615265af141cf75ced4e79e'),
@@ -1989,7 +1992,7 @@ def core_producer_capture(directory, sha):
             or boot.get('bootedCommit', sha) != sha or boot.get('toolsCommit') != sha
             or boot.get('build', {}).get('commit') != sha
             or boot.get('build', {}).get('features') != []
-            or any(e['event'] in ('console-gap','fatal') for e in events)
+            or any(e['event'] in INVALID_CAPTURE_EVENTS for e in events)
             or not any(e['event'] == 'final-marker' for e in events)):
         raise ValueError('core producer capture incomplete, dirty, gapped or wrong commit')
     serial = capture_serial(directory)
@@ -2014,7 +2017,7 @@ def core_diagnostic_capture(directory, sha):
             or not re.fullmatch(r'\d{8}T\d{6}Z-metal', boot.get('id', ''))
             or not read('ended').strip() or read('exit-status').strip() != '0'
             or read('dirty').strip() != '0' or read('commit').strip() != sha
-            or any(e['event'] in ('console-gap', 'fatal') for e in events)
+            or any(e['event'] in INVALID_CAPTURE_EVENTS for e in events)
             or not any(e['event'] == 'final-marker' for e in events)):
         raise ValueError('core diagnostic capture incomplete, dirty, gapped or wrong identity')
     serial = capture_serial(directory)
@@ -2040,7 +2043,7 @@ def core_capture(directory, sha, producer_sha=None):
             or boot.get('build', {}).get('features') != []
             or not read('ended').strip() or read('exit-status').strip() != '0'
             or read('dirty').strip() != '0' or read('commit').strip() != sha
-            or any(e['event'] in ('console-gap', 'fatal') for e in events)):
+            or any(e['event'] in INVALID_CAPTURE_EVENTS for e in events)):
         raise ValueError('core needs a completed clean console boot of the requested kernel/build/tools')
     handoff = [e['seconds'] for e in events if e['event'] == 'handoff']
     done = [e['seconds'] for e in events if e['event'] == 'final-marker']
@@ -2806,7 +2809,7 @@ def resources_console(serial, boot, events):
     if re.search(r'SUITE_SEQUENCE (?:STALLED|FAIL)|KERNEL PANIC[:!]', serial):
         raise ValueError('resources console fatal or stalled')
     core_console_verdict(serial)
-    if any(e.get('event') in ('console-gap', 'fatal') for e in events):
+    if any(e.get('event') in INVALID_CAPTURE_EVENTS for e in events):
         raise ValueError('resources console capture gap or fatal')
     handoff = [e.get('seconds') for e in events if e.get('event') == 'handoff']
     done = [e.get('seconds') for e in events if e.get('event') == 'final-marker']
@@ -2832,7 +2835,7 @@ def resources_capture(directory, sha):
         status = read('exit-status').strip()
         if (not read('ended').strip() or read('dirty').strip() != '0' or read('commit').strip() != sha
                 or status not in (('0','1') if suite == 'gpu' else ('0',))
-                or any(e.get('event') in ('console-gap', 'fatal') for e in events)
+                or any(e.get('event') in INVALID_CAPTURE_EVENTS for e in events)
                 or sum(e.get('event') == 'final-marker' for e in events) != 1):
             raise ValueError('resources capture incomplete, dirty, gapped or unsuccessful')
         serial=capture_serial(path)
@@ -2867,7 +2870,7 @@ def read_panic_capture(directory, sha):
             or boot.get('evidenceEligible') is not True or not read('ended').strip()
             or read('dirty').strip() != '0'
             or read('exit-status').strip() != '1'
-            or any(e.get('event') == 'console-gap' for e in events)
+            or any(e.get('event') in CAPTURE_GAPS for e in events)
             or not any(e.get('event') == 'power-off' and e.get('off') is True for e in events)
             or not events or events[-1].get('event') != 'closed'
             or events[-1].get('status') != 1 or events[-1].get('endedBy') != 'driver'):
@@ -4099,7 +4102,7 @@ def completed_suite_capture(directory, sha, suite=None, only=None):
     if (boot.get('onlyCase') != only or boot.get('session') or not read('ended')
             or read('dirty') != '0' or read('commit') != sha or read('ended-by') != 'driver'
             or status not in (0, 1) or not events
-            or any(e.get('event') in ('console-gap', 'fatal') for e in events)
+            or any(e.get('event') in INVALID_CAPTURE_EVENTS for e in events)
             or sum(e.get('event') == 'final-marker' for e in events) != 1
             or not any(e.get('event') == 'power-off' and e.get('off') is True for e in events)
             or not driver_closed):
@@ -5022,7 +5025,7 @@ def main():
                 or read('dirty').strip() != '0' or read('commit').strip() != args.sha):
             raise ValueError('a completed clean BreenGL boot of the requested commit is required')
         events = [json.loads(line) for line in read('events.jsonl').splitlines()]
-        if any(event.get('event') in ('console-gap', 'fatal') for event in events):
+        if any(event.get('event') in INVALID_CAPTURE_EVENTS for event in events):
             raise ValueError('BreenGL capture has a gap or fatal event')
         resources_identity(boot, 'breengel', args.sha)
         category = 'breengel-full' if args.breengel_full else 'breengel-stage' if args.breengel_stage else 'breengel-composition' if args.breengel_composition else 'breengel-fronts'
@@ -5035,7 +5038,7 @@ def main():
     if (not read('ended').strip() or read('exit-status').strip() != '0' or read('dirty').strip() != '0'
             or read('commit').strip() != args.sha):
         raise ValueError('a completed, clean, successful boot of the requested commit is required')
-    if any(json.loads(line).get('event') == 'console-gap' for line in read('events.jsonl').splitlines()):
+    if any(json.loads(line).get('event') in CAPTURE_GAPS for line in read('events.jsonl').splitlines()):
         raise ValueError('capture has a console gap')
     if args.resources or args.alpha or args.shapes or args.isolation:
         if (args.core_boot or not re.fullmatch(r'\d{8}T\d{6}Z-metal', args.gpu_boot or '')

@@ -29,6 +29,8 @@ import threading
 
 from urllib.parse import urlsplit
 
+CAPTURE_GAPS = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+
 SSH_KEYS = (
     ('port-22', 'SSH identification arrives on port 22 before the client sends anything'),
     ('host-key', "OpenSSH keyscan matches the Ed25519 fingerprint in this boot's protected service log"),
@@ -310,7 +312,7 @@ def score_transfer_run(args):
         read = machine.read
         boot = machine.identity()
         events = (read('events.jsonl', required=False) or '').splitlines()
-        if any(json.loads(line)['event'] == 'console-gap' for line in events):
+        if any(json.loads(line)['event'] in CAPTURE_GAPS for line in events):
             raise ValueError('transfer capture has a console gap')
     else:
         read = lambda name: (args.run_dir / name).read_text()
@@ -2640,7 +2642,7 @@ def main():
     # Re-read the live capture after the last operation; authentication errors never mask a kernel failure.
     serial = read('serial.txt')
     records['consoleGaps'] = [json.loads(line) for line in read('events.jsonl').splitlines()
-                              if json.loads(line).get('event') == 'console-gap']
+                              if json.loads(line).get('event') in CAPTURE_GAPS]
     try:
         # The watchdog hands off its baseline lease. Preserve its read without
         # interpreting the lease belonging to the later fault boot.

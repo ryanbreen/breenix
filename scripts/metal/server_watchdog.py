@@ -10,6 +10,8 @@ import tempfile
 import time
 import uuid
 
+CAPTURE_GAPS = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+
 
 CASES = ('feeder-hang', 'health-hang')
 BOOT_ID = r'[0-9a-f]+-[0-9a-f]+-[0-9a-f]+'
@@ -45,7 +47,7 @@ def score_case(value, baseline, sha, fatal_patterns):
             reset.get('data', {}).get('guest') is not True or successor.get('successor') != after.get('id')):
         raise ValueError('watchdog has no ordered autonomous reset successor')
     # QMP defines WATCHDOG/reset -> RESET. Any other stop/reset is intervention.
-    forbidden = {'STOP', 'SHUTDOWN', 'host-stop', 'host-reset', 'console-gap', 'requested-shutdown'}
+    forbidden = {'STOP', 'SHUTDOWN', 'host-stop', 'host-reset', *CAPTURE_GAPS, 'requested-shutdown'}
     if any(e.get('event') in forbidden for e in events + value.get('afterEvents', [])) or any(
             e.get('event') in {'RESET', 'WATCHDOG', 'watchdog-reset-observed'} for e in value.get('afterEvents', [])):
         raise ValueError('host intervention or another transition before watchdog SSH proof')
@@ -231,7 +233,7 @@ def run(api, args):
             machine.write('server-watchdog-transcript.json', probe.transcript)
             machine.write('server-watchdog.json', records)
     serial = machine.read('serial.txt')
-    records['consoleGaps'] = [e for e in map(json.loads, machine.read('events.jsonl').splitlines()) if e.get('event') == 'console-gap']
+    records['consoleGaps'] = [e for e in map(json.loads, machine.read('events.jsonl').splitlines()) if e.get('event') in CAPTURE_GAPS]
     try:
         verdict = api['score'](manifest, effort, records, serial, baseline, args.sha, fatal)
         status = 0

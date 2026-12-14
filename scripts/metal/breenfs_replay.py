@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 
+CAPTURE_GAPS = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
 CASES = (
     ('aimed-cuts', 'Aimed power cuts preserve acknowledged writes'),
     ('random-cuts', 'Random power cuts preserve acknowledged writes'),
@@ -93,7 +94,7 @@ def cut_evidence(directory, nonce):
                        for event in events)):
         raise ValueError('cut evidence requires verified test-root identity')
     for event in events:
-        if event['event'] == 'console-gap-start' and start[0]['t'] <= event['t'] <= off[0]['t']:
+        if event['event'] in CAPTURE_GAPS:
             raise ValueError('console gap could hide a write acknowledgement')
     return cut
 
