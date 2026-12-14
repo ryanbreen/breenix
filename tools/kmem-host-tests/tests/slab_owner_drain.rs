@@ -872,8 +872,8 @@ fn reading_release(kmem: &Kmem<SimPages>, cpus: usize) -> bool {
         interrupt(kmem, cpu);
     }
     assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::Complete));
-    kmem.shrink_for_reading();
-    let complete = kmem.reclaimable_for_reading() == 0;
+    let (_, room) = kmem.shrink_for_reading();
+    let complete = room && kmem.reclaimable_for_reading() == 0;
     kmem.freeze_end(turn);
     complete
 }

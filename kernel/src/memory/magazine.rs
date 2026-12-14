@@ -738,8 +738,8 @@ impl<B: Backing> Kmem<B> {
             drained &= self.drain(cpu, false);
             between(cpu);
         }
-        let pages = self.shrink_for_reading();
-        (pages, drained && self.reclaimable_for_reading() == 0)
+        let (pages, room) = self.shrink_for_reading();
+        (pages, drained && room && self.reclaimable_for_reading() == 0)
     }
 
     /// Hold class `class`'s depot lock, as another CPU inside it holds it.
@@ -870,15 +870,21 @@ impl<B: Backing> Kmem<B> {
     /// Last, the descriptor cache packs its descriptors into as few slabs
     /// as hold them (`SlabCache::pack`, DEV-351) and gives the emptied
     /// ones back, so its pages follow the slabs that stay, not the order the
-    /// suite made and gave back slabs in. Returns the pages given back; a
-    /// magazine cache short of its room after the growth is in
-    /// `reclaimable_for_reading`.
-    pub fn shrink_for_reading(&self) -> usize {
+    /// suite made and gave back slabs in. Returns the pages given back, and
+    /// whether each magazine cache held its room and no magazine at the
+    /// growth (`SlabCache::hold_empty`): a magazine a CPU made after its
+    /// drain took a room slab the growth then replaced, so the release that
+    /// met one is incomplete (the review of #3763, Major 1; x86 lets the
+    /// other CPUs run through the release, and ARM64's `Release` freeze
+    /// holds every owner).
+    pub fn shrink_for_reading(&self) -> (usize, bool) {
         let pages = self.shrink_keeping(usize::MAX, |index| self.reading_room(index));
+        let mut room = true;
         for (index, cache) in self.magazines.iter().enumerate() {
-            cache.hold_empty(self.reading_room(index), &self.backing, &self.descriptors);
+            room &= cache.hold_empty(self.reading_room(index), &self.backing, &self.descriptors);
         }
-        pages + self.descriptors.pack(&self.backing) + self.descriptors.release_empty(&self.backing, &self.descriptors)
+        let pages = pages + self.descriptors.pack(&self.backing) + self.descriptors.release_empty(&self.backing, &self.descriptors);
+        (pages, room)
     }
 
     /// The empty slabs magazine cache `index` holds after a reading release:
