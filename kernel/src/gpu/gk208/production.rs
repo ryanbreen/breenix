@@ -374,10 +374,11 @@ fn guard_thread(base:usize) {
     let mut next_log=0;
     loop {
         let t=read_temperature(base);
-        let trip=guard.sample(t);
+        // An unconfirmed startup restore also latches the guard. Report
+        // that edge once, even when the first temperature is cool.
+        let trip=guard.sample(t)
+            || (TRIPPED.load(Ordering::Acquire) && guard.sample(Err("startup fallback")));
         if trip {TRIPPED.store(true,Ordering::Release);}
-        // A startup fallback with an unconfirmed restore also needs retrying.
-        if TRIPPED.load(Ordering::Acquire) {guard.sample(Err("startup fallback"));}
         let now=now_ns();
         // Sample every tick, but report only once a minute and on the trip edge.
         if now >= next_log || trip {
