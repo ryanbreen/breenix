@@ -337,8 +337,8 @@ class PairedFlashTest(unittest.TestCase):
                            '[init] log boot-id=7-8-9\n')
         # DEV-385(3)(ii): remote-upgrade's broken and probe-failure cases drive the paired
         # deploy. A broken loader rolls back without help; a candidate without a working
-        # SSH daemon boots without answering SSH, so the host resets it. A fault's trial is
-        # never acknowledged, and a fault trial that answers SSH fails the deploy.
+        # SSH daemon boots without answering SSH, so the host resets it. A fault's trial stays
+        # unacknowledged, and a fault trial that answers SSH fails the deploy.
         #   mode: answers (SSH, wrong root), silent (no SSH), unaided (manager rolls back),
         #   late (manager rolled back, SSH only after the host's reset), verified (the trial
         #   passes confirmation), unhealthy (authenticated, PID 1 check fails).
@@ -450,6 +450,8 @@ class PairedFlashTest(unittest.TestCase):
                     'stage_pair': lambda *args: dict(carried=[], deletedOnBox=[], onBox=[],
                                                      reclaimed=['gen-' + self.previous]),
                     'tempfile_image': lambda *args: contextlib.nullcontext(None),
+                    # The toolchain carry has its own test below.
+                    'box_toolchain': lambda *args: None,
                     'DEADLINE': 20,
                 }
                 if mode == 'verified':
@@ -472,7 +474,7 @@ class PairedFlashTest(unittest.TestCase):
                 self.assertEqual(options, ['--paired'] + (['--service-down'] if inject == 'upgrade-service-down'
                                                           else []))
                 # The suite builds its S21 receipts from these: when the reboot and the
-                # rollback began, and the SSH attempts nothing answered, in total and while
+                # rollback began, and the SSH attempts that got no answer, in total and while
                 # the candidate ran.
                 receipt = receipts[0]
                 self.assertEqual(receipt['inject'], inject)

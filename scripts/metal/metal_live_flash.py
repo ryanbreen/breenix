@@ -515,7 +515,10 @@ def guest_facts(guest):
     result = guest(HEALTH + ' && cat /proc/mounts')
     if result.returncode:
         return None
-    lines = result.stdout.decode(errors='replace').splitlines()
+    return root_facts(result.stdout.decode(errors='replace').splitlines())
+
+
+def root_facts(lines):
     if not lines or not BOOT_ID.fullmatch(lines[0]):
         return None
     for line in lines[1:]:
@@ -523,6 +526,26 @@ def guest_facts(guest):
         if len(parts) >= 4 and parts[1:3] == ['/', 'breenfs'] and ROOT_NAME.fullmatch(parts[0]):
             return lines[0], parts[0], parts[3].split(',')[0]
     return None
+
+
+def trial_probe(guest):
+    """One SSH attempt during a paired trial: (exit status, boot ID, facts).
+
+    Exit 255 is OpenSSH's own failure: nothing answered. Any other status means a
+    session ran, so its boot ID is read before the PID 1 check that guest_facts
+    applies; an authenticated but unhealthy system still counts as an answer.
+    """
+    result = guest('cat /run/breenix/boot-id && ' + HEALTH + ' && cat /proc/mounts')
+    lines = result.stdout.decode(errors='replace').splitlines()
+    answered = lines[0] if lines and BOOT_ID.fullmatch(lines[0]) else None
+    return result.returncode, answered, root_facts(lines[1:]) if result.returncode == 0 else None
+
+
+def candidate_running(serial, token):
+    """The trial for token has reached its init, and no manager has started since."""
+    at = serial.rfind(f'breenix-manager: live flash: trial {token} ')
+    after = serial[at:] if at >= 0 else ''
+    return '[init] log boot-id=' in after and 'breenix-manager: started:' not in after
 
 
 def invoke_paired(guest, tool_path, guard, *args):
@@ -585,11 +608,15 @@ def box_toolchain(guest, guard, directory):
     pinned SSH session into <directory>/toolchain/<id> and <directory>/runtime/<id>,
     scripts/devbox/toolchain.py's layout. The build's `toolchain.py release` then checks
     the version against this commit's E6 pins before the root carries it. A root without
-    a selection gives None, and the deploy keeps today's rules for it.
+    a selection gives None, and the deploy keeps today's rules for it. A selection that
+    cannot be read stops the deploy.
     """
-    selection = guest(guard + 'cat /usr/lib/breenix/rust-current')
-    toolchain_id = selection.stdout.decode(errors='replace').strip() if selection.returncode == 0 else ''
-    if not toolchain_id:
+    selection = guest(guard + 'if test -e /usr/lib/breenix/rust-current; then cat /usr/lib/breenix/rust-current; '
+                      'else echo BREENIX-NO-SELECTION; fi')
+    if selection.returncode:
+        raise ValueError("could not read the running root's toolchain selection")
+    toolchain_id = selection.stdout.decode(errors='replace').strip()
+    if toolchain_id == 'BREENIX-NO-SELECTION':
         return None
     if not TOOLCHAIN_ID.fullmatch(toolchain_id):
         raise ValueError('the running root selects an invalid toolchain ID')
@@ -796,14 +823,24 @@ def run_paired(runner, args):
                 marker = None
                 deadline = from_reboot + DEADLINE
                 injected = args.inject == 'paired-no-commit'
-                # SSH attempts after the reboot request that got no answer.
-                unanswered = 0
+                faulted = args.inject in PAIRED_FAULTS
+                # SSH attempts after the reboot request that got no answer, in total
+                # and while the candidate was running.
+                unanswered = candidate_unanswered = 0
+                # A session that authenticated on a system other than the old boot or
+                # the manager's rollback boot.
+                answered = False
                 rollback_at = reboot_at
                 while time.monotonic() < deadline:
                     serial = read_serial()
                     observed = monitor(serial, token, boot_id)
-                    facts = guest_facts(guest)
-                    unanswered += facts is None
+                    status, answer, facts = trial_probe(guest)
+                    if status == 255:
+                        unanswered += 1
+                        candidate_unanswered += candidate_running(serial, token)
+                    elif status != 124:
+                        recovered = observed[2] if observed and observed[0] == 'rollback' else None
+                        answered |= answer is None or answer not in (boot_id, recovered)
                     if observed and facts and facts[0] == observed[2]:
                         phase, fallback, selected_boot = observed
                         recorded = query('record', token)
@@ -827,7 +864,7 @@ def run_paired(runner, args):
                                     if guest(cmd, input=data).returncode:
                                         marker = None
                                         raise ValueError('could not write the trial rollback marker')
-                                elif verified and time.monotonic() < deadline:
+                                elif verified and not faulted and time.monotonic() < deadline:
                                     publish(guest, 'committed', (token + '\n').encode(),
                                             guard=f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && ')
                                     outcome = 'committed'
@@ -852,7 +889,10 @@ def run_paired(runner, args):
                                 raise ValueError('the acknowledged paired trial lost its SSH identity')
                             selected_boot, outcome = trial_boot, 'committed'
                     if outcome is None:
-                        rollback_at = time.time()
+                        # The manager may have begun the rollback unaided while SSH
+                        # was still silent; then it began at the reboot request.
+                        if f'live flash: rollback {token}' not in read_serial():
+                            rollback_at = time.time()
                         selected_boot = force_rollback(token, boot_id, trial_boot, entry['baseCommit'],
                             entry['previousRoot'], read_serial, lambda: guest_facts(guest), reboot, reset)
                         outcome = 'rolled-back'
@@ -867,12 +907,19 @@ def run_paired(runner, args):
                                commandToSsh=round(at_ssh - start, 3), rebootToSsh=round(at_ssh - from_reboot, 3),
                                inject=args.inject, tool=tool_sha, retainedRoots=roots, rebootAt=round(reboot_at, 3),
                                rollbackAt=round(rollback_at, 3) if outcome == 'rolled-back' else None,
-                               unansweredSsh=unanswered, trialAnswered=trial_boot is not None)
+                               unansweredSsh=unanswered, candidateUnanswered=candidate_unanswered,
+                               trialAnswered=answered or trial_boot is not None, toolsCommit=tools_commit)
                 service('tee', directory + '/live-flash.json', input=json.dumps(receipt) + '\n',
                         text=True, capture_output=True, check=True)
                 print(json.dumps(receipt), flush=True)
-                faulted = args.inject in PAIRED_FAULTS
-                return int((outcome == 'rolled-back') != faulted or injected and not marker)
+                # An undamaged pair must commit. A fault must roll back: paired-no-commit
+                # after writing its marker on a verified trial, an upgrade fault without
+                # its candidate answering SSH.
+                if not faulted:
+                    return int(outcome != 'committed')
+                if injected:
+                    return int(outcome != 'rolled-back' or not marker)
+                return int(outcome != 'rolled-back' or receipt['trialAnswered'])
     except (ValueError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f'metal-run: {error}', file=sys.stderr)
         return 1
