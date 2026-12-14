@@ -13,7 +13,7 @@ serial lines a suite boot prints.
 
 ## Required ARM64 sweep checks
 
-Every ARM64 sweep includes one strict QEMU boot in addition to the userspace
+Include one strict QEMU boot in each ARM64 sweep alongside the userspace
 suites. Use the sweep's ext2 image and build the test kernel last, since the
 default build writes the same binary.
 
@@ -24,7 +24,7 @@ docker/qemu/run-aarch64-boot-test-strict.sh 1
 ```
 
 Keep the boot ID, serial and strict verdict with the sweep. Require the gate
-to pass even when every registry case passes. It also checks the busy-CPU
+to pass independently of the registry result. It also checks the busy-CPU
 reclaim oracle and requires an all-zero pinned-placement census throughout
 the boot with no first-hold marker.
 
