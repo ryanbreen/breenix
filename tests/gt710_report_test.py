@@ -154,7 +154,9 @@ class CaptureCases(unittest.TestCase):
             result = lambda: metal_score.score(p)['milestones']
             self.assertTrue(result()['metal-gt710/firmware']['passed'])
             self.assertTrue(result()['metal-gt710/device']['passed'])
-            for name, value in [('dirty', '1'), ('exit-status', '137'), ('events.jsonl', '{"event":"console-gap"}\n')]:
+            gaps = ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete')
+            for name, value in [('dirty', '1'), ('exit-status', '137'),
+                                *(('events.jsonl', json.dumps(dict(event=g)) + '\n') for g in gaps)]:
                 original = (p / name).read_text()
                 (p / name).write_text(value)
                 self.assertFalse(result()['metal-gt710/device']['passed'])

@@ -290,6 +290,12 @@ class ServerTarget(unittest.TestCase):
             value = copy.deepcopy(records)
             mutate(value['faultBoots'][0])
             with self.subTest(refusal=i), self.assertRaises(ValueError): score(value)
+        for stream in ('events', 'afterEvents'):
+            for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+                value = copy.deepcopy(records)
+                value['faultBoots'][0][stream].append(dict(event=event))
+                with self.subTest(stream=stream, event=event), self.assertRaises(ValueError):
+                    score(value)
         # The existing metal verdict contract remains the metal contract.
         metal = dict(baseline, target='metal')
         metal_records = copy.deepcopy(records)

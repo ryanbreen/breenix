@@ -277,6 +277,10 @@ class TestsScoreTest(StateTest):
                                                'failed=[sigkill_teardown_test_child_18:-9] started=2')):
             (directory / 'serial.txt').write_text(markers + report)
             self.assertFalse(metal_score.falls_short(metal_score.score(directory)))
+        for event in ('console-gap', 'console-gap-start', 'console-gap-end', 'capture-incomplete'):
+            with self.subTest(event=event):
+                (directory / 'events.jsonl').write_text('{"event":"' + event + '"}\n')
+                self.assertTrue(metal_score.falls_short(metal_score.score(directory)))
 
 
 if __name__ == '__main__':
