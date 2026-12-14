@@ -796,7 +796,8 @@ class ServerTarget(unittest.TestCase):
                 def prepare(self): return {}
                 def cleanup(self): pass
                 def logout(self): pass
-            env = dict(VIGIL_CLI=str(cli), CALLS=str(calls), VIGIL_BOOT_ID='', VIGIL_TEST_HOME=str(run))
+            env = dict(VIGIL_CLI=str(cli), CALLS=str(calls), VIGIL_BOOT_ID='', VIGIL_TEST_HOME=str(run),
+                       BREENIX_VIGIL_CPUS='')
             globals_ = HOST['main'].__globals__
             replacements = dict(QemuTarget=Machine, MetalTarget=Machine, Probe=Stub, ConsoleInput=Stub,
                                 Services=Stub, Logs=Stub, TimeCases=Stub, Operator=Stub, score=lambda *a: 'PASS')
