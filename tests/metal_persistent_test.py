@@ -469,15 +469,31 @@ class DriverPersistentTest(unittest.TestCase):
         self.assertEqual(facts['partition'], test_root)
         self.assertEqual(set(files), {'suite-disk.cfg', 'suite-root.img'})
         # DEV-385(3)(iii): the fault kernel still stages only the test root (above). Its recovery
-        # boots writable CURRENT, as panic-reset's next session does, so the persistent layout
-        # no longer refuses it before the machine checks.
+        # boots writable CURRENT, as panic-reset's next session does, so the closed migration's
+        # BreenFS layout reaches the machine checks. An unfinished migration, or a layout whose
+        # CURRENT is not that BreenFS root, is still refused before power.
+        records = persistent_disk_records()
+        unfinished = ValueError('BreenFS upgrades require a BreenFS install intent from the closed migration')
+        cases = [('closed BreenFS', records[3]['layout'], None, True),
+                 ('unfinished migration', records[3]['layout'], unfinished, False),
+                 ('migration layout', records[2]['layout'], None, False),
+                 ('ext2 layout', records[1]['layout'], None, False)]
         for fault in boot.WATCHDOG_FAULTS:
-            with self.subTest(fault=fault):
-                d.args.inject = fault
-                with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks, \
-                     patch.object(m, 'failed_checks', return_value=[]):
-                    d.preflight()
-                    checks.assert_called_once()
+            for name, recorded, closed_error, admitted in cases:
+                with self.subTest(fault=fault, layout=name):
+                    metal_persist.update_disk(layout=recorded)
+                    d.args.inject = fault
+                    with patch.object(m, 'machine_checks', return_value=([], {'power': 'Off'})) as checks, \
+                         patch.object(m, 'failed_checks', return_value=[]), \
+                         patch.object(boot.metal_migration, 'require_closed', side_effect=closed_error) as closed:
+                        if admitted:
+                            d.preflight()
+                            checks.assert_called_once()
+                            closed.assert_called_once_with(recorded)
+                        else:
+                            with self.assertRaisesRegex(boot.Finish, 'watchdog'):
+                                d.preflight()
+                            checks.assert_not_called()
 
     def test_install_and_slot_intents_use_the_recorded_layout(self):
         d = self.driver
@@ -612,8 +628,12 @@ class DriverPersistentTest(unittest.TestCase):
             d.on_line('breenix-manager: screen read back identical: 25 rows, 2000 glyph cells match the font',
                       observed_at=102)
             d.on_line('breenix-manager: booting current ' + new, observed_at=103)
+            # Once the slot's definition is chosen no reload can follow, so later lines are not kept.
+            self.assertEqual(d.stage_lines, [])
+            d.on_line('[init] log boot-id=1-2-3', observed_at=104)
         self.assertEqual(d.args.commit, new)
         self.assertEqual(d.required_stages, [[ready]])
+        self.assertEqual(d.stage_lines, [])
 
     def test_migration_boot_matches_the_staged_slot_commit_and_role(self):
         d = self.driver

@@ -906,6 +906,22 @@ class WatchdogRecovery(existing.StateTest):
         self.assertFalse(d.watchdog_verdict(dict(self.receipt, trigger=101)))
         self.assertFalse(d.watchdog_verdict(dict(self.receipt, bootId='1-2-3')))
 
+    def test_breenfs_recovery_is_read_from_the_kernel_line_for_its_root(self):
+        # DEV-385(3)(iii): on the BreenFS layout the recovered kernel mounts the system
+        # partition explicitly; the named ext2 root line belongs to the older layouts.
+        from metal_persistent_test import persistent_disk_records
+        d = self.driver
+        existing.boot.metal_persist.update_disk(layout=persistent_disk_records()[3]['layout'])
+        ext2 = '[storage] root partition: system synthetic'
+        breenfs = '[fs] root mounted from the system partition'
+        for line, passed in ((breenfs, True), (ext2, False), ('missing', False)):
+            with self.subTest(line=line):
+                existing.m.write_text(d.dir / 'serial.txt', self.serial.replace(ext2, line))
+                self.assertIs(bool(d.watchdog_verdict(self.receipt)), passed)
+        # The trigger's own boot does not supply the recovered boot's mount line.
+        existing.m.write_text(d.dir / 'serial.txt', breenfs + '\n' + self.serial.replace(ext2, 'missing'))
+        self.assertFalse(d.watchdog_verdict(self.receipt))
+
     def test_lab_intervention_cannot_pass_and_observation_sends_no_power(self):
         d = self.driver
         for event in ('power-on', 'power-off', 'nmi', 'console-gap-start', 'nmi-capture-done'):
