@@ -190,7 +190,7 @@ def check_breengel_runtime_display(serial, native):
     if not rows or {r.get('mode') for r in rows} != {1}:
         raise ValueError('BreenGL runtime display requires G27 logical mode 1')
     board = native['board_inventory'](serial)
-    return native['display_snapshots'](rows, native['display_catalogue'](board))
+    return native['display_snapshots'](rows, native['display_catalogue'](board), {})
 
 
 def startup_categories(boot, native):
