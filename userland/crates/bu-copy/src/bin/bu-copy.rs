@@ -131,6 +131,108 @@ fn moving(fail: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn numbered_links() -> io::Result<()> {
+    fs::create_dir("dir")?;
+    fs::write("a", "one")?;
+    fs::hard_link("a", "b")?;
+    let mut engine = Engine::new(Options {
+        backup: Backup::Numbered,
+        ..Options::moving()
+    });
+    for src in ["a", "b"] {
+        engine.cross_device(Path::new(src), Path::new("dir/x"), |_| unreachable!())?;
+        assert!(!Path::new(src).try_exists()?);
+    }
+    assert_eq!(fs::read_dir("dir")?.count(), 2);
+    assert_eq!(fs::read("dir/x")?, b"one");
+    assert_eq!(
+        fs::metadata("dir/x")?.ino(),
+        fs::metadata("dir/x.~1~")?.ino()
+    );
+    Ok(())
+}
+
+fn aliases() -> io::Result<()> {
+    let mut engine = Engine::new(Options::default());
+    for name in ["a", "b"] {
+        engine.run(
+            &Path::new("s").join(name),
+            &Path::new("dir").join(name),
+            |_| unreachable!(),
+        )?;
+    }
+    assert_eq!(fs::read("dir/t")?, b"B");
+    assert!(Path::new("dir/a").is_symlink() && Path::new("dir/b").is_symlink());
+    Ok(())
+}
+
+fn overlay() -> io::Result<()> {
+    let mut engine = Engine::new(Options {
+        preserve: Preserve::ALL,
+        ..Options::recursive()
+    });
+    for src in ["base/etc", "site/etc"] {
+        engine.run(Path::new(src), Path::new("dir/etc"), |_| unreachable!())?;
+    }
+    assert_eq!(fs::read("dir/etc/conf")?, b"custom");
+    Ok(())
+}
+
+fn repeat_numbered() -> io::Result<()> {
+    let mut engine = Engine::new(Options {
+        backup: Backup::Numbered,
+        ..Options::moving()
+    });
+    for src in ["d1/x", "d2/x"] {
+        engine.run(Path::new(src), Path::new("dir/x"), |_| unreachable!())?;
+        assert!(!Path::new(src).try_exists()?);
+    }
+    assert_eq!(fs::read("dir/x")?, b"two");
+    assert_eq!(fs::read("dir/x.~1~")?, b"one");
+    Ok(())
+}
+
+fn repeated(links: bool) -> io::Result<()> {
+    let moving = links || env::var_os("BU_COPY_MOVE").is_some();
+    if links {
+        for dir in ["d1", "d2", "dir"] {
+            fs::create_dir(dir)?;
+        }
+        fs::write("d1/x", "one")?;
+        fs::hard_link("d1/x", "d2/x")?;
+    }
+    let mut engine = Engine::new(if moving {
+        Options::moving()
+    } else {
+        Options::default()
+    });
+    let dst = Path::new("dir/x");
+    let mut run = |src: &str| {
+        if links {
+            engine.cross_device(Path::new(src), dst, |_| unreachable!())
+        } else {
+            engine.run(Path::new(src), dst, |_| unreachable!())
+        }
+    };
+    run("d1/x")?;
+    let second = run("d2/x");
+    assert_eq!(fs::read_dir("dir")?.count(), 1);
+    assert_eq!(fs::read(dst)?, b"one");
+    assert_eq!(fs::read("d2/x")?, if links { b"one" } else { b"two" });
+    if moving {
+        assert!(!Path::new("d1/x").try_exists()?);
+    } else {
+        assert_eq!(fs::read("d1/x")?, b"one");
+    }
+    let error = second.unwrap_err();
+    if links {
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        return Ok(());
+    }
+    eprintln!("bu-copy: {error}");
+    std::process::exit(1)
+}
+
 fn overwrite() -> io::Result<()> {
     fs::write("src", "new")?;
     fs::write("dst", "old")?;
@@ -252,6 +354,12 @@ fn siblings() -> io::Result<()> {
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
+        "s/a" => return aliases(),
+        "-a" => return overlay(),
+        "--backup=numbered" => return repeat_numbered(),
+        "d1/x" => return repeated(false),
+        "numbered-links" => return numbered_links(),
+        "repeat-links" => return repeated(true),
         "archive" => return archive(),
         "siblings" => return siblings(),
         "special" => return special(),

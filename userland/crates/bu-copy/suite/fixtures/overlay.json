@@ -1,0 +1,9 @@
+{"entries":[
+  {"path":"base","kind":"directory"},
+  {"path":"base/etc","kind":"directory"},
+  {"path":"site","kind":"directory"},
+  {"path":"site/etc","kind":"directory"},
+  {"path":"dir","kind":"directory"},
+  {"path":"base/etc/conf","kind":"file","text":"default"},
+  {"path":"site/etc/conf","kind":"file","text":"custom"}
+]}
