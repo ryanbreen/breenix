@@ -37,6 +37,21 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
+fn login_owner(terminal: Option<&str>, owner: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    match terminal {
+        // grant_terminal leaves the console owned by root for every login.
+        None | Some("console") => None,
+        Some(_) => owner(),
+    }
+}
+
+#[test]
+fn login_requires_a_terminal_granted_to_the_account() {
+    assert_eq!(login_owner(Some("console"), || Some(0)), None);
+    assert_eq!(login_owner(Some("tty1"), || Some(0)), Some(0));
+    assert_eq!(login_owner(Some("pts/2"), || Some(1000)), Some(1000));
+}
+
 pub fn run(name: &str) -> ExitCode {
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -104,11 +119,11 @@ pub fn run(name: &str) -> ExitCode {
         .filter_map(|line| Group::parse(line.as_bytes()))
         .map(|g| (g.gid, String::from_utf8_lossy(g.fields[0])))
         .collect();
-    // login and bsshd transfer ownership of the session terminal at login.
     let login = if name == "logname" {
         let owner = (0..=2).find_map(|fd| {
-            session::terminal_name(fd)?;
-            session::terminal_owner(fd)
+            login_owner(session::terminal_name(fd).as_deref(), || {
+                session::terminal_owner(fd)
+            })
         });
         match owner.filter(|uid| users.contains_key(uid)) {
             Some(uid) => Some(uid),
