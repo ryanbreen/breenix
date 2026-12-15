@@ -1,0 +1,320 @@
+use bu_case::{Case, Fixture, Goldens, Stdout, Suite, MAX_OUTPUT};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use tempfile::{tempdir, NamedTempFile};
+use wait_timeout::ChildExt;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const DEBIAN: &str =
+    "debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
+
+enum Oracle {
+    Brew(PathBuf),
+    Debian(String),
+}
+
+impl Oracle {
+    fn new(binary: &str, debian: bool) -> Result<Self> {
+        let name = if binary == "gawk" { "awk" } else { binary };
+        if debian {
+            let name = if name == "awk" { "gawk" } else { name };
+            return Ok(Self::Debian(format!("/usr/bin/{name}")));
+        }
+        if name == "xargs" {
+            return Err("xargs requires subprocesses, use --debian".into());
+        }
+        let formula = match name {
+            "find" | "locate" | "updatedb" => "findutils",
+            "grep" | "egrep" | "fgrep" => "grep",
+            "sed" => "gnu-sed",
+            "awk" => "gawk",
+            "diff" | "diff3" | "sdiff" | "cmp" => "diffutils",
+            _ => "coreutils",
+        };
+        for prefix in ["/opt/homebrew", "/usr/local"] {
+            let path = Path::new(prefix).join(format!("opt/{formula}/bin/g{name}"));
+            if path.is_file() {
+                return Ok(Self::Brew(path));
+            }
+        }
+        Err(format!("install Homebrew {formula} for g{name}").into())
+    }
+
+    fn name(&self) -> &str {
+        self.path().rsplit('/').next().unwrap()
+    }
+
+    fn path(&self) -> &str {
+        match self {
+            Self::Brew(path) => path.to_str().unwrap(),
+            Self::Debian(path) => path,
+        }
+    }
+
+    fn command(&self, scratch: &Path, case: Option<&Case>) -> Result<Command> {
+        let mut env = vec![
+            "PATH=/usr/bin:/bin".to_owned(),
+            "HOME=.".into(),
+            "TZ=UTC".into(),
+            "LC_ALL=C".into(),
+        ];
+        if let Some(case) = case {
+            for (key, value) in &case.env {
+                if matches!(key.as_str(), "PATH" | "HOME" | "TZ" | "LC_ALL") {
+                    if !env.contains(&format!("{key}={value}")) {
+                        return Err(format!("cannot override {key}").into());
+                    }
+                } else if key.starts_with("DYLD_") || key.starts_with("LD_") {
+                    return Err("loader variables are unsupported".into());
+                } else {
+                    env.push(format!("{key}={value}"));
+                }
+            }
+        }
+        match self {
+            Self::Brew(path) => {
+                let mut cmd = Command::new("/usr/bin/sandbox-exec");
+                cmd.current_dir(scratch).env_clear();
+                for entry in env {
+                    let (key, value) = entry.split_once('=').unwrap();
+                    cmd.env(key, value);
+                }
+                cmd.arg("-D")
+                    .arg(format!("ROOT={}", scratch.display()))
+                    .arg("-p")
+                    .arg(
+                        r#"(version 1)
+                        (allow default)
+                        (deny network* process-fork file-write*)
+                        (allow file-write* (subpath (param "ROOT")))"#,
+                    )
+                    .arg(path);
+                Ok(cmd)
+            }
+            Self::Debian(path) => {
+                let mut cmd = Command::new("docker");
+                cmd.args([
+                    "run",
+                    "--rm",
+                    "-i",
+                    "--network=none",
+                    "--read-only",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                    "--pids-limit=16",
+                    "--mount",
+                ])
+                .arg(format!(
+                    "type=bind,src={},dst=/work,readonly",
+                    scratch.display()
+                ))
+                .args(["-w", "/work", DEBIAN, "/usr/bin/env", "-i"])
+                .args(env);
+                if let Some(case) = case {
+                    if !matches!(case.stdout, Stdout::Capture) {
+                        return Err("pipe-specific cases require Homebrew".into());
+                    }
+                    cmd.args(["/usr/bin/timeout", "-s", "KILL"])
+                        .arg(format!("{}s", case.timeout.as_secs_f64()));
+                }
+                cmd.arg(path);
+                Ok(cmd)
+            }
+        }
+    }
+
+    fn version(&self) -> Result<String> {
+        let scratch = tempdir()?;
+        let output = self
+            .command(&scratch.path().canonicalize()?, None)?
+            .arg("--version")
+            .output()?;
+        let version = std::str::from_utf8(&output.stdout)?
+            .lines()
+            .next()
+            .unwrap_or("");
+        if !output.status.success()
+            || !version.contains("GNU")
+            || !version.bytes().any(|b| b.is_ascii_digit())
+        {
+            return Err(format!(
+                "cannot verify GNU {}: {}",
+                self.name(),
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        let source = match self {
+            Self::Brew(_) => "Homebrew",
+            Self::Debian(_) => DEBIAN,
+        };
+        Ok(format!("{source} {}\t{version}", self.name()))
+    }
+}
+
+fn drain(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_OUTPUT {
+        return Err(io::Error::other("output exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
+fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
+    if oracle.name() == "gfind"
+        && case
+            .argv
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+    {
+        return Err("find actions requiring subprocesses need --debian".into());
+    }
+    if case.argv.iter().any(|arg| {
+        matches!(arg.as_str(), "--help" | "--hel" | "--he" | "--h" | "-help")
+            || (oracle.name() == "gawk" && arg == "-h")
+    }) {
+        return Err("write help cases manually".into());
+    }
+    let tmp = tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    if let Some(name) = &case.fixture {
+        let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
+        Fixture::parse(&spec)?.materialize(&root)?;
+    }
+    let stdin = match File::open(suite.join("inputs").join(format!("{}.in", case.id))) {
+        Ok(file) => Stdio::from(file),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Stdio::null(),
+        Err(e) => return Err(e.into()),
+    };
+    let stdout = match case.stdout {
+        Stdout::Closed => Stdio::from(io::pipe()?.0),
+        _ => Stdio::piped(),
+    };
+    let mut child = oracle
+        .command(&root, Some(case))?
+        .args(&case.argv)
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let limit = match case.stdout {
+        Stdout::Prefix(n) => n,
+        _ => MAX_OUTPUT + 1,
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take().unwrap();
+    // Drop the prefix pipe immediately after the requested bytes, before waiting for SIGPIPE.
+    let out = thread::spawn(move || stdout.map_or(Ok(Vec::new()), |r| drain(r, limit)));
+    let err = thread::spawn(move || drain(stderr, MAX_OUTPUT + 1));
+    let status = match oracle {
+        Oracle::Brew(_) => match child.wait_timeout(case.timeout)? {
+            Some(status) => status,
+            None => {
+                child.kill()?;
+                child.wait()?;
+                return Err("oracle timed out".into());
+            }
+        },
+        Oracle::Debian(_) => child.wait()?,
+    };
+    let out = out.join().unwrap()?;
+    let raw = err.join().unwrap()?;
+    if [&out, &raw].iter().any(|stream| {
+        stream
+            .split(|&b| b == b'\n')
+            .any(|line| line.starts_with(b"Usage: ") || line.starts_with(b"usage: "))
+    }) {
+        return Err("usage text must be written manually".into());
+    }
+    if matches!(oracle, Oracle::Debian(_)) && !matches!(status.code(), Some(0..=123)) {
+        return Err(format!(
+            "container or command failed ({status}): {}",
+            String::from_utf8_lossy(&raw)
+        )
+        .into());
+    }
+    let status = match status.code() {
+        Some(code) => code.to_string(),
+        None => format!("signal:{}", status.signal().ok_or("unknown status")?),
+    };
+    let mut err = Vec::new();
+    'lines: for line in raw.split_inclusive(|&b| b == b'\n') {
+        for name in [oracle.path(), oracle.name()] {
+            if let Some(rest) = line
+                .strip_prefix(name.as_bytes())
+                .filter(|rest| rest.starts_with(b":"))
+            {
+                err.extend_from_slice(b"{prog}");
+                err.extend_from_slice(rest);
+                continue 'lines;
+            }
+            if let Some(rest) = line.strip_prefix(format!("Try '{name} --help'").as_bytes()) {
+                err.extend_from_slice(b"Try '{prog} --help'");
+                err.extend_from_slice(rest);
+                continue 'lines;
+            }
+        }
+        err.extend_from_slice(line);
+    }
+    Ok(Goldens { out, err, status })
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (debian, dir) = match args.as_slice() {
+        [dir] => (false, dir),
+        [flag, dir] if flag == "--debian" => (true, dir),
+        _ => return Err("usage: bcapture [--debian] SUITE_DIR".into()),
+    };
+    let dir = Path::new(dir);
+    let suite = Suite::parse(&fs::read_to_string(dir.join("manifest.json"))?)?;
+    let cases: Vec<_> = suite.cases.iter().filter(|c| c.source == "gnu").collect();
+    if cases.is_empty() {
+        return Err("suite has no GNU cases".into());
+    }
+    let oracle = Oracle::new(&suite.binary, debian)?;
+    let version = oracle.version()?;
+    let golden = dir.join("golden");
+    if !golden.exists() {
+        fs::create_dir(&golden)?;
+    }
+    if !golden.symlink_metadata()?.is_dir() {
+        return Err("expected a golden directory".into());
+    }
+    let mut staged = Vec::new();
+    let mut stage = |name: String, bytes: &[u8]| -> Result<()> {
+        let mut file = NamedTempFile::new_in(&golden)?;
+        file.write_all(bytes)?;
+        staged.push((file, golden.join(name)));
+        Ok(())
+    };
+    let mut records = String::new();
+    for case in cases {
+        let id = &case.id;
+        let result = capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?;
+        stage(format!("{id}.out"), &result.out)?;
+        stage(format!("{id}.err"), &result.err)?;
+        stage(
+            format!("{id}.status"),
+            format!("{}\n", result.status).as_bytes(),
+        )?;
+        records.push_str(&format!("{id}\t{version}\n"));
+    }
+    stage("ORACLE".into(), records.as_bytes())?;
+    for (file, path) in staged {
+        file.persist(path)?;
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("bcapture: {error}");
+        std::process::exit(1);
+    }
+}

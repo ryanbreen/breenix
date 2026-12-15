@@ -1,0 +1,124 @@
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+#[test]
+fn option_error_uses_portable_program_name() {
+    let tmp = tempdir().unwrap();
+    fs::write(
+        tmp.path().join("manifest.json"),
+        r#"{"format":1,"program":"cat","binary":"cat","cases":[
+        {"id":"bad","source":"gnu","argv":["-z"]}]}"#,
+    )
+    .unwrap();
+    capture(tmp.path());
+    let err = fs::read_to_string(tmp.path().join("golden/bad.err")).unwrap();
+    assert!(
+        err.starts_with("{prog}: invalid option") && err.contains("Try '{prog} --help'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn option_help_is_never_published() {
+    let tmp = tempdir().unwrap();
+    fs::write(
+        tmp.path().join("manifest.json"),
+        r#"{"format":1,"program":"cat","binary":"cat","cases":[
+        {"id":"help","source":"gnu","argv":["--hel"]}]}"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_bcapture"))
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!tmp.path().join("golden/help.out").exists());
+}
+
+fn capture(dir: &Path) {
+    let result = Command::new(env!("CARGO_BIN_EXE_bcapture"))
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn fixture_stdin_diagnostic_and_repeatability() {
+    let tmp = tempdir().unwrap();
+    let suite = tmp.path();
+    for dir in ["fixtures", "inputs", "golden"] {
+        fs::create_dir(suite.join(dir)).unwrap();
+    }
+    fs::write(
+        suite.join("manifest.json"),
+        r#"{"format":1,"program":"cat","binary":"cat","cases":[
+        {"id":"bytes","source":"gnu","argv":["link","-","missing"],"fixture":"tree"},
+        {"id":"custom","source":"manual","argv":["--help"]}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        suite.join("fixtures/tree.json"),
+        r#"{"entries":[
+        {"kind":"file","path":"data","hex":"00ff","repeat":2},
+        {"kind":"symlink","path":"link","target":"data"}]}"#,
+    )
+    .unwrap();
+    fs::write(suite.join("inputs/bytes.in"), b"stdin\n").unwrap();
+    let golden = suite.join("golden");
+    fs::write(golden.join("custom.out"), b"manual").unwrap();
+    let files = || {
+        ["bytes.out", "bytes.err", "bytes.status", "ORACLE"]
+            .map(|name| fs::read(golden.join(name)).unwrap())
+    };
+    capture(suite);
+    let first = files();
+    assert_eq!(first[0], b"\0\xff\0\xffstdin\n");
+    assert_eq!(first[1], b"{prog}: missing: No such file or directory\n");
+    assert_eq!(first[2], b"1\n");
+    let record = std::str::from_utf8(&first[3]).unwrap();
+    assert!(record.starts_with("bytes\tHomebrew gcat\t"));
+    assert!(record.contains("GNU coreutils) ") && record.bytes().any(|b| b.is_ascii_digit()));
+    capture(suite);
+    assert_eq!(files(), first);
+    assert_eq!(fs::read(golden.join("custom.out")).unwrap(), b"manual");
+}
+
+#[test]
+fn yes_prefixes_match_committed_streams_and_sigpipe() {
+    let original = Path::new("../../userland/yes/suite");
+    let tmp = tempdir().unwrap();
+    // Only the two prefix cases are portable. Leave Breenix wording manual.
+    let manifest = fs::read_to_string(original.join("manifest.json")).unwrap();
+    let mut json = bu_case::json::Json::parse(&manifest).unwrap();
+    use bu_case::json::Json;
+    let Json::Object(fields) = &mut json else {
+        panic!()
+    };
+    let Some(Json::Array(cases)) = fields.get_mut("cases") else {
+        panic!()
+    };
+    for case in cases {
+        let Json::Object(case) = case else { panic!() };
+        if case.contains_key("stdout_prefix_bytes") {
+            case.insert("source".into(), "gnu".into());
+        }
+    }
+    fs::write(tmp.path().join("manifest.json"), json.to_string()).unwrap();
+    capture(tmp.path());
+    for id in ["default-y", "multiple-strings"] {
+        for ext in ["out", "err", "status"] {
+            let file = format!("golden/{id}.{ext}");
+            assert_eq!(
+                fs::read(tmp.path().join(&file)).unwrap(),
+                fs::read(original.join(&file)).unwrap(),
+                "{file}"
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(tmp.path().join("golden")).unwrap().count(), 7);
+}

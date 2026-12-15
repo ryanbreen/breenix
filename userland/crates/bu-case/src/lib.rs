@@ -19,6 +19,7 @@ pub struct Suite {
 
 pub struct Case {
     pub id: String,
+    pub source: String,
     pub argv: Vec<String>,
     pub fixture: Option<String>,
     pub env: BTreeMap<String, String>,
@@ -121,6 +122,7 @@ impl Case {
         fields.finish()?;
         Ok(Self {
             id,
+            source,
             argv,
             fixture,
             env,
