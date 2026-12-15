@@ -154,6 +154,21 @@ pub struct Options {
     ignore: Vec<String>,
     hide: Vec<String>,
 }
+fn initial_width(terminal: Option<u16>, columns: Option<&str>) -> usize {
+    terminal
+        .filter(|&w| w != 0)
+        .map(usize::from)
+        .or_else(|| columns.and_then(|w| w.parse().ok()))
+        .unwrap_or(80)
+}
+
+#[test]
+fn terminal_width_precedes_environment() {
+    assert_eq!(initial_width(Some(40), Some("120")), 40);
+    assert_eq!(initial_width(Some(0), Some("120")), 120);
+    assert_eq!(initial_width(None, None), 80);
+}
+
 impl Options {
     pub fn visible(&self, name: &str) -> bool {
         (self.all
@@ -162,6 +177,7 @@ impl Options {
             && !self.ignore.iter().any(|p| bu_walk::matches(p, name))
     }
     pub fn parse(name: &str, opts: &[OptionValue<'_>]) -> Result<Self, String> {
+        use std::os::fd::AsFd;
         let tty = bu_sys::isatty_fd(1);
         let vars: HashMap<_, _> = env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -203,7 +219,10 @@ impl Options {
             dired: false,
             hyperlink: false,
             zero: false,
-            width: get("COLUMNS").and_then(|w| w.parse().ok()).unwrap_or(80),
+            width: initial_width(
+                bu_sys::terminal_columns(std::io::stdout().as_fd()),
+                get("COLUMNS"),
+            ),
             tab: 8,
             style: get("TIME_STYLE").map(str::to_owned),
             follow: None,

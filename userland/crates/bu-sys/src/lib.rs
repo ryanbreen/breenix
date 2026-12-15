@@ -71,6 +71,12 @@ pub fn isatty_fd(fd: u32) -> bool {
     termios::isatty(Fd::from_raw(fd.into()))
 }
 
+pub fn terminal_columns(fd: BorrowedFd<'_>) -> Option<u16> {
+    termios::get_winsize(descriptor(fd))
+        .ok()
+        .map(|ws| ws.ws_col)
+}
+
 pub fn tcgetattr(fd: BorrowedFd<'_>) -> Result<Termios, Error> {
     let mut attrs = Termios::default();
     termios::tcgetattr(descriptor(fd), &mut attrs)?;
