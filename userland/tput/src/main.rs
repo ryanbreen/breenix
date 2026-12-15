@@ -80,15 +80,13 @@ impl Terminal {
                         return Ok(1);
                     }
                 }
-                "longname" => writeln!(
-                    out,
-                    "{}",
-                    self.db.as_ref().map(Database::name).unwrap_or_else(|| self
-                        .native
-                        .as_ref()
-                        .unwrap()
-                        .name)
-                )?,
+                "longname" => {
+                    let name = match &self.db {
+                        Some(db) => db.name(),
+                        None => self.native.as_ref().unwrap().name,
+                    };
+                    out.write_all(name.as_bytes())?;
+                }
                 "init" | "reset" => {
                     let reset = code == "reset";
                     let mut sequence = Vec::new();
