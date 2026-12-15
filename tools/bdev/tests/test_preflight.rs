@@ -78,4 +78,24 @@ fn test_refuses_missing_local_userland_inputs_before_ssh() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     refuses("yes", "no local btest suite for package \"yes\"");
+
+    // `--host ALIAS` reads that host's own configuration instead of the default one.
+    let hosts = files.path().join(".config/breenix-devbox");
+    fs::create_dir_all(&hosts).unwrap();
+    fs::copy(&config, hosts.join("bdev.json")).unwrap();
+    let named = |alias: &str, verb: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bdev"))
+            .current_dir(&checkout)
+            .env("HOME", files.path())
+            .args(["--host", alias, verb, "yes"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(named("arm64-dev", "test").contains("breenix-devbox/arm64-dev.json: "));
+    assert!(named("../bdev", "test").contains("takes the name of a host configuration"));
+    fs::copy(&config, hosts.join("arm64-dev.json")).unwrap();
+    assert!(named("arm64-dev", "test").contains("no local btest suite for package \"yes\""));
+    assert!(named("arm64-dev", "build").contains("arm64-dev.json: cache is not set"));
 }

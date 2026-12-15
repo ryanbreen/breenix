@@ -22,7 +22,7 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE] test <prog>... | test --changed [--base REF]\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE | --host ALIAS] test <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
 
 #[derive(Deserialize)]
 struct SyncManifest {
@@ -408,8 +408,9 @@ fn publish_source(
 
 fn toolchain_id(contents: &str) -> Result<&str> {
     let id = contents.strip_suffix('\n').unwrap_or(contents);
-    let valid = id
-        .strip_prefix("x86_64-")
+    let valid = ["x86_64-", "aarch64-"]
+        .iter()
+        .find_map(|arch| id.strip_prefix(arch))
         .and_then(|suffix| suffix.split_once('-'))
         .is_some_and(|(commit, hash)| {
             [commit, hash]
@@ -417,9 +418,22 @@ fn toolchain_id(contents: &str) -> Result<&str> {
                 .all(|part| part.len() == 8 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
         });
     if !valid {
-        return Err("invalid x86-64 toolchain ID in CURRENT".into());
+        return Err("invalid toolchain ID in CURRENT".into());
     }
     Ok(id)
+}
+
+/// The architecture a checked toolchain ID starts with.
+fn toolchain_arch(id: &str) -> &str {
+    id.split_once('-').map_or(id, |(arch, _)| arch)
+}
+
+fn selfhost_record(arch: &str) -> &'static str {
+    if arch == "aarch64" {
+        include_str!("../../../toolchain/rust-host/selfhost/aarch64-mac.json")
+    } else {
+        include_str!("../../../toolchain/rust-host/selfhost/x86_64-mac.json")
+    }
 }
 
 fn cargo_words(source: &str, cache: &str, id: &str, package: &str) -> Vec<String> {
@@ -461,7 +475,7 @@ fn cargo_words(source: &str, cache: &str, id: &str, package: &str) -> Vec<String
         "--profile".into(),
         "selfhost".into(),
         "--target".into(),
-        format!("{fixture}/targets/x86_64-breenix.json"),
+        format!("{fixture}/targets/{}-breenix.json", toolchain_arch(id)),
         "--manifest-path".into(),
         format!("{source}/toolchain/Cargo.toml"),
         "-p".into(),
@@ -530,14 +544,13 @@ fn build(remote: &BoxPaths<'_>, package: &str) -> Result<ExitCode> {
     struct Receipt {
         outputs: BTreeMap<String, Pin>,
     }
-    let pins: Receipt = serde_json::from_str(include_str!(
-        "../../../toolchain/rust-host/selfhost/x86_64-mac.json"
-    ))?;
+    let arch = toolchain_arch(id);
+    let pins: Receipt = serde_json::from_str(selfhost_record(arch))?;
     let mut sha256 = None;
     let mut digest_error = None;
     let pin = pins.outputs.get(artifact);
     if let Some(pin) = pin.filter(|_| output.status.success()) {
-        let path = format!("{}/target/x86_64-breenix/selfhost/{artifact}", remote.cache);
+        let path = format!("{}/target/{arch}-breenix/selfhost/{artifact}", remote.cache);
         let result = remote.run(&["/bin/sha256sum", &path]).and_then(|bytes| {
             let text = String::from_utf8(bytes)?;
             let digest = text
@@ -612,6 +625,17 @@ fn run() -> Result<ExitCode> {
         [option, config, verb, options @ ..] if option == "--config" && verb == "test" => {
             return testing::test(Some(Path::new(config)), options);
         }
+        [option, alias, verb, options @ ..] if option == "--host" && verb == "test" => {
+            return testing::test(Some(&testing::host_config(alias)?), options);
+        }
+        [option, alias, words @ ..]
+            if option == "--host"
+                && matches!(words, [verb, ..] if verb == "sync" || verb == "build") =>
+        {
+            return testing::with_host(&testing::host_config(alias)?, |remote| {
+                source_command(remote, words)
+            });
+        }
         _ => {}
     }
     let [host_option, host, source_option, source, cache_option, cache, command @ ..] =
@@ -622,11 +646,7 @@ fn run() -> Result<ExitCode> {
     if host_option != "--host" || source_option != "--source" || cache_option != "--cache" {
         return Err(USAGE.into());
     }
-    validate_path(source)?;
-    validate_path(cache)?;
-    if Path::new(source).starts_with(cache) || Path::new(cache).starts_with(source) {
-        return Err("the source and cache must be separate directories".into());
-    }
+    validate_box(source, cache)?;
     let remote = BoxPaths {
         host,
         source,
@@ -634,7 +654,20 @@ fn run() -> Result<ExitCode> {
         ssh_program: Path::new(SSH),
         ssh_args: &[],
     };
-    remote.destination(source)?;
+    source_command(&remote, command)
+}
+
+fn validate_box(source: &str, cache: &str) -> Result<()> {
+    validate_path(source)?;
+    validate_path(cache)?;
+    if Path::new(source).starts_with(cache) || Path::new(cache).starts_with(source) {
+        return Err("the source and cache must be separate directories".into());
+    }
+    Ok(())
+}
+
+fn source_command(remote: &BoxPaths<'_>, command: &[String]) -> Result<ExitCode> {
+    remote.destination(remote.source)?;
     match command {
         [verb, options @ ..]
             if verb == "sync" && (options.is_empty() || options == ["--delete"]) =>
@@ -646,7 +679,7 @@ fn run() -> Result<ExitCode> {
             let layout = manifest.layout(checkout)?;
             let stamp = sync(
                 checkout,
-                &remote,
+                remote,
                 !options.is_empty(),
                 &manifest,
                 &layout.roots,
@@ -655,7 +688,7 @@ fn run() -> Result<ExitCode> {
             io::stdout().write_all(&stamp)?;
             Ok(ExitCode::SUCCESS)
         }
-        [verb, package] if verb == "build" => build(&remote, package),
+        [verb, package] if verb == "build" => build(remote, package),
         _ => Err(USAGE.into()),
     }
 }

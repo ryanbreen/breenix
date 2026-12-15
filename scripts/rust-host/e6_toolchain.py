@@ -12,11 +12,11 @@ the tool target:
   lib/tools/libc.a, lib/tools/linker.ld            the E6 static link inputs
 
   e6_toolchain.py capture --arch ARCH --twin RUSTC --out DIR
-  e6_toolchain.py record --arch ARCH --capture DIR [--kd DIR --bld DIR]
+  e6_toolchain.py record --arch ARCH --capture DIR --kd DIR --bld DIR
 
 record writes toolchain/rust-host/e6/<arch>.json: the compiler, fork pins and
-overlay, the target digests, every captured file's SHA-256 and, for x86-64,
-the E6 devbox bld and runtime. The consumers (rust_host_stage.py and
+overlay, the target digests, every captured file's SHA-256 and the E6 devbox
+bld and runtime. The consumers (rust_host_stage.py and
 scripts/devbox/toolchain.py) pin the tool target from this record instead of
 the legacy K5 sysroot, K6 tool inputs and K7 target digests, which stay for the
 K6 link replay of the compiler itself. The hosted target and the compiler,
@@ -120,7 +120,7 @@ def corpus_digest(twin, sysroot, arch):
         return sha256(output)
 
 
-def write_record(arch, out, twin, kd=None, bld=None):
+def write_record(arch, out, twin, kd, bld):
     pins = tomllib.loads((ROOT / 'rust-fork.toml').read_text())
     generation = json.loads((out / 'generation.json').read_text())
     if generation['compiler']['sha256'] != sha256(twin):
@@ -137,12 +137,9 @@ def write_record(arch, out, twin, kd=None, bld=None):
         'targets': {f'targets/{name}': sha256(ROOT / name) for name in target_files(arch)},
         'files_sha256': files,
         'hello_o_sha256': corpus_digest(twin, out / 'sysroot', arch),
+        'bld': sha256(bld / 'bld'),
+        'runtime': {name: sha256(kd / name) for name in ('ld-breenix.so', 'libc.so')},
     }
-    if arch == 'x86_64':
-        if kd is None or bld is None:
-            raise ValueError('the x86-64 record pins the devbox bld and runtime: pass --kd and --bld')
-        record['bld'] = sha256(bld / 'bld')
-        record['runtime'] = {name: sha256(kd / name) for name in ('ld-breenix.so', 'libc.so')}
     path = record_path(arch)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
@@ -169,8 +166,8 @@ def main():
         command.add_argument('--arch', choices=('x86_64', 'aarch64'), required=True)
         command.add_argument('--twin', type=Path, required=True, help='the K5 Mac twin rustc')
         command.add_argument('--out' if name == 'capture' else '--capture', type=Path, dest='out')
-    commands.choices['record'].add_argument('--kd', type=Path, help='x86-64: directory with ld-breenix.so and libc.so')
-    commands.choices['record'].add_argument('--bld', type=Path, help='x86-64: directory with the E6 bld')
+    commands.choices['record'].add_argument('--kd', type=Path, required=True, help='directory with ld-breenix.so and libc.so')
+    commands.choices['record'].add_argument('--bld', type=Path, required=True, help='directory with the E6 bld')
     args = parser.parse_args()
     out = (args.out or default_capture(args.arch)).absolute()
     try:

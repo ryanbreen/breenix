@@ -2,21 +2,28 @@
 
 Run the stager on the Mac with Python 3.11 or later and the Rust host toolchain's
 `llvm-tools` component. It consumes retained E25 artifacts. The K5, K6, K7 and
-hosted libc pins are under `toolchain/rust-host/`. The same directory holds the
+hosted libc pins are under `toolchain/rust-host/`, and `e6/<arch>.json` there
+pins the tool target, linker and runtime. The same directory holds the
 `devbox-x86_64.json` pins for the linker and loader from the E25 self-host
-companion. Every staged file must match a repository pin.
+companion. The stager refuses a file that differs from its repository pin.
 
 ```sh
 out="$HOME/Library/Caches/breenix-devbox/toolchain"
 scripts/devbox/toolchain.py stage --arch x86_64 --out "$out"
 ```
 
+`--arch aarch64` stages the toolchain for the
+[ARM64 development VM](../../docs/dev-vm.md). The same steps apply with
+`aarch64` in place of `x86_64`. Build its linker and runtime first with
+`userspace/programs/build.sh --arch aarch64` and `--rust-link`, `--kd-libc` and
+`--kd-loader` in turn.
+
 The command prints the version directory name. Use `--artifacts`, `--sysroot`,
 `--fixture`, `--cargo`, `--bld` and `--kd` to point at retained artifacts when
 they are outside the default build directories. The `--bld` directory contains
 `bld`, and the `--kd` directory contains `ld-breenix.so` and `libc.so`.
 
-The version contains `bin/`, `lib/`, both target specs and the x86_64-breenix
+The version contains `bin/`, `lib/`, both target specs and the tool target's
 sysroot. Its `MANIFEST.json` records the fork commit and each payload's size,
 mode and SHA-256. The version's manifest hash covers that JSON before adding
 the `id` field. Each version keeps a separate runtime copy in

@@ -18,9 +18,27 @@ Set `"jump": "bastion"` to use the specified OpenSSH bastion alias via
 ProxyJump, or set ProxyJump in the alias's OpenSSH config. An alternate
 OpenSSH configuration file can be specified with `ssh_config` in the
 JSON. To use a different bdev configuration, pass `--config FILE` before
-`test`. By default bdev finds the JSON-capable btest on the SSH exec PATH.
+`test`, or name another host with `--host`. By default bdev finds the JSON-capable btest on the SSH exec PATH.
 For a bootstrapped copy in `~/bin`, set `"btest_path": "/REMOTE/HOME/bin/btest"`
 using its absolute path on the box.
+
+## Name a host
+
+`--host ALIAS` reads `~/.config/breenix-devbox/ALIAS.json` instead of
+`bdev.json`. It works for `test`, `sync` and `build`. The last two also need
+`"cache"`, the absolute path of the build cache on the box, which must be
+separate from the source mirror.
+
+```sh
+bdev --host arm64-dev test yes
+bdev --host arm64-dev sync --delete
+bdev --host arm64-dev build bobj
+```
+
+`arm64-dev` is the [ARM64 development VM](../../docs/dev-vm.md);
+`scripts/devvm.sh build` writes its configuration.
+
+## Test and build
 
 From a Breenix checkout:
 
@@ -47,8 +65,8 @@ summary, and saves the summary to
 `~/Library/Caches/breenix-devbox/runs/<utc-seconds>-<nanoseconds>.json`.
 The exit status comes from btest. Cargo builds and cases run on the box.
 
-For standalone source sync and self-host builds, specify the SSH login,
-the absolute source directory on the box and a separate remote cache.
+For standalone source sync and self-host builds on a host without a
+configuration, specify the SSH login, the absolute source directory on the box and a separate remote cache.
 
 ```sh
 bdev --host "$BOX_LOGIN" --source "$BOX_SOURCE" --cache "$BOX_CACHE" sync
@@ -79,7 +97,8 @@ modes, file sizes and file digests.
 
 The build command uses the E25 self-host recipe for packages in
 `toolchain/`. It reads `/opt/breenix/rust/CURRENT` on the box and uses
-the selected x86-64 Cargo, compiler, sysroot and linker by full path.
+the selected Cargo, compiler, sysroot and linker by full path. The toolchain
+ID's architecture selects the target and the pinned outputs to check.
 The command writes the build diagnostics to stderr and a single JSON
 result to stdout. The result includes the SSH elapsed time and the box's
 elapsed time when reported by `time`. For packages with E25 output pins,

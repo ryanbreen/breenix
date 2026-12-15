@@ -29,13 +29,16 @@ commit and copies the selected kernel into the run before launching QEMU.
 The boot records retain the artifact digests. Preserve `build.json`,
 `verified-build.json`, and `boots/` with the capture before deleting the run.
 
+For a machine to work on rather than a capture, use the
+[ARM64 development VM](../dev-vm.md), which keeps its disks between boots.
+
 An explicit `--system-image` imports an arbitrary image for diagnostics. Imported
 runs are evidence-ineligible and have no asserted source commit. A source run's
 modified disks cannot be launched as the original sealed artifacts again; use
 the same QEMU process for persistent reboot cases, or build a fresh run.
 
 Use `--mode console` for server cases; desktop mode starts graphical services
-without the server daemon and login table. The launcher owns the Mac boot slot
+and the SSH server, without the login table. The launcher owns the Mac boot slot
 and opens its visible display. Stop only a run this session owns, after preserving
 its capture, with `scripts/vm-persistent.sh qemu stop --run-dir PRIVATE_RUN`.
 

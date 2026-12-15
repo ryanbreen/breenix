@@ -5,6 +5,7 @@
 #
 # vm-persistent.sh qemu build --run-dir DIR [--system-image IMAGE] --operator-account FILE [--fault panic-reboot|watchdog]
 # vm-persistent.sh qemu boot --run-dir DIR --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next]
+#                               [--memory-mib MIB] [--ssh-port PORT]
 # vm-persistent.sh qemu promote|rollback --run-dir DIR
 # vm-persistent.sh qemu stage-candidate --run-dir DIR [--inject upgrade-no-ssh|upgrade-service-down]
 # vm-persistent.sh qemu install --run-dir DIR
@@ -15,20 +16,30 @@
 # before cutover, then promote a verified NEXT before staging rescue and return.
 # vm-persistent.sh qemu fault-boot --run-dir DIR [--inject feeder-hang|health-hang]
 # vm-persistent.sh qemu reboot --run-dir DIR
-# vm-persistent.sh qemu stop --run-dir DIR
+# vm-persistent.sh qemu stop --run-dir DIR [--keep]
+#
+# stop deletes the run. The development VM (scripts/devvm.sh) is marked
+# .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
+# --keep, and only its boots may name their memory and port.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077
-usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] | --inject feeder-hang|health-hang|upgrade-no-ssh|upgrade-service-down | --identity FILE --host-key FILE]' >&2; exit 2; }
+usage() { echo 'usage: vm-persistent.sh qemu build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2 --run-dir DIR [--operator-account FILE [--system-image IMAGE | --fault panic-reboot|watchdog] | --mode console|desktop [--no-display] [--kernel FILE] [--slot current|next] [--memory-mib MIB] [--ssh-port PORT] | --keep | --inject feeder-hang|health-hang|upgrade-no-ssh|upgrade-service-down | --identity FILE --host-key FILE]' >&2; exit 2; }
 [ "$#" -ge 2 ] && [ "$1" = qemu ] || usage
 op=$2; shift 2
 case "$op" in build|boot|fault-boot|reboot|stop|promote|rollback|stage-candidate|install|migrate|check-manifests|cutover|rescue|return|probe-migration|begin-retirement|reclaim-ext2) ;; *) usage ;; esac
-run= system= account= kernel= mode= fault= inject= slot= identity= host_key=
+run= system= account= kernel= mode= fault= inject= slot= identity= host_key= memory= ssh_port= keep=
 display_option=()
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --no-display ]; then
         [ "$op" = boot ] && [ "${#display_option[@]}" -eq 0 ] || usage
         display_option=(--no-display)
+        shift
+        continue
+    fi
+    if [ "$1" = --keep ]; then
+        [ "$op" = stop ] && [ -z "$keep" ] || usage
+        keep=1
         shift
         continue
     fi
@@ -44,12 +55,19 @@ while [ "$#" -gt 0 ]; do
         --slot) [ -z "$slot" ] || usage; slot=$2 ;;
         --identity) [ -z "$identity" ] || usage; identity=$2 ;;
         --host-key) [ -z "$host_key" ] || usage; host_key=$2 ;;
+        --memory-mib) [ -z "$memory" ] || usage; memory=$2 ;;
+        --ssh-port) [ -z "$ssh_port" ] || usage; ssh_port=$2 ;;
         *) usage ;;
     esac
     shift 2
 done
 [ -n "$run" ] || usage
 [ "$op" = probe-migration ] || [ -z "$identity$host_key" ] || usage
+[ "$op" = boot ] || [ -z "$memory$ssh_port" ] || usage
+case "$memory$ssh_port" in *[!0-9]*) usage ;; esac
+launch_option=()
+[ -z "$memory" ] || launch_option+=(--memory-mib "$memory")
+[ -z "$ssh_port" ] || launch_option+=(--ssh-port "$ssh_port")
 case "$op" in
     build) [ -z "$inject$slot" ] && [ -n "$account" ] && [ -z "$kernel" ] && [ -z "$mode" ] || usage
            case "$fault" in ""|panic-reboot|watchdog) ;; *) usage ;; esac
@@ -147,7 +165,16 @@ if [ "$op" = build ]; then
     echo "$run"
     exit 0
 fi
-[ -d "$run" ] && [ ! -L "$run" ] && [ -f "$run/.breenix-vm-persistent" ] || { echo 'not a persistent VM run directory' >&2; exit 1; }
+kept=
+[ ! -f "$run/.breenix-vm-keep" ] || kept=1
+[ -d "$run" ] && [ ! -L "$run" ] && { [ -n "$kept" ] || [ -f "$run/.breenix-vm-persistent" ]; } || { echo 'not a persistent VM run directory' >&2; exit 1; }
+[ -n "$kept" ] || [ -z "$memory$ssh_port$keep" ] || { echo '--memory-mib, --ssh-port and --keep are for the development VM' >&2; exit 2; }
+if [ -n "$kept" ]; then
+    case "$op:$keep" in
+        boot:|stop:1) ;;
+        *) echo 'this run is the development VM; use scripts/devvm.sh' >&2; exit 1 ;;
+    esac
+fi
 # Retain the caller's path for the new intent argument across supervision.
 # Existing disk, socket and kernel arguments continue to use physical paths.
 intent_run=$run
@@ -244,6 +271,7 @@ PY
         for _ in {1..100}; do [ -d "$run/boot.lock" ] || break; sleep .1; done
         [ ! -d "$run/boot.lock" ] || { echo 'QEMU has not exited; run retained' >&2; exit 1; }
     fi
+    [ -z "$keep" ] || exit 0
     rm -rf -- "$run"
     exit 0
 fi
@@ -264,7 +292,8 @@ if [ -z "${BREENIX_VM_PERSISTENT_SUPERVISED:-}" ]; then
         host_slots_start "$ROOT/scripts/vm-persistent.sh" qemu install --run-dir "$intent_run"
     else
         host_slots_start "$ROOT/scripts/vm-persistent.sh" qemu boot --run-dir "$intent_run" --kernel "$kernel" \
-            --mode "$mode" --slot "$slot" ${display_option[@]+"${display_option[@]}"}
+            --mode "$mode" --slot "$slot" ${display_option[@]+"${display_option[@]}"} \
+            ${launch_option[@]+"${launch_option[@]}"}
     fi
 fi
 source "$ROOT/scripts/host-slots.sh"
@@ -293,7 +322,11 @@ if [ "$op" = fault-boot ]; then verify=verify-fault; fi
 slot_args=()
 cycle_phase=
 retirement_drives=()
-if [ -f "$retirement" ]; then
+if [ -n "$kept" ]; then
+    # The intent names both volumes; without one the kernel mounts no BreenFS /home.
+    python3 "$ROOT/scripts/vm-artifacts.py" verify "$ROOT" "$run" "$kernel"
+    slot_args=(-fw_cfg "name=opt/breenix/intent,file=$intent_run/boot-intent")
+elif [ -f "$retirement" ]; then
     [ "$mode" = console ] || { echo 'ext2 retirement uses console mode' >&2; exit 1; }
     drive_args=$(python3 -B "$ROOT/scripts/vm-artifacts.py" prepare-retirement "$ROOT" "$run" "$op:$slot")
     while IFS= read -r arg; do retirement_drives+=("$arg"); done <<< "$drive_args"
@@ -357,7 +390,8 @@ for _ in {1..100}; do
     sleep .05
 done
 [ -S "$run/serial.sock" ] && [ -S "$run/console.sock" ] || { echo 'serial pump did not start' >&2; exit 1; }
-port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+# A named port that is already in use fails here, before QEMU starts.
+port=$(python3 -c 'import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",int(sys.argv[1]))); print(s.getsockname()[1]); s.close()' "${ssh_port:-0}")
 printf '%s\n' "$port" > "$run/ssh-port"
 qemu=qemu-system-aarch64
 display=(-display none)
@@ -435,7 +469,7 @@ if [ -f "$retirement" ] && ! python3 -B "$ROOT/scripts/vm-artifacts.py" start-re
     exit 1
 fi
 set +e
-python3 "$ROOT/scripts/qemu-arm64.py" "$qemu" -rtc base=utc -M virt,gic-version=3 -cpu max -m 512 -smp 4 \
+python3 "$ROOT/scripts/qemu-arm64.py" "$qemu" -rtc base=utc -M virt,gic-version=3 -cpu max -m "${memory:-512}" -smp 4 \
     -kernel "$kernel" -fw_cfg "name=opt/breenix/mode,string=$mode" "${slot_args[@]}" "${display[@]}" -qmp "unix:$run/qmp.sock,server=on,wait=off" -qmp "unix:$run/events.sock,server=on,wait=off" \
     "${gpu[@]}" -device virtio-gpu-device -device virtio-keyboard-device -device virtio-tablet-device \
     "${disks[@]}" "${action[@]}" \

@@ -1,5 +1,6 @@
 {
   "arch": "aarch64",
+  "bld": "9c74bfccca4955e9e7f0a1c54035237477caa22f96ce826389a5bda6f4435a9c",
   "compiler": {
     "sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6",
     "version": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\nbinary: rustc\ncommit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.90.0-dev\nLLVM version: 20.1.7"
@@ -31,6 +32,10 @@
     "overlay_sha256": "b03c23d06e30a9629219ee874ce56b3b7a6866438cbd6695974bec9976ba7e95"
   },
   "hello_o_sha256": "57f3f527f73fd9d89cdc062d7ec8faff1bad751bfb8919fb0ef6273a087c5dca",
+  "runtime": {
+    "ld-breenix.so": "bbd7ef1f401e2349eb58791bdb4c76fa1123aab31f04116d6764cf9f8e72eb0d",
+    "libc.so": "c383c29bba9cfc59d1daba78f5f43196642e582dea712b9cc2674d254565ad23"
+  },
   "targets": {
     "targets/aarch64-breenix-hosted.json": "b310c37e136769dcf36c35d806cdfb0718bd28418451cad4ebdb91d003ce75b6",
     "targets/aarch64-breenix.json": "a90faf98f8655cc6e59e2ab84ceb26b9fa4f1ef7885c817b595324e15952f673"

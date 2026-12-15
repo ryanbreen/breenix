@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Convert an ext2 image to a checked breenfs image without mounting either.
+# UUID, 32 hex digits, names the new volume; without it the volume gets a random one.
 set -euo pipefail
-[ "$#" -eq 2 ] || { echo "usage: $0 IMAGE OUT" >&2; exit 2; }
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || { echo "usage: $0 IMAGE OUT [UUID]" >&2; exit 2; }
+UUID=${3:-}
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 OUT="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
@@ -21,7 +23,7 @@ if [ "$(uname -s)" = Darwin ]; then
         -v "$ROOT:/src:ro" -v "$(dirname "$IMAGE"):/input:ro" \
         -v "$(dirname "$OUT"):/output" \
         -w /src "$container_image" nice -n 15 \
-        bash /src/scripts/create-breenfs-root.sh "/input/$(basename "$IMAGE")" "/output/$(basename "$OUT")"
+        bash /src/scripts/create-breenfs-root.sh "/input/$(basename "$IMAGE")" "/output/$(basename "$OUT")" ${UUID:+"$UUID"}
 fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -38,5 +40,5 @@ BUILD=()
 if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
 "${BUILD[@]}" cargo build --manifest-path "$ROOT/tools/breenfs/Cargo.toml" --bin breenfs-mkfs --bin breenfs-check
 TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
-"$TARGET/debug/breenfs-mkfs" --size "$(wc -c < "$IMAGE" | tr -d ' ')" --populate "$WORK/tree" --owners "$WORK/owners" "$OUT"
+"$TARGET/debug/breenfs-mkfs" --size "$(wc -c < "$IMAGE" | tr -d ' ')" --populate "$WORK/tree" --owners "$WORK/owners" ${UUID:+--uuid "$UUID"} "$OUT"
 "$TARGET/debug/breenfs-check" "$OUT"
