@@ -64,6 +64,14 @@ fn only_complete_pass_skips_and_each_input_invalidates_it() {
         assert!(!plan("tool-v1").hit().unwrap(), "{file}");
         fs::write(path, "original").unwrap();
     }
+    let next = plan("tool-v2");
+    let complete = BTreeMap::from([
+        ("passed".into(), Json::number(1)),
+        ("failed".into(), Json::number(0)),
+    ]);
+    assert!(next.record(&complete, 1, &binary).unwrap());
+    assert!(next.hit().unwrap());
+    assert!(!first.hit().unwrap());
 }
 
 fn fixture(name: &str) -> Stage {

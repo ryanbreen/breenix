@@ -371,7 +371,13 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
                     build.insert("sha256".into(), digest.clone().into());
                     match run_suite(&pass.dir, &suite, &binary, id, json) {
                         Ok(cases) => {
-                            failed |= !pass.record(&cases, suite.cases.len(), &digest)?;
+                            match pass.record(&cases, suite.cases.len(), &digest) {
+                                Ok(complete) => failed |= !complete,
+                                Err(error) => {
+                                    result.insert("recordError".into(), error.into());
+                                    failed = true;
+                                }
+                            }
                             result.extend(cases);
                         }
                         Err(error) => {

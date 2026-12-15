@@ -124,12 +124,16 @@ impl Graph {
             {
                 names.extend(self.suites.keys().cloned());
             } else if let Some(owner) = path.ancestors().find(|p| self.dirs.contains(*p)) {
-                names.extend(
-                    self.suites
-                        .iter()
-                        .filter(|(_, s)| s.inputs.contains(owner))
-                        .map(|(n, _)| n.clone()),
-                );
+                let mut reached = self
+                    .suites
+                    .iter()
+                    .filter(|(_, s)| s.inputs.contains(owner))
+                    .map(|(n, _)| n.clone())
+                    .peekable();
+                if reached.peek().is_none() {
+                    unknown.push(raw.clone());
+                }
+                names.extend(reached);
             } else {
                 unknown.push(raw.clone());
             }
@@ -165,9 +169,9 @@ impl Graph {
             let path = dir.join(entry.file_name());
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                if !self.dirs.contains(&path)
-                    && !matches!(entry.file_name().to_str(), Some(".git" | "target"))
-                {
+                let local_output = self.dirs.contains(dir)
+                    && matches!(entry.file_name().to_str(), Some(".git" | "target"));
+                if !self.dirs.contains(&path) && !local_output {
                     self.collect(&path, files)?;
                 }
             } else if kind.is_file() {

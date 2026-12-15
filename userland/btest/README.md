@@ -10,7 +10,7 @@ same mirror (manifest paths may also be relative to the repository root).
 The runner follows the resolved path dependencies from each suite to its
 inputs. A shared crate can also have its own suite. Changes to the workspace
 manifest, lockfile or bu-sys select the full suite set. The selection and
-unowned paths appear on stderr before the build and in the summary as
+paths without a matching suite appear on stderr before the build and in the summary as
 `selection` and `unknown`. Paths need not still exist.
 
 After a complete pass, `/var/lib/btest/passed/<package>.json` stores the
@@ -37,6 +37,9 @@ case before the summary. Case lines carry `kind: "case"` and the package
 name. The report file contains the summary with its full case results.
 
 ## Provision the box once
+
+For an existing v1 setup, create and chown just the `passed` directory
+using the mode and owner below, then refresh both bootstrap executables.
 
 Run these commands as the developer account in a shell. For SSH without a
 shell, upload them as a script and invoke it with `/bin/sh`. The developer's

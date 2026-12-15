@@ -284,13 +284,15 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         }
         Ok(ticks)
     };
-    let before = ticks()?;
+    let before = ticks();
     sync(checkout, &remote, true, &manifest, &layout.roots, state)?;
-    let after = ticks()?;
-    let elapsed = after.0.saturating_sub(before.0);
-    if elapsed > 0 {
-        let busy = elapsed.saturating_sub(after.1.saturating_sub(before.1));
-        eprintln!("Box CPU during sync: {}% busy", 100 * busy / elapsed);
+    match (before, ticks()) {
+        (Ok(before), Ok(after)) if after.0 > before.0 => {
+            let elapsed = after.0 - before.0;
+            let busy = elapsed.saturating_sub(after.1.saturating_sub(before.1));
+            eprintln!("Box CPU during sync: {}% busy", 100 * busy / elapsed);
+        }
+        _ => eprintln!("Box CPU during sync unavailable"),
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let receipt = runs.join(format!("{}-{:09}.json", now.as_secs(), now.subsec_nanos()));
