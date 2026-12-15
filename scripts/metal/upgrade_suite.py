@@ -260,6 +260,8 @@ class UpgradeSuite:
             return result.stdout
         try:
             ssh('id -u', self.site['OPERATOR_UID'])
+            # A later fence failure must not look like a changed SSH key.
+            receipt['fingerprint'] = self.fingerprint
             ssh('cat /run/breenix/boot-id', boot_id)
             mounts = ssh('/bin/cat /proc/mounts')
             roots = [line.split()[0] for line in mounts.splitlines() if line.split()[1:3] == ['/', 'breenfs']]
@@ -275,7 +277,7 @@ class UpgradeSuite:
             ssh('/usr/bin/sync')
             self.root_checks(mounts, boot_id)
             receipt.update(authenticated=True, strictHostKey=True, servicesStarted=True, homeReadable=True,
-                           synced=True, bootId=boot_id, generation=roots[0][4:], fingerprint=self.fingerprint,
+                           synced=True, bootId=boot_id, generation=roots[0][4:],
                            mounts=mounts, serviceState=state)
             receipt['completedAt'] = time.time()
             receipt['passed'] = power_on < receipt['completedAt'] <= power_on + 600 and roots[0][4:] == generation

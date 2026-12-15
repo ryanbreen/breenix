@@ -44,10 +44,9 @@ def preempt(waiter, only_persistent=False):
         lab = lab_type(api, argparse.Namespace(boot=waiter), Path(scratch))
         state = Path.home() / '.local/state/breenix-metal'
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        deadline = time.monotonic() + 180
+        bounded_holder = lease['id']
+        started = time.monotonic()
         while not lab.ended(waiter):
-            if time.monotonic() >= deadline:
-                raise ValueError('resting preemption exceeded 180 seconds; cancel request and inspect holder')
             claim = json.loads(lab.read(waiter, 'claim.json') or '{}')
             if claim.get('status') == 'claimed':
                 return
@@ -56,10 +55,17 @@ def preempt(waiter, only_persistent=False):
             if only_persistent and lease.get('kind') != 'persistent':
                 return
             if holder and holder != waiter and lease.get('kind') == 'persistent':
+                if holder == bounded_holder and time.monotonic() - started >= 180:
+                    raise ValueError('resting preemption exceeded 180 seconds; cancel request and inspect holder')
                 run = json.loads(lab.read(holder, 'run.json') or '{}')
                 # A verification boot or command batch finishes on its own. It
                 # must retain the lease through automatic upgrade verification.
                 if preemptible(run):
+                    # A lost flock can leave us queued behind other boots.
+                    # Only a new resting holder starts another shutdown bound.
+                    if holder != bounded_holder:
+                        bounded_holder = holder
+                        started = time.monotonic()
                     with (state / ('preempt-' + holder + '.lock')).open('w') as handle:
                         try:
                             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)

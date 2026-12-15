@@ -2239,6 +2239,8 @@ class Driver:
         m.write_json(self.dir / 'run.json', run)
         # A lab-selected previous entry is one-shot within this lease too.
         m.update_lease(self.id, entry='current')
+        if requested == 'previous':
+            self.args.entry = 'current'
         self.seen.add('manager-slot')
         self.event('slot-boot', observed_at=observed_at, entry=entry, commit=commit)
 

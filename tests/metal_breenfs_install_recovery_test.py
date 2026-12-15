@@ -83,6 +83,17 @@ class BreenfsInstallReplayTest(existing.StateTest):
 
 
 class BreenfsPersistentReplayTest(existing.StateTest):
+    def test_boot_b_requires_one_fence_in_each_kernel_boot(self):
+        lines = FIXTURE.with_name('metal-breenfs-reboot.serial').read_text().splitlines()
+        layout = persist.reclaimed_layout(persist.add_breenfs_layout(persist.new_layout()))
+        first, second = [i for i, line in enumerate(lines) if FENCE in line]
+        missing = lines[:second] + lines[second + 1:]
+        misplaced = missing[:first] + [lines[first]] + missing[first:]
+        for case, serial, expected in (('captured', lines, True), ('missing', missing, False),
+                                       ('both in first', misplaced, False)):
+            with self.subTest(case=case):
+                self.assertEqual(metal_score.exact_breenfs_fence(serial, layout), expected)
+
     def replay(self, layout, entry, serial, *, upgrading=False):
         ident = '20261121T213335Z-metal'
         reclaim = '20261121T213044Z-metal'
