@@ -8,6 +8,51 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::process::ExitCode;
 
+/// Set access and modification times as (seconds, nanoseconds) since the epoch.
+pub fn set_file_times(
+    path: &std::path::Path,
+    accessed: (i64, i64),
+    modified: (i64, i64),
+    no_follow: bool,
+) -> io::Result<()> {
+    use libbreenix::types::Timespec;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    const AT_FDCWD: i32 = -100;
+    const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+    extern "C" {
+        fn utimensat(
+            dir: i32,
+            path: *const std::ffi::c_char,
+            times: *const Timespec,
+            flags: i32,
+        ) -> i32;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let times = [accessed, modified].map(|(tv_sec, tv_nsec)| Timespec { tv_sec, tv_nsec });
+    let flags = if no_follow { AT_SYMLINK_NOFOLLOW } else { 0 };
+    // SAFETY: the terminated path and both C-layout timespecs outlive the call.
+    if unsafe { utimensat(AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Create a special node using the source file type and device number.
+pub fn make_node(path: &std::path::Path, mode: u32, device: u64) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn mknod(path: *const std::ffi::c_char, mode: u32, device: u64) -> i32;
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the terminated path lives through the call.
+    if unsafe { mknod(path.as_ptr(), mode, device) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn descriptor(fd: BorrowedFd<'_>) -> Fd {
     Fd::from_raw(fd.as_raw_fd() as u64)
 }

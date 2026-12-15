@@ -56,6 +56,14 @@ name = "bu-color"
 version = "0.1.0"
 
 [[package]]
+name = "bu-copy"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+ "bu-walk",
+]
+
+[[package]]
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
