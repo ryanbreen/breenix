@@ -4037,9 +4037,8 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
     use crate::fs::vfs::{Timestamp, attributes::TimesAccess};
-    let now = crate::time::current_unix_time() as i64;
-    let current = Timestamp { sec: now, nsec: 0 };
-    let mut user_times = Ok(ufs_abi::payload::SetTimes { atime_ns: Some(now as u64 * 1_000_000_000), mtime_ns: Some(now as u64 * 1_000_000_000) });
+    let (sec, nsec) = crate::time::get_real_time_ns();
+    let current = Timestamp { sec, nsec: nsec as u32 };
     // Who may change the times (POSIX utimensat): setting both to the current
     // time needs ownership, write permission or privilege; any other change
     // needs ownership or privilege.
@@ -4070,14 +4069,6 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
             access = TimesAccess::Owner;
         }
 
-        let ns = |t: &UtimeTimespec| -> Result<Option<u64>, u64> {
-            if t.tv_nsec == UTIME_OMIT { return Ok(None); }
-            if t.tv_nsec == UTIME_NOW { return Ok(Some(now as u64 * 1_000_000_000)); }
-            u64::try_from(t.tv_sec).ok().and_then(|sec| sec.checked_mul(1_000_000_000))
-                .and_then(|v| v.checked_add(t.tv_nsec as u64)).map(Some).ok_or(super::errno::EOVERFLOW as u64)
-        };
-        // The daemon bridge represents timestamps as unsigned nanoseconds.
-        user_times = ns(&times[0]).and_then(|atime_ns| ns(&times[1]).map(|mtime_ns| ufs_abi::payload::SetTimes { atime_ns, mtime_ns }));
         let atime = if times[0].tv_nsec == UTIME_NOW {
             Some(current)
         } else if times[0].tv_nsec == UTIME_OMIT {
@@ -4096,6 +4087,15 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
 
         (atime, mtime)
     };
+
+    // Encode the same resolved timestamps for the unsigned nanosecond daemon ABI.
+    let ns = |t: Timestamp| {
+        u64::try_from(t.sec).ok().and_then(|sec| sec.checked_mul(1_000_000_000))
+            .and_then(|v| v.checked_add(u64::from(t.nsec))).ok_or(super::errno::EOVERFLOW as u64)
+    };
+    let user_times = set_atime.map(ns).transpose().and_then(|atime_ns| {
+        set_mtime.map(ns).transpose().map(|mtime_ns| ufs_abi::payload::SetTimes { atime_ns, mtime_ns })
+    });
 
     // If both are OMIT, nothing to do
     if set_atime.is_none() && set_mtime.is_none() {

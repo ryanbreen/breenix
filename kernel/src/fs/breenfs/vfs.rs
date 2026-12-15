@@ -12867,10 +12867,8 @@ fn needs_atime_update(inode: &Inode, now: Time) -> bool {
             || now >= (inode.atime.seconds.saturating_add(86400), inode.atime.nanos))
 }
 fn now() -> Time {
-    Time {
-        seconds: crate::time::current_unix_time() as i64,
-        nanos: 0,
-    }
+    let (seconds, nanos) = crate::time::get_real_time_ns();
+    Time { seconds, nanos: nanos as u32 }
 }
 fn time(t: Timestamp) -> Time {
     Time {
