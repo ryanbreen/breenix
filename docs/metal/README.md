@@ -1093,6 +1093,13 @@ reads the kernel's mount identity. The image-generation completion and factory r
 legacy install and rescue paths. A legacy PREVIOUS kernel can still serve its original read-only view
 of the same tree on the first rollback.
 
+Before `--paired`, `--replace-usr` or the metal `server/remote-upgrade` suite, export
+`BREENIX_DEV_BASE` on the boot host pointing to the directory containing the Mac build's
+`btest` and `btest.sha256` (see [development image staging](../../scripts/devbox/README.md)).
+The suite passes this environment to each paired deploy. Both the suite and the paired command
+check for the files before starting. For `--replace-usr`, also export `BREENIX_E6_DEVBOX`
+pointing to the staged version matching the installed runtime.
+
 `metal-run install-persistent --sha <commit> --replace-usr` stages the build on the test root and checks
 the physical CURRENT intent in firmware. Start it only after verifying writable CURRENT, with NEXT empty
 and the machine Off. The kernel mounts the test

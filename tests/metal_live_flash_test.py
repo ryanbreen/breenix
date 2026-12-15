@@ -64,6 +64,20 @@ class PairedFlashTest(unittest.TestCase):
                 self.assertEqual(paired.splitlines()[-1], ('gen-' + self.trial).encode())
                 self.assertEqual(len(paired), length)
 
+    def test_paired_inputs_checked_before_flash_or_upgrade_setup(self):
+        tools = Path(__file__).resolve().parents[1] / 'scripts/metal'
+        runner = runpy.run_path(str(tools / 'metal-run'))
+        suite = runpy.run_path(str(tools / 'upgrade_suite.py'))['UpgradeSuite']
+        args = runner['argument_parser']().parse_args(['install-persistent', '--paired'])
+        unexpected = Mock(side_effect=AssertionError('started without paired inputs'))
+        runner['install_persistent'].__globals__['live_flash'] = unexpected
+        runner['host_env'] = unexpected
+        with patch.dict(os.environ, BREENIX_DEV_BASE=''), patch.object(runpy, 'run_path', return_value=runner):
+            with self.subTest(entry='install'), self.assertRaisesRegex(SystemExit, 'BREENIX_DEV_BASE'):
+                runner['install_persistent'](args)
+            with self.subTest(entry='suite'), self.assertRaisesRegex(SystemExit, 'BREENIX_DEV_BASE'):
+                suite(args, {'__file__': str(tools / 'server-suite')})
+
     def test_paired_install_uses_live_build_and_rejects_network_recovery(self):
         runner = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/metal/metal-run'))
         scope = runner['install_persistent'].__globals__
@@ -71,6 +85,11 @@ class PairedFlashTest(unittest.TestCase):
         network = Mock(side_effect=AssertionError('paired deploy used the network installer'))
         scope.update(live_flash=live, boot=network)
         parser = runner['argument_parser']()
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        for name in ('btest', 'btest.sha256'):
+            (Path(base.name) / name).write_bytes(b'fixture')
+        self.enterContext(patch.dict(os.environ, BREENIX_DEV_BASE=base.name))
         # remote-upgrade's broken and probe-failure faults run on the paired deploy.
         for inject in ('paired-no-commit', 'upgrade-no-ssh', 'upgrade-service-down'):
             with self.subTest(inject=inject):
