@@ -54,6 +54,8 @@ Save work outside `/home` first. An upgrade discards the old system disk,
 including installed tools and local system configuration. Use a clean
 checkout at the desired commit or supply another local commit to build in
 a temporary checkout. The same site file and staged toolchain are required.
+Prepare the pinned Rust library as for a source build. If using a snapshot,
+its pins and overlay must match the requested revision.
 
 ```sh
 scripts/devvm.sh stop

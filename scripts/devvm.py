@@ -214,6 +214,16 @@ def assemble(vm, version, commit=None):
             source = scratch / 'source'
             subprocess.run(['git', 'clone', '--local', '--no-checkout', '--shared', ROOT, source], check=True)
             subprocess.run(['git', '-C', source, 'checkout', '--detach', commit], check=True)
+            # The pinned standard library is ignored by git. Keep its
+            # relative paths rooted in the selected revision's own libs/.
+            fork = Path(environment.pop('BREENIX_RUST_FORK_LIBRARY', ROOT / 'rust-fork/library')).parent
+            if (fork / '.rust-fork-snapshot.json').exists():
+                for suffix in ('', '-hosted'):
+                    shutil.copytree(fork.with_name(fork.name + suffix), source / ('rust-fork' + suffix))
+            else:
+                subprocess.run([source / 'scripts/rust-fork.sh', 'snapshot', fork, source / 'rust-fork'],
+                               check=True)
+            subprocess.run([source / 'scripts/rust-fork.sh', 'verify'], env=environment, check=True)
         account = scratch / 'account'
         subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True)
         launcher = LAUNCHER if source == ROOT else source / 'scripts/vm-persistent.sh'
