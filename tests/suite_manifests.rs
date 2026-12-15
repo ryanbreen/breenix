@@ -1960,7 +1960,7 @@ fn metal_stream_is_independent_and_resolves_its_measures() {
         "^BREENIX_ROOT_MOUNT_FATAL errno=[0-9]+$",
     ]));
     let x86_panic = fs::read_to_string(root.join("kernel/src/main.rs")).unwrap();
-    assert!(x86_panic.contains(r#"serial_println!("KERNEL PANIC: {}", info.message());"#),
+    assert!(x86_panic.contains(r#"kernel::serial::panic_print(format_args!("\r\nKERNEL PANIC: {}\r\n", info.message()));"#),
         "the x86 panic banner changed; update the metal fatal pattern with it");
     assert!(x86_panic.contains(r#"BREENIX_ROOT_MOUNT_FATAL errno={}"#),
         "the root mount fatal record changed; update the metal fatal pattern with it");
