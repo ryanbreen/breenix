@@ -51,6 +51,62 @@ class Files(unittest.TestCase):
         self.command("ln", "-f", "a", "./a", status=1)
         self.assertEqual(src.read_bytes(), b"a")
 
+    def swap_during_rm(self, swap):
+        """Run rm -ri evil, answer yes to each prompt, and swap at a/x's."""
+        prompts = []
+        with subprocess.Popen([BIN / "rm", "-ri", "evil"], cwd=self.root,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE) as rm:
+            text = b""
+            while byte := rm.stderr.read(1):
+                text += byte
+                if text.endswith(b"? "):
+                    prompts.append(text)
+                    if swap and b"evil/a/x" in text:
+                        swap()
+                        swap = None
+                    text = b""
+                    rm.stdin.write(b"y\n")
+                    rm.stdin.flush()
+            self.assertEqual(rm.wait(10), 1, prompts)
+        self.assertTrue(any(b"evil/a/x" in p for p in prompts), prompts)
+
+    def test_rm_swapped_directory(self):
+        evil, victim = self.root / "evil", self.root / "victim"
+        for parent in (evil / "a", victim):
+            parent.mkdir(parents=True)
+            (parent / "x").write_bytes(b"x")
+
+        def swap():
+            (evil / "a").rename(evil / "b")
+            (evil / "a").symlink_to(victim)
+
+        self.swap_during_rm(swap)
+        self.assertTrue((victim / "x").exists())
+        self.assertFalse((evil / "b/x").exists())
+
+    def test_rm_moved_directory(self):
+        # Its new parent holds a name that the old parent still has to lose.
+        evil, other = self.root / "evil", self.root / "other"
+        (evil / "a").mkdir(parents=True)
+        (evil / "a/x").write_bytes(b"x")
+        other.mkdir()
+        for parent in (evil, other):
+            (parent / "z").write_bytes(b"z")
+        self.swap_during_rm(lambda: (evil / "a").rename(other / "a"))
+        self.assertTrue((other / "z").exists())
+        self.assertTrue((other / "a").exists())
+
+    def test_rm_deep_tree(self):
+        # More levels than descriptors, so the walk cannot hold one per level.
+        self.command("mkdir", "-p", "/".join(["deep", *"d" * 300]))
+        self.command("rm", "-r", "deep", preexec_fn=lambda: limit_files(32))
+        self.assertFalse((self.root / "deep").exists())
+
+
+def limit_files(count):
+    import resource
+    resource.setrlimit(resource.RLIMIT_NOFILE, (count, count))
+
 
 if __name__ == "__main__":
     unittest.main()

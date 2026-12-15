@@ -60,6 +60,15 @@
       ],
       "source": "gnu",
       "fixture": "linkdir"
+    },
+    {
+      "id": "tree",
+      "argv": [
+        "-rv",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }
