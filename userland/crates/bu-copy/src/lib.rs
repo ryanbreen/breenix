@@ -366,6 +366,14 @@ impl Engine {
             if dest.is_dir() != m.is_dir() {
                 return Err(invalid("directory and non-directory operands"));
             }
+            // Replacing the referent with its own link loses the payload.
+            // A backup moves that payload aside before publication.
+            if m.is_symlink()
+                && matches!(opts.backup, Backup::None)
+                && fs::metadata(src).is_ok_and(|referent| id(&referent) == id(target))
+            {
+                return Err(invalid("source and destination are the same file"));
+            }
             if id(dest) == id(m) || id(target) == id(&fs::symlink_metadata(src)?) {
                 return Err(invalid("source and destination are the same file"));
             }
