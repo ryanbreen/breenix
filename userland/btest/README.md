@@ -5,7 +5,7 @@ from stdin. Replace `-` with a file name to read a list from disk.
 `btest select --changed -` prints the selection without building. For offline
 selection, append `--metadata FILE` with Cargo format 1 metadata from the
 same mirror (manifest paths may also be relative to the repository root).
-Runs always query bcargo directly.
+`btest run` queries bcargo directly.
 
 The runner follows the resolved path dependencies from each suite to its
 inputs. A shared crate can also have its own suite. Changes to the workspace
