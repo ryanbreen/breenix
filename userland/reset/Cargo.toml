@@ -9,6 +9,10 @@ name = "reset"
 path = "src/main.rs"
 
 [dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-io = { path = "../crates/bu-io" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 
 [lints]

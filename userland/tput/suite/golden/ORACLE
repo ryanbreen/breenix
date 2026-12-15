@@ -1,0 +1,10 @@
+clear	Homebrew tput	ncurses 6.6.20251230
+keep	Homebrew tput	ncurses 6.6.20251230
+batch	Homebrew tput	ncurses 6.6.20251230
+color	Homebrew tput	ncurses 6.6.20251230
+size	Homebrew tput	ncurses 6.6.20251230
+name	Homebrew tput	ncurses 6.6.20251230
+invalid	Homebrew tput	ncurses 6.6.20251230
+unknown	Homebrew tput	ncurses 6.6.20251230
+init	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tput	ncurses 6.4.20221231
+reset	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tput	ncurses 6.4.20221231

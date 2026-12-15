@@ -1,0 +1,172 @@
+use super::*;
+use bu_diag::Diagnostics;
+use bu_opt::{Arg, Spec};
+use libbreenix::termios::{get_winsize, set_winsize, Winsize};
+use std::{env, process::ExitCode};
+
+const HELP: &str = "Usage: tset [OPTIONS] [TERM]
+Set up the controlling terminal.
+  -q, -     Only print the selected terminal type
+  -I        Leave the terminal display alone
+  -Q        Suppress control key reports
+  -c, -w    Set modes or window dimensions (default both)
+  -e KEY    Set erase, -i KEY sets interrupt, -k KEY sets line kill
+  -m MAP    Map [TYPE:]TERM (serial speed tests unavailable)
+  -r        Report type on standard error
+  -s        Emit a shell assignment for TERM
+  -V, --version  Print the release
+  --help    Print usage
+";
+const OPTIONS: &[Spec] = &[
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("version", Some('V'), Arg::Flag),
+    Spec::new("query", Some('q'), Arg::Flag),
+    Spec::new("quiet", Some('Q'), Arg::Flag),
+    Spec::new("modes", Some('c'), Arg::Flag),
+    Spec::new("window", Some('w'), Arg::Flag),
+    Spec::new("no-init", Some('I'), Arg::Flag),
+    Spec::new("report", Some('r'), Arg::Flag),
+    Spec::new("shell", Some('s'), Arg::Flag),
+    Spec::new("erase", Some('e'), Arg::Required),
+    Spec::new("interrupt", Some('i'), Arg::Required),
+    Spec::new("kill", Some('k'), Arg::Required),
+    Spec::new("map", Some('m'), Arg::Required),
+];
+
+fn key(s: &str) -> Option<u8> {
+    match s.as_bytes() {
+        [b'^', b'?'] => Some(127),
+        [b'^', c] => Some(c & 31),
+        [c] => Some(*c),
+        _ => None,
+    }
+}
+pub fn tset() -> ExitCode {
+    let diag = Diagnostics("tset");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 1);
+    }
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => return diag.usage(e, 1),
+    };
+    let has = |name| parsed.options.iter().any(|o| o.name == name);
+    if has("help") {
+        return diag.help(HELP, 0);
+    }
+    if has("version") {
+        return diag.version(env!("CARGO_PKG_VERSION"), 0);
+    }
+    let mut query = has("query");
+    let mut explicit = None;
+    for operand in parsed.operands {
+        if operand == "-" {
+            query = true
+        } else if explicit
+            .replace(operand.to_string_lossy().into_owned())
+            .is_some()
+        {
+            return diag.usage("too many terminal names", 1);
+        }
+    }
+    let mut mapped = explicit.is_some();
+    let mut term = explicit
+        .or_else(|| env::var("TERM").ok())
+        .unwrap_or_else(|| "breenix".into());
+    let mut keys = Vec::new();
+    for o in &parsed.options {
+        let Some(value) = o.value else { continue };
+        let v = value.to_string_lossy();
+        if o.name == "map" {
+            let (from, to) = v.split_once(':').unwrap_or(("", &v));
+            if from.contains(['<', '>', '=', '!', '@']) || to.is_empty() {
+                return diag.error(format!("invalid mapping: {v}"), 1);
+            }
+            if !mapped && (from.is_empty() || from == term) {
+                term = to.into();
+                mapped = true
+            }
+        } else {
+            let Some(value) = key(&v) else {
+                return diag.usage(format!("invalid control character: {v}"), 1);
+            };
+            let index = match o.name {
+                "erase" => cc::VERASE,
+                "interrupt" => cc::VINTR,
+                _ => cc::VKILL,
+            };
+            keys.push((index, value, o.name));
+        }
+    }
+    let mut tty = match controlling_terminal() {
+        Ok(tty) => tty,
+        Err(e) => {
+            let (status, reason) = terminal_error(e);
+            return diag.error(reason, status);
+        }
+    };
+    let fd = Fd::from_raw(tty.as_raw_fd() as u64);
+    let mut attrs = Termios::default();
+    if let Err(e) = tcgetattr(fd, &mut attrs) {
+        return diag.error(format!("terminal attributes: {e}"), 1);
+    }
+    let Some(entry) = entry(&term) else {
+        return diag.error(format!("unknown terminal type {term}"), 1);
+    };
+    if query {
+        return diag.finish(bu_io::stdout(|out| writeln!(out, "{term}")), 0);
+    }
+    if has("modes") || !has("window") {
+        let mut sane = sane_termios(attrs);
+        for (index, value, name) in keys {
+            if !has("quiet") && sane.c_cc[index] != value {
+                eprintln!("{name} set to {}", value.escape_ascii())
+            }
+            sane.c_cc[index] = value;
+        }
+        if let Err(e) = tcsetattr(fd, TCSANOW, &sane) {
+            return diag.error(e, 1);
+        }
+    }
+    if has("window") || !has("modes") {
+        let mut ws = get_winsize(fd).unwrap_or(Winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        });
+        if ws.ws_col == 0 || ws.ws_row == 0 {
+            if ws.ws_col == 0 {
+                ws.ws_col = 80
+            }
+            if ws.ws_row == 0 {
+                ws.ws_row = entry.rows
+            }
+            if let Err(e) = set_winsize(fd, &ws) {
+                return diag.error(e, 1);
+            }
+        }
+    }
+    if !has("no-init") {
+        if let Err(e) = tty.write_all(entry.init) {
+            return diag.error(e, 1);
+        }
+    }
+    if has("report") {
+        eprintln!("Terminal type is {term}.")
+    }
+    diag.finish(
+        bu_io::stdout(|out| {
+            if has("shell") {
+                if env::var("SHELL").is_ok_and(|s| s.ends_with("csh")) {
+                    writeln!(out, "setenv TERM {term};")?
+                } else {
+                    writeln!(out, "TERM={term};\nexport TERM;")?
+                }
+            }
+            Ok(())
+        }),
+        0,
+    )
+}

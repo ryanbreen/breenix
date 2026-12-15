@@ -1,0 +1,16 @@
+[package]
+name = "tput"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clear = { path = "../clear" }
+reset = { path = "../reset" }
+bu-io = { path = "../crates/bu-io" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-diag = { path = "../crates/bu-diag" }
+bu-opt = { path = "../crates/bu-opt" }
+
+[lints]
+workspace = true

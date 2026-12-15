@@ -1,0 +1,12 @@
+{
+  "program": "getconf",
+  "binary": "getconf",
+  "format": 1,
+  "cases": [
+    {"id":"path","argv":["PATH_MAX","."],"source":"gnu"},
+    {"id":"page","argv":["PAGESIZE"],"source":"gnu"},
+    {"id":"spec","argv":["-v","POSIX_V7_LP64_OFF64","INT_MAX"],"source":"gnu"},
+    {"id":"bad","argv":["MISSING_VARIABLE"],"source":"gnu"},
+    {"id":"unsupported","argv":["-v","POSIX_V7_ILP32_OFF32","PATH"],"env":{},"source":"manual"}
+  ]
+}

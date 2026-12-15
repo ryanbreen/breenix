@@ -2,7 +2,7 @@ cargo-features = ["profile-rustflags"]
 
 [workspace]
 resolver = "2"
-members = ["arch", "basename", "bbench", "bracket", "bsshd", "btest", "chgrp", "chmod", "chown", "clear", "cp", "crates/bu-case", "crates/bu-collate", "crates/bu-color", "crates/bu-copy", "crates/bu-diag", "crates/bu-fmt", "crates/bu-human", "crates/bu-io", "crates/bu-locale", "crates/bu-opt", "crates/bu-quote", "crates/bu-sys", "crates/bu-time", "crates/bu-walk", "date", "dd", "df", "dir", "dircolors", "dirname", "du", "echo", "env", "false", "groups", "id", "install", "link", "logname", "ls", "mkfifo", "mknod", "mv", "nproc", "printenv", "printf", "pwd", "reset", "sleep", "stat", "sync", "test", "touch", "tree", "true", "tty", "uname", "unlink", "vdir", "whoami", "yes"]
+members = ["arch", "basename", "bbench", "bracket", "bsshd", "btest", "chgrp", "chmod", "chown", "clear", "cp", "crates/bu-case", "crates/bu-collate", "crates/bu-color", "crates/bu-copy", "crates/bu-diag", "crates/bu-fmt", "crates/bu-human", "crates/bu-io", "crates/bu-locale", "crates/bu-opt", "crates/bu-quote", "crates/bu-sys", "crates/bu-time", "crates/bu-walk", "date", "dd", "df", "dir", "dircolors", "dirname", "du", "echo", "env", "false", "getconf", "groups", "id", "install", "link", "logname", "ls", "mkfifo", "mknod", "mv", "nproc", "printenv", "printf", "pwd", "reset", "sleep", "stat", "sync", "test", "touch", "tput", "tree", "true", "tset", "tty", "uname", "unlink", "vdir", "which", "whoami", "yes"]
 
 [workspace.package]
 edition = "2021"

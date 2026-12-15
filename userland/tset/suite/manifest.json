@@ -1,0 +1,9 @@
+{
+  "program": "tset",
+  "binary": "tset",
+  "format": 1,
+  "cases": [
+    {"id":"query","argv":["-q"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"bad-key","argv":["-e","abc"],"env":{},"source":"manual"}
+  ]
+}

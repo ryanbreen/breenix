@@ -1,0 +1,18 @@
+{
+  "program": "tput",
+  "binary": "tput",
+  "format": 1,
+  "cases": [
+    {"id":"clear","argv":["clear"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"keep","argv":["-x","clear"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"batch","argv":["-S"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"color","argv":["setaf","196"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"size","argv":["-T","xterm","cols"],"env":{"TERM":"xterm-256color","COLUMNS":"99"},"source":"gnu"},
+    {"id":"name","argv":["longname"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"invalid","argv":["xyzzy"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"unknown","argv":["-T","no-such-terminal","bold"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"init","argv":["init"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"reset","argv":["reset"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
+    {"id":"database","argv":["-T","sample","longname","cols","lines","clear"],"env":{"TERMINFO":"."},"source":"manual","fixture":"sample"}
+  ]
+}
