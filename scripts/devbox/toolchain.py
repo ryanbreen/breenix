@@ -195,17 +195,19 @@ def verify_version(version):
     return toolchain_id
 
 
-def release(version, image, target='x86_64'):
+def release(version, image, target='x86_64', *, dev_base=False):
     """Write a staged version's selection and runtime into a paired root image.
 
     The paired deploy then publishes them with the root (docs/metal/paired-generations.md
     4.5); `paired verify` on the box checks the version is installed and its runtime matches.
     """
-    version = Path(version)
+    version = Path(version).resolve()
     toolchain_id = version.name
     arch = toolchain_arch(toolchain_id)
     if arch != target:
         raise ValueError(f'{toolchain_id} cannot go into an {target} root')
+    if dev_base and arch != 'x86_64':
+        raise ValueError('the development commands are built for x86_64 roots only')
     manifest = read_json(version / 'MANIFEST.json')
     if manifest.pop('id') != toolchain_id or manifest_id(arch, manifest) != toolchain_id:
         raise ValueError(f'manifest does not match {toolchain_id}')
@@ -216,10 +218,31 @@ def release(version, image, target='x86_64'):
     with tempfile.TemporaryDirectory() as scratch:
         selection = Path(scratch) / 'rust-current'
         selection.write_text(toolchain_id + '\n')
-        entries = [(SELECTION, selection, '0644')]
+        # The /usr installer reserves rust-current for the selected root.
+        replace_usr = dev_base and os.environ.get('BREENIX_REPLACE_USR') == '1'
+        entries = [] if replace_usr else [(SELECTION, selection, '0644')]
         entries += [(name, directory / Path(name).name, facts['mode']) for name, facts in sorted(runtime.items())]
-        stage_files(Path(image), ['/lib', '/usr/lib', '/usr/lib/breenix'], entries)
-    return toolchain_id
+        directories = ['/lib', '/usr/lib', '/usr/lib/breenix']
+        scripts = []
+        if dev_base:
+            import dev_base as builder
+            supplied = os.environ.get('BREENIX_DEV_BASE')
+            binary = builder.prebuilt(Path(supplied)) if supplied else builder.build(version, manifest)
+            sources = {'usr/bin/btest': binary, 'usr/bin/bcargo': ROOT / 'userland/btest/bootstrap/bcargo'}
+            scripts.append('/usr/bin/bcargo')
+            layout = ROOT / 'scripts/devbox/layout.tsv'
+            for line in layout.read_text().splitlines():
+                kind, path, mode, uid, gid = line.split()
+                if kind == 'dir':
+                    directories.append('/' + path)
+                elif path in sources:
+                    entries.append(('/' + path, sources[path], mode))
+        stage_files(Path(image), directories, entries, shell_scripts=scripts)
+        if dev_base:
+            subprocess.run([sys.executable, ROOT / 'scripts/check-layout.py', image, '--dev-base'],
+                           check=True, stdout=sys.stderr)
+    # metal-build records stdout as the selection published by this image.
+    return '' if replace_usr else toolchain_id
 
 
 def input_path(variable, default):
@@ -263,6 +286,7 @@ def main():
     publish.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
     publish.add_argument('--image', type=Path, required=True)
     publish.add_argument('--arch', choices=ARCHES, default='x86_64', help="the root's architecture")
+    publish.add_argument('--dev-base', action='store_true', help='include the development commands')
     args = parser.parse_args()
     try:
         if args.command == 'stage':
@@ -272,7 +296,7 @@ def main():
                 paths['sysroot'] = input_path('BREENIX_K5_SYSROOT', args.fixture / 'sysroot')
             result = stage(args.arch, args.out, RECORDS, targets=ROOT, **paths)
         elif args.command == 'release':
-            result = release(args.version, args.image, args.arch)
+            result = release(args.version, args.image, args.arch, dev_base=args.dev_base)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

@@ -322,13 +322,16 @@ def ext2_stats(image, debugfs):
 
 
 def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block=False,
-                recorded=None, scratch_headroom=None):
+                recorded=None, scratch_headroom=None, shell_scripts=()):
     require_legacy(image, *(source for _, source, _ in entries))
     expected = {}
     total_size = 0
     for path, source, mode in entries:
         with source.open('rb') as stream:
-            if mode == '0755' and stream.read(4) != b'\x7fELF':
+            if path in shell_scripts:
+                if stream.readline() != b'#!/bin/sh\n':
+                    raise ValueError(f'invalid shell launcher: {source}')
+            elif mode == '0755' and stream.read(4) != b'\x7fELF':
                 raise ValueError(f'suite binary is not an ELF: {source}')
             stream.seek(0)
             expected[path] = hashlib.file_digest(stream, 'sha256').hexdigest()

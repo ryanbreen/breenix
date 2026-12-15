@@ -8,7 +8,7 @@ import stat
 import subprocess
 
 
-def check(image, table):
+def check(image, table, dev_base=False):
     debugfs = shutil.which('debugfs')
     if debugfs is None:
         for directory in ('/usr/sbin', '/sbin', '/opt/homebrew/opt/e2fsprogs/sbin'):
@@ -20,7 +20,10 @@ def check(image, table):
         raise ValueError('layout verification requires e2fsprogs debugfs')
     count = 0
     allowed = {}
-    for line in table.read_text().splitlines():
+    rows = table.read_text().splitlines()
+    if dev_base:
+        rows.extend(Path(__file__).with_name('devbox').joinpath('layout.tsv').read_text().splitlines())
+    for line in rows:
         row = line.split()
         if len(row) == 5 and row[0] == 'bin' and '*' not in row[1]:
             allowed['/' + row[2] + '/' + row[1]] = (int(row[3], 8), 0, int(row[4]))
@@ -58,6 +61,8 @@ def check(image, table):
             if not child or name in ('.', '..'):
                 continue
             path = parent + '/' + name
+            if dev_base and parent == '/opt/breenix/rust':
+                raise ValueError('dev image must leave /opt/breenix/rust empty: ' + path)
             if mode & 0o6000 and (not stat.S_ISREG(mode) or allowed.get(path) != (mode & 0o7777, uid, gid)):
                 raise ValueError(path + ': unlisted set-ID inode')
             if stat.S_ISDIR(mode):
@@ -68,6 +73,7 @@ def check(image, table):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
+    parser.add_argument('--dev-base', action='store_true', help='require the x86 development image layout')
     parser.add_argument('--table', type=Path, default=Path(__file__).resolve().parents[1] / 'libs/libbreenix/src/layout.tsv')
     args = parser.parse_args()
-    check(args.image, args.table)
+    check(args.image, args.table, args.dev_base)

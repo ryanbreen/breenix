@@ -273,6 +273,12 @@ def live_flash(args):
     return run_live_flash(globals(), args)
 
 
+def require_paired_inputs():
+    base = os.environ.get('BREENIX_DEV_BASE')
+    if not base or not all((Path(base) / name).is_file() for name in ('btest', 'btest.sha256')):
+        raise SystemExit('--paired needs BREENIX_DEV_BASE containing btest and btest.sha256 (scripts/devbox)')
+
+
 def install_persistent(args):
     """An install or upgrade boot of a commit, verified by a persistent boot under the same lease; or a rollback."""
     common = dict(sha=None, branch=None, no_wait=False, inject=None, nmi=False, ramdisk=True, disk=None, suite=None,
@@ -306,8 +312,12 @@ def install_persistent(args):
             raise SystemExit('--rollback boots the installed slots; it takes no commit')
         return boot(argparse.Namespace(**dict(common, payload='persistent', mode='persistent', persistent=True,
                                               slot_action='rollback', verify=True)))
+    if paired:
+        require_paired_inputs()
     if kernel_only and not getattr(args, 'recovery', False):
         return live_flash(args)
+    if replace_usr and not (os.environ.get('BREENIX_E6_DEVBOX') and os.environ.get('BREENIX_DEV_BASE')):
+        raise SystemExit('--replace-usr needs BREENIX_E6_DEVBOX and BREENIX_DEV_BASE (scripts/devbox)')
     options = argparse.Namespace(**dict(common, payload='image', mode='persistent-install', sha=args.sha,
                                             branch=args.branch, disk=None if kernel_only else 'root',
                                             inject=getattr(args, 'inject', None), kernel_only=kernel_only,
@@ -592,6 +602,7 @@ def boot(args):
                              tools_only + (['--smb-helper'] if smb else []) + (['--catchup'] if catchup else [])
                              + (['--migration-build'] if migration else [])
                              + (['--kernel-only'] if getattr(args, 'kernel_only', False) else [])
+                             + (['--replace-usr'] if getattr(args, 'replace_usr', False) else [])
                              + (['--replace-manager'] if getattr(args, 'replace_manager', False) else []),
                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         print(json.dumps({'id': boot_id, 'build': 'started', 'commit': sha}), flush=True)
@@ -744,7 +755,7 @@ def push_devbox(env, tools, version):
 
 def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=False, smb_helper=False,
           migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False,
-          devbox=None):
+          devbox=None, replace_usr=False):
     """Detached: build in the metal build container, stream the inputs into the boot's stage folder, signal the driver."""
     validate_id(boot_id)
     env = host_env()
@@ -788,12 +799,20 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
     pin_environment = []
     # run_paired names the version: BREENIX_E6_DEVBOX's, or the one the running root selects.
     devbox = devbox or os.environ.get('BREENIX_E6_DEVBOX')
-    if devbox and live and not kernel_only:
+    if devbox and (live or replace_usr) and not kernel_only:
         # incus exec passes no environment, so the paired root's build gets a copy of the
         # staged version's MANIFEST.json and runtime (scripts/devbox/toolchain.py release).
         # A deploy of the tools commit makes one build, with paired_tools set, for both.
         try:
             pin_environment.append('BREENIX_E6_DEVBOX=' + push_devbox(env, tools, Path(devbox)))
+            if replace_usr:
+                pin_environment.append('BREENIX_REPLACE_USR=1')
+            base = os.environ.get('BREENIX_DEV_BASE')
+            if base:
+                for name in ('btest', 'btest.sha256'):
+                    incus('file', 'push', str(Path(base) / name),
+                          f"{env['BUILD_INSTANCE']}{tools}/{name}", check=True)
+                pin_environment.append('BREENIX_DEV_BASE=' + tools)
         except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
             return failed(f'the staged devbox version could not be carried: {error}')
     if 'toolchain' in (suite or '').split(','):
@@ -960,6 +979,7 @@ def argument_parser(automatic=False):
     sub.add_parser('status')
     p = sub.add_parser('_build')
     p.add_argument('--kernel-only', action='store_true')
+    p.add_argument('--replace-usr', action='store_true')
     p.add_argument('--replace-manager', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('id')
     p.add_argument('sha')
@@ -1031,7 +1051,8 @@ def main():
         return install_persistent(args)
     if args.command == '_build':
         return build(args.id, args.sha, args.features, args.suite, args.tools_profile, args.catchup, args.smb_helper,
-                     args.migration_build, args.milestone, args.kernel_only, replace_manager=args.replace_manager)
+                     args.migration_build, args.milestone, args.kernel_only, replace_manager=args.replace_manager,
+                     replace_usr=args.replace_usr)
     if args.command == '_prebuilt':
         return deliver_prebuilt(args.id, args.sha, args.prebuilt, args.mode, args.features, args.suite, args.catchup, args.smb_helper)
     env = host_env()

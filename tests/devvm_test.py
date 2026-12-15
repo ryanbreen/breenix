@@ -51,7 +51,7 @@ class DevVmTest(unittest.TestCase):
 
     def test_the_boot_intent_writes_both_volumes_as_the_persistent_target(self):
         system, home = '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'
-        # kernel/src/fs/vfs/boot.rs refuses a writable /home to every other target.
+        # kernel/src/fs/vfs/boot.rs refuses a writable /home to a desktop target.
         self.assertEqual(devvm.boot_intent({'breenfs-system': system, 'breenfs-home': home}).decode().splitlines(),
                          ['BREENIX-BOOT 3', 'target persistent', f'mount {system} / rw', f'mount {home} /home rw'])
 
