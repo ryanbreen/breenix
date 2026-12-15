@@ -31,12 +31,12 @@ struct CPath {
 }
 
 impl CPath {
-    /// Create a null-terminated C string from a Rust `&str`.
+    /// Create a null-terminated C string from path bytes.
     ///
     /// Returns `Err(ENAMETOOLONG)` if the path exceeds `CPATH_MAX - 1` bytes.
     #[inline]
-    fn new(path: &str) -> Result<Self, Error> {
-        let bytes = path.as_bytes();
+    fn new(path: impl AsRef<[u8]>) -> Result<Self, Error> {
+        let bytes = path.as_ref();
         let len = bytes.len();
         if len >= CPATH_MAX {
             return Err(Error::Os(crate::errno::Errno::from_raw(36))); // ENAMETOOLONG
@@ -327,7 +327,7 @@ pub fn open_with_mode(path: &str, flags: u32, mode: u32) -> Result<Fd, Error> {
 /// # }
 /// ```
 #[inline]
-pub fn access(path: &str, mode: u32) -> Result<(), Error> {
+pub fn access(path: impl AsRef<[u8]>, mode: u32) -> Result<(), Error> {
     let cpath = CPath::new(path)?;
     let ret = unsafe {
         #[cfg(target_arch = "x86_64")]

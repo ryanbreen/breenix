@@ -1,0 +1,42 @@
+"""Check the layout pass replaces only the public applet names."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class BasicLinks(unittest.TestCase):
+    def test_replacements(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / 'image'
+            bins = Path(work) / 'bins'
+            bins.mkdir()
+            names = 'basename dirname echo env printf sleep test'.split()
+            required = bins / 'required'
+            required.write_text('\n'.join([*names, '[', 'cat']) + '\n')
+            (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
+            (bins / 'libc-busybox.elf').write_bytes(b'original')
+            for name in names:
+                (bins / f'userland-{name}.elf').write_text(name)
+            (bins / 'bracket.elf').write_text('bracket')
+            subprocess.run(['sh', ROOT / 'scripts/install-libc-busybox.sh',
+                            bins, required, root], check=True)
+            (root / 'etc/breenix').mkdir(parents=True)
+            (root / 'etc/passwd').touch()
+            subprocess.run(['sh', ROOT / 'scripts/install-layout.sh', root, bins,
+                            ROOT / 'libs/libbreenix/src/layout.tsv'], check=True,
+                           env=dict(os.environ, BREENIX_EXT2_OWNERS=str(bins / 'owners')))
+            original = root / 'bin/busybox'
+            self.assertEqual(original.read_bytes(), b'original')
+            self.assertTrue(original.samefile(root / 'bin/cat'))
+            for name in [*names, '[']:
+                self.assertTrue(original.samefile(root / 'usr/libexec/breenix/libc/bin' / name))
+                expected = 'bracket' if name == '[' else name
+                self.assertEqual((root / 'bin' / name).read_text(), expected)
+
+
+if __name__ == '__main__':
+    unittest.main()

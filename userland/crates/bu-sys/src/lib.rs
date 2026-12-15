@@ -1,5 +1,7 @@
 //! Process and I/O support for Breenix userland commands.
 
+pub use libbreenix::fs::{access, R_OK, W_OK, X_OK};
+pub use libbreenix::signal as signals;
 pub use libbreenix::termios::{self, Termios};
 use libbreenix::{error::Error, types::Fd};
 use std::io::{self, Write};
@@ -57,6 +59,11 @@ fn descriptor(fd: BorrowedFd<'_>) -> Fd {
 
 pub fn isatty(fd: BorrowedFd<'_>) -> bool {
     termios::isatty(descriptor(fd))
+}
+
+/// Probe an argument supplied by the caller, which may name a closed descriptor.
+pub fn isatty_fd(fd: u32) -> bool {
+    termios::isatty(Fd::from_raw(fd.into()))
 }
 
 pub fn tcgetattr(fd: BorrowedFd<'_>) -> Result<Termios, Error> {
@@ -121,6 +128,7 @@ pub fn finish(name: &str, result: io::Result<()>) -> ExitCode {
 extern "C" {
     fn getuid() -> u32;
     fn geteuid() -> u32;
+    fn getegid() -> u32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
@@ -128,6 +136,11 @@ extern "C" {
 pub fn user_ids() -> (u32, u32) {
     // SAFETY: these calls take no arguments and return the caller's IDs.
     unsafe { (getuid(), geteuid()) }
+}
+
+pub fn effective_gid() -> u32 {
+    // SAFETY: getegid takes no arguments and returns the caller's effective GID.
+    unsafe { getegid() }
 }
 
 /// Kill a process group created for a child by the caller.

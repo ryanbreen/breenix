@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "program": "env",
+  "binary": "env",
+  "cases": [
+    {
+      "id": "replace",
+      "argv": [
+        "-i0",
+        "Z=one",
+        "Q=",
+        "Z=three"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unset",
+      "argv": [
+        "-u",
+        "HOME",
+        "--unset=PATH",
+        "-uTZ",
+        "-uLC_ALL"
+      ],
+      "source": "gnu",
+      "env": {
+        "KEEP": "xyz"
+      }
+    },
+    {
+      "id": "split",
+      "argv": [
+        "-S",
+        "-i X='a b' Y=\"${TZ}\\_local\" Z=cat\\_Q=2 # ignore"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "chdir",
+      "argv": [
+        "--chdir=/",
+        "/bin/sh",
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ignore-pipe",
+      "argv": [
+        "--ignore-signal=PIPE",
+        "/bin/sh",
+        "-s"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "debug",
+      "argv": [
+        "-vi",
+        "X=abc"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

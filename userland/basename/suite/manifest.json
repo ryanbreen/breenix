@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "basename",
+  "binary": "basename",
+  "cases": [
+    {
+      "id": "suffix",
+      "argv": [
+        "src/file.c///",
+        ".c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "multiple",
+      "argv": [
+        "-az",
+        "/",
+        "///",
+        "",
+        ".",
+        "..",
+        "d/a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "same",
+      "argv": [
+        "--suf=.c",
+        "d/.c",
+        "b.c",
+        "c.c.c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "a",
+        "b",
+        "c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dash-suffix",
+      "argv": [
+        "lib-debug",
+        "-debug"
+      ],
+      "source": "manual"
+    }
+  ]
+}

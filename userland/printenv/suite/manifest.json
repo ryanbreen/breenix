@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "program": "printenv",
+  "binary": "printenv",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "TZ",
+        "UNSET",
+        "HOME",
+        "TZ"
+      ],
+      "env": {
+        "HOME": "."
+      },
+      "source": "gnu"
+    },
+    {
+      "id": "null",
+      "argv": [
+        "--null",
+        "VALUE",
+        "EMPTY"
+      ],
+      "source": "gnu",
+      "env": {
+        "VALUE": "a\nb",
+        "EMPTY": ""
+      }
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-x"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

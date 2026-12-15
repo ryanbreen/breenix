@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "sleep",
+  "binary": "sleep",
+  "cases": [
+    {
+      "id": "sum",
+      "argv": [
+        "0.001",
+        "0s",
+        "0.0m",
+        "0e2h",
+        "0d"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "0q",
+        "nan"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "negative",
+      "argv": [
+        "--",
+        "-1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "hex-float",
+      "argv": [
+        "0x1p-12s",
+        "0x0p0d"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

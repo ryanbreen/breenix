@@ -1,0 +1,11 @@
+[package]
+name = "bracket"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+test-expr = { package = "test", path = "../test" }
+
+[lints]
+workspace = true
