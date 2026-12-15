@@ -170,6 +170,19 @@ class ToolchainStageTest(unittest.TestCase):
             })
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
 
+    def test_a_version_changed_after_staging_is_not_installed(self):
+        version = self.out / self.stage()
+        self.assertEqual(toolchain.verify_version(version), version.name)
+        compiler = version / 'bin/rustc'
+        original = compiler.read_bytes()
+        compiler.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'differs from the manifest'):
+            toolchain.verify_version(version)
+        compiler.write_bytes(original)
+        (version / 'bin/extra').write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'files its manifest lists'):
+            toolchain.verify_version(version)
+
     def test_current_is_an_explicit_single_line_activation(self):
         existing = self.out / 'CURRENT'
         self.put(existing, b'x86_64-12345678-abcdef01\n')
@@ -233,10 +246,10 @@ class ToolchainStageTest(unittest.TestCase):
         image = self.root / 'ext2.img'
         subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', tree, image, '8M'], check=True)
 
-        def release(version):
+        def release(version, target=None):
             # The checked E6 record is this commit's (toolchain/rust-host/e6/x86_64.json).
             with patch.object(toolchain, 'RECORDS', self.records, create=True):
-                return toolchain.release(version, image)
+                return toolchain.release(version, image, target or self.arch)
 
         def shown(path):
             return subprocess.run([debugfs, '-R', f'cat {path}', image], capture_output=True).stdout
@@ -266,6 +279,11 @@ class ToolchainStageTest(unittest.TestCase):
         self.put(self.inputs['fixture'] / 'lib/tools/libc.a', b'libc.a')
         with self.assertRaisesRegex(ValueError, "not this commit's E6 toolchain"):
             release(self.out / legacy_id)
+        self.assertEqual(image.read_bytes(), before)
+
+        other = {'x86_64': 'aarch64', 'aarch64': 'x86_64'}[self.arch]
+        with self.assertRaisesRegex(ValueError, f'cannot go into an {other} root'):
+            release(self.out / toolchain_id, other)
         self.assertEqual(image.read_bytes(), before)
 
         self.assertEqual(release(self.out / toolchain_id), toolchain_id)

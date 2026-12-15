@@ -30,12 +30,13 @@ class DevVmTest(unittest.TestCase):
 
     def stop(self, sync_status, **options):
         with patch.object(self.vm, 'qemu', return_value=1), \
-                patch.object(self.vm, 'guest', return_value=subprocess.CompletedProcess([], sync_status)), \
+                patch.object(self.vm, 'guest', return_value=subprocess.CompletedProcess([], sync_status)) as guest, \
                 patch.object(devvm.subprocess, 'run') as run:
             try:
                 devvm.stop(self.vm, **options)
             finally:
                 self.commands = [call.args[0] for call in run.call_args_list]
+                self.synced = guest.called
 
     def test_stop_never_cuts_power_over_a_failed_sync_unless_forced(self):
         with self.assertRaisesRegex(ValueError, 'left running'):
@@ -43,6 +44,8 @@ class DevVmTest(unittest.TestCase):
         self.assertEqual(self.commands, [])
         for status, options in ((0, {}), (1, {'force': True})):
             self.stop(status, **options)
+            # A guest that hangs in sync must still be stoppable.
+            self.assertEqual(self.synced, not options)
             command, = self.commands
             self.assertEqual(command[1:], ['qemu', 'stop', '--run-dir', self.vm.run, '--keep'])
 

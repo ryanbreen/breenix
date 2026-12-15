@@ -180,7 +180,22 @@ def require_e6_version(toolchain_id, files, runtime):
                          f'(toolchain/rust-host/e6/{arch}.json); stage it again')
 
 
-def release(version, image):
+def verify_version(version):
+    """Check a staged version's files against its own manifest; return its ID."""
+    toolchain_id = version.name
+    manifest = read_json(version / 'MANIFEST.json')
+    if manifest.pop('id') != toolchain_id or manifest_id(toolchain_arch(toolchain_id), manifest) != toolchain_id:
+        raise ValueError(f'manifest does not match {toolchain_id}')
+    present = {str(path.relative_to(version)) for path in version.rglob('*') if not path.is_dir()}
+    if present != {*manifest['files'], 'MANIFEST.json'}:
+        raise ValueError(f'{version} does not hold the files its manifest lists')
+    for name, facts in manifest['files'].items():
+        if (version / name).is_symlink() or sha256(version / name) != facts['sha256']:
+            raise ValueError(f'{version / name}: SHA-256 differs from the manifest')
+    return toolchain_id
+
+
+def release(version, image, target='x86_64'):
     """Write a staged version's selection and runtime into a paired root image.
 
     The paired deploy then publishes them with the root (docs/metal/paired-generations.md
@@ -189,6 +204,8 @@ def release(version, image):
     version = Path(version)
     toolchain_id = version.name
     arch = toolchain_arch(toolchain_id)
+    if arch != target:
+        raise ValueError(f'{toolchain_id} cannot go into an {target} root')
     manifest = read_json(version / 'MANIFEST.json')
     if manifest.pop('id') != toolchain_id or manifest_id(arch, manifest) != toolchain_id:
         raise ValueError(f'manifest does not match {toolchain_id}')
@@ -245,6 +262,7 @@ def main():
     publish = commands.add_parser('release', help="write a staged version's selection and runtime into a root")
     publish.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
     publish.add_argument('--image', type=Path, required=True)
+    publish.add_argument('--arch', choices=ARCHES, default='x86_64', help="the root's architecture")
     args = parser.parse_args()
     try:
         if args.command == 'stage':
@@ -254,7 +272,7 @@ def main():
                 paths['sysroot'] = input_path('BREENIX_K5_SYSROOT', args.fixture / 'sysroot')
             result = stage(args.arch, args.out, RECORDS, targets=ROOT, **paths)
         elif args.command == 'release':
-            result = release(args.version, args.image)
+            result = release(args.version, args.image, args.arch)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

@@ -24,17 +24,22 @@ Everything lives in `~/Library/Caches/breenix-devvm/aarch64/`, or in
 | `launch.log` | the launcher's output |
 | `toolchain/`, `runtime/` | staged toolchains, when `--out` below names this directory |
 
+Both disks live only there. Clearing `~/Library/Caches` deletes them, so push
+or copy out work you want to keep.
+
 The VM is an ordinary `scripts/vm-persistent.sh` run with its disks sealed as
-imported, so its boots do not count as suite evidence. `vm-persistent.sh qemu
-stop` refuses to delete it without `--keep`. QEMU runs at nice 15.
+imported, so its boots do not count as suite evidence. It carries its own
+marker, so `vm-persistent.sh qemu stop`, which deletes a suite run, refuses it.
+QEMU runs at nice 15.
 
 While it runs, the VM holds the Mac's one boot slot, so other Breenix boots on
 the Mac queue until `stop`. If the slot is busy, `start` waits 300 seconds,
 then reports that the VM is queued and leaves it in the queue.
 
 `stop` runs `sync` in the guest before it quits QEMU. If the guest cannot sync,
-it is left running; `stop --force` quits anyway, which the guest sees as a
-power cut.
+it is left running; `stop --force` skips the sync and quits, which the guest
+sees as a power cut. `sync` reports no write errors, so look for a full host
+disk if files are missing after a stop.
 
 ## Set it up
 

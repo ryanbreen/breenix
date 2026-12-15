@@ -18,9 +18,9 @@
 # vm-persistent.sh qemu reboot --run-dir DIR
 # vm-persistent.sh qemu stop --run-dir DIR [--keep]
 #
-# boot defaults to 512 MiB and a free loopback port. stop
-# deletes the run unless --keep is given; it refuses to delete a run that holds
-# .breenix-vm-keep (scripts/devvm.sh marks its disks with it).
+# stop deletes the run. The development VM (scripts/devvm.sh) is marked
+# .breenix-vm-keep instead of .breenix-vm-persistent: it can only be stopped with
+# --keep, and only its boots may name their memory and port.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 umask 077
@@ -165,7 +165,16 @@ if [ "$op" = build ]; then
     echo "$run"
     exit 0
 fi
-[ -d "$run" ] && [ ! -L "$run" ] && [ -f "$run/.breenix-vm-persistent" ] || { echo 'not a persistent VM run directory' >&2; exit 1; }
+kept=
+[ ! -f "$run/.breenix-vm-keep" ] || kept=1
+[ -d "$run" ] && [ ! -L "$run" ] && { [ -n "$kept" ] || [ -f "$run/.breenix-vm-persistent" ]; } || { echo 'not a persistent VM run directory' >&2; exit 1; }
+[ -n "$kept" ] || [ -z "$memory$ssh_port$keep" ] || { echo '--memory-mib, --ssh-port and --keep are for the development VM' >&2; exit 2; }
+if [ -n "$kept" ]; then
+    case "$op:$keep" in
+        boot:|stop:1) ;;
+        *) echo 'this run is the development VM; use scripts/devvm.sh' >&2; exit 1 ;;
+    esac
+fi
 # Retain the caller's path for the new intent argument across supervision.
 # Existing disk, socket and kernel arguments continue to use physical paths.
 intent_run=$run
@@ -238,7 +247,6 @@ if [ "$op" = reboot ]; then
     exec python3 "$ROOT/scripts/vm-reboot.py" "$run"
 fi
 if [ "$op" = stop ]; then
-    [ -n "$keep" ] || [ ! -e "$run/.breenix-vm-keep" ] || { echo 'this run keeps its disks; stop it with --keep' >&2; exit 1; }
     if [ -d "$run/boot.lock" ]; then
         python3 - "$run/qmp.sock" <<'PY'
 import json, socket, sys

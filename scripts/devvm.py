@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -118,6 +119,13 @@ def build(vm, version):
     os.setpriority(os.PRIO_PROCESS, 0, NICE)
     environment = {name: value for name, value in os.environ.items()
                    if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
+    # Homebrew keeps e2fsprogs off PATH, and the image builders look it up there.
+    e2fsprogs, = toolchain.require_e2fsprogs('debugfs')
+    environment['PATH'] += f':{Path(e2fsprogs).parent}'
+    # Unwind on a hangup or a kill too, so no account file or host key is left behind.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, lambda number, _: sys.exit(128 + number))
+    toolchain.verify_version(version)
     with tempfile.TemporaryDirectory(prefix='account-', dir=vm.base) as private:
         account = Path(private) / 'account'
         subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True)
@@ -143,7 +151,7 @@ def finish_build(run, version, vm, site, environment):
     """Turn a sealed source build into the dev VM's own disks."""
     commit = json.loads((run / 'build.json').read_text())['commit']
     system, home = run / 'system.img', run / 'home.img'
-    toolchain.release(version, system)
+    toolchain.release(version, system, 'aarch64')
     public_key = stage_host_key(system)
     # The BreenFS volume takes the length of the image it is made from.
     with system.open('r+b') as image:
@@ -161,6 +169,8 @@ def finish_build(run, version, vm, site, environment):
     # run: not evidence, and free to change between boots.
     subprocess.run([sys.executable, ROOT / 'scripts/vm-artifacts.py', 'seal', ROOT, run, ''], check=True)
     (run / 'source-commit').write_text(commit + '\n')
+    # Checkouts older than this marker refuse the run instead of deleting it.
+    (run / '.breenix-vm-persistent').unlink()
     (run / '.breenix-vm-keep').touch()
     vm.write_connection(site['OPERATOR_USER'], public_key)
 
@@ -206,7 +216,7 @@ def stop(vm, force=False):
     if vm.qemu() is None:
         raise ValueError('the dev VM is not running')
     # Quitting QEMU is a power cut to the guest: write its files back first.
-    if vm.guest('/bin/sync').returncode != 0 and not force:
+    if not force and vm.guest('/bin/sync').returncode != 0:
         raise ValueError('the guest could not sync its disks, so it was left running; '
                          'stop --force quits without the sync')
     subprocess.run([LAUNCHER, 'qemu', 'stop', '--run-dir', vm.run, '--keep'], check=True)
@@ -229,6 +239,7 @@ def status(vm):
 def provision(vm, version):
     """Install a staged toolchain and btest's account, as the devbox READMEs describe."""
     version = Path(version)
+    toolchain.verify_version(version)
     site = vm_site.load_site()
     owner = '{0}:{0}'.format(site['OPERATOR_UID'])
 
