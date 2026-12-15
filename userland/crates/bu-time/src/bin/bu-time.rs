@@ -84,7 +84,11 @@ fn main() {
                 ("Sat Dec 12 12:00:00 EST 2026 +6 months", "2027-06-12 17:00"),
                 ("2024-11-02 12:00 EDT 1 day", "2024-11-03 16:00"),
             ] {
-                assert_eq!(eastern.parse(input, now).unwrap(), parse(expected), "{input}");
+                assert_eq!(
+                    eastern.parse(input, now).unwrap(),
+                    parse(expected),
+                    "{input}"
+                );
             }
             assert_eq!(
                 eastern.parse("2024-03-11 02:30 yesterday", now).unwrap(),
@@ -119,6 +123,18 @@ fn main() {
                 assert_eq!(z.format(parse(s), "%Z").unwrap(), want)
             }
             assert!(Zone::tzif(&data[..65]).is_err());
+            // Reuse the fixture with historical EST and current Central rules.
+            data.truncate(data.len() - b"\nABC-2\n".len());
+            let names = data.len() - 8;
+            data[names..names + 3].copy_from_slice(b"EST");
+            data.extend(b"\nCST6CDT,M3.2.0,M11.1.0\n");
+            let central = Zone::tzif(&data).unwrap();
+            for (input, expected) in [
+                ("2024-01-15 12:00 EST", "2024-01-15 17:00"),
+                ("2024-07-15 12:00 EST", "2024-07-15 17:00"),
+            ] {
+                assert_eq!(central.parse(input, now).unwrap(), parse(expected));
+            }
         }
         "invalid" => {
             for s in [

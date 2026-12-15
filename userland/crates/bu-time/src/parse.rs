@@ -398,7 +398,7 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn items(&mut self, z: &Zone) -> Result<Items> {
+    fn items(&mut self, z: &Zone, now: i64) -> Result<Items> {
         let mut x = Items::default();
         while !self.0.is_empty() {
             if self.relative(&mut x)? {
@@ -477,7 +477,7 @@ impl<'a> Input<'a> {
                 }
             } else if matches!(a, "utc" | "ut" | "gmt" | "z") {
                 once(&mut x.offset, 0)?;
-            } else if let Some(dst) = z.abbreviation(a) {
+            } else if let Some(dst) = z.abbreviation(a, now) {
                 once(&mut x.dst, dst || self.eat("dst"))?;
             } else if let Some(h) = zone_hours(a) {
                 let summer = self.eat("dst");
@@ -565,6 +565,6 @@ impl Zone {
             return epoch(s);
         }
         let words = tokenize(s)?;
-        Input(&words).items(zone)?.resolve(zone, now)
+        Input(&words).items(zone, now.sec)?.resolve(zone, now)
     }
 }

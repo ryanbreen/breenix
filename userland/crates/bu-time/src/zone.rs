@@ -243,9 +243,22 @@ impl Zone {
             Err(Error::Date)
         })
     }
-    pub(super) fn abbreviation(&self, s: &str) -> Option<bool> {
-        self.types
+    pub(super) fn abbreviation(&self, s: &str, now: i64) -> Option<bool> {
+        // Only the current and upcoming seasonal names are local. Older
+        // TZif types must not shadow the parser's fixed zone names.
+        let end = now + 366 * DAY;
+        let first = self.transitions.partition_point(|&(t, _)| t <= now);
+        let upcoming = self.transitions[first..]
             .iter()
+            .take_while(|&&(t, _)| t <= end)
+            .map(|&(_, i)| &self.types[i]);
+        let recurring = self
+            .future
+            .iter()
+            .filter(|_| self.transitions.last().is_none_or(|&(last, _)| last < end));
+        std::iter::once(self.at(now))
+            .chain(upcoming)
+            .chain(recurring.flat_map(|f| &self.types[f.standard..]))
             .find(|o| o.name.eq_ignore_ascii_case(s))
             .map(|o| o.dst)
     }
