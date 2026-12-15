@@ -3,11 +3,29 @@
 version = 4
 
 [[package]]
+name = "basename"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "bbench"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
  "libbreenix",
+]
+
+[[package]]
+name = "bracket"
+version = "0.1.0"
+dependencies = [
+ "test",
 ]
 
 [[package]]
@@ -86,6 +104,38 @@ name = "clear"
 version = "0.1.0"
 
 [[package]]
+name = "dirname"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "echo"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "env"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "false"
 version = "0.1.0"
 dependencies = [
@@ -112,10 +162,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "printenv"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "printf"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "pwd"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "reset"
 version = "0.1.0"
 dependencies = [
  "libbreenix",
+]
+
+[[package]]
+name = "sleep"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "test"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]

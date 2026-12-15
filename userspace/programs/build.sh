@@ -617,7 +617,10 @@ RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}
 
 # Ordinary seeds and ARM builds use the workspace with the cross-build std.
 # The x86 dev image replaces these seed files with verified Mac twin outputs.
-USERLAND_BINS=(bsshd clear false reset true yes)
+USERLAND_BINS=(bracket bsshd clear false printenv pwd reset true yes)
+# Keep the applets for the libc fixtures. Stage replacements separately
+# until install-layout unlinks the public names from the shared inode.
+USERLAND_REPLACEMENTS=(basename dirname echo env printf sleep test)
 build_userland_package() {
     cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$1" -p "$2" --bin "$2"
@@ -658,7 +661,7 @@ build_rust_programs() (
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
         cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" || exit 1
-        for package in "${USERLAND_BINS[@]}"; do
+        for package in "${USERLAND_BINS[@]}" "${USERLAND_REPLACEMENTS[@]}"; do
             build_userland_package release "$package" || exit 1
         done
         # Build the evidence producers in a separate Cargo invocation so feature
@@ -1148,6 +1151,9 @@ if missing:
 
 # Each -p build above checks the userland package against its own workspace.
 STD_BINARIES+=("${USERLAND_BINS[@]}")
+for package in "${USERLAND_REPLACEMENTS[@]}"; do
+    STD_BINARIES+=("$package:userland-$package")
+done
 
 # Check producer names before copying outputs into the shared ELF directory.
 SEEN_NAMES="$UTILITY_NAMES libc-busybox "

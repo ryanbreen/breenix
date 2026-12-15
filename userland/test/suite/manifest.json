@@ -1,0 +1,164 @@
+{
+  "format": 1,
+  "program": "test",
+  "binary": "test",
+  "cases": [
+    {
+      "id": "empty",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "literal",
+      "argv": [
+        "--help"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "negate",
+      "argv": [
+        "!",
+        "-z",
+        "abc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty-string",
+      "argv": [
+        "-z",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nonempty",
+      "argv": [
+        "-n",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "numeric",
+      "argv": [
+        "  +00023",
+        "-eq",
+        "23"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "big",
+      "argv": [
+        "123456789012345678901234567890",
+        "-gt",
+        "99999999999999999999999999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-l",
+        "abc",
+        "-eq",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "(",
+        "",
+        "-o",
+        "a",
+        ")",
+        "-a",
+        "!",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "types",
+      "argv": [
+        "-d",
+        ".",
+        "-a",
+        "-f",
+        "item",
+        "-a",
+        "-e",
+        "alias"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "same",
+      "argv": [
+        "alias",
+        "-ef",
+        "item"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "order",
+      "argv": [
+        "item",
+        "-nt",
+        "old",
+        "-a",
+        "old",
+        "-ot",
+        "item"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "dangling",
+      "argv": [
+        "-L",
+        "dangling",
+        "-a",
+        "!",
+        "-e",
+        "dangling"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "integer-error",
+      "argv": [
+        "xx",
+        "-ge",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "operator-error",
+      "argv": [
+        "x",
+        "==",
+        "y"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unary-error",
+      "argv": [
+        "-Q",
+        "1"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

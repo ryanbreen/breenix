@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "program": "dirname",
+  "binary": "dirname",
+  "cases": [
+    {
+      "id": "paths",
+      "argv": [
+        "a",
+        "/a",
+        "///",
+        "a//b/c///",
+        "",
+        ".",
+        "../a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z",
+        "--",
+        "-a/b",
+        "x//y"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [],
+      "source": "gnu"
+    }
+  ]
+}

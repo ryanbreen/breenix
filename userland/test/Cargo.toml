@@ -1,0 +1,17 @@
+[package]
+name = "test"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "test_expr"
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-quote = { path = "../crates/bu-quote" }
+bu-sys = { path = "../crates/bu-sys" }
+
+[lints]
+workspace = true

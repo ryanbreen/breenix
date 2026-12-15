@@ -1,0 +1,14 @@
+basic	Homebrew gprintf	printf (GNU coreutils) 9.12
+quote	Homebrew gprintf	printf (GNU coreutils) 9.12
+escape	Homebrew gprintf	printf (GNU coreutils) 9.12
+unicode	Homebrew gprintf	printf (GNU coreutils) 9.12
+position	Homebrew gprintf	printf (GNU coreutils) 9.12
+dynamic	Homebrew gprintf	printf (GNU coreutils) 9.12
+bad	Homebrew gprintf	printf (GNU coreutils) 9.12
+partial	Homebrew gprintf	printf (GNU coreutils) 9.12
+missing	Homebrew gprintf	printf (GNU coreutils) 9.12
+hex	Homebrew gprintf	printf (GNU coreutils) 9.12
+invalid	Homebrew gprintf	printf (GNU coreutils) 9.12
+extra	Homebrew gprintf	printf (GNU coreutils) 9.12
+char	Homebrew gprintf	printf (GNU coreutils) 9.12
+hex-float	Homebrew gprintf	printf (GNU coreutils) 9.12

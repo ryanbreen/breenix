@@ -1,5 +1,65 @@
 //! Coreutils block counts, human sizes and individual numeric printf fields.
 //! The fixed locale has no grouping separator.
+pub mod escape;
+
+/// Parse the hexadecimal floating-point prefix shared by printf and sleep.
+/// Consume hex digits before considering units: the d in 0x1d is a digit.
+pub fn hex_prefix(text: &str) -> Option<(f64, usize)> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let mut rest = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))?;
+    let mut fraction = false;
+    let mut any = false;
+    let mut mantissa = 0u64;
+    let mut power = 0i32;
+    while let Some(&byte) = rest.as_bytes().first() {
+        if byte == b'.' && !fraction {
+            fraction = true;
+        } else if let Some(digit) = char::from(byte).to_digit(16) {
+            any = true;
+            if mantissa <= u64::MAX >> 4 {
+                mantissa = (mantissa << 4) | u64::from(digit);
+            } else {
+                power += 4;
+            }
+            if fraction {
+                power -= 4;
+            }
+        } else {
+            break;
+        }
+        rest = &rest[1..];
+    }
+    if !any {
+        return None;
+    }
+    if let Some(exponent) = rest.strip_prefix(['p', 'P']) {
+        let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        let tail = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+        if tail.len() != digits.len() {
+            let number = &exponent[..exponent.len() - tail.len()];
+            power = power.saturating_add(number.parse().unwrap_or(if number.starts_with('-') {
+                i32::MIN
+            } else {
+                i32::MAX
+            }));
+            rest = tail;
+        }
+    }
+    let mut value = mantissa as f64;
+    if mantissa != 0 {
+        // Scale in two steps so a small exponent can yield a subnormal.
+        let first = power.clamp(-1022, 1023);
+        value *= 2f64.powi(first);
+        value *= 2f64.powi((power - first).clamp(-1022, 1023));
+    }
+    Some((
+        if text.starts_with('-') { -value } else { value },
+        text.len() - rest.len(),
+    ))
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Scale {
     Si,

@@ -1,0 +1,130 @@
+{
+  "format": 1,
+  "program": "printf",
+  "binary": "printf",
+  "cases": [
+    {
+      "id": "basic",
+      "argv": [
+        "%s %d %05.2f\\n",
+        "A",
+        "012",
+        "1.5",
+        "B",
+        "0xFF"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quote",
+      "argv": [
+        "%q\\n",
+        "a b",
+        "abc",
+        "a\nb",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "escape",
+      "argv": [
+        "%b/%s",
+        "\\0101\\x42\\0\\u03bb\\czzz",
+        "bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unicode",
+      "argv": [
+        "\\101\\u263a\\U0001f680%%\\n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "position",
+      "argv": [
+        "%2$s %1$*3$d;",
+        "42",
+        "X",
+        "-4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dynamic",
+      "argv": [
+        "%.*s %c %#x %+d %.2e %.3g",
+        "2",
+        "xyz",
+        "ABC",
+        "123",
+        "'A",
+        "2",
+        "0.0365"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "abc%Z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "partial",
+      "argv": [
+        "%d:%s",
+        "12xyz",
+        "end"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "hex",
+      "argv": [
+        "\\x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "%d",
+        "oops"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "foo",
+        "extra"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "char",
+      "argv": [
+        "%c%s%d"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "hex-float",
+      "argv": [
+        "%.3f %g",
+        "0x1.8p1",
+        "-0xAp-1"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

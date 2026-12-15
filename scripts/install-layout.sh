@@ -40,6 +40,8 @@ for elf in "$binaries"/*.elf; do
     name=${elf##*/}; name=${name%.elf}
     case "$name" in
         libc-busybox|suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
+        userland-basename|userland-dirname|userland-echo|userland-env|userland-printf|userland-sleep|userland-test)
+            name=${name#userland-} ;;
     esac
     while read -r kind pattern destination mode gid; do
         [ "$kind" = bin ] || continue
@@ -54,6 +56,12 @@ for elf in "$binaries"/*.elf; do
         esac
     done < "$table"
 done
+# Cargo package names cannot spell "[". Point the public name at the
+# thin binary so a subsequent btest install updates it atomically.
+if [ -f "$binaries/bracket.elf" ]; then
+    rm -f "$root/bin/["
+    ln -s ../usr/libexec/breenix/bracket "$root/bin/["
+fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
 for name in true false; do
     if [ -f "$binaries/$name.elf" ]; then

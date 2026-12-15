@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "bracket",
+  "binary": "bracket",
+  "cases": [
+    {
+      "id": "true",
+      "argv": [
+        "a",
+        "=",
+        "a",
+        "]"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "]"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-f",
+        "item"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "1",
+        "-gt",
+        "bad",
+        "]"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

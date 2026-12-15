@@ -1,0 +1,8 @@
+{
+  "entries": [
+    { "kind": "file", "path": "item", "text": "x", "mtime": 1700000010 },
+    { "kind": "file", "path": "old", "mtime": 1700000000 },
+    { "kind": "symlink", "path": "alias", "target": "item" },
+    { "kind": "symlink", "path": "dangling", "target": "absent" }
+  ]
+}
