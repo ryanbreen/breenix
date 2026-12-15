@@ -149,6 +149,8 @@ pub enum FdKind {
     ProcfsDirectory {
         path: alloc::string::String,
         position: u64,
+        /// Resolved at open so fstat retains the identity after process exit.
+        inode: u64,
         /// The directory's user and group (`procfs::owner`).
         owner: (u32, u32),
     },
@@ -204,9 +206,10 @@ impl FdKind {
                 position: *position,
                 owner: *owner,
             },
-            Self::ProcfsDirectory { position, owner, .. } => Self::ProcfsDirectory {
+            Self::ProcfsDirectory { position, inode, owner, .. } => Self::ProcfsDirectory {
                 path,
                 position: *position,
+                inode: *inode,
                 owner: *owner,
             },
             Self::Epoll(instance) => Self::Epoll(instance.clone()),

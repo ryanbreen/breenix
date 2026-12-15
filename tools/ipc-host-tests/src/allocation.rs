@@ -321,7 +321,8 @@ fn fd_snapshot_allocation_sweep() {
             .alloc_at_least(
                 if high_fd { 300 } else { 1 },
                 FdKind::ProcfsDirectory {
-                    path: "/proc".into(),
+                    path: "/proc/trace".into(),
+                    inode: 100,
                     position: 7,
                     owner: (1, 2),
                 },
@@ -368,7 +369,8 @@ fn fd_snapshot_allocation_sweep() {
                     assert!(matches!(&first.kind, FdKind::FifoReadWrite(name, ..) if name == path));
                     assert!(matches!(
                         &copy.get(dir).unwrap().kind,
-                        FdKind::ProcfsDirectory { path, position: 7, owner: (1, 2) } if path == "/proc"
+                        FdKind::ProcfsDirectory { path, position: 7, inode: 100, owner: (1, 2) }
+                            if path == "/proc/trace"
                     ));
                     assert_eq!(counts(), (2, 2));
                     drop(copy);
@@ -424,7 +426,9 @@ fn a_marked_thread_cannot_grow_the_table_past_execs_room() {
             set_exec_victim(false);
         }
     }
-    let directory = |path: &str| FdKind::ProcfsDirectory { path: path.into(), position: 0, owner: (1, 1) };
+    let directory = |path: &str| FdKind::ProcfsDirectory {
+        path: path.into(), position: 0, inode: 0, owner: (1, 1),
+    };
 
     let mut exec = FdTable::new();
     exec.set_limit(1024);

@@ -1,0 +1,54 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "simple",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a b",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a'b",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "x'$y",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "line\nend",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a\"b",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a\\b",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a=b",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "~home",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a:b",
+      "text": "x"
+    }
+  ]
+}

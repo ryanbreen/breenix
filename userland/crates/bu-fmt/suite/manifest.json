@@ -1,0 +1,135 @@
+{
+  "format": 1,
+  "program": "bu-fmt",
+  "binary": "bu-fmt",
+  "provenance": "Capture each group in ORACLE separately with bcapture on a copy using the corresponding unprefixed binary.",
+  "cases": [
+    {
+      "id": "si",
+      "argv": [
+        "--to=si",
+        "0",
+        "999",
+        "1000",
+        "1024",
+        "1025",
+        "1536",
+        "9999",
+        "10240",
+        "1048575",
+        "1048576",
+        "123456789"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "iec",
+      "argv": [
+        "--to=iec",
+        "0",
+        "999",
+        "1000",
+        "1024",
+        "1025",
+        "1536",
+        "9999",
+        "10240",
+        "1048575",
+        "1048576",
+        "123456789"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "iec-i",
+      "argv": [
+        "--to=iec-i",
+        "0",
+        "999",
+        "1000",
+        "1024",
+        "1025",
+        "1536",
+        "9999",
+        "10240",
+        "1048575",
+        "1048576",
+        "123456789"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "blocks",
+      "argv": [
+        "blocks"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "binary",
+      "argv": [
+        "--apparent-size",
+        "--block-size=KiB",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sizes"
+    },
+    {
+      "id": "decimal",
+      "argv": [
+        "--apparent-size",
+        "--block-size=1kB",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sizes"
+    },
+    {
+      "id": "human",
+      "argv": [
+        "--apparent-size",
+        "--block-size=human-readable",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sizes"
+    },
+    {
+      "id": "metric",
+      "argv": [
+        "--apparent-size",
+        "--block-size=si",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sizes"
+    },
+    {
+      "id": "numbers",
+      "argv": [
+        "%+06d %#08x %#o %.4u %.2f %.2e %.3g\n",
+        "-42",
+        "42",
+        "42",
+        "42",
+        "1.25",
+        "125",
+        "12345"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bases",
+      "argv": [
+        "%d %i %#X %a %.2A\n",
+        "0xff",
+        "077",
+        "010",
+        "1.5",
+        "3.125"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

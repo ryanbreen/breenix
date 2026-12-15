@@ -1,0 +1,10 @@
+simple
+'a b'
+"a'b"
+'x'\''$y'
+'line'$'\n''end'
+'a"b'
+'a\b'
+'a=b'
+'~home'
+a:b

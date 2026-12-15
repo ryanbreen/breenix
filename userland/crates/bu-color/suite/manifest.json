@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "program": "bu-color",
+  "binary": "bu-color",
+  "provenance": "Capture with bcapture on a copy with binary set to ls.",
+  "cases": [
+    {
+      "id": "always",
+      "argv": [
+        "-1dU",
+        "--color=always",
+        "dir",
+        "a.rs",
+        "a.txt"
+      ],
+      "source": "gnu",
+      "env": {
+        "LS_COLORS": "di=34:*.rs=32:*.rs=01;35"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "auto",
+      "argv": [
+        "-1dU",
+        "--color=auto",
+        "dir",
+        "a.rs",
+        "a.txt"
+      ],
+      "source": "gnu",
+      "env": {
+        "LS_COLORS": "di=34:*.rs=32:*.rs=01;35"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "never",
+      "argv": [
+        "-1dU",
+        "--color=never",
+        "dir",
+        "a.rs",
+        "a.txt"
+      ],
+      "source": "gnu",
+      "env": {
+        "LS_COLORS": "di=34:*.rs=32:*.rs=01;35"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "escapes",
+      "argv": [
+        "escapes"
+      ],
+      "source": "manual"
+    }
+  ]
+}

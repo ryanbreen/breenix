@@ -799,6 +799,7 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
             owner: (u32, u32),
         },
         ProcfsDirectory {
+            inode: u64,
             owner: (u32, u32),
         },
         Epoll,
@@ -884,7 +885,10 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
                     size: content.len() as i64,
                     owner: *owner,
                 },
-                FdKind::ProcfsDirectory { owner, .. } => FstatKind::ProcfsDirectory { owner: *owner },
+                FdKind::ProcfsDirectory { inode, owner, .. } => FstatKind::ProcfsDirectory {
+                    inode: *inode,
+                    owner: *owner,
+                },
                 FdKind::Epoll(_) => FstatKind::Epoll,
             }
         }
@@ -979,9 +983,9 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
             stat.st_size = size;
             (stat.st_uid, stat.st_gid) = owner;
         }
-        FstatKind::ProcfsDirectory { owner } => {
+        FstatKind::ProcfsDirectory { inode, owner } => {
             stat.st_dev = 0xffff0004;
-            stat.st_ino = 0;
+            stat.st_ino = inode;
             stat.st_mode = S_IFDIR | 0o555;
             stat.st_nlink = 2;
             stat.st_size = 0;
@@ -2100,15 +2104,15 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
 
     // Check if this is a directory path
     // /proc itself is the root directory; for sub-paths, check if the entry is a directory type
-    let is_directory = if normalized == "/proc" {
-        true
-    } else if let Some(entry) = crate::fs::procfs::lookup_by_path(normalized) {
-        entry.entry_type.is_directory()
+    let directory_inode = if normalized == "/proc" {
+        Some(0)
     } else {
-        false
+        crate::fs::procfs::lookup_by_path(normalized)
+            .filter(|entry| entry.entry_type.is_directory())
+            .map(|entry| entry.entry_type.inode())
     };
 
-    if is_directory {
+    if let Some(inode) = directory_inode {
         let dir_path = match super::exec::copy_string(normalized) {
             Ok(path) => path,
             Err(errno) => return SyscallResult::Err(errno),
@@ -2116,6 +2120,7 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
         let fd_kind = FdKind::ProcfsDirectory {
             path: dir_path,
             position: 0,
+            inode,
             owner: crate::fs::procfs::owner(normalized),
         };
         let fd_entry = match FileDescriptor::try_opened(fd_kind, flags) {

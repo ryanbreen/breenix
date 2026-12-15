@@ -1,0 +1,3 @@
+always	Homebrew gls	ls (GNU coreutils) 9.12
+auto	Homebrew gls	ls (GNU coreutils) 9.12
+never	Homebrew gls	ls (GNU coreutils) 9.12

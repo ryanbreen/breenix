@@ -1,0 +1,27 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "root"
+    },
+    {
+      "kind": "directory",
+      "path": "dest"
+    },
+    {
+      "kind": "file",
+      "path": "dest/f",
+      "text": "x"
+    },
+    {
+      "kind": "symlink",
+      "path": "alias",
+      "target": "root"
+    },
+    {
+      "kind": "symlink",
+      "path": "root/child",
+      "target": "../dest"
+    }
+  ]
+}

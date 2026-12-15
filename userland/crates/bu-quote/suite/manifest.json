@@ -1,0 +1,155 @@
+{
+  "format": 1,
+  "program": "bu-quote",
+  "binary": "bu-quote",
+  "provenance": "Capture with bcapture on a copy with binary set to ls.",
+  "cases": [
+    {
+      "id": "literal",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "literal"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "shell",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "shell"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "shell-always",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "shell-always"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "shell-escape",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "shell-escape"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "c",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "c"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "escape",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "escape"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "locale",
+      "argv": [
+        "-1dU",
+        "simple",
+        "a b",
+        "a'b",
+        "x'$y",
+        "line\nend",
+        "a\"b",
+        "a\\b",
+        "a=b",
+        "~home",
+        "a:b"
+      ],
+      "source": "gnu",
+      "env": {
+        "QUOTING_STYLE": "locale"
+      },
+      "fixture": "tree"
+    }
+  ]
+}

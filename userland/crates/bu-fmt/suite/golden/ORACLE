@@ -1,0 +1,9 @@
+si	Homebrew gnumfmt	numfmt (GNU coreutils) 9.12
+iec	Homebrew gnumfmt	numfmt (GNU coreutils) 9.12
+iec-i	Homebrew gnumfmt	numfmt (GNU coreutils) 9.12
+binary	Homebrew gdu	du (GNU coreutils) 9.12
+decimal	Homebrew gdu	du (GNU coreutils) 9.12
+human	Homebrew gdu	du (GNU coreutils) 9.12
+metric	Homebrew gdu	du (GNU coreutils) 9.12
+numbers	Homebrew gprintf	printf (GNU coreutils) 9.12
+bases	Homebrew gprintf	printf (GNU coreutils) 9.12
