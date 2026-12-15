@@ -70,6 +70,8 @@ impl Oracle {
                     if !env.contains(&format!("{key}={value}")) {
                         return Err(format!("cannot override {key}").into());
                     }
+                } else if key == "TMPDIR" {
+                    return Err("TMPDIR is reserved for scratch files".into());
                 } else if key.starts_with("DYLD_") || key.starts_with("LD_") {
                     return Err("loader variables are unsupported".into());
                 } else {
@@ -86,14 +88,20 @@ impl Oracle {
                     let (key, value) = entry.split_once('=').unwrap();
                     cmd.env(key, value);
                 }
-                cmd.arg("-D")
+                // Keep sort's spill files out of the fixture directory.
+                let tmp = scratch.with_file_name("tmp");
+                cmd.env("TMPDIR", &tmp)
+                    .arg("-D")
+                    .arg(format!("TMP={}", tmp.display()))
+                    .arg("-D")
                     .arg(format!("ROOT={}", scratch.display()))
                     .arg("-p")
                     .arg(
                         r#"(version 1)
                         (allow default)
                         (deny network* process-fork file-write*)
-                        (allow file-write* (subpath (param "ROOT")))"#,
+                        (allow file-write* (subpath (param "ROOT"))
+                            (subpath (param "TMP")) (literal "/dev/null"))"#,
                     )
                     .arg(path);
                 Ok(cmd)
@@ -109,13 +117,23 @@ impl Oracle {
                     "--cap-drop=ALL",
                     "--security-opt=no-new-privileges",
                     "--pids-limit=16",
+                    "--tmpfs=/work",
+                    "--tmpfs=/tmp",
                     "--mount",
                 ])
                 .arg(format!(
-                    "type=bind,src={},dst=/work,readonly",
+                    "type=bind,src={},dst=/fixture,readonly",
                     scratch.display()
                 ))
-                .args(["-w", "/work", DEBIAN, "/usr/bin/env", "-i"])
+                .args([
+                    "-w",
+                    "/work",
+                    DEBIAN,
+                    "/bin/sh",
+                    "-c",
+                    r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#,
+                    "bcapture",
+                ])
                 .args(env);
                 if let Some(case) = case {
                     if !matches!(case.stdout, Stdout::Capture) {
@@ -133,7 +151,7 @@ impl Oracle {
     fn version(&self) -> Result<String> {
         let scratch = tempdir()?;
         let output = self
-            .command(&scratch.path().canonicalize()?, None)?
+            .command(&scratch_tree(scratch.path())?, None)?
             .arg("--version")
             .output()?;
         let version = std::str::from_utf8(&output.stdout)?
@@ -157,6 +175,13 @@ impl Oracle {
         };
         Ok(format!("{source} {}\t{version}", self.name()))
     }
+}
+
+fn scratch_tree(parent: &Path) -> io::Result<PathBuf> {
+    let work = parent.join("work");
+    fs::create_dir(&work)?;
+    fs::create_dir(parent.join("tmp"))?;
+    work.canonicalize()
 }
 
 fn drain(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
@@ -184,7 +209,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         return Err("write help cases manually".into());
     }
     let tmp = tempdir()?;
-    let root = tmp.path().canonicalize()?;
+    let root = scratch_tree(tmp.path())?;
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
         Fixture::parse(&spec)?.materialize(&root)?;
@@ -227,6 +252,13 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     };
     let out = out.join().unwrap()?;
     let raw = err.join().unwrap()?;
+    let diagnostic = String::from_utf8_lossy(&raw);
+    if diagnostic.contains("Operation not permitted")
+        || diagnostic.contains("Read-only file system")
+        || diagnostic.contains("failed to run command")
+    {
+        return Err(format!("possible sandbox restriction: {diagnostic}").into());
+    }
     if [&out, &raw].iter().any(|stream| {
         stream
             .split(|&b| b == b'\n')

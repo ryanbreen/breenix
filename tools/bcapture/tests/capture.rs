@@ -142,3 +142,29 @@ fn character_count_matches_btest_locale() {
     assert_eq!(fs::read(dir.join("golden/default.out")).unwrap(), b"2\n");
     assert_eq!(fs::read(dir.join("golden/bytes.out")).unwrap(), b"3\n");
 }
+
+#[test]
+fn sandbox_writes_and_denials() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("manifest.json"),
+        r#"{"format":1,"program":"tee","binary":"tee","cases":[
+        {"id":"null","source":"gnu","argv":["/dev/null"]}]}"#,
+    )
+    .unwrap();
+    capture(dir);
+    let status = fs::read(dir.join("golden/null.status")).unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        r#"{"format":1,"program":"timeout","binary":"timeout","cases":[
+        {"id":"fork","source":"gnu","argv":["1","true"]}]}"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_bcapture"))
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(!result.status.success() && !dir.join("golden/fork.status").exists());
+    assert_eq!(status, b"0\n");
+}

@@ -7,14 +7,18 @@ diagnostics and other hand-written expectations marked `"source":"manual"`.
 
 The default oracle uses the g-prefixed binary from Homebrew coreutils,
 findutils, grep, gnu-sed, gawk or diffutils. Install the formula for the
-suite's binary. The Mac sandbox restricts writes to the fresh fixture
-directory and denies forks and network access. Use only trusted cases
+suite's binary. The Mac sandbox permits writes to the fresh fixture
+directory, a private `TMPDIR` and `/dev/null`. It denies forks and
+network access. Use only trusted cases
 with relative fixture operands. Avoid destructive commands and cases
 that invoke other programs.
 
 For Linux behavior use `bcapture --debian userland/<program>/suite`.
 Docker runs the pinned Debian bookworm-slim image with a read-only
-fixture mount and networking disabled. Use this for ordinary captures
+fixture mount and networking disabled. Each command works on a writable
+tmpfs copy with a private `/tmp`. Both backends reject diagnostics
+reporting operation denials, read-only filesystems or failed command
+launches. Write such expectations manually. Use Debian for captures
 of GNU commands available in that image. Exit codes above 123 are
 reserved for execution errors and signals. Prefix and closed-stdout
 cases require the direct Homebrew pipes.
