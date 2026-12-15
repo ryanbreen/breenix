@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "arch"
+version = "0.1.0"
+dependencies = [
+ "uname",
+]
+
+[[package]]
 name = "basename"
 version = "0.1.0"
 dependencies = [
@@ -175,6 +182,24 @@ name = "gpu-abi"
 version = "0.1.0"
 
 [[package]]
+name = "groups"
+version = "0.1.0"
+dependencies = [
+ "id",
+]
+
+[[package]]
+name = "id"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "input-abi"
 version = "0.1.0"
 
@@ -185,6 +210,51 @@ dependencies = [
  "breengel-abi",
  "gpu-abi",
  "input-abi",
+]
+
+[[package]]
+name = "link"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "logname"
+version = "0.1.0"
+dependencies = [
+ "id",
+]
+
+[[package]]
+name = "mkfifo"
+version = "0.1.0"
+dependencies = [
+ "mknod",
+]
+
+[[package]]
+name = "mknod"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "nproc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -238,6 +308,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "test"
 version = "0.1.0"
 dependencies = [
@@ -254,6 +334,45 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "tty"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "uname"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "unlink"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "whoami"
+version = "0.1.0"
+dependencies = [
+ "id",
 ]
 
 [[package]]

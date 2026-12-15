@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "uname",
+  "binary": "uname",
+  "cases": [
+    {
+      "id": "extra",
+      "argv": [
+        "-a",
+        "extra"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-X"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "release",
+      "argv": [
+        "-ros"
+      ],
+      "source": "manual"
+    }
+  ]
+}

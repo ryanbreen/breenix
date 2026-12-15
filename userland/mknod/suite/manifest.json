@@ -1,0 +1,72 @@
+{
+  "format": 1,
+  "program": "mknod",
+  "binary": "mknod",
+  "cases": [
+    {
+      "id": "fifo",
+      "argv": [
+        "-m",
+        "640",
+        "pipe",
+        "p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "major",
+      "argv": [
+        "device",
+        "b",
+        "bad",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "minor",
+      "argv": [
+        "device",
+        "c",
+        "1",
+        "bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "device",
+        "c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "pipe",
+        "p",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "kind",
+      "argv": [
+        "file",
+        "q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mode",
+      "argv": [
+        "-m",
+        "1777",
+        "pipe",
+        "p"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

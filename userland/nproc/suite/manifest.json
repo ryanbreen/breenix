@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "program": "nproc",
+  "binary": "nproc",
+  "cases": [
+    {
+      "id": "floor",
+      "argv": [
+        "--all",
+        "--ignore=999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "--ignore=bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "limit",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "OMP_NUM_THREADS": "3",
+        "OMP_THREAD_LIMIT": "3"
+      }
+    }
+  ]
+}

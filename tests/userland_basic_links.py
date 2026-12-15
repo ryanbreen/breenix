@@ -15,6 +15,7 @@ class BasicLinks(unittest.TestCase):
             bins = Path(work) / 'bins'
             bins.mkdir()
             names = 'basename dirname echo env printf sleep test'.split()
+            names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
             required = bins / 'required'
             required.write_text('\n'.join([*names, '[', 'cat']) + '\n')
             (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
@@ -32,6 +33,7 @@ class BasicLinks(unittest.TestCase):
             original = root / 'bin/busybox'
             self.assertEqual(original.read_bytes(), b'original')
             self.assertTrue(original.samefile(root / 'bin/cat'))
+            self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))
             for name in [*names, '[']:
                 self.assertTrue(original.samefile(root / 'usr/libexec/breenix/libc/bin' / name))
                 expected = 'bracket' if name == '[' else name

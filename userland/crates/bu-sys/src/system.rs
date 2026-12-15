@@ -1,0 +1,60 @@
+//! Breenix system and process state used by the basic commands.
+use std::io;
+
+extern "C" {
+    fn getgid() -> u32;
+    fn uname(fields: *mut [[u8; 65]; 6]) -> i32;
+    fn umask(mask: u32) -> u32;
+    fn sync();
+    fn sched_getaffinity(pid: i32, len: usize, mask: *mut u8) -> i32;
+}
+
+pub fn real_gid() -> u32 {
+    // SAFETY: getgid has no arguments.
+    unsafe { getgid() }
+}
+
+pub fn system_fields() -> io::Result<[String; 6]> {
+    let mut fields = [[0; 65]; 6];
+    // SAFETY: Breenix utsname consists of six consecutive 65-byte fields.
+    if unsafe { uname(&mut fields) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fields.map(|bytes| {
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    }))
+}
+
+/// Changes the process-wide mask. Use only in a single-threaded command.
+pub fn replace_umask(mask: u32) -> u32 {
+    // SAFETY: the mask is passed by value.
+    unsafe { umask(mask) }
+}
+
+pub fn sync_storage() {
+    // SAFETY: sync takes no arguments.
+    unsafe { sync() }
+}
+
+pub fn processor_count(all: bool) -> usize {
+    if !all {
+        let mut mask = [0u8; 128];
+        // SAFETY: pid zero selects this process and the buffer has len writable bytes.
+        if unsafe { sched_getaffinity(0, mask.len(), mask.as_mut_ptr()) } == 0 {
+            let count = mask.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+            if count > 0 {
+                return count;
+            }
+        }
+    }
+    std::fs::read_to_string("/proc/cpuinfo")
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim() == "processor")
+        })
+        .count()
+        .max(1)
+}
