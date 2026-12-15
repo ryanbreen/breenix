@@ -2,56 +2,11 @@
 //!
 //! Reads userspace binaries from a test disk in BXTEST format.
 //!
-//! ## Disk Layout
-//!
-//! - Sector 0: Header (magic "BXTEST\0\0", version, binary count)
-//! - Sectors 1-127: Entry table (64 bytes per entry)
-//! - Sector 128+: Binary data
-//!
-//! Each entry contains:
-//! - name[32]: Null-terminated binary name
-//! - sector_offset: u64 - Starting sector
-//! - size_bytes: u64 - Binary size in bytes
+//! See the shared BXTEST layout in [super::bxtest].
 
+pub use super::bxtest::{BinaryEntry, TestDiskHeader};
+use super::bxtest::{ENTRY_SIZE, SECTOR_SIZE};
 use alloc::vec::Vec;
-
-/// Sector size in bytes
-const SECTOR_SIZE: usize = 512;
-
-/// BXTEST magic value
-const BXTEST_MAGIC: &[u8; 8] = b"BXTEST\0\0";
-
-/// BXTEST disk header
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct TestDiskHeader {
-    pub magic: [u8; 8],
-    pub version: u32,
-    pub binary_count: u32,
-    pub reserved: [u8; 48],
-}
-
-/// Binary entry in the entry table
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct BinaryEntry {
-    pub name: [u8; 32],
-    pub sector_offset: u64,
-    pub size_bytes: u64,
-    pub reserved: [u8; 16],
-}
-
-impl BinaryEntry {
-    /// Get the name as a string (trimmed of null bytes and spaces)
-    pub fn name_str(&self) -> &str {
-        let end = self
-            .name
-            .iter()
-            .position(|&b| b == 0 || b == b' ')
-            .unwrap_or(self.name.len());
-        core::str::from_utf8(&self.name[..end]).unwrap_or("")
-    }
-}
 
 /// Test disk reader
 pub struct TestDisk {
@@ -70,15 +25,7 @@ impl TestDisk {
         let mut sector0 = [0u8; SECTOR_SIZE];
         read_sector(0, 0, &mut sector0)?;
 
-        // Parse header
-        let header: TestDiskHeader =
-            unsafe { core::ptr::read_unaligned(sector0.as_ptr() as *const TestDiskHeader) };
-
-        // Validate magic
-        if &header.magic != BXTEST_MAGIC {
-            crate::serial_println!("[test_disk] Invalid magic: {:?}", &header.magic[..6]);
-            return Err("Invalid BXTEST magic");
-        }
+        let header = TestDiskHeader::parse(&sector0)?;
 
         crate::serial_println!(
             "[test_disk] Found BXTEST disk: version={}, {} binaries",
@@ -86,32 +33,20 @@ impl TestDisk {
             header.binary_count
         );
 
-        // Read entry table (sectors 1-127, 8 entries per sector)
-        let mut entries = Vec::new();
-        let entries_needed = header.binary_count as usize;
-        let sectors_to_read = (entries_needed + 7) / 8; // 8 entries per sector
-
-        for sector_idx in 0..sectors_to_read {
+        let mut entries = Vec::with_capacity(header.binary_count as usize);
+        for sector_idx in 0..header.table_sectors() {
             let mut sector_data = [0u8; SECTOR_SIZE];
             read_sector(0, 1 + sector_idx as u64, &mut sector_data)?;
 
-            // Parse up to 8 entries per sector
-            for entry_idx in 0..8 {
-                let global_idx = sector_idx * 8 + entry_idx;
-                if global_idx >= entries_needed {
+            for bytes in sector_data.chunks_exact(ENTRY_SIZE) {
+                if entries.len() == header.binary_count as usize {
                     break;
                 }
-
-                let entry_offset = entry_idx * 64;
-                let entry: BinaryEntry = unsafe {
-                    core::ptr::read_unaligned(
-                        sector_data.as_ptr().add(entry_offset) as *const BinaryEntry
-                    )
-                };
+                let entry = BinaryEntry::parse(bytes.try_into().unwrap())?;
 
                 crate::serial_println!(
                     "[test_disk]   [{}] '{}' at sector {}, {} bytes",
-                    global_idx,
+                    entries.len(),
                     entry.name_str(),
                     entry.sector_offset,
                     entry.size_bytes
