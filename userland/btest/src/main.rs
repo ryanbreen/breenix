@@ -1,4 +1,5 @@
 mod cases;
+mod install;
 mod selection;
 
 use bu_case::{identifier, json::Json, Suite};
@@ -19,6 +20,15 @@ const CURRENT: &str = "/opt/breenix/rust/CURRENT";
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [action, args @ ..] if matches!(action.as_str(), "install" | "rollback" | "__publish") => {
+            match install::command(action, args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("btest: {error}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         [help] if help == "--help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -65,6 +75,16 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_lock() -> Result<File, String> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(Path::new(STATE).join("run.lock"))
+        .map_err(|e| format!("open btest run lock: {e}"))?;
+    bu_sys::lock_exclusive(file.as_fd()).map_err(|e| format!("acquire btest run lock: {e}"))?;
+    Ok(file)
+}
+
 fn report(packages: &[String], json: bool) -> ExitCode {
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -82,16 +102,7 @@ fn report(packages: &[String], json: bool) -> ExitCode {
         ("startedAtUnixMs".into(), Json::number(started.as_millis())),
         ("path".into(), path.to_string_lossy().into_owned().into()),
     ]);
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .open(Path::new(STATE).join("run.lock"))
-        .map_err(|e| format!("open btest run lock: {e}"))
-        .and_then(|file| {
-            bu_sys::lock_exclusive(file.as_fd())
-                .map_err(|e| format!("acquire btest run lock: {e}"))?;
-            Ok(file)
-        });
+    let lock = run_lock();
     let mut code = match lock
         .as_ref()
         .map_err(Clone::clone)
@@ -331,16 +342,7 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
     }
     let mut failed = false;
     if !suites.is_empty() {
-        let mut builds = cargo(&home, &workspace);
-        builds
-            .args([
-                "build",
-                "--release",
-                "--offline",
-                "--frozen",
-                "--target-dir",
-            ])
-            .arg(&cache);
+        let mut builds = release_build(cargo(&home, &workspace), &cache);
         for (_, suite) in &suites {
             builds.arg("-p").arg(&suite.program);
         }
@@ -401,6 +403,18 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
     })
 }
 
+fn release_build(mut cmd: Command, cache: &Path) -> Command {
+    cmd.args([
+        "build",
+        "--release",
+        "--offline",
+        "--frozen",
+        "--target-dir",
+    ])
+    .arg(cache);
+    cmd
+}
+
 fn build(mut builds: Command) -> (u128, Option<String>) {
     let build_start = Instant::now();
     let output = builds.output();
@@ -427,10 +441,14 @@ fn build(mut builds: Command) -> (u128, Option<String>) {
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
-    let output = Command::new("/bin/sha256sum")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("hash {}: {e}", path.display()))?;
+    let output = Command::new(if cfg!(test) {
+        "sha256sum"
+    } else {
+        "/bin/sha256sum"
+    })
+    .arg(path)
+    .output()
+    .map_err(|e| format!("hash {}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let digest = text
         .split_whitespace()
