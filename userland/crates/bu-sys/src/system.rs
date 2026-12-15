@@ -5,7 +5,6 @@ extern "C" {
     fn getgid() -> u32;
     fn uname(fields: *mut [[u8; 65]; 6]) -> i32;
     fn umask(mask: u32) -> u32;
-    fn sync();
     fn sched_getaffinity(pid: i32, len: usize, mask: *mut u8) -> i32;
 }
 
@@ -33,8 +32,9 @@ pub fn replace_umask(mask: u32) -> u32 {
 }
 
 pub fn sync_storage() {
-    // SAFETY: sync takes no arguments.
-    unsafe { sync() }
+    // The box toolchain does not export a C sync entry point.
+    // SAFETY: SYNC takes no arguments or pointers.
+    unsafe { libbreenix::syscall::raw::syscall0(libbreenix::syscall::nr::SYNC) };
 }
 
 pub fn processor_count(all: bool) -> usize {
