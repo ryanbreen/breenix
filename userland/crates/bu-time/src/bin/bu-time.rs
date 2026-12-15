@@ -74,6 +74,16 @@ fn main() {
                 "03:00:00 NDT"
             );
             assert!(z.parse("2024-03-10 02:30", now).is_err());
+            let chile = Zone::posix("<-04>4<-03>,M9.1.6/24,M4.1.6/24").unwrap();
+            assert_eq!(
+                chile.parse("2024-09-09 -1 day", now).unwrap(),
+                parse("2024-09-08 04:00")
+            );
+            let eastern = Zone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+            assert_eq!(
+                eastern.parse("2024-03-11 02:30 yesterday", now).unwrap(),
+                parse("2024-03-10 07:30")
+            );
             let east = Zone::posix("<+0545>-5:45:30").unwrap();
             assert_eq!(
                 east.format(now, "%z %:z %::z %:::z").unwrap(),

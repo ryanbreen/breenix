@@ -229,6 +229,20 @@ impl Zone {
             .min()
             .ok_or(Error::Date)
     }
+    pub(super) fn shifted(&self, wall: i64) -> Result<i64> {
+        self.local(wall, None).or_else(|_| {
+            // In a gap, applying the pre-transition offset lands after the
+            // jump and applying the new offset lands before it.
+            for before in &self.types {
+                let t = wall - before.east;
+                let after = self.at(t);
+                if after.east > before.east && self.at(wall - after.east).east == before.east {
+                    return Ok(t);
+                }
+            }
+            Err(Error::Date)
+        })
+    }
     pub(super) fn abbreviation(&self, s: &str) -> Option<bool> {
         self.types
             .iter()

@@ -541,9 +541,7 @@ impl Items {
             if let Some(off) = self.offset {
                 target - off
             } else {
-                // A calendar shift into a spring gap rolls through it at the old offset.
-                z.local(target, None)
-                    .unwrap_or_else(|_| target - z.at(initial).east)
+                z.shifted(target)?
             }
         };
         Timestamp::from_nanos(i128::from(sec) * BILLION + nano + self.elapsed)
