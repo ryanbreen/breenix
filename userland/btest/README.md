@@ -53,6 +53,10 @@ because the state directory can be on a different mount. If interrupted
 between record preparation and publication, compare the live hash with
 `installed.next` and `installed.json` under the deployment lock. Promote
 the candidate if the binary rename committed, otherwise discard it.
+Remove any abandoned `.<name>.btest-new`, `prev/<name>-<sha8>.new` and
+`installed.tmp` staging files only after confirming the publisher stopped.
+Each install adds a history entry, even when the bytes are identical.
+Rollback undoes one entry at a time.
 
 ## Provision the box once
 
