@@ -1,0 +1,2 @@
+'src' -> 'dst'
+'src/f' -> 'dst/f'

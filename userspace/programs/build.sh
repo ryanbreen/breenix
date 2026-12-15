@@ -622,6 +622,7 @@ USERLAND_BINS=(bracket bsshd clear false printenv pwd reset true yes)
 # until install-layout unlinks the public names from the shared inode.
 USERLAND_REPLACEMENTS=(basename dirname echo env printf sleep test
     mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath
+    cp mv install dd chmod chown chgrp
     date df dir dircolors du ls stat touch tree vdir
     arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami)
 build_userland_package() {

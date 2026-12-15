@@ -2,6 +2,7 @@
   "format": 1, "program": "bu-copy", "binary": "bu-copy",
   "provenance": "Capture repeat-move and repeat-numbered separately with binary mv and the remaining GNU cases with cp. Manual probes inspect the resulting tree or force the cross-device path.",
   "cases": [
+    {"id":"compare","argv":["compare"],"source":"manual"},
     {"id":"aliases","argv":["s/a","s/b","dir"],"fixture":"aliases","env":{"LC_ALL":"C"},"source":"gnu"},
     {"id":"overlay","argv":["-a","base/etc","site/etc","dir"],"fixture":"overlay","env":{"LC_ALL":"C"},"source":"gnu"},
     {"id":"repeat-numbered","argv":["--backup=numbered","d1/x","d2/x","dir"],"fixture":"repeated","env":{"LC_ALL":"C"},"source":"gnu"},

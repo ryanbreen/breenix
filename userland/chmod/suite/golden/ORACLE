@@ -1,0 +1,7 @@
+classes	Homebrew gchmod	chmod (GNU coreutils) 9.12
+recursive	Homebrew gchmod	chmod (GNU coreutils) 9.12
+reference	Homebrew gchmod	chmod (GNU coreutils) 9.12
+numeric	Homebrew gchmod	chmod (GNU coreutils) 9.12
+minus	Homebrew gchmod	chmod (GNU coreutils) 9.12
+invalid	Homebrew gchmod	chmod (GNU coreutils) 9.12
+recursive-change	Homebrew gchmod	chmod (GNU coreutils) 9.12

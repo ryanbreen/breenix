@@ -1,0 +1,85 @@
+{
+  "program": "mv",
+  "binary": "mv",
+  "format": 1,
+  "cases": [
+    {
+      "id": "collision",
+      "argv": [
+        "src/f",
+        "other/f",
+        "out"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "backup",
+      "argv": [
+        "-fvT",
+        "--backup=simple",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-nv",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "update",
+      "argv": [
+        "-uv",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "decline",
+      "argv": [
+        "-iv",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "missing",
+        "new"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}

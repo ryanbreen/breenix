@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "src",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "other",
+      "mode": "0755"
+    },
+    {
+      "kind": "directory",
+      "path": "out",
+      "mode": "0755"
+    },
+    {
+      "kind": "file",
+      "path": "src/f",
+      "mode": "0644",
+      "mtime": 1000000000,
+      "text": "abcdefg"
+    },
+    {
+      "kind": "file",
+      "path": "other/f",
+      "mode": "0644",
+      "mtime": 1000000000,
+      "text": "abcdefg"
+    },
+    {
+      "kind": "file",
+      "path": "old",
+      "mode": "0755",
+      "mtime": 1100000000,
+      "text": "prior"
+    }
+  ]
+}

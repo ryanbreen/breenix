@@ -1,0 +1,92 @@
+{
+  "program": "dd",
+  "binary": "dd",
+  "format": 1,
+  "cases": [
+    {
+      "id": "blocks",
+      "argv": [
+        "if=src/f",
+        "bs=2",
+        "skip=1",
+        "count=2",
+        "status=noxfer"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "swab",
+      "argv": [
+        "conv=swab,ucase",
+        "ibs=3",
+        "obs=4",
+        "status=noxfer"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "write",
+      "argv": [
+        "if=src/f",
+        "of=old",
+        "seek=2",
+        "bs=4M",
+        "count=1",
+        "conv=notrunc,fsync",
+        "oflag=sync",
+        "status=none"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "pad",
+      "argv": [
+        "bs=4",
+        "conv=sync",
+        "status=none"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "bs=0"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "if=src/f",
+        "bs=4",
+        "count=3B",
+        "status=noxfer"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}

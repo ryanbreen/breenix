@@ -19,6 +19,8 @@ mod btrt_catalog;
 mod btrt_parser;
 mod qemu_config;
 mod qmp;
+#[path = "../../kernel/src/boot/bxtest.rs"]
+pub mod bxtest;
 mod test_disk;
 mod test_monitor;
 

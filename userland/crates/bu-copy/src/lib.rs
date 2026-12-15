@@ -52,6 +52,9 @@ pub enum Overwrite {
 pub enum Operation {
     #[default]
     Copy,
+    HardLink,
+    SymbolicLink,
+    AttributesOnly,
     Move,
     Install {
         mode: u32,
@@ -61,6 +64,14 @@ pub enum Operation {
 }
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// Compare contents and requested attributes before installing.
+    pub compare: bool,
+    pub rename_only: bool,
+    pub remove_destination: bool,
+    pub one_file_system: bool,
+    pub copy_contents: bool,
+    pub report: Option<fn(&Path, &Path, Option<&Path>)>,
+    pub parents: bool,
     pub operation: Operation,
     pub recursive: bool,
     pub follow: Follow,
@@ -70,12 +81,19 @@ pub struct Options {
     pub overwrite: Overwrite,
     pub update: bool,
     /// For cp, unlink and recreate only if opening the destination fails.
-    /// For mv, -f selects Overwrite::Replace instead of Interactive.
+    /// For mv, -f also suppresses the protected destination prompt.
     pub force: bool,
 }
 impl Default for Options {
     fn default() -> Self {
         Self {
+            compare: false,
+            rename_only: false,
+            remove_destination: false,
+            one_file_system: false,
+            copy_contents: false,
+            report: None,
+            parents: false,
             operation: Operation::Copy,
             recursive: false,
             follow: Follow::Logical,
@@ -155,6 +173,22 @@ pub struct Engine {
 }
 type Prompt<'a> = dyn FnMut(&Path) -> io::Result<bool> + 'a;
 
+fn identical(src: &Path, dst: &Path, len: u64) -> io::Result<bool> {
+    let (mut a, mut b) = (File::open(src)?, File::open(dst)?);
+    let mut left = len;
+    let (mut x, mut y) = ([0; 8192], [0; 8192]);
+    while left != 0 {
+        let n = left.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..n])?;
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
+}
+
 impl Engine {
     pub fn new(options: Options) -> Self {
         Self {
@@ -170,7 +204,52 @@ impl Engine {
         dst: &Path,
         mut confirm: impl FnMut(&Path) -> io::Result<bool>,
     ) -> io::Result<Outcome> {
-        self.operand(src, dst, &mut confirm, false)
+        if !self.options.parents {
+            return self.operand(src, dst, &mut confirm, false);
+        }
+        let mut dirs = Vec::new();
+        for (from, to) in src.ancestors().skip(1).zip(dst.ancestors().skip(1)) {
+            if from.file_name().is_none() {
+                break;
+            }
+            let meta = fs::metadata(from)?;
+            if !meta.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            dirs.push((from, to, meta));
+        }
+        // Keep new parents accessible until their children are in place.
+        // Apply source timestamps last, including on existing parents.
+        let mut restore = Vec::new();
+        let result = (|| {
+            for (from, to, meta) in dirs.iter().rev() {
+                let mode = if to.is_dir() {
+                    None
+                } else {
+                    let bits = meta.mode() & 0o777;
+                    fs::DirBuilder::new()
+                        .mode(if self.options.preserve.mode {
+                            0o700
+                        } else {
+                            bits | 0o700
+                        })
+                        .create(to)?;
+                    if self.options.report.is_some() {
+                        println!("{} -> {}", from.display(), to.display());
+                    }
+                    Some(fs::metadata(to)?.mode() & bits)
+                };
+                restore.push((to, meta, mode));
+            }
+            self.operand(src, dst, &mut confirm, false)
+        })();
+        for (to, meta, mode) in restore.into_iter().rev() {
+            if let Some(bits) = mode.filter(|_| !self.options.preserve.mode) {
+                fs::set_permissions(to, fs::Permissions::from_mode(bits))?;
+            }
+            self.attributes(to, meta)?;
+        }
+        result
     }
 
     /// Use when the caller already knows rename would cross devices.
@@ -224,6 +303,15 @@ impl Engine {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
         let old = lookup(dst)?;
+        if opts.operation == Operation::SymbolicLink
+            && src.is_relative()
+            && id(&fs::metadata(tree::parent(dst))?) != id(&fs::metadata(".")?)
+        {
+            return Err(invalid(&format!(
+                "{}: can make relative symbolic links only in current directory",
+                dst.display()
+            )));
+        }
         let mut first = if opts.preserve.links {
             match self.links.get(&id(m)) {
                 Some((p, expected)) if lookup(p)?.as_ref().map(id) == Some(*expected) => {
@@ -260,7 +348,8 @@ impl Engine {
                 return Err(refuse());
             }
             let through = target.is_symlink()
-                && opts.operation == Operation::Copy
+                && !opts.remove_destination
+                && matches!(opts.operation, Operation::Copy | Operation::AttributesOnly)
                 && (m.is_file() || (!opts.recursive && stream(m)))
                 && first.is_none()
                 && matches!(opts.backup, Backup::None);
@@ -270,13 +359,47 @@ impl Engine {
                 None
             };
             let dest = resolved.as_ref().unwrap_or(target);
+            if let Operation::Install { mode, owner, group } = opts.operation {
+                if opts.compare
+                    && m.is_file()
+                    && dest.is_file()
+                    && m.len() == dest.len()
+                    && mode == dest.mode() & 0o7777
+                    && dest.uid() == owner.unwrap_or_else(|| bu_sys::user_ids().1)
+                    && dest.gid() == group.unwrap_or_else(bu_sys::effective_gid)
+                    && identical(src, dst, m.len()).unwrap_or(false)
+                {
+                    return Ok(Outcome::Skipped);
+                }
+            }
             if dest.is_dir() != m.is_dir() {
                 return Err(invalid("directory and non-directory operands"));
             }
-            if id(dest) == id(m) || id(target) == id(&fs::symlink_metadata(src)?) {
+            // Replacing the referent with its own link loses the payload.
+            // A backup moves that payload aside before publication.
+            if m.is_symlink()
+                && matches!(opts.backup, Backup::None)
+                && fs::metadata(src).is_ok_and(|referent| id(&referent) == id(target))
+            {
+                return Err(invalid("source and destination are the same file"));
+            }
+            let source = fs::symlink_metadata(src)?;
+            if opts.operation == Operation::HardLink && id(target) == id(m) {
+                return Ok(Outcome::Skipped);
+            }
+            // Unlinking a distinct hard link leaves the source name intact.
+            // Never apply this exception to a followed symlink or a path alias.
+            let split_link = (opts.remove_destination
+                || matches!(opts.operation, Operation::Install { .. }))
+                && source.is_file()
+                && source.nlink() > 1
+                && id(&source) == id(target)
+                && entry(src)? != entry(dst)?;
+            if !split_link && (id(dest) == id(m) || id(target) == id(&source)) {
                 return Err(invalid("source and destination are the same file"));
             }
             if opts.operation == Operation::Copy
+                && !opts.remove_destination
                 && (m.is_file() || (!opts.recursive && stream(m)))
                 && !dest.is_file()
                 && !stream(dest)
@@ -284,12 +407,20 @@ impl Engine {
             {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            if (opts.update
+            if opts.update
                 && !m.is_dir()
                 && first.is_none()
-                && (m.mtime(), m.mtime_nsec()) <= (dest.mtime(), dest.mtime_nsec()))
-                || (opts.overwrite == Overwrite::Interactive && !confirm(dst)?)
+                && (m.mtime(), m.mtime_nsec()) <= (dest.mtime(), dest.mtime_nsec())
             {
+                return Ok(Outcome::Skipped);
+            }
+            let protected = moving
+                && opts.overwrite == Overwrite::Replace
+                && !opts.force
+                && !target.is_symlink()
+                && bu_sys::isatty_fd(0)
+                && bu_sys::access(dst.as_os_str().as_encoded_bytes(), bu_sys::W_OK).is_err();
+            if (opts.overwrite == Overwrite::Interactive || protected) && !confirm(dst)? {
                 return Ok(Outcome::Skipped);
             }
             if !moving
@@ -322,11 +453,11 @@ impl Engine {
                 fs::rename(dst, path)?;
             }
         }
-        let exists = old.is_some() && backup.is_none();
         let result = if moving {
             self.move_file(src, dst, m, cross, first.as_deref())
         } else {
-            self.leaf(src, dst, m, exists, first.as_deref())
+            let existing = old.as_ref().filter(|_| backup.is_none());
+            self.leaf(src, dst, m, existing, first.as_deref())
                 .map(|()| false)
         };
         let remove_source = result.or_else(|e| {
@@ -338,11 +469,13 @@ impl Engine {
         // Publication can succeed even if removing the source later fails.
         let out = fs::symlink_metadata(dst)?;
         if let Some(key) = operand {
-            let is_stream = if out.is_symlink() && !m.is_symlink() {
-                stream(&fs::metadata(dst)?)
-            } else {
-                stream(&out)
-            };
+            let is_stream =
+                if out.is_symlink() && !m.is_symlink() && self.options.operation == Operation::Copy
+                {
+                    stream(&fs::metadata(dst)?)
+                } else {
+                    stream(&out)
+                };
             if !is_stream || moving || self.options.recursive {
                 self.destinations.insert(key);
             }
@@ -361,6 +494,9 @@ impl Engine {
         {
             self.links.insert(id(m), (dst.to_owned(), id(&out)));
         }
+        if let Some(report) = self.options.report {
+            report(src, dst, backup.as_deref());
+        }
         Ok(Outcome::Done { backup })
     }
 
@@ -369,10 +505,43 @@ impl Engine {
         src: &Path,
         dst: &Path,
         m: &Metadata,
-        exists: bool,
+        existing: Option<&Metadata>,
         first: Option<&Path>,
     ) -> io::Result<()> {
-        let replace = first.is_some()
+        let exists = existing.is_some();
+        let operation = self.options.operation;
+        if matches!(operation, Operation::HardLink | Operation::SymbolicLink) {
+            if exists {
+                if !self.options.force
+                    && !self.options.remove_destination
+                    && self.options.overwrite != Overwrite::Interactive
+                {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                fs::remove_file(dst)?;
+            }
+            return if operation == Operation::SymbolicLink {
+                unix::symlink(src, dst)
+            } else if !m.is_symlink() && src.is_symlink() {
+                fs::hard_link(fs::canonicalize(src)?, dst)
+            } else {
+                fs::hard_link(src, dst)
+            };
+        }
+        if operation == Operation::AttributesOnly && m.is_file() {
+            if !exists {
+                OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(m.mode() & 0o777)
+                    .open(dst)?;
+            }
+            return self.attributes(dst, m);
+        }
+        let replace = self.options.remove_destination
+            || (self.options.preserve.links
+                && existing.is_some_and(|target| target.is_file() && target.nlink() > 1))
+            || first.is_some()
             || m.is_symlink()
             || matches!(self.options.operation, Operation::Install { .. });
         if let Some(path) = first {
@@ -387,7 +556,7 @@ impl Engine {
                 fs::remove_file(dst)?
             }
             unix::symlink(link, dst)?;
-        } else if self.options.recursive && !m.is_file() {
+        } else if self.options.recursive && !self.options.copy_contents && !m.is_file() {
             if exists {
                 fs::remove_file(dst)?;
             }
@@ -409,11 +578,15 @@ impl Engine {
                 OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(if self.options.preserve.mode || replace {
-                        0o600
-                    } else {
-                        m.mode() & 0o777
-                    })
+                    .mode(
+                        if self.options.preserve.mode
+                            || matches!(operation, Operation::Install { .. })
+                        {
+                            0o600
+                        } else {
+                            m.mode() & 0o777
+                        },
+                    )
                     .open(dst)
             };
             let mut output = if exists && !replace {
