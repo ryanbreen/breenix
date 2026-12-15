@@ -1,0 +1,11 @@
+[package]
+name = "chgrp"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chown = { path = "../chown" }
+
+[lints]
+workspace = true

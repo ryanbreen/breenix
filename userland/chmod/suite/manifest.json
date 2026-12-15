@@ -1,0 +1,97 @@
+{
+  "program": "chmod",
+  "binary": "chmod",
+  "format": 1,
+  "cases": [
+    {
+      "id": "classes",
+      "argv": [
+        "-v",
+        "u+x,g=u,o=",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-Rc",
+        "a+X,u+w",
+        "src"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "reference",
+      "argv": [
+        "-v",
+        "--reference=old",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "numeric",
+      "argv": [
+        "-v",
+        "0750",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "minus",
+      "argv": [
+        "-v",
+        "-x",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "u+q",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "recursive-change",
+      "argv": [
+        "-Rc",
+        "a+x",
+        "src"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}

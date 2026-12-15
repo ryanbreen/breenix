@@ -60,6 +60,7 @@ impl Engine {
         let mut diagnostics = String::new();
         let options = bu_walk::Options {
             follow: self.options.follow,
+            one_file_system: self.options.one_file_system,
             ..Default::default()
         };
         let mut visit = |path: &Path, event: io::Result<Event>| -> io::Result<()> {
@@ -97,6 +98,9 @@ impl Engine {
                         root = Some(id(&fs::metadata(&out)?))
                     }
                     stack.push((m, restore));
+                    if let Some(report) = self.options.report.filter(|_| restore.is_some()) {
+                        report(path, &out, None);
+                    }
                 }
                 Event::Leave => {
                     let (m, restore) = stack.pop().expect("unpaired walk event");
@@ -114,6 +118,12 @@ impl Engine {
                         fs::metadata(path)?
                     };
                     self.replace(path, &out, &m, confirm, false, None)?;
+                }
+                Event::Boundary => {
+                    if lookup(&out)?.is_none() {
+                        fs::create_dir(&out)?;
+                        self.attributes(&out, &fs::metadata(path)?)?;
+                    }
                 }
                 _ => return Err(invalid("cycle or traversal boundary")),
             }
@@ -157,7 +167,8 @@ impl Engine {
         if !cross {
             match fs::rename(src, dst) {
                 Ok(()) => return Ok(false),
-                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => (),
+                Err(e)
+                    if e.kind() == io::ErrorKind::CrossesDevices && !self.options.rename_only => {}
                 Err(e) => return Err(e),
             }
         }

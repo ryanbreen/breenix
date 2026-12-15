@@ -1,0 +1,106 @@
+{
+  "program": "install",
+  "binary": "install",
+  "format": 1,
+  "cases": [
+    {
+      "id": "create",
+      "argv": [
+        "-d",
+        "-m",
+        "u=rwx,go=rx",
+        "new/sub"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "leading",
+      "argv": [
+        "-D",
+        "-m",
+        "640",
+        "src/f",
+        "new/sub/file"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "compare",
+      "argv": [
+        "-Cv",
+        "-m",
+        "644",
+        "-t",
+        "other",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "collision",
+      "argv": [
+        "-t",
+        "out",
+        "src/f",
+        "other/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "owner",
+      "argv": [
+        "-o",
+        "no-such-account-xyz",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "context",
+      "argv": [
+        "--preserve-context",
+        "src/f",
+        "new"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "compat",
+      "argv": [
+        "-cv",
+        "src/f",
+        "new"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}

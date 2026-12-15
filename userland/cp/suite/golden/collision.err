@@ -1,0 +1,1 @@
+{prog}: will not overwrite just-created 'out/f' with 'other/f'

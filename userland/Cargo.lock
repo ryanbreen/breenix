@@ -134,8 +134,47 @@ name = "bu-walk"
 version = "0.1.0"
 
 [[package]]
+name = "chgrp"
+version = "0.1.0"
+dependencies = [
+ "chown",
+]
+
+[[package]]
+name = "chmod"
+version = "0.1.0"
+dependencies = [
+ "chown",
+]
+
+[[package]]
+name = "chown"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-walk",
+]
+
+[[package]]
 name = "clear"
 version = "0.1.0"
+
+[[package]]
+name = "cp"
+version = "0.1.0"
+dependencies = [
+ "bu-copy",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "chown",
+]
 
 [[package]]
 name = "date"
@@ -147,6 +186,17 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "dd"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -263,6 +313,13 @@ name = "input-abi"
 version = "0.1.0"
 
 [[package]]
+name = "install"
+version = "0.1.0"
+dependencies = [
+ "cp",
+]
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -320,6 +377,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "mv"
+version = "0.1.0"
+dependencies = [
+ "cp",
 ]
 
 [[package]]

@@ -182,10 +182,22 @@ impl Oracle {
             .lines()
             .next()
             .unwrap_or("");
+        let dd_prefix = "dd (coreutils) ";
         let verified = if ncurses {
             version.starts_with("ncurses ")
         } else if self.name() == "tree" {
             version.starts_with("tree v")
+        } else if matches!(self.name(), "dd" | "gdd") && version.starts_with(dd_prefix) {
+            // Some dd releases omit the vendor. Require the exact release
+            // reported by GNU cp alongside this executable.
+            let cp = match self {
+                Self::Brew(path) => Self::Brew(path.with_file_name("gcp")),
+                Self::Debian(_) => Self::Debian("/usr/bin/cp".into()),
+            };
+            cp.version()?.ends_with(&format!(
+                "cp (GNU coreutils) {}",
+                &version[dd_prefix.len()..]
+            ))
         } else {
             version.contains("GNU")
         };
@@ -196,9 +208,10 @@ impl Oracle {
             || !version.bytes().any(|b| b.is_ascii_digit())
         {
             return Err(format!(
-                "cannot verify {} {}: {}",
+                "cannot verify {} {} ({}, {version:?}): {}",
                 if ncurses { "ncurses" } else { "GNU" },
                 self.name(),
+                output.status,
                 String::from_utf8_lossy(&output.stderr)
             )
             .into());

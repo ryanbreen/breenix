@@ -15,6 +15,7 @@ class BasicLinks(unittest.TestCase):
             bins = Path(work) / 'bins'
             bins.mkdir()
             names = 'basename dirname echo env printf sleep test'.split()
+            names.extend('cp mv install dd chmod chown chgrp'.split())
             names.extend('date df du ls stat touch tree'.split())
             names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
             required = bins / 'required'

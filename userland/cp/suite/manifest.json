@@ -1,0 +1,157 @@
+{
+  "program": "cp",
+  "binary": "cp",
+  "format": 1,
+  "cases": [
+    {
+      "id": "archive",
+      "argv": [
+        "-a",
+        "--sparse=always",
+        "--reflink=auto",
+        "src",
+        "dst"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "parents",
+      "argv": [
+        "-pv",
+        "--parents",
+        "-t",
+        "out",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "collision",
+      "argv": [
+        "-t",
+        "out",
+        "src/f",
+        "other/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "backup",
+      "argv": [
+        "-v",
+        "--backup=numbered",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "update",
+      "argv": [
+        "-uv",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "decline",
+      "argv": [
+        "-iv",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "same",
+      "argv": [
+        "src/f",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "attributes",
+      "argv": [
+        "-v",
+        "--attributes-only",
+        "--preserve=mode",
+        "src/f",
+        "old"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "hard",
+      "argv": [
+        "-lv",
+        "src/f",
+        "new"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "soft",
+      "argv": [
+        "-sv",
+        "src/f",
+        "new"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "tree",
+      "argv": [
+        "-rv",
+        "src",
+        "dst"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}
