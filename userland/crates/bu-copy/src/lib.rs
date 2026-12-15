@@ -197,7 +197,7 @@ impl Engine {
             }
             tree::check_destination(&meta, dst)?;
             if !moving {
-                self.tree(src, dst, confirm)?;
+                self.tree(src, dst, Some(confirm))?;
                 return Ok(Outcome::Done { backup: None });
             }
         }

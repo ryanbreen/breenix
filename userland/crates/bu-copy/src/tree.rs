@@ -47,12 +47,17 @@ impl Engine {
         &mut self,
         src: &Path,
         dst: &Path,
-        confirm: &mut Prompt<'_>,
+        confirm: Option<&mut Prompt<'_>>,
     ) -> io::Result<()> {
+        // A private move payload never prompts and must abort on first error.
+        let staging = confirm.is_none();
+        let mut no_prompt = |_: &Path| unreachable!();
+        let confirm = confirm.unwrap_or(&mut no_prompt);
         let mut stack = Vec::new();
         let mut root = None;
         let traversal = Traversal::default();
-        let mut result = Ok(());
+        let mut failure = None;
+        let mut diagnostics = String::new();
         let options = bu_walk::Options {
             follow: self.options.follow,
             ..Default::default()
@@ -114,12 +119,28 @@ impl Engine {
             Ok(())
         };
         walk(&traversal, src, options, |path, event| {
-            if result.is_ok() {
-                result = visit(path, event);
-                traversal.failed.set(result.is_err());
+            if traversal.failed.get() {
+                // A rejected Enter gets no children and one matching Leave.
+                // No stack frame was pushed for it.
+                if !staging && matches!(event, Ok(Event::Leave)) {
+                    traversal.failed.set(false);
+                }
+                return;
+            }
+            let entering = matches!(event, Ok(Event::Enter));
+            if let Err(e) = visit(path, event) {
+                traversal.failed.set(staging || entering);
+                if !diagnostics.is_empty() {
+                    diagnostics.push('\n');
+                }
+                diagnostics.push_str(&format!("{}: {e}", path.display()));
+                failure.get_or_insert(e.kind());
             }
         });
-        result
+        match failure {
+            Some(kind) => Err(io::Error::new(kind, diagnostics)),
+            None => Ok(()),
+        }
     }
 
     // A true result commits the destination and leaves source removal to the
@@ -148,7 +169,7 @@ impl Engine {
         });
         copier.links = std::mem::take(&mut self.links);
         let copied = if m.is_dir() {
-            copier.tree(src, &payload, &mut |_| unreachable!())
+            copier.tree(src, &payload, None)
         } else {
             copier.leaf(src, &payload, m, false, first)
         };

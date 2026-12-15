@@ -231,10 +231,29 @@ fn special() -> io::Result<()> {
     Ok(())
 }
 
+fn siblings() -> io::Result<()> {
+    fs::create_dir("tree")?;
+    symlink("missing", "tree/b")?;
+    fs::write("tree/c", "after")?;
+    let err = copy(
+        Options {
+            follow: Follow::Logical,
+            ..Options::recursive()
+        },
+        "tree",
+        "out",
+    )
+    .unwrap_err();
+    assert_eq!(fs::read("out/c")?, b"after");
+    assert!(err.to_string().contains("tree/b"));
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
         "archive" => return archive(),
+        "siblings" => return siblings(),
         "special" => return special(),
         "rawname" => return rawname(),
         "ownership" => return ownership(),
