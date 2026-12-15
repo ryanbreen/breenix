@@ -8,6 +8,7 @@ use options::*;
 use std::{
     collections::HashSet,
     env,
+    ffi::OsString,
     fs::{self, Metadata},
     io::{self, Write},
     os::unix::fs::MetadataExt,
@@ -18,7 +19,7 @@ use std::{
 
 struct Entry {
     path: PathBuf,
-    name: String,
+    name: OsString,
     meta: Metadata,
     grouped_dir: bool,
 }
@@ -38,7 +39,7 @@ fn group_directory_link_without_following_it_for_recursion() {
 }
 
 impl Entry {
-    fn read(path: PathBuf, name: String, o: &Options, operand: bool) -> io::Result<Self> {
+    fn read(path: PathBuf, name: OsString, o: &Options, operand: bool) -> io::Result<Self> {
         let meta = if o.follow == Some(Follow::Logical)
             || operand && o.follow == Some(Follow::Arguments)
         {
@@ -98,12 +99,18 @@ impl Options {
             let key = match self.sort {
                 Order::Time => b.timestamp(self.time).cmp(&a.timestamp(self.time)),
                 Order::Size => b.meta.len().cmp(&a.meta.len()),
-                Order::Version => bu_collate::version(&a.name, &b.name),
+                Order::Version => {
+                    bu_collate::version(&a.name.to_string_lossy(), &b.name.to_string_lossy())
+                }
                 Order::Extension => a.path.extension().cmp(&b.path.extension()),
-                Order::Width => render::width(&a.name).cmp(&render::width(&b.name)),
+                Order::Width => render::width(&a.name.to_string_lossy())
+                    .cmp(&render::width(&b.name.to_string_lossy())),
                 _ => std::cmp::Ordering::Equal,
             }
-            .then_with(|| bu_locale::collate(&a.name, &b.name));
+            .then_with(|| match (a.name.to_str(), b.name.to_str()) {
+                (Some(a), Some(b)) => bu_locale::collate(a, b),
+                _ => a.name.cmp(&b.name),
+            });
             group.then(if self.reverse { key.reverse() } else { key })
         })
     }
@@ -149,9 +156,7 @@ impl Listing<'_> {
             .into_iter()
             .filter(|_| self.o.all)
             .map(|s| Ok(s.into()));
-        for item in
-            dots.chain(iter.map(|r| r.map(|d| d.file_name().to_string_lossy().into_owned())))
-        {
+        for item in dots.chain(iter.map(|r| r.map(|d| d.file_name()))) {
             let name = match item {
                 Ok(n) => n,
                 Err(e) => {
@@ -159,7 +164,7 @@ impl Listing<'_> {
                     continue;
                 }
             };
-            if !self.o.visible(&name) {
+            if !self.o.visible(&name.to_string_lossy()) {
                 continue;
             }
             let path = dir.join(&name);
@@ -175,7 +180,7 @@ impl Listing<'_> {
         let headers = self.o.recurse || paths.len() > 1;
         let (mut files, mut dirs) = (vec![], vec![]);
         for p in paths {
-            match Entry::read(p.clone(), p.to_string_lossy().into_owned(), self.o, true) {
+            match Entry::read(p.clone(), p.as_os_str().to_owned(), self.o, true) {
                 Ok(e) if !self.o.directory && e.meta.is_dir() => dirs.push(e),
                 Ok(e) => files.push(e),
                 Err(e) => self.fail("access", &p, &e, 2),
@@ -205,7 +210,10 @@ impl Listing<'_> {
             if !active.insert(id) {
                 self.status = 2;
                 self.diag.error(
-                    format_args!("{}: not listing already-listed directory", dir.name),
+                    format_args!(
+                        "{}: not listing already-listed directory",
+                        dir.name.to_string_lossy()
+                    ),
                     2,
                 );
                 continue;
@@ -220,14 +228,15 @@ impl Listing<'_> {
                     out.write_all(self.end())?
                 }
                 // A recursive heading retains the operand prefix, including "./".
-                let name = self.o.quote.quote(&dir.path.to_string_lossy());
+                let name = render::quoted_name(self.o.quote, dir.path.as_os_str());
                 if self.o.dired {
                     out.write_all(b"  ")?;
                     self.position += 2;
                     self.directories
                         .extend([self.position, self.position + name.len()]);
                 }
-                write!(out, "{name}:")?;
+                out.write_all(&name)?;
+                out.write_all(b":")?;
                 self.position += name.len() + 2;
                 out.write_all(self.end())?;
             }
@@ -238,7 +247,7 @@ impl Listing<'_> {
                     entries
                         .into_iter()
                         .rev()
-                        .filter(|e| e.meta.is_dir() && !matches!(e.name.as_str(), "." | ".."))
+                        .filter(|e| e.meta.is_dir() && e.name != "." && e.name != "..")
                         .map(Step::Visit),
                 );
             }

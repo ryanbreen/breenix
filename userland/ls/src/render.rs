@@ -7,6 +7,67 @@ pub(super) fn width(s: &str) -> usize {
         .sum()
 }
 
+pub(super) fn quoted_name(style: bu_quote::Style, name: &std::ffi::OsStr) -> Vec<u8> {
+    use bu_quote::Style::*;
+    use std::os::unix::ffi::OsStrExt;
+    if let Some(text) = name.to_str() {
+        return style.quote(text).into_bytes();
+    }
+    if style == Literal {
+        return name.as_bytes().to_vec();
+    }
+    // Quote valid spans with the usual rules. Keep a single pair of outer
+    // delimiters for C and locale quoting, escaping undecodable bytes in octal.
+    let (open, close) = match style {
+        C => ("\"", "\""),
+        Locale => ("‘", "’"),
+        Shell | ShellAlways => ("'", "'"),
+        _ => ("", ""),
+    };
+    let mut out = open.as_bytes().to_vec();
+    for chunk in name.as_bytes().utf8_chunks() {
+        let text = chunk.valid();
+        if !text.is_empty() {
+            match style {
+                Shell | ShellAlways => {
+                    out.extend_from_slice(text.replace('\'', "'\\''").as_bytes())
+                }
+                ShellEscape => out.extend_from_slice(ShellAlways.quote(text).as_bytes()),
+                _ => {
+                    let part = style.quote(text);
+                    out.extend_from_slice(&part.as_bytes()[open.len()..part.len() - close.len()]);
+                }
+            }
+        }
+        if matches!(style, Shell | ShellAlways) {
+            out.extend_from_slice(chunk.invalid());
+        } else if !chunk.invalid().is_empty() {
+            if style == ShellEscape {
+                out.extend_from_slice(b"$'");
+            }
+            for b in chunk.invalid() {
+                write!(out, "\\{b:03o}").unwrap();
+            }
+            if style == ShellEscape {
+                out.push(b'\'');
+            }
+        }
+    }
+    out.extend_from_slice(close.as_bytes());
+    out
+}
+
+#[test]
+fn non_utf8_names_keep_their_bytes() {
+    use bu_quote::Style::*;
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"child\xff");
+    assert_eq!(quoted_name(Literal, name), b"child\xff");
+    assert_eq!(quoted_name(Escape, name), br"child\377");
+    assert_eq!(quoted_name(C, name), br#""child\377""#);
+    assert_eq!(quoted_name(ShellEscape, name), br"'child'$'\377'");
+}
+
 fn kind(m: &Metadata) -> (&'static str, &'static str) {
     let mode = m.mode();
     let t = m.file_type();
@@ -59,14 +120,21 @@ impl Cell {
 }
 
 impl Listing<'_> {
-    fn name(&mut self, c: &mut Cell, name: &str, m: Option<&Metadata>, path: Option<&Path>) {
+    fn name(
+        &mut self,
+        c: &mut Cell,
+        name: &std::ffi::OsStr,
+        m: Option<&Metadata>,
+        path: Option<&Path>,
+    ) {
         let (key, mark) = m.map_or(("mi", ""), kind);
-        let mut quoted = self.o.quote.quote(name);
+        let mut quoted = quoted_name(self.o.quote, name);
         if self.o.mask {
-            quoted = quoted
+            quoted = String::from_utf8_lossy(&quoted)
                 .chars()
                 .map(|ch| if bu_locale::wcwidth(ch) < 0 { '?' } else { ch })
-                .collect()
+                .collect::<String>()
+                .into_bytes()
         }
         let mut color = key;
         if key == "ln" && self.link_target {
@@ -94,11 +162,11 @@ impl Listing<'_> {
             let start = c.bytes.len()
                 + painted
                     .windows(quoted.len().max(1))
-                    .position(|w| w == quoted.as_bytes())
+                    .position(|w| w == quoted)
                     .unwrap_or(0);
             c.span = (start, start + quoted.len());
         }
-        c.append(&painted, width(&quoted));
+        c.append(&painted, width(&String::from_utf8_lossy(&quoted)));
         if link.is_some() {
             c.append(b"\x1b]8;;\x1b\\", 0)
         }
@@ -226,7 +294,7 @@ impl Listing<'_> {
                         c.append(b" -> ", 4);
                         self.name(
                             &mut c,
-                            &target.to_string_lossy(),
+                            target.as_os_str(),
                             fs::metadata(&entry.path).ok().as_ref(),
                             None,
                         )

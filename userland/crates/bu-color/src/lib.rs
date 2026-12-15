@@ -145,13 +145,14 @@ impl Colors {
     }
     /// Last matching suffix wins. Different colors for case variants request
     /// case-sensitive matching for that suffix.
-    pub fn for_name(&self, kind: &str, name: &str) -> Option<&[u8]> {
+    pub fn for_name(&self, kind: &str, name: impl AsRef<[u8]>) -> Option<&[u8]> {
+        let name = name.as_ref();
         if kind == "fi" {
             for (suffix, color) in self.suffixes.iter().rev() {
                 let Some(start) = name.len().checked_sub(suffix.len()) else {
                     continue;
                 };
-                let tail = &name.as_bytes()[start..];
+                let tail = &name[start..];
                 if tail == suffix
                     || (tail.eq_ignore_ascii_case(suffix)
                         && !self.suffixes.iter().any(|(s, c)| {
@@ -181,13 +182,14 @@ pub struct Stream<'a> {
     started: bool,
 }
 impl Stream<'_> {
-    pub fn paint(&mut self, kind: &str, name: &str) -> Vec<u8> {
+    pub fn paint(&mut self, kind: &str, name: impl AsRef<[u8]>) -> Vec<u8> {
+        let name = name.as_ref();
         let c = self.colors;
         let Some(code) = c
             .for_name(kind, name)
             .filter(|v| self.enabled && !matches!(*v, b"" | b"0" | b"00"))
         else {
-            return name.as_bytes().to_vec();
+            return name.to_vec();
         };
         let lc = c.get("lc").unwrap();
         let rc = c.get("rc").unwrap();
@@ -208,7 +210,7 @@ impl Stream<'_> {
         out.extend_from_slice(lc);
         out.extend_from_slice(code);
         out.extend_from_slice(rc);
-        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(name);
         reset(&mut out);
         out
     }
