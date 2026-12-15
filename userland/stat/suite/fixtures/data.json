@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "path": "data",
+      "kind": "file",
+      "mode": "0751",
+      "text": "block",
+      "mtime": 1500000000
+    },
+    {
+      "path": "link",
+      "kind": "symlink",
+      "target": "data"
+    }
+  ]
+}

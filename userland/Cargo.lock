@@ -138,6 +138,50 @@ name = "clear"
 version = "0.1.0"
 
 [[package]]
+name = "date"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
+name = "df"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "dir"
+version = "0.1.0"
+dependencies = [
+ "ls",
+]
+
+[[package]]
+name = "dircolors"
+version = "0.1.0"
+dependencies = [
+ "bu-color",
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "bu-walk",
+]
+
+[[package]]
 name = "dirname"
 version = "0.1.0"
 dependencies = [
@@ -145,6 +189,20 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "du"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
 ]
 
 [[package]]
@@ -231,6 +289,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ls"
+version = "0.1.0"
+dependencies = [
+ "bu-collate",
+ "bu-color",
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
+]
+
+[[package]]
 name = "mkfifo"
 version = "0.1.0"
 dependencies = [
@@ -309,6 +384,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "stat"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "sync"
 version = "0.1.0"
 dependencies = [
@@ -326,6 +414,29 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "touch"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
+name = "tree"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]
@@ -367,6 +478,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "vdir"
+version = "0.1.0"
+dependencies = [
+ "ls",
 ]
 
 [[package]]

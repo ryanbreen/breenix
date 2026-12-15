@@ -38,6 +38,20 @@ fn rules() {
     };
     assert_eq!(Display::FileSize.resolve(legacy).format(4096), "4096");
     assert_eq!(Display::LsBlocks.resolve(legacy).format(4096), "2");
+    for display in [Display::LsBlocks, Display::FileSize] {
+        let invalid = |key| match key {
+            "LS_BLOCK_SIZE" => Some("wrong"),
+            "BLOCK_SIZE" => Some("4K"),
+            _ => None,
+        };
+        assert_eq!(display.resolve(invalid).format(1_000_000), "977");
+        let posix = |key| match key {
+            "BLOCK_SIZE" => Some("0"),
+            "POSIXLY_CORRECT" => Some(""),
+            _ => None,
+        };
+        assert_eq!(display.resolve(posix).format(1_000_000), "1954");
+    }
     println!("ok");
 }
 

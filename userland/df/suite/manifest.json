@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "program": "df",
+  "binary": "df",
+  "cases": [
+    {
+      "id": "operand",
+      "argv": [
+        "--output=file",
+        "-h",
+        "-x",
+        "unmounted",
+        "."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "total",
+      "argv": [
+        "--output=file",
+        "--total",
+        "."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-i",
+        "--output"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "duplicate",
+      "argv": [
+        "--output=size,size"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "filter",
+      "argv": [
+        "-t",
+        "xyz",
+        "-x",
+        "xyz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "--output=abc"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

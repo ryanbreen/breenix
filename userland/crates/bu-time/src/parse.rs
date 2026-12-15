@@ -549,6 +549,48 @@ impl Items {
     }
 }
 impl Zone {
+    /// Parse the fixed-width calendar syntax for touch -t (year first)
+    /// or a date clock-setting operand (year last). Reuse the free-form
+    /// parser's year pivot, range checks and zone transition handling.
+    pub fn parse_numeric(
+        &self,
+        input: &str,
+        now: Timestamp,
+        year_first: bool,
+    ) -> Result<Timestamp> {
+        let (fields, seconds) = input.split_once('.').unwrap_or((input, "00"));
+        if !matches!(fields.len(), 8 | 10 | 12)
+            || seconds.len() != 2
+            || !digits(fields)
+            || !digits(seconds)
+        {
+            return Err(Bad);
+        }
+        let (year, date) = if year_first {
+            fields.split_at(fields.len() - 8)
+        } else {
+            let (date, year) = fields.split_at(8);
+            (year, date)
+        };
+        let current;
+        let year = if year.is_empty() {
+            current = self.format(now, "%Y")?;
+            &current
+        } else {
+            year
+        };
+        self.parse(
+            &format!(
+                "{year}-{}-{} {}:{}:{seconds}",
+                &date[..2],
+                &date[2..4],
+                &date[4..6],
+                &date[6..]
+            ),
+            now,
+        )
+    }
+
     /// Parse a GNU date input relative to a caller-supplied instant.
     /// A leading TZ="..." changes only the interpretation of this input.
     pub fn parse(&self, input: &str, now: Timestamp) -> Result<Timestamp> {

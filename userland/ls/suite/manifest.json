@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "program": "ls",
+  "binary": "ls",
+  "cases": [
+    {
+      "id": "versions",
+      "argv": [
+        "-1avF",
+        "--group-directories-first"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "sizes",
+      "argv": [
+        "-Sr",
+        "f10",
+        "f2"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "time",
+      "argv": [
+        "-t",
+        "f2",
+        "f10"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-1R",
+        "--ignore=f*",
+        "."
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "long",
+      "argv": [
+        "-lGgh",
+        "--time-style=+%F",
+        "f2",
+        "f10"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "fallback",
+      "argv": [
+        "-gG",
+        "f10"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "LS_BLOCK_SIZE": "bad",
+        "TIME_STYLE": "+%Y"
+      }
+    },
+    {
+      "id": "colors",
+      "argv": [
+        "--color",
+        "-d",
+        "sub",
+        "f2"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "LS_COLORS": "di=31:fi=32"
+      }
+    },
+    {
+      "id": "offsets",
+      "argv": [
+        "-DgG",
+        "--time-style=+%Y",
+        "f2",
+        "f10"
+      ],
+      "fixture": "names",
+      "source": "gnu"
+    }
+  ]
+}

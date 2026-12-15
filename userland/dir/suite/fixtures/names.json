@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "path": "f10",
+      "kind": "file",
+      "text": "a",
+      "repeat": 1536,
+      "mtime": 1609459200
+    },
+    {
+      "path": "f2",
+      "kind": "file",
+      "text": "b",
+      "mtime": 1704067200
+    },
+    {
+      "path": "two words",
+      "kind": "file"
+    }
+  ]
+}

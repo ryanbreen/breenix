@@ -1,0 +1,17 @@
+[package]
+name = "df"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-human = { path = "../crates/bu-human" }
+bu-io = { path = "../crates/bu-io" }
+bu-locale = { path = "../crates/bu-locale" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-quote = { path = "../crates/bu-quote" }
+bu-sys = { path = "../crates/bu-sys" }
+
+[lints]
+workspace = true

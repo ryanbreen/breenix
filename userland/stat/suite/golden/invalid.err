@@ -1,0 +1,6 @@
+{prog}: invalid argument ‘bogus’ for ‘--cached’
+Valid arguments are:
+  - ‘default’
+  - ‘never’
+  - ‘always’
+Try '{prog} --help' for more information.

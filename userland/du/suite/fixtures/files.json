@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "path": "root",
+      "kind": "directory"
+    },
+    {
+      "path": "root/sub",
+      "kind": "directory"
+    },
+    {
+      "path": "root/sub/a",
+      "kind": "file",
+      "text": "x",
+      "repeat": 1536,
+      "mtime": 1234567890
+    },
+    {
+      "path": "root/sub/z.tmp",
+      "kind": "file",
+      "text": "xyz"
+    },
+    {
+      "path": "alias",
+      "kind": "symlink",
+      "target": "root/sub/a"
+    }
+  ]
+}

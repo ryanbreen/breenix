@@ -1,0 +1,2 @@
+{prog}: the options to specify dates for printing are mutually exclusive
+Try '{prog} --help' for more information.

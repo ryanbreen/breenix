@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "program": "touch",
+  "binary": "touch",
+  "cases": [
+    {
+      "id": "calendar",
+      "argv": [
+        "-t",
+        "202402291201.23",
+        "first",
+        "first/child"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-day",
+      "argv": [
+        "-t",
+        "2302291201",
+        "sample"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "reference",
+      "argv": [
+        "-m",
+        "-r",
+        "stamp",
+        "-d",
+        "1 day ago",
+        "new"
+      ],
+      "fixture": "stamp",
+      "source": "gnu"
+    },
+    {
+      "id": "no-create",
+      "argv": [
+        "-c",
+        "-d",
+        "yesterday 10:00",
+        "absent",
+        "absent/child"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "link",
+      "argv": [
+        "-ah",
+        "-d",
+        "@1234567890.123456789",
+        "alias"
+      ],
+      "fixture": "stamp",
+      "source": "gnu"
+    },
+    {
+      "id": "missing-link",
+      "argv": [
+        "-h",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-t",
+        "202401010000",
+        "-d",
+        "now",
+        "stamp"
+      ],
+      "fixture": "stamp",
+      "source": "gnu"
+    }
+  ]
+}

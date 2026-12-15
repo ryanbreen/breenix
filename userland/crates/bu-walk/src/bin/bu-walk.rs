@@ -33,6 +33,9 @@ impl FileSystem for Tree {
 fn main() {
     let arg = std::env::args().nth(1).unwrap();
     if arg == "guards" {
+        assert!(bu_walk::matches(r"*.[a-z]?\*", "file.rs*"));
+        assert!(!bu_walk::matches("[!a-z]*", "file"));
+        assert!(bu_walk::matches("*a*b", "αabxab"));
         let opts = Options {
             follow: Follow::Logical,
             one_file_system: true,

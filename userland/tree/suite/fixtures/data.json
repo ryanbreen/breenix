@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "path": "z",
+      "kind": "directory"
+    },
+    {
+      "path": "z/sub",
+      "kind": "directory"
+    },
+    {
+      "path": "z/sub/leaf",
+      "kind": "file"
+    },
+    {
+      "path": ".dot",
+      "kind": "file"
+    },
+    {
+      "path": "a",
+      "kind": "file",
+      "text": "a",
+      "repeat": 1536
+    },
+    {
+      "path": "b",
+      "kind": "file",
+      "text": "abc"
+    },
+    {
+      "path": "ignore.o",
+      "kind": "file"
+    }
+  ]
+}
