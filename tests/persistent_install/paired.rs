@@ -113,6 +113,58 @@ const ID: &str = "20261127T235000Z-metal";
 const OLD: &str = "20261127T230000Z-metal";
 
 #[test]
+fn btest_carry_requires_latest_bytes_and_image_commit() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.0.join("var/lib/btest")).unwrap();
+    let commit = "a".repeat(40);
+    let image = serde_json::json!({
+        "commit": commit, "packages": {"clear": "/bin/clear", "yes": "/bin/yes", "reset": "/bin/reset"}
+    });
+    let mut records = serde_json::json!({});
+    for name in ["clear", "yes", "reset"] {
+        f.write(&format!("bin/{name}"), b"installed", 0o755);
+        let mut latest = serde_json::json!({
+            "name": name, "path": format!("/bin/{name}"), "commit": commit,
+            "sha256": installer::paired::digest(b"installed")
+        });
+        let first = latest.clone();
+        if name == "yes" {
+            latest["commit"] = "b".repeat(40).into();
+        }
+        records[name] = serde_json::json!([first, latest]);
+    }
+    f.write("bin/reset", b"local edit", 0o755);
+    f.write(
+        "var/lib/btest/installed.json",
+        records.to_string().as_bytes(),
+        0o600,
+    );
+    let inventory = f.inventory(&[
+        (
+            "/usr/lib/breenix/userland.json",
+            "reg",
+            0o644,
+            "-",
+            image.to_string().as_bytes(),
+        ),
+        ("/bin/clear", "reg", 0o755, "-", b"image"),
+        ("/bin/yes", "reg", 0o755, "-", b"image"),
+        ("/bin/reset", "reg", 0o755, "-", b"image"),
+    ]);
+    let report = f.apply(ID, OLD, &inventory, &mut || Ok(())).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(
+        report["carried"],
+        serde_json::json!(["/bin/reset", "/bin/yes"])
+    );
+    let archive = f.0.join(format!(".breenix-carried/{OLD}/bin"));
+    assert!(!archive.join("clear").exists());
+    assert_eq!(fs::read(archive.join("reset")).unwrap(), b"local edit");
+    assert_eq!(fs::read(archive.join("yes")).unwrap(), b"installed");
+    assert_eq!(f.read("bin/clear"), b"image");
+}
+
+#[test]
 fn applies_inventory_over_clone_and_resumes_at_each_file() {
     let payload: &[(&str, &str, u32, &str, &[u8])] = &[
         ("/bin/busybox", "reg", 0o755, "/bin/busybox", b"busy"),

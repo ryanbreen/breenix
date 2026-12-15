@@ -428,15 +428,107 @@ fn checked_retirement(path: &Path) -> bool {
     payload(path) && path != Path::new(SELECTION) && path != Path::new(GENERATION)
 }
 
+// Only inventory paths can become managed. Neither JSON document supplies a
+// path to open. Read the incoming receipt even when "have" skipped its upload.
+fn btest_baseline(
+    root: &Dir,
+    var: &Dir,
+    objects: &Dir,
+    inventory: &Inventory,
+    old: &mut BTreeMap<PathBuf, String>,
+) -> Result<(), String> {
+    let Some(receipt) = inventory
+        .rows
+        .iter()
+        .find(|row| row.kind == REG && row.path == Path::new("usr/lib/breenix/userland.json"))
+    else {
+        return Ok(());
+    };
+    let Some((state, info)) = var
+        .lookup(Path::new("lib/btest/installed.json"))
+        .map_err(io_error)?
+    else {
+        return Ok(());
+    };
+    if info.kind() != REG || info.mode & 0o022 != 0 || info.uid != receipt.uid {
+        return Ok(());
+    }
+    let installed = state.read(OsStr::new("installed.json")).map_err(io_error)?;
+    let Ok(records) = serde_json::from_slice::<serde_json::Value>(&installed) else {
+        return Ok(());
+    };
+    let bytes = if objects
+        .info(OsStr::new(&receipt.digest))
+        .map_err(io_error)?
+        .is_some()
+    {
+        let mut bytes = Vec::new();
+        object(objects, receipt)
+            .map_err(io_error)?
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        bytes
+    } else {
+        // After an interrupted apply the object can already be a private anchor.
+        let Some((dir, info)) = root.lookup(&receipt.path).map_err(io_error)? else {
+            return Ok(());
+        };
+        if !receipt.matches(&dir, info).map_err(io_error)? {
+            return Ok(());
+        }
+        dir.read(receipt.leaf()).map_err(io_error)?
+    };
+    let image: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let Some(commit) = image["commit"]
+        .as_str()
+        .filter(|s| s.len() == 40 && is_hex(s))
+    else {
+        return Ok(());
+    };
+    for row in &inventory.rows {
+        let Some(name) = row.leaf().to_str() else {
+            continue;
+        };
+        let Some(record) = records[name].as_array().and_then(|rows| rows.last()) else {
+            continue;
+        };
+        if row.kind != REG
+            || record["name"] != name
+            || record["commit"] != commit
+            || record["path"] != display_path(&row.path)
+            || image["packages"][name] != record["path"]
+        {
+            continue;
+        }
+        if let Some((dir, info)) = root.lookup(&row.path).map_err(io_error)? {
+            if info.kind() == REG
+                && info.links == 1
+                && info.mode & 0o7777 == row.mode
+                && (info.uid, info.gid) == (row.uid, row.gid)
+                && record["sha256"]
+                    == digest_file(dir.read_file(row.leaf()).map_err(io_error)?)
+                        .map_err(io_error)?
+            {
+                old.insert(
+                    row.path.clone(),
+                    fingerprint(&dir, row.leaf(), info).map_err(io_error)?,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn apply(
     root: &Dir,
+    var: Option<&Dir>,
     rust: &Dir,
     id: &str,
     previous: &str,
     inventory: &Inventory,
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<String, String> {
-    let old = baseline(root)?.unwrap_or_default();
+    let mut old = baseline(root)?.unwrap_or_default();
     let valid = inventory.matches(root)?;
     let (toolchain, runtime) = runtime_plan(root, rust, inventory)?;
     // Runtime files take the draft root's owner, root:root on the box.
@@ -450,6 +542,9 @@ fn apply(
     let objects = incoming
         .dir(OsStr::new("objects"), Some(0o700))
         .map_err(io_error)?;
+    if let Some(var) = var {
+        btest_baseline(root, var, &objects, inventory, &mut old)?;
+    }
     let work = incoming
         .dir(OsStr::new("work"), Some(0o700))
         .map_err(io_error)?;
@@ -764,8 +859,15 @@ pub(crate) fn apply_fixture(
     bytes: &[u8],
     checkpoint: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<String, String> {
+    let var = path.join("var");
+    let var = var
+        .exists()
+        .then(|| Dir::open(&var))
+        .transpose()
+        .map_err(io_error)?;
     apply(
         &Dir::open(path).map_err(io_error)?,
+        var.as_ref(),
         &Dir::open(rust).map_err(io_error)?,
         id,
         previous,

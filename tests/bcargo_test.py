@@ -1,5 +1,8 @@
 """Exercise the bootstrap launcher with a fake CURRENT toolchain."""
 
+import hashlib
+import json
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -11,6 +14,52 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "userland/btest/bootstrap/bcarg
 
 
 class BcargoTest(unittest.TestCase):
+    def test_verify_checks_manifest_version_and_hello(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            root = home / "rust"
+            version = root / "x86_64-test"
+            compiler = version / "bin/rustc"
+            compiler.parent.mkdir(parents=True)
+            (root / "CURRENT").write_text(version.name)
+            compiler.write_text(
+                '#!/bin/sh\nif [ "$1" = -vV ]; then cat "$HOME/version"; '
+                'else cp "$HOME/object" hello.o; fi\n'
+            )
+            compiler.chmod(0o755)
+            (home / "version").write_text(
+                "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\n"
+                "commit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\n"
+                "host: x86_64-breenix-hosted\nrelease: 1.90.0-dev\n"
+            )
+            obj = home / "object"
+            obj.write_bytes(b"twin")
+            runtime = home / "runtime"
+            runtime.write_bytes(b"runtime")
+            manifest = version / "MANIFEST.json"
+            manifest.write_text(json.dumps({
+                "files": {"bin/rustc": {"sha256": hashlib.sha256(compiler.read_bytes()).hexdigest()}},
+                "runtime": {str(runtime): {"sha256": hashlib.sha256(runtime.read_bytes()).hexdigest()}},
+            }, indent=2))
+            launcher = home / "bcargo"
+            script = LAUNCHER.read_text().replace("root=/opt/breenix/rust", f"root={root}")
+            for key, file in [("manifest_sha", manifest), ("hello_sha", obj)]:
+                script = re.sub(key + "=[a-f0-9]+", key + "=" + hashlib.sha256(file.read_bytes()).hexdigest(), script)
+            launcher.write_text(script.replace("/bin/sha256sum", "shasum -a 256").replace("/bin/awk", "awk"))
+
+            def verify():
+                return subprocess.run(["/bin/sh", launcher, "--verify"], cwd=home,
+                                      env={"HOME": directory, "PATH": "/usr/bin:/bin"},
+                                      capture_output=True, text=True)
+
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for file in [runtime, compiler, manifest, home / "version", obj]:
+                before = file.read_bytes()
+                file.write_bytes(b"wrong")
+                self.assertNotEqual(verify().returncode, 0, file)
+                file.write_bytes(before)
+
     def test_cargo_environment_has_no_rustc_wrapper(self):
         with TemporaryDirectory() as directory:
             home = Path(directory)

@@ -1,17 +1,66 @@
 #!/bin/sh
-# The installed bcargo can replace this launcher when the image carries it.
 # Resolve Cargo, rustc, bld, and the target from a single CURRENT snapshot.
 set -eu
 
 source=$(pwd -P)
 cache="$HOME/.cache/btest"
 root=/opt/breenix/rust
-id=$(/bin/cat "$root/CURRENT")
+if [ "$1" = --verify ] && [ "$#" = 2 ]; then
+    id=$2
+else
+    id=$(/bin/cat "$root/CURRENT")
+fi
 case "$id" in
     ''|*[!a-zA-Z0-9_-]*) echo 'bcargo: invalid CURRENT' >&2; exit 2 ;;
 esac
 toolchain="$root/$id"
 /bin/mkdir -p "$cache/cargo-home/registry" "$cache/tmp" "$cache/target"
+if [ "$1" = --verify ]; then
+    fail() { echo "bcargo: $*" >&2; exit 1; }
+    [ "$#" -le 2 ] || fail 'usage: bcargo --verify [id]'
+    # Pin the canonical, sorted stage output before using its file names.
+    # The object pin is hello_o_sha256 in rust-host/e6/x86_64.json.
+    manifest_sha=54980bac1cb2ed18a05e223d3dff0be6414519c5f61cffdb28672cf69cf00a2d
+    hello_sha=c290d1b91d93324f2fb0528fd512c07ae06420ddc8a20c6005d1680221e8c3f9
+    check() {
+        actual=$(/bin/sha256sum "$1") || fail "cannot hash $1"
+        [ "${actual%% *}" = "$2" ] || fail "SHA-256 mismatch for $1"
+    }
+    work="$cache/tmp/verify-$"
+    /bin/mkdir -m 700 "$work"
+    trap 'cd / && /bin/rm -rf "$work"' EXIT
+    cd "$toolchain"
+    check MANIFEST.json "$manifest_sha"
+    /bin/awk -F '"' '
+        /^    "[^"]+": \{/ { path = $2 }
+        /^      "sha256":/ { print path, $4 }
+    ' MANIFEST.json > "$work/files"
+    count=0
+    while read -r file hash; do
+        check "$file" "$hash"
+        count=$((count + 1))
+    done < "$work/files"
+    [ "$count" -gt 0 ] || fail 'empty MANIFEST'
+    echo "MANIFEST.json: $count digests verified"
+    export RUST_TARGET_PATH="$toolchain/targets"
+    version=$("$toolchain/bin/rustc" -vV)
+    printf '%s\n' "$version" | /bin/awk '
+        NR == 1 && $0 == "rustc 1.90.0-dev (a763a7dd7 2026-11-24)" { release = 1 }
+        $0 == "commit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf" { commit = 1 }
+        $0 == "host: x86_64-breenix-hosted" { host = 1 }
+        END { exit !(release && commit && host) }
+    ' || fail 'unexpected rustc version'
+    echo "$version"
+    cd "$work"
+    # toolchain/rust-host/k5/corpus/hello.rs
+    printf '%s\n' '#![no_std]' '' '#[no_mangle]' 'pub extern "C" fn hello() -> i32 {' '    42' '}' > hello.rs
+    "$toolchain/bin/rustc" --edition=2021 --sysroot "$toolchain/sysroot" -Dwarnings --emit=obj \
+        --target "$toolchain/targets/x86_64-breenix.json" --crate-type=lib hello.rs -o hello.o
+    check hello.o "$hello_sha"
+    echo "K5 hello.o: $hello_sha"
+    exit 0
+fi
+
 flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/bld" \
     "-Clink-arg=-T$toolchain/lib/linker.ld" "-Lnative=$toolchain/lib" \
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \

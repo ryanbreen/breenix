@@ -615,6 +615,14 @@ fi
 
 RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}"
 
+# Ordinary seeds and ARM builds use the workspace with the cross-build std.
+# The x86 dev image replaces these seed files with verified Mac twin outputs.
+USERLAND_BINS=(bsshd clear reset yes)
+build_userland_package() {
+    cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
+        --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$1" -p "$2" --bin "$2"
+}
+
 build_rust_programs() (
     set -o pipefail
     cd "$SCRIPT_DIR" || exit 1
@@ -650,6 +658,9 @@ build_rust_programs() (
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
         cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" || exit 1
+        for package in "${USERLAND_BINS[@]}"; do
+            build_userland_package release "$package" || exit 1
+        done
         # Build the evidence producers in a separate Cargo invocation so feature
         # unification cannot enable libuitest's encoder for ordinary applications.
         cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" \
@@ -676,11 +687,11 @@ if [[ "$BBENCH" == 1 ]]; then
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
-        cargo build --profile bbench --target "$TARGET_JSON" --bin bbench || exit 1
+        build_userland_package bbench bbench || exit 1
         python3 "$PROJECT_ROOT/userland/bbench/build_exit.py" "$ARCH" \
             "target/$TARGET_DIR/bbench/bbench-exit" || exit 1
-        cargo build --profile bbench-oz --target "$TARGET_JSON" --bin bbench || exit 1
-        cargo build --profile bbench-o3 --target "$TARGET_JSON" --bin bbench
+        build_userland_package bbench-oz bbench || exit 1
+        build_userland_package bbench-o3 bbench
     ) 2>&1 | sed 's/^/  /'
     exit "${PIPESTATUS[0]}"
 fi
@@ -1007,10 +1018,6 @@ STD_BINARIES=(
     # Shells
     "bsh"
 
-    # Terminal utilities
-    "clear"
-    "reset"
-
     # Window manager and system monitor
     "bwm"
     "btop"
@@ -1114,7 +1121,6 @@ STD_BINARIES=(
     "collab-lan-join"
     "guskit"
     "blauncher"
-    "bsshd"
     "bssh"
 )
 
@@ -1139,6 +1145,9 @@ missing = [entry.split(":", 1)[0] for entry in sys.argv[2:]
 if missing:
     sys.exit("ERROR: install list has no current Cargo binary target: " + ", ".join(missing))
 ' "$SCRIPT_DIR/Cargo.toml" "${STD_BINARIES[@]}"
+
+# Each -p build above checks the userland package against its own workspace.
+STD_BINARIES+=("${USERLAND_BINS[@]}")
 
 # Check producer names before copying outputs into the shared ELF directory.
 SEEN_NAMES="$UTILITY_NAMES libc-busybox "

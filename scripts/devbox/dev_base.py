@@ -1,25 +1,52 @@
-"""Build the x86 dev image's btest with the same inputs as bcargo."""
+"""Build the x86 dev image's userland with the same inputs as bcargo."""
 
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 
 from rust_host_stage import ROOT, sha256
 
 
+def members():
+    workspace = ROOT / 'userland'
+    for member in tomllib.loads((workspace / 'Cargo.toml').read_text())['workspace']['members']:
+        yield workspace / member
+
+
+def programs():
+    rules = [line.split() for line in (ROOT / 'libs/libbreenix/src/layout.tsv').read_text().splitlines()
+             if line.startswith('bin ')]
+    for directory in members():
+        manifest = tomllib.loads((directory / 'Cargo.toml').read_text())
+        if not (directory / 'src/main.rs').is_file() and not manifest.get('bin'):
+            continue
+        name = manifest['package']['name']
+        for _, pattern, dest, mode, gid in rules:
+            if fnmatchcase(name, pattern):
+                if gid != '0':
+                    raise ValueError(f'cannot stage {name} with group {gid}')
+                yield name, f'/{dest}/{name}', mode
+                break
+        else:
+            raise ValueError(f'no binary layout for {name}')
+
+
 def inputs():
-    # The paired builder receives only the Mac executable and its receipt.
+    # The paired builder receives the Mac executables and their receipts.
     # Bind it to the actual source bytes, including btest's include_str! input.
     files = ['userland/Cargo.toml', 'userland/Cargo.lock', 'libs/libbreenix/src/layout.tsv',
              'scripts/devbox/dev_base.py', 'toolchain/Cargo.toml', 'toolchain/Cargo.lock']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
-    for package in ('userland/btest', 'userland/crates/bu-case', 'userland/crates/bu-sys',
-                    'toolchain/bld', 'toolchain/bobj'):
-        files.append(f'{package}/Cargo.toml')
-        files.extend(str(p.relative_to(ROOT)) for p in (ROOT / package / 'src').rglob('*.rs'))
+    packages = [*members(), ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
+    packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'input-abi', 'gpu-abi', 'breengel-abi'))
+    for package in packages:
+        files.append(str((package / 'Cargo.toml').relative_to(ROOT)))
+        files.extend(str(p.relative_to(ROOT)) for p in (package / 'src').rglob('*') if p.is_file())
     digest = hashlib.sha256()
     for name in sorted(files):
         digest.update(f'{sha256(ROOT / name)}  {name}\n'.encode())
@@ -66,19 +93,22 @@ def build(version, manifest):
                RUSTC=str(rustc), RUST_TARGET_PATH=str(spec.parent), CARGO_BUILD_JOBS='4',
                CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags))
     guest = out / 'guest' / stamp
-    subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', 'btest',
-                    '--manifest-path', ROOT / 'userland/Cargo.toml', '--target', spec,
-                    '--target-dir', guest], cwd=out, env=env, check=True)
+    # Build one package at a time, as install does. Building the workspace
+    # together would unify bbench's bench feature into yes and btest.
+    for name, _, _ in programs():
+        subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', name,
+                        '--manifest-path', ROOT / 'userland/Cargo.toml', '--target', spec,
+                        '--target-dir', guest], cwd=out, env=env, check=True)
+        binary = out / name
+        shutil.copyfile(guest / target / 'release' / name, binary)
+        (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
     if stamp != inputs():
         raise ValueError('dev base sources changed during build')
-    binary = out / 'btest'
-    shutil.copyfile(guest / target / 'release/btest', binary)
-    (out / 'btest.sha256').write_text(f'{stamp} {sha256(binary)}\n')
-    return binary
+    return out
 
 
-def prebuilt(directory):
-    binary = directory / 'btest'
-    if (directory / 'btest.sha256').read_text() != f'{inputs()} {sha256(binary)}\n':
-        raise ValueError('Mac btest differs from its receipt or this checkout')
+def prebuilt(directory, name='btest', stamp=None):
+    binary = directory / name
+    if (directory / f'{name}.sha256').read_text() != f'{stamp or inputs()} {sha256(binary)}\n':
+        raise ValueError(f'Mac {name} differs from its receipt or this checkout')
     return binary

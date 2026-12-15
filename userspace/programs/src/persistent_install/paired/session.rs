@@ -455,6 +455,7 @@ impl<'w> Session<'w> {
                     .ok_or("missing previous generation")?;
                 let report = apply(
                     &self.stage()?.0,
+                    Some(&self.var),
                     &self.rust_dir()?,
                     id,
                     previous,
