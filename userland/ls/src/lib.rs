@@ -201,7 +201,8 @@ impl Listing<'_> {
                     self.position += 1;
                     out.write_all(self.end())?
                 }
-                let name = self.o.quote.quote(&dir.name);
+                // A recursive heading retains the operand prefix, including "./".
+                let name = self.o.quote.quote(&dir.path.to_string_lossy());
                 if self.o.dired {
                     out.write_all(b"  ")?;
                     self.position += 2;
