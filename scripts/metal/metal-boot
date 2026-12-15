@@ -65,7 +65,7 @@ READ_BACK_LINE = re.compile(r'\[storage\] read back identical: (\d+) bytes, sha2
 ROOT_RECORD_LINE = re.compile(r'\[storage\] root record: installed by boot ([A-Za-z0-9-]+), (\d+) bytes, sha256 ([0-9a-f]{64})')
 INTENT_LINE = re.compile(r'\[console\] input preparation: replug (requested|not requested) by (fw_cfg|intent|target)')
 PAYLOADS = ('image', 'hang', 'hang-img', 'hang-iso', 'none', 'linux', 'disk-readback', 'manager', 'persistent',
-            metal_export.PAYLOAD, metal_persist.RECLAIM_PAYLOAD)
+            metal_export.PAYLOAD, metal_persist.RECLAIM_PAYLOAD, 'linux-live')
 CEILING_SECONDS = {'default': 900, 'shell': 900, 'probe': 900, 'suite': 1320, 'console': 900, 'tests': 1500,
                    'persistent-install': 2400, 'persistent': 900}
 KERNEL_ASSEMBLY_MILESTONE = 'toolchain/kernel-assembly'
@@ -102,8 +102,14 @@ def clock_failure(serial):
 
 
 def session(args):
-    """A boot held for the operator with no deadline: a console session, or a persistent boot without commands."""
-    return bool(getattr(args, 'session', False)) or (persistent(args) and not check(args))
+    """A boot held with no completion deadline: a console session, a stock live Linux, or a persistent boot without
+    commands."""
+    return bool(getattr(args, 'session', False)) or linux_live(args) or (persistent(args) and not check(args))
+
+
+def linux_live(args):
+    """A released distribution's own loader, kernel and initrd, held for measurement (README, "A stock live Linux")."""
+    return getattr(args, 'payload', None) == 'linux-live'
 
 
 def persistent(args):
@@ -486,7 +492,8 @@ class Driver:
                'run': getattr(self.args, 'run', None) or None,
                'input': input_kind(self.args),
                'session': session(self.args),
-               'idleMinutes': getattr(self.args, 'idle_minutes', 30) if session(self.args) else None,
+               'idleMinutes': (getattr(self.args, 'idle_minutes', 30)
+                               if session(self.args) and not linux_live(self.args) else None),
                'evidenceEligible': not fault and not getattr(self.args, 'replace_usr', False) and self.args.payload not in (metal_export.PAYLOAD, metal_persist.RECLAIM_PAYLOAD)
                and (persistent(self.args) or not session(self.args)) and getattr(self.args, 'case', None) is None}
         if getattr(self.args, 'verify_writable_root', False):
@@ -696,6 +703,9 @@ class Driver:
                                   'contentType': metal_image.CONTENT_TYPES['efi'], 'name': 'metal-linux.efi'}
             self.delivery['image'] = {k: v for k, v in self.payload_facts.items() if k != 'path'}
             self.event('linux-payload-ready', sha256=expected['sha256'], size=expected['size'])
+            return
+        if linux_live(self.args):
+            self.prepare_linux_live(inputs)
             return
         build = m.read_json(inputs / 'build.json', {})
         features, profile = kernel_profile(self.args)
@@ -963,6 +973,27 @@ class Driver:
         self.event('image-assembled', size=wrapped['size'], sha256=wrapped['sha256'], disk=facts['size'],
                    ramdisk=root_ramdisk, consoleIntent=self.console_intent)
         self.load_definition()
+
+    def prepare_linux_live(self, inputs):
+        """Check each file against the manifest, then append the distribution's boot files to the delivery stub."""
+        manifest = m.read_json(inputs / 'build.json', {})
+        recorded = manifest.get('files', {})
+        esp = {name.removeprefix('esp/'): inputs / name for name in recorded if name.startswith('esp/')}
+        if 'stub.efi' not in recorded or 'efi/boot/bootx64.efi' not in esp:
+            raise Finish(m.EXIT_CANCELLED, 'the live Linux payload lacks the stub or its loader')
+        for name, facts in recorded.items():
+            path = inputs / name
+            if '..' in Path(name).parts or not path.is_file() or metal_image.sha256(path) != facts.get('sha256'):
+                raise Finish(m.EXIT_CANCELLED, 'a live Linux file differs from its manifest')
+        shutil.copyfile(inputs / 'build.json', self.dir / 'linux-build.json')
+        disk, image = self.stage / 'boot-disk.img', self.stage / 'boot.efi'
+        metal_image.assemble(disk, esp)
+        wrapped = metal_image.stub_efi(inputs / 'stub.efi', disk, image)
+        disk.unlink()
+        self.payload_facts = {'path': image, 'size': wrapped['size'], 'sha256': wrapped['sha256'],
+                              'contentType': metal_image.CONTENT_TYPES['efi'], 'name': 'boot.efi'}
+        self.delivery['image'] = {k: v for k, v in self.payload_facts.items() if k != 'path'}
+        self.event('linux-payload-ready', sha256=wrapped['sha256'], size=wrapped['size'])
 
     def slot_commit(self):
         """The commit a persistent boot runs: the slot the manager will boot once its slot action is done."""
@@ -1876,6 +1907,15 @@ class Driver:
             if done:
                 self.event('linux-census-validated', observed_at=observed_at, files=len(self.census.files))
                 raise Finish(m.EXIT_DONE, 'platform facts validated')
+        if linux_live(self.args):
+            if self.kernel_started is None and re.search(r'\bLinux version \d', line):
+                self.kernel_started = observed_at
+                self.last_stage = 'live Linux started'
+                self.event('linux-started', observed_at=observed_at, seconds=seconds)
+                self.phase('Live Linux: the kernel is starting')
+            if 'Kernel panic - not syncing' in line:
+                raise Finish(m.EXIT_SHORT, 'the live Linux kernel panicked')
+            return
         if self.args.payload == 'disk-readback':
             if STUB_LINE in line and self.kernel_started is None:
                 self.kernel_started = observed_at
@@ -2923,6 +2963,8 @@ class Driver:
             if 'bootloader' in self.seen and quiet > SILENCE_SECONDS:
                 raise Finish(m.EXIT_HUNG, f'silent for {SILENCE_SECONDS} s after the bootloader started', hung=True)
             return
+        if linux_live(self.args):
+            return  # It prints no input clock: the lease ceiling, the heartbeat and an observed power-off bound it.
         if session(self.args):
             quiet = m.now() - (self.input_clock_alive or self.kernel_started)
             if quiet > SILENCE_SECONDS:

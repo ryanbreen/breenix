@@ -1,6 +1,8 @@
 """Console-session lifecycle rules, with synthetic input and management state."""
+import hashlib
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,6 +166,60 @@ class SessionTest(existing.StateTest):
         self.assertNotIn('--input', command)
         self.assertEqual(command[command.index('--disk') + 1], 'root')
 
+    def test_stock_live_linux_is_held_until_power_off_or_the_ceiling(self):
+        d = self.driver
+        self.args.payload, self.args.mode, self.args.session = 'linux-live', 'default', False
+        self.assertEqual(boot.ceiling_seconds(self.args), boot.SESSION_CEILING_SECONDS)
+        d.lease_ceiling = 100 + boot.SESSION_CEILING_SECONDS
+        d.request_at = d.complete_at = 110
+        d.on_line('metal-stub: started', observed_at=112)
+        self.assertIsNone(d.kernel_started)
+        with patch.object(m, 'now', return_value=110 + boot.BOOTLOADER_SECONDS):
+            with self.assertRaises(boot.Finish) as result:
+                d.check_deadlines()  # A loader that never starts Linux still fails as a delivery.
+        self.assertEqual(result.exception.status, m.EXIT_DELIVERY)
+        d.on_line('[    0.000000] Linux version 6.8.0-fixture', observed_at=130)
+        self.assertEqual(d.kernel_started, 130)
+        with patch.object(m, 'now', return_value=d.lease_ceiling - 1):
+            d.check_deadlines()  # No input clock and no output: still held.
+        with patch.object(m, 'now', return_value=d.lease_ceiling):
+            with self.assertRaises(boot.Finish) as result:
+                d.check_deadlines()
+        self.assertEqual((result.exception.status, result.exception.hung), (m.EXIT_DONE, False))
+        d.bmc_events = [{'t': 140, 'power': 'Off'}]
+        with self.assertRaises(boot.Finish) as result:
+            d.pump_bmc()
+        self.assertEqual(result.exception.status, m.EXIT_DONE)
+        with self.assertRaises(boot.Finish) as result:
+            d.on_line('[   12.000000] Kernel panic - not syncing: fixture', observed_at=141)
+        self.assertEqual(result.exception.status, m.EXIT_SHORT)
+
+    def test_stock_live_linux_files_must_match_their_manifest(self):
+        d = self.driver
+        self.args.payload, self.args.mode, self.args.session = 'linux-live', 'default', False
+        inputs = d.stage / 'inputs'
+        files = {}
+        for name in ('stub.efi', 'esp/efi/boot/bootx64.efi', 'esp/casper/vmlinuz'):
+            (inputs / name).parent.mkdir(parents=True, exist_ok=True)
+            (inputs / name).write_bytes(name.encode())
+            files[name] = {'size': len(name), 'sha256': hashlib.sha256(name.encode()).hexdigest()}
+        (inputs / 'ready').touch()
+        manifest = {'files': {**files, 'esp/casper/vmlinuz': {'size': 1, 'sha256': 'bad'}}}
+        m.write_json(inputs / 'build.json', manifest)
+        with patch.object(boot.metal_image, 'assemble') as assemble:
+            with self.assertRaises(boot.Finish) as result:
+                d.prepare_payload()
+            self.assertEqual(result.exception.status, m.EXIT_CANCELLED)
+            assemble.assert_not_called()
+            self.assertIsNone(d.payload_facts)
+            m.write_json(inputs / 'build.json', {'files': files})
+            assemble.side_effect = lambda disk, esp: disk.write_bytes(b'disk')
+            with patch.object(boot.metal_image, 'stub_efi', return_value={'size': 4, 'sha256': 'f' * 64}):
+                d.prepare_payload()
+        self.assertEqual(set(assemble.call_args.args[1]), {'efi/boot/bootx64.efi', 'casper/vmlinuz'})
+        self.assertEqual((d.payload_facts['name'], d.payload_facts['sha256']), ('boot.efi', 'f' * 64))
+        self.assertEqual(m.read_json(d.dir / 'linux-build.json'), {'files': files})
+
     def test_session_shutdown_skips_scoring(self):
         d = self.driver
         definition = d.dir / 'definition/docs/metal/boot-path.json'
@@ -180,6 +236,33 @@ class SessionTest(existing.StateTest):
         d.power_off.assert_called_once_with(False)
         score.assert_not_called()
         self.assertFalse((d.dir / 'milestone-verdict.json').exists())
+
+
+class LinuxLiveTest(unittest.TestCase):
+    """metal-linux-live: the release's image only, with the disk drivers kept from loading."""
+    def setUp(self):
+        self.live = existing.load_script('metal-linux-live')
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_an_image_the_release_did_not_sign_for_is_refused_before_extraction(self):
+        iso, sums = self.root / 'live.iso', self.root / 'SHA256SUMS'
+        iso.write_bytes(b'changed')
+        sums.write_text(hashlib.sha256(b'released').hexdigest() + ' *live.iso\n')
+        with patch.object(self.live.subprocess, 'run') as extract, self.assertRaises(ValueError):
+            self.live.prepare(iso, sums, self.root / 'out', iso, 'http://host/live.iso', 'http://host/seed/')
+        extract.assert_not_called()
+        self.assertFalse((self.root / 'out').exists())
+
+    def test_the_menu_keeps_disk_drivers_out_and_takes_no_other_kernel_arguments(self):
+        menu = self.live.menu('http://host:81/live.iso', 'http://host:81/seed/')
+        [line] = [line for line in menu.splitlines() if line.strip().startswith('linux ')]
+        [modules] = re.findall(r' module_blacklist=(\S+) ', line)
+        self.assertLessEqual({'ahci', 'megaraid_sas', 'mpt3sas', 'nvme', 'usb_storage', 'uas'}, set(modules.split(',')))
+        for url in ('http://host/live.iso init=/bin/sh', 'https://host/live.iso', 'http://host/a"b'):
+            with self.assertRaises(ValueError):
+                self.live.menu(url, 'http://host/seed/')
 
 
 class TargetWriterTest(unittest.TestCase):

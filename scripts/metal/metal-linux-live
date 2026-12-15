@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Prepare a stock live Linux for `metal-run boot --payload linux-live` (docs/metal/README.md, "A stock live Linux").
+
+  metal-linux-live ISO SHA256SUMS OUT --stub STUB_EFI --iso-url URL --seed-url URL
+
+Checks the ISO against the release's SHA256SUMS, then copies its signed loader, kernel and initrd out unchanged
+beside one new file, the loader's menu. At boot the distribution's own initrd fetches the ISO from --iso-url
+into RAM. The menu blacklists the disk controller drivers in DISK_MODULES, so Linux has no disk to mount, swap on or write.
+The URLs are site values: OUT belongs outside the checkout. Needs xorriso.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+# The files the ISO's own boot menu uses, by their paths on it. The loaders look for the menu on their own volume.
+STOCK = {
+    '/EFI/boot/bootx64.efi': 'efi/boot/bootx64.efi',
+    '/EFI/boot/grubx64.efi': 'efi/boot/grubx64.efi',
+    '/EFI/boot/mmx64.efi': 'efi/boot/mmx64.efi',
+    '/.disk/info': '.disk/info',
+    '/casper/vmlinuz': 'casper/vmlinuz',
+    '/casper/initrd': 'casper/initrd',
+}
+# Without these modules no SATA, SAS, RAID, NVMe, MMC or USB disk becomes a block device.
+DISK_MODULES = ('ahci', 'libahci', 'ata_piix', 'ata_generic', 'pata_acpi', 'nvme', 'nvme_core', 'megaraid_sas',
+                'mpt3sas', 'aacraid', 'usb_storage', 'uas', 'sdhci', 'mmc_block')
+URL = re.compile(r'http://[A-Za-z0-9.:_/-]+')
+
+
+def sha256(path):
+    with open(path, 'rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+
+def menu(iso_url, seed_url):
+    """The loader's only entry: fetch the ISO into RAM, take the cloud-init seed, log to the console UART."""
+    for url in (iso_url, seed_url):
+        if not URL.fullmatch(url):
+            raise ValueError('the URLs must be plain http')
+    if not seed_url.endswith('/'):
+        raise ValueError('the seed URL must end with /')
+    arguments = ['ip=dhcp', f'iso-url={iso_url}', 'cloud-config-url=/dev/null', f'"ds=nocloud;s={seed_url}"',
+                 'module_blacklist=' + ','.join(DISK_MODULES), 'noresume', 'console=tty0', 'console=ttyS0,115200n8']
+    return ('set timeout=0\nmenuentry "live" {\n'
+            f'    linux /casper/vmlinuz {" ".join(arguments)} ---\n'
+            '    initrd /casper/initrd\n}\n')
+
+
+def prepare(iso, sums, out, stub, iso_url, seed_url):
+    digest = sha256(iso)
+    if f'{digest} *{iso.name}' not in sums.read_text().splitlines():
+        raise ValueError(f'{iso.name} is not the image SHA256SUMS names')
+    out.mkdir(parents=True)
+    esp = out / 'esp'
+    for source, name in STOCK.items():
+        (esp / name).parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['xorriso', '-report_about', 'SORRY', '-osirrox', 'on', '-indev', str(iso),
+                        '-extract', source, str(esp / name)], check=True)
+        (esp / name).chmod(0o644)
+    grub = esp / 'boot/grub/grub.cfg'
+    grub.parent.mkdir(parents=True)
+    grub.write_text(menu(iso_url, seed_url))
+    shutil.copyfile(stub, out / 'stub.efi')
+    files = {str(path.relative_to(out)): {'size': path.stat().st_size, 'sha256': sha256(path)}
+             for path in sorted(out.rglob('*')) if path.is_file()}
+    manifest = {'iso': {'name': iso.name, 'size': iso.stat().st_size, 'sha256': digest}, 'files': files}
+    (out / 'build.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+    return manifest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('iso', type=Path)
+    parser.add_argument('sums', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--stub', type=Path, required=True, help='metal-efi-stub.efi built from efi-stub')
+    parser.add_argument('--iso-url', required=True, help='where the live initrd fetches this ISO')
+    parser.add_argument('--seed-url', required=True, help='a cloud-init NoCloud directory, ending with /')
+    args = parser.parse_args()
+    try:
+        manifest = prepare(args.iso, args.sums, args.out, args.stub, args.iso_url, args.seed_url)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f'metal-linux-live: {error}')
+    print(json.dumps({name: facts['sha256'] for name, facts in manifest['files'].items()}, indent=1))
+
+
+if __name__ == '__main__':
+    main()
