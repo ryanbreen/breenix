@@ -3,6 +3,7 @@
   "provenance": "Capture repeat-move separately with binary mv and the remaining GNU cases with cp. Manual probes inspect the resulting tree or force the cross-device path.",
   "cases": [
     {"id":"aliases","argv":["s/a","s/b","dir"],"fixture":"aliases","env":{"LC_ALL":"C"},"source":"gnu"},
+    {"id":"overlay","argv":["-a","base/etc","site/etc","dir"],"fixture":"overlay","env":{"LC_ALL":"C"},"source":"gnu"},
     {"id":"repeat-copy","argv":["d1/x","d2/x","dir"],"fixture":"repeated","env":{"LC_ALL":"C"},"source":"gnu"},
     {"id":"repeat-move","argv":["d1/x","d2/x","dir"],"fixture":"repeated","env":{"LC_ALL":"C","BU_COPY_MOVE":"1"},"source":"gnu"},
     {"id":"repeat-links","argv":["repeat-links"],"source":"manual"},

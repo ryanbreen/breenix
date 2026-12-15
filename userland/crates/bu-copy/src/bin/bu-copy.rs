@@ -145,6 +145,18 @@ fn aliases() -> io::Result<()> {
     Ok(())
 }
 
+fn overlay() -> io::Result<()> {
+    let mut engine = Engine::new(Options {
+        preserve: Preserve::ALL,
+        ..Options::recursive()
+    });
+    for src in ["base/etc", "site/etc"] {
+        engine.run(Path::new(src), Path::new("dir/etc"), |_| unreachable!())?;
+    }
+    assert_eq!(fs::read("dir/etc/conf")?, b"custom");
+    Ok(())
+}
+
 fn repeated(links: bool) -> io::Result<()> {
     let moving = links || env::var_os("BU_COPY_MOVE").is_some();
     if links {
@@ -308,6 +320,7 @@ fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
         "s/a" => return aliases(),
+        "-a" => return overlay(),
         "d1/x" => return repeated(false),
         "repeat-links" => return repeated(true),
         "archive" => return archive(),

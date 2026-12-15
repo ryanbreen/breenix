@@ -5,3 +5,4 @@ noclobber	Homebrew gcp	cp (GNU coreutils) 9.12
 repeat-copy	Homebrew gcp	cp (GNU coreutils) 9.12
 repeat-move	Homebrew gmv	mv (GNU coreutils) 9.12
 aliases	Homebrew gcp	cp (GNU coreutils) 9.12
+overlay	Homebrew gcp	cp (GNU coreutils) 9.12

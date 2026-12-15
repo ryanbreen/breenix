@@ -90,7 +90,6 @@ impl Engine {
                                 })
                                 .create(&out)?;
                             let created = fs::metadata(&out)?;
-                            self.destinations.insert(entry(&out)?);
                             Some(created.mode() & mode)
                         }
                     };
@@ -114,7 +113,7 @@ impl Engine {
                     } else {
                         fs::metadata(path)?
                     };
-                    self.replace(path, &out, &m, confirm, false)?;
+                    self.replace(path, &out, &m, confirm, false, None)?;
                 }
                 _ => return Err(invalid("cycle or traversal boundary")),
             }
@@ -199,7 +198,6 @@ impl Engine {
             fs::remove_dir_all(&stage)?;
             return Err(e);
         }
-        self.destinations.extend(copier.destinations);
         fs::remove_dir(&stage)?;
         Ok(true)
     }

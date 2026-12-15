@@ -209,7 +209,7 @@ impl Engine {
                 return Ok(Outcome::Done { backup: None });
             }
         }
-        self.replace(src, dst, &meta, confirm, cross)
+        self.replace(src, dst, &meta, confirm, cross, Some(entry(dst)?))
     }
 
     fn replace(
@@ -219,10 +219,10 @@ impl Engine {
         m: &Metadata,
         confirm: &mut Prompt<'_>,
         cross: bool,
+        operand: Option<Entry>,
     ) -> io::Result<Outcome> {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
-        let key = entry(dst)?;
         let old = lookup(dst)?;
         let first = if opts.preserve.links {
             match self.links.get(&id(m)) {
@@ -252,7 +252,10 @@ impl Engine {
             };
             // Check the entry before following a possibly dangling link, and
             // before prompting, backing up or staging a hard-linked payload.
-            if self.destinations.contains(&key) {
+            if operand
+                .as_ref()
+                .is_some_and(|key| self.destinations.contains(key))
+            {
                 return Err(refuse());
             }
             let through = target.is_symlink()
@@ -326,13 +329,15 @@ impl Engine {
         })?;
         // Publication can succeed even if removing the source later fails.
         let out = fs::symlink_metadata(dst)?;
-        if out.is_symlink() && !m.is_symlink() {
-            let referent = fs::metadata(dst)?;
-            if !stream(&referent) {
+        if let Some(key) = operand {
+            let is_stream = if out.is_symlink() && !m.is_symlink() {
+                stream(&fs::metadata(dst)?)
+            } else {
+                stream(&out)
+            };
+            if !is_stream || moving || self.options.recursive {
                 self.destinations.insert(key);
             }
-        } else if !stream(&out) || moving || self.options.recursive {
-            self.destinations.insert(key);
         }
         if remove_source {
             if m.is_dir() {
