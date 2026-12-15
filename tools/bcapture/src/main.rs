@@ -242,25 +242,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         Some(code) => code.to_string(),
         None => format!("signal:{}", status.signal().ok_or("unknown status")?),
     };
-    let mut err = Vec::new();
-    'lines: for line in raw.split_inclusive(|&b| b == b'\n') {
-        for name in [oracle.path(), oracle.name()] {
-            if let Some(rest) = line
-                .strip_prefix(name.as_bytes())
-                .filter(|rest| rest.starts_with(b":"))
-            {
-                err.extend_from_slice(b"{prog}");
-                err.extend_from_slice(rest);
-                continue 'lines;
-            }
-            if let Some(rest) = line.strip_prefix(format!("Try '{name} --help'").as_bytes()) {
-                err.extend_from_slice(b"Try '{prog} --help'");
-                err.extend_from_slice(rest);
-                continue 'lines;
-            }
-        }
-        err.extend_from_slice(line);
-    }
+    let err = bu_case::normalize_stderr(&raw, Path::new(oracle.path()));
     Ok(Goldens { out, err, status })
 }
 

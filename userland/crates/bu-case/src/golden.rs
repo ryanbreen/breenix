@@ -135,3 +135,55 @@ fn lines(diff: &mut String, marker: char, lines: &[&str]) {
         }
     }
 }
+
+pub fn normalize_stderr(bytes: &[u8], binary: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = binary.as_os_str().as_bytes();
+    let name = binary
+        .file_name()
+        .expect("binary has a filename")
+        .as_bytes();
+    let mut normalized = Vec::with_capacity(bytes.len());
+    'lines: for mut line in bytes.split_inclusive(|&b| b == b'\n') {
+        if let Some(rest) = [path, name].into_iter().find_map(|prefix| {
+            line.strip_prefix(prefix)
+                .filter(|rest| rest.starts_with(b":"))
+        }) {
+            normalized.extend_from_slice(b"{prog}");
+            line = rest;
+        }
+        // Only rewrite program slots, never arbitrary quoted file operands.
+        for (before, after) in [
+            ("Try '", " --help'"),
+            (": Try '", " --help'"),
+            (": missing operand after '", "'"),
+        ] {
+            if let Some(rest) = line.strip_prefix(before.as_bytes()) {
+                for program in [path, name] {
+                    if let Some(tail) = rest
+                        .strip_prefix(program)
+                        .filter(|s| s.starts_with(after.as_bytes()))
+                    {
+                        normalized.extend_from_slice(before.as_bytes());
+                        normalized.extend_from_slice(b"{prog}");
+                        normalized.extend_from_slice(tail);
+                        continue 'lines;
+                    }
+                }
+            }
+        }
+        normalized.extend_from_slice(line);
+    }
+    normalized
+}
+
+#[test]
+fn diagnostic_names() {
+    for path in ["/usr/bin/cmp", "/build/cmp"] {
+        let raw = format!("cmp: missing operand after '{path}'\n{path}: Try '{path} --help'\nTry 'cmp --help'\ncmp: 'cmp' is a file\n");
+        assert_eq!(
+            normalize_stderr(raw.as_bytes(), Path::new(path)),
+            b"{prog}: missing operand after '{prog}'\n{prog}: Try '{prog} --help'\nTry '{prog} --help'\n{prog}: 'cmp' is a file\n"
+        );
+    }
+}

@@ -5,7 +5,7 @@ mod golden;
 pub mod json;
 
 pub use fixture::Fixture;
-pub use golden::{first_difference, Goldens, MAX_OUTPUT};
+pub use golden::{first_difference, normalize_stderr, Goldens, MAX_OUTPUT};
 
 use json::Json;
 use std::collections::{BTreeMap, BTreeSet};
