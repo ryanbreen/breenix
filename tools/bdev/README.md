@@ -27,11 +27,14 @@ From a Breenix checkout:
 ```sh
 bdev test yes
 bdev test --changed
+bdev test --changed --base HEAD
 ```
 
 `--changed` uses `git diff --name-only origin/main...HEAD` and includes
-uncommitted paths. Mac-side Cargo metadata maps those paths to suites
-and follows transitive path dependencies. Workspace manifest, lockfile
+uncommitted paths. Use `--base HEAD` to isolate uncommitted edits. The Mac
+uses Cargo metadata for preflight and sends changed paths on stdin to
+`btest run --changed - --json` for selection on the synced tree.
+The driver reports CPU use during sync. Workspace manifest, lockfile
 and bu-sys changes select the full set of available suites. With no selected suites,
 the command exits successfully without connecting. Both forms require a local
 `userland/Cargo.toml`. The explicit form requires a local suite for each requested

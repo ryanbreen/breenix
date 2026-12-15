@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -124,7 +124,7 @@ impl Drop for Connection<'_> {
     }
 }
 
-pub(super) fn changed_paths(checkout: &Path) -> Result<BTreeSet<String>> {
+pub(super) fn changed_paths(checkout: &Path, base: &str) -> Result<BTreeSet<String>> {
     let mut paths = BTreeSet::new();
     for args in [
         &[
@@ -132,7 +132,7 @@ pub(super) fn changed_paths(checkout: &Path) -> Result<BTreeSet<String>> {
             "--name-only",
             "--no-renames",
             "-z",
-            "origin/main...HEAD",
+            &format!("{base}...HEAD"),
             "--",
         ][..],
         &["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
@@ -180,7 +180,18 @@ pub(super) fn select_suites(
 }
 
 pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<ExitCode> {
-    let changed = selectors == ["--changed"];
+    let base = match selectors {
+        [flag] if flag == "--changed" => Some("origin/main"),
+        [flag, opt, base]
+            if flag == "--changed"
+                && opt == "--base"
+                && !base.starts_with('-')
+                && !base.is_empty() =>
+        {
+            Some(base.as_str())
+        }
+        _ => None,
+    };
     let valid_program = |name: &String| {
         name.split('-').all(|part| {
             !part.is_empty()
@@ -189,7 +200,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         })
     };
-    if !changed && (selectors.is_empty() || !selectors.iter().all(valid_program)) {
+    if base.is_none() && (selectors.is_empty() || !selectors.iter().all(valid_program)) {
         return Err(USAGE.into());
     }
 
@@ -215,8 +226,12 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     let state = super::git_state(checkout)?;
     let manifest = SyncManifest::load()?;
     let layout = manifest.layout(checkout)?;
-    let programs = if changed {
-        select_suites(&changed_paths(checkout)?, &layout.roots, &layout.suites)?
+    let paths = base.map(|base| changed_paths(checkout, base)).transpose()?;
+    let programs = if let Some(paths) = &paths {
+        if paths.iter().any(|p| p.contains(['\r', '\n'])) {
+            return Err("changed path cannot be represented on one line".into());
+        }
+        select_suites(paths, &layout.roots, &layout.suites)?
     } else {
         if let Some(program) = selectors
             .iter()
@@ -227,6 +242,9 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         selectors.to_vec()
     };
     if programs.is_empty() {
+        for path in paths.into_iter().flatten() {
+            eprintln!("No matching suite for {path}");
+        }
         println!("No changed btest suites");
         return Ok(ExitCode::SUCCESS);
     }
@@ -249,13 +267,40 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         ssh_program: Path::new(SSH),
         ssh_args: &connection.options,
     };
+    // Breenix exposes total and idle ticks per CPU. Sample across the sync.
+    let ticks = || -> Result<(u64, u64)> {
+        let data = remote.run(&["/bin/cat", "/proc/stat"])?;
+        let mut ticks = (0, 0);
+        for line in std::str::from_utf8(&data)?.lines() {
+            let mut parts = line.split_whitespace();
+            if parts
+                .next()
+                .and_then(|s| s.strip_prefix("cpu"))
+                .is_some_and(|s| s.parse::<usize>().is_ok())
+            {
+                ticks.0 += parts.next().ok_or("missing total ticks")?.parse::<u64>()?;
+                ticks.1 += parts.next().ok_or("missing idle ticks")?.parse::<u64>()?;
+            }
+        }
+        Ok(ticks)
+    };
+    let before = ticks();
     sync(checkout, &remote, true, &manifest, &layout.roots, state)?;
+    match (before, ticks()) {
+        (Ok(before), Ok(after)) if after.0 > before.0 => {
+            let elapsed = after.0 - before.0;
+            let busy = elapsed.saturating_sub(after.1.saturating_sub(before.1));
+            eprintln!("Box CPU during sync: {}% busy", 100 * busy / elapsed);
+        }
+        _ => eprintln!("Box CPU during sync unavailable"),
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let receipt = runs.join(format!("{}-{:09}.json", now.as_secs(), now.subsec_nanos()));
     run_btest(
         &remote,
         config.btest_path.as_deref().unwrap_or("btest"),
         &programs,
+        paths.as_ref(),
         &receipt,
         &mut io::stdout().lock(),
     )
@@ -265,14 +310,30 @@ pub(super) fn run_btest(
     remote: &BoxPaths<'_>,
     runner: &str,
     programs: &[String],
+    paths: Option<&BTreeSet<String>>,
     receipt: &Path,
     output: &mut impl Write,
 ) -> Result<ExitCode> {
     let workspace = format!("BTEST_WORKSPACE={}/userland", remote.source);
     let mut words = vec!["/bin/env", &workspace, runner, "run"];
-    words.extend(programs.iter().map(String::as_str));
+    let stdin = if let Some(paths) = paths {
+        words.extend(["--changed", "-"]);
+        let mut input = tempfile::tempfile()?;
+        for path in paths {
+            writeln!(input, "{path}")?;
+        }
+        input.rewind()?;
+        Stdio::from(input)
+    } else {
+        words.extend(programs.iter().map(String::as_str));
+        Stdio::null()
+    };
     words.push("--json");
-    let mut child = remote.ssh(&words).stdout(Stdio::piped()).spawn()?;
+    let mut child = remote
+        .ssh(&words)
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .spawn()?;
     let stdout = BufReader::new(child.stdout.take().unwrap());
     let report = collect_summary(stdout, output);
     let status = child.wait()?;

@@ -16,6 +16,81 @@
         "unknown"
       ],
       "source": "manual"
+    },
+    {
+      "id": "select-program",
+      "argv": [
+        "select",
+        "--changed",
+        "-",
+        "--metadata",
+        "graph.json"
+      ],
+      "fixture": "graph",
+      "env": {
+        "BTEST_WORKSPACE": "userland"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "select-shared",
+      "argv": [
+        "select",
+        "--changed",
+        "-",
+        "--metadata",
+        "graph.json"
+      ],
+      "fixture": "graph",
+      "env": {
+        "BTEST_WORKSPACE": "userland"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "select-lock",
+      "argv": [
+        "select",
+        "--changed",
+        "-",
+        "--metadata",
+        "graph.json"
+      ],
+      "fixture": "graph",
+      "env": {
+        "BTEST_WORKSPACE": "userland"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "select-workspace",
+      "argv": [
+        "select",
+        "--changed",
+        "-",
+        "--metadata",
+        "graph.json"
+      ],
+      "fixture": "graph",
+      "env": {
+        "BTEST_WORKSPACE": "userland"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "select-unknown",
+      "argv": [
+        "select",
+        "--changed",
+        "-",
+        "--metadata",
+        "graph.json"
+      ],
+      "fixture": "graph",
+      "env": {
+        "BTEST_WORKSPACE": "userland"
+      },
+      "source": "manual"
     }
   ]
 }

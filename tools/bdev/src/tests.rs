@@ -344,7 +344,7 @@ fn changed_paths_select_only_suites_reached_by_the_synced_sources() {
     fs::write(checkout.join("userland/yes/src/helper.rs"), "untracked").unwrap();
     fs::write(checkout.join("libs/format-extra/src/new.rs"), "untracked").unwrap();
 
-    let paths = crate::testing::changed_paths(&checkout).unwrap();
+    let paths = crate::testing::changed_paths(&checkout, "origin/main").unwrap();
     assert_eq!(
         paths.iter().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -461,6 +461,7 @@ fn test_keeps_the_summary_and_returns_the_runner_status() {
         &remote,
         "/remote/home/bin/btest",
         &["yes".into()],
+        None,
         &receipt,
         &mut output,
     )

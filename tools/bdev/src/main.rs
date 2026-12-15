@@ -22,7 +22,7 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE] test <prog>... | test --changed\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE] test <prog>... | test --changed [--base REF]\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
 
 #[derive(Deserialize)]
 struct SyncManifest {
@@ -104,7 +104,7 @@ impl SyncManifest {
                     );
                 }
                 directories.insert(package.id.as_str(), directory);
-                if Path::new(directory).parent() == Some(Path::new("userland"))
+                if Path::new(directory).starts_with("userland")
                     && checkout
                         .join(directory)
                         .join("suite/manifest.json")

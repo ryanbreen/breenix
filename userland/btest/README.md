@@ -1,4 +1,23 @@
-# btest v1
+# btest
+
+`btest run --changed - --json` reads one repository-relative path per line
+from stdin. Replace `-` with a file name to read a list from disk.
+`btest select --changed -` prints the selection without building. For offline
+selection, append `--metadata FILE` with Cargo format 1 metadata from the
+same mirror (manifest paths may also be relative to the repository root).
+`btest run` queries bcargo directly.
+
+The runner follows the resolved path dependencies from each suite to its
+inputs. A shared crate can also have its own suite. Changes to the workspace
+manifest, lockfile or bu-sys select the full suite set. The selection and
+paths without a matching suite appear on stderr before the build and in the summary as
+`selection` and `unknown`. Paths need not still exist.
+
+After a complete pass, `/var/lib/btest/passed/<package>.json` stores the
+input digest and binary SHA-256. The input SHA-256 covers the toolchain ID,
+workspace manifest and lockfile, plus sorted paths and bytes under the
+package and its transitive dependencies, including suite data. Matching
+inputs yield `already-passed` and omit that package from the build.
 
 `btest run yes` builds the named package with the CURRENT toolchain and runs
 its suite. Pass several package names to build them in one offline, frozen
@@ -19,6 +38,9 @@ name. The report file contains the summary with its full case results.
 
 ## Provision the box once
 
+For an existing v1 setup, create and chown just the `passed` directory
+using the mode and owner below, then refresh both bootstrap executables.
+
 Run these commands as the developer account in a shell. For SSH without a
 shell, upload them as a script and invoke it with `/bin/sh`. The developer's
 home must already deny traversal to other accounts, as verified below.
@@ -26,7 +48,8 @@ home must already deny traversal to other accounts, as verified below.
 ```sh
 sudo -n /usr/sbin/useradd -d /var/lib/btest btest
 sudo -n /bin/mkdir -p -m 0755 /var/lib/btest /var/lib/btest/stage
-sudo -n /bin/mkdir -m 0700 /var/lib/btest/runs /var/lib/btest/work
+sudo -n /bin/mkdir -m 0700 /var/lib/btest/runs /var/lib/btest/work /var/lib/btest/passed
+sudo -n /bin/chown "$(id -u):$(id -g)" /var/lib/btest/passed
 sudo -n /bin/touch /var/lib/btest/run.lock
 sudo -n /bin/chmod 0600 /var/lib/btest/run.lock
 sudo -n /bin/chown "$(id -u):$(id -g)" /var/lib/btest/runs /var/lib/btest/stage /var/lib/btest/run.lock
@@ -66,7 +89,7 @@ use it directly and skip the fallback launcher.
 cd "$HOME/src/breenix/userland"
 mkdir -p "$HOME/bin"
 cp btest/bootstrap/bcargo "$HOME/bin/bcargo"
-"$HOME/bin/bcargo" build --release --offline --frozen -p btest \
+/bin/nice -n 10 "$HOME/bin/bcargo" build --release --offline --frozen -p btest \
     --target-dir "$HOME/.cache/btest/target"
 toolchain=$(cat /opt/breenix/rust/CURRENT)
 cp "$HOME/.cache/btest/target/${toolchain%%-*}-breenix/release/btest" "$HOME/bin/.btest-new"
