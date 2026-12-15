@@ -1,0 +1,5 @@
+{"entries":[
+  {"path":"src","kind":"file","text":"new","mtime":1700000000},
+  {"path":"dst","kind":"file","text":"old","mtime":1700000001},
+  {"path":"dst.~3~","kind":"file","text":"prior"}
+]}

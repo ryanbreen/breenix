@@ -1,0 +1,16 @@
+{
+  "format": 1, "program": "bu-copy", "binary": "bu-copy",
+  "provenance": "For bcapture temporarily set binary to cp. Manual probes inspect the resulting tree or force the cross-device path.",
+  "cases": [
+    {"id":"numbered","argv":["-vb","src","dst"],"env":{"VERSION_CONTROL":"t","LC_ALL":"C"},"fixture":"pair","source":"gnu"},
+    {"id":"suffix","argv":["-v","--backup=never","src","dst"],"env":{"SIMPLE_BACKUP_SUFFIX":".saved","LC_ALL":"C"},"fixture":"pair","source":"gnu"},
+    {"id":"update","argv":["-vu","src","dst"],"fixture":"pair","source":"gnu"},
+    {"id":"noclobber","argv":["-vn","src","dst"],"fixture":"pair","source":"gnu"},
+    {"id":"archive","argv":["archive"],"source":"manual"},
+    {"id":"follow","argv":["follow"],"source":"manual"},
+    {"id":"sparse","argv":["sparse"],"source":"manual"},
+    {"id":"move","argv":["move"],"source":"manual"},
+    {"id":"rollback","argv":["rollback"],"source":"manual"},
+    {"id":"overwrite","argv":["overwrite"],"source":"manual"}
+  ]
+}
