@@ -100,7 +100,8 @@ fn shell(text: &str, style: Style) -> String {
         return text.to_owned();
     }
     let ansi = style == Style::ShellEscape && controls;
-    if !ansi && text.contains('\'') && !text.contains(['"', '$', '\x60', '\\']) {
+    let punctuation = |c: char| "!\"#$&()*;<=>?[\\^`{|}~".contains(c);
+    if !ansi && text.contains('\'') && !text.contains(punctuation) {
         return format!("\"{text}\"");
     }
     // Alternate single-quoted text and ANSI-C strings. Adjacent control
@@ -129,4 +130,18 @@ fn shell(text: &str, style: Style) -> String {
     }
     out.push('\'');
     out
+}
+
+#[test]
+fn apostrophe_with_shell_punctuation_uses_single_quotes() {
+    for style in [Style::Shell, Style::ShellAlways, Style::ShellEscape] {
+        for (name, expected) in [
+            ("Don't Panic!.mp3", r"'Don'\''t Panic!.mp3'"),
+            ("What's New?.txt", r"'What'\''s New?.txt'"),
+            ("it's (1).txt", r"'it'\''s (1).txt'"),
+            ("it's fine", "\"it's fine\""),
+        ] {
+            assert_eq!(style.quote(name), expected, "{style:?} {name}");
+        }
+    }
 }
