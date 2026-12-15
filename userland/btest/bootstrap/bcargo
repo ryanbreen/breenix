@@ -66,10 +66,13 @@ flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \
     "--remap-path-prefix=${source%/*}=/breenix-src")
 if [ "$1" = build ] && [ -f "$source/btest/bootstrap/workspace.sh" ]; then
-    work="$cache/tmp/workspace-$$"
+    # Keep the path in rustflags stable for Cargo's warm cache. btest holds
+    # its run lock and mkdir refuses a concurrent standalone build.
+    work="$cache/tmp/workspace"
     /bin/mkdir -m 700 "$work"
     trap '/bin/rm -rf "$work"' EXIT
     /bin/sh "$source/btest/bootstrap/workspace.sh" "$source" "$work"
+    flags="$flags$(printf '%s\037' "--remap-path-prefix=$work=/breenix-src")"
     set -- "$@" --manifest-path "$work/Cargo.toml"
 fi
 if [ "$1" != metadata ]; then
