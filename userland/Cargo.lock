@@ -52,6 +52,13 @@ name = "bu-case"
 version = "0.1.0"
 
 [[package]]
+name = "bu-collate"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
+
+[[package]]
 name = "bu-color"
 version = "0.1.0"
 
@@ -73,6 +80,13 @@ dependencies = [
 [[package]]
 name = "bu-fmt"
 version = "0.1.0"
+
+[[package]]
+name = "bu-human"
+version = "0.1.0"
+dependencies = [
+ "bu-fmt",
+]
 
 [[package]]
 name = "bu-io"

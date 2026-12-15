@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "program": "bu-collate",
+  "binary": "bu-collate",
+  "provenance": "Run bcapture on a copy with binary set to sort.",
+  "cases": [
+    {
+      "id": "version",
+      "argv": [
+        "-s",
+        "-V"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "human",
+      "argv": [
+        "-s",
+        "-h"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "general",
+      "argv": [
+        "-s",
+        "-g"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "months",
+      "argv": [
+        "-s",
+        "-M"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    }
+  ]
+}

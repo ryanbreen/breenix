@@ -1,0 +1,258 @@
+{
+  "format": 1,
+  "program": "bu-human",
+  "binary": "bu-human",
+  "provenance": "Run bcapture on a copy with binary set to du.",
+  "cases": [
+    {
+      "id": "binary",
+      "argv": [
+        "--apparent-size",
+        "-h",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {
+        "DU_BLOCK_SIZE": "2K"
+      }
+    },
+    {
+      "id": "si",
+      "argv": [
+        "--apparent-size",
+        "--si",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "quoted",
+      "argv": [
+        "--apparent-size",
+        "--block-size='1",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "iec",
+      "argv": [
+        "--apparent-size",
+        "--block-size=KiB",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "metric",
+      "argv": [
+        "--apparent-size",
+        "--block-size=KB",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "units",
+      "argv": [
+        "--apparent-size",
+        "--block-size=2kB",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "command",
+      "argv": [
+        "--apparent-size",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {
+        "DU_BLOCK_SIZE": "K",
+        "DF_BLOCK_SIZE": "1",
+        "BLOCK_SIZE": "2K",
+        "BLOCKSIZE": "3K"
+      }
+    },
+    {
+      "id": "shared",
+      "argv": [
+        "--apparent-size",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {
+        "BLOCK_SIZE": "2K",
+        "BLOCKSIZE": "3K"
+      }
+    },
+    {
+      "id": "legacy",
+      "argv": [
+        "--apparent-size",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {
+        "BLOCKSIZE": "3K",
+        "POSIXLY_CORRECT": ""
+      }
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "--apparent-size",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {
+        "POSIXLY_CORRECT": "1"
+      }
+    },
+    {
+      "id": "default",
+      "argv": [
+        "--apparent-size",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "invalid-env",
+      "argv": [
+        "--apparent-size",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {
+        "DU_BLOCK_SIZE": "wrong",
+        "BLOCK_SIZE": "7K"
+      }
+    },
+    {
+      "id": "octal",
+      "argv": [
+        "--apparent-size",
+        "--block-size=010",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "hex",
+      "argv": [
+        "--apparent-size",
+        "--block-size=0x400",
+        "small",
+        "edge",
+        "large"
+      ],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-m",
+      "argv": ["--apparent-size", "--block-size=m", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-g",
+      "argv": ["--apparent-size", "--block-size=g", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-t",
+      "argv": ["--apparent-size", "--block-size=t", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "count-m",
+      "argv": ["--apparent-size", "--block-size=1m", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "count-g",
+      "argv": ["--apparent-size", "--block-size=1g", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-metric",
+      "argv": ["--apparent-size", "--block-size=mB", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-iec",
+      "argv": ["--apparent-size", "--block-size=miB", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "rules",
+      "argv": [
+        "rules"
+      ],
+      "source": "manual"
+    }
+  ]
+}
