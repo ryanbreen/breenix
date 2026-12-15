@@ -168,3 +168,28 @@ fn sandbox_writes_and_denials() {
     assert!(!result.status.success() && !dir.join("golden/fork.status").exists());
     assert_eq!(status, b"0\n");
 }
+
+#[test]
+fn homebrew_wrappers_cannot_run_host_wc() {
+    let tmp = tempdir().unwrap();
+    for name in ["env", "nice", "nohup"] {
+        fs::write(
+            tmp.path().join("manifest.json"),
+            format!(
+                r#"{{"format":1,"program":"{name}","binary":"{name}","cases":[
+            {{"id":"count","source":"gnu","argv":["wc","-c"]}}]}}"#
+            ),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_bcapture"))
+            .arg(tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            !result.status.success()
+                && String::from_utf8_lossy(&result.stderr).contains("--debian"),
+            "{name}"
+        );
+        assert!(!tmp.path().join("golden/count.out").exists());
+    }
+}

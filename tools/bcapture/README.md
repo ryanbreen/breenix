@@ -9,8 +9,9 @@ The default oracle uses the g-prefixed binary from Homebrew coreutils,
 findutils, grep, gnu-sed, gawk or diffutils. Install the formula for the
 suite's binary. The Mac sandbox permits writes to the fresh fixture
 directory, a private `TMPDIR` and `/dev/null`. It denies forks and
-network access. Use only trusted cases
-with relative fixture operands. Avoid destructive commands and cases
+network access and allows execution only of the selected oracle.
+Use trusted cases with relative fixture operands. Avoid destructive
+commands. Use `--debian` for env, nice, nohup, xargs and find actions
 that invoke other programs.
 
 For Linux behavior use `bcapture --debian userland/<program>/suite`.

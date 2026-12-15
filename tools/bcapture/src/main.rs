@@ -24,8 +24,8 @@ impl Oracle {
             let name = if name == "awk" { "gawk" } else { name };
             return Ok(Self::Debian(format!("/usr/bin/{name}")));
         }
-        if name == "xargs" {
-            return Err("xargs requires subprocesses, use --debian".into());
+        if matches!(name, "xargs" | "env" | "nice" | "nohup") {
+            return Err(format!("{name} can launch host commands, use --debian").into());
         }
         let formula = match name {
             "find" | "locate" | "updatedb" => "findutils",
@@ -92,6 +92,8 @@ impl Oracle {
                 let tmp = scratch.with_file_name("tmp");
                 cmd.env("TMPDIR", &tmp)
                     .arg("-D")
+                    .arg(format!("ORACLE={}", path.canonicalize()?.display()))
+                    .arg("-D")
                     .arg(format!("TMP={}", tmp.display()))
                     .arg("-D")
                     .arg(format!("ROOT={}", scratch.display()))
@@ -99,7 +101,8 @@ impl Oracle {
                     .arg(
                         r#"(version 1)
                         (allow default)
-                        (deny network* process-fork file-write*)
+                        (deny network* process-fork process-exec file-write*)
+                        (allow process-exec (literal (param "ORACLE")))
                         (allow file-write* (subpath (param "ROOT"))
                             (subpath (param "TMP")) (literal "/dev/null"))"#,
                     )
