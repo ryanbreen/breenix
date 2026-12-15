@@ -753,6 +753,7 @@ class FlashPathTest(unittest.TestCase):
                     self.assertTrue(all(words[:2] == ('--mode', '0755') for words in runtime), runtime)
                     self.assertEqual(build[:2], ('env', f'BREENIX_E6_DEVBOX={remote}'))
                     self.assertIn(f'BREENIX_DEV_BASE={tools}', build)
+                    self.assertEqual('BREENIX_REPLACE_USR=1' in build, replace_usr)
                     for name in ('btest', 'btest.sha256'):
                         self.assertIn((str(Path(root) / name), f'builder{tools}/{name}'), pushed)
 

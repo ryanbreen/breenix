@@ -196,7 +196,9 @@ def release(version, image, *, dev_base=False):
     with tempfile.TemporaryDirectory() as scratch:
         selection = Path(scratch) / 'rust-current'
         selection.write_text(toolchain_id + '\n')
-        entries = [(SELECTION, selection, '0644')]
+        # The /usr installer reserves rust-current for the selected root.
+        replace_usr = dev_base and os.environ.get('BREENIX_REPLACE_USR') == '1'
+        entries = [] if replace_usr else [(SELECTION, selection, '0644')]
         entries += [(name, directory / Path(name).name, facts['mode']) for name, facts in sorted(runtime.items())]
         directories = ['/lib', '/usr/lib', '/usr/lib/breenix']
         scripts = []
@@ -217,7 +219,8 @@ def release(version, image, *, dev_base=False):
         if dev_base:
             subprocess.run([sys.executable, ROOT / 'scripts/check-layout.py', image, '--dev-base'],
                            check=True, stdout=sys.stderr)
-    return toolchain_id
+    # metal-build records stdout as the selection published by this image.
+    return '' if replace_usr else toolchain_id
 
 
 def input_path(variable, default):
