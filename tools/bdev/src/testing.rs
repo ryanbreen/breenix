@@ -1,4 +1,4 @@
-use super::{checked, git, sync, validate_path, BoxPaths, SyncManifest, SSH, USAGE};
+use super::{checked, git, sync, validate_box, validate_path, BoxPaths, SyncManifest, SSH, USAGE};
 use bsync::tree::Excludes;
 use bsync::Result;
 use serde::Deserialize;
@@ -18,7 +18,69 @@ struct Config {
     jump: Option<String>,
     ssh_config: Option<PathBuf>,
     source: String,
+    cache: Option<String>,
     btest_path: Option<String>,
+}
+
+impl Config {
+    fn load(path: &Path) -> Result<Self> {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let config: Self = serde_json::from_slice(&bytes)?;
+        if !identifier(&config.host) || config.jump.as_deref().is_some_and(|jump| !identifier(jump))
+        {
+            return Err("host and jump must be SSH aliases".into());
+        }
+        validate_path(&config.source)?;
+        if let Some(path) = &config.btest_path {
+            validate_path(path).map_err(|error| format!("btest_path: {error}"))?;
+        }
+        Ok(config)
+    }
+}
+
+fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").ok_or("HOME is unset")?))
+}
+
+/// The configuration `--host ALIAS` names.
+pub(super) fn host_config(alias: &str) -> Result<PathBuf> {
+    if !identifier(alias) {
+        return Err("--host without --source takes the name of a host configuration".into());
+    }
+    Ok(home()?.join(format!(".config/breenix-devbox/{alias}.json")))
+}
+
+fn lock_workspace(cache: &Path) -> Result<fs::File> {
+    fs::create_dir_all(cache)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(cache.join("workspace.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Run a sync or build on a configured host over one SSH ControlMaster.
+pub(super) fn with_host(
+    config_path: &Path,
+    action: impl FnOnce(&BoxPaths<'_>) -> Result<ExitCode>,
+) -> Result<ExitCode> {
+    let config = Config::load(config_path)?;
+    let cache = config
+        .cache
+        .as_deref()
+        .ok_or_else(|| format!("{}: cache is not set", config_path.display()))?;
+    validate_box(&config.source, cache)?;
+    let _lock = lock_workspace(&home()?.join("Library/Caches/breenix-devbox"))?;
+    let (connection, peer) = Connection::open(&config)?;
+    action(&BoxPaths {
+        host: &peer,
+        source: &config.source,
+        cache,
+        ssh_program: Path::new(SSH),
+        ssh_args: &connection.options,
+    })
 }
 
 fn identifier(value: &str) -> bool {
@@ -204,19 +266,10 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         return Err(USAGE.into());
     }
 
-    let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is unset")?);
+    let home = home()?;
     let default_config = home.join(".config/breenix-devbox/bdev.json");
     let config_path = config_path.unwrap_or(&default_config);
-    let bytes =
-        fs::read(config_path).map_err(|error| format!("{}: {error}", config_path.display()))?;
-    let config: Config = serde_json::from_slice(&bytes)?;
-    if !identifier(&config.host) || config.jump.as_deref().is_some_and(|jump| !identifier(jump)) {
-        return Err("host and jump must be SSH aliases".into());
-    }
-    validate_path(&config.source)?;
-    if let Some(path) = &config.btest_path {
-        validate_path(path).map_err(|error| format!("btest_path: {error}"))?;
-    }
+    let config = Config::load(config_path)?;
 
     let checkout = String::from_utf8(git(Path::new("."), &["rev-parse", "--show-toplevel"])?)?;
     let checkout = Path::new(checkout.trim_end_matches('\n'));
@@ -253,12 +306,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     let cache = home.join("Library/Caches/breenix-devbox");
     let runs = cache.join("runs");
     fs::create_dir_all(&runs)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(cache.join("workspace.lock"))?;
-    lock.lock()?;
+    let _lock = lock_workspace(&cache)?;
     let (connection, peer) = Connection::open(&config)?;
     let remote = BoxPaths {
         host: &peer,

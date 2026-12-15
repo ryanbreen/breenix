@@ -167,6 +167,23 @@ for invalid in missing unknown; do
     [ ! -e "$fixture/qemu-args" ] && [ ! -e "$fixture/vigil-args" ] && \
         [ ! -e "$fixture/run/mode" ] && [ ! -d "$fixture/run/boot.lock" ] || fail "$invalid mode reached launch setup"
 done
+# A kept run names its memory and port; the defaults stay as they were.
+touch "$fixture/run/.breenix-vm-keep"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot'
+grep -qx 4096 "$fixture/qemu-args" && grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" "$fixture/qemu-args" \
+    && [ "$(cat "$fixture/run/ssh-port")" = "$port" ] || fail 'memory or SSH port was not passed to QEMU'
+python3 - "$fixture/run" <<'PY'
+import json, sys
+receipt = json.load(open(sys.argv[1] + '/verified-build.json'))
+assert receipt['evidenceEligible'] is False, receipt
+PY
+if "$fixture/scripts/vm-persistent.sh" qemu stop --run-dir "$fixture/run" 2>/dev/null; then fail 'stop deleted a kept run'; fi
+"$fixture/scripts/vm-persistent.sh" qemu stop --run-dir "$fixture/run" --keep || fail 'kept run did not stop'
+[ -f "$fixture/run/home.img" ] || fail 'stop lost the kept disks'
+rm "$fixture/run/.breenix-vm-keep"
+boot_fixture --mode console || fail 'default boot failed'
+grep -qx 512 "$fixture/qemu-args" || fail 'default memory changed'
 echo 'vm-persistent boot mode checks passed'
 
 boot_fixture --mode console || fail 'RAW boot failed'

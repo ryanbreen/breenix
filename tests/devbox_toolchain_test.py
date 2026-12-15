@@ -15,13 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/devbox'))
 import toolchain
 
 
-TOOL_RLIB = 'lib/rustlib/x86_64-breenix/lib/libstd.rlib'
-HOSTED_RLIB = 'lib/rustlib/x86_64-breenix-hosted/lib/libstd.rlib'
 DRIVER = 'librustc_driver-fixture.so'
 
 
 class ToolchainStageTest(unittest.TestCase):
+    arch = 'x86_64'
+
     def setUp(self):
+        self.tool_rlib = f'lib/rustlib/{self.arch}-breenix/lib/libstd.rlib'
+        hosted_rlib = f'lib/rustlib/{self.arch}-breenix-hosted/lib/libstd.rlib'
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -33,27 +35,34 @@ class ToolchainStageTest(unittest.TestCase):
         self.put(self.inputs['cargo'], b'cargo')
         compiler = {
             'fork_commit': 'a' * 40,
+            'compiler_tree': 'b' * 40,
+            'llvm_commit': 'c' * 40,
             'mac_rustc_sha256': '1' * 64,
             'hosted_rustc_sha256': self.put(self.inputs['artifacts'] / 'rustc', b'rustc'),
             'hosted_driver_sha256': self.put(self.inputs['artifacts'] / DRIVER, b'driver'),
             'hosted_link': {'driver': DRIVER},
             # The legacy capture stays in K5 for the compiler's link replay.
             'sysroot': {'files_sha256': {
-                TOOL_RLIB: hashlib.sha256(b'legacy tool std').hexdigest(),
-                HOSTED_RLIB: hashlib.sha256(b'hosted std').hexdigest(),
+                self.tool_rlib: hashlib.sha256(b'legacy tool std').hexdigest(),
+                hosted_rlib: hashlib.sha256(b'hosted std').hexdigest(),
             }},
         }
-        self.record(self.records / 'k5/x86_64.json', compiler)
-        self.record(self.records / 'k6/x86_64.json', {
+        self.record(self.records / f'k5/{self.arch}.json', compiler)
+        self.record(self.records / f'k6/{self.arch}.json', {
             'rustc_sha256': compiler['mac_rustc_sha256'],
             'rustc_commit': compiler['fork_commit'],
             'inputs': {f'lib/tools/{name}': {'sha256': hashlib.sha256(b'legacy').hexdigest()}
                        for name in ('linker.ld', 'libc.a')},
         })
-        self.record(self.records / 'k7/x86_64.json', {
-            'fork_commit': compiler['fork_commit'],
-            'k5_compiler_digests': {key: compiler[key] for key in (
-                'mac_rustc_sha256', 'hosted_rustc_sha256', 'hosted_driver_sha256')},
+        digests = {key: compiler[key] for key in (
+            'mac_rustc_sha256', 'hosted_rustc_sha256', 'hosted_driver_sha256')}
+        # ARM64's Cargo was built before the guest compiler was optimized at the same revision.
+        built_with = ({'k5_compiler_digests': digests} if self.arch == 'x86_64' else
+                      {'k5_compiler_digests': {**digests, 'hosted_rustc_sha256': '2' * 64},
+                       'staging_k5_compiler_digests': digests})
+        self.record(self.records / f'k7/{self.arch}.json', {
+            **{key: compiler[key] for key in ('fork_commit', 'compiler_tree', 'llvm_commit')},
+            **built_with,
             'fixture_sha256': {},
             'cargo_sha256': hashlib.sha256(b'cargo').hexdigest(),
         })
@@ -63,13 +72,13 @@ class ToolchainStageTest(unittest.TestCase):
                         for name in ('ld-breenix.so', 'libc.so')}
         self.record(self.inputs['kd'] / 'build.json', self.runtime)
         # The E6 tool target capture pins the tool rlibs, link inputs, targets, bld and runtime.
-        files = {f'sysroot/{TOOL_RLIB}': self.put(self.inputs['sysroot'] / TOOL_RLIB, b'tool std')}
+        files = {f'sysroot/{self.tool_rlib}': self.put(self.inputs['sysroot'] / self.tool_rlib, b'tool std')}
         files.update({f'lib/tools/{name}': self.put(self.inputs['fixture'] / 'lib/tools' / name, name.encode())
                       for name in ('linker.ld', 'libc.a')})
-        self.record(self.records / 'e6/x86_64.json', {
+        self.record(self.records / f'e6/{self.arch}.json', {
             'files_sha256': files,
             'targets': {f'targets/{name}.json': self.put(self.inputs['targets'] / f'{name}.json', name.encode())
-                        for name in ('x86_64-breenix', 'x86_64-breenix-hosted')},
+                        for name in (f'{self.arch}-breenix', f'{self.arch}-breenix-hosted')},
             'bld': bld_digest,
             'runtime': self.runtime,
         })
@@ -84,10 +93,10 @@ class ToolchainStageTest(unittest.TestCase):
         self.put(path, json.dumps(record).encode())
 
     def stage(self):
-        # The ELF dependency audit takes real x86-64 ELF files and the host LLVM
+        # The ELF dependency audit takes real ELF files and the host LLVM
         # reader. Keep the real repository pin checks for these fixtures.
         with patch.object(toolchain, 'verify_hosted_elf'):
-            return toolchain.stage(self.out, self.records, **self.inputs)
+            return toolchain.stage(self.arch, self.out, self.records, **self.inputs)
 
     def current(self, candidate, runtime):
         digests = ''.join(f'{digest}  /lib/{name}\n' for name, digest in runtime.items())
@@ -97,8 +106,8 @@ class ToolchainStageTest(unittest.TestCase):
         )
 
     def test_digest_refusal_leaves_no_candidate(self):
-        for path in (self.inputs['artifacts'] / DRIVER, self.inputs['sysroot'] / TOOL_RLIB,
-                     self.inputs['cargo'], self.inputs['targets'] / 'x86_64-breenix.json',
+        for path in (self.inputs['artifacts'] / DRIVER, self.inputs['sysroot'] / self.tool_rlib,
+                     self.inputs['cargo'], self.inputs['targets'] / f'{self.arch}-breenix.json',
                      self.inputs['fixture'] / 'lib/tools/libc.a', self.inputs['bld'] / 'bld',
                      self.inputs['kd'] / 'ld-breenix.so', self.inputs['kd'] / 'libc.so'):
             with self.subTest(path=path.name):
@@ -106,7 +115,7 @@ class ToolchainStageTest(unittest.TestCase):
                 path.write_bytes(b'tampered')
                 with self.assertRaisesRegex(ValueError, 'SHA-256'):
                     self.stage()
-                self.assertFalse(list(self.out.glob('x86_64-*')))
+                self.assertFalse(list(self.out.glob(f'{self.arch}-*')))
                 self.assertFalse((self.out.parent / 'runtime').exists())
                 path.write_bytes(original)
 
@@ -124,7 +133,7 @@ class ToolchainStageTest(unittest.TestCase):
                 try:
                     with self.assertRaisesRegex(ValueError, f'SHA-256.*{re.escape(name)}'):
                         self.stage()
-                    self.assertEqual(list(self.out.glob('x86_64-*')), [])
+                    self.assertEqual(list(self.out.glob(f'{self.arch}-*')), [])
                     self.assertFalse((self.out.parent / 'runtime').exists())
                 finally:
                     source.write_bytes(original)
@@ -136,10 +145,10 @@ class ToolchainStageTest(unittest.TestCase):
         manifest = json.loads((version / 'MANIFEST.json').read_text())
         expected = {
             'bin/rustc', 'bin/cargo', 'bin/bld', f'lib/{DRIVER}',
-            'lib/libc.a', 'lib/linker.ld', f'sysroot/{TOOL_RLIB}',
-            'targets/x86_64-breenix.json', 'targets/x86_64-breenix-hosted.json',
+            'lib/libc.a', 'lib/linker.ld', f'sysroot/{self.tool_rlib}',
+            f'targets/{self.arch}-breenix.json', f'targets/{self.arch}-breenix-hosted.json',
         }
-        self.assertRegex(toolchain_id, r'^x86_64-aaaaaaaa-[0-9a-f]{8}$')
+        self.assertRegex(toolchain_id, rf'^{self.arch}-aaaaaaaa-[0-9a-f]{{8}}$')
         self.assertEqual(manifest['id'], toolchain_id)
         self.assertEqual(manifest['fork_commit'], 'a' * 40)
         self.assertEqual(set(manifest['files']), expected)
@@ -200,8 +209,8 @@ class ToolchainStageTest(unittest.TestCase):
         previous = self.stage()
         previous_runtime = self.runtime.copy()
         self.runtime['libc.so'] = self.put(self.inputs['kd'] / 'libc.so', b'next libc')
-        e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
-        self.record(self.records / 'e6/x86_64.json', {**e6, 'runtime': self.runtime})
+        e6 = json.loads((self.records / f'e6/{self.arch}.json').read_text())
+        self.record(self.records / f'e6/{self.arch}.json', {**e6, 'runtime': self.runtime})
         candidate = self.stage()
         self.assertNotEqual(previous, candidate)
         for version, runtime in ((previous, previous_runtime), (candidate, self.runtime)):
@@ -215,8 +224,8 @@ class ToolchainStageTest(unittest.TestCase):
         self.runtime = {name: self.put(self.inputs['kd'] / name, b'\x7fELF ' + name.encode())
                         for name in ('ld-breenix.so', 'libc.so')}
         self.record(self.inputs['kd'] / 'build.json', self.runtime)
-        e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
-        self.record(self.records / 'e6/x86_64.json', {**e6, 'runtime': self.runtime})
+        e6 = json.loads((self.records / f'e6/{self.arch}.json').read_text())
+        self.record(self.records / f'e6/{self.arch}.json', {**e6, 'runtime': self.runtime})
         toolchain_id = self.stage()
         mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
         tree = self.root / 'tree'
@@ -248,12 +257,12 @@ class ToolchainStageTest(unittest.TestCase):
 
         # A retained version staged from other pins (a pre-E6 tool target) is not this
         # commit's E6 toolchain, though its own manifest and runtime agree.
-        e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
+        e6 = json.loads((self.records / f'e6/{self.arch}.json').read_text())
         legacy_libc = self.put(self.inputs['fixture'] / 'lib/tools/libc.a', b'legacy libc.a')
-        self.record(self.records / 'e6/x86_64.json', {
+        self.record(self.records / f'e6/{self.arch}.json', {
             **e6, 'files_sha256': {**e6['files_sha256'], 'lib/tools/libc.a': legacy_libc}})
         legacy_id = self.stage()
-        self.record(self.records / 'e6/x86_64.json', e6)
+        self.record(self.records / f'e6/{self.arch}.json', e6)
         self.put(self.inputs['fixture'] / 'lib/tools/libc.a', b'libc.a')
         with self.assertRaisesRegex(ValueError, "not this commit's E6 toolchain"):
             release(self.out / legacy_id)
@@ -267,6 +276,18 @@ class ToolchainStageTest(unittest.TestCase):
         build = (Path(toolchain.__file__).resolve().parents[1] / 'metal/metal-build').read_text()
         self.assertIn("os.environ.get('BREENIX_E6_DEVBOX')", build)
         self.assertIn("devbox/toolchain.py'), 'release', '--version'", build)
+
+
+class Arm64ToolchainStageTest(ToolchainStageTest):
+    arch = 'aarch64'
+
+    def test_a_compiler_cargo_was_not_staged_with_is_refused(self):
+        path = self.records / 'k7/aarch64.json'
+        k7 = json.loads(path.read_text())
+        k7['staging_k5_compiler_digests']['hosted_driver_sha256'] = '3' * 64
+        self.record(path, k7)
+        with self.assertRaisesRegex(ValueError, 'must match the K5 build record'):
+            self.stage()
 
 
 if __name__ == '__main__':

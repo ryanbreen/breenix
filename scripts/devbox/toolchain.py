@@ -14,13 +14,13 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, require_e2fsprogs,
-                             rustc_fixture_entries, sha256, stage_files, tool_target_link_inputs,
+from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, require_compiler_identities,
+                             require_e2fsprogs, rustc_fixture_entries, sha256, stage_files, tool_target_link_inputs,
                              verify_hosted_elf)
 from userspace_generation import require_legacy
 
-ARCH = 'x86_64'
-TOOLCHAIN_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
+ARCHES = ('x86_64', 'aarch64')
+TOOLCHAIN_ID = re.compile(r'(x86_64|aarch64)-[0-9a-f]{8}-[0-9a-f]{8}')
 RECORDS = ROOT / 'toolchain/rust-host'
 
 
@@ -32,12 +32,19 @@ def manifest_bytes(record):
     return (json.dumps(record, indent=2, sort_keys=True) + '\n').encode()
 
 
-def manifest_id(record):
+def toolchain_arch(toolchain_id):
+    match = TOOLCHAIN_ID.fullmatch(toolchain_id)
+    if not match:
+        raise ValueError('invalid toolchain id')
+    return match[1]
+
+
+def manifest_id(arch, record):
     commit = record['fork_commit']
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('invalid K5 fork commit')
     digest = hashlib.sha256(manifest_bytes(record)).hexdigest()
-    return f'{ARCH}-{commit[:8]}-{digest[:8]}'
+    return f'{arch}-{commit[:8]}-{digest[:8]}'
 
 
 def copy_pinned(root, name, source, mode, digest):
@@ -71,20 +78,16 @@ def verify_retained_runtime(directory, files):
             raise ValueError(f'staged runtime differs: {path}')
 
 
-def stage(out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd):
+def stage(arch, out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd):
     require_legacy(out, records, artifacts, sysroot, targets, fixture, cargo, bld, kd)
-    k5, k6, k7 = (read_json(records / name / f'{ARCH}.json')
+    k5, k6, k7 = (read_json(records / name / f'{arch}.json')
                   for name in ('k5', 'k6', 'k7'))
-    if (k7['fork_commit'] != k5['fork_commit']
-            or any(k5[name] != digest for name, digest in k7['k5_compiler_digests'].items())
-            or (k6['rustc_sha256'], k6['rustc_commit']) !=
-            (k5['mac_rustc_sha256'], k5['fork_commit'])):
-        raise ValueError('K6 and K7 compiler identities differ from K5')
+    require_compiler_identities(k5, k6, k7, arch)
     # The tool target, its link inputs, bld and the runtime are the E6 capture
-    # (scripts/rust-host/e6_toolchain.py, toolchain/rust-host/e6/x86_64.json).
+    # (scripts/rust-host/e6_toolchain.py, toolchain/rust-host/e6/<arch>.json).
     # The compiler, its driver and Cargo keep their K5 and K7 pins.
-    e6 = read_json(records / 'e6' / f'{ARCH}.json')
-    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5, e6))
+    e6 = read_json(records / 'e6' / f'{arch}.json')
+    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5, e6, arch=arch))
     entries.extend(tool_target_link_inputs(fixture, e6))
     entries.extend([
         ('bin/cargo', cargo, '0755', k7['cargo_sha256']),
@@ -107,9 +110,10 @@ def stage(out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd)
                                            runtime_digests[name])
                          for name, source, mode in runtime_entries}
         verify_hosted_elf(runtime / 'libc.so', version / 'bin/rustc',
-                          version / 'lib' / k5['hosted_link']['driver'], version / 'bin/cargo')
+                          version / 'lib' / k5['hosted_link']['driver'], version / 'bin/cargo', arch=arch,
+                          interpreter=runtime / 'ld-breenix.so' if arch == 'aarch64' else None)
         manifest = {'fork_commit': k5['fork_commit'], 'files': files, 'runtime': runtime_files}
-        toolchain_id = manifest_id(manifest)
+        toolchain_id = manifest_id(arch, manifest)
         manifest_path = version / 'MANIFEST.json'
         manifest_path.write_bytes(manifest_bytes({'id': toolchain_id, **manifest}))
         manifest_path.chmod(0o444)
@@ -131,12 +135,11 @@ def stage(out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd)
 
 
 def current_line(out, toolchain_id, installed_digests):
-    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
-        raise ValueError('invalid toolchain id')
+    arch = toolchain_arch(toolchain_id)
     path = out / toolchain_id / 'MANIFEST.json'
     require_legacy(path, runtime_path(out, toolchain_id))
     manifest = read_json(path)
-    if manifest.pop('id') != toolchain_id or manifest_id(manifest) != toolchain_id:
+    if manifest.pop('id') != toolchain_id or manifest_id(arch, manifest) != toolchain_id:
         raise ValueError(f'manifest does not match {toolchain_id}')
     runtime = manifest['runtime']
     verify_retained_runtime(runtime_path(out, toolchain_id), runtime)
@@ -161,19 +164,20 @@ def require_e6_version(toolchain_id, files, runtime):
     A manifest that matches its own ID and runtime says nothing about which pins it was staged
     from, and an older version (a pre-E6 tool target) stays retained beside the current one.
     """
-    e6 = read_json(RECORDS / 'e6' / f'{ARCH}.json')
-    pins = {f'sysroot/{name}': digest for name, digest in e6_toolchain.sysroot_pins(e6, ARCH).items()}
+    arch = toolchain_arch(toolchain_id)
+    e6 = read_json(RECORDS / 'e6' / f'{arch}.json')
+    pins = {f'sysroot/{name}': digest for name, digest in e6_toolchain.sysroot_pins(e6, arch).items()}
     pins.update(e6['targets'])
     pins.update({f'lib/{Path(name).name}': facts['sha256']
                  for name, facts in e6_toolchain.tool_inputs(e6).items()})
     pins['bin/bld'] = e6['bld']
-    rlibs = f'sysroot/{e6_toolchain.tool_sysroot(ARCH)}/'
+    rlibs = f'sysroot/{e6_toolchain.tool_sysroot(arch)}/'
     if ({name for name in files if name.startswith(rlibs)} != {name for name in pins if name.startswith(rlibs)}
             or any(files.get(name, {}).get('sha256') != digest for name, digest in pins.items())
             or {name: facts['sha256'] for name, facts in runtime.items()}
             != {f'/lib/{name}': digest for name, digest in e6['runtime'].items()}):
         raise ValueError(f"{toolchain_id} is not this commit's E6 toolchain "
-                         f'(toolchain/rust-host/e6/{ARCH}.json); stage it again')
+                         f'(toolchain/rust-host/e6/{arch}.json); stage it again')
 
 
 def release(version, image):
@@ -184,10 +188,9 @@ def release(version, image):
     """
     version = Path(version)
     toolchain_id = version.name
-    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
-        raise ValueError('invalid toolchain id')
+    arch = toolchain_arch(toolchain_id)
     manifest = read_json(version / 'MANIFEST.json')
-    if manifest.pop('id') != toolchain_id or manifest_id(manifest) != toolchain_id:
+    if manifest.pop('id') != toolchain_id or manifest_id(arch, manifest) != toolchain_id:
         raise ValueError(f'manifest does not match {toolchain_id}')
     runtime = manifest['runtime']
     require_e6_version(toolchain_id, manifest['files'], runtime)
@@ -206,27 +209,36 @@ def input_path(variable, default):
     return Path(os.environ.get(variable, default)).expanduser()
 
 
+def default_inputs(arch):
+    """Where scripts/rust-host and userspace/programs/build.sh leave each input."""
+    programs = ROOT / 'userspace/programs/target'
+    cache = Path.home() / 'Library/Caches/breenix-e25'
+    fixture = input_path('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture(arch))
+    # The ARM64 outputs sit below the architecture where x86-64's predate it.
+    cargo, kd = {'x86_64': ('bin/cargo', 'kd'), 'aarch64': ('aarch64/bin/cargo', 'kd/aarch64')}[arch]
+    return {
+        'fixture': fixture,
+        'sysroot': input_path('BREENIX_K5_SYSROOT', fixture / 'sysroot'),
+        'artifacts': programs / 'rustc' / arch,
+        'cargo': input_path('BREENIX_K7_STAGE', cache / 'k7/stage1') / cargo,
+        'bld': programs / 'rust-link' / arch,
+        'kd': input_path('BREENIX_KD_BUILD_DIR', programs / kd),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     staging = commands.add_parser('stage', help='verify and stage E25 artifacts')
-    staging.add_argument('--arch', required=True, choices=[ARCH])
+    staging.add_argument('--arch', required=True, choices=ARCHES)
     staging.add_argument('--out', type=Path, required=True)
-    programs = ROOT / 'userspace/programs/target'
-    cache = Path.home() / 'Library/Caches/breenix-e25'
-    fixture = input_path('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture(ARCH))
-    staging.add_argument('--fixture', type=Path, default=fixture,
+    staging.add_argument('--fixture', type=Path,
                          help='E6 tool target capture with lib/tools/{libc.a,linker.ld}')
-    staging.add_argument('--sysroot', type=Path, default=input_path(
-        'BREENIX_K5_SYSROOT', fixture / 'sysroot'))
-    staging.add_argument('--artifacts', type=Path, default=programs / 'rustc' / ARCH,
-                         help='K5 directory with rustc and its driver')
-    staging.add_argument('--cargo', type=Path, default=input_path(
-        'BREENIX_K7_STAGE', cache / 'k7/stage1') / 'bin/cargo')
-    staging.add_argument('--bld', type=Path, default=programs / 'rust-link' / ARCH,
-                         help='directory containing the pinned E25 bld')
-    staging.add_argument('--kd', type=Path, default=input_path(
-        'BREENIX_KD_BUILD_DIR', programs / 'kd'), help='directory containing the pinned runtime')
+    staging.add_argument('--sysroot', type=Path)
+    staging.add_argument('--artifacts', type=Path, help='K5 directory with rustc and its driver')
+    staging.add_argument('--cargo', type=Path)
+    staging.add_argument('--bld', type=Path, help='directory containing the pinned bld')
+    staging.add_argument('--kd', type=Path, help='directory containing the pinned runtime')
     current = commands.add_parser('current', help='check installed SHA-256s from stdin and print CURRENT')
     current.add_argument('--out', type=Path, required=True)
     current.add_argument('id')
@@ -236,9 +248,11 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == 'stage':
-            result = stage(args.out, RECORDS, artifacts=args.artifacts,
-                           sysroot=args.sysroot, targets=ROOT, fixture=args.fixture,
-                           cargo=args.cargo, bld=args.bld, kd=args.kd)
+            paths = default_inputs(args.arch)
+            paths.update({name: value for name in paths if (value := getattr(args, name)) is not None})
+            if args.fixture is not None and args.sysroot is None:
+                paths['sysroot'] = input_path('BREENIX_K5_SYSROOT', args.fixture / 'sysroot')
+            result = stage(args.arch, args.out, RECORDS, targets=ROOT, **paths)
         elif args.command == 'release':
             result = release(args.version, args.image)
         else:

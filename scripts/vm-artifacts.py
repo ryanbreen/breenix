@@ -25,6 +25,7 @@ EXT2_DISKS = ('system.img', 'home.img')
 BREENFS_DISKS = ('breenfs-system.img', 'breenfs-home.img')
 MIGRATION_DISKS = (*BREENFS_DISKS, 'test-root.img')
 CYCLE_RECORD = 'migration-cycle.json'
+KEPT = '.breenix-vm-keep'
 MIGRATION_PROBE = 'migration-ssh.json'
 RETIREMENT_RECORD = 'retirement.json'
 SHARED_BINDS = ('/root', '/etc', '/var', '/opt', '/srv', '/tmp', '/run')
@@ -96,6 +97,8 @@ def git(root, *args):
 
 def seal(root, run, source_commit):
     run = Path(run)
+    if source_commit and (run / KEPT).exists():
+        raise ValueError('a run that keeps its disks cannot attest a source build')
     commit = git(root, 'rev-parse', 'HEAD')
     dirty = bool(git(root, 'status', '--porcelain'))
     if source_commit and (source_commit != commit or dirty):
@@ -183,7 +186,13 @@ def verify(root, run, kernel, fault=False, slot_digest=None):
             raise ValueError('source build does not match the clean tools commit')
         eligible = build.get('dirty') is False
     actual = dict(expected)
-    actual.update({name: digest(run / name) for name in ('system.img', 'home.img')})
+    if (run / KEPT).exists() and build.get('sourceBuilt') is not True:
+        # These disks change while the VM runs and are not evidence, so their
+        # digests would only delay the start.
+        for name in EXT2_DISKS:
+            actual.pop(name, None)
+    else:
+        actual.update(disk_digests(run, EXT2_DISKS))
     if slot_digest is not None:
         actual['kernel'] = slot_digest
     receipt = dict(build, artifacts=actual, evidenceEligible=eligible)
@@ -242,6 +251,8 @@ def shutdown_verified(events):
 
 def continuation(run):
     run = Path(run)
+    if (run / KEPT).exists():
+        return
     boot = current_boot(run)
     events = [json.loads(line) for line in (boot / 'events.jsonl').read_text().splitlines()]
     if shutdown_verified(events):

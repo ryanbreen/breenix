@@ -145,7 +145,12 @@ fn stamp_binds_git_state_paths_modes_and_content() {
 #[test]
 fn build_uses_current_and_the_selfhost_recipe() {
     let current = toolchain_id("x86_64-12345678-abcdef01\n").unwrap();
-    for invalid in ["../unsafe", "x86_64-12345678-abcdef01\nextra", ""] {
+    for invalid in [
+        "../unsafe",
+        "x86_64-12345678-abcdef01\nextra",
+        "riscv64-12345678-abcdef01",
+        "",
+    ] {
         assert!(toolchain_id(invalid).is_err());
     }
 
@@ -195,6 +200,15 @@ fn build_uses_current_and_the_selfhost_recipe() {
             "--remap-path-prefix=/work/src/breenix=/breenix-src",
         ]
     );
+    let arm = toolchain_id("aarch64-12345678-abcdef01\n").unwrap();
+    let words = cargo_words("/work/src/breenix", "/work/.cache/btest", arm, "bobj");
+    assert!(words.contains(&format!(
+        "/opt/breenix/rust/{arm}/targets/aarch64-breenix.json"
+    )));
+    // Each architecture checks its build against its own record.
+    for arch in ["aarch64", "x86_64"] {
+        assert!(selfhost_record(arch).contains(&format!("lib/rustlib/{arch}-breenix/lib/libcore-")));
+    }
     assert_eq!(
         elapsed_ms("compile output\nreal 12.34\nuser 1.0\nsys 1.0\n"),
         Some(12340)
