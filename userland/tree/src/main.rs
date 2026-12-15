@@ -48,6 +48,7 @@ struct Tree {
 struct Entry {
     path: PathBuf,
     meta: fs::Metadata,
+    directory: bool,
     last: bool,
     depth: usize,
 }
@@ -61,14 +62,15 @@ impl Tree {
                 continue;
             }
             let meta = fs::symlink_metadata(&child)?;
-            if self.directories && !meta.is_dir() {
+            let directory = meta.is_dir() || (meta.is_symlink() && child.is_dir());
+            if self.directories && !directory {
                 continue;
             }
             if self
                 .ignore
                 .iter()
                 .any(|pattern| match pattern.strip_suffix('/') {
-                    Some(p) => meta.is_dir() && bu_walk::matches(p, &name),
+                    Some(p) => directory && bu_walk::matches(p, &name),
                     None => bu_walk::matches(pattern, &name),
                 })
             {
@@ -76,13 +78,14 @@ impl Tree {
             }
             entries.push(Entry {
                 path: child,
+                directory,
                 meta,
                 last: false,
                 depth,
             });
         }
         entries.sort_unstable_by(|a, b| {
-            let first = |e: &Entry| self.dirs_first && e.meta.is_dir();
+            let first = |e: &Entry| self.dirs_first && e.directory;
             first(b).cmp(&first(a)).then_with(|| a.path.cmp(&b.path))
         });
         if let Some(last) = entries.last_mut() {
@@ -98,6 +101,7 @@ impl Tree {
         };
         let mut stack = vec![Entry {
             path: root.to_owned(),
+            directory: meta.is_dir(),
             meta,
             last: true,
             depth: 0,
@@ -106,6 +110,7 @@ impl Tree {
         let mut lengths = vec![0];
         while let Some(Entry {
             path,
+            directory,
             meta,
             last,
             depth,
@@ -130,11 +135,19 @@ impl Tree {
                 path.file_name().unwrap_or_default()
             };
             write!(out, "{}", name.to_string_lossy())?;
-            if meta.is_dir() {
+            if directory {
                 self.dirs += 1;
+            } else {
+                self.files += 1;
+            }
+            // Classify directory links by target, but never descend through them.
+            if meta.is_dir() {
                 if self.level != Some(depth) {
                     match self.children(&path, depth + 1) {
                         Ok(entries) => {
+                            if depth == 0 && entries.is_empty() {
+                                self.dirs -= 1;
+                            }
                             lengths.push(prefix.len());
                             stack.extend(entries.into_iter().rev());
                         }
@@ -145,7 +158,6 @@ impl Tree {
                     }
                 }
             } else {
-                self.files += 1;
                 if depth == 0 {
                     write!(out, "  [error opening dir]")?;
                 }
@@ -188,6 +200,33 @@ impl Tree {
         }
         writeln!(out)
     }
+}
+
+#[test]
+fn directory_links_and_empty_roots() {
+    let root = std::env::temp_dir().join(format!("tree-links-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", root.join("alias")).unwrap();
+    fs::write(root.join("a"), []).unwrap();
+    let mut tree = Tree {
+        dirs_first: true,
+        ..Tree::default()
+    };
+    let mut out = Vec::new();
+    tree.draw(&mut out, &root).unwrap();
+    let mut dirs = Tree {
+        directories: true,
+        ..Tree::default()
+    };
+    dirs.draw(&mut Vec::new(), &root).unwrap();
+    let mut empty = Tree::default();
+    empty.draw(&mut Vec::new(), &root.join("real")).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!((tree.dirs, tree.files, dirs.dirs, empty.dirs), (3, 1, 3, 0));
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("├── alias -> real\n├── real\n└── a"));
 }
 
 fn main() -> ExitCode {
