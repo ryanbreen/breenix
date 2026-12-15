@@ -2,7 +2,7 @@ cargo-features = ["profile-rustflags"]
 
 [workspace]
 resolver = "2"
-members = ["basename", "bbench", "bracket", "bsshd", "btest", "clear", "crates/bu-case", "crates/bu-color", "crates/bu-copy", "crates/bu-diag", "crates/bu-fmt", "crates/bu-io", "crates/bu-locale", "crates/bu-opt", "crates/bu-quote", "crates/bu-sys", "crates/bu-walk", "dirname", "echo", "env", "false", "printenv", "printf", "pwd", "reset", "sleep", "test", "true", "yes"]
+members = ["basename", "bbench", "bracket", "bsshd", "btest", "clear", "crates/bu-case", "crates/bu-color", "crates/bu-copy", "crates/bu-diag", "crates/bu-fmt", "crates/bu-io", "crates/bu-locale", "crates/bu-opt", "crates/bu-quote", "crates/bu-sys", "crates/bu-time", "crates/bu-walk", "dirname", "echo", "env", "false", "printenv", "printf", "pwd", "reset", "sleep", "test", "true", "yes"]
 
 [workspace.package]
 edition = "2021"
