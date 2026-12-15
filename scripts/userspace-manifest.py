@@ -56,7 +56,7 @@ def digest(path):
 def fingerprint(arch):
     listed = subprocess.check_output(
         ['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-         '--', 'userspace', 'libs', 'rust-toolchain.toml', f'{arch}-breenix.json',
+         '--', 'userspace', 'userland', 'libs', 'rust-toolchain.toml', f'{arch}-breenix.json',
          f'{arch}-breenix-hosted.json', f'{E6_TARGETS}/*.json', f'{E6_TARGETS}/*.patch',
          'toolchain/corpus/cases', *C_BUILD])
     names = {os.fsdecode(name) for name in listed.split(b'\0') if name}

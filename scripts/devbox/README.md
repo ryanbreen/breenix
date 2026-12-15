@@ -37,18 +37,29 @@ After the normal x86 userspace build, set `BREENIX_E6_DEVBOX` to the
 staged version directory above. Set `BREENIX_MAC_RUSTC` and
 `BREENIX_MAC_CARGO` to the pinned K5 and K7 Mac executables. Run
 `scripts/create_ext2_disk.sh --arch x86_64`. It builds the native
-`bld` from this checkout and links the frozen release of `btest`
-against the selected sysroot. The image takes `bcargo` directly from
-`userland/btest/bootstrap/bcargo`. This launcher forwards Cargo arguments
-and does not implement a separate `--verify` command.
+`bld` from this checkout and links each userland binary separately with the frozen offline release
+recipe and selected sysroot. This keeps package features isolated just as in
+`btest install`. Both use the same temporary workspace layout from
+`userland/btest/bootstrap/workspace.sh` to keep checkout paths out of
+Cargo's crate hashes. The builder checks each SHA-256 against the Mac receipt and
+reads the bytes back from ext2. The image records the source commit and
+installed paths in `/usr/lib/breenix/userland.json`. The paired publisher
+compares this inventory with the latest entry per package in shared
+`/var/lib/btest/installed.json` before archiving local changes.
+
+The image takes `bcargo` from `userland/btest/bootstrap/bcargo`. Run
+`bcargo --verify` on the box to check the selected x86 manifest and its
+payloads (including the runtime), compiler identity and K5 hello object.
+For a new toolchain, update the canonical manifest pin and the E6 Mac
+twin object and version pins in the launcher together.
 
 `scripts/check-layout.py --dev-base IMAGE` checks the shared table plus
 [the dev image rows](layout.tsv), including the empty toolchain directory.
 Keeping these rows separate preserves the shared placement table compiled
 into the on-box publisher. Toolchain versions stay on shared storage.
 
-For a paired build, copy `target/dev-base/btest` and
-`target/dev-base/btest.sha256` from the trusted Mac build to a private
+For a paired build, copy each `target/dev-base/*.sha256` receipt and
+its matching executable from the trusted Mac build to a private
 directory on the boot host. Set `BREENIX_DEV_BASE` to that directory
 when invoking the paired deployment. The builder compares the receipt
 with the transferred bytes and its own source inputs before staging.

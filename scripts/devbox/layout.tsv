@@ -2,6 +2,7 @@ dir lib 0755 0 0
 file lib/ld-breenix.so 0755 0 0
 file lib/libc.so 0755 0 0
 file usr/bin/bcargo 0755 0 0
+file usr/lib/breenix/userland.json 0644 0 0
 file usr/bin/btest 0755 0 0
 dir opt/breenix 0755 0 0
 dir opt/breenix/rust 0755 0 0

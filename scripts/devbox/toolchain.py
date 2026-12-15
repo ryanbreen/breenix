@@ -224,11 +224,23 @@ def release(version, image, target='x86_64', *, dev_base=False):
         entries += [(name, directory / Path(name).name, facts['mode']) for name, facts in sorted(runtime.items())]
         directories = ['/lib', '/usr/lib', '/usr/lib/breenix']
         scripts = []
+        recorded = {}
         if dev_base:
             import dev_base as builder
             supplied = os.environ.get('BREENIX_DEV_BASE')
-            binary = builder.prebuilt(Path(supplied)) if supplied else builder.build(version, manifest)
-            sources = {'usr/bin/btest': binary, 'usr/bin/bcargo': ROOT / 'userland/btest/bootstrap/bcargo'}
+            directory = Path(supplied) if supplied else builder.build(version, manifest)
+            stamp = builder.inputs()
+            packages = {}
+            for name, path, mode in builder.programs():
+                binary = builder.prebuilt(directory, name, stamp)
+                recorded[path] = (directory / f'{name}.sha256').read_text().split()[1]
+                entries.append((path, binary, mode))
+                packages[name] = path
+            receipt = Path(scratch) / 'userland.json'
+            commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+            receipt.write_bytes(manifest_bytes({'commit': commit, 'packages': packages}))
+            sources = {'usr/lib/breenix/userland.json': receipt,
+                       'usr/bin/bcargo': ROOT / 'userland/btest/bootstrap/bcargo'}
             scripts.append('/usr/bin/bcargo')
             layout = ROOT / 'scripts/devbox/layout.tsv'
             for line in layout.read_text().splitlines():
@@ -237,7 +249,9 @@ def release(version, image, target='x86_64', *, dev_base=False):
                     directories.append('/' + path)
                 elif path in sources:
                     entries.append(('/' + path, sources[path], mode))
-        stage_files(Path(image), directories, entries, shell_scripts=scripts)
+        stage_files(Path(image), directories, entries, shell_scripts=scripts, recorded=recorded)
+        for path, digest in recorded.items():
+            print(f'{path} image SHA-256 matches Mac twin: {digest}', file=sys.stderr)
         if dev_base:
             subprocess.run([sys.executable, ROOT / 'scripts/check-layout.py', image, '--dev-base'],
                            check=True, stdout=sys.stderr)

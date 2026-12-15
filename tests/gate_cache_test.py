@@ -130,6 +130,7 @@ class CacheTests(unittest.TestCase):
 
     def test_content_key_tracks_source_script_busybox_toolchain_and_external_library(self):
         names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/install-libc-busybox.sh', 'scripts/libc-clean-archive.py', 'vendor/busybox/manifest.json', 'rust-toolchain.toml']
+        names += ['userland/bsshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'
         names += [str((console.parent / name).resolve().relative_to(ROOT))
                   for name in re.findall(r'#\[path = "([^"]+)"\]', console.read_text())]
@@ -285,6 +286,9 @@ class CacheTests(unittest.TestCase):
         source = self.repo / 'userspace/programs/src/main.rs'
         source.parent.mkdir(parents=True)
         source.write_text('first version')
+        package = self.repo / 'userland/bsshd/src/main.rs'
+        package.parent.mkdir(parents=True)
+        package.write_text('first version')
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
         fork = self.repo / 'gate-rust-fork/library/std/src/lib.rs'
         fork.parent.mkdir(parents=True)
@@ -301,9 +305,12 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(fork.stat().st_mtime_ns, 10000000000)
         source.write_text('other version')  # same length, older checkout timestamp
         os.utime(source, ns=(1, 1))
+        package.write_text('other version')
+        os.utime(package, ns=(1, 1))
         with patch.object(artifacts.time, 'time_ns', return_value=30000000000):
             artifacts.metal_source_times(self.repo, targets)
         self.assertEqual(source.stat().st_mtime_ns, 30000000000)
+        self.assertEqual(package.stat().st_mtime_ns, 30000000000)
         self.assertEqual(fork.stat().st_mtime_ns, 10000000000)
 
     def test_console_renderer_inputs_keep_content_based_source_times(self):
