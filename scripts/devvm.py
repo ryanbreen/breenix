@@ -382,16 +382,25 @@ def stop_locked(vm, force):
         except FileNotFoundError:
             raise ValueError('the dev VM has already left the queue') from None
         os.kill(pid, signal.SIGTERM)
-        print('cancelled queued start')
-        return
-    # Quitting QEMU is a power cut to the guest: write its files back first.
-    if not force and vm.guest('/usr/bin/sync').returncode != 0:
-        raise ValueError('the guest could not sync its disks, so it was left running; '
-                         'stop --force quits without the sync')
-    subprocess.run([LAUNCHER, 'qemu', 'stop', '--run-dir', vm.run, '--keep'], check=True)
+        message = 'cancelled queued start'
+    else:
+        # Quitting QEMU is a power cut to the guest: write its files back first.
+        if not force and vm.guest('/usr/bin/sync').returncode != 0:
+            raise ValueError('the guest could not sync its disks, so it was left running; '
+                             'stop --force quits without the sync')
+        subprocess.run([LAUNCHER, 'qemu', 'stop', '--run-dir', vm.run, '--keep'], check=True)
+        message = 'stopped; the disks are kept'
+
+    # The worker drops boot.lock before its supervisor exits. Both must
+    # be gone for the next start or upgrade to pass require_stopped().
+    deadline = time.monotonic() + 10
+    while vm.launchers():
+        if time.monotonic() >= deadline:
+            raise ValueError('the dev VM launcher has not exited after 10 seconds')
+        time.sleep(0.1)
     for path in (vm.launcher_pid, vm.qemu_pid):
         path.unlink(missing_ok=True)
-    print('stopped; the disks are kept')
+    print(message)
 
 
 def status(vm):

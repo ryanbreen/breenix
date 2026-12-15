@@ -122,6 +122,7 @@ class DevVmTest(unittest.TestCase):
 
     def stop(self, sync_status, **options):
         with patch.object(self.vm, 'qemu', return_value=1), \
+                patch.object(self.vm, 'launchers', return_value=set()), \
                 patch.object(self.vm, 'guest', return_value=subprocess.CompletedProcess([], sync_status)) as guest, \
                 patch.object(devvm.subprocess, 'run') as run:
             try:
@@ -129,6 +130,22 @@ class DevVmTest(unittest.TestCase):
             finally:
                 self.commands = [call.args[0] for call in run.call_args_list]
                 self.synced = guest.called
+
+    def test_stop_allows_an_immediate_restart_or_upgrade(self):
+        vm = self.vm
+        for queued in (False, True):
+            # The supervisor outlives the worker's boot.lock until the next poll.
+            live = {123}
+            vm.launcher_pid.write_text('123\n')
+            if queued:
+                vm.queued.touch()
+            with self.subTest(queued=queued), \
+                    patch.object(vm, 'qemu', side_effect=[None if queued else 456, None]), \
+                    patch.object(vm, 'launchers', return_value=live), \
+                    patch.object(devvm.subprocess, 'run'), patch.object(devvm.os, 'kill'), \
+                    patch.object(devvm.time, 'sleep', side_effect=lambda delay: live.clear()):
+                devvm.stop(vm, force=True)
+                vm.require_stopped()
 
     def test_stop_never_cuts_power_over_a_failed_sync_unless_forced(self):
         with self.assertRaisesRegex(ValueError, 'left running'):
