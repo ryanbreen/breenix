@@ -41,3 +41,14 @@ class FileCommands(unittest.TestCase):
         self.command("cp", "-r", "src/.", "out")
         self.assertEqual(Path("out/.hidden").read_bytes(), b"new")
         self.assertFalse(Path("out/src").exists())
+
+    def test_shared_input(self):
+        for skip in (0, 1):
+            read, write = os.pipe()
+            with self.subTest(skip=skip), os.fdopen(read, "rb") as reader:
+                with os.fdopen(write, "wb") as writer:
+                    writer.write(b"abcdef")
+                result = self.command("dd", "bs=1", "count=2", f"skip={skip}",
+                                      "status=none", stdin=reader)
+                self.assertEqual(result.stdout, b"abcdef"[skip:skip + 2])
+                self.assertEqual(reader.read(), b"abcdef"[skip + 2:])

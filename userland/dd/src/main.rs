@@ -4,6 +4,7 @@ use bu_quote::Style;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    os::fd::AsFd,
     process::ExitCode,
     time::Instant,
 };
@@ -379,9 +380,11 @@ fn run(j: Job) -> Result<(), String> {
         }
         Box::new(f)
     } else {
-        let mut stdin = io::stdin().lock();
+        // Share the offset without Stdin's read-ahead across record boundaries.
+        let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned().map_err(reason)?);
         if j.skip != 0 {
-            io::copy(&mut stdin.by_ref().take(j.skip), &mut io::sink()).map_err(reason)?;
+            io::copy(&mut Read::by_ref(&mut stdin).take(j.skip), &mut io::sink())
+                .map_err(reason)?;
         }
         Box::new(stdin)
     };
