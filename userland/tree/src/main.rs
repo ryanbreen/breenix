@@ -55,13 +55,20 @@ struct Entry {
 
 impl Tree {
     fn children(&self, path: &Path, depth: usize) -> io::Result<Vec<Entry>> {
+        Ok(self.entries(Disk.children(path)?, depth))
+    }
+
+    fn entries(&self, children: Vec<PathBuf>, depth: usize) -> Vec<Entry> {
         let mut entries = Vec::new();
-        for child in Disk.children(path)? {
+        for child in children {
             let name = child.file_name().unwrap_or_default().to_string_lossy();
             if !self.all && name.starts_with('.') {
                 continue;
             }
-            let meta = fs::symlink_metadata(&child)?;
+            // A name may disappear between read_dir and lstat.
+            let Ok(meta) = fs::symlink_metadata(&child) else {
+                continue;
+            };
             let directory = meta.is_dir() || (meta.is_symlink() && child.is_dir());
             if self.directories && !directory {
                 continue;
@@ -91,7 +98,7 @@ impl Tree {
         if let Some(last) = entries.last_mut() {
             last.last = true;
         }
-        Ok(entries)
+        entries
     }
 
     fn draw(&mut self, out: &mut impl Write, root: &Path) -> io::Result<()> {
@@ -200,6 +207,15 @@ impl Tree {
         }
         writeln!(out)
     }
+}
+
+#[test]
+fn vanished_child_keeps_siblings() {
+    let children = vec!["Cargo.toml/gone".into(), "src".into()];
+    let entries = Tree::default().entries(children, 1);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, Path::new("src"));
+    assert!(entries[0].last);
 }
 
 #[test]
