@@ -159,6 +159,35 @@
         "1"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "missing-unary",
+      "argv": [
+        "a",
+        "-o",
+        "-f"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "literal-unary",
+      "argv": [
+        "x",
+        "-a",
+        "-n",
+        "="
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "paren-unary",
+      "argv": [
+        "x",
+        "-a",
+        "-z",
+        ")"
+      ],
+      "source": "manual"
     }
   ]
 }

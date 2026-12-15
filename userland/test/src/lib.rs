@@ -234,7 +234,7 @@ impl<'a> Words<'a> {
         }
         let first = self.take()?;
         let value = match self.0 {
-            [op, ..] if binary(op) => self.comparison(first)?,
+            [op, _, ..] if binary(op) => self.comparison(first)?,
             [_, op, ..] if first == "-l" && numeric(op) => {
                 let left = self.take()?.len().to_string();
                 self.comparison(&left)?
@@ -249,8 +249,11 @@ impl<'a> Words<'a> {
                 }
                 group
             }
-            [next, ..] if first.starts_with('-') && !matches!(*next, "-a" | "-o" | ")") => {
-                unary(first, self.take()?)?
+            _ if first.starts_with('-') && first.len() == 2 => {
+                let arg = self
+                    .take()
+                    .map_err(|_| format!("missing argument after {}", quote(first)))?;
+                unary(first, arg)?
             }
             _ => !first.is_empty(),
         };
