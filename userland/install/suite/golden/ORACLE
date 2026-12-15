@@ -1,0 +1,7 @@
+create	Homebrew ginstall	install (GNU coreutils) 9.12
+leading	Homebrew ginstall	install (GNU coreutils) 9.12
+compare	Homebrew ginstall	install (GNU coreutils) 9.12
+collision	Homebrew ginstall	install (GNU coreutils) 9.12
+owner	Homebrew ginstall	install (GNU coreutils) 9.12
+context	Homebrew ginstall	install (GNU coreutils) 9.12
+compat	Homebrew ginstall	install (GNU coreutils) 9.12

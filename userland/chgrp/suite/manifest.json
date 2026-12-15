@@ -1,0 +1,54 @@
+{
+  "program": "chgrp",
+  "binary": "chgrp",
+  "format": 1,
+  "cases": [
+    {
+      "id": "ref",
+      "argv": [
+        "-Rh",
+        "--reference=old",
+        "src"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "no-such-group-xyz",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "0",
+        "missing"
+      ],
+      "fixture": "tree",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "denied",
+      "argv": [
+        "0",
+        "src/f"
+      ],
+      "fixture": "tree",
+      "source": "manual"
+    }
+  ],
+  "provenance": "The denial case runs as the unprivileged suite account. Assigning ID zero would require root."
+}

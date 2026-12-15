@@ -354,6 +354,22 @@ fn siblings() -> io::Result<()> {
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
+        "compare" => {
+            fs::write("src", "one")?;
+            fs::write("dst", "one")?;
+            fs::set_permissions("dst", fs::Permissions::from_mode(0o755))?;
+            let before = fs::metadata("dst")?.ino();
+            let opts = Options {
+                compare: true,
+                ..Options::install()
+            };
+            assert_eq!(copy(opts.clone(), "src", "dst")?, Outcome::Skipped);
+            assert_eq!(fs::metadata("dst")?.ino(), before);
+            fs::write("src", "two")?;
+            assert_eq!(copy(opts, "src", "dst")?, Outcome::Done { backup: None });
+            assert_eq!(fs::read("dst")?, b"two");
+            return Ok(());
+        }
         "s/a" => return aliases(),
         "-a" => return overlay(),
         "--backup=numbered" => return repeat_numbered(),
