@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "mktemp",
+  "binary": "mktemp",
+  "cases": [
+    {
+      "id": "short",
+      "argv": [
+        "-d",
+        "-p",
+        "d",
+        "xXX"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "--suffix=.log",
+        "bad"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "absolute",
+      "argv": [
+        "--tmpdir=d",
+        "/tmp/abcXXX"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-qt",
+        "XX"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "parent",
+      "argv": [
+        "-qd",
+        "-p",
+        "missing",
+        "abcXXXXXX"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

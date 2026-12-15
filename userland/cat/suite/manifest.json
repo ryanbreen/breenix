@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "cat",
+  "binary": "cat",
+  "cases": [
+    {
+      "id": "controls",
+      "argv": [
+        "-Abs"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "number",
+      "argv": [
+        "-n",
+        "file",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

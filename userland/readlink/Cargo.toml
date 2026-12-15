@@ -1,0 +1,11 @@
+[package]
+name = "readlink"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+realpath = { path = "../realpath" }
+
+[lints]
+workspace = true

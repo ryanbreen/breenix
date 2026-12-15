@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "program": "tail",
+  "binary": "tail",
+  "cases": [
+    {
+      "id": "start",
+      "argv": [
+        "-n",
+        "+2"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-c",
+        "3",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z",
+        "-n1"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "follow",
+      "argv": [
+        "-f",
+        "--pid=2147483647",
+        "-n1",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "rotation",
+      "argv": [
+        "-F",
+        "--pid=2147483647",
+        "-c",
+        "2",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "rotation"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "-n1",
+        "d",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

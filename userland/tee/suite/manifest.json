@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "tee",
+  "binary": "tee",
+  "cases": [
+    {
+      "id": "append",
+      "argv": [
+        "-ap",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "pipe",
+      "argv": [
+        "--output-error=exit",
+        "copy"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "error",
+      "argv": [
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

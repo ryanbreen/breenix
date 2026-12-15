@@ -134,6 +134,16 @@ name = "bu-walk"
 version = "0.1.0"
 
 [[package]]
+name = "cat"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "chgrp"
 version = "0.1.0"
 dependencies = [
@@ -298,6 +308,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "head"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "id"
 version = "0.1.0"
 dependencies = [
@@ -339,6 +360,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ln"
+version = "0.1.0"
+dependencies = [
+ "bu-copy",
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "realpath",
+]
+
+[[package]]
 name = "logname"
 version = "0.1.0"
 dependencies = [
@@ -363,6 +396,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkdir"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "mkfifo"
 version = "0.1.0"
 dependencies = [
@@ -377,6 +420,18 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "mktemp"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "libbreenix",
 ]
 
 [[package]]
@@ -430,10 +485,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "readlink"
+version = "0.1.0"
+dependencies = [
+ "realpath",
+]
+
+[[package]]
+name = "realpath"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "reset"
 version = "0.1.0"
 dependencies = [
  "libbreenix",
+]
+
+[[package]]
+name = "rm"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "rmdir"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -467,6 +560,27 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "tail"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
+name = "tee"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -513,6 +627,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "truncate"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
 name = "tty"
 version = "0.1.0"
 dependencies = [
@@ -549,6 +674,17 @@ name = "vdir"
 version = "0.1.0"
 dependencies = [
  "ls",
+]
+
+[[package]]
+name = "wc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
