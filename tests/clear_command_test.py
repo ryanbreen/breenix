@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ClearCommandTest(unittest.TestCase):
     def test_writes_home_display_and_scrollback_sequences(self):
-        source = ROOT / 'userspace/programs/src/clear.rs'
+        source = ROOT / 'userland/clear/src/main.rs'
         self.assertTrue(source.is_file(), 'clear command is missing')
         with tempfile.TemporaryDirectory() as staging:
             command = Path(staging) / 'clear'

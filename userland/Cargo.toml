@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bbench", "bsshd", "btest", "crates/bu-case", "crates/bu-sys", "yes"]
+members = ["bbench", "bsshd", "btest", "clear", "crates/bu-case", "crates/bu-sys", "reset", "yes"]
 
 [workspace.package]
 edition = "2021"

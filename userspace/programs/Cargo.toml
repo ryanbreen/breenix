@@ -914,11 +914,11 @@ path = "src/chvt.rs"
 
 [[bin]]
 name = "clear"
-path = "src/clear.rs"
+path = "../../userland/clear/src/main.rs"
 
 [[bin]]
 name = "reset"
-path = "src/reset.rs"
+path = "../../userland/reset/src/main.rs"
 
 [[bin]]
 name = "login"

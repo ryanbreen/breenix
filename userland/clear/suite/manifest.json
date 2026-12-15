@@ -1,0 +1,10 @@
+{
+  "program": "clear",
+  "binary": "clear",
+  "format": 1,
+  "provenance": "bcapture uses ncurses clear with xterm-256color for the Breenix display and scrollback sequences.",
+  "cases": [
+    {"id": "clear-scrollback", "argv": [], "env": {"TERM": "xterm-256color"}, "source": "gnu"},
+    {"id": "keep-scrollback", "argv": ["-x"], "env": {"TERM": "xterm-256color"}, "source": "gnu"}
+  ]
+}
