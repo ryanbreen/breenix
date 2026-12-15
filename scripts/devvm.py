@@ -113,8 +113,11 @@ def stage_host_key(image):
 
 
 def boot_intent(volumes):
-    """Both BreenFS volumes by UUID, read-write. The kernel takes a BreenFS /home from an intent only."""
-    return intent('desktop', mounts=[(volumes['breenfs-system'], '/', True), (volumes['breenfs-home'], '/home', True)],
+    """Both BreenFS volumes by UUID, read-write. The kernel takes a BreenFS /home from an intent only.
+
+    It lets the persistent target write /home and refuses that to any other; the boot mode stays desktop.
+    """
+    return intent('persistent', mounts=[(volumes['breenfs-system'], '/', True), (volumes['breenfs-home'], '/home', True)],
                   mount_guids=volumes)
 
 

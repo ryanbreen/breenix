@@ -19,6 +19,7 @@ Everything lives in `~/Library/Caches/breenix-devvm/aarch64/`, or in
 | Path | Contents |
 | --- | --- |
 | `vm/system.img`, `vm/home.img` | the disks: 16 GiB and 64 GiB, sparse |
+| `vm/boot-intent` | names both disks by volume UUID, so the kernel mounts `/` and `/home` read-write |
 | `ssh_config`, `known_hosts` | the `arm64-dev` alias: loopback port 2222 to the guest's port 22, with the guest's host key |
 | `launcher.pid`, `qemu.pid` | the detached launcher and QEMU |
 | `launch.log` | the launcher's output |

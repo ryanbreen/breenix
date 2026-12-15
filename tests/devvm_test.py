@@ -49,6 +49,12 @@ class DevVmTest(unittest.TestCase):
             command, = self.commands
             self.assertEqual(command[1:], ['qemu', 'stop', '--run-dir', self.vm.run, '--keep'])
 
+    def test_the_boot_intent_writes_both_volumes_as_the_persistent_target(self):
+        system, home = '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'
+        # kernel/src/fs/vfs/boot.rs refuses a writable /home to every other target.
+        self.assertEqual(devvm.boot_intent({'breenfs-system': system, 'breenfs-home': home}).decode().splitlines(),
+                         ['BREENIX-BOOT 3', 'target persistent', f'mount {system} / rw', f'mount {home} /home rw'])
+
     def test_build_never_replaces_an_existing_vm(self):
         (self.vm.run / 'home.img').write_bytes(b'work')
         with patch.object(devvm.subprocess, 'run') as run, self.assertRaisesRegex(ValueError, 'not rebuilt in place'):
