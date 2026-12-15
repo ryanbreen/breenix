@@ -1,0 +1,3 @@
+sh	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
+csh	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
+conflict	Homebrew gdircolors	dircolors (GNU coreutils) 9.12

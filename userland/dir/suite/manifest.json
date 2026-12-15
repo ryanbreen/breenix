@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "dir",
+  "binary": "dir",
+  "cases": [
+    {
+      "id": "columns",
+      "argv": [
+        "-w40",
+        "f10",
+        "f2",
+        "two words"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    },
+    {
+      "id": "reverse",
+      "argv": [
+        "-1rv",
+        "f10",
+        "f2"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    }
+  ]
+}

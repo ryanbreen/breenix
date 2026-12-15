@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "vdir",
+  "binary": "vdir",
+  "cases": [
+    {
+      "id": "long",
+      "argv": [
+        "-Gg",
+        "f10"
+      ],
+      "source": "gnu",
+      "fixture": "names",
+      "env": {
+        "TIME_STYLE": "+%F"
+      }
+    },
+    {
+      "id": "escape",
+      "argv": [
+        "--format=single-column",
+        "two words"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    }
+  ]
+}

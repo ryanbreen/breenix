@@ -7,6 +7,7 @@ mod system;
 pub use libbreenix::signal as signals;
 pub use libbreenix::termios::{self, Termios};
 use libbreenix::{error::Error, types::Fd};
+pub use libbreenix::{time::clock_settime, types::Timespec};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::process::ExitCode;
@@ -251,3 +252,9 @@ pub fn prepare_case_child(command: &mut std::process::Command, caps: &'static [(
 pub mod bench;
 #[cfg(feature = "bench")]
 mod bench_dir;
+pub mod datetime;
+
+mod file_status;
+pub use file_status::{
+    fstatfs, group_name, mode_string, mounts, owner_name, statfs, Mount, Statfs,
+};

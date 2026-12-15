@@ -77,13 +77,23 @@ impl Display {
             Self::LsBlocks | Self::FileSize => "LS_BLOCK_SIZE",
         };
         let file = self == Self::FileSize;
-        get(key)
-            .or_else(|| get("BLOCK_SIZE"))
-            .or_else(|| if file { None } else { get("BLOCKSIZE") })
-            .and_then(parse)
-            .unwrap_or_else(|| {
-                BlockSize::resolve(None, None, None, get("POSIXLY_CORRECT").is_some(), file)
-                    .expect("built-in block size")
-            })
+        let setting = get(key).or_else(|| get("BLOCK_SIZE")).or_else(|| {
+            if file {
+                None
+            } else {
+                get("BLOCKSIZE")
+            }
+        });
+        // Only an absent setting leaves the long listing in bytes.
+        setting.and_then(parse).unwrap_or_else(|| {
+            BlockSize::resolve(
+                None,
+                None,
+                None,
+                get("POSIXLY_CORRECT").is_some(),
+                file && setting.is_none(),
+            )
+            .expect("built-in block size")
+        })
     }
 }

@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "program": "stat",
+  "binary": "stat",
+  "cases": [
+    {
+      "id": "fields",
+      "argv": [
+        "-Lc",
+        "%n %s %04a %A %F %Y %y",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "escapes",
+      "argv": [
+        "--printf=%N\\t%F\\n",
+        "link",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "filesystem",
+      "argv": [
+        "-f",
+        "-c",
+        "%n %% %?",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "--cached=bogus",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "precision",
+      "argv": ["--printf=%.Y %.3Y %015Y", "data"],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "procfs",
+      "argv": ["-fc", "%T %t %l %s %S %b %c", "/proc"],
+      "source": "manual"
+    }
+  ]
+}

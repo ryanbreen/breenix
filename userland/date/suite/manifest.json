@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "program": "date",
+  "binary": "date",
+  "cases": [
+    {
+      "id": "epoch",
+      "argv": [
+        "-u",
+        "--date=@-0.001",
+        "+%F %T.%N %Z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "iso",
+      "argv": [
+        "-Iseconds",
+        "-d",
+        "TZ=\"EST5\" 2024-03-01 00:00"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "rfc",
+      "argv": [
+        "-R",
+        "-r",
+        "stamp"
+      ],
+      "fixture": "stamp",
+      "source": "gnu"
+    },
+    {
+      "id": "weekday",
+      "argv": [
+        "-d",
+        "next friday",
+        "+%A"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "batch",
+      "argv": [
+        "--rfc-3339=ns",
+        "-f",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-r",
+        "stamp",
+        "--date=@0"
+      ],
+      "fixture": "stamp",
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-d",
+        "2023-02-29"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

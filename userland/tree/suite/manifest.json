@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "tree",
+  "binary": "tree",
+  "cases": [
+    {
+      "id": "limited",
+      "argv": [
+        "-L",
+        "1",
+        "-a",
+        "--dirsfirst",
+        "-I",
+        "*.o"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "dirs",
+      "argv": [
+        "-df"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "file-sizes",
+      "argv": [
+        "-h",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    }
+  ]
+}

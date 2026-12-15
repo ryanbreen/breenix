@@ -1,0 +1,1 @@
+setenv LS_COLORS 'di=01;35:ln=36:*.rs=32:'

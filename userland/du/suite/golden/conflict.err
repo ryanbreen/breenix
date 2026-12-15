@@ -1,0 +1,2 @@
+{prog}: cannot both summarize and show all entries
+Try '{prog} --help' for more information.

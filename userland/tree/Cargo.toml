@@ -1,0 +1,16 @@
+[package]
+name = "tree"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-human = { path = "../crates/bu-human" }
+bu-io = { path = "../crates/bu-io" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-walk = { path = "../crates/bu-walk" }
+
+[lints]
+workspace = true

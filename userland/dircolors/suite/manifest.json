@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "dircolors",
+  "binary": "dircolors",
+  "cases": [
+    {
+      "id": "sh",
+      "argv": [
+        "-b",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "csh",
+      "argv": [
+        "-c",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-bc"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

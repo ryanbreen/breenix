@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "program": "du",
+  "binary": "du",
+  "cases": [
+    {
+      "id": "depth",
+      "argv": [
+        "-ad1",
+        "--inodes",
+        "--exclude=*.tmp",
+        "root"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-shc",
+        "--apparent-size",
+        "root/sub/a",
+        "root/sub/z.tmp"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "links",
+      "argv": [
+        "-bLc",
+        "alias",
+        "root/sub/a"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "times",
+      "argv": [
+        "-b",
+        "--time",
+        "--time-style=full-iso",
+        "root/sub/a"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "summary",
+      "argv": [
+        "-sc",
+        "--inodes",
+        "--exclude=*.tmp",
+        "root"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-as"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "--max-depth=-2"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

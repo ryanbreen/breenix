@@ -38,9 +38,10 @@ impl Oracle {
             "awk" => "gawk",
             "diff" | "diff3" | "sdiff" | "cmp" => "diffutils",
             "clear" => "ncurses",
+            "tree" => "tree",
             _ => "coreutils",
         };
-        let executable = if name == "clear" {
+        let executable = if matches!(name, "clear" | "tree") {
             name.to_owned()
         } else {
             format!("g{name}")
@@ -183,6 +184,8 @@ impl Oracle {
             .unwrap_or("");
         let verified = if ncurses {
             version.starts_with("ncurses ")
+        } else if self.name() == "tree" {
+            version.starts_with("tree v")
         } else {
             version.contains("GNU")
         };

@@ -10,6 +10,8 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+mod pattern;
+pub use pattern::matches;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Follow {

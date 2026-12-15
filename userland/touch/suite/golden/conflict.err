@@ -1,0 +1,2 @@
+{prog}: cannot specify times from more than one source
+Try '{prog} --help' for more information.
