@@ -11,7 +11,7 @@ class PanicSerial(unittest.TestCase):
     def test_queued_peer_and_second_panic(self):
         serial = (ROOT / 'kernel/src/serial.rs').read_text()
         gate = (ROOT / 'kernel/src/panic_serial.rs').read_text()
-        gate = gate[gate.index('use core::'):gate.index('#[cfg')] + gate[gate.index('pub fn claim'):]
+        gate = gate[gate.index('use core::'):gate.index('#[cfg')] + gate[gate.index('pub fn claim_or_park'):]
         sinks = []
         for name in ('write_com1_data', 'write_log_uart', 'refill_room',
                      'send_byte', 'write_com1_burst', 'drain_com1'):
@@ -42,7 +42,9 @@ mod kernel {
 static WIRE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 const COM1_PORT: u16 = 1;
 fn log_port() -> u16 { COM1_PORT }
-pub mod instructions { pub mod port {
+pub mod instructions {
+    pub fn hlt() { panic!("unexpected park"); }
+    pub mod port {
     pub struct Port<T>(T);
     impl Port<u8> {
         pub fn new(port: u16) -> Self { Self(port as u8) }
@@ -50,6 +52,7 @@ pub mod instructions { pub mod port {
     }
 }}
 mod panic_serial {
+    pub fn try_claim() -> bool { claim() }
     pub fn tag() -> u64 { if std::thread::current().name() == Some("main") { 1 } else { 2 } }
 ''' + gate + '\n}\n' + '\n'.join(sinks) + r'''
 fn main() {
@@ -69,7 +72,7 @@ fn main() {
         write_log_uart(b"late");
     });
     ready.recv().unwrap();
-    assert!(panic_serial::claim());
+    panic_serial::claim_or_park();
     assert!(panic_serial::closed());
     // Let the transmitter run between takeover and the owner's drain.
     std::thread::spawn(|| {
@@ -80,7 +83,7 @@ fn main() {
     write_com1_data(b"KERNEL PANIC\r\n");
     panic_serial::write(|| WIRE.lock().unwrap().extend(b"[BXCAP:"));
     std::thread::spawn(|| {
-        assert!(!panic_serial::claim());
+        assert!(!panic_serial::try_claim());
         write_log_uart(b"census");
         write_com1_data(b"queued");
     }).join().unwrap();

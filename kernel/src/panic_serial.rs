@@ -27,9 +27,24 @@ fn tag() -> u64 {
     mpidr | (1 << 63)
 }
 
+/// Called with local interrupts masked. Only the owner returns to emit
+/// the panic record and handle reset.
+pub fn claim_or_park() {
+    if !claim() {
+        loop {
+            #[cfg(target_arch = "x86_64")]
+            x86_64::instructions::hlt();
+            #[cfg(target_arch = "aarch64")]
+            unsafe {
+                core::arch::asm!("wfi", options(nomem, nostack));
+            }
+        }
+    }
+}
+
 /// The first panic closes admission for good. Only already admitted port
 /// stores can delay publication, even if a peer stranded a serial lock.
-pub fn claim() -> bool {
+fn claim() -> bool {
     if WRITERS.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED != 0 {
         return false;
     }

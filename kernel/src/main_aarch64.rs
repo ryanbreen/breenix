@@ -2498,19 +2498,12 @@ fn init_graphics() -> Result<(), &'static str> {
 #[cfg(target_arch = "aarch64")]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    // Mask IRQ and FIQ on this CPU, as Linux's panic() masks interrupts: a timer
-    // tick taken between the serial dumps below could preempt the panicking
-    // thread and switch away from it, leaving the dumps and the screen unfinished.
-    // Each serial print already masks them while it writes.
+    // Mask IRQ and FIQ so a timer cannot preempt the owner between dumps.
     unsafe {
         core::arch::asm!("msr DAIFSet, #0x3", options(nomem, nostack));
     }
     kernel::arch_impl::aarch64::irq_mask_account::opened();
-    if !kernel::panic_serial::claim() {
-        loop {
-            unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
-        }
-    }
+    kernel::panic_serial::claim_or_park();
     // Output from here on names no thread (docs/gui/breengel.md section 22).
     kernel::output_accounting::panicking();
     kernel::serial_writer::drain_terminal_emergency();

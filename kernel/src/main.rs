@@ -3147,11 +3147,7 @@ use core::panic::PanicInfo;
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     x86_64::instructions::interrupts::disable();
-    if !kernel::panic_serial::claim() {
-        loop {
-            x86_64::instructions::hlt();
-        }
-    }
+    kernel::panic_serial::claim_or_park();
     kernel::output_accounting::panicking();
     // Preserve queued fault diagnostics before the raw banner. flush_log
     // includes emergency output and skips locks that stay held.
