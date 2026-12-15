@@ -365,8 +365,8 @@ def stop_locked(vm, force):
         pid = int(vm.launcher_pid.read_text())
         if pid not in vm.launchers():
             raise ValueError('the dev VM is not running')
-        # Only one unlink wins. Once the slot holder has claimed it,
-        # never signal a supervisor that could already have a guest.
+        # A missing marker means the slot holder won the unlink race
+        # and could already have a guest. Leave that supervisor alone.
         try:
             vm.queued.unlink()
         except FileNotFoundError:
