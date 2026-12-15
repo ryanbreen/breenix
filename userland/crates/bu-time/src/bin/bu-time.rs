@@ -80,6 +80,12 @@ fn main() {
                 parse("2024-09-08 04:00")
             );
             let eastern = Zone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+            for (input, expected) in [
+                ("Sat Dec 12 12:00:00 EST 2026 +6 months", "2027-06-12 17:00"),
+                ("2024-11-02 12:00 EDT 1 day", "2024-11-03 16:00"),
+            ] {
+                assert_eq!(eastern.parse(input, now).unwrap(), parse(expected), "{input}");
+            }
             assert_eq!(
                 eastern.parse("2024-03-11 02:30 yesterday", now).unwrap(),
                 parse("2024-03-10 07:30")

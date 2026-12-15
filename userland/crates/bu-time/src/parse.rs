@@ -538,8 +538,9 @@ impl Items {
             let new_day =
                 days(month.div_euclid(12), month.rem_euclid(12) + 1, d) + self.days as i64;
             let target = new_day * DAY + clock;
-            if let Some(off) = self.offset {
-                target - off
+            if self.offset.is_some() || self.dst.is_some() {
+                // Preserve the explicit zone's resolved offset across the shift.
+                target - (wall - initial)
             } else {
                 z.shifted(target)?
             }
