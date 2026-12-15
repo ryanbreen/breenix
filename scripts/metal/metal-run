@@ -5,6 +5,7 @@
   metal-run boot [--payload image|hang|none|manager] [--sha SHA | --branch NAME] [--no-wait] [--inject forceoff-fail|xhci-reset-device|xhci-short-read] [--nmi]
                  [--ramdisk] [--mode default|shell|probe|suite|console|tests] [--disk install|root] [--session [--idle-minutes N]]
                  [--suite ID | --suite ID,ID,... | --suite all] [--catchup]
+  metal-run boot --payload linux-live --linux-directory DIR [--no-wait]
   metal-run boot --persistent [--entry previous|rescue] [--run CMD ...] [--verify]
   metal-run install-persistent [--sha SHA | --branch NAME] [--paired | --replace-usr | --add-breenfs] [--recovery [--replace-manager]] | --rollback
   metal-run migrate-persistent migrate|readback|cutover|rescue|return --sha SHA --branch NAME
@@ -535,7 +536,7 @@ def boot(args):
     command += metal_power_cut.options(args)
     if getattr(args, 'breenfs_bit_flip', False):
         command.append('--breenfs-bit-flip')
-    if payload == 'linux' and not args.linux_directory:
+    if payload in ('linux', 'linux-live') and not args.linux_directory:
         raise SystemExit('Linux payload needs --linux-directory')
     if args.serve_as:
         command += ['--serve-as', args.serve_as]
@@ -559,12 +560,16 @@ def boot(args):
         with (logs / f'{boot_id}-smb-restart.log').open('w') as log:
             subprocess.Popen([sys.executable, str(HERE / 'smb-restart'), '--boot', boot_id],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    if payload == 'linux':
+    if payload in ('linux', 'linux-live'):
         source = Path(args.linux_directory).resolve()
         stage = f'{STATE}/stage/{boot_id}/inputs'
         try:
             in_metal(env, 'mkdir', '-p', stage, check=True)
-            for name in ('metal-linux.efi', 'config', 'build.json'):
+            names = ('metal-linux.efi', 'config', 'build.json')
+            if payload == 'linux-live':
+                names = ('build.json', *json.loads((source / 'build.json').read_text())['files'])
+            for name in names:
+                in_metal(env, 'mkdir', '-p', str(Path(stage, name).parent), check=True)
                 incus('file', 'push', str(source / name), f"{env['METAL_INSTANCE']}{stage}/{name}", check=True)
             in_metal(env, 'python3', f'{TOOLS}/metal-boot', 'inputs-ready', boot_id, check=True)
         except Exception:
@@ -879,9 +884,10 @@ def argument_parser(automatic=False):
         force = p.add_mutually_exclusive_group()
         force.add_argument('--build-here', action='store_true')
         force.add_argument('--build-on-beast', action='store_true')
-    p.add_argument('--payload', choices=('image', 'hang', 'hang-img', 'hang-iso', 'none', 'linux', 'disk-readback', 'manager'),
+    p.add_argument('--payload', choices=('image', 'hang', 'hang-img', 'hang-iso', 'none', 'linux', 'linux-live',
+                                         'disk-readback', 'manager'),
                    default='image', help='manager serves the boot manager over the network in probe mode')
-    p.add_argument('--linux-directory', help='prebuilt Linux instrument directory on the boot host')
+    p.add_argument('--linux-directory', help='prebuilt Linux instrument or live payload directory on the boot host')
     p.add_argument('--mode', choices=('default', 'shell', 'probe', 'suite', 'console', 'tests'), default='default',
                    help='default boots the framebuffer console with virtual-terminal logins')
     p.add_argument('--persistent', action='store_true', help='boot the persistent install through the boot manager')

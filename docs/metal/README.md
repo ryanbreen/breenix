@@ -2022,6 +2022,41 @@ Extraction requires `ended`, exit 0 and no console-gap event. Raw captures, inve
 build logs and the platform-facts report remain private. The public repository contains only the recipe,
 protocol tooling, documentation and synthetic tests.
 
+## A stock live Linux
+
+Comparing Breenix with Linux on this machine needs a released distribution that holds the lease like any other
+boot. `--payload linux-live` is that mode. `metal-linux-live` prepares its directory from an unmodified live-server
+ISO and the release's `SHA256SUMS` (check the signature on that file first):
+
+```sh
+scripts/metal/metal-linux-live "$ISO" "$SHA256SUMS" "$PRIVATE_PAYLOAD_DIRECTORY" --stub metal-efi-stub.efi \
+  --iso-url "$ISO_URL" --seed-url "$SEED_URL"
+metal-run boot --payload linux-live --linux-directory "$PRIVATE_PAYLOAD_DIRECTORY" --no-wait
+```
+
+The directory holds the ISO's own signed loader, kernel and initrd, the delivery stub, and one new file, the
+loader's menu. The driver checks each file against `build.json`, keeps that manifest in the boot record as
+`linux-build.json`, appends the boot files to the stub and serves the result through the firmware's HTTP boot, like
+the other payloads. The distribution's initrd then fetches the ISO from `--iso-url` into RAM and takes its accounts
+from the cloud-init seed at `--seed-url`. Both are plain HTTP on the private network, so a seed holds a public key
+and no secret. Remote virtual media is not used: it needs a controller licence this machine does not have.
+The menu passes `rootfstype=ramfs`, because the default RAM root is a tmpfs capped at half of memory: on
+2026-12-15 a 3.8 GiB ISO ran out of room there and fitted without the cap, leaving 3.2 GiB of 7.6 GiB available.
+
+The menu keeps the disks out of reach: it blacklists the SATA, SAS, RAID, NVMe, MMC and USB storage drivers, so Linux
+has no block device for them. Read back `/proc/partitions`, `/proc/mounts` and `/proc/swaps` in each session before
+using it. A measurement that needs a file system uses one in RAM.
+
+Match the clocks before comparing. Breenix runs this machine at its base clock, while Ubuntu's default `powersave`
+governor leaves samples of a few milliseconds well below it: on 2026-12-15 the same AES code ran at 286 MB/s, and
+fork-exec took 0.72 ms per child, against 949 MB/s and 0.14 ms with `performance`. Set
+`/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` to `performance` in each session, read it back, and check that
+the user-space compute rows agree between the two systems. claim-lint:ok: #3769 records the paired readings.
+
+The boot is a session: it is unscored, is not Breenix evidence, and ends at a power-off (`poweroff` in the guest),
+at `metal-run stop`, at a Linux panic, or at the four-hour session ceiling. It prints no input clock, so console
+silence does not end it once Linux has started. Before that the usual delivery deadlines apply.
+
 ## Interrupts and SMP on the machine
 
 Measured on boots of `metal-bring-up/interrupts-smp` (in-progress evidence, not main's code), in the default mode
