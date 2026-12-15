@@ -41,6 +41,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "clear"
+version = "0.1.0"
+
+[[package]]
 name = "gpu-abi"
 version = "0.1.0"
 
@@ -55,6 +59,13 @@ dependencies = [
  "breengel-abi",
  "gpu-abi",
  "input-abi",
+]
+
+[[package]]
+name = "reset"
+version = "0.1.0"
+dependencies = [
+ "libbreenix",
 ]
 
 [[package]]
