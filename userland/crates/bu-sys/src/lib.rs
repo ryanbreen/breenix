@@ -131,19 +131,24 @@ pub enum Resource {
 }
 
 extern "C" {
+    fn setsid() -> i32;
     fn prlimit(pid: i32, resource: i32, new: *const [u64; 2], old: *mut [u64; 2]) -> i32;
 }
 
-/// Cap the child's soft and hard limits before exec, preserving stricter limits.
-/// Failure to apply any cap fails the spawn.
-pub fn cap_child_resources(command: &mut std::process::Command, caps: &'static [(Resource, u64)]) {
+/// Start a detached session and cap both limits before exec, preserving stricter limits.
+/// Failure of either step fails the spawn.
+pub fn prepare_case_child(command: &mut std::process::Command, caps: &'static [(Resource, u64)]) {
     use std::os::unix::process::CommandExt;
     use std::ptr::{null, null_mut};
 
-    // SAFETY: the callback uses stack storage, the Breenix prlimit syscall
-    // wrapper and raw OS errors only, with no allocation or locks after fork.
+    // SAFETY: the callback uses stack storage, setsid and prlimit syscall
+    // wrappers and raw OS errors only, with no allocation or locks after fork.
     unsafe {
         command.pre_exec(move || {
+            // Drop the caller's terminal. The child still leads its own group for cleanup.
+            if setsid() < 0 {
+                return Err(io::Error::last_os_error());
+            }
             for &(resource, cap) in caps {
                 let mut inherited = [0; 2];
                 if prlimit(0, resource as i32, null(), &mut inherited) != 0 {

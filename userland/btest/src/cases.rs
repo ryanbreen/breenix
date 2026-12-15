@@ -5,7 +5,7 @@ use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -145,7 +145,6 @@ fn run_case(
     let mut command = Command::new(binary);
     command
         .current_dir(scratch)
-        .process_group(0)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", scratch)
@@ -156,7 +155,7 @@ fn run_case(
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped());
-    bu_sys::cap_child_resources(&mut command, RESOURCE_CAPS);
+    bu_sys::prepare_case_child(&mut command, RESOURCE_CAPS);
     let (status, out, err) = execute(&mut command, deadline, case.stdout)?;
     let err = normalize_stderr(&err, binary);
     let status = match status.code() {
