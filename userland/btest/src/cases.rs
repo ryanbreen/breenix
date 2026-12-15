@@ -1,4 +1,6 @@
-use bu_case::{first_difference, json::Json, Case, Fixture, Goldens, Stdout, MAX_OUTPUT};
+use bu_case::{
+    first_difference, json::Json, normalize_stderr, Case, Fixture, Goldens, Stdout, MAX_OUTPUT,
+};
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
@@ -169,28 +171,6 @@ fn run_case(
         &goldens.status,
         &status,
     ))
-}
-
-fn normalize_stderr(bytes: &[u8], binary: &Path) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = binary.as_os_str().as_bytes();
-    let name = binary
-        .file_name()
-        .expect("binary has a filename")
-        .as_bytes();
-    let mut normalized = Vec::with_capacity(bytes.len());
-    for line in bytes.split_inclusive(|&b| b == b'\n') {
-        if let Some(rest) = [path, name].into_iter().find_map(|prefix| {
-            line.strip_prefix(prefix)
-                .filter(|rest| rest.starts_with(b":"))
-        }) {
-            normalized.extend_from_slice(b"{prog}");
-            normalized.extend_from_slice(rest);
-        } else {
-            normalized.extend_from_slice(line);
-        }
-    }
-    normalized
 }
 
 struct ChildGroup {
