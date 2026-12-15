@@ -1,0 +1,8 @@
+breenix-manager: booting current 9099005ce0c21ebd1398b4a0a075be8259c59a1d
+INFO : UEFI bootloader started
+[ INFO] kernel::block::write_policy: [block] write fence: AHCI port 0 LBA 62916608-197134335, 197134336-734005247
+[shutdown] root breenfs generation=7102787 result=committed
+breenix-manager: booting current 9099005ce0c21ebd1398b4a0a075be8259c59a1d
+INFO : UEFI bootloader started
+[ INFO] kernel::block::write_policy: [block] write fence: AHCI port 0 LBA 62916608-197134335, 197134336-734005247
+[shutdown] root breenfs generation=7103664 result=committed

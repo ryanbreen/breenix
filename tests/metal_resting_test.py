@@ -103,6 +103,52 @@ class IdleTest(existing.StateTest):
 
 
 class PreemptionTest(unittest.TestCase):
+    def test_third_waiter_deadline_belongs_to_the_resting_holder(self):
+        preempt = runpy.run_path(str(existing.TOOLS / 'resting_host.py'))['preempt']
+        queue = [dict(id=name) for name in ('first', 'second', 'third')]
+        resting = dict(id='idle', kind='persistent', queue=queue)
+        reads = {'lease.json': resting, 'run.json': dict(resting=True, session=True)}
+
+        def in_metal(env, *cmd, **kwargs):
+            if cmd[0] == 'test':
+                return SimpleNamespace(returncode=1)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(reads[Path(cmd[-1]).name]))
+
+        runner = dict(host_env=dict, in_metal=in_metal, STATE='/state')
+        for yields in (True, False):
+            with self.subTest(yields=yields), TemporaryDirectory() as home:
+                lab = Mock()
+                lab.ended.return_value = False
+                lab.lease.return_value = resting
+                lab.read.side_effect = lambda boot, name: json.dumps(reads[name])
+                elapsed = 0
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+                    if elapsed > 400:
+                        self.fail('waiter did not finish')
+                    if yields:
+                        index = min(elapsed // 100, 2)
+                        lab.lease.return_value = dict(queue[index], kind='test', queue=queue[index + 1:])
+                        if index == 2:
+                            reads['claim.json'] = dict(status='claimed')
+
+                reads['claim.json'] = {}
+                with patch.object(runpy, 'run_path', side_effect=[runner, {}, {'Lab': Mock(return_value=lab)}]), \
+                     patch.object(Path, 'home', return_value=Path(home)), \
+                     patch('fcntl.flock', side_effect=BlockingIOError) as lock, \
+                     patch('time.monotonic', side_effect=lambda: elapsed), patch('time.sleep', advance):
+                    if yields:
+                        preempt('third')
+                        self.assertEqual(elapsed, 200)
+                        lock.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'exceeded 180 seconds'):
+                            preempt('third')
+                        self.assertEqual(elapsed, 180)
+                lab.power.assert_not_called()
+
     def test_only_lab_resting_sessions_are_preemptible(self):
         predicate = runpy.run_path(str(existing.TOOLS / 'resting_host.py'))['preemptible']
         self.assertFalse(predicate(dict(session=True)))
@@ -165,6 +211,8 @@ class OneShotTest(unittest.TestCase):
     def test_previous_is_consumed_before_a_reboot_in_the_same_lease(self):
         driver = self.driver
         driver.args.payload = 'persistent'
+        driver.args.entry = 'previous'
+        driver.args.ext2_reclaimed = True
         current, previous = 'a' * 40, 'b' * 40
         driver.args.commit = previous
         metal_persist.update_disk(slots={'current': {'commit': current}, 'previous': {'commit': previous}})
@@ -174,6 +222,23 @@ class OneShotTest(unittest.TestCase):
         driver.on_slot_boot('breenix-manager: booting previous ' + previous, 1)
         self.assertTrue(persistent.http.manager_answer().endswith(' current'))
         self.assertEqual(metal_persist.read_disk()['slots']['current']['commit'], current)
+        (m.STATE / 'persistent' / current / 'definition').mkdir(parents=True)
+        (driver.dir / 'definition').mkdir()
+        driver.on_slot_boot('breenix-manager: booting current ' + current, 2)
+        self.assertEqual(m.read_json(driver.dir / 'run.json')['bootedCommit'], current)
+
+    def test_explicit_current_still_rejects_previous_on_reboot(self):
+        driver = self.driver
+        driver.args.payload = 'persistent'
+        driver.args.entry = 'current'
+        driver.args.ext2_reclaimed = True
+        driver.args.commit = commit = 'a' * 40
+        metal_persist.update_disk(slots={'current': {'commit': commit}, 'previous': {'commit': commit}})
+        (m.STATE / 'persistent' / commit / 'definition').mkdir(parents=True)
+        m.write_json(m.STATE / m.LEASE, dict(id=driver.id, kind='persistent', entry='current'))
+        driver.on_slot_boot('breenix-manager: booting current ' + commit, 1)
+        with self.assertRaises(existing.boot.BootManagerAbort):
+            driver.on_slot_boot('breenix-manager: booting previous ' + commit, 2)
 
 
 
