@@ -91,10 +91,12 @@ fn com1_status() -> u8 {
 
 fn write_com1_data(bytes: &[u8]) {
     let mut data = x86_64::instructions::port::Port::<u8>::new(COM1_PORT);
-    for &byte in bytes {
-        // SAFETY: COM1's data port, written with SERIAL1 held.
-        unsafe { data.write(byte) };
-    }
+    crate::panic_serial::write(|| {
+        for &byte in bytes {
+            // SAFETY: COM1's data port, written with SERIAL1 held.
+            unsafe { data.write(byte) };
+        }
+    });
 }
 
 fn write_com1_ier(armed: bool) {
@@ -417,11 +419,12 @@ fn log_uart_status() -> u8 {
 /// empty.
 fn write_log_uart(bytes: &[u8]) {
     let mut data = x86_64::instructions::port::Port::<u8>::new(log_port());
-    for &byte in bytes {
-        // SAFETY: the log UART's data port; only the `LOG_PRINTER` holder
-        // writes it, and a panic's `flush_log` after COM1's queue is out.
-        unsafe { data.write(byte) };
-    }
+    crate::panic_serial::write(|| {
+        for &byte in bytes {
+            // SAFETY: the selected log UART's data port.
+            unsafe { data.write(byte) };
+        }
+    });
 }
 
 enum Burst {
@@ -1085,8 +1088,20 @@ pub(crate) fn write_terminal_emergency(bytes: &[u8]) {
             if com1_status() & LSR_TRANSMITTER_EMPTY != 0 { break; }
             core::hint::spin_loop();
         }
-        unsafe { Port::<u8>::new(COM1_PORT).write(byte) };
+        crate::panic_serial::write(|| unsafe { Port::<u8>::new(COM1_PORT).write(byte) });
     }
+}
+
+/// The panic banner uses the same paced, lock-free port as the capture.
+pub fn panic_print(args: fmt::Arguments) {
+    struct Banner;
+    impl fmt::Write for Banner {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            crate::tracing::output::raw_serial_str(s);
+            Ok(())
+        }
+    }
+    let _ = fmt::write(&mut Banner, args);
 }
 
 /// Emergency print for panics - uses direct port I/O without locking
@@ -1113,10 +1128,10 @@ pub fn emergency_print(args: fmt::Arguments) -> Result<(), ()> {
         fn write_str(&mut self, s: &str) -> fmt::Result {
             crate::output_accounting::count(s.len(), false);
             for byte in s.bytes() {
-                unsafe {
+                crate::panic_serial::write(|| unsafe {
                     // Direct port I/O to COM1
                     x86_64::instructions::port::Port::<u8>::new(0x3F8).write(byte);
-                }
+                });
             }
             Ok(())
         }
@@ -1191,6 +1206,9 @@ pub fn _diag_print(args: fmt::Arguments) {
 pub fn _log_print(args: fmt::Arguments) {
     use core::sync::atomic::Ordering;
 
+    if crate::panic_serial::closed() {
+        return;
+    }
     write_notices_from_thread();
 
     let may_wait = !LOG_IDLE_DRAIN.load(Ordering::Acquire)

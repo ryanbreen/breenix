@@ -158,7 +158,9 @@ pub(crate) fn raw_serial_char(c: u8) -> bool {
         let mut data: Port<u8> = Port::new(0x3F8);
         for _ in 0..1024 {
             if status.read() & 0x20 != 0 {
-                data.write(c);
+                x86_64::instructions::interrupts::without_interrupts(|| {
+                    crate::panic_serial::write(|| data.write(c));
+                });
                 return true;
             }
             core::hint::spin_loop();

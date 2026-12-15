@@ -3146,17 +3146,21 @@ use core::panic::PanicInfo;
 #[cfg(target_arch = "x86_64")]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    x86_64::instructions::interrupts::disable();
+    if !kernel::panic_serial::claim() {
+        loop {
+            x86_64::instructions::hlt();
+        }
+    }
     kernel::output_accounting::panicking();
     kernel::serial_writer::drain_terminal_emergency();
     let mut recent = [0u8; 4096];
     let recent_len = kernel::log_buffer::copy_tail(&mut recent);
-    // Try to output panic info if possible
-    serial_println!("KERNEL PANIC: {}", info.message());
-    log::error!("KERNEL PANIC: {}", info.message());
+    // The interrupted code or a peer may still hold either output queue.
+    kernel::serial::panic_print(format_args!("\r\nKERNEL PANIC: {}\r\n", info.message()));
     if let Some(location) = info.location() {
-        serial_println!("panic location: {}", location);
+        kernel::serial::panic_print(format_args!("panic location: {}\r\n", location));
     }
-    kernel::serial::flush_log();
 
     // Failure-capture PR-4: the bounded, lock-free BXCAP record.
     //

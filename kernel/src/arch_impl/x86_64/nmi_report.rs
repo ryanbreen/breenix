@@ -112,7 +112,7 @@ fn write_raw(bytes: &[u8]) {
             while status.read() & 0x20 == 0 && super::timer::rdtsc() < deadline {
                 core::hint::spin_loop();
             }
-            data.write(byte);
+            crate::panic_serial::write(|| data.write(byte));
         }
     }
 }

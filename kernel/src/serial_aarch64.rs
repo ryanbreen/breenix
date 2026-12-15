@@ -487,14 +487,29 @@ pub(crate) fn hardware_ready() -> bool {
 /// The UART byte sink. Callers must own the UART and have waited for
 /// [`hardware_ready`] (see `serial_line`).
 pub(crate) fn hardware_write(c: u8, _owner: &crate::serial_line::Ownership) {
-    write_uart_byte(c);
+    crate::panic_serial::write(|| write_uart_byte(c));
+}
+
+/// The terminal owner already masked interrupts. Keep the normal UART
+/// ready deadline without acquiring a ticket or draining pending records.
+pub(crate) fn panic_bytes(bytes: &[u8]) {
+    use crate::serial_line::Uart;
+    use crate::uart_owner::{Port, READY_NS};
+    let limit = Uart::ticks(READY_NS);
+    for &byte in bytes {
+        let start = Uart::counter();
+        while !hardware_ready() && Uart::counter().wrapping_sub(start) < limit {
+            core::hint::spin_loop();
+        }
+        write_uart_byte(byte);
+    }
 }
 
 /// Best-effort fatal output before panic handling, bypassing UART ownership.
 pub(crate) fn write_failure_byte(c: u8) -> bool {
     for _ in 0..1024 {
         if hardware_ready() {
-            write_uart_byte(c);
+            crate::arch_without_interrupts(|| crate::panic_serial::write(|| write_uart_byte(c)));
             return true;
         }
         core::hint::spin_loop();
