@@ -15,6 +15,7 @@ CAPTURE_GAPS = frozenset(('console-gap', 'console-gap-start', 'console-gap-end',
 # Host records whose milestone differs from their suite/category name.
 HOST_MILESTONES = {'users-operator.json': 'users/operator-login'}
 WRITE_FENCE = '[block] write fence: '
+SLOT_BOOT = re.compile(r'breenix-manager: (?:booting (?:current|previous|rescue)|live flash: trial [0-9a-f]{32}) [0-9a-f]{40}')
 FENCE_RANGES = re.compile(r'(?:AHCI port [0-9]+|NVMe disk|VirtIO disk) LBA ([0-9]+-[0-9]+), ([0-9]+-[0-9]+)')
 
 EXT2_RESCUE_STAGES = (
@@ -78,8 +79,18 @@ def breenfs_fence_matches(line, layout):
 
 
 def exact_breenfs_fence(lines, layout):
-    fences = [line for line in lines if WRITE_FENCE in line]
-    return len(fences) == 1 and breenfs_fence_matches(fences[0], layout)
+    """Each slot boot seals its own fence. Installer captures have no slot line."""
+    started = fenced = False
+    for line in lines:
+        if SLOT_BOOT.fullmatch(line):
+            if started != fenced:  # Missing fence, or a fence before the first slot.
+                return False
+            started, fenced = True, False
+        elif WRITE_FENCE in line:
+            if fenced or not breenfs_fence_matches(line, layout):
+                return False
+            fenced = True
+    return fenced
 
 
 def require_suite_profile(run):
