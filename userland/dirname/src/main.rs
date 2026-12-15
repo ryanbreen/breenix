@@ -1,6 +1,7 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 const HELP: &str = "Usage: dirname [OPTION]... NAME...
@@ -16,14 +17,16 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
-fn directory(path: &str) -> &str {
-    match path.trim_end_matches('/').rsplit_once('/') {
-        Some((parent, _)) => match parent.trim_end_matches('/') {
-            "" => "/",
-            dir => dir,
-        },
-        None if path.starts_with('/') => "/",
-        None => ".",
+fn directory(path: &[u8]) -> &[u8] {
+    let Some(end) = path.iter().rposition(|&b| b != b'/') else {
+        return if path.is_empty() { b"." } else { b"/" };
+    };
+    let Some(slash) = path[..end].iter().rposition(|&b| b == b'/') else {
+        return b".";
+    };
+    match path[..slash].iter().rposition(|&b| b != b'/') {
+        Some(last) => &path[..=last],
+        None => b"/",
     }
 }
 
@@ -32,7 +35,7 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(value) => value,
         Err(e) => return diag.usage(e, 1),
@@ -54,7 +57,7 @@ fn main() -> ExitCode {
     diag.finish(
         bu_io::stdout(|out| {
             for path in paths {
-                out.write_all(directory(path).as_bytes())?;
+                out.write_all(directory(path.as_bytes()))?;
                 out.write_all(if zero { b"\0" } else { b"\n" })?;
             }
             Ok(())

@@ -34,7 +34,7 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(value) => value,
         Err(e) => return diag.usage(e, 1),

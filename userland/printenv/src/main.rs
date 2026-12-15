@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, TROUBLE);
     }
-    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     let options = [
         Spec::new("null", Some('0'), Arg::Flag),
         Spec::new("help", None, Arg::Flag),

@@ -1,69 +1,72 @@
 //! The -S language has its own quoting rules. It never invokes a shell.
 use std::env;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-pub fn words(input: &str) -> Result<Vec<String>, String> {
+pub fn words(input: &OsStr) -> Result<Vec<OsString>, String> {
     let mut args = Vec::new();
-    let mut word = None::<String>;
+    let mut word = None::<Vec<u8>>;
     let mut quote = None;
-    let mut chars = input.chars().peekable();
+    let mut chars = input.as_bytes().iter().copied().peekable();
     while let Some(c) = chars.next() {
         let literal = match c {
-            '#' if quote.is_none() && word.is_none() => break,
-            '\'' | '"' if quote == Some(c) => {
+            b'#' if quote.is_none() && word.is_none() => break,
+            b'\'' | b'"' if quote == Some(c) => {
                 quote = None;
                 continue;
             }
-            '\'' | '"' if quote.is_none() => {
+            b'\'' | b'"' if quote.is_none() => {
                 quote = Some(c);
                 word.get_or_insert_default();
                 continue;
             }
-            c if quote.is_none() && (c.is_ascii_whitespace() || c == '\x0b') => {
+            c if quote.is_none() && (c.is_ascii_whitespace() || c == b'\x0b') => {
                 if let Some(value) = word.take() {
-                    args.push(value);
+                    args.push(OsString::from_vec(value));
                 }
                 continue;
             }
-            '\\' if quote == Some('\'') && !matches!(chars.peek(), Some('\\' | '\'')) => '\\',
-            '\\' => match chars.next() {
-                Some(c @ ('\\' | '\'' | '"' | '#' | '$')) => c,
-                Some('_') if quote.is_none() => {
+            b'\\' if quote == Some(b'\'') && !matches!(chars.peek(), Some(b'\\' | b'\'')) => b'\\',
+            b'\\' => match chars.next() {
+                Some(c @ (b'\\' | b'\'' | b'"' | b'#' | b'$')) => c,
+                Some(b'_') if quote.is_none() => {
                     if let Some(value) = word.take() {
-                        args.push(value);
+                        args.push(OsString::from_vec(value));
                     }
                     continue;
                 }
-                Some('_') => ' ',
-                Some('c') if quote.is_none() => break,
-                Some('c') => return Err("'\\c' must not appear in double-quoted -S string".into()),
-                Some('f') => '\x0c',
-                Some('n') => '\n',
-                Some('r') => '\r',
-                Some('t') => '\t',
-                Some('v') => '\x0b',
-                Some(c) => return Err(format!("invalid sequence '\\{c}' in -S")),
+                Some(b'_') => b' ',
+                Some(b'c') if quote.is_none() => break,
+                Some(b'c') => return Err("'\\c' must not appear in double-quoted -S string".into()),
+                Some(b'f') => b'\x0c',
+                Some(b'n') => b'\n',
+                Some(b'r') => b'\r',
+                Some(b't') => b'\t',
+                Some(b'v') => b'\x0b',
+                Some(c) => return Err(format!("invalid sequence '\\{}' in -S", char::from(c))),
                 None => return Err("invalid backslash at end of string in -S".into()),
             },
-            '$' if quote != Some('\'') => {
+            b'$' if quote != Some(b'\'') => {
                 let mut name = String::new();
-                if chars.next() != Some('{') {
+                if chars.next() != Some(b'{') {
                     return Err("only ${VARNAME} expansion is supported".into());
                 }
                 loop {
                     match chars.next() {
-                        Some('}') if !name.is_empty() => break,
+                        Some(b'}') if !name.is_empty() => break,
                         Some(c)
-                            if c == '_'
+                            if c == b'_'
                                 || c.is_ascii_alphabetic()
                                 || !name.is_empty() && c.is_ascii_digit() =>
                         {
-                            name.push(c)
+                            name.push(char::from(c))
                         }
                         _ => return Err("only ${VARNAME} expansion is supported".into()),
                     }
                 }
-                if let Ok(value) = env::var(name) {
-                    word.get_or_insert_default().push_str(&value);
+                if let Some(value) = env::var_os(name) {
+                    word.get_or_insert_default()
+                        .extend_from_slice(value.as_bytes());
                 }
                 continue;
             }
@@ -75,7 +78,7 @@ pub fn words(input: &str) -> Result<Vec<String>, String> {
         return Err("no terminating quote in -S string".into());
     }
     if let Some(value) = word {
-        args.push(value);
+        args.push(OsString::from_vec(value));
     }
     Ok(args)
 }

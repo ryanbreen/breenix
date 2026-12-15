@@ -37,7 +37,7 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(value) => value,
         Err(e) => return diag.usage(e, 1),
@@ -56,14 +56,14 @@ fn main() -> ExitCode {
     let mut total = 0.0;
     let mut invalid = false;
     for word in parsed.operands {
-        if let Some(value) = seconds(word) {
+        if let Some(value) = word.to_str().and_then(seconds) {
             total += value;
         } else {
             invalid = true;
             diag.error(
                 format!(
                     "invalid time interval {}",
-                    bu_quote::Style::Locale.quote(word)
+                    bu_quote::Style::Locale.quote(&word.to_string_lossy())
                 ),
                 1,
             );

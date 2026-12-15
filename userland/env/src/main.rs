@@ -52,10 +52,10 @@ struct Settings {
     clear: bool,
     null: bool,
     debug: bool,
-    directory: Option<String>,
-    argv0: Option<String>,
-    unset: Vec<String>,
-    files: Vec<String>,
+    directory: Option<OsString>,
+    argv0: Option<OsString>,
+    unset: Vec<OsString>,
+    files: Vec<OsString>,
     signals: signals::Signals,
 }
 
@@ -84,7 +84,7 @@ fn assign(vars: &mut Environment, record: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn read_file(name: &str) -> io::Result<Vec<u8>> {
+fn read_file(name: &std::ffi::OsStr) -> io::Result<Vec<u8>> {
     if name == "-" {
         let mut bytes = Vec::new();
         io::stdin().read_to_end(&mut bytes)?;
@@ -95,7 +95,7 @@ fn read_file(name: &str) -> io::Result<Vec<u8>> {
 }
 
 impl Settings {
-    fn environment(&self, assignments: &[String]) -> Result<Environment, String> {
+    fn environment(&self, assignments: &[OsString]) -> Result<Environment, String> {
         let mut vars = Environment::new();
         if self.clear {
             if self.debug {
@@ -105,31 +105,37 @@ impl Settings {
             vars.extend(env::vars_os());
         }
         for file in &self.files {
-            let bytes = read_file(file).map_err(|e| format!("{file}: {e}"))?;
+            let bytes = read_file(file).map_err(|e| format!("{}: {e}", file.to_string_lossy()))?;
             for record in bytes.split(|&b| b == 0).filter(|r| !r.is_empty()) {
                 assign(&mut vars, record)?;
             }
         }
         for name in &self.unset {
-            if name.contains('=') || name.is_empty() {
-                return Err(format!("cannot unset '{name}': Invalid argument"));
+            if name.as_bytes().contains(&b'=') || name.is_empty() {
+                return Err(format!(
+                    "cannot unset '{}': Invalid argument",
+                    name.to_string_lossy()
+                ));
             }
             if self.debug {
-                eprintln!("unset:    {name}");
+                eprintln!("unset:    {}", name.to_string_lossy());
             }
-            vars.retain(|(key, _)| key != name.as_str());
+            vars.retain(|(key, _)| key != name);
         }
         for record in assignments {
             if self.debug {
-                eprintln!("setenv:   {record}");
+                eprintln!("setenv:   {}", record.to_string_lossy());
             }
             assign(&mut vars, record.as_bytes())?;
         }
         Ok(vars)
     }
 
-    fn run(&self, args: &[String]) -> ExitCode {
-        let count = args.iter().take_while(|s| s.contains('=')).count();
+    fn run(&self, args: &[OsString]) -> ExitCode {
+        let count = args
+            .iter()
+            .take_while(|s| s.as_bytes().contains(&b'='))
+            .count();
         let (assignments, command) = args.split_at(count);
         let vars = match self.environment(assignments) {
             Ok(vars) => vars,
@@ -161,13 +167,13 @@ impl Settings {
         }
         if let Some(dir) = &self.directory {
             if self.debug {
-                eprintln!("chdir:    {dir}");
+                eprintln!("chdir:    {}", dir.to_string_lossy());
             }
             if let Err(e) = env::set_current_dir(dir) {
                 return DIAG.error(
                     format!(
                         "cannot change directory to {}: {}",
-                        Style::ShellAlways.quote(dir),
+                        Style::ShellAlways.quote(&dir.to_string_lossy()),
                         reason(e)
                     ),
                     INTERNAL_ERROR,
@@ -176,9 +182,12 @@ impl Settings {
         }
         let arg0 = self.argv0.as_ref().unwrap_or(program);
         if self.debug {
-            eprintln!("executing: {program}");
+            eprintln!("executing: {}", program.to_string_lossy());
             for (i, arg) in std::iter::once(arg0).chain(rest).enumerate() {
-                eprintln!("   arg[{i}]= {}", Style::ShellAlways.quote(arg));
+                eprintln!(
+                    "   arg[{i}]= {}",
+                    Style::ShellAlways.quote(&arg.to_string_lossy())
+                );
             }
         }
         if let Err(e) = self.signals.apply() {
@@ -196,7 +205,11 @@ impl Settings {
             CANNOT_EXECUTE
         };
         DIAG.error(
-            format!("{}: {}", Style::ShellAlways.quote(program), reason(error)),
+            format!(
+                "{}: {}",
+                Style::ShellAlways.quote(&program.to_string_lossy()),
+                reason(error)
+            ),
             status,
         )
     }
@@ -209,7 +222,7 @@ fn reason(error: io::Error) -> String {
 
 fn main() -> ExitCode {
     let mut settings = Settings::default();
-    let mut args: Vec<_> = env::args().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
     let mut expansions = 0;
     let mut pos = 0;
     while let Some(word) = args.get(pos) {
@@ -217,14 +230,14 @@ fn main() -> ExitCode {
             pos += 1;
             break;
         }
-        if !word.starts_with('-') || word == "-" {
+        if !word.as_bytes().starts_with(b"-") || word == "-" {
             break;
         }
         // Parse one option cluster at a time. A split string can insert
         // a command before the next option, making it a command argument.
         let mut group = vec![word.clone()];
         if pos + 1 < args.len() {
-            group.push(String::new());
+            group.push(OsString::new());
         }
         let parsed = match bu_opt::parse(OPTIONS, &group, true) {
             Ok(parsed) => parsed,
@@ -236,7 +249,7 @@ fn main() -> ExitCode {
             // If the parser consumed the second word, it is the separate
             // argument of the final (value-taking) option in this cluster.
             let value = if consumed == 2 && option.value.is_some() {
-                Some(args[pos - 1].as_str())
+                Some(args[pos - 1].as_os_str())
             } else {
                 option.value
             };
@@ -262,16 +275,25 @@ fn main() -> ExitCode {
                         Err(e) => return DIAG.error(e, INTERNAL_ERROR),
                     };
                     if settings.debug {
-                        eprintln!("split -S: {}", Style::ShellAlways.quote(arg));
+                        eprintln!(
+                            "split -S: {}",
+                            Style::ShellAlways.quote(&arg.to_string_lossy())
+                        );
                         for (i, word) in words.iter().enumerate() {
                             let prefix = if i == 0 { " into:    " } else { "     &    " };
-                            eprintln!("{prefix}{}", Style::ShellAlways.quote(word));
+                            eprintln!(
+                                "{prefix}{}",
+                                Style::ShellAlways.quote(&word.to_string_lossy())
+                            );
                         }
                     }
                     args.splice(pos..pos, words);
                 }
                 name => {
-                    if let Err(e) = settings.signals.change(name, value) {
+                    if let Err(e) = settings
+                        .signals
+                        .change(name, value.map(|v| v.to_string_lossy()).as_deref())
+                    {
                         return DIAG.usage(e, INTERNAL_ERROR);
                     }
                 }

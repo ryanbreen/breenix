@@ -7,8 +7,15 @@ from pathlib import Path
 def check(bins):
     raw = b"\xff"
     cases = [
+        ("basename", [b"a/" + raw + b"-1", b"-1"], 0, raw + b"\n"),
+        ("dirname", [raw + b"/x"], 0, raw + b"\n"),
+        ("env", [b"-i", bins / "echo", raw], 0, raw + b"\n"),
+        ("env", [b"-i", b"-SK=" + raw], 0, b"K=" + raw + b"\n"),
+        ("printenv", [raw], 0, b"value\n"),
         ("test", [b"-n", raw], 0, b""),
         ("bracket", [raw, b"!=", b"\xfe", b"]"], 0, b""),
+        ("pwd", [raw], 0, bytes(Path.cwd().resolve()) + b"\n"),
+        ("sleep", [raw], 1, b""),
     ]
     failures = []
     for name, args, status, out in cases:

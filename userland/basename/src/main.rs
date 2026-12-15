@@ -1,6 +1,7 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 const HELP: &str = "Usage: basename NAME [SUFFIX]
@@ -21,12 +22,12 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
-fn component<'a>(path: &'a str, suffix: &str) -> &'a str {
-    let trimmed = path.trim_end_matches('/');
+fn component<'a>(path: &'a [u8], suffix: &[u8]) -> &'a [u8] {
+    let trimmed = &path[..path.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1)];
     if trimmed.is_empty() && !path.is_empty() {
-        return "/";
+        return b"/";
     }
-    let name = trimmed.rsplit('/').next().unwrap_or_default();
+    let name = trimmed.rsplit(|&b| b == b'/').next().unwrap_or_default();
     name.strip_suffix(suffix)
         .filter(|rest| !rest.is_empty())
         .unwrap_or(name)
@@ -37,14 +38,14 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = match bu_opt::parse(OPTIONS, &args, true) {
         Ok(value) => value,
         Err(e) => return diag.usage(e, 1),
     };
     let mut zero = false;
     let mut multiple = false;
-    let mut suffix = "";
+    let mut suffix = std::ffi::OsStr::new("");
     for option in parsed.options {
         match option.name {
             "multiple" => multiple = true,
@@ -65,7 +66,10 @@ fn main() -> ExitCode {
     if !multiple {
         if let Some(extra) = paths.get(2) {
             return diag.usage(
-                format!("extra operand {}", bu_quote::Style::Locale.quote(extra)),
+                format!(
+                    "extra operand {}",
+                    bu_quote::Style::Locale.quote(&extra.to_string_lossy())
+                ),
                 1,
             );
         }
@@ -77,7 +81,7 @@ fn main() -> ExitCode {
     diag.finish(
         bu_io::stdout(|out| {
             for path in paths {
-                out.write_all(component(path, suffix).as_bytes())?;
+                out.write_all(component(path.as_bytes(), suffix.as_bytes()))?;
                 out.write_all(if zero { b"\0" } else { b"\n" })?;
             }
             Ok(())
