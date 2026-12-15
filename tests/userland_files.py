@@ -102,6 +102,19 @@ class Files(unittest.TestCase):
         self.command("rm", "-r", "deep", preexec_fn=lambda: limit_files(32))
         self.assertFalse((self.root / "deep").exists())
 
+    def test_directory_operand(self):
+        (self.root / "d").mkdir()
+        (self.root / "f").write_bytes(b"one\n")
+        for name in ("head", "tail"):
+            for count in ("-n1", "-c4", "-n-1" if name == "head" else "-n+1"):
+                with self.subTest(name=name, count=count):
+                    result = self.command(name, count, "d", "f", status=1)
+                    body = b"" if count == "-n-1" else b"one\n"
+                    self.assertEqual(result.stdout, b"==> d <==\n\n==> f <==\n" + body)
+                    self.assertEqual(
+                        result.stderr,
+                        f"{name}: error reading 'd': Is a directory\n".encode())
+
     def test_head_leaves_the_rest(self):
         nums = "".join(f"{n}\n" for n in range(1, 2001)).encode()
         (self.root / "nums").write_bytes(nums)

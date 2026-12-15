@@ -53,6 +53,16 @@
       ],
       "source": "gnu",
       "fixture": "rotation"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "-n1",
+        "d",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }

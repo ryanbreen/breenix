@@ -139,7 +139,7 @@ fn main() -> ExitCode {
     let result = bu_io::stdout(|out| {
         let mut watches = Vec::new();
         let mut last = None;
-        for (index, path) in files.into_iter().enumerate() {
+        'operands: for (index, path) in files.into_iter().enumerate() {
             let stdin = path == "-";
             if stdin && by_name {
                 return Err(io::Error::other("cannot follow '-' by name"));
@@ -190,10 +190,23 @@ fn main() -> ExitCode {
                 let mut remaining = count.saturating_sub(1);
                 let mut buf = [0; 32768];
                 loop {
-                    let n = input.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
+                    let n = match input.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            diag.error(
+                                format!(
+                                    "error reading '{}': {}",
+                                    label(path),
+                                    bu_diag::file_error(&e)
+                                ),
+                                1,
+                            );
+                            failed = true;
+                            continue 'operands;
+                        }
+                    };
                     let mut i = 0;
                     while remaining > 0 && i < n {
                         if bytes || buf[i] == delimiter {
@@ -209,10 +222,23 @@ fn main() -> ExitCode {
                 let mut records = 0usize;
                 let mut buf = [0; 32768];
                 loop {
-                    let n = input.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
+                    let n = match input.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            diag.error(
+                                format!(
+                                    "error reading '{}': {}",
+                                    label(path),
+                                    bu_diag::file_error(&e)
+                                ),
+                                1,
+                            );
+                            failed = true;
+                            continue 'operands;
+                        }
+                    };
                     if count == 0 {
                         continue;
                     }
@@ -322,6 +348,7 @@ fn main() -> ExitCode {
     diag.finish(result, failed.into())
 }
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     ffi::OsStr,
     fs::File,
@@ -334,14 +361,16 @@ struct Watch<'a> {
     index: usize,
     unchanged: u64,
 }
+fn label(path: &OsStr) -> Cow<'_, str> {
+    if path == "-" {
+        "standard input".into()
+    } else {
+        path.to_string_lossy()
+    }
+}
 fn header(out: &mut impl Write, path: &OsStr, separator: bool) -> io::Result<()> {
     if separator {
         writeln!(out)?
     }
-    let label = if path == "-" {
-        "standard input".into()
-    } else {
-        path.to_string_lossy()
-    };
-    writeln!(out, "==> {label} <==")
+    writeln!(out, "==> {} <==", label(path))
 }
