@@ -9,7 +9,9 @@ use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{self as unix, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{
+        self as unix, DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    },
     path::{Path, PathBuf},
 };
 
@@ -123,6 +125,10 @@ type Id = (u64, u64);
 fn id(m: &Metadata) -> Id {
     (m.dev(), m.ino())
 }
+fn stream(m: &Metadata) -> bool {
+    let kind = m.file_type();
+    kind.is_char_device() || kind.is_block_device() || kind.is_fifo()
+}
 fn lookup(p: &Path) -> io::Result<Option<Metadata>> {
     match fs::symlink_metadata(p) {
         Ok(m) => Ok(Some(m)),
@@ -226,7 +232,7 @@ impl Engine {
             }
             let through = target.is_symlink()
                 && opts.operation == Operation::Copy
-                && m.is_file()
+                && (m.is_file() || (!opts.recursive && stream(m)))
                 && first.is_none()
                 && matches!(opts.backup, Backup::None);
             let resolved = if through {
@@ -241,13 +247,10 @@ impl Engine {
             if id(dest) == id(m) || id(target) == id(&fs::symlink_metadata(src)?) {
                 return Err(invalid("source and destination are the same file"));
             }
-            if through && !dest.is_file() {
-                return Err(invalid("invalid symlink destination"));
-            }
             if opts.operation == Operation::Copy
-                && m.is_file()
+                && (m.is_file() || (!opts.recursive && stream(m)))
                 && !dest.is_file()
-                && !target.is_symlink()
+                && !stream(dest)
                 && matches!(opts.backup, Backup::None)
             {
                 return Err(io::ErrorKind::Unsupported.into());
@@ -322,9 +325,6 @@ impl Engine {
         let replace = first.is_some()
             || m.is_symlink()
             || matches!(self.options.operation, Operation::Install { .. });
-        if !m.is_file() && !m.is_symlink() {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
         if let Some(path) = first {
             if exists {
                 fs::remove_file(dst)?
@@ -337,7 +337,20 @@ impl Engine {
                 fs::remove_file(dst)?
             }
             unix::symlink(link, dst)?;
+        } else if self.options.recursive && !m.is_file() {
+            if exists {
+                fs::remove_file(dst)?;
+            }
+            let permissions = if self.options.preserve.mode {
+                0o600
+            } else {
+                m.mode() & 0o777
+            };
+            bu_sys::make_node(dst, (m.mode() & 0o170000) | permissions, m.rdev())?;
         } else {
+            if !m.is_file() && !stream(m) {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
             let mut input = File::open(src)?;
             if exists && replace {
                 fs::remove_file(dst)?
@@ -355,9 +368,15 @@ impl Engine {
             };
             let mut output = if exists && !replace {
                 match OpenOptions::new().write(true).open(dst) {
-                    Ok(file) => {
+                    Ok(mut file) => {
                         let target = file.metadata()?;
-                        if !target.is_file() || id(&target) == id(m) {
+                        if id(&target) == id(m) {
+                            return Err(invalid("invalid destination"));
+                        }
+                        if stream(&target) {
+                            return transfer(&mut input, &mut file, false);
+                        }
+                        if !target.is_file() {
                             return Err(invalid("invalid destination"));
                         }
                         file.set_len(0)?;
@@ -372,11 +391,12 @@ impl Engine {
             } else {
                 create()?
             };
-            let holes = match self.options.sparse {
-                Sparse::Auto => m.blocks().saturating_mul(512) < m.len(),
-                Sparse::Always => true,
-                Sparse::Never => false,
-            };
+            let holes = m.is_file()
+                && match self.options.sparse {
+                    Sparse::Auto => m.blocks().saturating_mul(512) < m.len(),
+                    Sparse::Always => true,
+                    Sparse::Never => false,
+                };
             transfer(&mut input, &mut output, holes)?;
         }
         self.attributes(dst, m)

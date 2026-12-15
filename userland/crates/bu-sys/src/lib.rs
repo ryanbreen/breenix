@@ -37,6 +37,20 @@ pub fn set_file_times(
     Ok(())
 }
 
+/// Create a special node using the source file type and device number.
+pub fn make_node(path: &std::path::Path, mode: u32, device: u64) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn mknod(path: *const std::ffi::c_char, mode: u32, device: u64) -> i32;
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the terminated path lives through the call.
+    if unsafe { mknod(path.as_ptr(), mode, device) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn descriptor(fd: BorrowedFd<'_>) -> Fd {
     Fd::from_raw(fd.as_raw_fd() as u64)
 }

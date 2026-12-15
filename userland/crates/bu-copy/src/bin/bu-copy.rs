@@ -209,10 +209,33 @@ fn rawname() -> io::Result<()> {
     Ok(())
 }
 
+fn special() -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    fs::write("out", "old")?;
+    copy(Options::default(), "out", "/dev/null")?;
+    copy(Options::default(), "/dev/null", "out")?;
+    assert_eq!(fs::metadata("out")?.len(), 0);
+    copy(Options::install(), "/dev/null", "installed")?;
+    assert_eq!(fs::metadata("installed")?.mode() & 0o777, 0o755);
+    fs::create_dir("tree")?;
+    bu_sys::make_node(Path::new("tree/pipe"), 0o010600, 0)?;
+    copy(Options::recursive(), "tree", "copy")?;
+    assert!(fs::metadata("copy/pipe")?.file_type().is_fifo());
+    Engine::new(Options::moving()).cross_device(
+        Path::new("tree"),
+        Path::new("moved"),
+        |_| unreachable!(),
+    )?;
+    assert!(fs::metadata("moved/pipe")?.file_type().is_fifo());
+    assert!(!Path::new("tree").exists());
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
         "archive" => return archive(),
+        "special" => return special(),
         "rawname" => return rawname(),
         "ownership" => return ownership(),
         "follow" => return follow(),
