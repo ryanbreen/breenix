@@ -303,6 +303,15 @@ impl Engine {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
         let old = lookup(dst)?;
+        if opts.operation == Operation::SymbolicLink
+            && src.is_relative()
+            && id(&fs::metadata(tree::parent(dst))?) != id(&fs::metadata(".")?)
+        {
+            return Err(invalid(&format!(
+                "{}: can make relative symbolic links only in current directory",
+                dst.display()
+            )));
+        }
         let mut first = if opts.preserve.links {
             match self.links.get(&id(m)) {
                 Some((p, expected)) if lookup(p)?.as_ref().map(id) == Some(*expected) => {

@@ -61,3 +61,12 @@ class FileCommands(unittest.TestCase):
         result = self.command("chmod", "-Rv", "u+rwx", "src")
         self.assertTrue(child.stat().st_mode & 0o100)
         self.assertIn(b"'src'", result.stdout.splitlines()[0])
+
+    def test_relative_link_parent(self):
+        Path("out").mkdir()
+        Path("f").touch()
+        Path("out/f").write_bytes(b"keep")
+        self.command("cp", "-fs", "f", "out", status=1)
+        self.assertEqual(Path("out/f").read_bytes(), b"keep")
+        self.command("cp", "-s", "f", "./link")
+        self.assertTrue(Path("link").samefile("f"))
