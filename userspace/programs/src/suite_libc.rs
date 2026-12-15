@@ -611,7 +611,7 @@ fn busybox(scratch: &Scratch, args: &[&str], input: &str) -> Result<Ran, CaseErr
     let paths = under_test::Paths::load_for_fixture(
         under_test::RECORD.as_ref(), under_test::FIXTURE.as_ref(), under_test::Suite::Libc,
     )?;
-    if !paths.selected && fs::access(&paths.busybox, fs::X_OK).is_err() {
+    if !paths.selected && fs::access(paths.busybox.as_bytes(), fs::X_OK).is_err() {
         return Err(format!("{} is not installed: BusyBox is not yet built against Breenix's own C library", paths.busybox).into());
     }
     let path_env = format!("PATH={}", paths.path);
