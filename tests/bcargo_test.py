@@ -1,5 +1,8 @@
 """Exercise the bootstrap launcher with a fake CURRENT toolchain."""
 
+import hashlib
+import json
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -11,6 +14,56 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "userland/btest/bootstrap/bcarg
 
 
 class BcargoTest(unittest.TestCase):
+    def test_verify_checks_manifest_version_and_hello(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            root = home / "rust"
+            version = root / "x86_64-test"
+            compiler = version / "bin/rustc"
+            compiler.parent.mkdir(parents=True)
+            (root / "CURRENT").write_text(version.name)
+            compiler.write_text(
+                '#!/bin/sh\nif [ "$1" = -vV ]; then cat "$HOME/version"; '
+                'else cp "$HOME/object" hello.o; fi\n'
+            )
+            compiler.chmod(0o755)
+            (home / "version").write_text(
+                "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\n"
+                "commit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\n"
+                "host: x86_64-breenix-hosted\nrelease: 1.90.0-dev\n"
+            )
+            obj = home / "object"
+            obj.write_bytes(b"twin")
+            runtime = home / "runtime"
+            runtime.write_bytes(b"runtime")
+            manifest = version / "MANIFEST.json"
+            manifest.write_text(json.dumps({
+                "files": {"bin/rustc": {"sha256": hashlib.sha256(compiler.read_bytes()).hexdigest()}},
+                "runtime": {str(runtime): {"sha256": hashlib.sha256(runtime.read_bytes()).hexdigest()}},
+            }, indent=2))
+            launcher = home / "bcargo"
+            script = LAUNCHER.read_text().replace("root=/opt/breenix/rust", f"root={root}")
+            for key, file in [("manifest_sha", manifest), ("hello_sha", obj)]:
+                script = re.sub(key + "=[a-f0-9]+", key + "=" + hashlib.sha256(file.read_bytes()).hexdigest(), script)
+            launcher.write_text(script.replace("/bin/sha256sum", "shasum -a 256").replace("/bin/awk", "awk"))
+
+            def verify():
+                return subprocess.run(["/bin/sh", launcher, "--verify"], cwd=home,
+                                      env={"HOME": directory, "PATH": "/usr/bin:/bin"},
+                                      capture_output=True, text=True)
+
+            # A concurrent verifier must keep its own scratch directory.
+            other = home / ".cache/btest/tmp/verify-$"
+            other.mkdir(parents=True)
+            result = verify()
+            self.assertTrue(other.is_dir())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for file in [runtime, compiler, manifest, home / "version", obj]:
+                before = file.read_bytes()
+                file.write_bytes(b"wrong")
+                self.assertNotEqual(verify().returncode, 0, file)
+                file.write_bytes(before)
+
     def test_cargo_environment_has_no_rustc_wrapper(self):
         with TemporaryDirectory() as directory:
             home = Path(directory)
@@ -30,9 +83,19 @@ class BcargoTest(unittest.TestCase):
                 ).replace("/bin/env ", "/usr/bin/env "),
                 encoding="utf-8",
             )
+            source = home / "userland"
+            bootstrap = source / "btest/bootstrap"
+            bootstrap.mkdir(parents=True)
+            (bootstrap / "workspace.sh").symlink_to(LAUNCHER.with_name("workspace.sh"))
+            (source / "Cargo.toml").write_text('[workspace]\nmembers = ["btest"]\n')
+            (source / "Cargo.lock").touch()
+            # A killed launcher cannot run its EXIT trap. Its view may still be in use.
+            stale = home / ".cache/btest/tmp/workspace"
+            stale.mkdir(parents=True)
+            (stale / "Cargo.toml").write_text("previous build")
             result = subprocess.run(
                 ["/bin/sh", str(launcher), "build", "-p", "yes"],
-                cwd=home,
+                cwd=source,
                 env={"HOME": str(home), "RUSTC_WRAPPER": "/inherited-wrapper"},
                 capture_output=True, text=True,
             )
@@ -40,6 +103,9 @@ class BcargoTest(unittest.TestCase):
             cargo_env = dict(line.split("=", 1) for line in result.stdout.splitlines())
             self.assertEqual(cargo_env["RUSTC"], str(toolchain / "bin/rustc"))
             self.assertNotIn("RUSTC_WRAPPER", cargo_env)
+            self.assertEqual((stale / "Cargo.toml").read_text(), "previous build")
+            self.assertEqual(list(stale.parent.iterdir()), [stale])
+            self.assertIn(f"--remap-path-prefix={stale.parent}/", cargo_env["CARGO_ENCODED_RUSTFLAGS"])
 
 
 if __name__ == "__main__":

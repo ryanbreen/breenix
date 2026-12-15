@@ -809,7 +809,11 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
                 pin_environment.append('BREENIX_REPLACE_USR=1')
             base = os.environ.get('BREENIX_DEV_BASE')
             if base:
-                for name in ('btest', 'btest.sha256'):
+                names = {'btest', 'btest.sha256'}
+                for receipt in Path(base).glob('*.sha256'):
+                    if re.fullmatch(r'[a-zA-Z0-9_-]+', receipt.stem):
+                        names.update((receipt.name, receipt.stem))
+                for name in sorted(names):
                     incus('file', 'push', str(Path(base) / name),
                           f"{env['BUILD_INSTANCE']}{tools}/{name}", check=True)
                 pin_environment.append('BREENIX_DEV_BASE=' + tools)

@@ -732,6 +732,8 @@ class FlashPathTest(unittest.TestCase):
                    BUILD_REPO='/repo', BUILD_RUST_FORK='/rust', BUILD_CACHE='/cache')
         with tempfile.TemporaryDirectory() as root:
             version = self.staged_devbox(root)
+            (Path(root) / 'clear.sha256').write_text('receipt')
+            (Path(root) / 'clear').write_bytes(b'program')
             for paired_tools, replace_usr in ((False, False), (True, False), (False, True)):
                 with self.subTest(paired_tools=paired_tools, replace_usr=replace_usr):
                     pushed, commands = [], []
@@ -773,7 +775,7 @@ class FlashPathTest(unittest.TestCase):
                     self.assertEqual(build[:2], ('env', f'BREENIX_E6_DEVBOX={remote}'))
                     self.assertIn(f'BREENIX_DEV_BASE={tools}', build)
                     self.assertEqual('BREENIX_REPLACE_USR=1' in build, replace_usr)
-                    for name in ('btest', 'btest.sha256'):
+                    for name in ('btest', 'btest.sha256', 'clear', 'clear.sha256'):
                         self.assertIn((str(Path(root) / name), f'builder{tools}/{name}'), pushed)
 
     def test_paired_deploy_installs_the_selected_toolchain_version_once(self):

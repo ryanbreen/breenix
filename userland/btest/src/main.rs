@@ -201,15 +201,12 @@ impl Selection {
     }
 }
 
-fn cargo(home: &Path, workspace: &Path) -> Command {
-    let installed = Path::new("/usr/bin/bcargo");
-    let bcargo = if installed.is_file() {
-        installed.into()
-    } else {
-        home.join("bin/bcargo")
-    };
+// Run the same unprivileged recipe whose bytes the pass digest covers.
+// A deployed launcher may predate the synced workspace.
+fn cargo(workspace: &Path) -> Command {
     let mut cmd = Command::new("/bin/nice");
-    cmd.current_dir(workspace).args(["-n", "10"]).arg(bcargo);
+    cmd.current_dir(workspace)
+        .args(["-n", "15", "/bin/sh", "btest/bootstrap/bcargo"]);
     cmd
 }
 
@@ -255,7 +252,7 @@ fn select(packages: &[String], snapshot: Option<&String>) -> Result<Selection, S
     let metadata = if let Some(path) = snapshot {
         Json::parse(&fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)?
     } else {
-        let output = cargo(&home, &workspace)
+        let output = cargo(&workspace)
             .args([
                 "metadata",
                 "--offline",
@@ -342,7 +339,7 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
     }
     let mut failed = false;
     if !suites.is_empty() {
-        let mut builds = release_build(cargo(&home, &workspace), &cache);
+        let mut builds = release_build(cargo(&workspace), &cache);
         for (_, suite) in &suites {
             builds.arg("-p").arg(&suite.program);
         }
