@@ -94,7 +94,7 @@ pub(super) fn command(action: &str, args: &[String]) -> Result<()> {
             .passed_binary()?
             .ok_or("current inputs have not passed")?;
         let file = checked_binary(
-            cargo(&selected.home, &selected.workspace),
+            cargo(&selected.workspace),
             &selected.home.join(".cache/btest/target"),
             name,
             &hash,

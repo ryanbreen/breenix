@@ -112,15 +112,14 @@ group. The build, fixture setup and report writer run outside the case caps.
 
 Sync the source roots and tree stamp using the Mac driver documented in
 [tools/bdev](../../tools/bdev/README.md). Then run the following on the box.
-The fallback launcher selects Cargo, rustc, bld and the target from
-`/opt/breenix/rust/CURRENT`. Once the image carries `/usr/bin/bcargo`,
-use it directly and skip the fallback launcher.
+The runner uses the synced launcher for metadata, builds and installs.
+It selects Cargo, rustc, bld and the target from `/opt/breenix/rust/CURRENT`.
+Only the privileged publication step uses the installed runner.
 
 ```sh
 cd "$HOME/src/breenix/userland"
 mkdir -p "$HOME/bin"
-cp btest/bootstrap/bcargo "$HOME/bin/bcargo"
-/bin/nice -n 10 "$HOME/bin/bcargo" build --release --offline --frozen -p btest \
+/bin/nice -n 15 /bin/sh btest/bootstrap/bcargo build --release --offline --frozen -p btest \
     --target-dir "$HOME/.cache/btest/target"
 toolchain=$(cat /opt/breenix/rust/CURRENT)
 cp "$HOME/.cache/btest/target/${toolchain%%-*}-breenix/release/btest" "$HOME/bin/.btest-new"

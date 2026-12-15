@@ -26,7 +26,7 @@ if [ "$1" = --verify ]; then
         actual=$(/bin/sha256sum "$1") || fail "cannot hash $1"
         [ "${actual%% *}" = "$2" ] || fail "SHA-256 mismatch for $1"
     }
-    work="$cache/tmp/verify-$"
+    work="$cache/tmp/verify-$$"
     /bin/mkdir -m 700 "$work"
     trap 'cd / && /bin/rm -rf "$work"' EXIT
     cd "$toolchain"
@@ -66,7 +66,7 @@ flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \
     "--remap-path-prefix=${source%/*}=/breenix-src")
 if [ "$1" = build ] && [ -f "$source/btest/bootstrap/workspace.sh" ]; then
-    work="$cache/tmp/workspace-$"
+    work="$cache/tmp/workspace-$$"
     /bin/mkdir -m 700 "$work"
     trap '/bin/rm -rf "$work"' EXIT
     /bin/sh "$source/btest/bootstrap/workspace.sh" "$source" "$work"

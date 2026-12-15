@@ -52,7 +52,11 @@ class BcargoTest(unittest.TestCase):
                                       env={"HOME": directory, "PATH": "/usr/bin:/bin"},
                                       capture_output=True, text=True)
 
+            # A concurrent verifier must keep its own scratch directory.
+            other = home / ".cache/btest/tmp/verify-$"
+            other.mkdir(parents=True)
             result = verify()
+            self.assertTrue(other.is_dir())
             self.assertEqual(result.returncode, 0, result.stderr)
             for file in [runtime, compiler, manifest, home / "version", obj]:
                 before = file.read_bytes()
