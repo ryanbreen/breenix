@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/devbox'))
 import toolchain
+import dev_base
 
 
 TOOL_RLIB = 'lib/rustlib/x86_64-breenix/lib/libstd.rlib'
@@ -208,6 +209,18 @@ class ToolchainStageTest(unittest.TestCase):
             for name, digest in runtime.items():
                 path = self.out.parent / 'runtime' / version / name
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+
+    def test_paired_btest_requires_matching_sources_and_executable(self):
+        binary = self.root / 'btest'
+        digest = self.put(binary, b'\x7fELF btest')
+        (self.root / 'btest.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
+        self.assertEqual(dev_base.prebuilt(self.root), binary)
+        with patch.object(dev_base, 'inputs', return_value='0' * 64):
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                dev_base.prebuilt(self.root)
+        binary.write_bytes(b'\x7fELF different')
+        with self.assertRaisesRegex(ValueError, 'receipt'):
+            dev_base.prebuilt(self.root)
 
     def test_release_writes_the_selection_and_runtime_into_the_paired_root(self):
         # An E6 paired root carries the staged version's selection and the runtime it was built

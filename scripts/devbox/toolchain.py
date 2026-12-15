@@ -176,13 +176,13 @@ def require_e6_version(toolchain_id, files, runtime):
                          f'(toolchain/rust-host/e6/{ARCH}.json); stage it again')
 
 
-def release(version, image):
+def release(version, image, *, dev_base=False):
     """Write a staged version's selection and runtime into a paired root image.
 
     The paired deploy then publishes them with the root (docs/metal/paired-generations.md
     4.5); `paired verify` on the box checks the version is installed and its runtime matches.
     """
-    version = Path(version)
+    version = Path(version).resolve()
     toolchain_id = version.name
     if not TOOLCHAIN_ID.fullmatch(toolchain_id):
         raise ValueError('invalid toolchain id')
@@ -198,7 +198,25 @@ def release(version, image):
         selection.write_text(toolchain_id + '\n')
         entries = [(SELECTION, selection, '0644')]
         entries += [(name, directory / Path(name).name, facts['mode']) for name, facts in sorted(runtime.items())]
-        stage_files(Path(image), ['/lib', '/usr/lib', '/usr/lib/breenix'], entries)
+        directories = ['/lib', '/usr/lib', '/usr/lib/breenix']
+        scripts = []
+        if dev_base:
+            import dev_base as builder
+            supplied = os.environ.get('BREENIX_DEV_BASE')
+            binary = builder.prebuilt(Path(supplied)) if supplied else builder.build(version, manifest)
+            sources = {'usr/bin/btest': binary, 'usr/bin/bcargo': ROOT / 'userland/btest/bootstrap/bcargo'}
+            scripts.append('/usr/bin/bcargo')
+            layout = ROOT / 'scripts/devbox/layout.tsv'
+            for line in layout.read_text().splitlines():
+                kind, path, mode, uid, gid = line.split()
+                if kind == 'dir':
+                    directories.append('/' + path)
+                elif path in sources:
+                    entries.append(('/' + path, sources[path], mode))
+        stage_files(Path(image), directories, entries, shell_scripts=scripts)
+        if dev_base:
+            subprocess.run([sys.executable, ROOT / 'scripts/check-layout.py', image, '--dev-base'],
+                           check=True, stdout=sys.stderr)
     return toolchain_id
 
 
@@ -233,6 +251,7 @@ def main():
     publish = commands.add_parser('release', help="write a staged version's selection and runtime into a root")
     publish.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
     publish.add_argument('--image', type=Path, required=True)
+    publish.add_argument('--dev-base', action='store_true', help='include the development commands')
     args = parser.parse_args()
     try:
         if args.command == 'stage':
@@ -240,7 +259,7 @@ def main():
                            sysroot=args.sysroot, targets=ROOT, fixture=args.fixture,
                            cargo=args.cargo, bld=args.bld, kd=args.kd)
         elif args.command == 'release':
-            result = release(args.version, args.image)
+            result = release(args.version, args.image, dev_base=args.dev_base)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

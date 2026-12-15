@@ -713,8 +713,8 @@ class FlashPathTest(unittest.TestCase):
                    BUILD_REPO='/repo', BUILD_RUST_FORK='/rust', BUILD_CACHE='/cache')
         with tempfile.TemporaryDirectory() as root:
             version = self.staged_devbox(root)
-            for paired_tools in (False, True):
-                with self.subTest(paired_tools=paired_tools):
+            for paired_tools, replace_usr in ((False, False), (True, False), (False, True)):
+                with self.subTest(paired_tools=paired_tools, replace_usr=replace_usr):
                     pushed, commands = [], []
 
                     def incus(*words, **options):
@@ -728,14 +728,15 @@ class FlashPathTest(unittest.TestCase):
 
                     done = lambda *words, **options: subprocess.CompletedProcess(words, 0)
                     sender = Mock(stdout=Mock(), wait=Mock(return_value=0))
-                    with patch.dict(os.environ, BREENIX_E6_DEVBOX=str(version)), \
+                    with patch.dict(os.environ, BREENIX_E6_DEVBOX=str(version), BREENIX_DEV_BASE=root), \
+                         patch.object(runner.runpy, 'run_path', return_value={'preempt': Mock()}), \
                          patch.object(runner, 'host_env', return_value=env), \
                          patch.object(runner, 'in_build', in_build), patch.object(runner, 'in_metal', done), \
                          patch.object(runner, 'incus', incus), \
                          patch.object(runner.subprocess, 'Popen', return_value=sender), \
                          patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
-                        self.assertEqual(runner.build('20261128T000000Z-metal', 'a' * 40, live=True,
-                                                      paired_tools=paired_tools), 0)
+                        self.assertEqual(runner.build('20261128T000000Z-metal', 'a' * 40, live=not replace_usr,
+                                                      paired_tools=paired_tools, replace_usr=replace_usr), 0)
                     tools = '/fixture/breenix-metal-20261128t000000z-metal-tools'
                     remote = f'{tools}/devbox/toolchain/{version.name}'
                     build = next(words for words in commands if f'{tools}/metal-build' in words)
@@ -751,6 +752,9 @@ class FlashPathTest(unittest.TestCase):
                     runtime = [words for words in pushed if '/devbox/runtime/' in words[-1]]
                     self.assertTrue(all(words[:2] == ('--mode', '0755') for words in runtime), runtime)
                     self.assertEqual(build[:2], ('env', f'BREENIX_E6_DEVBOX={remote}'))
+                    self.assertIn(f'BREENIX_DEV_BASE={tools}', build)
+                    for name in ('btest', 'btest.sha256'):
+                        self.assertIn((str(Path(root) / name), f'builder{tools}/{name}'), pushed)
 
     def test_paired_deploy_installs_the_selected_toolchain_version_once(self):
         # paired verify reads /opt/breenix/rust/<id>/MANIFEST.json for the version the

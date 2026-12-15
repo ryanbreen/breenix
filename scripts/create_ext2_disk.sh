@@ -857,7 +857,13 @@ fi
 
 # Publish the seed, and the x86-64 copy in testdata/
 if [[ -f "$OUTPUT_FILE" ]]; then
-    python3 "$SCRIPT_DIR/check-layout.py" "$OUTPUT_FILE" --table "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
+    if [[ "$ARCH" == x86_64 && -n "${BREENIX_E6_DEVBOX:-}" ]]; then
+        # release checks both layout tables before publication.
+        python3 "$SCRIPT_DIR/devbox/toolchain.py" release --version "$BREENIX_E6_DEVBOX" \
+            --image "$OUTPUT_FILE" --dev-base
+    else
+        python3 "$SCRIPT_DIR/check-layout.py" "$OUTPUT_FILE" --table "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
+    fi
     mv -f "$OUTPUT_FILE" "$SEED_FILE"
     echo ""
     echo "ext2 disk created:"
