@@ -65,11 +65,18 @@ flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/
     "-Clink-arg=-T$toolchain/lib/linker.ld" "-Lnative=$toolchain/lib" \
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \
     "--remap-path-prefix=${source%/*}=/breenix-src")
+if [ "$1" = build ] && [ -f "$source/btest/bootstrap/workspace.sh" ]; then
+    work="$cache/tmp/workspace-$"
+    /bin/mkdir -m 700 "$work"
+    trap '/bin/rm -rf "$work"' EXIT
+    /bin/sh "$source/btest/bootstrap/workspace.sh" "$source" "$work"
+    set -- "$@" --manifest-path "$work/Cargo.toml"
+fi
 if [ "$1" != metadata ]; then
     set -- "$@" --target "$toolchain/targets/${id%%-*}-breenix.json"
 fi
-exec /bin/env -i PATH=/bin HOME="$cache/cargo-home" CARGO_HOME="$cache/cargo-home" \
-    TMPDIR="$cache/tmp" CARGO_BUILD_JOBS=4 CARGO_TERM_COLOR=never \
+/bin/env -i PATH=/bin HOME="$cache/cargo-home" CARGO_HOME="$cache/cargo-home" \
+    TMPDIR="$cache/tmp" CARGO_TARGET_DIR="$source/target" CARGO_BUILD_JOBS=4 CARGO_TERM_COLOR=never \
     RUSTC="$toolchain/bin/rustc" RUST_TARGET_PATH="$toolchain/targets" \
     CARGO_ENCODED_RUSTFLAGS="${flags}-Dwarnings" \
     "$toolchain/bin/cargo" -Z unstable-options -C "$source" "$@"

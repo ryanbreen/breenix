@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import tomllib
 
 from rust_host_stage import ROOT, sha256
@@ -41,6 +42,7 @@ def inputs():
     # Bind it to the actual source bytes, including btest's include_str! input.
     files = ['userland/Cargo.toml', 'userland/Cargo.lock', 'libs/libbreenix/src/layout.tsv',
              'scripts/devbox/dev_base.py', 'toolchain/Cargo.toml', 'toolchain/Cargo.lock']
+    files += ['userland/btest/bootstrap/bcargo', 'userland/btest/bootstrap/workspace.sh']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
     packages = [*members(), ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
     packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'input-abi', 'gpu-abi', 'breengel-abi'))
@@ -95,13 +97,16 @@ def build(version, manifest):
     guest = out / 'guest' / stamp
     # Build one package at a time, as install does. Building the workspace
     # together would unify bbench's bench feature into yes and btest.
-    for name, _, _ in programs():
-        subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', name,
-                        '--manifest-path', ROOT / 'userland/Cargo.toml', '--target', spec,
-                        '--target-dir', guest], cwd=out, env=env, check=True)
-        binary = out / name
-        shutil.copyfile(guest / target / 'release' / name, binary)
-        (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
+    with tempfile.TemporaryDirectory(dir=out) as view:
+        subprocess.run(['/bin/sh', ROOT / 'userland/btest/bootstrap/workspace.sh',
+                        ROOT / 'userland', view], check=True)
+        for name, _, _ in programs():
+            subprocess.run([cargo, 'build', '--offline', '--frozen', '--release', '-p', name,
+                            '--manifest-path', Path(view) / 'Cargo.toml', '--target', spec,
+                            '--target-dir', guest], cwd=out, env=env, check=True)
+            binary = out / name
+            shutil.copyfile(guest / target / 'release' / name, binary)
+            (out / f'{name}.sha256').write_text(f'{stamp} {sha256(binary)}\n')
     if stamp != inputs():
         raise ValueError('dev base sources changed during build')
     return out

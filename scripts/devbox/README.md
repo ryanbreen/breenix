@@ -39,7 +39,9 @@ staged version directory above. Set `BREENIX_MAC_RUSTC` and
 `scripts/create_ext2_disk.sh --arch x86_64`. It builds the native
 `bld` from this checkout and links each userland binary separately with the frozen offline release
 recipe and selected sysroot. This keeps package features isolated just as in
-`btest install`. The builder checks each SHA-256 against the Mac receipt and
+`btest install`. Both use the same temporary workspace layout from
+`userland/btest/bootstrap/workspace.sh` to keep checkout paths out of
+Cargo's crate hashes. The builder checks each SHA-256 against the Mac receipt and
 reads the bytes back from ext2. The image records the source commit and
 installed paths in `/usr/lib/breenix/userland.json`. The paired publisher
 compares this inventory with the latest entry per package in shared

@@ -58,6 +58,7 @@ fn only_complete_pass_skips_and_each_input_invalidates_it() {
         "libs/base/src.rs",
         "userland/Cargo.toml",
         "userland/Cargo.lock",
+        "userland/btest/bootstrap/workspace.sh",
     ] {
         let path = root.0.join(file);
         fs::write(&path, "edit").unwrap();
@@ -97,7 +98,13 @@ fn fixture(name: &str) -> Stage {
             }
         }
     }
-    for file in ["Cargo.toml", "Cargo.lock"] {
+    fs::create_dir_all(root.0.join("userland/btest/bootstrap")).unwrap();
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "btest/bootstrap/bcargo",
+        "btest/bootstrap/workspace.sh",
+    ] {
         fs::write(root.0.join("userland").join(file), "original").unwrap();
     }
     root

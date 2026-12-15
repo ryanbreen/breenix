@@ -148,6 +148,8 @@ impl Graph {
             .ok_or_else(|| format!("no suite for {name}"))?;
         let mut files = BTreeSet::from([
             PathBuf::from("userland/Cargo.lock"),
+            PathBuf::from("userland/btest/bootstrap/bcargo"),
+            PathBuf::from("userland/btest/bootstrap/workspace.sh"),
             PathBuf::from("userland/Cargo.toml"),
         ]);
         for dir in &pkg.inputs {

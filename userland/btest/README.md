@@ -15,7 +15,7 @@ paths without a matching suite appear on stderr before the build and in the summ
 
 After a complete pass, `/var/lib/btest/passed/<package>.json` stores the
 input digest and binary SHA-256. The input SHA-256 covers the toolchain ID,
-workspace manifest and lockfile, plus sorted paths and bytes under the
+workspace manifest and lockfile, the bootstrap launcher and workspace script, plus sorted paths and bytes under the
 package and its transitive dependencies, including suite data. Matching
 inputs yield `already-passed` and omit that package from the build.
 
@@ -24,6 +24,13 @@ its suite. Pass several package names to build them in one offline, frozen
 release build. The source workspace is `$HOME/src/breenix/userland` by default,
 with `.btest-tree.json` next to it. Set `BTEST_WORKSPACE` to use another synced
 workspace. The build cache is `$HOME/.cache/btest/target`.
+
+For release builds, `bcargo` runs `btest/bootstrap/workspace.sh` from the
+synced workspace. The temporary manifest gives Cargo relative paths for
+both the userland packages and their sibling libraries. Without this step
+Cargo includes the checkout location in dependency symbol names even with
+rustc path remapping. Refresh both `bcargo` and `btest` together when
+upgrading a provisioned box, then run the package suite before installing.
 
 The runner writes one JSON line to stdout and saves those same bytes in
 `/var/lib/btest/runs/<UTC epoch seconds>-<nanoseconds>-<pid>.json`. Exit 0
