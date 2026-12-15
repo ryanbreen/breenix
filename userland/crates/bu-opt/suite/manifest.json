@@ -1,0 +1,150 @@
+{
+  "format": 1,
+  "program": "bu-opt",
+  "binary": "bu-opt",
+  "cases": [
+    {
+      "id": "cluster",
+      "argv": [
+        "-dF",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "prefix",
+      "argv": [
+        "--direc",
+        "--classify=always",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "permute",
+      "argv": [
+        "b",
+        "-d",
+        "a",
+        "-F"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "-d",
+        "a",
+        "-F"
+      ],
+      "source": "gnu",
+      "env": {
+        "POSIXLY_CORRECT": "1"
+      },
+      "fixture": "tree"
+    },
+    {
+      "id": "end",
+      "argv": [
+        "-d",
+        "--",
+        "-F"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "optional",
+      "argv": [
+        "-d",
+        "--classify",
+        "never"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "optional-value",
+      "argv": [
+        "-dF",
+        "--classify=never",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "required",
+      "argv": [
+        "-d",
+        "--ignore",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "attached",
+      "argv": [
+        "-dIa",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "ambiguous",
+      "argv": [
+        "--al"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "--ignore"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "unknown",
+      "argv": [
+        "-Zz"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "unexpected",
+      "argv": [
+        "--directory=yes"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "unknown-long",
+      "argv": [
+        "--whatsit"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "short-optional",
+      "argv": [
+        "-ofoo",
+        "-o",
+        "a"
+      ],
+      "source": "manual"
+    }
+  ],
+  "provenance": "Run bcapture on a copy with binary set to ls. The probe renders directory operands and exercises GNU option parsing."
+}

@@ -1,0 +1,14 @@
+cluster	Homebrew gls	ls (GNU coreutils) 9.12
+prefix	Homebrew gls	ls (GNU coreutils) 9.12
+permute	Homebrew gls	ls (GNU coreutils) 9.12
+posix	Homebrew gls	ls (GNU coreutils) 9.12
+end	Homebrew gls	ls (GNU coreutils) 9.12
+optional	Homebrew gls	ls (GNU coreutils) 9.12
+optional-value	Homebrew gls	ls (GNU coreutils) 9.12
+required	Homebrew gls	ls (GNU coreutils) 9.12
+attached	Homebrew gls	ls (GNU coreutils) 9.12
+ambiguous	Homebrew gls	ls (GNU coreutils) 9.12
+missing	Homebrew gls	ls (GNU coreutils) 9.12
+unknown	Homebrew gls	ls (GNU coreutils) 9.12
+unexpected	Homebrew gls	ls (GNU coreutils) 9.12
+unknown-long	Homebrew gls	ls (GNU coreutils) 9.12

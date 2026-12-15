@@ -34,6 +34,24 @@ name = "bu-case"
 version = "0.1.0"
 
 [[package]]
+name = "bu-diag"
+version = "0.1.0"
+dependencies = [
+ "bu-io",
+]
+
+[[package]]
+name = "bu-io"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
+name = "bu-opt"
+version = "0.1.0"
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
@@ -43,6 +61,15 @@ dependencies = [
 [[package]]
 name = "clear"
 version = "0.1.0"
+
+[[package]]
+name = "false"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
 
 [[package]]
 name = "gpu-abi"
@@ -66,6 +93,15 @@ name = "reset"
 version = "0.1.0"
 dependencies = [
  "libbreenix",
+]
+
+[[package]]
+name = "true"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "bu-diag",
+  "binary": "bu-diag",
+  "cases": [
+    {
+      "id": "operand",
+      "argv": [
+        "operand"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "usage",
+      "argv": [
+        "usage"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "broken",
+      "argv": [
+        "broken"
+      ],
+      "source": "manual"
+    }
+  ]
+}

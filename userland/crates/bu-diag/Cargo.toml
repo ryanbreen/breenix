@@ -1,0 +1,11 @@
+[package]
+name = "bu-diag"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-io = { path = "../bu-io" }
+
+[lints]
+workspace = true

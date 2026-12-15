@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "program": "true",
+  "binary": "true",
+  "cases": [
+    {
+      "id": "plain",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "ignored",
+      "argv": [
+        "--help",
+        "x"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "prefix",
+      "argv": [
+        "--ver"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "--version"
+      ],
+      "source": "manual",
+      "env": {
+        "POSIXLY_CORRECT": "1"
+      }
+    },
+    {
+      "id": "help",
+      "argv": [
+        "--help"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "version",
+      "argv": [
+        "--version"
+      ],
+      "source": "manual"
+    }
+  ]
+}

@@ -37,6 +37,8 @@ while IFS= read -r name; do
     case "$name" in */*|.|..) echo "Invalid applet name: $name" >&2; exit 1 ;; esac
     ln "$image/bin/busybox" "$image/bin/$name"
     ln "$image/bin/busybox" "$image/usr/local/libc/bin/$name"
+    case "$name" in
+        true|false) ln "$image/bin/busybox" "$image/sbin/$name" ;;
+    esac
 done < "$binaries/libc-busybox.links"
-for name in true false; do ln "$image/bin/busybox" "$image/sbin/$name"; done
-echo "  Installed libc BusyBox with hard links in /bin, /sbin and /usr/local/libc/bin"
+echo "  Installed libc BusyBox with hard links in /bin and /usr/local/libc/bin"
