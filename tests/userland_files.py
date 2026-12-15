@@ -129,6 +129,19 @@ class Files(unittest.TestCase):
             self.assertEqual(self.command("head", "-c", "4", stdin=reader).stdout, nums[:4])
             self.assertEqual(reader.read(), nums[4:100])
 
+    def test_mkdir_set_id(self):
+        parent = self.root / "shared"
+        parent.mkdir()
+        for base in (0o755, 0o2755):
+            parent.chmod(base)
+            inherited = base & 0o2000
+            for mode, bits in [("2775", 0o2775), ("g+s", 0o2777), ("4711", 0o4711),
+                               ("2311", 0o2311), ("755", 0o755)]:
+                with self.subTest(base=oct(base), mode=mode):
+                    path = parent / f"{base:o}-{mode}"
+                    self.command("mkdir", "-m", mode, path)
+                    self.assertEqual(oct(path.stat().st_mode & 0o7777), oct(bits | inherited))
+
 
 def limit_files(count):
     import resource

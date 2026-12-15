@@ -82,8 +82,23 @@ fn main() -> ExitCode {
             } else {
                 (0o777 & !mask) | 0o300
             };
-            match std::fs::DirBuilder::new().mode(bits).create(p) {
+            let set_ids = bits & 0o6000 != 0;
+            // Adding them needs the directory open for reading.
+            let first = if set_ids { bits | 0o400 } else { bits };
+            match fs::DirBuilder::new().mode(first).create(p) {
                 Ok(()) => {
+                    if set_ids {
+                        if let Err(e) = set_id(p, bits) {
+                            status = diag.error(
+                                format!(
+                                    "cannot set permissions of {}: {}",
+                                    Style::Locale.quote(&p.to_string_lossy()),
+                                    bu_diag::file_error(&e)
+                                ),
+                                1,
+                            );
+                        }
+                    }
                     if verbose {
                         println!(
                             "mkdir: created directory {}",
@@ -110,7 +125,20 @@ fn main() -> ExitCode {
     status
 }
 use bu_quote::Style;
-use std::{os::unix::fs::DirBuilderExt, path::Path};
+use std::{fs, io, os::unix::fs::*, path::Path};
+
+/// mkdir(2) ignores the set-ID bits. Add them through a descriptor, so that a
+/// link put in the directory's place is not followed, and keep an inherited
+/// set-group-ID bit.
+fn set_id(path: &Path, mode: u32) -> io::Result<()> {
+    let entry = bu_sys::Entry {
+        parent: None,
+        name: path,
+    };
+    let made = entry.open_directory()?;
+    let inherited = made.metadata()?.mode() & 0o2000;
+    made.set_permissions(fs::Permissions::from_mode(mode | inherited))
+}
 
 fn permissions(text: &str, mask: u32) -> Option<u32> {
     if let Ok(m) = u32::from_str_radix(text.strip_prefix('=').unwrap_or(text), 8) {
