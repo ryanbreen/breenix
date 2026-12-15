@@ -21,9 +21,9 @@ cases require the direct Homebrew pipes.
 
 Both paths use bu-case's manifest and fixture code, optional
 `inputs/<id>.in`, a cleared environment with `PATH=/usr/bin:/bin`,
-`HOME=.` (the scratch tree), `TZ=UTC` and `LC_ALL=C`. Case variables
-can extend this base. For locale-sensitive cases set `LC_ALL` to `C`
-in the manifest too, since btest defaults to `C.UTF-8`.
+`HOME=.` (the scratch tree), `TZ=UTC` and `LC_ALL=C.UTF-8` as in btest.
+Case variables can extend this base. Set `"env":{"LC_ALL":"C"}` for
+byte-oriented cases.
 
 Each run stages the suite's GNU cases before replacing files in
 `golden/`. Review the byte streams, normalized `{prog}:` diagnostics,

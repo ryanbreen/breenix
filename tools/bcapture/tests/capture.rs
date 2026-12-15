@@ -122,3 +122,23 @@ fn yes_prefixes_match_committed_streams_and_sigpipe() {
     }
     assert_eq!(fs::read_dir(tmp.path().join("golden")).unwrap().count(), 7);
 }
+
+#[test]
+fn character_count_matches_btest_locale() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("inputs")).unwrap();
+    for id in ["default", "bytes"] {
+        fs::write(dir.join(format!("inputs/{id}.in")), "é\n").unwrap();
+    }
+    fs::write(
+        dir.join("manifest.json"),
+        r#"{"format":1,"program":"wc","binary":"wc","cases":[
+        {"id":"default","source":"gnu","argv":["-m"]},
+        {"id":"bytes","source":"gnu","argv":["-m"],"env":{"LC_ALL":"C"}}]}"#,
+    )
+    .unwrap();
+    capture(dir);
+    assert_eq!(fs::read(dir.join("golden/default.out")).unwrap(), b"2\n");
+    assert_eq!(fs::read(dir.join("golden/bytes.out")).unwrap(), b"3\n");
+}

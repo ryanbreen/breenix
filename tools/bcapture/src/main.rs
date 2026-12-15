@@ -60,11 +60,13 @@ impl Oracle {
             "PATH=/usr/bin:/bin".to_owned(),
             "HOME=.".into(),
             "TZ=UTC".into(),
-            "LC_ALL=C".into(),
         ];
+        let mut locale = "C.UTF-8";
         if let Some(case) = case {
             for (key, value) in &case.env {
-                if matches!(key.as_str(), "PATH" | "HOME" | "TZ" | "LC_ALL") {
+                if key == "LC_ALL" && matches!(value.as_str(), "C" | "C.UTF-8") {
+                    locale = value;
+                } else if matches!(key.as_str(), "PATH" | "HOME" | "TZ" | "LC_ALL") {
                     if !env.contains(&format!("{key}={value}")) {
                         return Err(format!("cannot override {key}").into());
                     }
@@ -75,6 +77,7 @@ impl Oracle {
                 }
             }
         }
+        env.push(format!("LC_ALL={locale}"));
         match self {
             Self::Brew(path) => {
                 let mut cmd = Command::new("/usr/bin/sandbox-exec");
