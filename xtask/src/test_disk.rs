@@ -2,21 +2,8 @@
 //!
 //! Creates a raw disk image containing userspace test binaries in a simple custom format.
 //!
-//! ## Disk Layout
-//!
-//! ```text
-//! Sector 0:       TestDiskHeader (64 bytes)
-//! Sectors 1-127:  BinaryEntry table (up to 128 entries, 8 per sector)
-//! Sector 128+:    Binary data (concatenated, sector-aligned)
-//! ```
-//!
-//! ## Format Details
-//!
-//! - Sector size: 512 bytes
-//! - Header: Magic "BXTEST\0\0", version 1, binary count
-//! - Each entry: Name (32 bytes), sector offset (u64), size (u64)
-//! - Binaries are stored contiguously starting at sector 64
-//! - Each binary is padded to sector boundary
+//! BXTEST v2 reserves sector 0 for the header and sectors 1–128 for
+//! 1,024 entries. Sector-aligned payloads begin at sector 129.
 //!
 //! ## Usage
 //!
@@ -32,54 +19,19 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 
-const SECTOR_SIZE: usize = 512;
-const MAGIC: &[u8; 8] = b"BXTEST\0\0";
-const VERSION: u32 = 1;
-const MAX_BINARIES: usize = 256;
-const DATA_START_SECTOR: u64 = 128;
-
-/// Disk header stored in sector 0
-///
-/// Total size: 64 bytes (fits in first part of sector 0)
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TestDiskHeader {
-    magic: [u8; 8],     // "BXTEST\0\0"
-    version: u32,       // Format version (currently 1)
-    binary_count: u32,  // Number of binaries on disk
-    reserved: [u8; 48], // Padding for future use
-}
+use crate::bxtest::{
+    BinaryEntry, TestDiskHeader, DATA_START_SECTOR, ENTRY_SIZE, MAGIC, MAX_BINARIES, SECTOR_SIZE,
+    TABLE_SECTORS, VERSION,
+};
 
 impl TestDiskHeader {
-    fn new(binary_count: u32) -> Self {
-        Self {
-            magic: *MAGIC,
-            version: VERSION,
-            binary_count,
-            reserved: [0u8; 48],
-        }
-    }
-
-    fn as_bytes(&self) -> [u8; 64] {
-        let mut bytes = [0u8; 64];
-        bytes[0..8].copy_from_slice(&self.magic);
+    fn as_bytes(&self) -> [u8; SECTOR_SIZE] {
+        let mut bytes = [0u8; SECTOR_SIZE];
+        bytes[..8].copy_from_slice(MAGIC);
         bytes[8..12].copy_from_slice(&self.version.to_le_bytes());
         bytes[12..16].copy_from_slice(&self.binary_count.to_le_bytes());
-        bytes[16..64].copy_from_slice(&self.reserved);
         bytes
     }
-}
-
-/// Binary entry in the entry table (sectors 1-63)
-///
-/// Total size: 64 bytes (8 entries per 512-byte sector)
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct BinaryEntry {
-    name: [u8; 32],     // Null-terminated binary name (e.g., "hello_world")
-    sector_offset: u64, // Starting sector (from disk start)
-    size_bytes: u64,    // Actual binary size in bytes
-    reserved: [u8; 16], // Padding for future use
 }
 
 impl BinaryEntry {
@@ -92,22 +44,23 @@ impl BinaryEntry {
             name: name_bytes,
             sector_offset,
             size_bytes,
-            reserved: [0u8; 16],
         }
     }
 
-    fn as_bytes(&self) -> [u8; 64] {
-        let mut bytes = [0u8; 64];
+    fn as_bytes(&self) -> [u8; ENTRY_SIZE] {
+        let mut bytes = [0u8; ENTRY_SIZE];
         bytes[0..32].copy_from_slice(&self.name);
         bytes[32..40].copy_from_slice(&self.sector_offset.to_le_bytes());
         bytes[40..48].copy_from_slice(&self.size_bytes.to_le_bytes());
-        bytes[48..64].copy_from_slice(&self.reserved);
         bytes
     }
 }
 
 pub fn create_test_disk() -> Result<()> {
-    write_test_disk(Path::new("userspace/programs"), Path::new("target/test_binaries.img"))
+    write_test_disk(
+        Path::new("userspace/programs"),
+        Path::new("target/test_binaries.img"),
+    )
 }
 
 /// The x86-64 test disk from the ELFs installed in `userspace_dir`.
@@ -156,13 +109,10 @@ fn write_test_disk(userspace_dir: &Path, output_path: &Path) -> Result<()> {
         ),
     }
 
-    if binaries.is_empty() {
-        bail!(
-            "No test binaries found (checked {}/**.elf and userspace/programs/)",
-            userspace_dir.display()
-        );
-    }
+    write_image(binaries, output_path)
+}
 
+fn write_image(mut binaries: Vec<(String, Vec<u8>)>, output_path: &Path) -> Result<()> {
     if binaries.len() > MAX_BINARIES {
         bail!(
             "Too many binaries: {} (max: {})",
@@ -179,76 +129,33 @@ fn write_test_disk(userspace_dir: &Path, output_path: &Path) -> Result<()> {
     // Create output file
     let mut output = File::create(output_path)?;
 
-    // Write header
-    let header = TestDiskHeader::new(binaries.len() as u32);
-    let header_bytes = header.as_bytes();
-    let mut sector_buffer = vec![0u8; SECTOR_SIZE];
-    sector_buffer[..64].copy_from_slice(&header_bytes);
-    output.write_all(&sector_buffer)?;
+    let header = TestDiskHeader {
+        version: VERSION,
+        binary_count: binaries.len() as u32,
+    };
+    output.write_all(&header.as_bytes())?;
 
-    // Build entry table
-    let mut entries = Vec::new();
+    // Write the entire reserved table, including unused slots on a partial disk.
+    let mut table = vec![0; TABLE_SECTORS * SECTOR_SIZE];
     let mut current_sector = DATA_START_SECTOR;
-
-    for (name, data) in &binaries {
-        let size_bytes = data.len() as u64;
-        let entry = BinaryEntry::new(name, current_sector, size_bytes);
-        entries.push(entry);
-
-        // Calculate sectors needed for this binary (round up)
-        let sectors_needed = (size_bytes + SECTOR_SIZE as u64 - 1) / SECTOR_SIZE as u64;
-        current_sector += sectors_needed;
+    for (slot, (name, data)) in table.chunks_exact_mut(ENTRY_SIZE).zip(&binaries) {
+        let entry = BinaryEntry::new(name, current_sector, data.len() as u64);
+        slot.copy_from_slice(&entry.as_bytes());
+        let sectors = data.len().div_ceil(SECTOR_SIZE) as u64;
+        println!(
+            "  Added: {} ({} bytes, sector {})",
+            name,
+            data.len(),
+            current_sector
+        );
+        current_sector += sectors;
     }
+    output.write_all(&table)?;
 
-    // Write entry table (sectors 1-63)
-    // Each sector holds 8 entries (512 bytes / 64 bytes per entry)
-    sector_buffer.fill(0);
-    let mut entries_in_current_sector = 0;
-
-    for entry in &entries {
-        let entry_bytes = entry.as_bytes();
-        let offset = entries_in_current_sector * 64;
-        sector_buffer[offset..offset + 64].copy_from_slice(&entry_bytes);
-        entries_in_current_sector += 1;
-
-        // Write sector when full (8 entries)
-        if entries_in_current_sector == 8 {
-            output.write_all(&sector_buffer)?;
-            sector_buffer.fill(0);
-            entries_in_current_sector = 0;
-        }
-    }
-
-    // Write partial sector if any entries remain
-    if entries_in_current_sector > 0 {
-        output.write_all(&sector_buffer)?;
-        sector_buffer.fill(0);
-    }
-
-    // Pad to sector 128 (entry table in sectors 1-127, data starts at sector 128)
-    let entries_sectors_written = (entries.len() + 7) / 8; // Round up
-    let padding_sectors = 127_usize.saturating_sub(entries_sectors_written);
-    for _ in 0..padding_sectors {
-        output.write_all(&sector_buffer)?;
-    }
-
-    // Write binary data
     let mut total_bytes = 0u64;
-    for (i, (name, data)) in binaries.iter().enumerate() {
-        let entry = &entries[i];
+    for (_, data) in &binaries {
         let size_bytes = data.len();
         total_bytes += size_bytes as u64;
-
-        // Calculate sectors needed
-        let sectors_needed = (size_bytes + SECTOR_SIZE - 1) / SECTOR_SIZE;
-        let start_sector = entry.sector_offset;
-        let end_sector = start_sector + sectors_needed as u64 - 1;
-
-        println!(
-            "  Added: {} ({} bytes, sectors {}-{})",
-            name, size_bytes, start_sector, end_sector
-        );
-
         // Write data
         output.write_all(data)?;
 
@@ -315,79 +222,54 @@ pub fn create_test_disk_aarch64() -> Result<()> {
         bail!("No ARM64 .elf files found in {}", userspace_dir.display());
     }
 
-    binaries.sort_by(|a, b| a.0.cmp(&b.0));
-    println!("  Found {} ARM64 binaries", binaries.len());
-
-    // Create disk (same format as x86_64)
-    let mut output = File::create(output_path)?;
-
-    let header = TestDiskHeader::new(binaries.len() as u32);
-    let header_bytes = header.as_bytes();
-    let mut sector_buffer = vec![0u8; SECTOR_SIZE];
-    sector_buffer[..64].copy_from_slice(&header_bytes);
-    output.write_all(&sector_buffer)?;
-
-    let mut entries = Vec::new();
-    let mut current_sector = DATA_START_SECTOR;
-
-    for (name, data) in &binaries {
-        let size_bytes = data.len() as u64;
-        let entry = BinaryEntry::new(name, current_sector, size_bytes);
-        entries.push(entry);
-        let sectors_needed = (size_bytes + SECTOR_SIZE as u64 - 1) / SECTOR_SIZE as u64;
-        current_sector += sectors_needed;
-    }
-
-    sector_buffer.fill(0);
-    let mut entries_in_current_sector = 0;
-
-    for entry in &entries {
-        let entry_bytes = entry.as_bytes();
-        let offset = entries_in_current_sector * 64;
-        sector_buffer[offset..offset + 64].copy_from_slice(&entry_bytes);
-        entries_in_current_sector += 1;
-
-        if entries_in_current_sector == 8 {
-            output.write_all(&sector_buffer)?;
-            sector_buffer.fill(0);
-            entries_in_current_sector = 0;
-        }
-    }
-
-    if entries_in_current_sector > 0 {
-        output.write_all(&sector_buffer)?;
-        sector_buffer.fill(0);
-    }
-
-    let entries_sectors_written = (entries.len() + 7) / 8;
-    let padding_sectors = 127_usize.saturating_sub(entries_sectors_written);
-    for _ in 0..padding_sectors {
-        output.write_all(&sector_buffer)?;
-    }
-
-    for (i, (name, data)) in binaries.iter().enumerate() {
-        let entry = &entries[i];
-        println!(
-            "  Added: {} ({} bytes, sector {})",
-            name,
-            data.len(),
-            entry.sector_offset
-        );
-        output.write_all(data)?;
-        let remainder = data.len() % SECTOR_SIZE;
-        if remainder != 0 {
-            let padding = vec![0u8; SECTOR_SIZE - remainder];
-            output.write_all(&padding)?;
-        }
-    }
-
-    println!("\nARM64 test disk created: {}", output_path.display());
-    Ok(())
+    write_image(binaries, output_path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_table_round_trip() {
+        let directory = std::env::temp_dir().join(format!("bxtest-full-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let output = directory.join("disk.img");
+        let mut expected = Vec::new();
+        for i in 0..1022 {
+            let name = format!("bin{i:04}");
+            let data = format!("\x7fELF{name}").repeat(1 + i % 60).into_bytes();
+            fs::write(directory.join(format!("{name}.elf")), &data).unwrap();
+            expected.push((name, data));
+        }
+        fs::write(directory.join("hello_world.elf"), b"\x7fELFstd").unwrap();
+        expected.push(("hello_std_real".into(), b"\x7fELFstd".to_vec()));
+        expected.push(("hello_world".into(), b"\x7fELFstd".to_vec()));
+
+        let result = write_test_disk(&directory, &output).and_then(|_| Ok(fs::read(&output)?));
+        fs::remove_dir_all(&directory).unwrap();
+        let image = result.unwrap();
+        let header = TestDiskHeader::parse(image[..SECTOR_SIZE].try_into().unwrap()).unwrap();
+        assert_eq!(header.binary_count, 1024);
+        assert_eq!(header.table_sectors(), 128);
+        let start = (1 + header.table_sectors()) * SECTOR_SIZE;
+        let table = &image[SECTOR_SIZE..start];
+        let mut offset = start;
+        for (bytes, (name, data)) in table.chunks_exact(ENTRY_SIZE).zip(expected) {
+            let entry = BinaryEntry::parse(bytes.try_into().unwrap()).unwrap();
+            assert_eq!(entry.name_str(), name);
+            assert_eq!(entry.sector_offset as usize * SECTOR_SIZE, offset);
+            assert_eq!(entry.size_bytes as usize, data.len());
+            assert_eq!(&image[offset..offset + data.len()], data);
+            offset += data.len().div_ceil(SECTOR_SIZE) * SECTOR_SIZE;
+        }
+        assert_eq!(offset, image.len());
+
+        let mut old_header: [u8; SECTOR_SIZE] = image[..SECTOR_SIZE].try_into().unwrap();
+        old_header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        assert!(TestDiskHeader::parse(&old_header)
+            .unwrap_err()
+            .contains("version"));
+    }
 
     fn entries(image: &[u8]) -> Vec<(String, Vec<u8>)> {
         let count = u32::from_le_bytes(image[12..16].try_into().unwrap()) as usize;

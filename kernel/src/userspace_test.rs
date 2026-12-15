@@ -2,31 +2,7 @@
 
 use alloc::vec::Vec;
 
-/// Disk format structures for test binary loading
-///
-/// Note: This struct is not directly instantiated via ptr::read due to alignment UB.
-/// Instead, we parse fields manually using from_le_bytes(). The struct serves as
-/// documentation of the disk format that matches xtask serialization.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct TestDiskHeader {
-    magic: [u8; 8],     // "BXTEST\0\0"
-    version: u32,       // Format version (1)
-    binary_count: u32,  // Number of binaries
-    reserved: [u8; 48], // Padding to 64 bytes
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-struct BinaryEntry {
-    name: [u8; 32],     // Null-terminated name (e.g., "hello_world")
-    sector_offset: u64, // Starting sector (from disk start)
-    size_bytes: u64,    // Actual binary size
-    reserved: [u8; 16], // Padding to 64 bytes
-}
-
-const SECTOR_SIZE: usize = 512;
+use crate::boot::bxtest::{BinaryEntry, TestDiskHeader, ENTRY_SIZE, MAGIC, SECTOR_SIZE};
 
 /// Identify the 512-byte-sector BXTEST disk once and retain its header: an
 /// attached disk (the QEMU launchers), or the bootloader's RAM disk (a physical
@@ -46,7 +22,7 @@ fn get_test_disk() -> Option<&'static (
             let mut header = [0u8; SECTOR_SIZE];
             if disk.block_size() == SECTOR_SIZE
                 && disk.read_block(0, &mut header).is_ok()
-                && &header[..8] == b"BXTEST\0\0"
+                && &header[..8] == MAGIC
             {
                 Some((disk, header))
             } else {
@@ -65,91 +41,16 @@ pub fn load_test_binary_from_disk(name: &str) -> Result<Vec<u8>, &'static str> {
     // Get test disk device
     let (disk, header_buffer) = get_test_disk().ok_or("No 512-byte-sector BXTEST disk found")?;
 
-    // Parse header safely using manual field extraction
-    let magic: [u8; 8] = header_buffer[0..8]
-        .try_into()
-        .map_err(|_| "Invalid header size")?;
-    let version = u32::from_le_bytes(
-        header_buffer[8..12]
-            .try_into()
-            .map_err(|_| "Invalid header size")?,
-    );
-    let binary_count = u32::from_le_bytes(
-        header_buffer[12..16]
-            .try_into()
-            .map_err(|_| "Invalid header size")?,
-    );
-
-    // Validate magic
-    if &magic != b"BXTEST\0\0" {
-        return Err("Invalid test disk magic number");
-    }
-
-    if version != 1 {
-        return Err("Unsupported test disk version");
-    }
-
-    if binary_count == 0 {
-        return Err("No binaries in test disk");
-    }
-
-    // Read entry table (sectors 1-127)
-    // Each entry is 64 bytes, so 8 entries per sector
-    let entries_needed = (binary_count as usize + 7) / 8;
-    let entries_needed = core::cmp::min(entries_needed, 127); // Max 127 sectors for entry table
-
-    let mut entries_buffer = Vec::new();
-    entries_buffer.resize(entries_needed * SECTOR_SIZE, 0u8);
-
+    let header = TestDiskHeader::parse(header_buffer)?;
+    let entries_needed = header.table_sectors();
+    let mut entries_buffer = alloc::vec![0; entries_needed * SECTOR_SIZE];
     disk.read_blocks(1, entries_needed, &mut entries_buffer)
         .map_err(|_| "Failed to read entry table")?;
 
-    // Search for matching entry by parsing each entry safely
-    const ENTRY_SIZE: usize = 64; // BinaryEntry is 64 bytes
-    let mut found_entry: Option<BinaryEntry> = None;
-
-    for i in 0..binary_count as usize {
-        let entry_offset = i * ENTRY_SIZE;
-        if entry_offset + ENTRY_SIZE > entries_buffer.len() {
-            break;
-        }
-
-        let entry_bytes = &entries_buffer[entry_offset..entry_offset + ENTRY_SIZE];
-
-        // Parse BinaryEntry fields safely using manual extraction
-        let entry_name: [u8; 32] = entry_bytes[0..32]
-            .try_into()
-            .map_err(|_| "Invalid entry size")?;
-        let sector_offset = u64::from_le_bytes(
-            entry_bytes[32..40]
-                .try_into()
-                .map_err(|_| "Invalid entry size")?,
-        );
-        let size_bytes = u64::from_le_bytes(
-            entry_bytes[40..48]
-                .try_into()
-                .map_err(|_| "Invalid entry size")?,
-        );
-        let reserved: [u8; 16] = entry_bytes[48..64]
-            .try_into()
-            .map_err(|_| "Invalid entry size")?;
-
-        let entry = BinaryEntry {
-            name: entry_name,
-            sector_offset,
-            size_bytes,
-            reserved,
-        };
-
-        // Extract null-terminated name as string
-        let name_len = entry
-            .name
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(entry.name.len());
-        let name_str = core::str::from_utf8(&entry.name[..name_len]).unwrap_or("");
-
-        if name_str == name {
+    let mut found_entry = None;
+    for bytes in entries_buffer.chunks_exact(ENTRY_SIZE).take(header.binary_count as usize) {
+        let entry = BinaryEntry::parse(bytes.try_into().unwrap())?;
+        if entry.name_str() == name {
             found_entry = Some(entry);
             break;
         }
