@@ -208,9 +208,6 @@ fn reason(error: io::Error) -> String {
 }
 
 fn main() -> ExitCode {
-    if let Err(e) = bu_sys::default_sigpipe() {
-        return DIAG.error(e, INTERNAL_ERROR);
-    }
     let mut settings = Settings::default();
     let mut args: Vec<_> = env::args().skip(1).collect();
     let mut expansions = 0;

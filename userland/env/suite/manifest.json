@@ -45,6 +45,15 @@
       "source": "gnu"
     },
     {
+      "id": "ignore-pipe",
+      "argv": [
+        "--ignore-signal=PIPE",
+        "/bin/sh",
+        "-s"
+      ],
+      "source": "manual"
+    },
+    {
       "id": "debug",
       "argv": [
         "-vi",

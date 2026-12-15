@@ -1,3 +1,5 @@
+cargo-features = ["profile-rustflags"]
+
 [workspace]
 resolver = "2"
 members = ["basename", "bbench", "bracket", "bsshd", "btest", "clear", "crates/bu-case", "crates/bu-color", "crates/bu-copy", "crates/bu-diag", "crates/bu-fmt", "crates/bu-io", "crates/bu-locale", "crates/bu-opt", "crates/bu-quote", "crates/bu-sys", "crates/bu-walk", "dirname", "echo", "env", "false", "printenv", "printf", "pwd", "reset", "sleep", "test", "true", "yes"]
@@ -20,6 +22,13 @@ opt-level = "z"
 lto = "thin"
 overflow-checks = true
 incremental = false
+
+# Preserve the caller's SIGPIPE at startup and the selected action at exec.
+[profile.dev.package.env]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.env]
+rustflags = ["-Zon-broken-pipe=inherit"]
 
 # The crypto and SSH transport live in libbreenix. Their per-byte loops
 # (ciphers, MACs, hashes, packet framing) are built for speed, not size.
