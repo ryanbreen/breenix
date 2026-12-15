@@ -32,3 +32,12 @@ class FileCommands(unittest.TestCase):
                 self.command(*args, link, target, status=1)
                 self.assertEqual(target.read_bytes(), b"solo")
                 self.assertTrue(link.is_symlink())
+
+    def test_dot_operand(self):
+        Path("src").mkdir()
+        Path("out").mkdir()
+        Path("src/.hidden").write_bytes(b"new")
+        Path("out/.hidden").write_bytes(b"old")
+        self.command("cp", "-r", "src/.", "out")
+        self.assertEqual(Path("out/.hidden").read_bytes(), b"new")
+        self.assertFalse(Path("out/src").exists())

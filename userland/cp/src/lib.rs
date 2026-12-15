@@ -446,6 +446,14 @@ pub fn run(name: &str) -> ExitCode {
             dest.to_owned()
         } else if parents {
             dest.join(src.strip_prefix("/").unwrap_or(src))
+        } else if name == "cp"
+            && f.as_encoded_bytes()
+                .rsplit(|&b| b == b'/')
+                .find(|s| !s.is_empty())
+                == Some(b".")
+        {
+            // Path::file_name normalizes away a final dot.
+            dest.to_owned()
         } else {
             dest.join(src.file_name().unwrap_or(std::ffi::OsStr::new(".")))
         };
