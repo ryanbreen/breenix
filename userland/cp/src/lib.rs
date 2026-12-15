@@ -288,10 +288,9 @@ pub fn run(name: &str) -> ExitCode {
                 _ => return d.error(format!("invalid argument '{s}' for '--reflink'"), 1),
             },
             "force" => {
+                opts.force = true;
                 if moving {
                     opts.overwrite = Overwrite::Replace
-                } else {
-                    opts.force = true
                 }
             }
             "interactive" => opts.overwrite = Overwrite::Interactive,
@@ -432,6 +431,7 @@ pub fn run(name: &str) -> ExitCode {
         return d.error(format!("target {} is not a directory", quote(dest)), 1);
     }
     opts.parents = parents;
+    let default_move = moving && opts.overwrite == Overwrite::Replace;
     let mut engine = Engine::new(opts);
     let mut status = ExitCode::SUCCESS;
     for f in files {
@@ -475,7 +475,17 @@ pub fn run(name: &str) -> ExitCode {
         }
         let mut declined = false;
         let result = engine.run(src, &dst, |path| {
-            eprint!("{name}: overwrite {}? ", quote(path));
+            if default_move {
+                let mode = fs::symlink_metadata(path)?.permissions().mode() & 0o7777;
+                let bits = bu_sys::mode_string(mode);
+                eprint!(
+                    "mv: replace {}, overriding mode {mode:04o} ({})? ",
+                    quote(path),
+                    &bits[1..]
+                );
+            } else {
+                eprint!("{name}: overwrite {}? ", quote(path));
+            }
             io::stderr().flush()?;
             let mut answer = String::new();
             io::stdin().read_line(&mut answer)?;

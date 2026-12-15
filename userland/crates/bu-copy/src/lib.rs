@@ -81,7 +81,7 @@ pub struct Options {
     pub overwrite: Overwrite,
     pub update: bool,
     /// For cp, unlink and recreate only if opening the destination fails.
-    /// For mv, -f selects Overwrite::Replace instead of Interactive.
+    /// For mv, -f also suppresses the protected destination prompt.
     pub force: bool,
 }
 impl Default for Options {
@@ -395,12 +395,20 @@ impl Engine {
             {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            if (opts.update
+            if opts.update
                 && !m.is_dir()
                 && first.is_none()
-                && (m.mtime(), m.mtime_nsec()) <= (dest.mtime(), dest.mtime_nsec()))
-                || (opts.overwrite == Overwrite::Interactive && !confirm(dst)?)
+                && (m.mtime(), m.mtime_nsec()) <= (dest.mtime(), dest.mtime_nsec())
             {
+                return Ok(Outcome::Skipped);
+            }
+            let protected = moving
+                && opts.overwrite == Overwrite::Replace
+                && !opts.force
+                && !target.is_symlink()
+                && bu_sys::isatty_fd(0)
+                && bu_sys::access(dst.as_os_str().as_encoded_bytes(), bu_sys::W_OK).is_err();
+            if (opts.overwrite == Overwrite::Interactive || protected) && !confirm(dst)? {
                 return Ok(Outcome::Skipped);
             }
             if !moving

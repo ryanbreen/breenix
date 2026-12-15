@@ -70,3 +70,19 @@ class FileCommands(unittest.TestCase):
         self.assertEqual(Path("out/f").read_bytes(), b"keep")
         self.command("cp", "-s", "f", "./link")
         self.assertTrue(Path("link").samefile("f"))
+
+    def test_protected_move(self):
+        Path("ro").write_bytes(b"precious")
+        Path("ro").chmod(0o444)
+        Path("new").write_bytes(b"replacement")
+        master, slave = pty.openpty()
+        try:
+            os.write(master, b"n\n")
+            result = self.command("mv", "new", "ro", stdin=slave, status=1)
+            self.assertIn(b"overriding mode 0444 (r--r--r--)", result.stderr)
+            self.assertEqual(Path("ro").read_bytes(), b"precious")
+            self.command("mv", "-f", "new", "ro", stdin=slave)
+            self.assertEqual(Path("ro").read_bytes(), b"replacement")
+        finally:
+            os.close(master)
+            os.close(slave)
