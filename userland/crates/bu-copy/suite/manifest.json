@@ -1,7 +1,10 @@
 {
   "format": 1, "program": "bu-copy", "binary": "bu-copy",
-  "provenance": "For bcapture temporarily set binary to cp. Manual probes inspect the resulting tree or force the cross-device path.",
+  "provenance": "Capture repeat-move separately with binary mv and the remaining GNU cases with cp. Manual probes inspect the resulting tree or force the cross-device path.",
   "cases": [
+    {"id":"repeat-copy","argv":["d1/x","d2/x","dir"],"fixture":"repeated","env":{"LC_ALL":"C"},"source":"gnu"},
+    {"id":"repeat-move","argv":["d1/x","d2/x","dir"],"fixture":"repeated","env":{"LC_ALL":"C","BU_COPY_MOVE":"1"},"source":"gnu"},
+    {"id":"repeat-links","argv":["repeat-links"],"source":"manual"},
     {"id":"numbered","argv":["-vb","src","dst"],"env":{"VERSION_CONTROL":"t","LC_ALL":"C"},"fixture":"pair","source":"gnu"},
     {"id":"suffix","argv":["-v","--backup=never","src","dst"],"env":{"SIMPLE_BACKUP_SUFFIX":".saved","LC_ALL":"C"},"fixture":"pair","source":"gnu"},
     {"id":"update","argv":["-vu","src","dst"],"fixture":"pair","source":"gnu"},

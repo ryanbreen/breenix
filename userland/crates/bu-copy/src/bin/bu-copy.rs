@@ -131,6 +131,47 @@ fn moving(fail: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn repeated(links: bool) -> io::Result<()> {
+    let moving = links || env::var_os("BU_COPY_MOVE").is_some();
+    if links {
+        for dir in ["d1", "d2", "dir"] {
+            fs::create_dir(dir)?;
+        }
+        fs::write("d1/x", "one")?;
+        fs::hard_link("d1/x", "d2/x")?;
+    }
+    let mut engine = Engine::new(if moving {
+        Options::moving()
+    } else {
+        Options::default()
+    });
+    let dst = Path::new("dir/x");
+    let mut run = |src: &str| {
+        if links {
+            engine.cross_device(Path::new(src), dst, |_| unreachable!())
+        } else {
+            engine.run(Path::new(src), dst, |_| unreachable!())
+        }
+    };
+    run("d1/x")?;
+    let second = run("d2/x");
+    assert_eq!(fs::read_dir("dir")?.count(), 1);
+    assert_eq!(fs::read(dst)?, b"one");
+    assert_eq!(fs::read("d2/x")?, if links { b"one" } else { b"two" });
+    if moving {
+        assert!(!Path::new("d1/x").try_exists()?);
+    } else {
+        assert_eq!(fs::read("d1/x")?, b"one");
+    }
+    let error = second.unwrap_err();
+    if links {
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        return Ok(());
+    }
+    eprintln!("bu-copy: {error}");
+    std::process::exit(1)
+}
+
 fn overwrite() -> io::Result<()> {
     fs::write("src", "new")?;
     fs::write("dst", "old")?;
@@ -252,6 +293,8 @@ fn siblings() -> io::Result<()> {
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
+        "d1/x" => return repeated(false),
+        "repeat-links" => return repeated(true),
         "archive" => return archive(),
         "siblings" => return siblings(),
         "special" => return special(),

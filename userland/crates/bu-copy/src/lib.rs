@@ -6,7 +6,7 @@ mod tree;
 pub use backup::Backup;
 pub use bu_walk::Follow;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{
@@ -142,6 +142,8 @@ fn invalid(message: &str) -> io::Error {
 
 pub struct Engine {
     options: Options,
+    // Published outputs, independent of source hard-link preservation.
+    destinations: HashSet<Id>,
     // A later operand can name the same source inode. Check that the first
     // destination still names the inode we created before linking to it.
     links: HashMap<Id, (PathBuf, Id)>,
@@ -152,6 +154,7 @@ impl Engine {
     pub fn new(options: Options) -> Self {
         Self {
             options,
+            destinations: HashSet::new(),
             links: HashMap::new(),
         }
     }
@@ -230,6 +233,22 @@ impl Engine {
             if opts.overwrite == Overwrite::NoClobber {
                 return Ok(Outcome::Skipped);
             }
+            let refuse = || {
+                let quote = |p: &Path| bu_quote::Style::ShellAlways.quote(&p.to_string_lossy());
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "will not overwrite just-created {} with {}",
+                        quote(dst),
+                        quote(src)
+                    ),
+                )
+            };
+            // Check the entry before following a possibly dangling link, and
+            // before prompting, backing up or staging a hard-linked payload.
+            if self.destinations.contains(&id(target)) {
+                return Err(refuse());
+            }
             let through = target.is_symlink()
                 && opts.operation == Operation::Copy
                 && (m.is_file() || (!opts.recursive && stream(m)))
@@ -241,6 +260,9 @@ impl Engine {
                 None
             };
             let dest = resolved.as_ref().unwrap_or(target);
+            if through && self.destinations.contains(&id(dest)) {
+                return Err(refuse());
+            }
             if dest.is_dir() != m.is_dir() {
                 return Err(invalid("directory and non-directory operands"));
             }
@@ -275,7 +297,8 @@ impl Engine {
             backup = opts.backup.name(dst)?;
             if let Some(path) = &backup {
                 if let Some(b) = lookup(path)? {
-                    if id(&b) == id(m)
+                    if self.destinations.contains(&id(&b))
+                        || id(&b) == id(m)
                         || id(&b) == id(target)
                         || id(&b) == id(&fs::symlink_metadata(src)?)
                     {
@@ -298,6 +321,16 @@ impl Engine {
             }
             Err(e)
         })?;
+        // Publication can succeed even if removing the source later fails.
+        let out = fs::symlink_metadata(dst)?;
+        if out.is_symlink() && !m.is_symlink() {
+            let referent = fs::metadata(dst)?;
+            if !stream(&referent) {
+                self.destinations.insert(id(&referent));
+            }
+        } else if !stream(&out) || moving || self.options.recursive {
+            self.destinations.insert(id(&out));
+        }
         if remove_source {
             if m.is_dir() {
                 fs::remove_dir_all(src)?
@@ -305,11 +338,12 @@ impl Engine {
                 fs::remove_file(src)?
             }
         }
-        if self.options.preserve.links && !m.is_dir() && first.is_none() {
-            let out = fs::symlink_metadata(dst)?;
-            if !out.is_symlink() || m.is_symlink() {
-                self.links.insert(id(m), (dst.to_owned(), id(&out)));
-            }
+        if self.options.preserve.links
+            && !m.is_dir()
+            && first.is_none()
+            && (!out.is_symlink() || m.is_symlink())
+        {
+            self.links.insert(id(m), (dst.to_owned(), id(&out)));
         }
         Ok(Outcome::Done { backup })
     }

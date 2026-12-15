@@ -89,7 +89,9 @@ impl Engine {
                                     mode | 0o700
                                 })
                                 .create(&out)?;
-                            Some(fs::metadata(&out)?.mode() & mode)
+                            let created = fs::metadata(&out)?;
+                            self.destinations.insert(id(&created));
+                            Some(created.mode() & mode)
                         }
                     };
                     if path == src {
@@ -197,6 +199,7 @@ impl Engine {
             fs::remove_dir_all(&stage)?;
             return Err(e);
         }
+        self.destinations.extend(copier.destinations);
         fs::remove_dir(&stage)?;
         Ok(true)
     }
