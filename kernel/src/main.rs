@@ -3153,7 +3153,9 @@ fn panic(info: &PanicInfo) -> ! {
         }
     }
     kernel::output_accounting::panicking();
-    kernel::serial_writer::drain_terminal_emergency();
+    // Preserve queued fault diagnostics before the raw banner. flush_log
+    // includes emergency output and skips locks that stay held.
+    kernel::serial::flush_log();
     let mut recent = [0u8; 4096];
     let recent_len = kernel::log_buffer::copy_tail(&mut recent);
     // The interrupted code or a peer may still hold either output queue.

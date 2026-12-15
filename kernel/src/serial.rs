@@ -140,7 +140,11 @@ enum Sent {
 /// data write, and a status read once per FIFO. Called with SERIAL1 held and
 /// interrupts masked.
 fn send_byte(queue: &mut TxQueue) -> Sent {
-    if queue.len == 0 || TX_STOPPED.load(core::sync::atomic::Ordering::Acquire) {
+    // Leave queued diagnostics for the panic owner's flush_com1. A peer
+    // popping them after takeover would lose them at the UART gate.
+    if queue.len == 0 || TX_STOPPED.load(core::sync::atomic::Ordering::Acquire)
+        || (crate::panic_serial::closed() && !crate::panic_serial::owns())
+    {
         return Sent::Empty;
     }
     if !refill_room(queue) {
@@ -244,7 +248,9 @@ fn com1_transmitter() {
                         TX_STATE.store(TX_IDLE, Ordering::Release);
                         // Resume can race the stopped check in send_byte.
                         // Recheck after publishing IDLE so its wake is not lost.
-                        if serial.queue.len != 0 && !TX_STOPPED.load(Ordering::Acquire) {
+                        if serial.queue.len != 0 && !TX_STOPPED.load(Ordering::Acquire)
+                            && !crate::panic_serial::closed()
+                        {
                             TX_STATE.store(TX_RUNNING, Ordering::Release);
                             true
                         } else { false }
@@ -445,6 +451,10 @@ enum Burst {
 /// and at most `limit` port writes, or for the move of one line.
 fn write_burst(limit: usize) -> Burst {
     use core::sync::atomic::Ordering;
+    // The panic owner drains LOG_RING directly in flush_log.
+    if crate::panic_serial::closed() {
+        return Burst::Empty;
+    }
     if log_on_console() {
         return queue_log_line();
     }
