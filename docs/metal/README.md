@@ -2047,6 +2047,12 @@ The menu keeps the disks out of reach: it blacklists the SATA, SAS, RAID, NVMe, 
 has no block device for them. Read back `/proc/partitions`, `/proc/mounts` and `/proc/swaps` in each session before
 using it. A measurement that needs a file system uses one in RAM.
 
+Match the clocks before comparing. Breenix runs this machine at its base clock, while Ubuntu's default `powersave`
+governor leaves samples of a few milliseconds well below it: on 2026-12-15 the same AES code ran at 286 MB/s, and
+fork-exec took 0.72 ms per child, against 949 MB/s and 0.14 ms with `performance`. Set
+`/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` to `performance` in each session, read it back, and check that
+the user-space compute rows agree between the two systems. claim-lint:ok: #3769 records the paired readings.
+
 The boot is a session: it is unscored, is not Breenix evidence, and ends at a power-off (`poweroff` in the guest),
 at `metal-run stop`, at a Linux panic, or at the four-hour session ceiling. It prints no input clock, so console
 silence does not end it once Linux has started. Before that the usual delivery deadlines apply.
