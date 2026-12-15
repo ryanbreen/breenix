@@ -1,4 +1,5 @@
 mod cases;
+mod selection;
 
 use bu_case::{identifier, json::Json, Suite};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +22,21 @@ fn main() -> ExitCode {
         [help] if help == "--help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
+        }
+        [action, flag, _, options @ ..]
+            if action == "select"
+                && flag == "--changed"
+                && (options.is_empty() || matches!(options,[opt,_] if opt=="--metadata")) =>
+        {
+            match select(&args[1..3], options.get(1))
+                .and_then(|s| write_case_line(&s.event().to_string()))
+            {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("btest: {e}");
+                    ExitCode::from(2)
+                }
+            }
         }
         [action, args @ ..] if action == "run" && !args.is_empty() => {
             let json = args.last().is_some_and(|arg| arg == "--json");
@@ -82,6 +98,14 @@ fn report(packages: &[String], json: bool) -> ExitCode {
         .and_then(|_| run(packages, &id, json))
     {
         Ok(run) => {
+            fields.insert(
+                "selection".into(),
+                Json::Array(run.selection.into_iter().map(Json::from).collect()),
+            );
+            fields.insert(
+                "unknown".into(),
+                Json::Array(run.unknown.into_iter().map(Json::from).collect()),
+            );
             fields.insert("suites".into(), Json::Array(run.suites));
             fields.insert("toolchain".into(), run.toolchain.into());
             fields.insert("tree".into(), run.tree);
@@ -135,20 +159,80 @@ fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 struct Run {
+    selection: Vec<String>,
+    unknown: Vec<String>,
     suites: Vec<Json>,
     toolchain: String,
     tree: Json,
     failed: bool,
 }
 
-fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
+struct Selection {
+    home: PathBuf,
+    workspace: PathBuf,
+    graph: selection::Graph,
+    names: Vec<String>,
+    unknown: Vec<String>,
+}
+
+impl Selection {
+    fn event(&self) -> Json {
+        Json::object([
+            (
+                "selection",
+                Json::Array(self.names.iter().cloned().map(Json::from).collect()),
+            ),
+            (
+                "unknown",
+                Json::Array(self.unknown.iter().cloned().map(Json::from).collect()),
+            ),
+        ])
+    }
+}
+
+fn cargo(home: &Path, workspace: &Path) -> Command {
+    let installed = Path::new("/usr/bin/bcargo");
+    let bcargo = if installed.is_file() {
+        installed.into()
+    } else {
+        home.join("bin/bcargo")
+    };
+    let mut cmd = Command::new("/bin/nice");
+    cmd.current_dir(workspace).args(["-n", "10"]).arg(bcargo);
+    cmd
+}
+
+fn select(packages: &[String], snapshot: Option<&String>) -> Result<Selection, String> {
     if packages.is_empty() {
         return Err(USAGE.into());
     }
-    let mut seen = BTreeSet::new();
-    for package in packages {
-        if !identifier(package) || !seen.insert(package) {
-            return Err(format!("invalid or repeated package {package:?}"));
+    let paths = if let [flag, input] = packages {
+        if flag == "--changed" {
+            let reader: Box<dyn BufRead> = if input == "-" {
+                Box::new(io::stdin().lock())
+            } else {
+                Box::new(BufReader::new(
+                    File::open(input).map_err(|e| format!("{input}: {e}"))?,
+                ))
+            };
+            Some(
+                reader
+                    .lines()
+                    .collect::<io::Result<Vec<_>>>()
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if paths.is_none() {
+        let mut seen = BTreeSet::new();
+        for package in packages {
+            if !identifier(package) || !seen.insert(package) {
+                return Err(format!("invalid or repeated package {package:?}"));
+            }
         }
     }
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is unset")?);
@@ -157,6 +241,55 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
     let workspace = workspace
         .canonicalize()
         .map_err(|e| format!("{}: {e}", workspace.display()))?;
+    let metadata = if let Some(path) = snapshot {
+        Json::parse(&fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)?
+    } else {
+        let output = cargo(&home, &workspace)
+            .args([
+                "metadata",
+                "--offline",
+                "--frozen",
+                "--all-features",
+                "--format-version",
+                "1",
+            ])
+            .output()
+            .map_err(|e| format!("bcargo metadata: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "bcargo metadata: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Json::parse(std::str::from_utf8(&output.stdout).map_err(|e| e.to_string())?)?
+    };
+    let graph = selection::Graph::parse(
+        workspace.parent().ok_or("workspace must have a parent")?,
+        &metadata,
+    )?;
+    let (names, unknown) = match paths {
+        Some(paths) => graph.select(&paths),
+        None => (packages.to_vec(), vec![]),
+    };
+    Ok(Selection {
+        home,
+        workspace,
+        graph,
+        names,
+        unknown,
+    })
+}
+
+fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
+    let selected = select(packages, None)?;
+    eprintln!("{}", selected.event());
+    let Selection {
+        home,
+        workspace,
+        graph,
+        names,
+        unknown,
+    } = selected;
     let stamp = workspace
         .parent()
         .ok_or("workspace must have a parent")?
@@ -170,39 +303,99 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
         .map_err(|e| format!("{CURRENT}: {e}"))?
         .trim()
         .to_owned();
-    let cache = home.join(".cache/btest/target");
-    let suites = packages
-        .iter()
-        .map(|package| {
-            let dir = workspace.join(package).join("suite");
-            let suite = load_suite(&dir)?;
-            if suite.program != *package || suite.binary != *package {
-                return Err(format!(
-                    "{}: suite program and binary must match package {package}",
-                    dir.display()
-                ));
-            }
-            Ok((dir, suite))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let mut builds = Command::new("/bin/nice");
-    let installed = Path::new("/usr/bin/bcargo");
-    let bcargo = if installed.is_file() {
-        installed.into()
-    } else {
-        home.join("bin/bcargo")
-    };
-    builds
-        .current_dir(&workspace)
-        .arg("-n")
-        .arg("10")
-        .arg(bcargo)
-        .arg("build")
-        .args(["--release", "--offline", "--frozen", "--target-dir"])
-        .arg(&cache);
-    for package in packages {
-        builds.arg("-p").arg(package);
+    if toolchain.is_empty() {
+        return Err("empty toolchain id".into());
     }
+    let cache = home.join(".cache/btest/target");
+    let mut results = Vec::new();
+    let mut suites = Vec::new();
+    for package in &names {
+        let pass = graph.plan(package, &toolchain, &Path::new(STATE).join("passed"))?;
+        if pass.hit()? {
+            results.push(Json::object([
+                ("pkg", package.clone().into()),
+                ("digest", pass.digest.into()),
+                ("status", "already-passed".into()),
+            ]));
+            continue;
+        }
+        let dir = &pass.dir;
+        let suite = load_suite(dir)?;
+        if suite.program != *package || suite.binary != *package {
+            return Err(format!(
+                "{}: suite program and binary must match package {package}",
+                dir.display()
+            ));
+        }
+        suites.push((pass, suite));
+    }
+    let mut failed = false;
+    if !suites.is_empty() {
+        let mut builds = cargo(&home, &workspace);
+        builds
+            .args([
+                "build",
+                "--release",
+                "--offline",
+                "--frozen",
+                "--target-dir",
+            ])
+            .arg(&cache);
+        for (_, suite) in &suites {
+            builds.arg("-p").arg(&suite.program);
+        }
+        let (build_ms, build_error) = build(builds);
+        let bin_dir = cache
+            .join(format!("{}-breenix", env::consts::ARCH))
+            .join("release");
+
+        for (pass, suite) in suites {
+            let mut build = BTreeMap::from([("ms".into(), Json::number(build_ms))]);
+            let binary = bin_dir.join(&suite.binary);
+            let digest = match &build_error {
+                Some(error) => Err(error.clone()),
+                None => sha256(&binary),
+            };
+            let mut result = BTreeMap::from([
+                ("digest".into(), pass.digest.clone().into()),
+                ("pkg".into(), suite.program.clone().into()),
+            ]);
+            match digest {
+                Err(error) => {
+                    build.insert("status".into(), "fail".into());
+                    build.insert("error".into(), error.into());
+                    failed = true;
+                }
+                Ok(digest) => {
+                    build.insert("status".into(), "ok".into());
+                    build.insert("sha256".into(), digest.clone().into());
+                    match run_suite(&pass.dir, &suite, &binary, id, json) {
+                        Ok(cases) => {
+                            failed |= !pass.record(&cases, suite.cases.len(), &digest)?;
+                            result.extend(cases);
+                        }
+                        Err(error) => {
+                            result.insert("error".into(), error.into());
+                            failed = true;
+                        }
+                    }
+                }
+            }
+            result.insert("build".into(), Json::Object(build));
+            results.push(Json::Object(result));
+        }
+    }
+    Ok(Run {
+        selection: names,
+        unknown,
+        suites: results,
+        toolchain,
+        tree,
+        failed,
+    })
+}
+
+fn build(mut builds: Command) -> (u128, Option<String>) {
     let build_start = Instant::now();
     let output = builds.output();
     let build_ms = build_start.elapsed().as_millis();
@@ -224,49 +417,7 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
         }
         Err(error) => Some(format!("launch bcargo: {error}")),
     };
-    let bin_dir = cache
-        .join(format!("{}-breenix", env::consts::ARCH))
-        .join("release");
-    let mut results = Vec::new();
-    let mut failed = false;
-    for (dir, suite) in suites {
-        let mut build = BTreeMap::from([("ms".into(), Json::number(build_ms))]);
-        let binary = bin_dir.join(&suite.binary);
-        let digest = match &build_error {
-            Some(error) => Err(error.clone()),
-            None => sha256(&binary),
-        };
-        let mut result = BTreeMap::from([("pkg".into(), suite.program.clone().into())]);
-        match digest {
-            Err(error) => {
-                build.insert("status".into(), "fail".into());
-                build.insert("error".into(), error.into());
-                failed = true;
-            }
-            Ok(digest) => {
-                build.insert("status".into(), "ok".into());
-                build.insert("sha256".into(), digest.into());
-                match run_suite(&dir, &suite, &binary, id, json) {
-                    Ok(cases) => {
-                        failed |= !matches!(cases.get("failed"), Some(Json::Number(n)) if n == "0");
-                        result.extend(cases);
-                    }
-                    Err(error) => {
-                        result.insert("error".into(), error.into());
-                        failed = true;
-                    }
-                }
-            }
-        }
-        result.insert("build".into(), Json::Object(build));
-        results.push(Json::Object(result));
-    }
-    Ok(Run {
-        suites: results,
-        toolchain,
-        tree,
-        failed,
-    })
+    (build_ms, build_error)
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
@@ -418,3 +569,6 @@ fn copy(source: &Path, dest: &Path, mode: u32) -> Result<(), String> {
     fs::copy(source, dest).map_err(context)?;
     fs::set_permissions(dest, Permissions::from_mode(mode)).map_err(context)
 }
+
+#[cfg(test)]
+mod tests;

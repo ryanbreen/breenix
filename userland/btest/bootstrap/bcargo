@@ -16,9 +16,11 @@ flags=$(printf '%s\037' "--sysroot=$toolchain/sysroot" "-Clinker=$toolchain/bin/
     "-Clink-arg=-T$toolchain/lib/linker.ld" "-Lnative=$toolchain/lib" \
     -Clink-arg=--allow-multiple-definition -Cdefault-linker-libraries=no \
     "--remap-path-prefix=${source%/*}=/breenix-src")
+if [ "$1" != metadata ]; then
+    set -- "$@" --target "$toolchain/targets/${id%%-*}-breenix.json"
+fi
 exec /bin/env -i PATH=/bin HOME="$cache/cargo-home" CARGO_HOME="$cache/cargo-home" \
     TMPDIR="$cache/tmp" CARGO_BUILD_JOBS=4 CARGO_TERM_COLOR=never \
     RUSTC="$toolchain/bin/rustc" RUST_TARGET_PATH="$toolchain/targets" \
     CARGO_ENCODED_RUSTFLAGS="${flags}-Dwarnings" \
-    "$toolchain/bin/cargo" -Z unstable-options -C "$source" "$@" \
-    --target "$toolchain/targets/${id%%-*}-breenix.json"
+    "$toolchain/bin/cargo" -Z unstable-options -C "$source" "$@"

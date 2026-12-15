@@ -1,0 +1,49 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "userland"
+    },
+    {
+      "kind": "directory",
+      "path": "userland/yes"
+    },
+    {
+      "kind": "directory",
+      "path": "userland/yes/suite"
+    },
+    {
+      "kind": "file",
+      "path": "userland/yes/suite/manifest.json"
+    },
+    {
+      "kind": "directory",
+      "path": "userland/cat"
+    },
+    {
+      "kind": "directory",
+      "path": "userland/cat/suite"
+    },
+    {
+      "kind": "file",
+      "path": "userland/cat/suite/manifest.json"
+    },
+    {
+      "kind": "directory",
+      "path": "userland/shared"
+    },
+    {
+      "kind": "directory",
+      "path": "userland/shared/suite"
+    },
+    {
+      "kind": "file",
+      "path": "userland/shared/suite/manifest.json"
+    },
+    {
+      "kind": "file",
+      "path": "graph.json",
+      "text": "{\"packages\":[{\"id\":\"yes\",\"name\":\"yes\",\"manifest_path\":\"userland/yes/Cargo.toml\"},{\"id\":\"cat\",\"name\":\"cat\",\"manifest_path\":\"userland/cat/Cargo.toml\"},{\"id\":\"shared\",\"name\":\"shared\",\"manifest_path\":\"userland/shared/Cargo.toml\"}],\"resolve\":{\"nodes\":[{\"id\":\"yes\",\"dependencies\":[\"shared\"]},{\"id\":\"cat\",\"dependencies\":[]},{\"id\":\"shared\",\"dependencies\":[]}]}}"
+    }
+  ]
+}
