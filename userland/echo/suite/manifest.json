@@ -88,6 +88,14 @@
       "env": {
         "POSIXLY_CORRECT": "1"
       }
+    },
+    {
+      "id": "octal",
+      "argv": [
+        "-e",
+        "\\101\\41x"
+      ],
+      "source": "manual"
     }
   ]
 }

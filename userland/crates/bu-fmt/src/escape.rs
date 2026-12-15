@@ -41,7 +41,7 @@ pub fn one(out: &mut impl Write, input: &mut &[u8], mode: Mode) -> io::Result<bo
         b'\\' => code,
         b'"' if mode != Mode::Echo => code,
         b'0' if mode != Mode::Format => digits(input, 8, 3).0 as u8,
-        b'0'..=b'7' if mode != Mode::Echo => {
+        b'0'..=b'7' => {
             let (tail, count) = digits(input, 8, 2);
             ((u32::from(code - b'0') << (count * 3)) + tail) as u8
         }
