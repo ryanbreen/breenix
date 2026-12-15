@@ -1,5 +1,6 @@
 use std::{
     env, fs, io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -43,7 +44,6 @@ impl Backup {
             Self::None => return Ok(None),
             Self::Simple(s) => s.clone(),
             Self::Existing(_) | Self::Numbered => {
-                let prefix = format!("{}.~", name.to_string_lossy());
                 let dir = path
                     .parent()
                     .filter(|p| !p.as_os_str().is_empty())
@@ -52,8 +52,10 @@ impl Backup {
                 for entry in fs::read_dir(dir)? {
                     let entry = entry?.file_name();
                     if let Some(number) = entry
-                        .to_str()
-                        .and_then(|s| s.strip_prefix(&prefix))
+                        .as_bytes()
+                        .strip_prefix(name.as_bytes())
+                        .and_then(|s| s.strip_prefix(b".~"))
+                        .and_then(|s| std::str::from_utf8(s).ok())
                         .and_then(|s| s.strip_suffix('~'))
                     {
                         if !number.starts_with('0')

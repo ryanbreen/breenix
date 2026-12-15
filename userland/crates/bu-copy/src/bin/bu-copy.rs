@@ -189,10 +189,31 @@ fn ownership() -> io::Result<()> {
     Ok(())
 }
 
+fn rawname() -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |bytes| Path::new(std::ffi::OsStr::from_bytes(bytes));
+    let dst = name(b"n\xff");
+    fs::write(dst, "v2")?;
+    fs::write(name(b"n\xff.~1~"), "v1")?;
+    for backup in [Backup::Numbered, Backup::Existing("~".into())] {
+        fs::write("src", "v3")?;
+        Engine::new(Options {
+            backup,
+            ..Options::default()
+        })
+        .run(Path::new("src"), dst, |_| unreachable!())?;
+    }
+    assert_eq!(fs::read(name(b"n\xff.~1~"))?, b"v1");
+    assert_eq!(fs::read(name(b"n\xff.~2~"))?, b"v2");
+    assert_eq!(fs::read(name(b"n\xff.~3~"))?, b"v3");
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
         "archive" => return archive(),
+        "rawname" => return rawname(),
         "ownership" => return ownership(),
         "follow" => return follow(),
         "sparse" => return sparse(),
