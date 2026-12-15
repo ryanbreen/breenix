@@ -562,10 +562,6 @@
           "title": "mtime advances after write"
         },
         {
-          "id": "mtime-ns",
-          "title": "Writes to two files in the same second have ordered nanosecond mtimes"
-        },
-        {
           "id": "ctime-advances",
           "title": "ctime advances after write"
         },

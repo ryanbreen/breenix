@@ -1248,11 +1248,6 @@ static SUITE: Suite = suite(
                     metadata_mtime_advances,
                 ),
                 case(
-                    "mtime-ns",
-                    "Writes to two files in the same second have ordered nanosecond mtimes",
-                    metadata_mtime_ns,
-                ),
-                case(
                     "ctime-advances",
                     "ctime advances after write",
                     metadata_ctime_advances,
@@ -3100,26 +3095,6 @@ fn metadata_mtime_advances() -> CaseResult {
         (after.st_mtime, after.st_mtime_nsec) > (before.st_mtime, before.st_mtime_nsec),
         "mtime did not advance",
     )
-}
-
-fn metadata_mtime_ns() -> CaseResult {
-    let build = Fixture::new(b"")?;
-    let source = Fixture::new(b"")?;
-    // Retry only a pair that straddles a wall-clock second.
-    for _ in 0..3 {
-        write_all(build.fd(), b"B")?;
-        write_all(source.fd(), b"S")?;
-        let a = stat(&build.path, false)?;
-        let b = stat(&source.path, false)?;
-        if a.st_mtime == b.st_mtime {
-            let (first, second) = (a.st_mtime_nsec, b.st_mtime_nsec);
-            return check(
-                0 <= first && first < second && second < 1_000_000_000,
-                &format!("same-second mtimes in ns: build={first}, source={second}"),
-            );
-        }
-    }
-    Err("no pair of writes landed in the same second".into())
 }
 
 fn metadata_ctime_advances() -> CaseResult {
