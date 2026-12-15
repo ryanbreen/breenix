@@ -314,12 +314,7 @@ pub fn test_minimal_userspace() {
                         );
 
                         // Output marker before CR3 switch
-                        core::arch::asm!(
-                            "mov dx, 0x3F8",
-                            "mov al, 0x55", // 'U' for userspace test with process CR3
-                            "out dx, al",
-                            options(nostack, nomem, preserves_flags)
-                        );
+                        crate::tracing::output::raw_serial_char(b'U');
 
                         crate::memory::tlb::note_root_load(cr3_frame.start_address().as_u64());
                         Cr3::write(cr3_frame, Cr3Flags::empty());
@@ -338,6 +333,8 @@ pub fn test_minimal_userspace() {
     }
 
     // 5. Jump to Ring 3 with iretq
+    x86_64::instructions::interrupts::disable();
+    crate::tracing::output::raw_serial_str("IR");
     unsafe {
         jump_to_userspace();
     }
@@ -349,10 +346,6 @@ unsafe extern "C" fn jump_to_userspace() -> ! {
     naked_asm!(
         // Disable interrupts during transition
         "cli",
-        // Output marker that we're about to iretq
-        "mov dx, 0x3F8",
-        "mov al, 0x49", // 'I' for iretq
-        "out dx, al",
         // Push interrupt frame for iretq
         // Order: SS, RSP, RFLAGS, CS, RIP
         "push 0x2b",     // SS: user data selector (0x28 | 3)
@@ -360,10 +353,6 @@ unsafe extern "C" fn jump_to_userspace() -> ! {
         "push 0x2",      // RFLAGS: bit 1 must be 1, IF=0 (no interrupts)
         "push 0x33",     // CS: user code selector (0x30 | 3)
         "push 0x400000", // RIP: int3 location
-        // Output final marker before iretq
-        "mov dx, 0x3F8",
-        "mov al, 0x52", // 'R' for Ring 3
-        "out dx, al",
         // Jump to userspace!
         "iretq",
     )

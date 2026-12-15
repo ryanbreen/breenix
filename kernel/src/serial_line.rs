@@ -147,6 +147,15 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     if bytes.is_empty() {
         return;
     }
+    // A ticket covers only one record. A panic owns the whole stream,
+    // including gaps between records, and cannot queue behind a ticket.
+    #[cfg(any(not(test), target_os = "breenix", target_os = "none"))]
+    if crate::panic_serial::closed() {
+        if crate::panic_serial::owns() {
+            crate::serial_aarch64::panic_bytes(bytes);
+        }
+        return;
+    }
     if TERMINAL && writer == Writer::Tty && queue_terminal(bytes) {
         return;
     }

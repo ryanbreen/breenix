@@ -2498,14 +2498,12 @@ fn init_graphics() -> Result<(), &'static str> {
 #[cfg(target_arch = "aarch64")]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    // Mask IRQ and FIQ on this CPU, as Linux's panic() masks interrupts: a timer
-    // tick taken between the serial dumps below could preempt the panicking
-    // thread and switch away from it, leaving the dumps and the screen unfinished.
-    // Each serial print already masks them while it writes.
+    // Mask IRQ and FIQ so a timer cannot preempt the owner between dumps.
     unsafe {
         core::arch::asm!("msr DAIFSet, #0x3", options(nomem, nostack));
     }
     kernel::arch_impl::aarch64::irq_mask_account::opened();
+    kernel::panic_serial::claim_or_park();
     // Output from here on names no thread (docs/gui/breengel.md section 22).
     kernel::output_accounting::panicking();
     kernel::serial_writer::drain_terminal_emergency();
@@ -2518,8 +2516,8 @@ fn panic(info: &PanicInfo) -> ! {
     serial_println!("{}", info);
     serial_println!();
 
-    // The screen drawn below shows the log as it stands now, ending with this
-    // banner, not the dumps printed in between.
+    // The direct panic banner bypasses the log ring. Preserve the preceding
+    // log for the screen, which draws the panic message separately.
     kernel::graphics::boot_screen::capture_panic_log();
 
     // Failure-capture PR-4: the bounded, lock-free BXCAP record.

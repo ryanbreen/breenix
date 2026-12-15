@@ -420,17 +420,7 @@ extern "x86-interrupt" fn double_fault_handler(
     crate::serial_println!("[DIAG:DOUBLEFAULT] CR3: {:#x}", cr3);
     crate::serial_println!("[DIAG:DOUBLEFAULT] ==============================");
 
-    // Raw serial output FIRST to confirm we're in DF handler
-    unsafe {
-        core::arch::asm!(
-            "mov dx, 0x3F8",
-            "mov al, 0x44", // 'D' for Double Fault
-            "out dx, al",
-            "mov al, 0x46", // 'F'
-            "out dx, al",
-            options(nostack, nomem, preserves_flags)
-        );
-    }
+    crate::tracing::output::raw_serial_str("DF");
 
     // Log comprehensive debug info before panicking
     // A held console draws this fatal report (ruling DEV-235).
