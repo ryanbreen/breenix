@@ -36,6 +36,24 @@ Pass `--json` after the package names to stream a JSON line for each completed
 case before the summary. Case lines carry `kind: "case"` and the package
 name. The report file contains the summary with its full case results.
 
+## Install and rollback
+
+Run `btest install yes --dry-run` to check a clean main or ancestor stamp,
+the current package digest and the release binary against its passing SHA-256.
+Omit `--dry-run` to publish. Run these commands as the developer who synced
+and tested the tree. The stamp and pass files are trusted developer inputs.
+Only the publisher runs through `sudo -n`. Provision the matching root-owned
+`/usr/bin/btest` first. Its compiled layout determines paths and permissions.
+
+`sudo -n cat /var/lib/btest/installed.json` shows each package's installs,
+most recent last. `btest rollback yes` checks the live hash and restores the
+previous bytes from `/var/lib/btest/prev`, or removes a first install when
+the name was absent. The publisher stages in the destination directory
+because the state directory can be on a different mount. If interrupted
+between record preparation and publication, compare the live hash with
+`installed.next` and `installed.json` under the deployment lock. Promote
+the candidate if the binary rename committed, otherwise discard it.
+
 ## Provision the box once
 
 For an existing v1 setup, create and chown just the `passed` directory

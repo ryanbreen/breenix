@@ -224,7 +224,7 @@ fn hash_inputs(root: &Path, toolchain: &str, files: BTreeSet<PathBuf>) -> io::Re
         .ok_or_else(|| io::Error::other("sha256sum failed"))
 }
 
-fn valid_hash(s: &str) -> bool {
+pub(super) fn valid_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -236,14 +236,23 @@ pub struct Pass {
 
 impl Pass {
     pub fn hit(&self) -> Result<bool, String> {
+        Ok(self.passed_binary()?.is_some())
+    }
+
+    pub fn passed_binary(&self) -> Result<Option<String>, String> {
         let bytes = match fs::read_to_string(&self.record) {
             Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{}: {e}", self.record.display())),
         };
-        Ok(matches!(Json::parse(&bytes), Ok(Json::Object(ref obj))
-            if matches!(obj.get("digest"),Some(Json::String(s)) if s==&self.digest)
-            && matches!(obj.get("sha256"),Some(Json::String(s)) if valid_hash(s))))
+        if let Ok(Json::Object(mut obj)) = Json::parse(&bytes) {
+            if matches!(obj.get("digest"),Some(Json::String(s)) if s==&self.digest) {
+                if let Some(Json::String(hash)) = obj.remove("sha256") {
+                    return Ok(Some(hash).filter(|s| valid_hash(s)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn record(
