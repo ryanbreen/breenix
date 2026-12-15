@@ -384,7 +384,7 @@ impl Engine {
 
     fn attributes(&self, dst: &Path, m: &Metadata) -> io::Result<()> {
         let p = self.options.preserve;
-        let (owner, group, mode) = match self.options.operation {
+        let (owner, group, mut mode) = match self.options.operation {
             Operation::Install { mode, owner, group } => (owner, group, Some(mode)),
             _ => (
                 p.ownership.then(|| m.uid()),
@@ -393,10 +393,20 @@ impl Engine {
             ),
         };
         if owner.is_some() || group.is_some() {
-            if m.is_symlink() {
-                unix::lchown(dst, owner, group)?
+            let change = if m.is_symlink() {
+                unix::lchown(dst, owner, group)
             } else {
-                unix::chown(dst, owner, group)?
+                unix::chown(dst, owner, group)
+            };
+            if let Err(e) = change {
+                // Only implicit preservation can tolerate unprivileged EPERM.
+                if e.raw_os_error() != Some(1)
+                    || matches!(self.options.operation, Operation::Install { .. })
+                    || bu_sys::user_ids().1 == 0
+                {
+                    return Err(e);
+                }
+                mode = mode.map(|bits| bits & !0o6000);
             }
         }
         // Changing ownership can clear set-ID bits.

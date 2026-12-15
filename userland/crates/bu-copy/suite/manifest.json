@@ -7,6 +7,7 @@
     {"id":"update","argv":["-vu","src","dst"],"fixture":"pair","source":"gnu"},
     {"id":"noclobber","argv":["-vn","src","dst"],"fixture":"pair","source":"gnu"},
     {"id":"archive","argv":["archive"],"source":"manual"},
+    {"id":"ownership","argv":["ownership"],"source":"manual"},
     {"id":"follow","argv":["follow"],"source":"manual"},
     {"id":"sparse","argv":["sparse"],"source":"manual"},
     {"id":"move","argv":["move"],"source":"manual"},

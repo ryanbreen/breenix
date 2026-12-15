@@ -161,10 +161,39 @@ fn overwrite() -> io::Result<()> {
     Ok(())
 }
 
+fn ownership() -> io::Result<()> {
+    let source = "/etc/passwd";
+    let m = fs::metadata(source)?;
+    assert_ne!(m.uid(), bu_sys::user_ids().1);
+    copy(
+        Options {
+            preserve: Preserve::BASIC,
+            ..Options::default()
+        },
+        source,
+        "out",
+    )?;
+    let out = fs::metadata("out")?;
+    assert_eq!(out.mode() & 0o7777, m.mode() & 0o1777);
+    assert_eq!((out.mtime(), out.mtime_nsec()), (m.mtime(), m.mtime_nsec()));
+    let mut install = Options::install();
+    if let bu_copy::Operation::Install { owner, .. } = &mut install.operation {
+        *owner = Some(m.uid());
+    }
+    assert_eq!(
+        copy(install, source, "installed")
+            .unwrap_err()
+            .raw_os_error(),
+        Some(1)
+    );
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
         "archive" => return archive(),
+        "ownership" => return ownership(),
         "follow" => return follow(),
         "sparse" => return sparse(),
         "move" | "rollback" => return moving(arg == "rollback"),
