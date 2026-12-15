@@ -86,3 +86,11 @@ class FileCommands(unittest.TestCase):
         finally:
             os.close(master)
             os.close(slave)
+
+    def test_archive_snapshot(self):
+        Path("old").write_bytes(b"yesterday")
+        os.link("old", "snapshot")
+        Path("new").write_bytes(b"today")
+        self.command("cp", "-a", "new", "snapshot")
+        self.assertEqual(Path("old").read_bytes(), b"yesterday")
+        self.assertEqual(Path("snapshot").read_bytes(), b"today")

@@ -183,7 +183,7 @@ impl Engine {
         let copied = if m.is_dir() {
             copier.tree(src, &payload, None)
         } else {
-            copier.leaf(src, &payload, m, false, first)
+            copier.leaf(src, &payload, m, None, first)
         };
         let published = copied.and_then(|()| fs::rename(&payload, dst));
         self.links = copier.links;

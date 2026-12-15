@@ -441,11 +441,11 @@ impl Engine {
                 fs::rename(dst, path)?;
             }
         }
-        let exists = old.is_some() && backup.is_none();
         let result = if moving {
             self.move_file(src, dst, m, cross, first.as_deref())
         } else {
-            self.leaf(src, dst, m, exists, first.as_deref())
+            let existing = old.as_ref().filter(|_| backup.is_none());
+            self.leaf(src, dst, m, existing, first.as_deref())
                 .map(|()| false)
         };
         let remove_source = result.or_else(|e| {
@@ -493,9 +493,10 @@ impl Engine {
         src: &Path,
         dst: &Path,
         m: &Metadata,
-        exists: bool,
+        existing: Option<&Metadata>,
         first: Option<&Path>,
     ) -> io::Result<()> {
+        let exists = existing.is_some();
         let operation = self.options.operation;
         if matches!(operation, Operation::HardLink | Operation::SymbolicLink) {
             if exists {
@@ -526,6 +527,8 @@ impl Engine {
             return self.attributes(dst, m);
         }
         let replace = self.options.remove_destination
+            || (self.options.preserve.links
+                && existing.is_some_and(|target| target.is_file() && target.nlink() > 1))
             || first.is_some()
             || m.is_symlink()
             || matches!(self.options.operation, Operation::Install { .. });
