@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "small",
+      "text": "a",
+      "repeat": 999
+    },
+    {
+      "kind": "file",
+      "path": "edge",
+      "text": "a",
+      "repeat": 1025
+    },
+    {
+      "kind": "file",
+      "path": "large",
+      "text": "a",
+      "repeat": 10241
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+none
++bad
+NaN
+nan(foo)
+-INF
+-1e99999
+-.25
+-0
++0
+1e-3
+.05
+2e+oops
+0x1.fp+3
+16
+0x10
+  42
++2.5e2tail
+Infinity
+1e99999
