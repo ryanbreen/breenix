@@ -43,6 +43,15 @@ fn main() {
                 assert_eq!(utc.format(parse(s), "%F %T").unwrap(), want, "{s}");
             }
             assert_eq!(parse("now"), now);
+            for (input, expected) in [
+                ("2024-06-15 12:00 -5 minutes", "2024-06-15 17:01"),
+                ("2024-01-01 12:00:00 -1 day", "2024-01-02 13:00"),
+                ("2024-06-15 10:00 +0200 day", "2024-06-16 08:00"),
+                ("2024-06-15 12:00 UTC -5 minutes", "2024-06-15 11:55"),
+            ] {
+                assert_eq!(parse(input), parse(expected), "{input}");
+            }
+            assert!(utc.parse("2024-06-15 12:00 +30 days", now).is_err());
             let style = TimeStyle::parse("+old\n%R").unwrap();
             assert_eq!(style.format(&utc, now, now).unwrap(), "12:00");
             assert_eq!(style.format(&utc, parse("1 second"), now).unwrap(), "old");

@@ -314,6 +314,15 @@ impl<'a> Input<'a> {
                 return Err(Bad);
             }
             h = h % 12 + if self.pop()? == "pm" { 12 } else { 0 };
+        } else if x.offset.is_none()
+            && x.dst.is_none()
+            && matches!(self.get(0), "+" | "-")
+            && digits(self.get(1))
+            && !matches!(self.get(2), "." | ",")
+        {
+            // A signed integer immediately after a clock belongs to the
+            // clock, even if a bare relative unit follows the offset.
+            x.offset = Some(self.zone_number()?);
         }
         if h > 23 || min > 59 || sec > 59 {
             return Err(Bad);
