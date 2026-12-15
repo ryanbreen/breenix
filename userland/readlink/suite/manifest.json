@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "program": "readlink",
+  "binary": "readlink",
+  "cases": [
+    {
+      "id": "raw",
+      "argv": [
+        "-n",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "file",
+      "argv": [
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-e",
+        "absent"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z",
+        "link",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "program": "rm",
+  "binary": "rm",
+  "cases": [
+    {
+      "id": "physical",
+      "argv": [
+        "-rv",
+        "--one-file-system",
+        "--preserve-root",
+        "d",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "ask",
+      "argv": [
+        "-iv",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "once",
+      "argv": [
+        "-Ir",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "-f",
+        "absent"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "dot",
+      "argv": [
+        "-r",
+        "d/."
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "linkdir",
+      "argv": [
+        "-rv",
+        "tree",
+        "target/keep"
+      ],
+      "source": "gnu",
+      "fixture": "linkdir"
+    }
+  ]
+}

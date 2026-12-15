@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "head",
+  "binary": "head",
+  "cases": [
+    {
+      "id": "minus",
+      "argv": [
+        "-n",
+        "-2"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-qc",
+        "2",
+        "file",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "header",
+      "argv": [
+        "-zv",
+        "-n1",
+        "file",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

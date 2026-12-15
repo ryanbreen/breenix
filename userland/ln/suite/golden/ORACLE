@@ -1,0 +1,4 @@
+relative	Homebrew gln	ln (GNU coreutils) 9.12
+hard	Homebrew gln	ln (GNU coreutils) 9.12
+replace	Homebrew gln	ln (GNU coreutils) 9.12
+exists	Homebrew gln	ln (GNU coreutils) 9.12

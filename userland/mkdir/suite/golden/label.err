@@ -1,0 +1,1 @@
+{prog}: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel

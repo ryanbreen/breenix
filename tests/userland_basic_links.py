@@ -17,8 +17,9 @@ class BasicLinks(unittest.TestCase):
             names = 'basename dirname echo env printf sleep test'.split()
             names.extend('date df du ls stat touch tree'.split())
             names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
+            names.extend('mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath'.split())
             required = bins / 'required'
-            required.write_text('\n'.join([*names, '[', 'cat']) + '\n')
+            required.write_text('\n'.join([*names, '[', 'cp']) + '\n')
             (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
             (bins / 'libc-busybox.elf').write_bytes(b'original')
             for name in names:
@@ -33,7 +34,7 @@ class BasicLinks(unittest.TestCase):
                            env=dict(os.environ, BREENIX_EXT2_OWNERS=str(bins / 'owners')))
             original = root / 'bin/busybox'
             self.assertEqual(original.read_bytes(), b'original')
-            self.assertTrue(original.samefile(root / 'bin/cat'))
+            self.assertTrue(original.samefile(root / 'bin/cp'))
             self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))
             for name in [*names, '[']:
                 self.assertTrue(original.samefile(root / 'usr/libexec/breenix/libc/bin' / name))
