@@ -322,7 +322,11 @@ if [ "$op" = fault-boot ]; then verify=verify-fault; fi
 slot_args=()
 cycle_phase=
 retirement_drives=()
-if [ -f "$retirement" ]; then
+if [ -n "$kept" ]; then
+    # The intent names both volumes; without one the kernel mounts no BreenFS /home.
+    python3 "$ROOT/scripts/vm-artifacts.py" verify "$ROOT" "$run" "$kernel"
+    slot_args=(-fw_cfg "name=opt/breenix/intent,file=$intent_run/boot-intent")
+elif [ -f "$retirement" ]; then
     [ "$mode" = console ] || { echo 'ext2 retirement uses console mode' >&2; exit 1; }
     drive_args=$(python3 -B "$ROOT/scripts/vm-artifacts.py" prepare-retirement "$ROOT" "$run" "$op:$slot")
     while IFS= read -r arg; do retirement_drives+=("$arg"); done <<< "$drive_args"

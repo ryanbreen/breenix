@@ -23,9 +23,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/devbox')]
+sys.path[:0] = [str(ROOT / name) for name in ('scripts', 'scripts/devbox', 'scripts/metal')]
+from metal_persist import intent  # noqa: E402
 import toolchain  # noqa: E402
 import vm_site  # noqa: E402
 
@@ -110,6 +112,12 @@ def stage_host_key(image):
         return key.with_suffix('.pub').read_text()
 
 
+def boot_intent(volumes):
+    """Both BreenFS volumes by UUID, read-write. The kernel takes a BreenFS /home from an intent only."""
+    return intent('desktop', mounts=[(volumes['breenfs-system'], '/', True), (volumes['breenfs-home'], '/home', True)],
+                  mount_guids=volumes)
+
+
 def build(vm, version):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
@@ -156,11 +164,16 @@ def finish_build(run, version, vm, site, environment):
     # The BreenFS volume takes the length of the image it is made from.
     with system.open('r+b') as image:
         image.truncate(SYSTEM_BYTES)
+    volumes = {'breenfs-system': str(uuid.uuid4()), 'breenfs-home': str(uuid.uuid4())}
+    bare = {role: name.replace('-', '') for role, name in volumes.items()}
     converted = run / 'system.breenfs'
-    subprocess.run([ROOT / 'scripts/create-breenfs-root.sh', system, converted], check=True, env=environment)
+    subprocess.run([ROOT / 'scripts/create-breenfs-root.sh', system, converted, bare['breenfs-system']],
+                   check=True, env=environment)
     converted.replace(system)
     home.unlink()
-    subprocess.run([ROOT / 'tools/breenfs/target/release/breenfs-mkfs', '--size', str(HOME_BYTES), home], check=True)
+    subprocess.run([ROOT / 'tools/breenfs/target/release/breenfs-mkfs', '--uuid', bare['breenfs-home'],
+                    '--size', str(HOME_BYTES), home], check=True)
+    (run / 'boot-intent').write_bytes(boot_intent(volumes))
     for name in ('breenfs-system.img', 'breenfs-home.img', 'test-root.img', 'volume-guids.json'):
         (run / name).unlink()
     for disk in (system, home):

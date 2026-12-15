@@ -176,6 +176,7 @@ port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); pr
 boot_fixture --mode desktop --memory-mib 4096 --ssh-port "$port" || fail 'kept run did not boot'
 grep -qx 4096 "$fixture/qemu-args" && grep -qx "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" "$fixture/qemu-args" \
     && [ "$(cat "$fixture/run/ssh-port")" = "$port" ] || fail 'memory or SSH port was not passed to QEMU'
+grep -q '^name=opt/breenix/intent,file=/.*/run/boot-intent$' "$fixture/qemu-args" || fail 'the volumes were not named'
 python3 - "$fixture/run" <<'PY'
 import json, sys
 receipt = json.load(open(sys.argv[1] + '/verified-build.json'))
