@@ -1893,7 +1893,7 @@ impl Run {
     fn expect_with_paths(self, paths: &under_test::Paths, stdout: &str, status: i32, stderr: Stderr) -> CaseResult {
         let missing: Vec<&str> = self.needs.iter().copied()
             .filter(|name| on_path(name, &paths.path).is_none()).collect();
-        if self.shell && !paths.selected && fs::access(&paths.sh, fs::X_OK).is_err() {
+        if self.shell && !paths.selected && fs::access(paths.sh.as_bytes(), fs::X_OK).is_err() {
             return fail(format!("{} is not installed", paths.sh));
         }
         if !missing.is_empty() {
