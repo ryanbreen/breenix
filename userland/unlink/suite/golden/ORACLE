@@ -1,0 +1,3 @@
+remove	Homebrew gunlink	unlink (GNU coreutils) 9.12
+absent	Homebrew gunlink	unlink (GNU coreutils) 9.12
+extra	Homebrew gunlink	unlink (GNU coreutils) 9.12

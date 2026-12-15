@@ -14,6 +14,29 @@ pub const INTERNAL_ERROR: u8 = 125;
 pub const CANNOT_EXECUTE: u8 = 126;
 pub const NOT_FOUND: u8 = 127;
 
+/// File command diagnostics use short errno descriptions. Breenix libc's
+/// sentences and std's numeric suffix are intended for a different audience.
+pub fn file_error(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(1) => "Operation not permitted",
+        Some(2) => "No such file or directory",
+        Some(5) => "Input/output error",
+        Some(13) => "Permission denied",
+        Some(17) => "File exists",
+        Some(18) => "Invalid cross-device link",
+        Some(20) => "Not a directory",
+        Some(21) => "Is a directory",
+        Some(22) => "Invalid argument",
+        Some(28) => "No space left on device",
+        Some(30) => "Read-only file system",
+        Some(31) => "Too many links",
+        Some(36) => "File name too long",
+        Some(40) => "Too many levels of symbolic links",
+        _ => return error.to_string(),
+    }
+    .to_owned()
+}
+
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {

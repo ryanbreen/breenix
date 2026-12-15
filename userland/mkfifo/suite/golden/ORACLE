@@ -1,0 +1,4 @@
+create	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+bad	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+context	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+exists	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12

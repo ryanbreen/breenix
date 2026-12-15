@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "groups",
+  "binary": "groups",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "p1b-absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "named",
+      "argv": [
+        "root"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "current",
+      "argv": [],
+      "source": "manual"
+    }
+  ]
+}

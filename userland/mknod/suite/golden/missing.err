@@ -1,0 +1,3 @@
+{prog}: missing operand after ‘c’
+Special files require major and minor device numbers.
+Try '{prog} --help' for more information.

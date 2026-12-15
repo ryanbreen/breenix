@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "program": "id",
+  "binary": "id",
+  "cases": [
+    {
+      "id": "user",
+      "argv": [
+        "-ru",
+        "+0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "name",
+      "argv": [
+        "-un",
+        "root"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-ug"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "context",
+      "argv": [
+        "-Z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "p1b-absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "primary",
+      "argv": [
+        "-gn",
+        "root"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "members",
+      "argv": [
+        "-Gnz",
+        "root",
+        "root"
+      ],
+      "source": "manual"
+    }
+  ]
+}

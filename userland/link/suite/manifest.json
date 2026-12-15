@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "program": "link",
+  "binary": "link",
+  "cases": [
+    {
+      "id": "create",
+      "argv": [
+        "file",
+        "copy"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "file",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

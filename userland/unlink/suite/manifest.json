@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "program": "unlink",
+  "binary": "unlink",
+  "cases": [
+    {
+      "id": "remove",
+      "argv": [
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "extra",
+      "argv": [
+        "file",
+        "extra"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

@@ -40,7 +40,8 @@ for elf in "$binaries"/*.elf; do
     name=${elf##*/}; name=${name%.elf}
     case "$name" in
         libc-busybox|suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
-        userland-basename|userland-dirname|userland-echo|userland-env|userland-printf|userland-sleep|userland-test)
+        userland-basename|userland-dirname|userland-echo|userland-env|userland-printf|userland-sleep|userland-test|\
+        userland-arch|userland-groups|userland-id|userland-link|userland-logname|userland-mkfifo|userland-mknod|userland-nproc|userland-sync|userland-tty|userland-uname|userland-unlink|userland-whoami)
             name=${name#userland-} ;;
     esac
     while read -r kind pattern destination mode gid; do
@@ -63,6 +64,9 @@ if [ -f "$binaries/bracket.elf" ]; then
     ln -s ../usr/libexec/breenix/bracket "$root/bin/["
 fi
 # Preserve legacy callers across atomic replacements of the /bin programs.
+if [ -f "$binaries/userland-sync.elf" ]; then
+    ln -s ../../bin/sync "$root/usr/bin/sync"
+fi
 for name in true false; do
     if [ -f "$binaries/$name.elf" ]; then
         ln -s "../bin/$name" "$root/sbin/$name"

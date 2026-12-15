@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "arch",
+  "binary": "arch",
+  "cases": [
+    {
+      "id": "extra",
+      "argv": [
+        "extra"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

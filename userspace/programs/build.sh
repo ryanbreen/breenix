@@ -620,7 +620,8 @@ RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}
 USERLAND_BINS=(bracket bsshd clear false printenv pwd reset true yes)
 # Keep the applets for the libc fixtures. Stage replacements separately
 # until install-layout unlinks the public names from the shared inode.
-USERLAND_REPLACEMENTS=(basename dirname echo env printf sleep test)
+USERLAND_REPLACEMENTS=(basename dirname echo env printf sleep test
+    arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami)
 build_userland_package() {
     cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$1" -p "$2" --bin "$2"
@@ -1039,7 +1040,6 @@ STD_BINARIES=(
     "probe"
     "persistent-install"
     "persistent-migrate"
-    "sync"
 
     # Effort suites, installed as /sbin/suite-<id>
     "useradd"

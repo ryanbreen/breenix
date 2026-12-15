@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "sync",
+  "binary": "sync",
+  "cases": [
+    {
+      "id": "conflict",
+      "argv": [
+        "-df",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-d"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "data",
+      "argv": [
+        "-d",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "-f",
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-path",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
