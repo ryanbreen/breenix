@@ -42,6 +42,14 @@
         "c"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "dash-suffix",
+      "argv": [
+        "lib-debug",
+        "-debug"
+      ],
+      "source": "manual"
     }
   ]
 }

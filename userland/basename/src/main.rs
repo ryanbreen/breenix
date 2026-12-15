@@ -38,7 +38,7 @@ fn main() -> ExitCode {
         return diag.error(e, 1);
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::parse(OPTIONS, &args, true) {
         Ok(value) => value,
         Err(e) => return diag.usage(e, 1),
     };
