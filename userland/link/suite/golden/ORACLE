@@ -1,0 +1,3 @@
+create	Homebrew glink	link (GNU coreutils) 9.12
+missing	Homebrew glink	link (GNU coreutils) 9.12
+exists	Homebrew glink	link (GNU coreutils) 9.12

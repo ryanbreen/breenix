@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "program": "logname",
+  "binary": "logname",
+  "cases": [
+    {
+      "id": "extra",
+      "argv": [
+        "extra"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "detached",
+      "argv": [],
+      "source": "manual"
+    }
+  ]
+}

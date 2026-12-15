@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "mkfifo",
+  "binary": "mkfifo",
+  "cases": [
+    {
+      "id": "create",
+      "argv": [
+        "-m",
+        "u=rw,go=",
+        "fifo",
+        "second"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-m",
+        "888",
+        "fifo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "context",
+      "argv": [
+        "--context=label",
+        "fifo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

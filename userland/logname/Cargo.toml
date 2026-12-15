@@ -1,0 +1,11 @@
+[package]
+name = "logname"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+id = { path = "../id" }
+
+[lints]
+workspace = true

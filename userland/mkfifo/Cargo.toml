@@ -1,0 +1,11 @@
+[package]
+name = "mkfifo"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mknod = { path = "../mknod" }
+
+[lints]
+workspace = true
