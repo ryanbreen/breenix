@@ -19,7 +19,11 @@ enum Oracle {
 
 impl Oracle {
     fn new(binary: &str, debian: bool) -> Result<Self> {
-        let name = if binary == "gawk" { "awk" } else { binary };
+        let name = match binary {
+            "gawk" => "awk",
+            "bracket" => "[",
+            _ => binary,
+        };
         if debian {
             let name = if name == "awk" { "gawk" } else { name };
             return Ok(Self::Debian(format!("/usr/bin/{name}")));
@@ -160,7 +164,16 @@ impl Oracle {
     fn version(&self) -> Result<String> {
         let scratch = tempdir()?;
         let ncurses = self.name() == "clear";
-        let output = self
+        // test treats --version as an expression. Its companion [ in the
+        // same coreutils installation reports the release.
+        let companion;
+        let reporter = if matches!(self.name(), "test" | "gtest") {
+            companion = Self::new("bracket", matches!(self, Self::Debian(_)))?;
+            &companion
+        } else {
+            self
+        };
+        let output = reporter
             .command(&scratch_tree(scratch.path())?, None)?
             .arg(if ncurses { "-V" } else { "--version" })
             .output()?;

@@ -1,4 +1,7 @@
 //! Table-driven option parsing. Pass arguments after argv[0].
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Arg {
     Flag,
@@ -21,13 +24,13 @@ impl Spec {
 #[derive(Debug, PartialEq, Eq)]
 pub struct OptionValue<'a> {
     pub name: &'static str,
-    pub value: Option<&'a str>,
+    pub value: Option<&'a OsStr>,
 }
 
 #[derive(Debug, Default)]
 pub struct Parsed<'a> {
     pub options: Vec<OptionValue<'a>>,
-    pub operands: Vec<&'a str>,
+    pub operands: Vec<&'a OsStr>,
 }
 
 fn long(table: &[Spec], word: &str) -> Result<usize, String> {
@@ -54,7 +57,7 @@ fn long(table: &[Spec], word: &str) -> Result<usize, String> {
 }
 
 /// Use GNU ordering unless the environment requests POSIX ordering.
-pub fn getopt_long<'a>(table: &[Spec], args: &'a [String]) -> Result<Parsed<'a>, String> {
+pub fn getopt_long<'a>(table: &[Spec], args: &'a [OsString]) -> Result<Parsed<'a>, String> {
     parse(table, args, std::env::var_os("POSIXLY_CORRECT").is_some())
 }
 
@@ -63,26 +66,26 @@ pub fn getopt_long<'a>(table: &[Spec], args: &'a [String]) -> Result<Parsed<'a>,
 /// literal "--", while an optional argument must share the option's word.
 pub fn parse<'a>(
     table: &[Spec],
-    args: &'a [String],
+    args: &'a [OsString],
     stop_at_operand: bool,
 ) -> Result<Parsed<'a>, String> {
     let mut result = Parsed::default();
-    let mut words = args.iter().map(String::as_str);
+    let mut words = args.iter().map(OsString::as_os_str);
     while let Some(word) = words.next() {
         if word == "--" {
             break;
         }
-        if word == "-" || !word.starts_with('-') {
+        if word == "-" || !word.as_bytes().starts_with(b"-") {
             result.operands.push(word);
             if stop_at_operand {
                 break;
             }
             continue;
         }
-        if let Some(body) = word.strip_prefix("--") {
-            let spec = &table[long(table, body)?];
+        if let Some(body) = word.as_bytes().strip_prefix(b"--") {
+            let spec = &table[long(table, &String::from_utf8_lossy(body))?];
             let name = spec.name;
-            let attached = body.split_once('=').map(|(_, v)| v);
+            let attached = body.splitn(2, |&b| b == b'=').nth(1).map(OsStr::from_bytes);
             let value = match (spec.arg, attached) {
                 (Arg::Flag, Some(_)) => {
                     return Err(format!("option '--{name}' doesn't allow an argument"))
@@ -96,7 +99,8 @@ pub fn parse<'a>(
             };
             result.options.push(OptionValue { name, value });
         } else {
-            let mut cluster = word[1..].chars();
+            let text = word.to_string_lossy();
+            let mut cluster = text[1..].chars();
             while let Some(ch) = cluster.next() {
                 let spec = table
                     .iter()
@@ -104,7 +108,9 @@ pub fn parse<'a>(
                     .ok_or_else(|| format!("invalid option -- '{ch}'"))?;
                 let value = match spec.arg {
                     Arg::Flag => None,
-                    _ if !cluster.as_str().is_empty() => Some(cluster.as_str()),
+                    _ if !cluster.as_str().is_empty() => Some(OsStr::from_bytes(
+                        &word.as_bytes()[text.len() - cluster.as_str().len()..],
+                    )),
                     Arg::Required => Some(
                         words
                             .next()

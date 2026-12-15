@@ -1,10 +1,57 @@
 //! Process and I/O support for Breenix userland commands.
 
+pub use libbreenix::fs::{access, R_OK, W_OK, X_OK};
+pub use libbreenix::signal as signals;
 pub use libbreenix::termios::{self, Termios};
 use libbreenix::{error::Error, types::Fd};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::process::ExitCode;
+
+/// Set access and modification times as (seconds, nanoseconds) since the epoch.
+pub fn set_file_times(
+    path: &std::path::Path,
+    accessed: (i64, i64),
+    modified: (i64, i64),
+    no_follow: bool,
+) -> io::Result<()> {
+    use libbreenix::types::Timespec;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    const AT_FDCWD: i32 = -100;
+    const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+    extern "C" {
+        fn utimensat(
+            dir: i32,
+            path: *const std::ffi::c_char,
+            times: *const Timespec,
+            flags: i32,
+        ) -> i32;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let times = [accessed, modified].map(|(tv_sec, tv_nsec)| Timespec { tv_sec, tv_nsec });
+    let flags = if no_follow { AT_SYMLINK_NOFOLLOW } else { 0 };
+    // SAFETY: the terminated path and both C-layout timespecs outlive the call.
+    if unsafe { utimensat(AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Create a special node using the source file type and device number.
+pub fn make_node(path: &std::path::Path, mode: u32, device: u64) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn mknod(path: *const std::ffi::c_char, mode: u32, device: u64) -> i32;
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the terminated path lives through the call.
+    if unsafe { mknod(path.as_ptr(), mode, device) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 fn descriptor(fd: BorrowedFd<'_>) -> Fd {
     Fd::from_raw(fd.as_raw_fd() as u64)
@@ -12,6 +59,11 @@ fn descriptor(fd: BorrowedFd<'_>) -> Fd {
 
 pub fn isatty(fd: BorrowedFd<'_>) -> bool {
     termios::isatty(descriptor(fd))
+}
+
+/// Probe an argument supplied by the caller, which may name a closed descriptor.
+pub fn isatty_fd(fd: u32) -> bool {
+    termios::isatty(Fd::from_raw(fd.into()))
 }
 
 pub fn tcgetattr(fd: BorrowedFd<'_>) -> Result<Termios, Error> {
@@ -76,6 +128,7 @@ pub fn finish(name: &str, result: io::Result<()>) -> ExitCode {
 extern "C" {
     fn getuid() -> u32;
     fn geteuid() -> u32;
+    fn getegid() -> u32;
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
@@ -83,6 +136,11 @@ extern "C" {
 pub fn user_ids() -> (u32, u32) {
     // SAFETY: these calls take no arguments and return the caller's IDs.
     unsafe { (getuid(), geteuid()) }
+}
+
+pub fn effective_gid() -> u32 {
+    // SAFETY: getegid takes no arguments and returns the caller's effective GID.
+    unsafe { getegid() }
 }
 
 /// Kill a process group created for a child by the caller.

@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "program": "echo",
+  "binary": "echo",
+  "cases": [
+    {
+      "id": "literal",
+      "argv": [
+        "--",
+        "-n",
+        "a\\n",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "-En",
+        "-e",
+        "A\\tB",
+        "\\041\\x21"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "disable",
+      "argv": [
+        "-eE",
+        "\\c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "cancel",
+      "argv": [
+        "-e",
+        "x\\cy",
+        "z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "escapes",
+      "argv": [
+        "-e",
+        "\\e\\a\\b\\f\\v\\r\\n\\0\\x\\z\\\\"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-neX",
+        "-n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "-e",
+        "x\\ny"
+      ],
+      "source": "gnu",
+      "env": {
+        "POSIXLY_CORRECT": "1"
+      }
+    },
+    {
+      "id": "posix-n",
+      "argv": [
+        "-n",
+        "-E",
+        "x\\ny"
+      ],
+      "source": "gnu",
+      "env": {
+        "POSIXLY_CORRECT": "1"
+      }
+    },
+    {
+      "id": "posix-help",
+      "argv": [
+        "--help"
+      ],
+      "source": "manual",
+      "env": {
+        "POSIXLY_CORRECT": "1"
+      }
+    },
+    {
+      "id": "octal",
+      "argv": [
+        "-e",
+        "\\101\\41x"
+      ],
+      "source": "manual"
+    }
+  ]
+}

@@ -138,7 +138,8 @@
       "title": "Every suite runs with the test root on the copy-on-write filesystem",
       "root": "breenfs",
       "cases": [
-        { "id": "root-is-breenfs", "title": "The test root is mounted as breenfs" }
+        { "id": "root-is-breenfs", "title": "The test root is mounted as breenfs" },
+        { "id": "mtime-ns", "title": "Writes to two files in the same second have ordered nanosecond mtimes" }
       ]
     },
     {

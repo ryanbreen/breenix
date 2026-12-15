@@ -43,6 +43,16 @@ file var/log/kernel.log 0640 0 4
 bin sh bin 0755 0
 bin true bin 0755 0
 bin false bin 0755 0
+bin basename bin 0755 0
+bin bracket usr/libexec/breenix 0755 0
+bin dirname bin 0755 0
+bin echo bin 0755 0
+bin env bin 0755 0
+bin printenv usr/bin 0755 0
+bin printf bin 0755 0
+bin pwd bin 0755 0
+bin sleep bin 0755 0
+bin test bin 0755 0
 bin bsh bin 0755 0
 bin getty bin 0755 0
 bin login bin 0755 0

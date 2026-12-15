@@ -1332,7 +1332,7 @@ fn filesystem_test_root_case_matches_the_guest() {
     let value: Value = serde_json::from_str(&fs::read_to_string(root.join("docs/suites/filesystem.json")).unwrap()).unwrap();
     let category = value["categories"].as_array().unwrap().iter().find(|c| c["id"] == "test-root").unwrap();
     assert_eq!(category["root"], "breenfs");
-    assert_eq!(category["cases"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["root-is-breenfs"]);
+    assert_eq!(category["cases"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["root-is-breenfs", "mtime-ns"]);
     let mut errors = Vec::new();
     let manifest = read_manifest(&root.join("docs/suites/filesystem.json"), &mut errors).unwrap();
     assert!(errors.is_empty(), "filesystem manifest: {errors:?}");

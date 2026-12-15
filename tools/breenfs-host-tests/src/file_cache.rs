@@ -131,6 +131,17 @@ fn write_at(fs: &BreenFs<YieldWait>, node: &VNode, offset: u64, bytes: &[u8]) {
     let req = WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX, clear_setid: false };
     assert_eq!(fs.write(node, req, bytes).unwrap().bytes, bytes.len());
 }
+#[test]
+fn same_second_writes_keep_nanosecond_mtimes() {
+    let (fs, entries) = files(3_775_001, &[b"build", b"source"], &[1, 1]);
+    for ((ino, _), nanos) in entries.iter().zip([123_456_789, 123_456_790]) {
+        let node = fs.open(*ino).unwrap();
+        crate::time::with_unix_time_ns(42, nanos, || write_at(&fs, &node, 0, b"x"));
+        let mtime = fs.getattr(*ino).unwrap().times.mtime;
+        assert_eq!((mtime.sec, mtime.nsec), (42, nanos));
+    }
+}
+
 fn unlink(fs: &BreenFs<YieldWait>, name: &[u8], ino: u64) {
     fs.remove(ROOT_DIR, name, Remove {
         directory: false, expected: ino, owner: 0, parent: fs.getattr(ROOT_DIR).unwrap().attrs,

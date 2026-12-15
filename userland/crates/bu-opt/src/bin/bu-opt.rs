@@ -12,7 +12,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("optional", Some('o'), Optional),
 ];
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = match getopt_long(OPTIONS, &args) {
         Ok(value) => value,
         Err(error) => {
@@ -26,8 +26,8 @@ fn main() -> ExitCode {
         match opt.name {
             "directory" => directory = true,
             "indicator" => slash = true,
-            "classify" => slash |= opt.value != Some("never"),
-            "optional" => println!("{}", opt.value.unwrap_or("none")),
+            "classify" => slash |= opt.value != Some("never".as_ref()),
+            "optional" => println!("{}", opt.value.unwrap_or("none".as_ref()).to_string_lossy()),
             _ => (),
         }
     }
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
         if directory {
             assert!(std::path::Path::new(arg).is_dir())
         }
-        println!("{arg}{}", if slash { "/" } else { "" });
+        println!("{}{}", arg.to_string_lossy(), if slash { "/" } else { "" });
     }
     ExitCode::SUCCESS
 }

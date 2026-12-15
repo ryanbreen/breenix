@@ -1,0 +1,3 @@
+{prog}: invalid time interval ‘0q’
+{prog}: invalid time interval ‘nan’
+Try '{prog} --help' for more information.

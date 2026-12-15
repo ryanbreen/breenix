@@ -69,6 +69,7 @@ static SUITE: Suite = suite("filesystem", "Copy-on-write filesystem", &[
     ]),
     category("test-root", "Every suite runs with the test root on the copy-on-write filesystem", &[
         case("root-is-breenfs", "The test root is mounted as breenfs", root_is_breenfs),
+        case("mtime-ns", "Writes to two files in the same second have ordered nanosecond mtimes", mtime_ns),
     ]),
 ]);
 
@@ -114,6 +115,28 @@ impl CacheFile {
     fn new(name: &str) -> Self { Self(PathBuf::from(format!("/tmp/filesystem-cache-{name}-{}", std::process::id()))) }
 }
 impl Drop for CacheFile { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
+
+fn mtime_ns() -> CaseResult {
+    let build_path = CacheFile::new("build");
+    let source_path = CacheFile::new("source");
+    let mut build = io(File::create(&build_path.0))?;
+    let mut source = io(File::create(&source_path.0))?;
+    // Retry only a pair that straddles a wall-clock second.
+    for _ in 0..3 {
+        io(build.write_all(b"B"))?;
+        io(source.write_all(b"S"))?;
+        let a = sysfs::fstat(Fd::from_raw(build.as_raw_fd() as u64))?;
+        let b = sysfs::fstat(Fd::from_raw(source.as_raw_fd() as u64))?;
+        if a.st_mtime == b.st_mtime {
+            let (first, second) = (a.st_mtime_nsec, b.st_mtime_nsec);
+            return check(
+                0 <= first && first < second && second < 1_000_000_000,
+                &format!("same-second mtimes in ns: build={first}, source={second}"),
+            );
+        }
+    }
+    Err("no pair of writes landed in the same second".into())
+}
 
 fn reread_from_cache() -> CaseResult {
     let root = filesystem_root::declared()?;
