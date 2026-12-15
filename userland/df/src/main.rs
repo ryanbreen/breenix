@@ -265,6 +265,29 @@ fn find_mount<'a>(mounts: &'a [Mount], path: &Path) -> io::Result<&'a Mount> {
         .ok_or_else(|| io::Error::other("no matching mount"))
 }
 
+fn first_mount(seen: &mut HashSet<Result<u64, [i32; 2]>>, target: &str, stat: &Statfs) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // Binds have distinct statfs IDs but share the writer's native device.
+    // Retain mount identity if only statfs was accessible.
+    seen.insert(
+        std::fs::metadata(target)
+            .map(|m| m.dev())
+            .map_err(|_| stat.f_fsid),
+    )
+}
+
+#[test]
+fn bind_mounts_share_capacity() {
+    let mut seen = HashSet::new();
+    let mut stat = Statfs {
+        f_fsid: [1, 0],
+        ..Statfs::default()
+    };
+    assert!(first_mount(&mut seen, ".", &stat));
+    stat.f_fsid = [2, 0];
+    assert!(!first_mount(&mut seen, "src", &stat));
+}
+
 fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return DIAG.error(e, 1);
@@ -385,7 +408,10 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        if !explicit && !settings.all && (stat.f_blocks == 0 || !seen.insert(stat.f_fsid)) {
+        if !explicit
+            && !settings.all
+            && (stat.f_blocks == 0 || !first_mount(&mut seen, &mount.target, &stat))
+        {
             continue;
         }
         let mut counts = Counts::default();
