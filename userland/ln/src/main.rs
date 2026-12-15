@@ -150,12 +150,10 @@ fn main() -> ExitCode {
         } else {
             dest.unwrap().to_owned()
         };
-        let parent = dst
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let parent = parent_dir(&dst);
         let mut source = src.to_owned();
         let mut saved = None;
+        let mut same = false;
         let result = (|| -> io::Result<bool> {
             if relative {
                 source = realpath::relative(&realpath::missing(parent)?, &realpath::missing(src)?)
@@ -182,12 +180,15 @@ fn main() -> ExitCode {
             if old.is_dir() {
                 return Err(io::Error::from_raw_os_error(21));
             }
-            if src
-                .symlink_metadata()
-                .is_ok_and(|m| m.dev() == old.dev() && m.ino() == old.ino())
-                && (!symbolic || src == dst)
-            {
-                return Err(io::Error::from_raw_os_error(17));
+            // Replacing the only name of the file a symbolic link leads to loses it.
+            let last_name = symbolic
+                && old.nlink() == 1
+                && src
+                    .metadata()
+                    .is_ok_and(|m| (m.dev(), m.ino()) == (old.dev(), old.ino()));
+            if last_name || same_entry(src, &dst) {
+                same = true;
+                return Ok(false);
             }
             if overwrite == "interactive" {
                 eprint!("ln: replace {}? ", q(&dst));
@@ -197,12 +198,12 @@ fn main() -> ExitCode {
                     return Ok(false);
                 }
             }
-            // Stage in the same directory. A failed link never discards the old name.
+            // Stage in the same directory. A failed link keeps the old name.
             let temp = parent.join(format!(".ln-{}", std::process::id()));
             create(&temp)?;
             let change = (|| -> io::Result<()> {
                 if let Some(path) = backup_path(&backups, &dst)? {
-                    if path == src {
+                    if same_entry(&path, src) {
                         return Err(io::Error::from_raw_os_error(17));
                     }
                     fs::rename(&dst, &path)?;
@@ -216,11 +217,13 @@ fn main() -> ExitCode {
                 }
                 Ok(())
             })();
-            if change.is_err() {
-                let _ = fs::remove_file(temp);
-            }
+            // A rename between two links to one inode succeeds but keeps both names.
+            let _ = fs::remove_file(temp);
             change.map(|_| true)
         })();
+        if same {
+            status = diag.error(format!("{} and {} are the same file", q(src), q(&dst)), 1)
+        }
         match result {
             Ok(true) if verbose => {
                 let arrow = if symbolic { "->" } else { "=>" };
@@ -259,6 +262,19 @@ use std::{
 fn q(p: &Path) -> String {
     bu_quote::Style::ShellAlways.quote(&p.to_string_lossy())
 }
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+/// Whether two spellings name one directory entry. Other links to the same
+/// inode are separate entries, which can be replaced without losing the file.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let parent = |p| parent_dir(p).metadata().map(|m| (m.dev(), m.ino()));
+    a.file_name().is_some()
+        && a.file_name() == b.file_name()
+        && matches!((parent(a), parent(b)), (Ok(a), Ok(b)) if a == b)
+}
 fn backup_path(policy: &Backup, path: &Path) -> io::Result<Option<PathBuf>> {
     if matches!(policy, Backup::None) {
         return Ok(None);
@@ -267,11 +283,7 @@ fn backup_path(policy: &Backup, path: &Path) -> io::Result<Option<PathBuf>> {
     let mut name = file.to_owned();
     let mut last = 0u64;
     if !matches!(policy, Backup::Simple(_)) {
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        for entry in fs::read_dir(dir)? {
+        for entry in fs::read_dir(parent_dir(path))? {
             if let Some(n) = entry?
                 .file_name()
                 .to_string_lossy()

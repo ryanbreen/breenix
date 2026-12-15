@@ -42,6 +42,16 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "same",
+      "argv": [
+        "-sf",
+        "./file",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }
