@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "bu-locale",
+  "binary": "bu-locale",
+  "provenance": "Capture each group in ORACLE separately with bcapture on a copy using the corresponding unprefixed binary.",
+  "cases": [
+    {
+      "id": "order",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "classes",
+      "argv": [
+        "classes"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "columns",
+      "argv": [
+        "-L"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

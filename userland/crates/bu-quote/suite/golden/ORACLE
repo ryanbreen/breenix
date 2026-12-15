@@ -1,0 +1,7 @@
+literal	Homebrew gls	ls (GNU coreutils) 9.12
+shell	Homebrew gls	ls (GNU coreutils) 9.12
+shell-always	Homebrew gls	ls (GNU coreutils) 9.12
+shell-escape	Homebrew gls	ls (GNU coreutils) 9.12
+c	Homebrew gls	ls (GNU coreutils) 9.12
+escape	Homebrew gls	ls (GNU coreutils) 9.12
+locale	Homebrew gls	ls (GNU coreutils) 9.12

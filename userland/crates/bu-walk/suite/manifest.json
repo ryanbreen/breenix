@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "bu-walk",
+  "binary": "bu-walk",
+  "provenance": "Capture with bcapture on a copy with binary set to ls.",
+  "cases": [
+    {
+      "id": "h",
+      "argv": [
+        "-1RH",
+        "alias"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "l",
+      "argv": [
+        "-1RL",
+        "alias"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "physical",
+      "argv": [
+        "-1RF",
+        "alias"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "guards",
+      "argv": [
+        "guards"
+      ],
+      "source": "manual"
+    }
+  ]
+}

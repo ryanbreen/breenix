@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "dir"
+    },
+    {
+      "kind": "file",
+      "path": "a.rs",
+      "text": "x"
+    },
+    {
+      "kind": "file",
+      "path": "a.txt",
+      "text": "x"
+    }
+  ]
+}
