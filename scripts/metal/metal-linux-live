@@ -45,7 +45,8 @@ def menu(iso_url, seed_url):
     if not seed_url.endswith('/'):
         raise ValueError('the seed URL must end with /')
     arguments = ['ip=dhcp', f'iso-url={iso_url}', 'cloud-config-url=/dev/null', f'"ds=nocloud;s={seed_url}"',
-                 'module_blacklist=' + ','.join(DISK_MODULES), 'noresume', 'console=tty0', 'console=ttyS0,115200n8']
+                 'module_blacklist=' + ','.join(DISK_MODULES), 'noresume', 'rootfstype=ramfs',
+                 'console=tty0', 'console=ttyS0,115200n8']
     return ('set timeout=0\nmenuentry "live" {\n'
             f'    linux /casper/vmlinuz {" ".join(arguments)} ---\n'
             '    initrd /casper/initrd\n}\n')

@@ -2040,6 +2040,8 @@ loader's menu. The driver checks each file against `build.json`, keeps that mani
 the other payloads. The distribution's initrd then fetches the ISO from `--iso-url` into RAM and takes its accounts
 from the cloud-init seed at `--seed-url`. Both are plain HTTP on the private network, so a seed holds a public key
 and no secret. Remote virtual media is not used: it needs a controller licence this machine does not have.
+The menu passes `rootfstype=ramfs`, because the default RAM root is a tmpfs capped at half of memory: on
+2026-12-15 a 3.8 GiB ISO ran out of room there and fitted without the cap, leaving 3.2 GiB of 7.6 GiB available.
 
 The menu keeps the disks out of reach: it blacklists the SATA, SAS, RAID, NVMe, MMC and USB storage drivers, so Linux
 has no block device for them. Read back `/proc/partitions`, `/proc/mounts` and `/proc/swaps` in each session before
