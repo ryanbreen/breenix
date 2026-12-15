@@ -7,14 +7,14 @@ build with four jobs and warnings denied. The Darwin builds used the checkout's
 twins of rustc (`1.90.0-dev`, `a763a7dd7`) and Cargo (`1.90.0-dev`,
 `84709f085`), the prebuilt Breenix sysroot and libc, and the Mac-native `bld`.
 
-| Profile | Build | Mac, ARM64 Darwin | Mac, x86-64 Breenix | R240 |
-| --- | --- | ---: | ---: | --- |
-| `release` | Cold | 1.24 s | 0.81 s | 55.06 s |
-| `release` | No-op | 0.02 s | 0.01 s | 1.10 s |
-| `release` | One-line rebuild | 1.17 s | 0.52 s | 28.82 s |
-| `dev-box` | Cold | 0.13 s | 0.11 s | 40.11 s |
-| `dev-box` | No-op | 0.02 s | 0.01 s | 1.08 s |
-| `dev-box` | One-line rebuild | 0.10 s | 0.07 s | 9.62 s |
+| Profile | Build | Mac, ARM64 Darwin | Mac, x86-64 Breenix | R240 | ARM64 development VM |
+| --- | --- | ---: | ---: | --- | ---: |
+| `release` | Cold | 1.24 s | 0.81 s | 55.06 s | 0.35 s |
+| `release` | No-op | 0.02 s | 0.01 s | 1.10 s | 0.00 s |
+| `release` | One-line rebuild | 1.17 s | 0.52 s | 28.82 s | 0.29 s |
+| `dev-box` | Cold | 0.13 s | 0.11 s | 40.11 s | 0.10 s |
+| `dev-box` | No-op | 0.02 s | 0.01 s | 1.08 s | 0.00 s |
+| `dev-box` | One-line rebuild | 0.10 s | 0.07 s | 9.62 s | 0.06 s |
 
 Cold builds started with an empty Cargo cache for the target and profile.
 Cargo marked both `bu-sys` and `yes` fresh in each no-op build. After changing
@@ -135,6 +135,21 @@ Before the edit, the release binary printed `y` on each of three lines
 through `head -n 3`. With operands `a b`, it printed `a b` on each of three
 lines.
 
+## ARM64 development VM run
+
+The [development VM](../docs/dev-vm.md) ran on the same Mac with 4 CPUs and
+4 GiB of memory. It used toolchain `aarch64-a763a7dd-c50c1cae` and the checked
+in `bcargo`, with the tree `bdev --host arm64-dev sync --delete` left at
+`ae0b1c0db1ea`. The timed builds used a scratch copy of that tree and a fresh
+target directory on the home disk. The edit was made in a later second than
+the builds before it: BreenFS file times are whole seconds, and Cargo does not
+see an edit made in the second its last build started ([#3775]).
+
+In the same VM, `bcargo` built `bobj` in 0.36 s and the release `btest` in
+1.32 s. The unedited release `yes` was
+`3f21ca946b19968eef886345c2ed357f329f3d818e1bc06333b7df944f53f823`, the digest
+`btest` also recorded.
+
 ## Release SHA-256 comparison
 
 The unedited x86-64 Breenix `yes` built on the Mac with the E25 compiler
@@ -149,3 +164,4 @@ image build recipe's artifact directly, before packaging an image.
 | R240, x86-64 Breenix | `1fd1ca8f4f393505513b097c8ef4b4deb35756c804a681e2a3dc53da5a8148a9` |
 
 [#3208]: https://github.com/ryanbreen/breenix/issues/3208
+[#3775]: https://github.com/ryanbreen/breenix/issues/3775

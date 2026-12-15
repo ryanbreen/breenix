@@ -232,7 +232,7 @@ def stop(vm, force=False):
     if vm.qemu() is None:
         raise ValueError('the dev VM is not running')
     # Quitting QEMU is a power cut to the guest: write its files back first.
-    if not force and vm.guest('/bin/sync').returncode != 0:
+    if not force and vm.guest('/usr/bin/sync').returncode != 0:
         raise ValueError('the guest could not sync its disks, so it was left running; '
                          'stop --force quits without the sync')
     subprocess.run([LAUNCHER, 'qemu', 'stop', '--run-dir', vm.run, '--keep'], check=True)

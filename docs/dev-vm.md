@@ -72,3 +72,8 @@ bdev --host arm64-dev test yes
 Before the first `bdev test`, build btest and bcargo in the guest as
 [userland/btest/README.md](../userland/btest/README.md) describes under
 "Bootstrap on the box". `provision` has already done "Provision the box once".
+
+A script that edits a file and rebuilds at once can be told the build is
+fresh: BreenFS file times are whole seconds, and builds here take less
+([#3775](https://github.com/ryanbreen/breenix/issues/3775)). Start the next
+build in a later second than the last one.
