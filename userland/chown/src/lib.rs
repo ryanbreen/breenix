@@ -327,7 +327,10 @@ pub fn run(name: &str) -> ExitCode {
                         || walk.follow == Follow::Arguments && root == path,
                 );
                 let r = match event {
-                    Ok(Event::Enter) => return,
+                    // chmod may grant the access needed to read the children.
+                    // Ownership changes still finish directories last.
+                    Ok(Event::Enter) if !chmod => return,
+                    Ok(Event::Leave) if recursive && chmod => return,
                     Ok(Event::Protected) => {
                         Err("it is dangerous to operate recursively on '/'".into())
                     }

@@ -52,3 +52,12 @@ class FileCommands(unittest.TestCase):
                                       "status=none", stdin=reader)
                 self.assertEqual(result.stdout, b"abcdef"[skip:skip + 2])
                 self.assertEqual(reader.read(), b"abcdef"[skip + 2:])
+
+    def test_open_directory_before_descent(self):
+        Path("src/sub").mkdir(parents=True)
+        child = Path("src/sub/f")
+        child.touch(mode=0o600)
+        Path("src/sub").chmod(0)
+        result = self.command("chmod", "-Rv", "u+rwx", "src")
+        self.assertTrue(child.stat().st_mode & 0o100)
+        self.assertIn(b"'src'", result.stdout.splitlines()[0])
