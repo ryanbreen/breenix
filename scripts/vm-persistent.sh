@@ -366,6 +366,10 @@ fi
 if [ "$op" = fault-boot ]; then printf "fault-test\n" > "$run/boot-kind"; else rm -f "$run/boot-kind"; fi
 kernel="$run/boot-kernel"
 host_slot_acquire mac-boot
+if [ -n "$kept" ] && [ "${BREENIX_DEVVM_QUEUE:-}" = 1 ]; then
+    # stop may have claimed the queue marker while we waited.
+    rm "$run/queued" || exit 1
+fi
 printf '%s\n' "$mode" > "$run/mode"
 git -C "$ROOT" rev-parse HEAD > "$run/tools-commit"
 mkdir -p "${TMPDIR:-/tmp}/breenix-boot"
