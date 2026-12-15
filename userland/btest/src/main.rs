@@ -483,12 +483,14 @@ fn run_suite(
         &staged_suite.join("manifest.json"),
         0o444,
     )?;
+    // Several cases can share a fixture. Its first staged copy is read-only.
+    let mut staged_fixtures = BTreeSet::new();
     for case in &suite.cases {
         for ext in ["out", "err", "status"] {
             let path = PathBuf::from("golden").join(format!("{}.{ext}", case.id));
             copy(&dir.join(&path), &staged_suite.join(&path), 0o444)?;
         }
-        if let Some(fixture) = &case.fixture {
+        if let Some(fixture) = case.fixture.as_ref().filter(|f| staged_fixtures.insert(*f)) {
             let path = PathBuf::from("fixtures").join(format!("{fixture}.json"));
             copy(&dir.join(&path), &staged_suite.join(&path), 0o444)?;
         }
