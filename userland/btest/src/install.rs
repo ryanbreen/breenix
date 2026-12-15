@@ -93,15 +93,12 @@ pub(super) fn command(action: &str, args: &[String]) -> Result<()> {
         let hash = pass
             .passed_binary()?
             .ok_or("current inputs have not passed")?;
-        let binary = selected
-            .home
-            .join(".cache/btest/target")
-            .join(format!("{}-breenix/release", env::consts::ARCH))
-            .join(name);
-        if sha256(&binary)? != hash {
-            return Err("built binary differs from passed SHA-256".into());
-        }
-        let file = File::open(binary)?;
+        let file = checked_binary(
+            cargo(&selected.home, &selected.workspace),
+            &selected.home.join(".cache/btest/target"),
+            name,
+            &hash,
+        )?;
         let size = file.metadata()?.len();
         if !options.is_empty() {
             println!("{}  {}", hash, path.display());
@@ -117,6 +114,22 @@ pub(super) fn command(action: &str, args: &[String]) -> Result<()> {
         return Err(format!("publisher {status}").into());
     }
     Ok(())
+}
+
+fn checked_binary(cmd: Command, cache: &Path, name: &str, hash: &str) -> Result<File> {
+    // A failed run can replace the shared artifact without replacing the pass.
+    let mut builds = release_build(cmd, cache);
+    builds.arg("-p").arg(name);
+    if let (_, Some(error)) = build(builds) {
+        return Err(error.into());
+    }
+    let binary = cache
+        .join(format!("{}-breenix/release", env::consts::ARCH))
+        .join(name);
+    if sha256(&binary)? != hash {
+        return Err("built binary differs from passed SHA-256".into());
+    }
+    Ok(File::open(binary)?)
 }
 
 fn current(path: &Path) -> Result<Option<String>> {
@@ -290,6 +303,36 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_rebuilds_over_a_failed_branch_and_checks_the_result() -> Result<()> {
+        let dir = Stage(env::temp_dir().join(format!("btest-build-{}", process::id())));
+        let release = dir.0.join(format!("{}-breenix/release", env::consts::ARCH));
+        fs::create_dir_all(&release)?;
+        let binary = release.join("yes");
+        let source = dir.0.join("source");
+        fs::write(&source, b"main")?;
+        let hash = sha256(&source)?;
+        fs::write(&binary, b"failed branch")?;
+        let script = dir.0.join("bcargo");
+        fs::write(&script, "cp source \"$6/$ARCH-breenix/release/$8\"\n")?;
+        let build = || {
+            let mut cmd = Command::new("sh");
+            cmd.current_dir(&dir.0)
+                .env("ARCH", env::consts::ARCH)
+                .arg(&script);
+            checked_binary(cmd, &dir.0, "yes", &hash)
+        };
+        let mut bytes = Vec::new();
+        build()?.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"main");
+        fs::write(source, b"different")?;
+        assert_eq!(
+            build().unwrap_err().to_string(),
+            "built binary differs from passed SHA-256"
+        );
+        Ok(())
+    }
 
     #[test]
     fn stamp_requires_explicit_clean_ancestry() {

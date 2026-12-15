@@ -342,16 +342,7 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
     }
     let mut failed = false;
     if !suites.is_empty() {
-        let mut builds = cargo(&home, &workspace);
-        builds
-            .args([
-                "build",
-                "--release",
-                "--offline",
-                "--frozen",
-                "--target-dir",
-            ])
-            .arg(&cache);
+        let mut builds = release_build(cargo(&home, &workspace), &cache);
         for (_, suite) in &suites {
             builds.arg("-p").arg(&suite.program);
         }
@@ -410,6 +401,18 @@ fn run(packages: &[String], id: &str, json: bool) -> Result<Run, String> {
         tree,
         failed,
     })
+}
+
+fn release_build(mut cmd: Command, cache: &Path) -> Command {
+    cmd.args([
+        "build",
+        "--release",
+        "--offline",
+        "--frozen",
+        "--target-dir",
+    ])
+    .arg(cache);
+    cmd
 }
 
 fn build(mut builds: Command) -> (u128, Option<String>) {

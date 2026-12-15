@@ -38,8 +38,10 @@ name. The report file contains the summary with its full case results.
 
 ## Install and rollback
 
-Run `btest install yes --dry-run` to check a clean main or ancestor stamp,
-the current package digest and the release binary against its passing SHA-256.
+Run `btest install yes --dry-run` to check a clean main or ancestor stamp
+and the current package digest. Once those match, both dry-run and install run
+the same frozen offline release build as the suite and verify the resulting
+binary against its passing SHA-256.
 Omit `--dry-run` to publish. Run these commands as the developer who synced
 and tested the tree. The stamp and pass files are trusted developer inputs.
 Only the publisher runs through `sudo -n`. Provision the matching root-owned
