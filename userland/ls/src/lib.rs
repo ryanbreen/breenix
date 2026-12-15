@@ -20,7 +20,23 @@ struct Entry {
     path: PathBuf,
     name: String,
     meta: Metadata,
+    grouped_dir: bool,
 }
+fn groups_as_directory(path: &Path, meta: &Metadata) -> bool {
+    meta.is_dir() || (meta.is_symlink() && path.is_dir())
+}
+
+#[test]
+fn group_directory_link_without_following_it_for_recursion() {
+    let link = env::temp_dir().join(format!("ls-dir-link-{}", std::process::id()));
+    std::os::unix::fs::symlink(".", &link).unwrap();
+    let meta = fs::symlink_metadata(&link).unwrap();
+    let grouped = groups_as_directory(&link, &meta);
+    fs::remove_file(link).unwrap();
+    assert!(grouped);
+    assert!(!meta.is_dir());
+}
+
 impl Entry {
     fn read(path: PathBuf, name: String, o: &Options, operand: bool) -> io::Result<Self> {
         let meta = if o.follow == Some(Follow::Logical)
@@ -42,7 +58,13 @@ impl Entry {
                 m
             }
         };
-        Ok(Self { path, name, meta })
+        let grouped_dir = o.group_dirs && groups_as_directory(&path, &meta);
+        Ok(Self {
+            path,
+            name,
+            meta,
+            grouped_dir,
+        })
     }
     fn timestamp(&self, time: Time) -> Option<Timestamp> {
         let m = &self.meta;
@@ -72,11 +94,7 @@ impl Options {
             return;
         }
         entries.sort_by(|a, b| {
-            let group = if self.group_dirs {
-                b.meta.is_dir().cmp(&a.meta.is_dir())
-            } else {
-                std::cmp::Ordering::Equal
-            };
+            let group = b.grouped_dir.cmp(&a.grouped_dir);
             let key = match self.sort {
                 Order::Time => b.timestamp(self.time).cmp(&a.timestamp(self.time)),
                 Order::Size => b.meta.len().cmp(&a.meta.len()),
