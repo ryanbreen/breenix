@@ -57,8 +57,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let quote = |i: usize| Style::ShellAlways.quote(&operands[i].to_string_lossy());
-            let message = e.to_string();
-            let reason = message.split(" (os error").next().unwrap();
+            let reason = bu_diag::file_error(&e);
             diag.error(
                 format!("cannot create link {} to {}: {reason}", quote(1), quote(0)),
                 1,

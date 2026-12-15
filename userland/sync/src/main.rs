@@ -71,14 +71,7 @@ fn main() -> ExitCode {
         };
         if let Err((what, e)) = result {
             let quoted = Style::ShellAlways.quote(&path.to_string_lossy());
-            let message = e.to_string();
-            status = diag.error(
-                format!(
-                    "{what} {quoted}: {}",
-                    message.split(" (os error").next().unwrap()
-                ),
-                1,
-            );
+            status = diag.error(format!("{what} {quoted}: {}", bu_diag::file_error(&e)), 1);
         }
     }
     status

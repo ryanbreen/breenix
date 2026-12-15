@@ -82,13 +82,14 @@ pub fn run(name: &str) -> ExitCode {
     for path in paths {
         if let Err(e) = bu_sys::make_node(Path::new(path), kind | permissions, device) {
             let prefix = if fifo { "cannot create fifo " } else { "" };
-            let message = e.to_string();
-            let reason = message.split(" (os error").next().unwrap();
+            let reason = bu_diag::file_error(&e);
+            let style = if fifo {
+                Style::ShellAlways
+            } else {
+                Style::Shell
+            };
             status = diag.error(
-                format!(
-                    "{prefix}{}: {reason}",
-                    Style::ShellAlways.quote(&path.to_string_lossy())
-                ),
+                format!("{prefix}{}: {reason}", style.quote(&path.to_string_lossy())),
                 1,
             );
         }

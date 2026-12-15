@@ -2,3 +2,4 @@ conflict	Homebrew gsync	sync (GNU coreutils) 9.12
 missing	Homebrew gsync	sync (GNU coreutils) 9.12
 data	Homebrew gsync	sync (GNU coreutils) 9.12
 absent	Homebrew gsync	sync (GNU coreutils) 9.12
+missing-path	Homebrew gsync	sync (GNU coreutils) 9.12

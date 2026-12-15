@@ -67,6 +67,14 @@
         "p"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "missing-path",
+      "argv": [
+        "absent/pipe",
+        "p"
+      ],
+      "source": "gnu"
     }
   ]
 }
