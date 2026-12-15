@@ -1,0 +1,239 @@
+{
+  "format": 1,
+  "program": "bu-time",
+  "binary": "bu-time",
+  "provenance": "Capture the -d cases as date and the -gGo cases as ls with bcapture in separate copies. Other cases use a fixed reference time or synthetic TZif.",
+  "cases": [
+    {
+      "id": "padding",
+      "argv": [
+        "-d",
+        "2001-03-04 05:06:07.123",
+        "+%_d %-H %06Y %_6Y %3Y %+Y %+F %12F %-z %_z %-:z %_5N %^B %#a %:z %:::z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "numeric-zone",
+      "argv": [
+        "-d",
+        "2023-11-02 07:00 UTC+3",
+        "+%F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pure",
+      "argv": [
+        "-d",
+        "20240307 1615",
+        "+%F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzzy",
+      "argv": [
+        "-d",
+        "2020-02-29 13:04:05 1 year 2 hours",
+        "+%F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "comment",
+      "argv": [
+        "-d",
+        "(a(b)) 2024/3/4 11:17:52.12 p.m. GMT",
+        "+%s.%N"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "military",
+      "argv": [
+        "-d",
+        "2023-01-02 12:00 A",
+        "+%F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fields",
+      "argv": [
+        "-d",
+        "2021-01-02 03:04:05.123456789 UTC",
+        "+%a %A %b %B %c %C %d %D %e %F %g %G %h %H %I %j %k %l %m %M %n%p %P %q %r %R %s %S %t%T %u %U %V %w %W %x %X %y %Y %z %Z %%"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "flags",
+      "argv": [
+        "-d",
+        "TZ=\"<TST>-5:30:45\" @-0.125",
+        "+%-d|%_H|%^a|%#Z|%:z|%::z|%:::z|%N|%3N|%12N|%s|%+6Y|%05d|%#p|%Ec %Od"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "summer",
+      "argv": [
+        "-d",
+        "TZ=\"EST5EDT,M3.2.0/2,M11.1.0/2\" 2024-07-01 12:00:00",
+        "+%s %T %Z %z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "winter",
+      "argv": [
+        "-d",
+        "TZ=\"AEST-10AEDT,M10.1.0,M4.1.0/3\" 2024-07-01 12:00:00",
+        "+%s %T %Z %z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "combined",
+      "argv": [
+        "-d",
+        "Fri, 21 Nov 1997 09:55:06 -0600 2 days ago",
+        "+%F %T %s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "relative",
+      "argv": [
+        "-d",
+        "July 4, 2024 5:30 pm UTC next month 1 week ago",
+        "+%F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "basic",
+      "argv": [
+        "-d",
+        "20240229T235959Z",
+        "+%F %T %j"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zone",
+      "argv": [
+        "-d",
+        "2024-02-29T20:30:01.000004+05:30",
+        "+%F %T.%6N"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dst",
+      "argv": [
+        "-d",
+        "TZ=\"EST5EDT,M3.2.0,M11.1.0\" 2024-03-09 12:00 1 day",
+        "+%F %T %Z %s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "epoch",
+      "argv": [
+        "-d",
+        "@-1.0000000001",
+        "+%s %N %F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "named",
+      "argv": [
+        "-d",
+        "17-JUN-92 11:59 PM PDT",
+        "+%F %T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "style-0",
+      "argv": [
+        "-gGo",
+        "--time-style=full-iso",
+        "file"
+      ],
+      "fixture": "old",
+      "source": "gnu"
+    },
+    {
+      "id": "style-1",
+      "argv": [
+        "-gGo",
+        "--time-style=long-iso",
+        "file"
+      ],
+      "fixture": "old",
+      "source": "gnu"
+    },
+    {
+      "id": "style-2",
+      "argv": [
+        "-gGo",
+        "--time-style=iso",
+        "file"
+      ],
+      "fixture": "old",
+      "source": "gnu"
+    },
+    {
+      "id": "style-3",
+      "argv": [
+        "-gGo",
+        "--time-style=locale",
+        "file"
+      ],
+      "fixture": "old",
+      "source": "gnu"
+    },
+    {
+      "id": "style-4",
+      "argv": [
+        "-gGo",
+        "--time-style=+%s %q\n%T",
+        "file"
+      ],
+      "fixture": "old",
+      "source": "gnu"
+    },
+    {
+      "id": "clock",
+      "argv": [
+        "clock"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "rules",
+      "argv": [
+        "rules"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "tzif",
+      "argv": [
+        "tzif"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "invalid"
+      ],
+      "source": "manual"
+    }
+  ]
+}
