@@ -298,7 +298,10 @@ def inner(args):
                 started = time.time()
                 # Use the guest image's standard file creation mask for the Mac recipe.
                 artifact_command = [sys.executable, str(ARTIFACTS), '--metal', str(clone), str(logs)]
-                if subprocess.call(artifact_command, cwd=clone, umask=0o022 if local else -1) != 0:
+                # Keep the cached seed independent of the paired release.
+                seed_env = os.environ.copy()
+                seed_env.pop('BREENIX_E6_DEVBOX', None)
+                if subprocess.call(artifact_command, cwd=clone, env=seed_env, umask=0o022 if local else -1) != 0:
                     keep_logs(logs, out)
                     return 1
                 timings['userspace'] = round(time.time() - started)
@@ -617,7 +620,8 @@ def inner(args):
             # without them). Install the version in /opt/breenix/rust first (scripts/devbox).
             toolchain_selection = subprocess.run(
                 [sys.executable, str(clone / 'scripts/devbox/toolchain.py'), 'release', '--version', devbox,
-                 '--image', str(out / 'ext2.img')], check=True, capture_output=True, text=True).stdout.strip()
+                 '--image', str(out / 'ext2.img'), '--dev-base'], check=True, stdout=subprocess.PIPE,
+                text=True).stdout.strip()
         if args.features == 'testing':
             shutil.copyfile(clone / TEST_BINARIES, out / 'test-binaries.img')
         copied = []

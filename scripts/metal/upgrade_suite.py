@@ -55,6 +55,7 @@ class UpgradeSuite:
     def __init__(self, args, host):
         self.args, self.host = args, host
         self.runner = runpy.run_path(str(Path(host['__file__']).with_name('metal-run')))
+        self.runner['require_paired_inputs']()
         self.env = self.runner['host_env']()
         self.root = self.runner['STATE'] + '/boots/'
         self.active = args.boot

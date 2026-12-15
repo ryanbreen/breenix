@@ -24,6 +24,33 @@ the `id` field. Each version keeps a separate runtime copy in
 architecture-named runtime directory, stage its pinned artifacts under a fresh
 output parent to create the versioned copy without modifying the box.
 
+## Build the x86 development image
+
+After the normal x86 userspace build, set `BREENIX_E6_DEVBOX` to the
+staged version directory above. Set `BREENIX_MAC_RUSTC` and
+`BREENIX_MAC_CARGO` to the pinned K5 and K7 Mac executables. Run
+`scripts/create_ext2_disk.sh --arch x86_64`. It builds the native
+`bld` from this checkout and links the frozen release of `btest`
+against the selected sysroot. The image takes `bcargo` directly from
+`userland/btest/bootstrap/bcargo`. This launcher forwards Cargo arguments
+and does not implement a separate `--verify` command.
+
+`scripts/check-layout.py --dev-base IMAGE` checks the shared table plus
+[the dev image rows](layout.tsv), including the empty toolchain directory.
+Keeping these rows separate preserves the shared placement table compiled
+into the on-box publisher. Toolchain versions stay on shared storage.
+
+For a paired build, copy `target/dev-base/btest` and
+`target/dev-base/btest.sha256` from the trusted Mac build to a private
+directory on the boot host. Set `BREENIX_DEV_BASE` to that directory
+when invoking the paired deployment. The builder compares the receipt
+with the transferred bytes and its own source inputs before staging.
+It adds the commands and runtime after retrieving the cached seed.
+The receipt detects stale or incomplete transfers and assumes a trusted sender.
+For `--replace-usr`, also set `BREENIX_E6_DEVBOX` on the boot host to the
+staged version matching the running system. This operation preserves the
+installed selection and runtime.
+
 ## Install and activate
 
 Create `/opt/breenix/rust` with `sudo -n mkdir -p -m 0755` before using

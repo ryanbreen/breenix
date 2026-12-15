@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts/devbox'))
 import toolchain
+import dev_base
 
 
 TOOL_RLIB = 'lib/rustlib/x86_64-breenix/lib/libstd.rlib'
@@ -209,15 +211,60 @@ class ToolchainStageTest(unittest.TestCase):
                 path = self.out.parent / 'runtime' / version / name
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
 
-    def test_release_writes_the_selection_and_runtime_into_the_paired_root(self):
-        # An E6 paired root carries the staged version's selection and the runtime it was built
-        # against (docs/metal/paired-generations.md 4.5); metal-build passes BREENIX_E6_DEVBOX.
+    def test_paired_btest_requires_matching_sources_and_executable(self):
+        binary = self.root / 'btest'
+        digest = self.put(binary, b'\x7fELF btest')
+        (self.root / 'btest.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
+        self.assertEqual(dev_base.prebuilt(self.root), binary)
+        with patch.object(dev_base, 'inputs', return_value='0' * 64):
+            with self.assertRaisesRegex(ValueError, 'receipt'):
+                dev_base.prebuilt(self.root)
+        binary.write_bytes(b'\x7fELF different')
+        with self.assertRaisesRegex(ValueError, 'receipt'):
+            dev_base.prebuilt(self.root)
+
+    def stage_elf_runtime(self):
         self.runtime = {name: self.put(self.inputs['kd'] / name, b'\x7fELF ' + name.encode())
                         for name in ('ld-breenix.so', 'libc.so')}
         self.record(self.inputs['kd'] / 'build.json', self.runtime)
         e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
         self.record(self.records / 'e6/x86_64.json', {**e6, 'runtime': self.runtime})
-        toolchain_id = self.stage()
+        return self.stage()
+
+    def test_replace_usr_keeps_selection_and_installs_commands(self):
+        version = self.out / self.stage_elf_runtime()
+        digest = self.put(self.root / 'btest', b'\x7fELF btest')
+        (self.root / 'btest.sha256').write_text(f'{dev_base.inputs()} {digest}\n')
+        mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
+        image = self.root / 'replacement.img'
+        subprocess.run([mke2fs, '-q', '-t', 'ext2', image, '8M'], check=True)
+        commands = []
+        for line in (toolchain.ROOT / 'libs/libbreenix/src/layout.tsv').read_text().splitlines():
+            if line.startswith(('dir ', 'file ')):
+                kind, path, mode, uid, gid = line.split()
+                commands.append(f'mkdir /{path}' if kind == 'dir' else f'write /dev/null /{path}')
+                prefix = '04' if kind == 'dir' else '010'
+                commands.extend([f'set_inode_field /{path} mode {prefix}{mode}',
+                                 f'set_inode_field /{path} uid {uid}', f'set_inode_field /{path} gid {gid}'])
+        subprocess.run([debugfs, '-w', '-f', '-', image], input='\n'.join(commands) + '\n',
+                       text=True, check=True, capture_output=True)
+        with patch.object(toolchain, 'RECORDS', self.records), patch.dict(
+                os.environ, BREENIX_DEV_BASE=str(self.root), BREENIX_REPLACE_USR='1'):
+            toolchain.release(version, image, dev_base=True)
+        source = self.root / 'paired-image'
+        source.mkdir()
+        subprocess.run([debugfs, '-R', f'rdump /usr {source}', image], check=True, capture_output=True)
+        installer = self.root / 'installer'
+        subprocess.run(['rustc', '--edition=2021', toolchain.ROOT / 'tests/metal_replace_usr_host.rs',
+                        '-o', installer], check=True)
+        subprocess.run([installer, self.root], check=True)
+        installed = self.root / 'paired-root/usr/bin'
+        self.assertEqual((installed / 'btest').read_bytes(), (self.root / 'btest').read_bytes())
+        self.assertEqual((installed / 'bcargo').read_bytes(),
+                         (toolchain.ROOT / 'userland/btest/bootstrap/bcargo').read_bytes())
+
+    def test_release_writes_the_selection_and_runtime_into_the_paired_root(self):
+        toolchain_id = self.stage_elf_runtime()
         mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
         tree = self.root / 'tree'
         self.put(tree / 'sbin/init', b'\x7fELF init')
