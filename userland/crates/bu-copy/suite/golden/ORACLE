@@ -2,3 +2,8 @@ numbered	Homebrew gcp	cp (GNU coreutils) 9.12
 suffix	Homebrew gcp	cp (GNU coreutils) 9.12
 update	Homebrew gcp	cp (GNU coreutils) 9.12
 noclobber	Homebrew gcp	cp (GNU coreutils) 9.12
+repeat-copy	Homebrew gcp	cp (GNU coreutils) 9.12
+repeat-move	Homebrew gmv	mv (GNU coreutils) 9.12
+aliases	Homebrew gcp	cp (GNU coreutils) 9.12
+overlay	Homebrew gcp	cp (GNU coreutils) 9.12
+repeat-numbered	Homebrew gmv	mv (GNU coreutils) 9.12

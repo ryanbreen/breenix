@@ -1,0 +1,7 @@
+{"entries":[
+  {"path":"d1","kind":"directory"},
+  {"path":"d2","kind":"directory"},
+  {"path":"dir","kind":"directory"},
+  {"path":"d1/x","kind":"file","text":"one"},
+  {"path":"d2/x","kind":"file","text":"two"}
+]}

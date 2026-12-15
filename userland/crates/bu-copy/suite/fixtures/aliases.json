@@ -1,0 +1,9 @@
+{"entries":[
+  {"path":"s","kind":"directory"},
+  {"path":"dir","kind":"directory"},
+  {"path":"s/a","kind":"file","text":"A"},
+  {"path":"s/b","kind":"file","text":"B"},
+  {"path":"dir/t","kind":"file","text":"old"},
+  {"path":"dir/a","kind":"symlink","target":"t"},
+  {"path":"dir/b","kind":"symlink","target":"t"}
+]}

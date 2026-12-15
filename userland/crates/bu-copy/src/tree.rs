@@ -2,7 +2,7 @@ use super::*;
 use bu_walk::{walk, Disk, Event, FileSystem, Node};
 use std::cell::Cell;
 
-fn parent(path: &Path) -> &Path {
+pub(super) fn parent(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
@@ -89,7 +89,8 @@ impl Engine {
                                     mode | 0o700
                                 })
                                 .create(&out)?;
-                            Some(fs::metadata(&out)?.mode() & mode)
+                            let created = fs::metadata(&out)?;
+                            Some(created.mode() & mode)
                         }
                     };
                     if path == src {
@@ -112,7 +113,7 @@ impl Engine {
                     } else {
                         fs::metadata(path)?
                     };
-                    self.replace(path, &out, &m, confirm, false)?;
+                    self.replace(path, &out, &m, confirm, false, None)?;
                 }
                 _ => return Err(invalid("cycle or traversal boundary")),
             }

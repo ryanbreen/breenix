@@ -6,7 +6,7 @@ mod tree;
 pub use backup::Backup;
 pub use bu_walk::Follow;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{
@@ -122,6 +122,11 @@ pub enum Outcome {
 }
 
 type Id = (u64, u64);
+type Entry = (Id, std::ffi::OsString);
+fn entry(path: &Path) -> io::Result<Entry> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Ok((id(&fs::metadata(tree::parent(path))?), name.to_owned()))
+}
 fn id(m: &Metadata) -> Id {
     (m.dev(), m.ino())
 }
@@ -142,6 +147,8 @@ fn invalid(message: &str) -> io::Error {
 
 pub struct Engine {
     options: Options,
+    // Distinct names can share an inode or point to the same referent.
+    destinations: HashSet<Entry>,
     // A later operand can name the same source inode. Check that the first
     // destination still names the inode we created before linking to it.
     links: HashMap<Id, (PathBuf, Id)>,
@@ -152,6 +159,7 @@ impl Engine {
     pub fn new(options: Options) -> Self {
         Self {
             options,
+            destinations: HashSet::new(),
             links: HashMap::new(),
         }
     }
@@ -201,7 +209,7 @@ impl Engine {
                 return Ok(Outcome::Done { backup: None });
             }
         }
-        self.replace(src, dst, &meta, confirm, cross)
+        self.replace(src, dst, &meta, confirm, cross, Some(entry(dst)?))
     }
 
     fn replace(
@@ -211,11 +219,12 @@ impl Engine {
         m: &Metadata,
         confirm: &mut Prompt<'_>,
         cross: bool,
+        operand: Option<Entry>,
     ) -> io::Result<Outcome> {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
         let old = lookup(dst)?;
-        let first = if opts.preserve.links {
+        let mut first = if opts.preserve.links {
             match self.links.get(&id(m)) {
                 Some((p, expected)) if lookup(p)?.as_ref().map(id) == Some(*expected) => {
                     Some(p.clone())
@@ -229,6 +238,26 @@ impl Engine {
         if let Some(target) = &old {
             if opts.overwrite == Overwrite::NoClobber {
                 return Ok(Outcome::Skipped);
+            }
+            let refuse = || {
+                let quote = |p: &Path| bu_quote::Style::ShellAlways.quote(&p.to_string_lossy());
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "will not overwrite just-created {} with {}",
+                        quote(dst),
+                        quote(src)
+                    ),
+                )
+            };
+            // Check the entry before following a possibly dangling link, and
+            // before prompting, backing up or staging a hard-linked payload.
+            if !matches!(opts.backup, Backup::Numbered)
+                && operand
+                    .as_ref()
+                    .is_some_and(|key| self.destinations.contains(key))
+            {
+                return Err(refuse());
             }
             let through = target.is_symlink()
                 && opts.operation == Operation::Copy
@@ -275,11 +304,19 @@ impl Engine {
             backup = opts.backup.name(dst)?;
             if let Some(path) = &backup {
                 if let Some(b) = lookup(path)? {
-                    if id(&b) == id(m)
+                    if self.destinations.contains(&entry(path)?)
+                        || id(&b) == id(m)
                         || id(&b) == id(target)
                         || id(&b) == id(&fs::symlink_metadata(src)?)
                     {
                         return Err(invalid("backup would overwrite an operand"));
+                    }
+                }
+                // A staged hard link must follow its first output through
+                // the backup rename. The destination name will be vacant.
+                if let Some(previous) = &first {
+                    if entry(previous)? == entry(dst)? {
+                        first = Some(path.clone());
                     }
                 }
                 fs::rename(dst, path)?;
@@ -298,6 +335,18 @@ impl Engine {
             }
             Err(e)
         })?;
+        // Publication can succeed even if removing the source later fails.
+        let out = fs::symlink_metadata(dst)?;
+        if let Some(key) = operand {
+            let is_stream = if out.is_symlink() && !m.is_symlink() {
+                stream(&fs::metadata(dst)?)
+            } else {
+                stream(&out)
+            };
+            if !is_stream || moving || self.options.recursive {
+                self.destinations.insert(key);
+            }
+        }
         if remove_source {
             if m.is_dir() {
                 fs::remove_dir_all(src)?
@@ -305,11 +354,12 @@ impl Engine {
                 fs::remove_file(src)?
             }
         }
-        if self.options.preserve.links && !m.is_dir() && first.is_none() {
-            let out = fs::symlink_metadata(dst)?;
-            if !out.is_symlink() || m.is_symlink() {
-                self.links.insert(id(m), (dst.to_owned(), id(&out)));
-            }
+        if self.options.preserve.links
+            && !m.is_dir()
+            && first.is_none()
+            && (!out.is_symlink() || m.is_symlink())
+        {
+            self.links.insert(id(m), (dst.to_owned(), id(&out)));
         }
         Ok(Outcome::Done { backup })
     }
