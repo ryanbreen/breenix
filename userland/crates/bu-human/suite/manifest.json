@@ -199,6 +199,55 @@
       "env": {}
     },
     {
+      "id": "lower-m",
+      "argv": ["--apparent-size", "--block-size=m", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-g",
+      "argv": ["--apparent-size", "--block-size=g", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-t",
+      "argv": ["--apparent-size", "--block-size=t", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "count-m",
+      "argv": ["--apparent-size", "--block-size=1m", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "count-g",
+      "argv": ["--apparent-size", "--block-size=1g", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-metric",
+      "argv": ["--apparent-size", "--block-size=mB", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
+      "id": "lower-iec",
+      "argv": ["--apparent-size", "--block-size=miB", "large"],
+      "source": "gnu",
+      "fixture": "sizes",
+      "env": {}
+    },
+    {
       "id": "rules",
       "argv": [
         "rules"

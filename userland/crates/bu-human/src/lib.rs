@@ -19,6 +19,16 @@ pub fn parse(spec: &str) -> Option<BlockSize> {
     if spec.starts_with('\'') {
         return None;
     }
+    // GNU accepts lowercase m, g and t even after a count. Only the
+    // prefix changes case, so mB and miB retain distinct scales and labels.
+    let mut normalized;
+    let spec = if let Some(index) = spec.find(['m', 'g', 't']) {
+        normalized = spec.to_owned();
+        normalized[index..=index].make_ascii_uppercase();
+        normalized.as_str()
+    } else {
+        spec
+    };
     let unsigned = spec.strip_prefix('+').unwrap_or(spec);
     if unsigned.starts_with('0') {
         let (digits, radix) = match unsigned

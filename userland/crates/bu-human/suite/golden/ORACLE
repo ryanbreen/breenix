@@ -12,3 +12,10 @@ default	Homebrew gdu	du (GNU coreutils) 9.12
 invalid-env	Homebrew gdu	du (GNU coreutils) 9.12
 octal	Homebrew gdu	du (GNU coreutils) 9.12
 hex	Homebrew gdu	du (GNU coreutils) 9.12
+lower-m	Homebrew gdu	du (GNU coreutils) 9.12
+lower-g	Homebrew gdu	du (GNU coreutils) 9.12
+lower-t	Homebrew gdu	du (GNU coreutils) 9.12
+count-m	Homebrew gdu	du (GNU coreutils) 9.12
+count-g	Homebrew gdu	du (GNU coreutils) 9.12
+lower-metric	Homebrew gdu	du (GNU coreutils) 9.12
+lower-iec	Homebrew gdu	du (GNU coreutils) 9.12
