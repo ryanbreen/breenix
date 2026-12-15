@@ -33,15 +33,21 @@ impl Oracle {
             "sed" => "gnu-sed",
             "awk" => "gawk",
             "diff" | "diff3" | "sdiff" | "cmp" => "diffutils",
+            "clear" => "ncurses",
             _ => "coreutils",
         };
+        let executable = if name == "clear" {
+            name.to_owned()
+        } else {
+            format!("g{name}")
+        };
         for prefix in ["/opt/homebrew", "/usr/local"] {
-            let path = Path::new(prefix).join(format!("opt/{formula}/bin/g{name}"));
+            let path = Path::new(prefix).join(format!("opt/{formula}/bin/{executable}"));
             if path.is_file() {
                 return Ok(Self::Brew(path));
             }
         }
-        Err(format!("install Homebrew {formula} for g{name}").into())
+        Err(format!("install Homebrew {formula} for {executable}").into())
     }
 
     fn name(&self) -> &str {
@@ -153,20 +159,24 @@ impl Oracle {
 
     fn version(&self) -> Result<String> {
         let scratch = tempdir()?;
+        let ncurses = self.name() == "clear";
         let output = self
             .command(&scratch_tree(scratch.path())?, None)?
-            .arg("--version")
+            .arg(if ncurses { "-V" } else { "--version" })
             .output()?;
         let version = std::str::from_utf8(&output.stdout)?
             .lines()
             .next()
             .unwrap_or("");
-        if !output.status.success()
-            || !version.contains("GNU")
-            || !version.bytes().any(|b| b.is_ascii_digit())
-        {
+        let verified = if ncurses {
+            version.starts_with("ncurses ")
+        } else {
+            version.contains("GNU")
+        };
+        if !output.status.success() || !verified || !version.bytes().any(|b| b.is_ascii_digit()) {
             return Err(format!(
-                "cannot verify GNU {}: {}",
+                "cannot verify {} {}: {}",
+                if ncurses { "ncurses" } else { "GNU" },
                 self.name(),
                 String::from_utf8_lossy(&output.stderr)
             )

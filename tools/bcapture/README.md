@@ -5,6 +5,8 @@ Install with `cargo install --locked --path tools/bcapture`. Run
 Use a reviewed suite with deterministic inputs. Keep help, host-specific
 diagnostics and other hand-written expectations marked `"source":"manual"`.
 
+For `clear`, bcapture uses Homebrew ncurses and verifies its version with
+`-V`. Set `TERM` in each case to pin the terminal capabilities.
 The default oracle uses the g-prefixed binary from Homebrew coreutils,
 findutils, grep, gnu-sed, gawk or diffutils. Install the formula for the
 suite's binary. The Mac sandbox permits writes to the fresh fixture
