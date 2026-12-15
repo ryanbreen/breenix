@@ -131,6 +131,27 @@ fn moving(fail: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn numbered_links() -> io::Result<()> {
+    fs::create_dir("dir")?;
+    fs::write("a", "one")?;
+    fs::hard_link("a", "b")?;
+    let mut engine = Engine::new(Options {
+        backup: Backup::Numbered,
+        ..Options::moving()
+    });
+    for src in ["a", "b"] {
+        engine.cross_device(Path::new(src), Path::new("dir/x"), |_| unreachable!())?;
+        assert!(!Path::new(src).try_exists()?);
+    }
+    assert_eq!(fs::read_dir("dir")?.count(), 2);
+    assert_eq!(fs::read("dir/x")?, b"one");
+    assert_eq!(
+        fs::metadata("dir/x")?.ino(),
+        fs::metadata("dir/x.~1~")?.ino()
+    );
+    Ok(())
+}
+
 fn aliases() -> io::Result<()> {
     let mut engine = Engine::new(Options::default());
     for name in ["a", "b"] {
@@ -154,6 +175,20 @@ fn overlay() -> io::Result<()> {
         engine.run(Path::new(src), Path::new("dir/etc"), |_| unreachable!())?;
     }
     assert_eq!(fs::read("dir/etc/conf")?, b"custom");
+    Ok(())
+}
+
+fn repeat_numbered() -> io::Result<()> {
+    let mut engine = Engine::new(Options {
+        backup: Backup::Numbered,
+        ..Options::moving()
+    });
+    for src in ["d1/x", "d2/x"] {
+        engine.run(Path::new(src), Path::new("dir/x"), |_| unreachable!())?;
+        assert!(!Path::new(src).try_exists()?);
+    }
+    assert_eq!(fs::read("dir/x")?, b"two");
+    assert_eq!(fs::read("dir/x.~1~")?, b"one");
     Ok(())
 }
 
@@ -321,7 +356,9 @@ fn main() -> io::Result<()> {
     match arg.as_str() {
         "s/a" => return aliases(),
         "-a" => return overlay(),
+        "--backup=numbered" => return repeat_numbered(),
         "d1/x" => return repeated(false),
+        "numbered-links" => return numbered_links(),
         "repeat-links" => return repeated(true),
         "archive" => return archive(),
         "siblings" => return siblings(),

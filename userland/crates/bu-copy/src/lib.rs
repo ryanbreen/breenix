@@ -224,7 +224,7 @@ impl Engine {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
         let old = lookup(dst)?;
-        let first = if opts.preserve.links {
+        let mut first = if opts.preserve.links {
             match self.links.get(&id(m)) {
                 Some((p, expected)) if lookup(p)?.as_ref().map(id) == Some(*expected) => {
                     Some(p.clone())
@@ -252,9 +252,10 @@ impl Engine {
             };
             // Check the entry before following a possibly dangling link, and
             // before prompting, backing up or staging a hard-linked payload.
-            if operand
-                .as_ref()
-                .is_some_and(|key| self.destinations.contains(key))
+            if !matches!(opts.backup, Backup::Numbered)
+                && operand
+                    .as_ref()
+                    .is_some_and(|key| self.destinations.contains(key))
             {
                 return Err(refuse());
             }
@@ -309,6 +310,13 @@ impl Engine {
                         || id(&b) == id(&fs::symlink_metadata(src)?)
                     {
                         return Err(invalid("backup would overwrite an operand"));
+                    }
+                }
+                // A staged hard link must follow its first output through
+                // the backup rename. The destination name will be vacant.
+                if let Some(previous) = &first {
+                    if entry(previous)? == entry(dst)? {
+                        first = Some(path.clone());
                     }
                 }
                 fs::rename(dst, path)?;
