@@ -383,7 +383,19 @@ impl Engine {
             {
                 return Err(invalid("source and destination are the same file"));
             }
-            if id(dest) == id(m) || id(target) == id(&fs::symlink_metadata(src)?) {
+            let source = fs::symlink_metadata(src)?;
+            if opts.operation == Operation::HardLink && id(target) == id(m) {
+                return Ok(Outcome::Skipped);
+            }
+            // Unlinking a distinct hard link leaves the source name intact.
+            // Never apply this exception to a followed symlink or a path alias.
+            let split_link = (opts.remove_destination
+                || matches!(opts.operation, Operation::Install { .. }))
+                && source.is_file()
+                && source.nlink() > 1
+                && id(&source) == id(target)
+                && entry(src)? != entry(dst)?;
+            if !split_link && (id(dest) == id(m) || id(target) == id(&source)) {
                 return Err(invalid("source and destination are the same file"));
             }
             if opts.operation == Operation::Copy

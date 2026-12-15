@@ -94,3 +94,15 @@ class FileCommands(unittest.TestCase):
         self.command("cp", "-a", "new", "snapshot")
         self.assertEqual(Path("old").read_bytes(), b"yesterday")
         self.assertEqual(Path("snapshot").read_bytes(), b"today")
+
+    def test_existing_hard_link(self):
+        Path("a").write_bytes(b"content")
+        for args in [("cp", "-al"), ("cp", "--remove-destination"), ("install",)]:
+            with self.subTest(args=args):
+                Path("b").unlink(missing_ok=True)
+                os.link("a", "b")
+                self.command(*args, "a", "b")
+                self.assertEqual(Path("a").samefile("b"), "-al" in args)
+                self.assertEqual(Path("b").read_bytes(), b"content")
+        self.command("cp", "--remove-destination", "a", "./a", status=1)
+        self.assertEqual(Path("a").read_bytes(), b"content")
