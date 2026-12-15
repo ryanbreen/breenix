@@ -131,6 +131,20 @@ fn moving(fail: bool) -> io::Result<()> {
     Ok(())
 }
 
+fn aliases() -> io::Result<()> {
+    let mut engine = Engine::new(Options::default());
+    for name in ["a", "b"] {
+        engine.run(
+            &Path::new("s").join(name),
+            &Path::new("dir").join(name),
+            |_| unreachable!(),
+        )?;
+    }
+    assert_eq!(fs::read("dir/t")?, b"B");
+    assert!(Path::new("dir/a").is_symlink() && Path::new("dir/b").is_symlink());
+    Ok(())
+}
+
 fn repeated(links: bool) -> io::Result<()> {
     let moving = links || env::var_os("BU_COPY_MOVE").is_some();
     if links {
@@ -293,6 +307,7 @@ fn siblings() -> io::Result<()> {
 fn main() -> io::Result<()> {
     let arg = env::args().nth(1).unwrap();
     match arg.as_str() {
+        "s/a" => return aliases(),
         "d1/x" => return repeated(false),
         "repeat-links" => return repeated(true),
         "archive" => return archive(),

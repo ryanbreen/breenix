@@ -122,6 +122,11 @@ pub enum Outcome {
 }
 
 type Id = (u64, u64);
+type Entry = (Id, std::ffi::OsString);
+fn entry(path: &Path) -> io::Result<Entry> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Ok((id(&fs::metadata(tree::parent(path))?), name.to_owned()))
+}
 fn id(m: &Metadata) -> Id {
     (m.dev(), m.ino())
 }
@@ -142,8 +147,8 @@ fn invalid(message: &str) -> io::Error {
 
 pub struct Engine {
     options: Options,
-    // Published outputs, independent of source hard-link preservation.
-    destinations: HashSet<Id>,
+    // Distinct names can share an inode or point to the same referent.
+    destinations: HashSet<Entry>,
     // A later operand can name the same source inode. Check that the first
     // destination still names the inode we created before linking to it.
     links: HashMap<Id, (PathBuf, Id)>,
@@ -217,6 +222,7 @@ impl Engine {
     ) -> io::Result<Outcome> {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
+        let key = entry(dst)?;
         let old = lookup(dst)?;
         let first = if opts.preserve.links {
             match self.links.get(&id(m)) {
@@ -246,7 +252,7 @@ impl Engine {
             };
             // Check the entry before following a possibly dangling link, and
             // before prompting, backing up or staging a hard-linked payload.
-            if self.destinations.contains(&id(target)) {
+            if self.destinations.contains(&key) {
                 return Err(refuse());
             }
             let through = target.is_symlink()
@@ -260,9 +266,6 @@ impl Engine {
                 None
             };
             let dest = resolved.as_ref().unwrap_or(target);
-            if through && self.destinations.contains(&id(dest)) {
-                return Err(refuse());
-            }
             if dest.is_dir() != m.is_dir() {
                 return Err(invalid("directory and non-directory operands"));
             }
@@ -297,7 +300,7 @@ impl Engine {
             backup = opts.backup.name(dst)?;
             if let Some(path) = &backup {
                 if let Some(b) = lookup(path)? {
-                    if self.destinations.contains(&id(&b))
+                    if self.destinations.contains(&entry(path)?)
                         || id(&b) == id(m)
                         || id(&b) == id(target)
                         || id(&b) == id(&fs::symlink_metadata(src)?)
@@ -326,10 +329,10 @@ impl Engine {
         if out.is_symlink() && !m.is_symlink() {
             let referent = fs::metadata(dst)?;
             if !stream(&referent) {
-                self.destinations.insert(id(&referent));
+                self.destinations.insert(key);
             }
         } else if !stream(&out) || moving || self.options.recursive {
-            self.destinations.insert(id(&out));
+            self.destinations.insert(key);
         }
         if remove_source {
             if m.is_dir() {

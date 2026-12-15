@@ -2,7 +2,7 @@ use super::*;
 use bu_walk::{walk, Disk, Event, FileSystem, Node};
 use std::cell::Cell;
 
-fn parent(path: &Path) -> &Path {
+pub(super) fn parent(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
@@ -90,7 +90,7 @@ impl Engine {
                                 })
                                 .create(&out)?;
                             let created = fs::metadata(&out)?;
-                            self.destinations.insert(id(&created));
+                            self.destinations.insert(entry(&out)?);
                             Some(created.mode() & mode)
                         }
                     };
