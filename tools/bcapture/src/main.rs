@@ -173,7 +173,12 @@ impl Oracle {
         } else {
             version.contains("GNU")
         };
-        if !output.status.success() || !verified || !version.bytes().any(|b| b.is_ascii_digit()) {
+        // GNU false returns failure even when printing its version.
+        let expected = i32::from(matches!(self.name(), "false" | "gfalse"));
+        if output.status.code() != Some(expected)
+            || !verified
+            || !version.bytes().any(|b| b.is_ascii_digit())
+        {
             return Err(format!(
                 "cannot verify {} {}: {}",
                 if ncurses { "ncurses" } else { "GNU" },

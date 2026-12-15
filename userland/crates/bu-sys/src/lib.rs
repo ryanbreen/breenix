@@ -1,7 +1,28 @@
 //! Process and I/O support for Breenix userland commands.
 
+pub use libbreenix::termios::{self, Termios};
+use libbreenix::{error::Error, types::Fd};
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::process::ExitCode;
+
+fn descriptor(fd: BorrowedFd<'_>) -> Fd {
+    Fd::from_raw(fd.as_raw_fd() as u64)
+}
+
+pub fn isatty(fd: BorrowedFd<'_>) -> bool {
+    termios::isatty(descriptor(fd))
+}
+
+pub fn tcgetattr(fd: BorrowedFd<'_>) -> Result<Termios, Error> {
+    let mut attrs = Termios::default();
+    termios::tcgetattr(descriptor(fd), &mut attrs)?;
+    Ok(attrs)
+}
+
+pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> Result<(), Error> {
+    termios::tcsetattr(descriptor(fd), action, attrs)
+}
 
 const SIGPIPE: i32 = 13;
 const SIG_DFL: usize = 0;

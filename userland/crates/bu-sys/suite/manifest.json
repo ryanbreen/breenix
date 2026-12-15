@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "bu-sys",
+  "binary": "bu-sys",
+  "cases": [
+    {
+      "id": "exec-link",
+      "argv": [
+        "exec"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pipe-tty",
+      "argv": [
+        "tty"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sigpipe",
+      "argv": [
+        "pipe"
+      ],
+      "source": "manual"
+    }
+  ]
+}

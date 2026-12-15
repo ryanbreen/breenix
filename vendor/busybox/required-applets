@@ -19,7 +19,6 @@ du
 echo
 env
 expr
-false
 find
 free
 grep
@@ -60,7 +59,6 @@ time
 timeout
 touch
 tr
-true
 tty
 uname
 uniq

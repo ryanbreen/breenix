@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "bu-io",
+  "binary": "bu-io",
+  "cases": [
+    {
+      "id": "copy",
+      "argv": [],
+      "source": "manual"
+    },
+    {
+      "id": "short-write",
+      "argv": [
+        "short"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "broken-pipe",
+      "argv": [
+        "broken"
+      ],
+      "source": "manual"
+    }
+  ]
+}

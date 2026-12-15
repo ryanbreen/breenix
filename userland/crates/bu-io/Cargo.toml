@@ -1,0 +1,11 @@
+[package]
+name = "bu-io"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-sys = { path = "../bu-sys" }
+
+[lints]
+workspace = true

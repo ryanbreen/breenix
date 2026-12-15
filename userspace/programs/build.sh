@@ -617,7 +617,7 @@ RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}
 
 # Ordinary seeds and ARM builds use the workspace with the cross-build std.
 # The x86 dev image replaces these seed files with verified Mac twin outputs.
-USERLAND_BINS=(bsshd clear reset yes)
+USERLAND_BINS=(bsshd clear false reset true yes)
 build_userland_package() {
     cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$1" -p "$2" --bin "$2"

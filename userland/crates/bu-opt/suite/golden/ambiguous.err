@@ -1,0 +1,2 @@
+{prog}: option '--al' is ambiguous; possibilities: '--all' '--almost-all'
+Try '{prog} --help' for more information.

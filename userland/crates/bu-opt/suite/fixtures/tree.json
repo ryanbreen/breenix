@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "a"
+    },
+    {
+      "kind": "directory",
+      "path": "b"
+    },
+    {
+      "kind": "directory",
+      "path": "-d"
+    },
+    {
+      "kind": "directory",
+      "path": "-F"
+    },
+    {
+      "kind": "directory",
+      "path": "never"
+    }
+  ]
+}

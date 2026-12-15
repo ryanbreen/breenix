@@ -54,6 +54,12 @@ for elf in "$binaries"/*.elf; do
         esac
     done < "$table"
 done
+# Preserve legacy callers across atomic replacements of the /bin programs.
+for name in true false; do
+    if [ -f "$binaries/$name.elf" ]; then
+        ln -s "../bin/$name" "$root/sbin/$name"
+    fi
+done
 for fixture in test deep; do
     if [ -d "$root/$fixture" ]; then
         rmdir "$root/usr/libexec/breenix/$fixture"
