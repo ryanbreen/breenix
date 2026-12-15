@@ -83,9 +83,19 @@ class BcargoTest(unittest.TestCase):
                 ).replace("/bin/env ", "/usr/bin/env "),
                 encoding="utf-8",
             )
+            source = home / "userland"
+            bootstrap = source / "btest/bootstrap"
+            bootstrap.mkdir(parents=True)
+            (bootstrap / "workspace.sh").symlink_to(LAUNCHER.with_name("workspace.sh"))
+            (source / "Cargo.toml").write_text('[workspace]\nmembers = ["btest"]\n')
+            (source / "Cargo.lock").touch()
+            # A killed launcher cannot run its EXIT trap. Its view may still be in use.
+            stale = home / ".cache/btest/tmp/workspace"
+            stale.mkdir(parents=True)
+            (stale / "Cargo.toml").write_text("previous build")
             result = subprocess.run(
                 ["/bin/sh", str(launcher), "build", "-p", "yes"],
-                cwd=home,
+                cwd=source,
                 env={"HOME": str(home), "RUSTC_WRAPPER": "/inherited-wrapper"},
                 capture_output=True, text=True,
             )
@@ -93,6 +103,9 @@ class BcargoTest(unittest.TestCase):
             cargo_env = dict(line.split("=", 1) for line in result.stdout.splitlines())
             self.assertEqual(cargo_env["RUSTC"], str(toolchain / "bin/rustc"))
             self.assertNotIn("RUSTC_WRAPPER", cargo_env)
+            self.assertEqual((stale / "Cargo.toml").read_text(), "previous build")
+            self.assertEqual(list(stale.parent.iterdir()), [stale])
+            self.assertIn(f"--remap-path-prefix={stale.parent}/", cargo_env["CARGO_ENCODED_RUSTFLAGS"])
 
 
 if __name__ == "__main__":

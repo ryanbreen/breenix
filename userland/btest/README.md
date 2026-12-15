@@ -29,8 +29,8 @@ For release builds, `bcargo` runs `btest/bootstrap/workspace.sh` from the
 synced workspace. The temporary manifest gives Cargo relative paths for
 both the userland packages and their sibling libraries. Without this step
 Cargo includes the checkout location in dependency symbol names even with
-rustc path remapping. If a build is interrupted, check that no build is
-running before removing an abandoned `$HOME/.cache/btest/tmp/workspace`.
+rustc path remapping. After an interruption, the next build skips occupied
+workspace directories under `$HOME/.cache/btest/tmp` and removes only its own.
 Refresh both `bcargo` and `btest` together when
 upgrading a provisioned box, then run the package suite before installing.
 
