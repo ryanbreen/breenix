@@ -91,23 +91,25 @@ fn main() -> ExitCode {
     let result = bu_io::stdout(|out| {
         let mut first = true;
         for file in files {
-            let mut input: Box<dyn BufRead> = if file == "-" {
-                Box::new(io::stdin().lock())
+            // Unbuffered, since whoever shares this descriptor reads the rest.
+            let opened = if file == "-" {
+                io::stdin().as_fd().try_clone_to_owned().map(File::from)
             } else {
-                match File::open(file) {
-                    Ok(f) => Box::new(BufReader::new(f)),
-                    Err(e) => {
-                        diag.error(
-                            format!(
-                                "cannot open '{}' for reading: {}",
-                                file.to_string_lossy(),
-                                bu_diag::file_error(&e)
-                            ),
-                            1,
-                        );
-                        failed = true;
-                        continue;
-                    }
+                File::open(file)
+            };
+            let mut input = match opened {
+                Ok(f) => f,
+                Err(e) => {
+                    diag.error(
+                        format!(
+                            "cannot open '{}' for reading: {}",
+                            label(file),
+                            bu_diag::file_error(&e)
+                        ),
+                        1,
+                    );
+                    failed = true;
+                    continue;
                 }
             };
             if headers {
@@ -115,28 +117,36 @@ fn main() -> ExitCode {
                     writeln!(out)?
                 }
                 first = false;
-                let label = if file == "-" {
-                    "standard input".into()
-                } else {
-                    file.to_string_lossy()
-                };
-                writeln!(out, "==> {label} <==")?
+                writeln!(out, "==> {} <==", label(file))?
             }
-            if special && count == 0 {
-                io::copy(&mut input, out)?;
-                continue;
-            }
-            if bytes && !special {
-                io::copy(&mut input.take(count as u64), out)?;
-                continue;
-            }
+            let mut buf = [0; 32768];
             let mut held = VecDeque::new();
             let mut records = 0usize;
+            let mut unused = 0;
             while special || records < count {
-                let block = input.fill_buf()?;
-                if block.is_empty() {
-                    break;
-                }
+                // A pipe cannot take bytes back, so a byte count stops at its end.
+                let want = if bytes && !special {
+                    buf.len().min(count - records)
+                } else {
+                    buf.len()
+                };
+                let block = match input.read(&mut buf[..want]) {
+                    Ok(0) => break,
+                    Ok(n) => &buf[..n],
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        diag.error(
+                            format!(
+                                "error reading '{}': {}",
+                                label(file),
+                                bu_diag::file_error(&e)
+                            ),
+                            1,
+                        );
+                        failed = true;
+                        break;
+                    }
+                };
                 let mut used = 0;
                 for &b in block {
                     used += 1;
@@ -161,7 +171,7 @@ fn main() -> ExitCode {
                 if !special {
                     out.write_all(&block[..used])?
                 }
-                input.consume(used)
+                unused = block.len() - used
             }
             if special && !bytes && held.back().is_some_and(|&b| b != delimiter) && records >= count
             {
@@ -172,14 +182,28 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            // Leave a seekable input just after the output. Pipes refuse this.
+            unused += held.len();
+            if unused > 0 {
+                let _ = input.seek_relative(-(unused as i64));
+            }
         }
         Ok(())
     });
     diag.finish(result, failed.into())
 }
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     ffi::OsStr,
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Read, Seek, Write},
+    os::fd::AsFd,
 };
+fn label(file: &OsStr) -> Cow<'_, str> {
+    if file == "-" {
+        "standard input".into()
+    } else {
+        file.to_string_lossy()
+    }
+}

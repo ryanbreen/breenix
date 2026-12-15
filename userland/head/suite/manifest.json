@@ -33,6 +33,16 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "-n1",
+        "d",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }

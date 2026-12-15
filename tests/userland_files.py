@@ -102,6 +102,20 @@ class Files(unittest.TestCase):
         self.command("rm", "-r", "deep", preexec_fn=lambda: limit_files(32))
         self.assertFalse((self.root / "deep").exists())
 
+    def test_head_leaves_the_rest(self):
+        nums = "".join(f"{n}\n" for n in range(1, 2001)).encode()
+        (self.root / "nums").write_bytes(nums)
+        for args, used in [(("-n", "1"), 2), (("-c", "4"), 4), (("-n", "-1990"), 21)]:
+            with self.subTest(args=args), open(self.root / "nums", "rb", 0) as file:
+                self.assertEqual(self.command("head", *args, stdin=file).stdout, nums[:used])
+                self.assertEqual(file.read(), nums[used:])
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as reader:
+            with os.fdopen(write, "wb") as writer:
+                writer.write(nums[:100])
+            self.assertEqual(self.command("head", "-c", "4", stdin=reader).stdout, nums[:4])
+            self.assertEqual(reader.read(), nums[4:100])
+
 
 def limit_files(count):
     import resource
