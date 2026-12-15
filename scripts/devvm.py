@@ -7,12 +7,15 @@ disks that outlive a stop, 4 GiB of memory, a fixed loopback SSH port, a host
 key known before the first login and a launcher detached from its shell.
 
   devvm.sh build --toolchain VERSION   build the disks (VERSION: a staged <out>/<id>)
+  devvm.sh upgrade --sha COMMIT        replace the stopped VM's system and kernel, keeping home
   devvm.sh start [--no-display]        boot, detached, and wait for SSH
   devvm.sh provision --toolchain VERSION
                                        install the toolchain and btest's account
   devvm.sh status | ssh [COMMAND] | stop [--force]
 """
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -46,7 +49,7 @@ HOST_KEYS = '/.breenix-shared/etc/ssh'
 
 class DevVm:
     def __init__(self, base, port=PORT):
-        self.base = Path(base)
+        self.base = Path(base).resolve()
         self.port = port
         self.run = self.base / 'vm'
         self.ssh_config = self.base / 'ssh_config'
@@ -54,29 +57,66 @@ class DevVm:
         self.launcher_pid = self.base / 'launcher.pid'
         self.qemu_pid = self.base / 'qemu.pid'
         self.log = self.base / 'launch.log'
+        self.queued = self.run / 'queued'
+
+    @contextmanager
+    def changing(self):
+        self.base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.base / 'control.lock').open('a') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def launchers(self):
+        # Include the slot supervisor and its worker even if the original
+        # foreground handle died before it could publish launcher.pid.
+        needle = f'/vm-persistent.sh qemu boot --run-dir {self.run} '
+        return {pid for pid, command in self.processes() if needle in command + ' '}
+
+    def require_stopped(self):
+        self.require_built()
+        if self.qemu() is not None or self.launchers():
+            raise ValueError('the dev VM is already running or queued')
+        lock = self.run / 'boot.lock'
+        if lock.exists():
+            if self.launcher_pid.exists():
+                pid = int(self.launcher_pid.read_text())
+                if pid <= 0:
+                    raise ValueError('invalid launcher pid')
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise ValueError('the recorded launcher is still alive')
+            lock.rmdir()
 
     def require_built(self):
         if not (self.run / '.breenix-vm-keep').exists():
             raise ValueError(f'no dev VM in {self.base}; run devvm.sh build first')
 
-    def qemu(self):
-        """The pid of the QEMU serving this VM, found by its own QMP socket argument."""
+    def processes(self):
         listing = subprocess.run(['ps', '-axww', '-o', 'pid=,command='], check=True,
                                  capture_output=True, text=True).stdout
         for line in listing.splitlines():
             pid, _, command = line.strip().partition(' ')
-            if f'unix:{self.run.resolve()}/qmp.sock,' in command:
-                return int(pid)
+            yield int(pid), command
+
+    def qemu(self):
+        """The pid of the QEMU serving this VM, found by its own QMP socket argument."""
+        for pid, command in self.processes():
+            if f'unix:{self.run}/qmp.sock,' in command:
+                return pid
         return None
 
     def guest(self, command, **options):
         return subprocess.run(['/usr/bin/ssh', '-F', self.ssh_config, '-T', '-o', 'BatchMode=yes', ALIAS, command],
                               stdin=subprocess.DEVNULL, **options)
 
-    def write_connection(self, user, public_key):
+    def write_connection(self, user, public_key, directory=None):
+        directory = directory or self.base
         kind, key = public_key.split()[:2]
-        self.known_hosts.write_text(f'{ALIAS} {kind} {key}\n')
-        self.ssh_config.write_text(
+        (directory / self.known_hosts.name).write_text(f'{ALIAS} {kind} {key}\n')
+        (directory / self.ssh_config.name).write_text(
             f'Host {ALIAS}\n  HostName 127.0.0.1\n  Port {self.port}\n  User {user}\n'
             f'  HostKeyAlias {ALIAS}\n  UserKnownHostsFile "{self.known_hosts}"\n'
             '  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n')
@@ -124,30 +164,8 @@ def boot_intent(volumes):
 def build(vm, version):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
-    site = vm_site.load_site()
-    vm.base.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staging = vm.base / 'building'
-    os.setpriority(os.PRIO_PROCESS, 0, NICE)
-    environment = {name: value for name, value in os.environ.items()
-                   if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
-    # Homebrew keeps e2fsprogs off PATH, and the image builders look it up there.
-    e2fsprogs, = toolchain.require_e2fsprogs('debugfs')
-    environment['PATH'] += f':{Path(e2fsprogs).parent}'
-    # Unwind on a hangup or a kill too, so no account file or host key is left behind.
-    for signum in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, lambda number, _: sys.exit(128 + number))
-    toolchain.verify_version(version)
-    with tempfile.TemporaryDirectory(prefix='account-', dir=vm.base) as private:
-        account = Path(private) / 'account'
-        subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True)
-        subprocess.run([LAUNCHER, 'qemu', 'build', '--run-dir', staging, '--operator-account', account],
-                       check=True, env=environment)
-    try:
-        finish_build(staging, version, vm, site, environment)
-        staging.rename(vm.run)
-    except BaseException:
-        shutil.rmtree(staging)
-        raise
+    with vm.changing():
+        site = assemble(vm, version)
     hosts = Path.home() / '.config/breenix-devbox' / f'{ALIAS}.json'
     home = f'/home/{site["OPERATOR_USER"]}'
     hosts.parent.mkdir(parents=True, exist_ok=True)
@@ -158,7 +176,96 @@ def build(vm, version):
     print(f'built {vm.run}; bdev reads {hosts}')
 
 
-def finish_build(run, version, vm, site, environment):
+def upgrade(vm, sha):
+    with vm.changing():
+        vm.require_stopped()
+        commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options', sha + '^{commit}'],
+                                         cwd=ROOT, text=True).strip()
+        selection = vm.run / 'toolchain-path'
+        if selection.exists():
+            version = Path(selection.read_text().strip())
+        else:
+            versions = list((vm.base / 'toolchain').glob('aarch64-*/MANIFEST.json'))
+            if len(versions) != 1:
+                raise ValueError('expected one staged ARM64 toolchain under toolchain/')
+            version = versions[0].parent
+        assemble(vm, version, commit)
+        print(f'upgraded to {commit}; start and provision with --toolchain {version}')
+
+
+def assemble(vm, version, commit=None):
+    site = vm_site.load_site()
+    os.setpriority(os.PRIO_PROCESS, 0, NICE)
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'BREENFS_TOOLS_DIR')}
+    # Homebrew keeps e2fsprogs off PATH, and the image builders look it up there.
+    e2fsprogs, = toolchain.require_e2fsprogs('debugfs')
+    environment['PATH'] += f':{Path(e2fsprogs).parent}'
+    # Unwind on a hangup or a kill too, so no account file or host key is left behind.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, lambda number, _: sys.exit(128 + number))
+    toolchain.verify_version(version)
+    with tempfile.TemporaryDirectory(prefix='building-', dir=vm.base) as private:
+        scratch = Path(private)
+        staging = scratch / 'run'
+        source = ROOT
+        if commit and commit != subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip():
+            # Build other revisions without changing the caller's checkout.
+            source = scratch / 'source'
+            subprocess.run(['git', 'clone', '--local', '--no-checkout', '--shared', ROOT, source], check=True)
+            subprocess.run(['git', '-C', source, 'checkout', '--detach', commit], check=True)
+        account = scratch / 'account'
+        subprocess.run([sys.executable, ROOT / 'scripts/vm_site.py', 'operator-account', '--out', account], check=True)
+        launcher = LAUNCHER if source == ROOT else source / 'scripts/vm-persistent.sh'
+        with subprocess.Popen([launcher, 'qemu', 'build', '--run-dir', staging, '--operator-account', account],
+                              env=environment, cwd=source, start_new_session=True) as builder:
+            try:
+                if builder.wait():
+                    raise subprocess.CalledProcessError(builder.returncode, builder.args)
+            except BaseException:
+                if builder.poll() is None:
+                    os.killpg(builder.pid, signal.SIGTERM)
+                raise
+        account.unlink()
+        if commit and json.loads((staging / 'build.json').read_text())['commit'] != commit:
+            raise ValueError('source build differs from requested commit')
+        key = finish_build(staging, version, vm, environment, bool(commit), source)
+        (staging / 'toolchain-path').write_text(str(version) + '\n')
+        vm.write_connection(site['OPERATOR_USER'], key, scratch)
+        # Finish the small rename transaction before unwinding a signal.
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGHUP, signal.SIGTERM})
+        try:
+            publish(vm, scratch, staging, commit)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    return site
+
+
+def publish(vm, scratch, staging, upgrading):
+    # Backups stay outside auto-cleaned scratch until publication succeeds.
+    previous = vm.base / 'previous'
+    previous.mkdir(mode=0o700)
+    moved = []
+    try:
+        for source, dest in ((staging, vm.run), (scratch / 'known_hosts', vm.known_hosts),
+                             (scratch / 'ssh_config', vm.ssh_config)):
+            if dest.exists():
+                if dest == vm.run and not upgrading:
+                    raise ValueError('a dev VM already exists')
+                backup = previous / dest.name
+                dest.rename(backup)
+                moved.append((backup, dest))
+            source.rename(dest)
+            moved.append((dest, source))
+    except BaseException:
+        for source, dest in reversed(moved):
+            source.rename(dest)
+        previous.rmdir()
+        raise
+    shutil.rmtree(previous)
+
+
+def finish_build(run, version, vm, environment, upgrading, source):
     """Turn a sealed source build into the dev VM's own disks."""
     commit = json.loads((run / 'build.json').read_text())['commit']
     system, home = run / 'system.img', run / 'home.img'
@@ -170,17 +277,23 @@ def finish_build(run, version, vm, site, environment):
     volumes = {'breenfs-system': str(uuid.uuid4()), 'breenfs-home': str(uuid.uuid4())}
     bare = {role: name.replace('-', '') for role, name in volumes.items()}
     converted = run / 'system.breenfs'
-    subprocess.run([ROOT / 'scripts/create-breenfs-root.sh', system, converted, bare['breenfs-system']],
+    subprocess.run([source / 'scripts/create-breenfs-root.sh', system, converted, bare['breenfs-system']],
                    check=True, env=environment)
     converted.replace(system)
     home.unlink()
-    subprocess.run([ROOT / 'tools/breenfs/target/release/breenfs-mkfs', '--uuid', bare['breenfs-home'],
-                    '--size', str(HOME_BYTES), home], check=True)
+    if upgrading:
+        mounts = (vm.run / 'boot-intent').read_text().splitlines()
+        home_id, = [line.split()[1] for line in mounts if line.endswith(' /home rw')]
+        volumes['breenfs-home'] = str(uuid.UUID(home_id))
+        home.hardlink_to(vm.run / 'home.img')
+    else:
+        subprocess.run([ROOT / 'tools/breenfs/target/release/breenfs-mkfs', '--uuid', bare['breenfs-home'],
+                        '--size', str(HOME_BYTES), home], check=True)
+        home.chmod(0o600)
     (run / 'boot-intent').write_bytes(boot_intent(volumes))
     for name in ('breenfs-system.img', 'breenfs-home.img', 'test-root.img', 'volume-guids.json'):
         (run / name).unlink()
-    for disk in (system, home):
-        disk.chmod(0o600)
+    system.chmod(0o600)
     # The disks no longer match the source build, so seal them as an imported
     # run: not evidence, and free to change between boots.
     subprocess.run([sys.executable, ROOT / 'scripts/vm-artifacts.py', 'seal', ROOT, run, ''], check=True)
@@ -188,7 +301,7 @@ def finish_build(run, version, vm, site, environment):
     # Checkouts older than this marker refuse the run instead of deleting it.
     (run / '.breenix-vm-persistent').unlink()
     (run / '.breenix-vm-keep').touch()
-    vm.write_connection(site['OPERATOR_USER'], public_key)
+    return public_key
 
 
 def ssh_answers(port):
@@ -200,18 +313,23 @@ def ssh_answers(port):
 
 
 def start(vm, display=True):
-    vm.require_built()
-    if vm.qemu() is not None:
-        raise ValueError('the dev VM is already running')
     command = [LAUNCHER, 'qemu', 'boot', '--run-dir', vm.run.resolve(), '--mode', 'desktop',
                '--memory-mib', str(MEMORY_MIB), '--ssh-port', str(vm.port)]
     if not display:
         command.append('--no-display')
-    with vm.log.open('wb') as log:
+    with vm.changing():
+        vm.require_stopped()
+        # Refuse an occupied port before joining the queue.
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(('127.0.0.1', vm.port))
+        vm.queued.touch()
         # Its own session, so it outlives the terminal that started it.
-        launcher = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
-    vm.launcher_pid.write_text(f'{launcher.pid}\n')
+        with vm.log.open('wb') as log:
+            launcher = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log,
+                                        stderr=subprocess.STDOUT, start_new_session=True,
+                                        env=dict(os.environ, BREENIX_DEVVM_QUEUE='1'))
+        vm.launcher_pid.write_text(f'{launcher.pid}\n')
     deadline = time.monotonic() + READY_SECONDS
     while not ssh_answers(vm.port):
         if launcher.poll() is not None:
@@ -221,6 +339,13 @@ def start(vm, display=True):
             raise ValueError(f'{waiting} after {READY_SECONDS} s; see {vm.log}')
         time.sleep(0.5)
     pid = vm.qemu()
+    try:
+        if pid is None or vm.guest('/bin/true', capture_output=True, timeout=15).returncode:
+            raise ValueError('SSH did not verify the dev VM with its pinned host key')
+    except (ValueError, OSError, subprocess.SubprocessError):
+        launcher.terminate()
+        launcher.wait()
+        raise
     # The display launcher resets the niceness it inherits, so set it on QEMU itself.
     os.setpriority(os.PRIO_PROCESS, pid, NICE)
     vm.qemu_pid.write_text(f'{pid}\n')
@@ -229,8 +354,26 @@ def start(vm, display=True):
 
 def stop(vm, force=False):
     vm.require_built()
+    with vm.changing():
+        stop_locked(vm, force)
+
+
+def stop_locked(vm, force):
     if vm.qemu() is None:
-        raise ValueError('the dev VM is not running')
+        if not vm.launcher_pid.exists():
+            raise ValueError('the dev VM is not running')
+        pid = int(vm.launcher_pid.read_text())
+        if pid not in vm.launchers():
+            raise ValueError('the dev VM is not running')
+        # Only one unlink wins. Once the slot holder has claimed it,
+        # never signal a supervisor that could already have a guest.
+        try:
+            vm.queued.unlink()
+        except FileNotFoundError:
+            raise ValueError('the dev VM has already left the queue') from None
+        os.kill(pid, signal.SIGTERM)
+        print('cancelled queued start')
+        return
     # Quitting QEMU is a power cut to the guest: write its files back first.
     if not force and vm.guest('/usr/bin/sync').returncode != 0:
         raise ValueError('the guest could not sync its disks, so it was left running; '
@@ -291,6 +434,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     for name in ('build', 'provision'):
         commands.add_parser(name).add_argument('--toolchain', type=Path, required=True)
+    commands.add_parser('upgrade').add_argument('--sha', required=True)
     commands.add_parser('start').add_argument('--no-display', action='store_true')
     commands.add_parser('stop').add_argument('--force', action='store_true')
     commands.add_parser('status')
@@ -300,6 +444,8 @@ def main():
     try:
         if args.command in ('build', 'provision'):
             globals()[args.command](vm, args.toolchain.resolve())
+        elif args.command == 'upgrade':
+            upgrade(vm, args.sha)
         elif args.command == 'start':
             start(vm, not args.no_display)
         elif args.command == 'stop':

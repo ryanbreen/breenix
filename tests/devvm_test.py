@@ -1,5 +1,8 @@
 """Host checks for the development VM wrapper; no VM is started."""
+import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,95 @@ class DevVmTest(unittest.TestCase):
         self.vm = devvm.DevVm(Path(temporary.name), port=2345)
         self.vm.run.mkdir()
         (self.vm.run / '.breenix-vm-keep').touch()
+        launcher = self.vm.base / 'vm-persistent.sh'
+        shutil.copyfile(Path(__file__).with_name('devvm_launcher.py'), launcher)
+        launcher.chmod(0o700)
+        self.enterContext(patch.object(devvm, 'LAUNCHER', launcher))
+
+    def test_relative_base_stays_absolute_in_connections(self):
+        vm = devvm.DevVm(os.path.relpath(self.vm.base))
+        vm.write_connection('fixture', 'ssh-ed25519 fixture')
+        self.assertEqual(vm.ssh_config, self.vm.ssh_config)
+        self.assertIn(str(self.vm.known_hosts), vm.ssh_config.read_text())
+
+    def test_only_a_dead_launchers_lock_is_reclaimed(self):
+        lock = self.vm.run / 'boot.lock'
+        lock.mkdir()
+        self.vm.launcher_pid.write_text('2147483647\n')
+        with patch.object(self.vm, 'qemu', return_value=None), \
+                patch.object(self.vm, 'processes', return_value=[]), \
+                patch.object(devvm.subprocess, 'Popen', side_effect=OSError('at launch')), \
+                self.assertRaisesRegex(OSError, 'at launch'):
+            devvm.start(self.vm)
+        self.assertFalse(lock.exists())
+
+    def test_live_queue_blocks_a_second_start_and_stop_cancels_it(self):
+        vm = self.vm
+        with subprocess.Popen([devvm.LAUNCHER, 'qemu', 'boot', '--run-dir', vm.run],
+                              stdout=subprocess.PIPE, text=True) as child:
+            try:
+                self.assertEqual(child.stdout.readline().strip(), 'queued')
+                vm.launcher_pid.write_text(f'{child.pid}\n')
+                (vm.run / 'queued').touch()
+                with self.assertRaisesRegex(ValueError, 'already'):
+                    devvm.start(vm)
+                self.assertTrue((vm.run / 'boot.lock').is_dir())
+                devvm.stop(vm)
+                self.assertEqual(child.wait(timeout=5), -signal.SIGTERM)
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+
+    def test_a_banner_is_not_a_pinned_login(self):
+        vm = self.vm
+        with patch.object(devvm, 'ssh_answers', return_value=True), \
+                patch.object(vm, 'processes', return_value=[]), \
+                patch.object(vm, 'qemu', side_effect=[None, os.getpid(), os.getpid()]), \
+                patch.object(vm, 'guest', return_value=subprocess.CompletedProcess([], 255)), \
+                patch.object(devvm.subprocess, 'Popen'), patch.object(devvm.os, 'setpriority') as priority, \
+                self.assertRaisesRegex(ValueError, 'SSH'):
+            devvm.start(vm)
+        priority.assert_not_called()
+        self.assertFalse(vm.qemu_pid.exists())
+
+    def test_build_signal_removes_private_staging(self):
+        def write_account(command, **options):
+            Path(command[-1]).write_text('private')
+
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number), tempfile.TemporaryDirectory() as directory:
+                vm = devvm.DevVm(directory)
+                with patch.dict(os.environ, TEST_SIGNAL=str(int(number))), \
+                        patch.object(devvm.vm_site, 'load_site'), \
+                        patch.object(devvm.toolchain, 'require_e2fsprogs', return_value=['debugfs']), \
+                        patch.object(devvm.toolchain, 'verify_version'), \
+                        patch.object(devvm.subprocess, 'run', side_effect=write_account):
+                    with self.assertRaises(SystemExit):
+                        devvm.build(vm, Path('unused'))
+                self.assertFalse((vm.base / 'building').exists())
+                self.assertFalse(list(vm.base.glob('building-*')))
+                self.assertFalse(list(vm.base.glob('account-*')))
+
+    def test_failed_connection_publication_restores_the_run_and_pin(self):
+        vm = self.vm
+        vm.write_connection('fixture', 'ssh-ed25519 old')
+        home = vm.run / 'home.img'
+        home.write_bytes(b'work')
+        scratch = vm.base / 'scratch'
+        staging = scratch / 'run'
+        staging.mkdir(parents=True)
+        (staging / 'home.img').hardlink_to(home)
+        (scratch / 'known_hosts').write_text('new')
+        # Missing staged config fails after the run and pin have moved.
+        with self.assertRaises(FileNotFoundError):
+            devvm.publish(vm, scratch, staging, True)
+        self.assertEqual(home.read_bytes(), b'work')
+        self.assertTrue(home.samefile(staging / 'home.img'))
+        self.assertIn('ssh-ed25519 old', vm.known_hosts.read_text())
+        vm.require_built()
 
     def test_the_generated_connection_is_loopback_and_checks_the_staged_key(self):
         self.vm.write_connection('fixture', 'ssh-ed25519 AAAAfixture root@breenix\n')

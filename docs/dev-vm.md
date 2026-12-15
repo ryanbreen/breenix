@@ -35,12 +35,39 @@ QEMU runs at nice 15.
 
 While it runs, the VM holds the Mac's one boot slot, so other Breenix boots on
 the Mac queue until `stop`. If the slot is busy, `start` waits 300 seconds,
-then reports that the VM is queued and leaves it in the queue.
+then reports that the VM is queued and leaves it in the queue. Use `stop`
+to cancel a queued start. Once the launcher claims the slot, wait for the
+guest to come up before stopping it. After a host crash, `start` reclaims an
+empty boot lock only after checking for a live launcher and QEMU.
+It checks port availability before queuing and requires a login with the
+pinned host key before reporting readiness. Relative cache paths resolve
+against the directory where the command runs.
 
 `stop` runs `sync` in the guest before it quits QEMU. If the guest cannot sync,
 it is left running; `stop --force` skips the sync and quits, which the guest
-sees as a power cut. `sync` reports no write errors, so look for a full host
-disk if files are missing after a stop.
+sees as a power cut. The guest's `sync` does not propagate write errors.
+A successful stop can therefore still lose writes if the host disk fills up.
+
+## Upgrade the system
+
+Save work outside `/home` first. An upgrade discards the old system disk,
+including installed tools and local system configuration. Use a clean
+checkout at the desired commit or supply another local commit to build in
+a temporary checkout. The same site file and staged toolchain are required.
+
+```sh
+scripts/devvm.sh stop
+scripts/devvm.sh upgrade --sha HEAD
+scripts/devvm.sh start
+scripts/devvm.sh provision --toolchain "$out/$id"
+```
+
+The upgrade prints the toolchain path for the last command. For VMs built
+before the path was recorded, keep one staged ARM64 version in `toolchain/`.
+The new run links the existing home image and keeps its mount UUID. It
+installs a fresh host key and pin with the new system. The VM stays stopped
+until you start it. If publication is interrupted by host failure, check
+`previous/` for the old run before rebuilding.
 
 ## Set it up
 
