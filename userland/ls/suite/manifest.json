@@ -90,6 +90,11 @@
       ],
       "fixture": "names",
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["-1", {"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "option-prefixes", "argv": ["--sort=vers", "--color=al", "--format=l", "missing"], "source": "gnu"},
+    {"id": "raw-entry", "argv": ["-1", "bytes"], "source": "gnu", "env": {}, "fixture": "raw-entry"},
+    {"id": "dangling-target", "argv": ["-L", "-1", "links"], "source": "gnu", "env": {}, "fixture": "dangling-target"},
+    {"id": "aligned-quotes", "argv": ["-C", "--quoting-style=shell", "-w80", "names"], "source": "gnu", "env": {}, "fixture": "aligned-quotes"}
   ]
 }

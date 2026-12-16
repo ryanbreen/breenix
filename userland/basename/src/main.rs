@@ -68,7 +68,10 @@ fn main() -> ExitCode {
             return diag.usage(
                 format!(
                     "extra operand {}",
-                    bu_quote::Style::Locale.quote(&extra.to_string_lossy())
+                    String::from_utf8(
+                        bu_quote::Style::Locale.quote_bytes(extra.as_encoded_bytes())
+                    )
+                    .expect("locale quoting escapes invalid bytes")
                 ),
                 1,
             );

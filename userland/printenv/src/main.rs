@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         Spec::new("help", None, Arg::Flag),
         Spec::new("version", None, Arg::Flag),
     ];
-    let parsed = match bu_opt::getopt_long(&options, &args) {
+    let parsed = match bu_opt::parse(&options, &args, true) {
         Ok(parsed) => parsed,
         Err(e) => return diag.usage(e, TROUBLE),
     };

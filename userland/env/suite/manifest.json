@@ -60,6 +60,7 @@
         "X=abc"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["-i", {"hex": "583d61ff62e9"}], "source": "gnu"}
   ]
 }

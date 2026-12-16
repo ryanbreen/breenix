@@ -193,3 +193,17 @@ fn homebrew_wrappers_cannot_run_host_wc() {
         assert!(!tmp.path().join("golden/count.out").exists());
     }
 }
+
+#[test]
+fn clear_uses_the_ncurses_version_probe() {
+    let tmp = tempdir().unwrap();
+    fs::write(tmp.path().join("manifest.json"),r#"{"format":1,"program":"clear","binary":"clear","cases":[{"id":"keep","source":"gnu","argv":["-x"],"env":{"TERM":"xterm-256color"}}]}"#).unwrap();
+    capture(tmp.path());
+    assert_eq!(
+        fs::read(tmp.path().join("golden/keep.out")).unwrap(),
+        b"\x1b[H\x1b[2J"
+    );
+    assert!(fs::read_to_string(tmp.path().join("golden/ORACLE"))
+        .unwrap()
+        .contains("Homebrew clear\tncurses "));
+}

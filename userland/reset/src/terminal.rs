@@ -26,7 +26,7 @@ pub fn entry(term: &str) -> Option<Entry> {
     Some(Entry {
         name,
         colors,
-        rows: if term == "linux" { 25 } else { 24 },
+        rows: 24,
         init: if term == "dumb" {
             b""
         } else {

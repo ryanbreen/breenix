@@ -1,10 +1,3 @@
-// Stage 2 removes this boundary when the command's formatter accepts bytes.
-fn legacy_text(value: std::ffi::OsString) -> String {
-    value
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
-}
-
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
@@ -38,6 +31,8 @@ const OPTIONS: &[Spec] = &[
     Spec::new("processor", Some('p'), Arg::Flag),
     Spec::new("hardware-platform", Some('i'), Arg::Flag),
     Spec::new("operating-system", Some('o'), Arg::Flag),
+    Spec::new("sysname", None, Arg::Flag),
+    Spec::new("release", None, Arg::Flag),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
 ];
@@ -49,7 +44,7 @@ pub fn run(name: &str) -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let arch = name == "arch";
-    let table = if arch { &OPTIONS[10..] } else { OPTIONS };
+    let table = if arch { &OPTIONS[12..] } else { OPTIONS };
     let parsed = match bu_opt::getopt_long(table, &args) {
         Ok(parsed) => parsed,
         Err(e) => return diag.usage(e, 1),
@@ -75,31 +70,46 @@ pub fn run(name: &str) -> ExitCode {
         return diag.usage(
             format!(
                 "extra operand {}",
-                Style::Locale.quote(&arg.to_string_lossy())
+                String::from_utf8(Style::Locale.quote_bytes(arg.as_encoded_bytes()))
+                    .expect("locale quoting escapes invalid bytes")
             ),
             1,
         );
     }
     let fields = match bu_sys::system_fields() {
-        Ok(fields) => fields.map(legacy_text),
+        Ok(fields) => fields,
         Err(e) => return diag.error(e, 1),
     };
-    let mut selected: Vec<_> = parsed.options.iter().map(|o| o.name).collect();
+    let mut selected: Vec<_> = parsed
+        .options
+        .iter()
+        .map(|o| match o.name {
+            "sysname" => "kernel-name",
+            "release" => "kernel-release",
+            n => n,
+        })
+        .collect();
     if selected.is_empty() {
         selected.push(if arch { "machine" } else { "kernel-name" });
     }
     let output = render(&fields, &selected);
-    diag.finish(bu_io::stdout(|out| writeln!(out, "{output}")), 0)
+    diag.finish(
+        bu_io::stdout(|out| {
+            out.write_all(&output)?;
+            out.write_all(b"\n")
+        }),
+        0,
+    )
 }
 
-fn render(fields: &[String; 6], selected: &[&str]) -> String {
+fn render(fields: &[std::ffi::OsString; 6], selected: &[&str]) -> Vec<u8> {
     let [kernel, node, release, version, machine, _] = fields;
     let labeled = selected.contains(&"all-labeled");
     let all = labeled || selected.contains(&"all");
     let mut result = Vec::new();
     for (option, label, value) in [
         ("kernel-name", "Kernel name", Some(kernel)),
-        ("nodename", "Nodename", Some(node)),
+        ("nodename", "Node name", Some(node)),
         ("kernel-release", "Kernel release", Some(release)),
         ("kernel-version", "Kernel version", Some(version)),
         ("machine", "Machine", Some(machine)),
@@ -112,26 +122,35 @@ fn render(fields: &[String; 6], selected: &[&str]) -> String {
         } else {
             selected.contains(&option)
         } {
-            let text = value.map_or("unknown", String::as_str);
-            result.push(if labeled {
-                format!("{label}: {text}")
-            } else {
-                text.to_owned()
-            });
+            if !result.is_empty() {
+                result.push(if labeled { b'\n' } else { b' ' });
+            }
+            if labeled {
+                let _ = write!(result, "{label}: ");
+            }
+            result.extend_from_slice(value.map_or(b"unknown".as_slice(), |s| s.as_encoded_bytes()));
         }
     }
-    result.join(if labeled { "\n" } else { " " })
+    result
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn all_preserves_version_and_skips_unknown_fields() {
-        let fields = ["K", "N", "R", "V 1", "M", "domain"].map(String::from);
-        assert_eq!(super::render(&fields, &["all"]), "K N R V 1 M K");
+        let fields = ["K", "N", "R", "V 1", "M", "domain"].map(std::ffi::OsString::from);
+        assert_eq!(super::render(&fields, &["all"]), b"K N R V 1 M K");
         assert_eq!(
             super::render(&fields, &["processor", "machine"]),
-            "M unknown"
+            b"M unknown"
         );
     }
+}
+
+#[test]
+fn labeled_node() {
+    let fields = ["K", "N", "R", "V", "M", "D"].map(Into::into);
+    assert!(render(&fields, &["all-labeled"])
+        .windows(12)
+        .any(|w| w == b"Node name: N"));
 }

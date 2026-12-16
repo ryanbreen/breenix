@@ -1,10 +1,3 @@
-// Stage 2 removes this boundary when the command's formatter accepts bytes.
-fn legacy_text(value: std::ffi::OsString) -> String {
-    value
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
-}
-
 use bu_diag::Diagnostics;
 use bu_fmt::escape;
 use bu_opt::{Arg, Spec};
@@ -58,13 +51,9 @@ impl Record {
     fn read(path: &Path, volume: bool, follow: bool) -> io::Result<Self> {
         if path == Path::new("-") {
             let fd = io::stdin();
-            return if volume {
-                bu_sys::fstatfs(fd.as_fd()).map(Self::Volume)
-            } else {
-                fs::File::from(fd.as_fd().try_clone_to_owned()?)
-                    .metadata()
-                    .map(Self::File)
-            };
+            return fs::File::from(fd.as_fd().try_clone_to_owned()?)
+                .metadata()
+                .map(Self::File);
         }
         if volume {
             bu_sys::statfs(path).map(Self::Volume)
@@ -118,7 +107,7 @@ fn kind(m: &fs::Metadata) -> &'static str {
     }
 }
 
-fn mount_name(path: &Path, link: bool) -> Option<String> {
+fn mount_name(path: &Path, link: bool) -> Option<std::ffi::OsString> {
     let physical = if link {
         path.parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -134,7 +123,6 @@ fn mount_name(path: &Path, link: bool) -> Option<String> {
         .map(|m| m.target)
         .filter(|target| physical.starts_with(target))
         .max_by_key(|target| target.len())
-        .map(legacy_text)
 }
 
 fn major(dev: u64) -> u64 {
@@ -190,13 +178,8 @@ impl<'a> Field<'a> {
             .expect("checked numeric field")
     }
     fn write_name(&self, out: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
-        use bu_bytes::ByteSlice;
         if let Some(limit) = self.precision {
-            let mut end = limit.min(bytes.len());
-            while !bytes.is_boundary(end) {
-                end -= 1;
-            }
-            bytes = &bytes[..end];
+            bytes = &bytes[..limit.min(bytes.len())];
         }
         let padding = self.width.saturating_sub(bytes.len());
         if !self.flags.contains('-') {
@@ -278,7 +261,7 @@ impl<'a> Field<'a> {
             b'f' => s.f_bfree,
             b'i' => {
                 return self.number(
-                    u64::from(s.f_fsid[0] as u32) | (u64::from(s.f_fsid[1] as u32) << 32),
+                    u64::from(s.f_fsid[1] as u32) | (u64::from(s.f_fsid[0] as u32) << 32),
                     'x',
                 )
             }
@@ -298,7 +281,7 @@ impl<'a> Field<'a> {
         self.number(value, 'u')
     }
 
-    fn file(&self, m: &fs::Metadata, code: u8, modifier: u8, zone: &Zone, path: &Path) -> String {
+    fn file(&self, m: &fs::Metadata, code: u8, modifier: u8, zone: &Zone) -> String {
         let value = match code {
             b'a' => return self.number(u64::from(m.mode() & 0o7777), 'o'),
             b'A' => return self.text(bu_sys::mode_string(m.mode())),
@@ -317,30 +300,16 @@ impl<'a> Field<'a> {
             b'f' => return self.number(m.mode().into(), 'x'),
             b'F' => return self.text(kind(m).into()),
             b'g' => m.gid().into(),
-            b'G' => {
-                return self.text(
-                    bu_sys::group_name(m.gid())
-                        .map(crate::legacy_text)
-                        .unwrap_or_else(|| "UNKNOWN".into()),
-                )
-            }
+
             b'h' => m.nlink(),
             b'i' => m.ino(),
-            b'm' => {
-                return self.text(mount_name(path, m.is_symlink()).unwrap_or_else(|| "?".into()))
-            }
+
             b'o' => m.blksize(),
             b's' => m.len(),
             b't' => return self.number(major(m.rdev()), 'x'),
             b'T' => return self.number(minor(m.rdev()), 'x'),
             b'u' => m.uid().into(),
-            b'U' => {
-                return self.text(
-                    bu_sys::owner_name(m.uid())
-                        .map(crate::legacy_text)
-                        .unwrap_or_else(|| "UNKNOWN".into()),
-                )
-            }
+
             // Breenix has no birth-time field in stat.
             b'w' => return self.text("-".into()),
             b'W' => return self.time(zone, 0, 0, false),
@@ -354,7 +323,7 @@ impl<'a> Field<'a> {
 }
 
 struct Format<'a> {
-    custom: Option<&'a str>,
+    custom: Option<&'a [u8]>,
     terse: bool,
     escapes: bool,
     zone: Zone,
@@ -365,13 +334,22 @@ impl Format<'_> {
     fn render(&self, out: &mut impl Write, path: &Path, record: &Record) -> io::Result<bool> {
         let mut input = self
             .custom
-            .unwrap_or_else(|| record.layout(self.terse))
-            .as_bytes();
+            .unwrap_or_else(|| record.layout(self.terse).as_bytes());
         let name = path.as_os_str().as_encoded_bytes();
         let mut failed = false;
         while let Some((&byte, tail)) = input.split_first() {
             input = tail;
             if self.escapes && byte == b'\\' {
+                if matches!(input.first(), Some(b'u' | b'U' | b'c'))
+                    || (input.first() == Some(&b'x')
+                        && !input.get(1).is_some_and(u8::is_ascii_hexdigit))
+                {
+                    DIAG.error(
+                        format!("warning: unrecognized escape '\\{}'", char::from(input[0])),
+                        0,
+                    );
+                    continue;
+                }
                 if !escape::one(out, &mut input, escape::Mode::Format)? {
                     break;
                 }
@@ -382,6 +360,15 @@ impl Format<'_> {
                 continue;
             }
             let field = Field::parse(&mut input)?;
+            if (input.first() == Some(&b'I'))
+                || (!field.layout.is_empty() && matches!(input.first(), None | Some(b'%')))
+            {
+                let suffix = input
+                    .first()
+                    .map_or(String::new(), |&c| char::from(c).to_string());
+                DIAG.error(format!("‘%{}{suffix}’: invalid directive", field.layout), 1);
+                return Ok(true);
+            }
             let modifier = match input {
                 [c @ (b'H' | b'L'), b'd' | b'r', ..] | [c @ b'Q', b'n', ..] => {
                     input = &input[1..];
@@ -395,6 +382,25 @@ impl Format<'_> {
             };
             input = rest;
             let value = match code {
+                b'G' | b'U' | b'm' if matches!(record, Record::File(_)) => {
+                    let Record::File(m) = record else {
+                        unreachable!()
+                    };
+                    let text = match code {
+                        b'G' => bu_sys::group_name(m.gid()),
+                        b'U' => bu_sys::owner_name(m.uid()),
+                        _ => mount_name(path, m.is_symlink()),
+                    }
+                    .unwrap_or_else(|| {
+                        if code == b'm' {
+                            "?".into()
+                        } else {
+                            "UNKNOWN".into()
+                        }
+                    });
+                    field.write_name(out, text.as_encoded_bytes())?;
+                    continue;
+                }
                 b'%' => "%".into(),
                 b'n' if modifier == 0 => {
                     field.write_name(out, name)?;
@@ -427,7 +433,7 @@ impl Format<'_> {
                 }
                 _ => match record {
                     Record::Volume(s) => field.volume(s, code),
-                    Record::File(m) => field.file(m, code, modifier, &self.zone, path),
+                    Record::File(m) => field.file(m, code, modifier, &self.zone),
                 },
             };
             out.write_all(value.as_bytes())?;
@@ -469,7 +475,7 @@ fn main() -> ExitCode {
             "file-system" => volume = true,
             "dereference" => follow = true,
             "format" | "printf" => {
-                format.custom = Some(value);
+                format.custom = option.value.map(|v| v.as_encoded_bytes());
                 format.escapes = option.name == "printf";
             }
             "terse" => format.terse = true,
@@ -494,13 +500,21 @@ fn main() -> ExitCode {
     let result = bu_io::stdout(|out| {
         for operand in parsed.operands {
             let path = Path::new(operand);
+            if volume && path == Path::new("-") {
+                DIAG.error(
+                    "using '-' to denote standard input does not work in file system mode",
+                    1,
+                );
+                failed = true;
+                continue;
+            }
             match Record::read(path, volume, follow) {
                 Ok(record) => failed |= format.render(out, path, &record)?,
                 Err(e) => {
                     let action = if volume {
                         "read file system information for"
                     } else {
-                        "statx"
+                        "stat"
                     };
                     DIAG.error(
                         format!(
@@ -517,4 +531,14 @@ fn main() -> ExitCode {
         Ok(())
     });
     DIAG.finish(result, u8::from(failed))
+}
+
+#[test]
+fn name_precision_counts_bytes() {
+    let mut out = Vec::new();
+    Field::parse(&mut b".1n".as_slice())
+        .unwrap()
+        .write_name(&mut out, "é".as_bytes())
+        .unwrap();
+    assert_eq!(out, b"\xc3");
 }

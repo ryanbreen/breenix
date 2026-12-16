@@ -33,6 +33,7 @@
       ],
       "source": "gnu",
       "fixture": "data"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"}
   ]
 }

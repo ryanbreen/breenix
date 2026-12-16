@@ -58,9 +58,17 @@ fn main() -> ExitCode {
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
             "all" => all = true,
             _ => {
-                let spec = opt.value.unwrap().to_string_lossy();
-                if !matches!(spec.as_ref(), "POSIX_V7_LP64_OFF64" | "POSIX_V8_LP64_OFF64") {
-                    return diag.error(format!("unsupported specification: {spec}"), 1);
+                let spec = opt.value.unwrap().as_encoded_bytes();
+                if !matches!(spec, b"POSIX_V7_LP64_OFF64" | b"POSIX_V8_LP64_OFF64") {
+                    let _ = io::stderr().lock().write_all(
+                        &[
+                            b"getconf: unsupported specification: ".as_slice(),
+                            spec,
+                            b"\n",
+                        ]
+                        .concat(),
+                    );
+                    return 1.into();
                 }
             }
         }
@@ -73,10 +81,15 @@ fn main() -> ExitCode {
             return diag.usage("missing variable", 2);
         };
         let Some(entry) = VARIABLES.iter().find(|(key, _)| name == *key) else {
-            return diag.error(
-                format!("Unrecognized variable \x60{}'", name.to_string_lossy()),
-                2,
+            let _ = io::stderr().lock().write_all(
+                &[
+                    b"getconf: Unrecognized variable \x60".as_slice(),
+                    name.as_encoded_bytes(),
+                    b"'\n",
+                ]
+                .concat(),
             );
+            return 2.into();
         };
         if matches!(entry.1, Query::Path(_)) != (operands.len() == 1) {
             return diag.usage("path variables require exactly one pathname", 2);
@@ -93,6 +106,20 @@ fn main() -> ExitCode {
             let value = match query.value(path) {
                 Ok(value) => value,
                 Err(e) => {
+                    if !all && matches!(query, Query::Path(_)) {
+                        let _ = io::stderr().lock().write_all(
+                            &[
+                                b"getconf: pathconf: ".as_slice(),
+                                path.as_os_str().as_encoded_bytes(),
+                                b": ",
+                                bu_diag::file_error(&e).as_bytes(),
+                                b"\n",
+                            ]
+                            .concat(),
+                        );
+                        status = 3;
+                        break;
+                    }
                     diag.error(format!("{name}: {}", bu_diag::file_error(&e)), 1);
                     status = 1;
                     if !all {

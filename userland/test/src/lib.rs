@@ -26,8 +26,10 @@ Separate every operand, operator and bracket with spaces.
 pub fn run(bracket: bool) -> ExitCode {
     let mut args = std::env::args_os();
     let path = args.next().unwrap_or_default();
-    let path = path.to_string_lossy();
-    let name = path.rsplit('/').next().unwrap_or_default();
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(if bracket { "[" } else { "test" });
     let diag = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, TROUBLE);
@@ -56,7 +58,7 @@ pub fn run(bracket: bool) -> ExitCode {
 type Condition = Result<bool, String>;
 
 fn quote(s: &[u8]) -> String {
-    Style::Locale.quote(&String::from_utf8_lossy(s))
+    String::from_utf8(Style::Locale.quote_bytes(s)).expect("locale quoting escapes invalid bytes")
 }
 
 fn mtime(file: &Metadata) -> (i64, i64) {
@@ -180,6 +182,9 @@ fn evaluate(args: &[&[u8]]) -> Condition {
         [] => return Ok(false),
         [s] => return Ok(!s.is_empty()),
         [b"!", s] => return Ok(s.is_empty()),
+        [left, op] if binary(op) && !left.starts_with(b"-") => {
+            return Err(format!("missing argument after {}", quote(op)))
+        }
         [op, s] => return unary(op, s),
         [a, op, b] if binary(op) => return pair(a, op, b),
         [b"!", rest @ ..] if args.len() <= 4 => return Ok(!evaluate(rest)?),

@@ -17,10 +17,16 @@ fn mask(spec: &str) -> Result<u64, String> {
     for item in spec.split(',').filter(|s| !s.is_empty()) {
         let name = item.to_ascii_uppercase();
         let short = name.strip_prefix("SIG").unwrap_or(&name);
+        let short = match short {
+            "IOT" => "ABRT",
+            "CLD" => "CHLD",
+            "POLL" => "IO",
+            s => s,
+        };
         let signal = (1..=SIGSYS)
             .find(|&n| &signame(n)[3..] == short)
             .or_else(|| name.parse().ok().filter(|n| (1..=64).contains(n)))
-            .ok_or_else(|| format!("'{item}': invalid signal"))?;
+            .ok_or_else(|| format!("{}: invalid signal", super::locale(item.as_ref())))?;
         bits |= sigmask(signal);
     }
     Ok(bits)

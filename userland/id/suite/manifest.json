@@ -63,6 +63,10 @@
         "root"
       ],
       "source": "manual"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"},
+    {"id": "names-without-mode", "argv": ["-n"], "source": "gnu"},
+    {"id": "unknown-account", "argv": ["no-a2-user"], "source": "gnu"},
+    {"id": "empty-option", "argv": ["--=x"], "source": "gnu"}
   ]
 }

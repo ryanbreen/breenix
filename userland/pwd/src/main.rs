@@ -20,8 +20,13 @@ const OPTIONS: &[Spec] = &[
 
 fn logical_path() -> Option<std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let path = std::env::var("PWD").ok()?;
-    if !path.starts_with('/') || path.split('/').any(|s| matches!(s, "." | "..")) {
+    let path = std::env::var_os("PWD")?;
+    if !path.as_encoded_bytes().starts_with(b"/")
+        || path
+            .as_encoded_bytes()
+            .split(|&b| b == b'/')
+            .any(|s| matches!(s, b"." | b".."))
+    {
         return None;
     }
     let named = std::fs::metadata(&path).ok()?;

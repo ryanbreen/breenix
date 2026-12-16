@@ -50,6 +50,7 @@
         "-debug"
       ],
       "source": "manual"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"}
   ]
 }

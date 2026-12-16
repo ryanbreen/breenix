@@ -1,3 +1,6 @@
 floor	Homebrew gnproc	nproc (GNU coreutils) 9.12
 bad	Homebrew gnproc	nproc (GNU coreutils) 9.12
 limit	Homebrew gnproc	nproc (GNU coreutils) 9.12
+raw-bytes	Homebrew gnproc	nproc (GNU coreutils) 9.12
+ignore-leading-space	Homebrew gnproc	nproc (GNU coreutils) 9.12
+ignore-overflow	Homebrew gnproc	nproc (GNU coreutils) 9.12

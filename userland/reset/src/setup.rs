@@ -63,23 +63,30 @@ pub fn tset() -> ExitCode {
     for operand in parsed.operands {
         if operand == "-" {
             query = true
-        } else if explicit
-            .replace(operand.to_string_lossy().into_owned())
-            .is_some()
-        {
+        } else if explicit.replace(operand.to_owned()).is_some() {
             return diag.usage("too many terminal names", 1);
         }
     }
     let mut mapped = explicit.is_some();
     let mut term = explicit
-        .or_else(|| env::var("TERM").ok())
+        .or_else(|| env::var_os("TERM"))
         .unwrap_or_else(|| "breenix".into());
     let mut keys = Vec::new();
     for o in &parsed.options {
         let Some(value) = o.value else { continue };
-        let v = value.to_string_lossy();
+        let Some(v) = value.to_str() else {
+            let _ = std::io::stderr().lock().write_all(
+                &[
+                    b"tset: invalid option value: ".as_slice(),
+                    value.as_encoded_bytes(),
+                    b"\n",
+                ]
+                .concat(),
+            );
+            return 1.into();
+        };
         if o.name == "map" {
-            let (from, to) = v.split_once(':').unwrap_or(("", &v));
+            let (from, to) = v.split_once(':').unwrap_or(("", v));
             if from.contains(['<', '>', '=', '!', '@']) || to.is_empty() {
                 return diag.error(format!("invalid mapping: {v}"), 1);
             }
@@ -88,7 +95,7 @@ pub fn tset() -> ExitCode {
                 mapped = true
             }
         } else {
-            let Some(value) = key(&v) else {
+            let Some(value) = key(v) else {
                 return diag.usage(format!("invalid control character: {v}"), 1);
             };
             let index = match o.name {
@@ -111,7 +118,18 @@ pub fn tset() -> ExitCode {
     if let Err(e) = tcgetattr(fd, &mut attrs) {
         return diag.error(format!("terminal attributes: {e}"), 1);
     }
-    let Some(entry) = entry(&term) else {
+    let Some(term) = term.to_str() else {
+        let _ = std::io::stderr().lock().write_all(
+            &[
+                b"tset: unknown terminal type ".as_slice(),
+                term.as_encoded_bytes(),
+                b"\n",
+            ]
+            .concat(),
+        );
+        return 1.into();
+    };
+    let Some(entry) = entry(term) else {
         return diag.error(format!("unknown terminal type {term}"), 1);
     };
     if query {
@@ -120,7 +138,17 @@ pub fn tset() -> ExitCode {
     if !keys.is_empty() && (has("modes") || !has("window")) {
         for (index, value, name) in keys {
             if !has("quiet") && attrs.c_cc[index] != value {
-                eprintln!("{name} set to {}", value.escape_ascii())
+                let name = match name {
+                    "erase" => "Erase",
+                    "interrupt" => "Interrupt",
+                    _ => "Kill",
+                };
+                if value < 32 {
+                    let ch = char::from(value + 64);
+                    eprintln!("{name} set to control-{ch} (^{ch}).");
+                } else {
+                    eprintln!("{name} set to {}.", value.escape_ascii());
+                }
             }
             attrs.c_cc[index] = value;
         }
@@ -158,8 +186,8 @@ pub fn tset() -> ExitCode {
     diag.finish(
         bu_io::stdout(|out| {
             if has("shell") {
-                if env::var("SHELL").is_ok_and(|s| s.ends_with("csh")) {
-                    writeln!(out, "setenv TERM {term};")?
+                if env::var_os("SHELL").is_some_and(|s| s.as_encoded_bytes().ends_with(b"csh")) {
+                    writeln!(out, "set noglob;\nsetenv TERM {term};\nunset noglob;")?
                 } else {
                     writeln!(out, "TERM={term};\nexport TERM;")?
                 }

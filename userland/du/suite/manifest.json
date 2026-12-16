@@ -70,6 +70,12 @@
         "--max-depth=-2"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "missing-files-list", "argv": ["--files0-from=nope"], "source": "gnu"},
+    {"id": "bad-threshold", "argv": ["-t", "bad"], "source": "gnu"},
+    {"id": "locale-time-style", "argv": ["--time-style=locale", "--time", "."], "source": "gnu"},
+    {"id": "raw-file", "argv": ["-b", {"hex": "61ff62e9"}], "source": "gnu", "env": {}, "fixture": "raw-file"},
+    {"id": "raw-file-list", "argv": ["-b", "--files0-from=-"], "source": "gnu", "env": {}, "fixture": "raw-file-list"}
   ]
 }

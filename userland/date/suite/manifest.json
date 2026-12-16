@@ -66,6 +66,11 @@
         "2023-02-29"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["-u", "-d", "@0", {"hex": "2b61ff62e9"}], "source": "gnu"},
+    {"id": "rfc-legacy", "argv": ["-u", "--rfc-2822", "-d", "@0"], "source": "gnu"},
+    {"id": "raw-batch", "argv": ["-f", "-", "+%s"], "source": "gnu", "env": {}},
+    {"id": "utc-legacy", "argv": ["--uct", "--rfc-822", "-d", "@0"], "source": "gnu", "env": {}},
+    {"id":"whole-second","argv":["--uct","-d","@0","+%-N"],"source":"gnu"}
   ]
 }

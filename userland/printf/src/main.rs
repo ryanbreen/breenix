@@ -43,7 +43,7 @@ fn position(input: &mut &[u8]) -> io::Result<Option<usize>> {
         return n
             .checked_sub(1)
             .map(Some)
-            .ok_or_else(|| invalid("invalid argument index"));
+            .ok_or_else(|| invalid("%0$: invalid conversion specification"));
     }
     Ok(None)
 }
@@ -71,22 +71,25 @@ impl<'a> Arguments<'a> {
         let Some(bytes) = self.get(index) else {
             return "0".into();
         };
-        let arg = String::from_utf8_lossy(bytes);
-        if arg.starts_with(['\'', '"']) {
-            let mut chars = arg[1..].chars();
-            let code = chars.next().unwrap_or('\0') as u32;
-            if !chars.as_str().is_empty() && env::var_os("POSIXLY_CORRECT").is_none() {
-                DIAG.error(
-                    format_args!(
-                        "warning: {}: character(s) following character constant have been ignored",
-                        chars.as_str()
-                    ),
-                    0,
+        let chunk = bytes.utf8_chunks().next();
+        let arg = chunk.as_ref().map_or("", |v| v.valid());
+        if bytes.len() > 1 && matches!(bytes[0], b'\'' | b'"') {
+            let first = arg[1..].chars().next();
+            let code = first.map_or(u32::from(bytes[1]), u32::from);
+            let tail = &bytes[1 + first.map_or(1, char::len_utf8)..];
+            if !tail.is_empty() && env::var_os("POSIXLY_CORRECT").is_none() {
+                let _ = io::stderr().lock().write_all(
+                    &[
+                        b"printf: warning: ".as_slice(),
+                        tail,
+                        b": character(s) following character constant have been ignored\n",
+                    ]
+                    .concat(),
                 );
             }
             return code.to_string();
         }
-        let text = arg.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let text = arg.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
         let (value, n) = if "diouxX".contains(kind) {
             integer(text, matches!(kind, 'd' | 'i'))
         } else {
@@ -96,13 +99,25 @@ impl<'a> Arguments<'a> {
             "expected a numeric value"
         } else if value.is_empty() {
             "Numerical result out of range"
-        } else if n != text.len() {
+        } else if "aAeEfFgG".contains(kind)
+            && value.parse::<f64>().is_ok_and(f64::is_infinite)
+            && value.bytes().any(|b| b.is_ascii_digit())
+        {
+            "Result too large"
+        } else if n != text.len() || arg.len() != bytes.len() {
             "value not completely converted"
         } else {
             return value;
         };
         self.failed = true;
-        DIAG.error(format_args!("{}: {reason}", Style::Locale.quote(&arg)), 1);
+        DIAG.error(
+            format_args!(
+                "{}: {reason}",
+                String::from_utf8(Style::Locale.quote_bytes(bytes))
+                    .expect("locale quoting escapes invalid bytes")
+            ),
+            1,
+        );
         if value.is_empty() {
             if !matches!(kind, 'd' | 'i') {
                 return u64::MAX.to_string();
@@ -165,10 +180,15 @@ impl<'a> Arguments<'a> {
         let bad = || {
             invalid(format!(
                 "%{}: invalid conversion specification",
-                String::from_utf8_lossy(&original[..original.len() - input.len()])
+                std::str::from_utf8(&original[..original.len() - input.len()])
+                    .map(str::to_owned)
+                    .unwrap_or_else(|_| original[..original.len() - input.len()]
+                        .escape_ascii()
+                        .to_string())
             ))
         };
-        if flags.contains('#') && !"oxXaAeEfFgG".contains(kind)
+        if flags.contains('\'') && !"diufFgG".contains(kind)
+            || flags.contains('#') && !"oxXaAeEfFgG".contains(kind)
             || flags.contains('0') && "cs".contains(kind)
             || precision.is_some() && kind == 'c'
         {
@@ -176,15 +196,13 @@ impl<'a> Arguments<'a> {
         }
         match kind {
             'b' | 'q' if flags.is_empty() && width == 0 && precision.is_none() => {
-                let value = self.get(index).unwrap_or_default();
+                let Some(value) = self.get(index) else {
+                    return Ok(true);
+                };
                 if kind == 'b' {
                     return escape::expand(out, value, Mode::Argument);
                 }
-                out.write_all(
-                    Style::ShellEscape
-                        .quote(&String::from_utf8_lossy(value))
-                        .as_bytes(),
-                )?;
+                out.write_all(&Style::ShellEscape.quote_bytes(value))?;
             }
             'c' | 's' => {
                 let value = self.get(index).unwrap_or_default();
@@ -310,7 +328,8 @@ fn render(out: &mut impl Write, format: &[u8], mut values: &[OsString]) -> io::R
             return Ok(failed);
         }
         if args.used == 0 {
-            let first = Style::Locale.quote(&values[0].to_string_lossy());
+            let first = String::from_utf8(Style::Locale.quote_bytes(values[0].as_bytes()))
+                .expect("locale quoting escapes invalid bytes");
             DIAG.error(
                 format_args!("warning: ignoring excess arguments, starting with {first}"),
                 0,

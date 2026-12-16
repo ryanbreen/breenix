@@ -47,9 +47,16 @@ pub fn words(input: &OsStr) -> Result<Vec<OsString>, String> {
                 None => return Err("invalid backslash at end of string in -S".into()),
             },
             b'$' if quote != Some(b'\'') => {
+                let start = input.len() - chars.len() - 1;
+                let invalid = || {
+                    format!(
+                        "only ${{VARNAME}} expansion is supported, error at: {}",
+                        input.as_bytes()[start..].escape_ascii()
+                    )
+                };
                 let mut name = String::new();
                 if chars.next() != Some(b'{') {
-                    return Err("only ${VARNAME} expansion is supported".into());
+                    return Err(invalid());
                 }
                 loop {
                     match chars.next() {
@@ -61,7 +68,7 @@ pub fn words(input: &OsStr) -> Result<Vec<OsString>, String> {
                         {
                             name.push(char::from(c))
                         }
-                        _ => return Err("only ${VARNAME} expansion is supported".into()),
+                        _ => return Err(invalid()),
                     }
                 }
                 if let Some(value) = env::var_os(name) {

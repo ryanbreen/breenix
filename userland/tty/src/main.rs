@@ -40,7 +40,8 @@ fn main() -> ExitCode {
         return diag.usage(
             format!(
                 "extra operand {}",
-                Style::Locale.quote(&arg.to_string_lossy())
+                String::from_utf8(Style::Locale.quote_bytes(arg.as_encoded_bytes()))
+                    .expect("locale quoting escapes invalid bytes")
             ),
             2,
         );

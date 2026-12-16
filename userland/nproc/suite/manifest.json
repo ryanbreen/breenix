@@ -26,6 +26,9 @@
         "OMP_NUM_THREADS": "3",
         "OMP_THREAD_LIMIT": "3"
       }
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"},
+    {"id": "ignore-leading-space", "argv": ["--ignore= 999999"], "source": "gnu"},
+    {"id": "ignore-overflow", "argv": ["--ignore=99999999999999999999999"], "source": "gnu"}
   ]
 }

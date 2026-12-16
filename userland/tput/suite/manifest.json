@@ -13,6 +13,13 @@
     {"id":"unknown","argv":["-T","no-such-terminal","bold"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
     {"id":"init","argv":["init"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
     {"id":"reset","argv":["reset"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
-    {"id":"database","argv":["-T","sample","longname","cols","lines","clear"],"env":{"TERMINFO":"."},"source":"gnu","fixture":"sample"}
+    {"id":"database","argv":["-T","sample","longname","cols","lines","clear"],"env":{"TERMINFO":"."},"source":"gnu","fixture":"sample"},
+    {"id": "raw-bytes", "argv": ["-T", "xterm", "-S"], "source": "gnu"},
+    {"id": "absent-colors", "argv": ["-T", "vt100", "colors"], "source": "gnu"},
+    {"id": "missing-column", "argv": ["-T", "xterm", "cup", "5"], "source": "gnu"},
+    {"id": "radix-parameters", "argv": ["-T", "xterm", "cup", "0x5", "010"], "source": "gnu"},
+    {"id": "vt-clear", "argv": ["-T", "vt100", "clear"], "source": "gnu"},
+    {"id": "raw-capability", "argv": ["-T", "xterm", {"hex": "61ff62e9"}], "source": "gnu", "env": {}},
+    {"id": "screen-attributes", "argv": ["-T", "screen", "sgr0"], "source": "gnu", "env": {}}
   ]
 }

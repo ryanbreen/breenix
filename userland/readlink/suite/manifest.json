@@ -38,6 +38,8 @@
       ],
       "source": "gnu",
       "fixture": "sample"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "native-name", "argv": ["link"], "source": "gnu", "env": {}, "fixture": "native-name"}
   ]
 }

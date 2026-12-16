@@ -53,6 +53,14 @@
       "id": "procfs",
       "argv": ["-fc", "%T %t %l %s %S %b %c", "/proc"],
       "source": "manual"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "invalid-directive", "argv": ["-c", "%I", "."], "source": "gnu"},
+    {"id": "padded-percent", "argv": ["-c", "%5%", "."], "source": "gnu"},
+    {"id": "incomplete-directive", "argv": ["-c", "%5", "."], "source": "gnu"},
+    {"id": "unknown-escapes", "argv": ["--printf", "\\u0041\\xg", "."], "source": "gnu"},
+    {"id": "raw-file", "argv": ["-c", "%n", {"hex": "61ff62e9"}], "source": "gnu", "env": {}, "fixture": "raw-file"},
+    {"id": "byte-precision", "argv": ["-c", "%.1n", "é"], "source": "gnu", "env": {}, "fixture": "byte-precision"},
+    {"id": "volume-stdin", "argv": ["-f", "-"], "source": "gnu", "env": {}, "fixture": "volume-stdin"}
   ]
 }

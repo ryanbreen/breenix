@@ -29,6 +29,7 @@
         "-X"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["--bad", {"hex": "61ff62e9"}], "source": "gnu"}
   ]
 }

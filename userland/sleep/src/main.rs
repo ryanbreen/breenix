@@ -63,7 +63,8 @@ fn main() -> ExitCode {
             diag.error(
                 format!(
                     "invalid time interval {}",
-                    bu_quote::Style::Locale.quote(&word.to_string_lossy())
+                    String::from_utf8(bu_quote::Style::Locale.quote_bytes(word.as_encoded_bytes()))
+                        .expect("locale quoting escapes invalid bytes")
                 ),
                 1,
             );
