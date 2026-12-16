@@ -8,12 +8,12 @@ use core::{
 
 // Core task/thread modules - shared across architectures
 pub mod accounting;
-pub mod usage;
 pub mod completion;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod cpu_progress;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod dispatch_strand_census;
+pub mod usage;
 #[cfg(target_arch = "x86_64")]
 pub fn report_dispatch_strand_census_heartbeat() {
     dispatch_strand_census::report_heartbeat_if_due();

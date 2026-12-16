@@ -112,9 +112,9 @@ impl Tasks {
     }
 }
 
-static LOAD: spin::Mutex<[u64; 3]> = spin::Mutex::new([0; 3]);
+static LOAD: crate::sync::IrqSpinLock<[u64; 3]> = crate::sync::IrqSpinLock::new([0; 3]);
 pub fn loads() -> [u64; 3] {
-    crate::arch_without_interrupts(|| *LOAD.lock())
+    *LOAD.lock()
 }
 /// The reclamation thread keeps the five-second phase across late passes.
 /// Sample the run queues outside the load lock.
@@ -131,7 +131,7 @@ pub fn sample(next: &mut u64) {
         values = decay(values, active);
         *next += 5;
     }
-    crate::arch_without_interrupts(|| *LOAD.lock() = values);
+    *LOAD.lock() = values;
 }
 
 /// A schedule decision that keeps the same thread is not a switch.

@@ -27,7 +27,6 @@ class Sampling(unittest.TestCase):
         accounting = (ROOT / "task/accounting.rs").read_text()
         run_probe("""
 mod time { pub fn get_monotonic_time_ns() -> (u64,) { (3600,) } }
-fn arch_without_interrupts(f: impl FnOnce()) { f() }
 mod scheduler {
     pub struct Tasks { pub running: u64, pub blocked: u64 }
     pub fn task_counts() -> Tasks {
