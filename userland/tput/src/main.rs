@@ -29,6 +29,32 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", Some('V'), Arg::Flag),
     Spec::new("help", None, Arg::Flag),
 ];
+// Consume terminfo delay markers on the console without emitting pad bytes.
+fn emit(out: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
+    while let Some(start) = bytes.windows(2).position(|pair| pair == b"$<") {
+        out.write_all(&bytes[..start])?;
+        bytes = &bytes[start + 2..];
+        let mut n = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+        if bytes.get(n) == Some(&b'.') && bytes.get(n + 1).is_some_and(u8::is_ascii_digit) {
+            n += 2;
+        }
+        if n > 0 {
+            if bytes.get(n) == Some(&b'*') {
+                n += 1;
+            }
+            if bytes.get(n) == Some(&b'/') {
+                n += 1;
+            }
+            if bytes.get(n) == Some(&b'>') {
+                bytes = &bytes[n + 1..];
+                continue;
+            }
+        }
+        out.write_all(b"$<")?;
+    }
+    out.write_all(bytes)
+}
+
 struct Terminal {
     db: Option<Database>,
     native: Option<reset::Entry>,
@@ -107,7 +133,7 @@ impl Terminal {
                         eprintln!("tput: {message}");
                         return Ok(status);
                     }
-                    out.write_all(bytes.unwrap_or(reset::RIS))?;
+                    emit(out, bytes.unwrap_or(reset::RIS))?;
                 }
                 "am" => {
                     if self.dumb {
@@ -184,14 +210,14 @@ impl Terminal {
                         default
                     };
                     if count == 0 {
-                        out.write_all(template)?;
+                        emit(out, template)?;
                         if code == "clear" && !self.keep {
                             if let Some(e3) = self.db.as_ref().and_then(Database::scrollback) {
-                                out.write_all(e3)?;
+                                emit(out, e3)?;
                             }
                         }
                     } else if let Some(bytes) = expand::expand(template, args) {
-                        out.write_all(&bytes)?
+                        emit(out, &bytes)?
                     } else {
                         eprintln!("tput: cannot expand '{code}'");
                         return Ok(4);

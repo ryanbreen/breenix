@@ -71,5 +71,12 @@ def scrollback():
     assert compiled(source, "-x", "clear") == b"CLS"
 
 
+def padding():
+    source = (r"bold=\E[1m$<2>, clear=\E[H\E[J$<50>, cup=\E[%i%p1%d;%p2%dH$<5>, "
+              r"E3=H$<1.5*/>I$<literal>")
+    assert compiled(source, "bold", "clear", "cup", "5", "10") == (
+        b"\x1b[1m\x1b[H\x1b[JHI$<literal>\x1b[6;11H")
+
+
 if __name__ == "__main__":
     globals()[sys.argv[1]]()

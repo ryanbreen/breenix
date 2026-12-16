@@ -44,7 +44,8 @@ fn apply(fd: Fd, reset: bool) -> Result<(), String> {
 pub fn restore() -> Result<(), String> {
     let mut tty = controlling_terminal().map_err(|error| format!("/dev/tty: {error}"))?;
     apply(Fd::from_raw(tty.as_raw_fd() as u64), true)?;
-    tty.write_all(RIS).map_err(|error| format!("write: {error}"))
+    tty.write_all(RIS)
+        .map_err(|error| format!("write: {error}"))
 }
 
 fn terminal_error(e: std::io::Error) -> (u8, String) {
