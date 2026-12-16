@@ -26,52 +26,17 @@ pub fn read(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool, op
     }
     let count = count.min(MAX_CANON as u64) as usize;
     let input_epoch = pair.ldisc.lock().input_epoch();
-    let mut configuration = None;
-    let mut seen = 0;
-    let mut deadline = IpcDeadline::Never;
-    let mut expired = false;
+    let mut read = super::line_discipline::ReadState::default();
     loop {
         if let Err(e) = jobctl::check(&terminal, JobOp::Read) {
             return SyscallResult::Err(e as u64);
         }
         let mut ldisc = pair.ldisc.lock();
         if pair.master_closed() || pair.revoked_since(opened) { return SyscallResult::Ok(0); }
-        let attrs = ldisc.termios();
-        let canonical = attrs.is_canonical();
-        let minimum = usize::from(attrs.vmin()).min(count);
-        let timeout = u64::from(attrs.vtime()) * 100_000_000;
-        let current = (canonical, minimum, timeout);
-        if configuration != Some(current) {
-            configuration = Some(current);
-            seen = 0;
-            expired = false;
-            deadline = if !canonical && minimum == 0 && timeout != 0 {
-                IpcDeadline::Monotonic(now_ns().saturating_add(timeout))
-            } else {
-                IpcDeadline::Never
-            };
-        }
         let available = ldisc.bytes_available();
-        if !canonical && minimum > 0 && timeout > 0 {
-            if available == 0 {
-                // A flush or another reader can remove the first byte while
-                // waiting. An inter-byte timeout must never return zero bytes.
-                deadline = IpcDeadline::Never;
-                expired = false;
-            } else if available > seen {
-                deadline = IpcDeadline::Monotonic(now_ns().saturating_add(timeout));
-            }
-        }
-        seen = available;
-        let hungup = pair.master_closed();
-        let ready = if canonical {
-            ldisc.has_data()
-        } else {
-            available >= minimum && (minimum > 0 || timeout == 0)
-                || (minimum == 0 && available > 0)
-                || expired
-        };
-        if ready || hungup || (nonblocking && available > 0) {
+        if read.ready(ldisc.termios(), count, available, ldisc.has_data(), now_ns())
+            || (nonblocking && available > 0)
+        {
             let (taken, result) = ldisc.read_user(buf_ptr, count);
             drop(ldisc);
             // Taken bytes made room even when their copy faulted.
@@ -90,11 +55,11 @@ pub fn read(pair: &Arc<PtyPair>, buf_ptr: u64, count: u64, nonblocking: bool, op
         // Capture the sequence under ldisc, release it, then register under
         // the waitqueue lock. An intervening input/settings change prevents
         // sleep; producers release their object lock before waking this queue.
+        let deadline = read.deadline.map_or(IpcDeadline::Never, IpcDeadline::Monotonic);
         match wait_on(&pair.slave_readers, &deadline, || {
             !pair.master_closed() && !pair.revoked_since(opened) && input_epoch.load(Ordering::Acquire) == observed
         }) {
-            WaitEnd::Woken => {}
-            WaitEnd::TimedOut => expired = true,
+            WaitEnd::Woken | WaitEnd::TimedOut => {}
             WaitEnd::Interrupted(e) => return SyscallResult::Err(e),
         }
     }

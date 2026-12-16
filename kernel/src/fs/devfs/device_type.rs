@@ -32,11 +32,11 @@ pub enum DeviceType {
     Ptmx,
     /// /dev/tty0 - the foreground virtual terminal at each operation
     Tty0,
-    /// /dev/tty1 .. /dev/tty6 - a virtual terminal (1-based)
+    /// /dev/tty1 .. /dev/tty8 - a virtual terminal (1-based)
     Vt(u8),
-    /// /dev/vcs, /dev/vcs1 .. 6 - a terminal's screen text (0: the foreground)
+    /// /dev/vcs, /dev/vcs1 .. 8 - a terminal's screen text (0: the foreground)
     Vcs(u8),
-    /// /dev/vcsa, /dev/vcsa1 .. 6 - the screen with attributes (0: the foreground)
+    /// /dev/vcsa, /dev/vcsa1 .. 8 - the screen with attributes (0: the foreground)
     Vcsa(u8),
 }
 

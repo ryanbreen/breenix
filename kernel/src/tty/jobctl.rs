@@ -2,7 +2,7 @@
 //! in a background group meets when it uses its controlling terminal
 //! (POSIX.1-2024 11.1.4, "Terminal Access Control"; tcgetpgrp, tcsetpgrp).
 //!
-//! The access rules are Linux's `__tty_check_change`: they apply only to the
+//! The termios(3) TOSTOP and ioctl_tty(2) group checks apply only to the
 //! caller's own controlling terminal, and only while the terminal has a
 //! foreground group other than the caller's.
 //!
@@ -46,13 +46,9 @@ pub enum JobOp {
 /// Called with no locks held: for reads (again on each retry, so a sleeping
 /// reader moved to the background is caught), writes, flushes, flow control
 /// and breaks on the slave side of a PTY, and for attribute changes and
-/// tcsetpgrp on either side, which Linux checks against the slave behind a
-/// master (`real_tty`). The virtual terminals keep the console's own
-/// foreground handling in this effort, and are allowed here.
+/// tcsetpgrp on either side. Breenix checks the slave behind a
+/// master. VT foreground group assignment is handled by its own ioctl.
 pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
-    if let TtyRef::Vt(_) = t {
-        return Ok(());
-    }
     let sig = match op {
         JobOp::Read => SIGTTIN,
         JobOp::Write if t.termios().c_lflag & TOSTOP == 0 => return Ok(()),
@@ -85,7 +81,7 @@ pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
 }
 
 /// Whether the calling thread's row blocks `sig` or its process ignores it
-/// explicitly (Linux `is_ignored`).
+/// explicitly (termios(3), TOSTOP and the access table above).
 fn blocks_or_ignores(me: &Process, sig: u32) -> bool {
     me.signals.is_blocked(sig) || me.signals.get_handler(sig).is_ignore()
 }
@@ -127,9 +123,9 @@ fn take_pgrp(arg: u64) -> Result<i32, i32> {
     crate::syscall::userptr::copy_from_user(arg as *const i32).map_err(|e| e as i32)
 }
 
-/// tcgetpgrp: the foreground group, or 0 when there is none. On the slave
-/// side the terminal must be the caller's controlling terminal (ENOTTY); the
-/// master side may ask of any terminal it holds (Linux `tiocgpgrp`).
+/// tcgetpgrp returns the foreground group, or 0 if unset. On the slave
+/// side the terminal must be the caller's controlling terminal (ENOTTY).
+/// Breenix also permits the master to query its slave (ioctl_tty(2), TIOCGPGRP).
 fn get_pgrp(t: &TtyRef, side: Side, arg: u64) -> Result<i32, i32> {
     if side == Side::Slave && !is_callers_ctty(t) {
         return Err(ENOTTY);
@@ -137,7 +133,7 @@ fn get_pgrp(t: &TtyRef, side: Side, arg: u64) -> Result<i32, i32> {
     put_pgrp(arg, t.fg_pgrp())
 }
 
-/// tcsetpgrp (Linux `tiocspgrp`), through either side of a PTY:
+/// tcsetpgrp (ioctl_tty(2), TIOCSPGRP), through either side of a PTY:
 /// - a caller in a background group meets `check(Change)`, where an orphaned
 ///   group's EIO is reported as ENOTTY;
 /// - a negative group is EINVAL;
@@ -162,9 +158,8 @@ fn set_pgrp(t: &TtyRef, pair: &PtyPair, arg: u64) -> Result<i32, i32> {
     if me.ctty != Some(id) || t.session() != Some(me.sid) {
         return Err(ENOTTY);
     }
-    // The group's session: a member's, or, when no process has it as its
-    // group, the session of the process with that ID (Linux
-    // `session_of_pgrp`). A zombie counts until it is reaped.
+    // ioctl_tty(2), TIOCSPGRP. Breenix resolves the session through
+    // a member, then a matching PID. Unreaped zombies still count.
     let session = pm
         .iter_processes()
         .find(|(_, p)| p.pgid == pgrp)

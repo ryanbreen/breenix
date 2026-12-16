@@ -14,7 +14,7 @@ use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use alloc::sync::Arc;
 
 // =============================================================================
-// ioctl Request Codes (matching Linux/libbreenix values)
+// Terminal request codes (Debian buster ioctl_list(2), console contract 4.1)
 // =============================================================================
 
 /// Breenix console source window: begin (0), authentication refused (1), accepted (2).
@@ -378,8 +378,8 @@ fn pty_termios_ioctl(
                     let attrs = pair.termios_snapshot();
                     let c = attrs.c_cc[if arg == 2 { super::termios::VSTOP } else { super::termios::VSTART }];
                     if c != 0 {
-                        // Linux tty_send_xchar returns success even when its
-                        // driver cannot enqueue this priority byte.
+                        // TCXONC requests STOP or START (ioctl_tty(2), termios(3)).
+                        // The bounded priority queue is best effort on Breenix.
                         if side == Side::Master { pair.send_flow_char_to_slave(c); }
                         else { pair.send_flow_char_to_master(c); }
                     }
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn test_ioctl_request_codes_match_linux() {
-        // These values must match Linux/libbreenix to ensure compatibility
+        // Check the ioctl_list(2) request numbers shared with libbreenix.
         assert_eq!(TCGETS, 0x5401);
         assert_eq!(TCSETS, 0x5402);
         assert_eq!(TCSETSW, 0x5403);

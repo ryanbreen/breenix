@@ -407,6 +407,11 @@ pub fn try_print(args: fmt::Arguments) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
+/// Contract 1.2. Use the owned line path without tty1's transmit queue.
+pub(crate) fn write_redirected(bytes: &[u8]) {
+    crate::serial_line::Line::for_writer(Writer::Tty).bytes(bytes);
+}
+
 /// Fatal-path fragments bypass the terminal queue and deferred notices.
 pub(crate) fn write_terminal_emergency(bytes: &[u8]) {
     crate::serial_line::Line::for_writer(Writer::Tty).bytes(bytes);
