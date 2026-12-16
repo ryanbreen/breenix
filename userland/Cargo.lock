@@ -1280,6 +1280,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "resize"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "rev"
 version = "0.1.0"
 dependencies = [
@@ -1307,6 +1316,27 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "script"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
+]
+
+[[package]]
+name = "scriptreplay"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
  "bu-sys",
 ]
 

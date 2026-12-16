@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "scriptreplay",
+  "binary": "scriptreplay",
+  "cases": [
+    {"id":"classic","argv":["-t","times","-s","log","-d","100","-m","0.01"],"source":"gnu","fixture":"session"},
+    {"id":"positional","argv":["times","log","100"],"source":"gnu","fixture":"session"},
+    {"id":"both","argv":["-T","multi","-B","io"],"source":"gnu","fixture":"session"},
+    {"id":"input","argv":["-t","multi","-B","io","-x","in"],"source":"gnu","fixture":"session"},
+    {"id":"output","argv":["-t","multi","-B","io","-x","out","-c","always"],"source":"gnu","fixture":"session"},
+    {"id":"info","argv":["--summary","multi"],"source":"gnu","fixture":"session"},
+    {"id":"signal","argv":["-t","multi","-B","io","-x","signal"],"source":"gnu","fixture":"session"},
+    {"id":"badcr","argv":["-c","bogus"],"source":"gnu"},
+    {"id":"missing","argv":["-t","absent"],"source":"gnu"}
+  ]
+}

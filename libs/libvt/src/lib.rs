@@ -953,7 +953,9 @@ impl TermEmu {
                 _ => {}
             },
             b'c' if p0 == 0 => self.replies.extend(b"\x1b[?1;2c"),
-            // XTerm Control Sequences, XTWINOPS, report text area in characters.
+            // XTerm Control Sequences, XTWINOPS 14 and 18. The cell grid
+            // uses the PTY convention (TIOCGWINSZ) of 0x0 for unknown pixels.
+            b't' if p0 == 14 && nparams == 1 => self.replies.extend(b"\x1b[4;0;0t"),
             b't' if p0 == 18 => self.replies.extend(format!("\x1b[8;{};{}t", self.rows, self.cols).bytes()),
             b'm' => {
                 let mut i = 0;
