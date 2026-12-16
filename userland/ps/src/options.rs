@@ -344,7 +344,8 @@ impl Options {
                     (false, b'g') => {} // ps(1) obsolete, meaningful only with SunOS personality
                     (false, b'L') => opt.list_fields = true,
                     (false, b'l') => {
-                        format = Some("f,uid,pid,ppid,pri,ni,vsz,rss,wchan,stat,tty,bsdtime,args")
+                        format =
+                            Some("f,uid,pid,ppid,priority,ni,vsz,rss,wchan,stat,tty,bsdtime,args")
                     }
                     (false, b's') => {
                         format =
@@ -523,6 +524,13 @@ impl Options {
                 }
             }
             opt.columns = Column::list(fields.join(",").as_bytes())?;
+            // System V long format offsets the raw priority. Keep -c and
+            // explicit -o pri on the inverse scale.
+            if long && !scheduler {
+                if let Some(pri) = opt.columns.iter_mut().find(|c| c.key == "pri") {
+                    pri.key = "sysv_pri".into();
+                }
+            }
         }
         // Keep the fixed fields and the last heading visible on narrow terminals.
         let required = opt.columns.iter().map(|c| c.width + 1).sum::<usize>();

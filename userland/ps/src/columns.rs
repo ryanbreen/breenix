@@ -271,6 +271,7 @@ impl Column {
             "rtprio" => return stat(40).filter(|n| *n != 0),
             "pri" => return Some(39 - stat(18)?), // ps(1) high first, inverse of 0..39 in proc_pid_stat(5)
             "priority" => return stat(18),
+            "sysv_pri" => return Some(60 + stat(18)?),
             "min_flt" | "maj_flt" => {
                 let n = if self.key == "min_flt" { 10 } else { 12 };
                 return Some(stat(n)? + if r.cumulative { stat(n + 1)? } else { 0 });
@@ -361,6 +362,8 @@ impl Column {
                     | "ni"
                     | "nice"
                     | "pri"
+                    | "priority"
+                    | "sysv_pri"
                     | "class"
                     | "cls"
                     | "policy"

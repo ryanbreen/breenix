@@ -97,6 +97,32 @@ fn snapshot() {
             "{layout}"
         );
     }
+    fs::write(
+        proc.process(4).join("stat"),
+        "4 (peer) S 2 1 1 0 -1 0 0 0 0 0 90 0 0 0 30 10 1 0 100 10240 2",
+    )
+    .unwrap();
+    for (layout, expected) in [
+        ("-l", "90"),
+        ("-ly", "90"),
+        ("-lf", "90"),
+        ("l", "30"),
+        ("-lc", "9"),
+    ] {
+        let listing = run(&[layout, "-p4", "--delimiter=|"]);
+        let mut lines = listing.split(|&b| b == b'\n');
+        let pri = lines
+            .next()
+            .unwrap()
+            .split(|&b| b == b'|')
+            .position(|h| h == b"PRI")
+            .unwrap();
+        assert_eq!(
+            lines.next().unwrap().split(|&b| b == b'|').nth(pri),
+            Some(expected.as_bytes()),
+            "{layout}"
+        );
+    }
     for flags in ["aux", "ax", "axu", "au"] {
         assert_eq!(run(&[&format!("-{flags}")]), run(&[flags]));
     }
