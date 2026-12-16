@@ -106,7 +106,7 @@ impl Diff<'_> {
             color,
         };
         match format {
-            Format::SideBySide(width) => self.side(&mut out, width, false, false),
+            Format::SideBySide(width) => self.side(&mut out, width, false, false, false),
             Format::Ed => self.ed(&mut out.buf)?,
             Format::ForwardEd => {
                 for c in self.changes.iter().filter(|c| !c.ignored) {
@@ -243,11 +243,37 @@ impl Diff<'_> {
             buf: Vec::new(),
             color,
         };
-        self.side(&mut out, width, left, suppress);
+        self.side(&mut out, width, left, suppress, false);
         out.buf
     }
-    fn side(&self, out: &mut Output, width: usize, left_only: bool, suppress: bool) {
-        let right = (width.saturating_add(11) / 16) * 8;
+    /// Space-aligned columns need no tab-stop rounding at the gutter.
+    pub fn expanded_columns(
+        &self,
+        width: usize,
+        left: bool,
+        suppress: bool,
+        color: bool,
+    ) -> Vec<u8> {
+        let mut out = Output {
+            buf: Vec::new(),
+            color,
+        };
+        self.side(&mut out, width, left, suppress, true);
+        out.buf
+    }
+    fn side(
+        &self,
+        out: &mut Output,
+        width: usize,
+        left_only: bool,
+        suppress: bool,
+        expanded: bool,
+    ) {
+        let right = if expanded {
+            width.saturating_add(3) / 2
+        } else {
+            (width.saturating_add(11) / 16) * 8
+        };
         let half = width.saturating_sub(right).min(right.saturating_sub(3));
         let gutter = if half == 0 { 0 } else { (half + right - 1) / 2 };
         let mut row = |left: Option<&[u8]>, right_line: Option<&[u8]>, mark: u8| {

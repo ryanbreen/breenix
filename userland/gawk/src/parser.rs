@@ -59,10 +59,10 @@ pub enum Stmt {
 type Parsed<T> = Result<T, String>;
 
 pub fn unescape(s: &[u8], bytes: bool) -> Vec<u8> {
-    escapes(s, false, bytes)
+    escapes(s, false, bytes, None)
 }
 
-fn escapes(s: &[u8], ere: bool, bytes: bool) -> Vec<u8> {
+fn escapes(s: &[u8], ere: bool, bytes: bool, location: Option<(&[u8], usize)>) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     let mut chars = s.iter().copied().peekable();
     while let Some(c) = chars.next() {
@@ -102,7 +102,12 @@ fn escapes(s: &[u8], ere: bool, bytes: bool) -> Vec<u8> {
                             out.push(u8::try_from(v).unwrap_or(b'?'));
                             continue;
                         }
-                        let c = char::from_u32(v).unwrap_or('?');
+                        let c = char::from_u32(v).unwrap_or_else(|| {
+                            if let Some((program,line))=location {
+                                eprintln!("{}: cmd. line:{line}: warning: invalid \x60\\u' escape sequence",program.diagnostic());
+                            }
+                            '?'
+                        });
                         out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
                         continue;
                     }
@@ -127,7 +132,7 @@ fn escapes(s: &[u8], ere: bool, bytes: bool) -> Vec<u8> {
 // single collating elements so even ']' and '-' retain literal meaning.
 pub(super) fn regex_pattern(s: &[u8], bytes: bool) -> Vec<u8> {
     // Both computed patterns and slash literals get one ERE escape pass.
-    let s = escapes(s, true, bytes);
+    let s = escapes(s, true, bytes, None);
     let mut out = ByteString::default();
     let mut chars = s.units().peekable();
     let mut class = false;
@@ -212,6 +217,7 @@ fn number_len(s: &str) -> usize {
 #[derive(Clone, Copy)]
 struct Parser<'a> {
     lines_at: &'a [usize],
+    program_name: &'a [u8],
     source_len: usize,
     traditional: bool,
     posix: bool,
@@ -220,6 +226,7 @@ struct Parser<'a> {
     tok: &'a str,
     space: bool,
     depth: usize,
+    action: &'static str,
 }
 
 impl<'a> Parser<'a> {
@@ -299,7 +306,15 @@ impl<'a> Parser<'a> {
                 return Ok(if ere {
                     raw(&body[..i])
                 } else {
-                    unescape(&raw(&body[..i]), self.bytes)
+                    let line = self
+                        .lines_at
+                        .partition_point(|&start| start <= self.source_len - body.len());
+                    escapes(
+                        &raw(&body[..i]),
+                        false,
+                        self.bytes,
+                        Some((self.program_name, line)),
+                    )
                 });
             }
         }
@@ -374,7 +389,7 @@ impl<'a> Parser<'a> {
             None
         };
         let redir = if pipe.is_none() && self.eat("<") {
-            Some(("<".into(), Box::new(self.expression(9, false)?)))
+            Some(("<".into(), Box::new(self.expression(10, false)?)))
         } else {
             pipe
         };
@@ -492,6 +507,9 @@ impl<'a> Parser<'a> {
     fn expression(&mut self, min: u8, printing: bool) -> Parsed<Expr> {
         self.enter()?;
         let mut left = self.atom(printing)?;
+        // Left-associative chains create nested evaluation and drop frames
+        // without recursively calling the parser.
+        let mut chain = 0;
         loop {
             let op = self.tok;
             if printing && redirect(op) {
@@ -522,6 +540,10 @@ impl<'a> Parser<'a> {
             }
             if (self.traditional && op == "|&") || (self.posix && matches!(op, "**" | "**=")) {
                 return Err("syntax error".into());
+            }
+            chain += 1;
+            if chain > 1024 {
+                return Err("expression too long".into());
             }
             if power != 9 {
                 self.pop();
@@ -628,16 +650,32 @@ impl<'a> Parser<'a> {
     fn single(&mut self) -> Parsed<Stmt> {
         match self.tok {
             "if" => {
-                self.pop();
-                let test = self.condition()?;
-                let yes = self.statement()?;
-                self.lines();
-                let no = if self.eat("else") {
-                    self.statement()?
-                } else {
-                    Vec::new()
+                let mut arms = Vec::new();
+                let mut no = loop {
+                    self.pop();
+                    let test = self.condition()?;
+                    let yes = self.statement()?;
+                    arms.push((test, yes));
+                    self.lines();
+                    if !self.eat("else") {
+                        break Vec::new();
+                    }
+                    self.lines();
+                    if self.tok != "if" {
+                        break self.statement()?;
+                    }
+                    if arms.len() >= 512 {
+                        return Err("too much nesting".into());
+                    }
                 };
-                return Ok(Stmt::If(test, yes, no));
+                while let Some((test, yes)) = arms.pop() {
+                    let branch = Stmt::If(test, yes, no);
+                    if arms.is_empty() {
+                        return Ok(branch);
+                    }
+                    no = vec![branch];
+                }
+                unreachable!()
             }
             "while" => {
                 self.pop();
@@ -716,7 +754,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let redir = if redirect(self.tok) {
-                    Some((self.pop().into(), self.expr()?))
+                    Some((self.pop().into(), self.expression(3, false)?))
                 } else {
                     None
                 };
@@ -725,6 +763,9 @@ impl<'a> Parser<'a> {
             "return" | "exit" => {
                 let returning = self.pop() == "return";
                 let e = if self.end() { None } else { Some(self.expr()?) };
+                if returning && self.action != "function" {
+                    return Err("error: \x60return' used outside function context".into());
+                }
                 if returning {
                     Stmt::Return(e)
                 } else {
@@ -737,6 +778,9 @@ impl<'a> Parser<'a> {
             }
             "next" => {
                 self.pop();
+                if matches!(self.action, "BEGIN" | "END") {
+                    return Err(format!("error: \x60next' used in {} action", self.action));
+                }
                 Stmt::Next
             }
             "nextfile" => {
@@ -771,6 +815,7 @@ impl<'a> Parser<'a> {
         self.separators();
         while !self.tok.is_empty() {
             if self.eat("function") || (!self.posix && self.eat("func")) {
+                self.action = "function";
                 let id = self.ident()?;
                 self.need("(")?;
                 let mut params = Vec::new();
@@ -797,6 +842,11 @@ impl<'a> Parser<'a> {
                     return Err(format!("duplicate function {id}"));
                 }
             } else {
+                self.action = match self.tok {
+                    "BEGIN" => "BEGIN",
+                    "END" => "END",
+                    _ => "",
+                };
                 let pattern = match self.tok {
                     "BEGIN" => {
                         self.pop();
@@ -848,13 +898,20 @@ fn redirect(s: &str) -> bool {
 }
 
 pub fn parse(source: &str) -> Parsed<Program> {
-    parse_mode(source, &[], false, false, false)
+    parse_mode(source, &[], false, false, false, b"awk")
 }
 
 pub fn compile(cfg: &super::cli::Config) -> Parsed<Program> {
     let mut starts = vec![0];
     starts.extend(cfg.source.match_indices('\n').map(|(i, _)| i + 1));
-    parse_mode(&cfg.source, &starts, cfg.traditional, cfg.posix, cfg.bytes)
+    parse_mode(
+        &cfg.source,
+        &starts,
+        cfg.traditional,
+        cfg.posix,
+        cfg.bytes,
+        cfg.args.first().map_or(b"awk", Vec::as_slice),
+    )
 }
 
 fn parse_mode(
@@ -863,8 +920,10 @@ fn parse_mode(
     traditional: bool,
     posix: bool,
     bytes: bool,
+    program_name: &[u8],
 ) -> Parsed<Program> {
     let mut p = Parser {
+        program_name,
         lines_at,
         source_len: source.len(),
         traditional,
@@ -873,6 +932,7 @@ fn parse_mode(
         rest: "",
         tok: "",
         depth: 0,
+        action: "",
         space: false,
     };
     p.scan(source);

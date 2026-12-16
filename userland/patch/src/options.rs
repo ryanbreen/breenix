@@ -1,5 +1,8 @@
 use bu_opt::{Arg, Spec};
 pub const OPTIONS: &[Spec] = &[
+    Spec::new("merge", None, Arg::Optional),
+    Spec::new("posix", None, Arg::Flag),
+    Spec::new("basename-prefix", Some('Y'), Arg::Required),
     Spec::new("strip", Some('p'), Arg::Required),
     Spec::new("reverse", Some('R'), Arg::Flag),
     Spec::new("forward", Some('N'), Arg::Flag),

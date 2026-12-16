@@ -9,14 +9,21 @@ after any requested CR stripping.
 The search follows Myers, [An O(ND) Difference Algorithm and Its
 Variations](https://doi.org/10.1007/BF01840446), using two frontiers
 and linear scratch space. It skips lines absent from the other input.
-Repeated lines remain eligible. If the frontiers do not meet within
+The default search can also skip frequent lines among absent lines,
+but preserves the sole shared line value. If the frontiers do not meet within
 the search budget, use the endpoint with the most matches when it
-it covers at least a quarter of the shorter input. Otherwise use the
+covers at least a quarter of the shorter input. Otherwise use the
 nearest unique shared line if its distance from the midpoint is at most
 a quarter of the combined length. Fall back to the midpoint if neither
 split qualifies. This can produce a longer script. `--speed-large-files`
 lowers the depth limit. `--minimal` searches to overlap.
 Equal-cost paths and heuristic splits can differ from GNU diff.
+
+Run `cargo test --manifest-path userland/Cargo.toml -p bu-diff --test history`
+with `bcapture` on PATH or set `BCAPTURE` to its executable. The test
+caches the captured pairs in `userland/target/bu-diff-history` unless
+`BU_HISTORY_DIR` overrides it. It runs `check-diff` against the Cargo
+binary and requires at least 594 matching unified diffs.
 
 `apply` takes one file and its uncolored normal, context or unified patch.
 It returns the complete output and each hunk's placement, or an error.

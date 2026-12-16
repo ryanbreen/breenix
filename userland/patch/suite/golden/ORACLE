@@ -9,3 +9,17 @@ ed	breenix-w2f-patch patch	GNU patch 2.7.6
 forward	breenix-w2f-patch patch	GNU patch 2.7.6
 fuzz	breenix-w2f-patch patch	GNU patch 2.7.6
 remove	breenix-w2f-patch patch	GNU patch 2.7.6
+byte-name	breenix-w2f-patch patch	GNU patch 2.7.6
+byte-arg	breenix-w2f-patch patch	GNU patch 2.7.6
+byte-input	breenix-w2f-patch patch	GNU patch 2.7.6
+trailing	breenix-w2f-patch patch	GNU patch 2.7.6
+merge	breenix-w2f-patch patch	GNU patch 2.7.6
+reverse-query	breenix-w2f-patch patch	GNU patch 2.7.6
+offset	breenix-w2f-patch patch	GNU patch 2.7.6
+git-mode	breenix-w2f-patch patch	GNU patch 2.7.6
+git-create	breenix-w2f-patch patch	GNU patch 2.7.6
+silent-fail	breenix-w2f-patch patch	GNU patch 2.7.6
+negative-offset	breenix-w2f-patch patch	GNU patch 2.7.6
+kept-delete	breenix-w2f-patch patch	GNU patch 2.7.6
+empty-create	breenix-w2f-patch patch	GNU patch 2.7.6
+bad-backup	breenix-w2f-patch patch	GNU patch 2.7.6

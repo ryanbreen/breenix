@@ -1,5 +1,6 @@
 """Run from the checkout root with a scratch directory and bcapture."""
 import json
+import os
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
@@ -50,7 +51,10 @@ def capture(tool, cases):
         manifest.append(dict(id=key, fixture=key, argv=args, source='gnu'))
     (suite / 'manifest.json').write_text(json.dumps(dict(
         program=tool, binary=tool, format=1, cases=manifest)))
-    subprocess.run([sys.argv[2], '--debian', suite], check=True)
+    env = os.environ.copy()
+    if tool == 'diff':
+        env['BCAPTURE_DIFF_HISTORY'] = '1'
+    subprocess.run([sys.argv[2], '--debian', suite], check=True, env=env)
 
 
 def patches(pairs):
@@ -130,12 +134,13 @@ def calibrate(pairs):
 
 def check(tool):
     suite = root / tool
-    exe = Path('userland/target/release', tool).resolve()
+    exe = Path(os.getenv('BU_HISTORY_EXE', f'userland/target/release/{tool}')).resolve()
     work = root / 'work'
     work.mkdir(exist_ok=True)
     misses = 0
     hunks = 0
     context = 0
+    actual_context = 0
     cases = json.loads((suite / 'manifest.json').read_bytes())['cases']
     for case in cases:
         key = case['id']
@@ -167,6 +172,8 @@ def check(tool):
         else:
             for match in re.finditer(rb'^@@ .*? @@\n((?: [^\n]*\n)*)', expected, re.M):
                 context = max(context, match[1].count(b'\n'))
+            for match in re.finditer(rb'^@@ .*? @@\n((?: [^\n]*\n)*)', result.stdout, re.M):
+                actual_context = max(actual_context, match[1].count(b'\n'))
             if result.stdout != expected:
                 print('miss', key)
                 misses += 1
@@ -174,6 +181,7 @@ def check(tool):
     if tool == 'patch':
         assert hunks == 7980 and misses == 0
     else:
+        assert actual_context == 3
         assert len(cases) == 600 and context == 3 and misses <= 6
 
 

@@ -6,7 +6,21 @@ fn assignment(op: &str) -> bool {
 
 impl Evaluator<'_> {
     fn arithmetic(&self, op: &str, a: &Value, b: &Value) -> Res<Value> {
-        let (x, y) = (a.num(), b.num());
+        let number = |v: &Value| {
+            if self.cfg.posix {
+                if let Str(s) | Input(s) = v {
+                    let s = s.trim_ascii();
+                    if let Some(digits) = s.strip_prefix(b"0x").or_else(|| s.strip_prefix(b"0X")) {
+                        return digits
+                            .iter()
+                            .map_while(|&c| char::from(c).to_digit(16))
+                            .fold(0., |n, d| n * 16. + f64::from(d));
+                    }
+                }
+            }
+            v.num()
+        };
+        let (x, y) = (number(a), number(b));
         if self.cfg.big {
             let decimal = |v: &Value| {
                 syntax(&v.text())
@@ -232,7 +246,9 @@ impl Evaluator<'_> {
             if self.cfg.traditional
                 && matches!(
                     name,
-                    "gensub"
+                    "mkbool"
+                        | "dcgettext"
+                        | "gensub"
                         | "patsplit"
                         | "asort"
                         | "asorti"

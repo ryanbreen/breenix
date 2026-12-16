@@ -227,11 +227,13 @@ impl Sources {
             fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut src))
         };
         result.map_err(|e| {
-            format!(
-                "fatal: cannot open source file '{}' for reading: {}",
-                name.as_bytes().diagnostic(),
-                bu_diag::file_error(&e)
-            )
+            [
+                b"fatal: cannot open source file \x60".as_slice(),
+                name.as_bytes(),
+                b"' for reading: ",
+                bu_diag::file_error(&e).as_bytes(),
+            ]
+            .concat()
         })?;
         self.append(&syntax(&src), depth)
     }
@@ -288,12 +290,18 @@ fn takes_next(word: &str) -> bool {
     false
 }
 
-pub fn parse() -> Result<Option<Config>, Vec<u8>> {
+pub fn parse() -> Result<Option<Config>, (u8, Vec<u8>)> {
     let mut argv = env::args_os();
     let path = argv.next().unwrap_or_default();
     let name = Path::new(&path).file_name().unwrap_or(OsStr::new("gawk"));
-    parse_options(name, &argv.collect::<Vec<_>>())
-        .map_err(|e| [name.as_bytes(), b": ", &e, b"\n"].concat())
+    parse_options(name, &argv.collect::<Vec<_>>()).map_err(|e| {
+        let status = if e.starts_with(b"fatal:") || e.windows(7).any(|w| w == b": fatal") {
+            2
+        } else {
+            1
+        };
+        (status, [name.as_bytes(), b": ", &e, b"\n"].concat())
+    })
 }
 
 fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config>, Vec<u8>> {
@@ -308,6 +316,7 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
         args: vec![program.as_bytes().to_vec()],
         ..Config::default()
     };
+    let mut assignments = Vec::new();
     let mut sources = Sources::default();
     let mut main = false;
     let mut lint = None;
@@ -377,25 +386,7 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
                 "copyright" => {
                     return output("Breenix userland, PolyForm Noncommercial License 1.0.0\n")
                 }
-                "assign" => config
-                    .vars
-                    .push(assignment(bytes, config.bytes).ok_or_else(|| {
-                        let var = bytes.split(|&b| b == b'=').next().unwrap_or_default();
-                        [
-                            b"fatal: \x60".as_slice(),
-                            var,
-                            b"' is not a legal variable name",
-                        ]
-                        .concat()
-                    })?),
-                "field-separator" => config.vars.push((
-                    "FS".into(),
-                    if config.traditional && !config.posix && s == "t" {
-                        "\t".into()
-                    } else {
-                        unescape(bytes, config.bytes)
-                    },
-                )),
+                "assign" | "field-separator" => assignments.push((opt.name, bytes.to_vec())),
                 "file" | "exec" | "include" => {
                     let library = opt.name == "include";
                     sources.file(value, library, 0)?;
@@ -456,6 +447,35 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
         config.traditional = true;
         config.bytes = false;
         config.non_decimal = false;
+    }
+    for (kind, value) in assignments {
+        let bytes = value.as_slice();
+        let s = syntax(bytes);
+        match kind {
+            "assign" => config
+                .vars
+                .push(assignment(bytes, config.bytes).ok_or_else(|| {
+                    if !bytes.contains(&b'=') {
+                        return b"option requires an assignment -- 'v'".to_vec();
+                    }
+                    let var = bytes.split(|&b| b == b'=').next().unwrap_or_default();
+                    [
+                        b"fatal: \x60".as_slice(),
+                        var,
+                        b"' is not a legal variable name",
+                    ]
+                    .concat()
+                })?),
+            "field-separator" => config.vars.push((
+                "FS".into(),
+                if config.traditional && !config.posix && s == "t" {
+                    "\t".into()
+                } else {
+                    unescape(bytes, config.bytes)
+                },
+            )),
+            _ => unreachable!(),
+        }
     }
     config
         .args

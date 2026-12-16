@@ -55,3 +55,25 @@ fn character_offsets_and_format_precision_share_unit_boundaries() {
         b"3 \xff 3 \xc3\x89\xffZ\n[  \xc3\xa9\xff]\n2 1\n\xc3\xa9!z\n"
     );
 }
+
+#[test]
+fn unmatched_sub() {
+    let r = Command::new(env!("CARGO_BIN_EXE_gawk"))
+        .arg(r#"BEGIN{$0="a  b c";gsub(/,/,"",$5);print NF,$0}"#)
+        .output()
+        .unwrap();
+    assert_eq!(r.stdout, b"5 a  b c\n");
+}
+
+#[test]
+fn generated_sum() {
+    let sum = (1..=600)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("+");
+    let r = Command::new(env!("CARGO_BIN_EXE_gawk"))
+        .arg(format!("BEGIN{{print {sum}}}"))
+        .output()
+        .unwrap();
+    assert_eq!(r.stdout, b"180300\n");
+}

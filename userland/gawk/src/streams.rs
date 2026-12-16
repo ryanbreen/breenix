@@ -18,7 +18,9 @@ pub(super) struct Reader {
 impl Reader {
     pub(super) fn open(path: &[u8]) -> Res<Self> {
         let name = if path == b"/dev/stdin" { b"-" } else { path };
-        Ok(Self::new(bu_io::input(OsStr::from_bytes(name))?))
+        Ok(Self::new(
+            bu_io::input(OsStr::from_bytes(name)).map_err(|e| bu_diag::file_error(&e))?,
+        ))
     }
     fn new(source: Box<dyn BufRead>) -> Self {
         Self {
@@ -156,7 +158,12 @@ impl Reader {
                 } else {
                     text.to_owned()
                 };
-                return Ok(Some((record, Vec::new())));
+                let rt = if paragraph {
+                    text[record.len()..].to_vec()
+                } else {
+                    Vec::new()
+                };
+                return Ok(Some((record, rt)));
             }
             self.refill(vm.cfg.bytes)?;
         }
@@ -252,7 +259,7 @@ impl Channel {
             ">" => {
                 channel.output = Some(match path {
                     // Track close() by path, but share the ordinary stdout writer.
-                    b"/dev/stdout" | b"/dev/fd/1" => return Ok(channel),
+                    b"-" | b"/dev/stdout" | b"/dev/fd/1" => return Ok(channel),
                     b"/dev/stderr" => Box::new(io::stderr()),
                     _ => Box::new(io::BufWriter::new(
                         OpenOptions::new()
@@ -412,7 +419,11 @@ impl Streams {
         if cmd.is_empty() {
             return Ok(0);
         }
-        Ok(shell(cmd).status()?.code().unwrap_or(-1))
+        use std::os::unix::process::ExitStatusExt;
+        let status = shell(cmd).status()?;
+        Ok(status
+            .code()
+            .unwrap_or_else(|| status.signal().map_or(-1, |sig| 256 + sig)))
     }
     pub(super) fn finish(&mut self) -> Res<()> {
         let mut result = Ok(());

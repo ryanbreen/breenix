@@ -21,3 +21,35 @@ fn raw_arguments_names_and_backup() {
     assert_eq!(edited.unwrap(), b"\xe9 y\n\x80y\xe2\x82");
     assert_eq!(backup.unwrap(), original);
 }
+
+#[test]
+fn byte_delimiters() {
+    for (locale, script) in [
+        ("C.UTF-8", b"s\xffa\xffb\xff".as_slice()),
+        ("C.UTF-8", b"y\xffa\xffb\xff"),
+        ("C", b"y\xe9a\xe9b\xe9"),
+        ("C.UTF-8", b"\\\xffa\xffs/a/b/"),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sed"))
+            .env("LC_ALL", locale)
+            .arg(OsStr::from_bytes(script))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"a\n").unwrap();
+        assert_eq!(child.wait_with_output().unwrap().stdout, b"b\n");
+    }
+}
+
+#[test]
+fn append_at_eof() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sed"))
+        .args(["-e", "N;a foo", "-e", "P;D"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"a\nb\n").unwrap();
+    assert_eq!(child.wait_with_output().unwrap().stdout, b"a\nb\nfoo\n");
+}
