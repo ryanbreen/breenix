@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "path": "left",
+      "text": "top\nold\nend\n",
+      "kind": "file"
+    },
+    {
+      "path": "right",
+      "text": "top\nnew\nend\n",
+      "kind": "file"
+    },
+    {
+      "path": "short",
+      "text": "top\n",
+      "kind": "file"
+    }
+  ]
+}

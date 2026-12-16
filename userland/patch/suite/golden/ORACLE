@@ -1,0 +1,11 @@
+unified	breenix-w2f-patch patch	GNU patch 2.7.6
+dry	breenix-w2f-patch patch	GNU patch 2.7.6
+reverse	breenix-w2f-patch patch	GNU patch 2.7.6
+normal	breenix-w2f-patch patch	GNU patch 2.7.6
+reject	breenix-w2f-patch patch	GNU patch 2.7.6
+bad	breenix-w2f-patch patch	GNU patch 2.7.6
+context	breenix-w2f-patch patch	GNU patch 2.7.6
+ed	breenix-w2f-patch patch	GNU patch 2.7.6
+forward	breenix-w2f-patch patch	GNU patch 2.7.6
+fuzz	breenix-w2f-patch patch	GNU patch 2.7.6
+remove	breenix-w2f-patch patch	GNU patch 2.7.6

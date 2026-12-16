@@ -98,6 +98,9 @@ bin head bin 0755 0
 bin cut bin 0755 0
 bin paste bin 0755 0
 bin join usr/bin 0755 0
+bin cmp bin 0755 0
+bin diff bin 0755 0
+bin patch bin 0755 0
 bin comm bin 0755 0
 bin expand bin 0755 0
 bin unexpand bin 0755 0

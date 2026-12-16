@@ -1,0 +1,48 @@
+use std::{fs, process::Command};
+#[test]
+fn forward_does_not_insert_created_file_twice() {
+    let root = std::env::temp_dir().join(format!("patch-new-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("f"), b"saved\n").unwrap();
+    fs::write(
+        root.join("delta"),
+        b"--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+saved\n",
+    )
+    .unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_patch"))
+        .current_dir(&root)
+        .args(["-N", "-p1", "-i", "delta"])
+        .output()
+        .unwrap()
+        .status;
+    assert_eq!(fs::read(root.join("f")).unwrap(), b"saved\n");
+    assert_eq!(status.code(), Some(1));
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn partial_git_patch_and_backup() {
+    let root = std::env::temp_dir().join(format!("patch-files-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("f"), b"one\ntwo\n").unwrap();
+    fs::write(root.join("change"),b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-one\n+changed\n@@ -2 +2 @@\n-wrong\n+new\n").unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_patch"))
+            .current_dir(&root)
+            .args(["-p1", "-f", "-b", "-Vnumbered", "-i", "change"])
+            .args(extra)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(run(&["--dry-run"]), Some(1));
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    assert_eq!(run(&[]), Some(1));
+    assert_eq!(fs::read(root.join("f.~1~")).unwrap(), b"one\ntwo\n");
+    assert_eq!(fs::read(root.join("f")).unwrap(), b"changed\ntwo\n");
+    assert_eq!(
+        fs::read(root.join("f.rej")).unwrap(),
+        b"--- f\n+++ f\n@@ -2 +2 @@\n-wrong\n+new\n"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

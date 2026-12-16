@@ -53,6 +53,10 @@ its portable prefix cases into capture in a temporary manifest.
 
 ## Additional binary packages
 
+For patch, build the binary-only oracle with its editor, then use --debian.
+
+    docker build -t breenix-w2f-patch -f patch.Dockerfile .
+
 For the dump, conversion, getopt and calendar suites, build the two
 local oracle images from this directory before using --debian.
 The driver selects the image by binary name. The calendar uses
