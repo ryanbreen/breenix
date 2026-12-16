@@ -161,6 +161,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let date = value("date")
         .map(|v| {
             v.to_str()
+                .filter(|s| !s.trim().is_empty())
                 .and_then(|s| local.parse(s, initial).ok())
                 .ok_or_else(|| {
                     let mut e = OsString::from("invalid --date: ");
