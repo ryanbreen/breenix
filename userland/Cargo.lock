@@ -413,6 +413,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "find"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
+ "chown",
+]
+
+[[package]]
 name = "fold"
 version = "0.1.0"
 dependencies = [
@@ -1039,6 +1055,18 @@ name = "whoami"
 version = "0.1.0"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "xargs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]

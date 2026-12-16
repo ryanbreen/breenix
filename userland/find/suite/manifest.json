@@ -1,0 +1,377 @@
+{
+  "format": 1,
+  "program": "find",
+  "binary": "find",
+  "cases": [
+    {
+      "id": "depth",
+      "argv": [
+        "root",
+        "-depth",
+        "-mindepth",
+        "1",
+        "-printf",
+        "%d:%H:%P:%f:%h:%y\\n"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "link",
+      "argv": [
+        "-H",
+        "alias",
+        "-type",
+        "f",
+        "-print0"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "physical",
+      "argv": [
+        "alias",
+        "-xtype",
+        "f",
+        "-printf",
+        "%l:%Y\\n"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "time",
+      "argv": [
+        "root/sub/A.txt",
+        "-newer",
+        "zero",
+        "-newermt",
+        "2001-01-01",
+        "-mmin",
+        "+2",
+        "-mtime",
+        "+1",
+        "-printf",
+        "%TY-%Tm-%Td %T@ %M %m %s\\n"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "prune",
+      "argv": [
+        "root",
+        "-name",
+        "sub",
+        "-prune",
+        "-o",
+        "-print"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "exec",
+      "argv": [
+        "root",
+        "-type",
+        "f",
+        "-exec",
+        "echo",
+        "{}",
+        "+"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "execdir",
+      "argv": [
+        "root/sub/A.txt",
+        "-execdir",
+        "echo",
+        "path={}",
+        ";"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "delete",
+      "argv": [
+        "root",
+        "-delete",
+        "-print"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "root",
+        "-maxdepth",
+        "1",
+        "-print",
+        "-quit"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "regex",
+      "argv": [
+        "root",
+        "-regextype",
+        "posix-extended",
+        "-regex",
+        ".*/(A|B)\\.txt"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "same",
+      "argv": [
+        "-L",
+        "alias",
+        "-samefile",
+        "root/sub/A.txt",
+        "-links",
+        "1",
+        "-inum",
+        "+0"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "zero",
+        "root/sub/A.txt",
+        "-empty"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-0",
+      "argv": [
+        "root",
+        "(",
+        "-type",
+        "d",
+        "-a",
+        "!",
+        "-type",
+        "f",
+        ")",
+        "-a",
+        "-true"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-1",
+      "argv": [
+        "root",
+        "(",
+        "-true",
+        "-o",
+        "!",
+        "-type",
+        "f",
+        ")",
+        "-o",
+        "-size",
+        "3c"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-2",
+      "argv": [
+        "root",
+        "(",
+        "-regex",
+        ".*txt",
+        "-o",
+        "!",
+        "-false",
+        ")",
+        "-a",
+        "-true"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-3",
+      "argv": [
+        "root",
+        "(",
+        "-true",
+        "-a",
+        "!",
+        "-type",
+        "f",
+        ")",
+        "-o",
+        "-type",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-4",
+      "argv": [
+        "root",
+        "(",
+        "-true",
+        "-o",
+        "!",
+        "-name",
+        "s*",
+        ")",
+        "-a",
+        "-size",
+        "3c"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-5",
+      "argv": [
+        "root",
+        "(",
+        "-regex",
+        ".*txt",
+        "-o",
+        "!",
+        "-name",
+        "s*",
+        ")",
+        "-o",
+        "-true"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-6",
+      "argv": [
+        "root",
+        "(",
+        "-name",
+        "s*",
+        "-a",
+        "!",
+        "-true",
+        ")",
+        "-o",
+        "-path",
+        "*/sub/*"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-7",
+      "argv": [
+        "root",
+        "(",
+        "-true",
+        "-o",
+        "!",
+        "-name",
+        "s*",
+        ")",
+        "-o",
+        "-type",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-8",
+      "argv": [
+        "root",
+        "(",
+        "-size",
+        "3c",
+        "-o",
+        "!",
+        "-type",
+        "f",
+        ")",
+        "-a",
+        "-false"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-9",
+      "argv": [
+        "root",
+        "(",
+        "-size",
+        "3c",
+        "-a",
+        "!",
+        "-regex",
+        ".*txt",
+        ")",
+        "-o",
+        "-perm",
+        "0640"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-10",
+      "argv": [
+        "root",
+        "(",
+        "-size",
+        "3c",
+        "-o",
+        "!",
+        "-perm",
+        "0640",
+        ")",
+        "-a",
+        "-false"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "seed416-11",
+      "argv": [
+        "root",
+        "(",
+        "-iname",
+        "a.*",
+        "-a",
+        "!",
+        "-type",
+        "d",
+        ")",
+        "-a",
+        "-type",
+        "f"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    }
+  ]
+}
