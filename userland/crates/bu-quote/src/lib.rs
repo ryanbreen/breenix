@@ -109,12 +109,14 @@ fn shell(text: &[u8], style: Style, force: bool) -> Vec<u8> {
         || matches!(text, b"{" | b"}")
         || text
             .iter()
-            .any(|b| b" \t\n!\"$&'()*;<=>?[\\^\x60|".contains(b));
+            .any(|b| b" \t\n\r!\"$&'()*;<=>?[\\^\x60|".contains(b));
     if !needs_quotes {
         return text.to_vec();
     }
-    if !ansi
-        && text.contains(&b'\'')
+    let apostrophe = text.contains(&b'\'');
+    if apostrophe
+        && !ansi
+        && !text.units().any(nonprinting)
         && !text
             .iter()
             .any(|b| b"!\"#$&()*;<=>?[\\^\x60{|}~".contains(b))
@@ -123,17 +125,31 @@ fn shell(text: &[u8], style: Style, force: bool) -> Vec<u8> {
     }
     // Alternate single-quoted text and ANSI-C strings. Adjacent nonprinting
     // units share one dollar-quoted span, even across malformed sequences.
-    let mut out = Vec::new();
-    let mut mode = None;
+    // GNU keeps an empty quoted prefix before a leading escape and
+    // before ordinary text with an apostrophe and a trailing escape.
+    let mut out = vec![b'\''];
+    if ansi
+        && apostrophe
+        && !text.starts_with(b"'")
+        && !text.units().next().is_some_and(nonprinting)
+        && text.units().next_back().is_some_and(nonprinting)
+    {
+        out.extend_from_slice(b"''");
+    }
+    let mut escaping = false;
     for (i, unit) in text.unit_indices() {
         let bytes = &text[i..i + unit.width()];
         let encoded = ansi && nonprinting(unit);
-        if mode != Some(encoded) {
-            if mode.is_some() {
-                out.push(b'\'');
+        if escaping != encoded {
+            escaping = encoded;
+            if encoded {
+                out.extend_from_slice(b"'$'");
+            } else if bytes == b"'" {
+                out.extend_from_slice(br"'\''");
+                continue;
+            } else {
+                out.extend_from_slice(b"''");
             }
-            out.extend_from_slice(if encoded { b"$'" } else { b"'" });
-            mode = Some(encoded);
         }
         if encoded {
             escape(&mut out, bytes);
@@ -142,9 +158,6 @@ fn shell(text: &[u8], style: Style, force: bool) -> Vec<u8> {
         } else {
             out.extend_from_slice(bytes);
         }
-    }
-    if mode.is_none() {
-        out.push(b'\'');
     }
     out.push(b'\'');
     out
@@ -178,5 +191,21 @@ fn adjacent_invalid_bytes() {
         (Locale, "‘a\\377\\376b’".as_bytes()),
     ] {
         assert_eq!(style.quote_bytes(b"a\xff\xfeb"), expected, "{style:?}");
+    }
+}
+
+// GNU ls -1dU, coreutils 9.1, C.UTF-8.
+#[test]
+fn shell_nonprinting_boundaries() {
+    use Style::*;
+    for (style, name, expected) in [
+        (Shell, &b"q\rz"[..], &b"'q\rz'"[..]),
+        (Shell, b"it's\xff", b"'it'\\''s\xff'"),
+        (ShellAlways, b"it's\xff", b"'it'\\''s\xff'"),
+        (ShellEscape, b"\xffb", br"''$'\377''b'"),
+        (ShellEscape, b"it's\xff", br"'''it'\''s'$'\377'"),
+        (ShellEscape, b"a\xff'b", br"'a'$'\377'\''b'"),
+    ] {
+        assert_eq!(style.quote_bytes(name), expected, "{style:?} {name:?}");
     }
 }
