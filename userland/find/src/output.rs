@@ -28,7 +28,16 @@ enum Field {
 impl Output {
     pub fn new(op: &str, file: Option<&str>, fmt: Option<&str>) -> Result<Self> {
         let file = file
-            .map(File::create)
+            .filter(|&name| name != "/dev/stdout")
+            .map(|name| -> io::Result<File> {
+                // All actions open before traversal. Truncate then append so
+                // independent descriptors for the same inode cannot overwrite.
+                let f = File::options().create(true).append(true).open(name)?;
+                if f.metadata()?.is_file() {
+                    f.set_len(0)?;
+                }
+                Ok(f)
+            })
             .transpose()
             .map_err(|e| e.to_string())?;
         let style = if let Some(f) = fmt {

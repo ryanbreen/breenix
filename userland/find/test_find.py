@@ -28,6 +28,14 @@ class Find(unittest.TestCase):
         self.assertEqual([p.name for p in folder.iterdir()], ["notes.keep"])
         self.assertEqual(self.find(".", "-type", "f", "-printf", "%f"), b"notes.keep")
 
+    def test_shared(self):
+        (self.root / "list").write_text("old contents")
+        self.find(".", "-maxdepth", "0", "-fprint", "list", "-fprintf", "list", "%f!")
+        self.assertEqual((self.root / "list").read_bytes(), b".\n.!")
+        with (self.root / "out").open("wb") as out:
+            self.find(".", "-maxdepth", "0", "-fprint", "/dev/stdout", "-print", stdout=out)
+        self.assertEqual((self.root / "out").read_bytes(), b".\n.\n")
+
 
 if __name__ == "__main__":
     unittest.main()
