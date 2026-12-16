@@ -63,13 +63,7 @@ pub(super) fn parse<'a>(
     args: &'a [OsString],
 ) -> Result<(Options, Vec<&'a OsStr>), ExitCode> {
     let name = diag.0;
-    let parsed = bu_opt::parse_bytes(
-        &table(name),
-        args,
-        std::env::var_os("POSIXLY_CORRECT").is_some(),
-        |_| false,
-    )
-    .map_err(|e| diag.usage_bytes(&e, 1))?;
+    let parsed = bu_opt::getopt_native(&table(name), args).map_err(|e| diag.usage_os(&e, 1))?;
     let mut opts = Options::default();
     let mut algorithm = match name {
         "cksum" => None,

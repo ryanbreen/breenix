@@ -52,6 +52,19 @@
       ],
       "source": "gnu",
       "fixture": "sample"
-    }
+    },
+    {"id": "byte-ff", "argv": ["-sv", {"hex": "6d697373696e672f66ff"}, "b"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "byte-latin", "argv": ["-sv", {"hex": "6d697373696e672f66e9"}, "b"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "long-backup", "argv": ["--short-backup", "a", "b"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "backup-alias", "argv": ["-sb", "./a", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "absent", "argv": ["missing", "b"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "directory", "argv": ["dir", "hl"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "self", "argv": ["-sf", "a", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "numbered-overflow", "argv": ["-fvb", "a", "x"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "bad-backup", "argv": ["--backup=bogus", "a", "x"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "argument-ff", "argv": [{"hex": "2d2d626164ff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-ff", "argv": ["-i", "a", "b"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-latin", "argv": ["-i", "a", "b"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"}
   ]
 }

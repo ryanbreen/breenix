@@ -80,9 +80,9 @@ impl Engine {
                     }
                     let restore = match lookup(&out)? {
                         Some(existing) if existing.is_dir() && id(&existing) != id(&m) => None,
-                        Some(_) => return Err(invalid("invalid directory destination")),
+                        Some(_) => return Err(directory_conflict(path, &out, true)),
                         None => {
-                            let mode = m.mode() & 0o777;
+                            let mode = m.mode() & 0o1777;
                             fs::DirBuilder::new()
                                 .mode(if self.options.preserve.mode {
                                     0o700
@@ -91,7 +91,7 @@ impl Engine {
                                 })
                                 .create(&out)?;
                             let created = fs::metadata(&out)?;
-                            Some(created.mode() & mode)
+                            Some((created.mode() | 0o1000) & mode)
                         }
                     };
                     if path == src {
@@ -99,7 +99,7 @@ impl Engine {
                     }
                     stack.push((m, restore));
                     if let Some(report) = self.options.report.filter(|_| restore.is_some()) {
-                        report(path, &out, None);
+                        report(path, &out, None, Action::Copy);
                     }
                 }
                 Event::Leave => {
@@ -144,7 +144,19 @@ impl Engine {
                 if !diagnostics.is_empty() {
                     diagnostics.push('\n');
                 }
-                diagnostics.push_str(&format!("{}: {e}", bu_quote::diagnostic(path)));
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory
+                ) && e.get_ref().is_some()
+                {
+                    diagnostics.push_str(&e.to_string());
+                } else {
+                    diagnostics.push_str(&format!(
+                        "{}: {}",
+                        bu_quote::diagnostic(path),
+                        bu_diag::file_error(&e)
+                    ));
+                }
                 failure.get_or_insert(e.kind());
             }
         });

@@ -1,7 +1,8 @@
 //! Process and I/O support for Breenix userland commands.
 
 pub use libbreenix::accounts;
-pub use libbreenix::fs::{access, O_DIRECTORY, R_OK, W_OK, X_OK};
+pub use libbreenix::crypto::rand::getrandom_bytes;
+pub use libbreenix::fs::{access, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, R_OK, W_OK, X_OK};
 pub use libbreenix::fs::{S_IFBLK, S_IFCHR, S_IFIFO};
 mod scratch;
 mod stdio;

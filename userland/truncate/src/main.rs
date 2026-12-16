@@ -26,9 +26,9 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
 
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for opt in &parsed.options {
         match opt.name {
@@ -66,28 +66,27 @@ fn main() -> ExitCode {
     let mut op = '=';
     let mut count = 0;
     if let Some(s) = size {
-        let text = s.to_string_lossy();
+        let Some(text) = s.to_str() else {
+            return diag.error(format!("Invalid number: {}", bu_quote::locale(s)), 1);
+        };
         let mut digits = text.trim_start();
         if digits.starts_with(['+', '-', '<', '>', '/', '%']) {
             op = digits.as_bytes()[0] as char;
             digits = &digits[1..]
         }
-        count =
-            match digits
-                .parse::<u64>()
-                .ok()
-                .or_else(|| match bu_fmt::BlockSize::parse(digits) {
-                    Some(bu_fmt::BlockSize::Fixed(n, _)) => n.get().try_into().ok(),
-                    _ => None,
-                }) {
-                Some(n) => n,
-                None => {
-                    return diag.error(
-                        format!("Invalid number: {}", bu_quote::Style::Locale.quote(&text)),
-                        1,
-                    )
-                }
-            };
+        count = match digits.parse::<u64>().ok().or_else(|| {
+            let suffix = digits.trim_start_matches('0');
+            let zero =
+                suffix.len() < digits.len() && !suffix.starts_with(|c: char| c.is_ascii_digit());
+            match bu_fmt::BlockSize::parse(if zero { suffix } else { digits }) {
+                Some(bu_fmt::BlockSize::Fixed(..)) if zero => Some(0),
+                Some(bu_fmt::BlockSize::Fixed(n, _)) => n.get().try_into().ok(),
+                _ => None,
+            }
+        }) {
+            Some(n) => n,
+            None => return diag.error(format!("Invalid number: {}", bu_quote::locale(s)), 1),
+        };
         if count == 0 && matches!(op, '/' | '%') {
             return diag.error("division by zero", 1);
         }
@@ -104,7 +103,7 @@ fn main() -> ExitCode {
             return diag.error(
                 format!(
                     "cannot stat {}: {}",
-                    reference.unwrap().to_string_lossy(),
+                    bu_quote::diagnostic(reference.unwrap()),
                     bu_diag::file_error(&e)
                 ),
                 1,
@@ -123,8 +122,8 @@ fn main() -> ExitCode {
             Err(e) => {
                 status = diag.error(
                     format!(
-                        "cannot open '{}' for writing: {}",
-                        path.to_string_lossy(),
+                        "cannot open {} for writing: {}",
+                        bu_quote::diagnostic(path),
                         bu_diag::file_error(&e)
                     ),
                     1,
@@ -157,7 +156,7 @@ fn main() -> ExitCode {
             status = diag.error(
                 format!(
                     "failed to truncate {}: {}",
-                    path.to_string_lossy(),
+                    bu_quote::diagnostic(path),
                     bu_diag::file_error(&e)
                 ),
                 1,

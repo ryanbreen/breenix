@@ -546,7 +546,7 @@ impl Machine {
 }
 fn run() -> Result<ExitCode> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let opts = match bu_opt::parse_bytes(
+    let opts = match bu_opt::getopt_native(
         &[
             Spec::new("expression", Some('e'), Arg::Required),
             Spec::new("file", Some('f'), Arg::Required),
@@ -555,14 +555,12 @@ fn run() -> Result<ExitCode> {
             Spec::new("help", Some('h'), Arg::Flag),
         ],
         &args,
-        std::env::var_os("POSIXLY_CORRECT").is_some(),
-        |_| false,
     ) {
         Ok(opts) => opts,
         Err(message) => {
             let mut err = io::stderr().lock();
             let _ = err.write_all(b"dc: ");
-            let _ = err.write_all(&message);
+            let _ = err.write_all(message.as_bytes());
             let _ = writeln!(err);
             return Ok(ExitCode::FAILURE);
         }

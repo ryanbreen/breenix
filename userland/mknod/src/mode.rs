@@ -4,8 +4,17 @@ const SPECIAL: &str = "mode must specify only file permission bits";
 // For an explicit mode, start at a=rw. The mask restricts symbolic
 // operations without a class. It must not be applied again at creation.
 pub fn permissions(text: &str, mask: u32) -> Result<u32, &'static str> {
-    if text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-        let value = u32::from_str_radix(text, 8).map_err(|_| INVALID)?;
+    let digits = text.strip_prefix(['+', '-', '=']).unwrap_or(text);
+    if digits.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        let bits = u32::from_str_radix(digits, 8).map_err(|_| INVALID)?;
+        if bits > 0o7777 {
+            return Err(INVALID);
+        }
+        let value = match text.as_bytes()[0] {
+            b'+' => 0o666 | bits,
+            b'-' => 0o666 & !bits,
+            _ => bits,
+        };
         return match value {
             0..=0o777 => Ok(value),
             0o1000..=0o7777 => Err(SPECIAL),

@@ -1,5 +1,12 @@
 conflict	Homebrew gsync	sync (GNU coreutils) 9.12
 missing	Homebrew gsync	sync (GNU coreutils) 9.12
 data	Homebrew gsync	sync (GNU coreutils) 9.12
-absent	Homebrew gsync	sync (GNU coreutils) 9.12
+absent	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sync	sync (GNU coreutils) 9.1
 missing-path	Homebrew gsync	sync (GNU coreutils) 9.12
+byte-ff	Homebrew gsync	sync (GNU coreutils) 9.12
+byte-latin	Homebrew gsync	sync (GNU coreutils) 9.12
+filesystem-missing	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sync	sync (GNU coreutils) 9.1
+argument-ff	Homebrew gsync	sync (GNU coreutils) 9.12
+input-ff	Homebrew gsync	sync (GNU coreutils) 9.12
+argument-latin	Homebrew gsync	sync (GNU coreutils) 9.12
+input-latin	Homebrew gsync	sync (GNU coreutils) 9.12

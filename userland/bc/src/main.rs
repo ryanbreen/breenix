@@ -613,17 +613,12 @@ fn run() -> Result<ExitCode> {
         ("warn", 'w'),
     ]
     .map(|(s, c)| Spec::new(s, Some(c), Arg::Flag));
-    let opts = match bu_opt::parse_bytes(
-        &table,
-        &args,
-        std::env::var_os("POSIXLY_CORRECT").is_some(),
-        |_| false,
-    ) {
+    let opts = match bu_opt::getopt_native(&table, &args) {
         Ok(opts) => opts,
         Err(message) => {
             let mut err = io::stderr().lock();
             let _ = err.write_all(b"bc: ");
-            let _ = err.write_all(&message);
+            let _ = err.write_all(message.as_bytes());
             let _ = writeln!(err);
             return Ok(ExitCode::FAILURE);
         }

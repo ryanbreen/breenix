@@ -1,3 +1,10 @@
 ref	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
 invalid	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
 missing	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+byte-ff	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+byte-latin	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+empty-group	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+argument-ff	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+input-ff	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+argument-latin	Homebrew gchgrp	chgrp (GNU coreutils) 9.12
+input-latin	Homebrew gchgrp	chgrp (GNU coreutils) 9.12

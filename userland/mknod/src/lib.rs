@@ -29,9 +29,9 @@ pub fn run(name: &str) -> ExitCode {
         return diag.error(e, 1);
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(parsed) => parsed,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for option in &parsed.options {
         match option.name {
@@ -55,6 +55,20 @@ pub fn run(name: &str) -> ExitCode {
             _ => {}
         }
     }
+    // This process creates only the requested nodes and exits. Leaving the
+    // mask alone for the default lets the kernel apply it atomically.
+    let permissions = if let Some(value) = requested {
+        match value
+            .to_str()
+            .ok_or("invalid mode")
+            .and_then(|text| mode::permissions(text, bu_sys::replace_umask(0)))
+        {
+            Ok(bits) => bits,
+            Err(e) => return diag.error(e, 1),
+        }
+    } else {
+        0o666
+    };
     if operands.is_empty() {
         return diag.usage("missing operand", 1);
     }
@@ -67,38 +81,26 @@ pub fn run(name: &str) -> ExitCode {
             Err(status) => return status,
         }
     };
-    // This process creates only the requested nodes and exits. Leaving the
-    // mask alone for the default lets the kernel apply it atomically.
-    let permissions = if let Some(value) = requested {
-        match mode::permissions(&value.to_string_lossy(), bu_sys::replace_umask(0)) {
-            Ok(bits) => bits,
-            Err(e) => return diag.error(e, 1),
-        }
-    } else {
-        0o666
-    };
     let paths = if fifo { &operands[..] } else { &operands[..1] };
     let mut status = ExitCode::SUCCESS;
     for path in paths {
         if let Err(e) = bu_sys::make_node(Path::new(path), kind | permissions, device) {
             let prefix = if fifo { "cannot create fifo " } else { "" };
             let reason = bu_diag::file_error(&e);
-            let style = if fifo {
-                Style::ShellAlways
+            let quoted = if fifo {
+                bu_quote::diagnostic(path)
             } else {
-                Style::Shell
+                String::from_utf8(Style::ShellEscape.quote_bytes(path.as_encoded_bytes()))
+                    .expect("shell escape quotes malformed bytes")
             };
-            status = diag.error(
-                format!("{prefix}{}: {reason}", style.quote(&path.to_string_lossy())),
-                1,
-            );
+            status = diag.error(format!("{prefix}{quoted}: {reason}"), 1);
         }
     }
     status
 }
 
 fn number(arg: &OsStr) -> Option<u64> {
-    let text = arg.to_str()?;
+    let text = arg.to_str()?.trim_ascii_start();
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16).ok()
     } else if text.starts_with('0') {
@@ -109,14 +111,14 @@ fn number(arg: &OsStr) -> Option<u64> {
 }
 
 fn node(args: &[&OsStr], diag: &Diagnostics<'_>) -> Result<(u32, u64), ExitCode> {
-    let quote = |i: usize| Style::Locale.quote(&args[i].to_string_lossy());
+    let quote = |i: usize| bu_quote::locale(args[i]);
     let ty = args
         .get(1)
         .and_then(|s| s.as_encoded_bytes().first())
         .copied();
     let count = if ty == Some(b'p') { 2 } else { 4 };
     if args.len() < count {
-        let hint = if args.len() > 1 {
+        let hint = if args.len() == 2 {
             "\nSpecial files require major and minor device numbers."
         } else {
             ""
@@ -127,7 +129,12 @@ fn node(args: &[&OsStr], diag: &Diagnostics<'_>) -> Result<(u32, u64), ExitCode>
         ));
     }
     if args.len() > count {
-        return Err(diag.usage(format!("extra operand {}", quote(count)), 1));
+        let hint = if count == 2 && args.len() == 4 {
+            "\nFifos do not have major and minor device numbers."
+        } else {
+            ""
+        };
+        return Err(diag.usage(format!("extra operand {}{hint}", quote(count)), 1));
     }
     let kind = match ty {
         Some(b'p') => return Ok((bu_sys::S_IFIFO, 0)),

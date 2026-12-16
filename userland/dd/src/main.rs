@@ -1,6 +1,9 @@
 use bu_diag::{file_error, Diagnostics};
 use bu_human::{BlockSize, Scale};
-use bu_quote::Style;
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -16,9 +19,9 @@ Transfer blocks between files or standard streams.
   skip=N seek=N       Advance by input or output blocks
   count=N             Limit input blocks (append B for bytes)
   conv=LIST           sync, swab, lcase, ucase, notrunc, fsync, fdatasync,
-                      excl, nocreat or sparse
-  iflag=LIST          fullblock, count_bytes, skip_bytes
-  oflag=LIST          sync, dsync, append, seek_bytes
+                      excl, nocreat, noerror or sparse
+  iflag=LIST          fullblock, count_bytes, skip_bytes, nonblock, nofollow
+  oflag=LIST          sync, dsync, append, seek_bytes, nonblock, nofollow
   status=LEVEL        none, noxfer or progress
   --help              Show usage
   --version           Show release
@@ -26,8 +29,8 @@ Transfer blocks between files or standard streams.
 
 #[derive(Default)]
 struct Job {
-    input: Option<String>,
-    output: Option<String>,
+    input: Option<OsString>,
+    output: Option<OsString>,
     ibs: usize,
     obs: usize,
     bs: Option<usize>,
@@ -51,39 +54,85 @@ struct Job {
     sync: bool,
     dsync: bool,
     append: bool,
+    noerror: bool,
+    input_flags: i32,
+    output_flags: i32,
     status: String,
 }
 
 fn number(s: &str) -> Option<u64> {
-    s.split('x').try_fold(1u64, |product, part| {
-        let num = if let Some(n) = part.strip_suffix('w') {
-            n.parse::<u64>().ok()?.checked_mul(2)?
-        } else if let Some(n) = part.strip_suffix('c') {
-            n.parse().ok()?
-        } else if part.trim_end_matches('B').parse::<u64>() == Ok(0) {
-            0
-        } else {
-            let BlockSize::Fixed(n, _) = BlockSize::parse(part)? else {
-                return None;
+    s.strip_prefix('+')
+        .unwrap_or(s)
+        .split('x')
+        .try_fold(1u64, |product, part| {
+            let num = if let Some(n) = part.strip_suffix('w') {
+                n.parse::<u64>().ok()?.checked_mul(2)?
+            } else if let Some(n) = part.strip_suffix('c') {
+                n.parse().ok()?
+            } else if part.trim_end_matches('B').parse::<u64>() == Ok(0) {
+                0
+            } else {
+                let BlockSize::Fixed(n, _) = BlockSize::parse(part)? else {
+                    return None;
+                };
+                u64::try_from(n.get()).ok()?
             };
-            u64::try_from(n.get()).ok()?
-        };
-        product.checked_mul(num)
-    })
+            product.checked_mul(num)
+        })
 }
 
 impl Job {
+    fn input_name(&self) -> String {
+        self.input
+            .as_deref()
+            .map_or_else(|| "standard input".to_owned(), bu_quote::diagnostic)
+    }
     fn parse() -> Result<Self, String> {
         let mut j = Self {
             ibs: 512,
             obs: 512,
             ..Self::default()
         };
-        for arg in std::env::args().skip(1) {
-            let bad =
-                || format!("unrecognized operand '{arg}'\nTry 'dd --help' for more information.");
-            let (key, v) = arg.split_once('=').ok_or_else(bad)?;
-            let invalid = || format!("invalid number: '{v}'");
+        let mut options = true;
+        for arg in std::env::args_os().skip(1) {
+            if options && arg == "--" {
+                options = false;
+                continue;
+            }
+            let bad = || {
+                format!(
+                    "unrecognized operand {}\nTry 'dd --help' for more information.",
+                    bu_quote::diagnostic(&arg)
+                )
+            };
+            let mut parts = arg.as_bytes().splitn(2, |&b| b == b'=');
+            let key = std::str::from_utf8(parts.next().unwrap()).map_err(|_| bad())?;
+            let value = OsStr::from_bytes(parts.next().ok_or_else(bad)?);
+            match key {
+                "if" => {
+                    j.input = Some(value.into());
+                    continue;
+                }
+                "of" => {
+                    j.output = Some(value.into());
+                    continue;
+                }
+                _ => (),
+            }
+            let v = value.to_str().ok_or_else(|| {
+                let q = bu_quote::diagnostic(value);
+                let what = match key {
+                    "iflag" => "input flag",
+                    "oflag" => "output flag",
+                    "conv" => "conversion",
+                    "status" => "status level",
+                    "bs" | "ibs" | "obs" | "cbs" | "count" | "seek" | "oseek" | "skip"
+                    | "iseek" => return format!("invalid number: {q}"),
+                    _ => return bad(),
+                };
+                format!("invalid {what}: {q}\nTry 'dd --help' for more information.")
+            })?;
+            let invalid = || format!("invalid number: {}", bu_quote::diagnostic(value));
             let n = || number(v).ok_or_else(invalid);
             let size = || {
                 usize::try_from(n()?)
@@ -92,8 +141,9 @@ impl Job {
                     .ok_or_else(invalid)
             };
             match key {
-                "if" => j.input = Some(v.into()),
-                "of" => j.output = Some(v.into()),
+                "cbs" => {
+                    size()?;
+                }
                 "bs" => j.bs = Some(size()?),
                 "ibs" => j.ibs = size()?,
                 "obs" => j.obs = size()?,
@@ -116,6 +166,19 @@ impl Job {
                 "conv" | "iflag" | "oflag" => {
                     for item in v.split(',') {
                         match (key, item) {
+                            ("conv", "noerror") => j.noerror = true,
+                            ("iflag" | "oflag", "nofollow" | "nonblock") => {
+                                let flags = if key == "iflag" {
+                                    &mut j.input_flags
+                                } else {
+                                    &mut j.output_flags
+                                };
+                                *flags |= if item == "nofollow" {
+                                    bu_sys::O_NOFOLLOW
+                                } else {
+                                    bu_sys::O_NONBLOCK
+                                } as i32;
+                            }
                             ("conv", "sync") => j.pad = true,
                             ("conv", "swab") => j.swab = true,
                             ("conv", "ucase") => j.upper = true,
@@ -195,9 +258,25 @@ struct Stats {
     bytes: u64,
 }
 fn units(bytes: u64, scale: Scale) -> String {
-    let s = scale.format(bytes.into());
-    let split = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
-    format!("{} {}B", &s[..split], &s[split..])
+    let base = if scale == Scale::Si { 1000.0 } else { 1024.0 };
+    let mut value = bytes as f64;
+    if value < base {
+        return format!("{bytes} B");
+    }
+    let mut suffix = "";
+    for prefix in if scale == Scale::Si {
+        ["k", "M", "G", "T", "P", "E"]
+    } else {
+        ["Ki", "Mi", "Gi", "Ti", "Pi", "Ei"]
+    } {
+        value /= base;
+        suffix = prefix;
+        if value < base {
+            break;
+        }
+    }
+    let places = usize::from(value < 9.95);
+    format!("{value:.places$} {suffix}B")
 }
 impl Stats {
     fn transfer(&self, start: Instant) -> String {
@@ -219,6 +298,7 @@ impl Stats {
         } else {
             "Infinity B".into()
         };
+        let t = bu_fmt::number("%.6g", &t.to_string()).unwrap_or_else(|| t.to_string());
         let noun = if bytes == 1 { "byte" } else { "bytes" };
         format!("{bytes} {noun}{extra} copied, {t} s, {rate}/s")
     }
@@ -226,7 +306,8 @@ impl Stats {
 
 struct Sink<'a> {
     job: &'a Job,
-    file: Option<File>,
+    file: File,
+    reading: bool,
     pending: Vec<u8>,
     stats: Stats,
     hole: bool,
@@ -238,7 +319,8 @@ impl Sink<'_> {
             return Ok(());
         }
         let j = self.job;
-        if let Some(f) = &mut self.file {
+        {
+            let f = &mut self.file;
             self.hole = j.sparse
                 && !j.append
                 && bytes.iter().all(|b| *b == 0)
@@ -251,8 +333,6 @@ impl Sink<'_> {
             } else if j.dsync {
                 f.sync_data()?
             }
-        } else {
-            bu_sys::Stdout.write_all(bytes)?
         }
         self.stats.output.add(bytes.len(), j.obs);
         self.stats.bytes += bytes.len() as u64;
@@ -271,7 +351,7 @@ impl Sink<'_> {
         Ok(())
     }
 
-    fn copy(&mut self, input: &mut dyn Read, buf: &mut [u8], start: Instant) -> io::Result<()> {
+    fn copy(&mut self, input: &mut File, buf: &mut [u8], start: Instant) -> io::Result<()> {
         let j = self.job;
         let mut left = j.count.unwrap_or(u64::MAX);
         let mut odd = None;
@@ -283,18 +363,48 @@ impl Sink<'_> {
                 j.ibs
             };
             let mut n = 0;
+            let mut padded_error = false;
             while n < want {
-                let read = input.read(&mut buf[n..want])?;
+                self.reading = true;
+                let read = match input.read(&mut buf[n..want]) {
+                    Ok(n) => n,
+                    Err(e) if j.noerror && input.metadata()?.is_file() => {
+                        let offset = input.stream_position()?;
+                        if offset >= input.metadata()?.len() {
+                            return Err(e);
+                        }
+                        if j.status != "none" {
+                            eprintln!("dd: error reading {}: {}", j.input_name(), file_error(&e))
+                        }
+                        input.seek(SeekFrom::Current((want - n) as i64))?;
+                        padded_error = j.pad;
+                        if !j.pad && n == 0 {
+                            continue;
+                        }
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                self.reading = false;
                 n += read;
                 if !j.full || read == 0 {
                     break;
                 }
             }
-            if n == 0 {
+            if n == 0 && !padded_error {
                 break;
             }
+            self.reading = false;
             self.stats.input.add(n, j.ibs);
-            left -= if j.count_bytes { n as u64 } else { 1 };
+            left -= if j.count_bytes {
+                if padded_error {
+                    want as u64
+                } else {
+                    n as u64
+                }
+            } else {
+                1
+            };
             if j.pad {
                 buf[n..].fill(0);
                 n = j.ibs
@@ -337,7 +447,8 @@ impl Sink<'_> {
             self.push(&[b])?
         }
         self.flush_block()?;
-        if let Some(f) = &mut self.file {
+        {
+            let f = &mut self.file;
             if self.hole {
                 let end = f.stream_position()?;
                 if end > f.metadata()?.len() {
@@ -355,10 +466,10 @@ impl Sink<'_> {
 }
 
 fn run(j: Job) -> Result<(), String> {
-    let open_error = |path: &str, e: io::Error| {
+    let open_error = |path: &OsStr, e: io::Error| {
         format!(
             "failed to open {}: {}",
-            Style::ShellAlways.quote(path),
+            bu_quote::diagnostic(path),
             file_error(&e)
         )
     };
@@ -371,47 +482,73 @@ fn run(j: Job) -> Result<(), String> {
         .try_reserve_exact(j.obs)
         .map_err(|_| "memory exhausted")?;
     buf.resize(j.ibs, 0);
-    let mut input: Box<dyn Read> = if let Some(path) = &j.input {
-        let mut f = File::open(path).map_err(|e| open_error(path, e))?;
-        if j.skip != 0 && f.metadata().map_err(reason)?.is_file() {
-            f.seek(SeekFrom::Start(j.skip)).map_err(reason)?;
-        } else if j.skip != 0 {
-            io::copy(&mut Read::by_ref(&mut f).take(j.skip), &mut io::sink()).map_err(reason)?;
-        }
-        Box::new(f)
+    let mut input = if let Some(path) = &j.input {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(j.input_flags)
+            .open(path)
+            .map_err(|e| open_error(path, e))?
     } else {
-        // Share the offset without Stdin's read-ahead across record boundaries.
-        let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned().map_err(reason)?);
-        if j.skip != 0 {
-            io::copy(&mut Read::by_ref(&mut stdin).take(j.skip), &mut io::sink())
-                .map_err(reason)?;
-        }
-        Box::new(stdin)
+        File::from(io::stdin().as_fd().try_clone_to_owned().map_err(reason)?)
     };
-    let file = if let Some(path) = &j.output {
-        let mut f = OpenOptions::new()
+    if j.skip != 0 {
+        let skipped = if input.metadata().map_err(reason)?.is_file() {
+            let available = input
+                .metadata()
+                .map_err(reason)?
+                .len()
+                .saturating_sub(input.stream_position().map_err(reason)?);
+            input
+                .seek(SeekFrom::Current(
+                    i64::try_from(j.skip).map_err(|_| "skip offset too large")?,
+                ))
+                .map_err(reason)?;
+            available.min(j.skip)
+        } else {
+            io::copy(&mut Read::by_ref(&mut input).take(j.skip), &mut io::sink()).map_err(reason)?
+        };
+        if skipped < j.skip && j.status != "none" {
+            let name = j.input.as_deref().map_or_else(
+                || "standard input".to_owned(),
+                |p| {
+                    String::from_utf8(bu_quote::Style::ShellEscape.quote_bytes(p.as_bytes()))
+                        .expect("escaped input")
+                },
+            );
+            eprintln!("dd: {name}: cannot skip to specified offset");
+        }
+    }
+    let mut file = if let Some(path) = &j.output {
+        let f = OpenOptions::new()
             .write(true)
             .append(j.append)
+            .custom_flags(j.output_flags)
             .create(!j.nocreat)
             .create_new(j.excl)
             .truncate(!j.notrunc && j.seek == 0 && !j.append)
             .open(path)
             .map_err(|e| open_error(path, e))?;
-        if j.seek != 0 {
-            f.seek(SeekFrom::Start(j.seek)).map_err(reason)?;
-            if !j.notrunc && f.metadata().map_err(reason)?.is_file() {
-                f.set_len(j.seek).map_err(reason)?
-            }
+        if j.append && !j.notrunc && j.seek == 0 && f.metadata().map_err(reason)?.is_file() {
+            f.set_len(0).map_err(reason)?
         }
-        Some(f)
+        f
     } else {
-        if j.seek != 0 {
-            return Err("cannot seek: Illegal seek".into());
-        }
-        None
+        File::from(io::stdout().as_fd().try_clone_to_owned().map_err(reason)?)
     };
+    if j.seek != 0 {
+        let offset = if j.output.is_some() {
+            SeekFrom::Start(j.seek)
+        } else {
+            SeekFrom::Current(i64::try_from(j.seek).map_err(|_| "seek offset too large")?)
+        };
+        file.seek(offset).map_err(reason)?;
+        if j.output.is_some() && !j.notrunc && file.metadata().map_err(reason)?.is_file() {
+            file.set_len(j.seek).map_err(reason)?
+        }
+    }
     let mut sink = Sink {
         job: &j,
+        reading: false,
         file,
         pending,
         stats: Stats::default(),
@@ -419,17 +556,38 @@ fn run(j: Job) -> Result<(), String> {
     };
     let start = Instant::now();
     let result = sink.copy(&mut input, &mut buf, start);
+    let failure = result.err().map(|e| {
+        let (op, name) = if sink.reading {
+            ("reading", j.input_name())
+        } else {
+            (
+                "writing",
+                j.output
+                    .as_deref()
+                    .map_or_else(|| "standard output".to_owned(), bu_quote::diagnostic),
+            )
+        };
+        format!("error {op} {name}: {}", file_error(&e))
+    });
+    let mut lines = Vec::new();
     if j.status != "none" {
         let s = &sink.stats;
-        eprintln!(
+        lines.push(format!(
             "{}+{} records in\n{}+{} records out",
             s.input.whole, s.input.partial, s.output.whole, s.output.partial
-        );
+        ));
         if j.status != "noxfer" {
-            eprintln!("{}", s.transfer(start))
+            lines.push(s.transfer(start))
         }
     }
-    result.map_err(reason)
+    if let Some(error) = failure {
+        lines.insert(0, error);
+        return Err(lines.join("\n"));
+    }
+    for line in lines {
+        eprintln!("{line}")
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

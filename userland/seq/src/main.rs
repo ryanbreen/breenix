@@ -93,13 +93,13 @@ fn fixed(n: &Number, scale: usize) -> String {
 fn run() -> Result<ExitCode, String> {
     let d = Diagnostics("seq");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let parsed = match bu_opt::parse_bytes(OPTIONS, &args, true, |s| {
+    let parsed = match bu_opt::parse_native(OPTIONS, &args, true, |s| {
         s.get(1).is_some_and(|b| b.is_ascii_digit() || *b == b'.')
             || s.eq_ignore_ascii_case(b"-inf")
             || s.eq_ignore_ascii_case(b"-infinity")
     }) {
         Ok(p) => p,
-        Err(e) => return Ok(d.usage_bytes(&e, 1)),
+        Err(e) => return Ok(d.usage_os(&e, 1)),
     };
     let mut fmt = None;
     let mut sep: &[u8] = b"\n";
