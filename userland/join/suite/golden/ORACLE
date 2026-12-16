@@ -13,3 +13,4 @@ extra-file	Homebrew gjoin	join (GNU coreutils) 9.12
 conflict-field	Homebrew gjoin	join (GNU coreutils) 9.12
 conflict-tab	Homebrew gjoin	join (GNU coreutils) 9.12
 latin-argument	Homebrew gjoin	join (GNU coreutils) 9.12
+raw-order	Homebrew gjoin	join (GNU coreutils) 9.12

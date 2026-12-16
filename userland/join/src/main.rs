@@ -47,7 +47,7 @@ struct Row {
 }
 struct Source<'a> {
     lines: Split<Box<dyn BufRead>>,
-    name: String,
+    name: &'a std::ffi::OsStr,
     key: usize,
     sep: Option<&'a [u8]>,
     insensitive: bool,
@@ -104,19 +104,17 @@ impl Source<'_> {
         self.advance()?;
         if let Some(next) = &self.current {
             if !self.warned && check.unwrap_or(unpaired) && row.key.cmp(&next.key).is_gt() {
-                let msg = format!(
-                    "{}:{}: is not sorted: {}",
-                    self.name,
-                    self.line,
-                    bu_quote::diagnostic(
-                        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&next.raw)
-                    )
-                );
+                // GNU prints the record verbatim, including malformed bytes.
+                let mut err = io::stderr().lock();
+                err.write_all(b"join: ")?;
+                err.write_all(self.name.as_encoded_bytes())?;
+                write!(err, ":{}: is not sorted: ", self.line)?;
+                err.write_all(&next.raw)?;
+                err.write_all(b"\n")?;
+                self.warned = true;
                 if check == Some(true) {
-                    return Err(io::Error::other(msg));
+                    return Err(io::Error::other("input is not in sorted order"));
                 }
-                Diagnostics("join").error(msg, 1);
-                self.warned = true
             }
         }
         Ok(row)
@@ -313,7 +311,7 @@ fn main() -> ExitCode {
         };
         sources.push(Source {
             lines: input.split(term),
-            name: bu_diag::input_name(f),
+            name: f,
             key: keys[i],
             sep: cfg.sep,
             insensitive,
@@ -379,5 +377,9 @@ fn main() -> ExitCode {
         }
         Ok(())
     });
+    // A strict check stops at the first warning without a second summary.
+    if check == Some(true) && sources.iter().any(|s| s.warned) {
+        return ExitCode::FAILURE;
+    }
     diag.finish(result, 0)
 }

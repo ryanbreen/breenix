@@ -70,6 +70,7 @@
     {"id": "extra-file", "argv": ["a", "b", "c"], "source": "gnu"},
     {"id": "conflict-field", "argv": ["-j1", "-2", "2", "x", "y"], "source": "gnu"},
     {"id": "conflict-tab", "argv": ["-t ", "-t:", "x", "y"], "source": "gnu"},
-    {"id": "latin-argument", "argv": ["-t", {"hex": "e9"}, "-", "f"], "source": "gnu", "fixture": "latin-argument"}
+    {"id": "latin-argument", "argv": ["-t", {"hex": "e9"}, "-", "f"], "source": "gnu", "fixture": "latin-argument"},
+    {"id": "raw-order", "fixture": "raw-order", "argv": ["--check-order", "left", "right"], "source": "gnu"}
   ]
 }
