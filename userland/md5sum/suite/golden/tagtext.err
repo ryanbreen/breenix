@@ -1,0 +1,2 @@
+{prog}: --tag does not support --text mode
+Try '{prog} --help' for more information.
