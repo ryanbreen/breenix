@@ -912,6 +912,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lspci"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+]
+
+[[package]]
+name = "lsusb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+]
+
+[[package]]
 name = "md5sum"
 version = "0.1.0"
 dependencies = [

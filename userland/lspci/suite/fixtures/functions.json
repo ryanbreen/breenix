@@ -1,0 +1,43 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "proc"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/breenix"
+    },
+    {
+      "kind": "file",
+      "path": "proc/breenix/pci-drivers",
+      "text": "0a:1f.3 -\n00:02.0 virtio-net\n"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/bus"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/bus/pci"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/bus/pci/0a"
+    },
+    {
+      "kind": "file",
+      "path": "proc/bus/pci/0a/1f.3",
+      "hex": "3412cdab0000000000000106000001000000000000000000000a0b00000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/bus/pci/00"
+    },
+    {
+      "kind": "file",
+      "path": "proc/bus/pci/00/02.0",
+      "hex": "f41a411007001000010000020020000001c0000000d0fe000c10000001000000000000000000000000000000f41a01000000000040000000000000000b010000"
+    }
+  ]
+}
