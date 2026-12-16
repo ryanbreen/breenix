@@ -409,11 +409,12 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
             }
         }
     }
-    // A large insertion can displace a whole unchanged block from the
-    // midpoint. Require one measured search budget of matched rows:
-    // this pays for the d² frontier work with at least d rows of
-    // progress in each input, even for very uneven file sizes.
-    if best.0 >= depth {
+    // The measured anchor offset below leaves at least a quarter of
+    // the combined rows on each side (up to rounding). Require the same
+    // fraction of progress on the shorter input for a frontier split:
+    // an insertion can make the longer input arbitrarily large.
+    const SPLIT_DIVISOR: usize = 4;
+    if best.0 as usize >= a.len().min(b.len()).div_ceil(SPLIT_DIVISOR) {
         let (_, (i, j)) = best;
         return (i as usize, j as usize);
     }
@@ -441,6 +442,8 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
         .min_by_key(|&(i, j)| (i.abs_diff(mid.0) + j.abs_diff(mid.1), i))
         // tests/history.py calibrate rotates historical files. The largest
         // nearest unique-pair offset was 1/4 of the combined row count.
-        .filter(|&(i, j)| i.abs_diff(mid.0) + j.abs_diff(mid.1) <= (a.len() + b.len()) / 4)
+        .filter(|&(i, j)| {
+            i.abs_diff(mid.0) + j.abs_diff(mid.1) <= (a.len() + b.len()) / SPLIT_DIVISOR
+        })
         .unwrap_or(mid)
 }

@@ -33,21 +33,30 @@ fn inserted_block_preserves_unchanged_lines() {
             })
             .collect()
     };
-    let old = body("old", 450);
-    let mut new = old.clone();
-    new.splice(64..64, body("new", 3000));
-    new.insert(new.len() - 1, "}\n".into());
-    let (a, b) = (old.concat(), new.concat());
-    for speed_large_files in [false, true] {
-        let options = Options {
-            speed_large_files,
-            ..Default::default()
-        };
-        for (from, to) in [(&a, &b), (&b, &a)] {
-            assert_eq!(
-                compare(from.as_bytes(), to.as_bytes(), &options).distance(),
-                3001
-            );
+    for (rows, inserted) in [
+        (450, 3000),
+        (200, 3000),
+        (120, 1000),
+        (200, 1000),
+        (80, 400),
+    ] {
+        let old = body("old", rows);
+        let mut new = old.clone();
+        new.splice(64..64, body("new", inserted));
+        new.insert(new.len() - 1, "}\n".into());
+        let (a, b) = (old.concat(), new.concat());
+        for speed_large_files in [false, true] {
+            let options = Options {
+                speed_large_files,
+                ..Default::default()
+            };
+            for (from, to) in [(&a, &b), (&b, &a)] {
+                assert_eq!(
+                    compare(from.as_bytes(), to.as_bytes(), &options).distance(),
+                    inserted + 1,
+                    "{rows} rows, {inserted} inserted, fast={speed_large_files}"
+                );
+            }
         }
     }
 }

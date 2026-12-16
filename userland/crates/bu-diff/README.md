@@ -11,9 +11,10 @@ Variations](https://doi.org/10.1007/BF01840446), using two frontiers
 and linear scratch space. It skips lines absent from the other input.
 Repeated lines remain eligible. If the frontiers do not meet within
 the search budget, use the endpoint with the most matches when it
-matched at least as many rows as the depth searched. Otherwise use a
-unique shared line within a quarter of the combined length of the midpoint or split at
-the midpoint. This can produce a longer script. `--speed-large-files`
+it covers at least a quarter of the shorter input. Otherwise use the
+nearest unique shared line if its distance from the midpoint is at most
+a quarter of the combined length. Fall back to the midpoint if neither
+split qualifies. This can produce a longer script. `--speed-large-files`
 lowers the depth limit. `--minimal` searches to overlap.
 Equal-cost paths and heuristic splits can differ from GNU diff.
 
@@ -62,6 +63,9 @@ the maximum is 51. Moving the first half, third or quarter of each old
 file to its end gives 634 moves longer than the default budget with a
 unique anchor. The largest distance from the midpoint to the nearest
 unique pair was a quarter of the combined length, reached on half swaps.
+That leaves at least a quarter of the rows on either side, up to rounding.
+Use this same minimum progress for frontier matches relative to the
+shorter side, so inserting a large block cannot raise the threshold.
 The comparison uses fixed labels so timestamps cannot
 affect the byte comparison.
 
