@@ -16,6 +16,9 @@ pub enum Output<W: Write> {
     Line(LineWriter<W>),
 }
 impl<W: Write> Output<W> {
+    pub fn stdout(sink: W) -> Self {
+        Self::new(sink, "_STDBUF_O", false)
+    }
     fn new(sink: W, key: &str, unbuffered: bool) -> Self {
         let mode = std::env::var(key).unwrap_or_default();
         if mode == "L" {
@@ -50,7 +53,7 @@ pub fn standard_output<W: Write>(
     f: impl FnOnce(&mut Output<W>) -> io::Result<()>,
 ) -> io::Result<()> {
     let _lock = io::stdout().lock();
-    let mut out = Output::new(sink, "_STDBUF_O", false);
+    let mut out = Output::stdout(sink);
     let result = f(&mut out).and(out.flush());
     if let Output::Block(w) = out {
         let _ = w.into_parts();
