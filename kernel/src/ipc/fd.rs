@@ -469,7 +469,7 @@ impl FileDescriptor {
             // sys_open_from already discarded unrelated flags.
             open_flags & !super::fd_flags::O_CLOEXEC
         } else {
-            open_flags & (status_flags::O_ACCMODE | SETTABLE_STATUS_FLAGS)
+            (open_flags & status_flags::O_ACCMODE) | (open_flags & SETTABLE_STATUS_FLAGS)
         };
         Ok(PreparedOpen {
             flags,
