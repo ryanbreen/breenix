@@ -2,8 +2,21 @@ use super::{Format, Job, Result};
 use bu_diff::Diff;
 use std::{io::Write, ops::Range, os::unix::fs::MetadataExt};
 
-fn label(file: &str) -> String {
+use std::path::Path;
+fn label(file: &Path) -> String {
     let m = std::fs::metadata(file).ok();
+    let file = file.to_str().map(str::to_owned).unwrap_or_else(|| {
+        let mut quoted = String::from("\"");
+        for &c in file.as_os_str().as_encoded_bytes() {
+            if c.is_ascii_graphic() && !matches!(c, b'"' | b'\\') {
+                quoted.push(c as char)
+            } else {
+                quoted.push_str(&format!("\\{c:03o}"))
+            }
+        }
+        quoted.push('"');
+        quoted
+    });
     let stamp = bu_time::Timestamp::new(
         m.as_ref().map_or(0, |s| s.mtime()),
         m.as_ref().map_or(0, |s| s.mtime_nsec() as u32),
@@ -12,11 +25,11 @@ fn label(file: &str) -> String {
         .unwrap_or_else(|_| bu_time::Zone::utc());
     match stamp.and_then(|t| zone.format(t, "%Y-%m-%d %H:%M:%S.%N %z")) {
         Ok(s) => format!("{file}\t{s}"),
-        Err(_) => file.into(),
+        Err(_) => file,
     }
 }
 impl Job<'_> {
-    pub(super) fn render(&self, d: &Diff, a: &str, b: &str) -> Result<Vec<u8>> {
+    pub(super) fn render(&self, d: &Diff, a: &Path, b: &Path) -> Result<Vec<u8>> {
         let mut out = vec![];
         if self.has("rcs") {
             for (l, r) in d.edits() {

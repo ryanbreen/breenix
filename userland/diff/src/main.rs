@@ -32,9 +32,10 @@ use bu_diff::Format;
 use bu_regex::Regex;
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsString,
     fs,
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 const HELP: &str = "Usage: diff [OPTION]... FILES
 Compare two files or directory trees. A dash reads standard input.
@@ -64,11 +65,11 @@ struct Job<'a> {
     active: HashSet<(u64, u64)>,
     header: String,
 }
-fn input(name: &str) -> Result<Vec<u8>> {
+fn input(name: &Path) -> Result<Vec<u8>> {
     let mut data = vec![];
     bu_io::input(name.as_ref())
         .and_then(|mut f| f.read_to_end(&mut data))
-        .map_err(|e| format!("{name}: {}", bu_diag::file_error(&e)))?;
+        .map_err(|e| format!("{}: {}", name.display(), bu_diag::file_error(&e)))?;
     Ok(data)
 }
 fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
@@ -86,6 +87,9 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     let mut width = 130;
     let mut style = None;
     for o in &job.p.options {
+        if matches!(o.name, "from-file" | "to-file" | "starting-file") {
+            continue;
+        }
         let v = o
             .value
             .unwrap_or_default()
@@ -119,7 +123,7 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
             "tabsize" => job.tab = num()?,
             "exclude" => job.exclude.push(v.to_owned()),
             "exclude-from" => job.exclude.extend(
-                String::from_utf8(input(v)?)
+                String::from_utf8(input(Path::new(v))?)
                     .map_err(|_| "invalid pattern file")?
                     .lines()
                     .map(str::to_owned),
@@ -163,14 +167,9 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     if style.is_none() && !job.functions.is_empty() {
         job.format = Format::Context(3)
     }
-    let mut names = job
-        .p
-        .operands
-        .iter()
-        .map(|x| x.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let from = job.val("from-file").map(str::to_owned);
-    let to = job.val("to-file").map(str::to_owned);
+    let mut names = job.p.operands.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let from = job.raw("from-file").map(PathBuf::from);
+    let to = job.raw("to-file").map(PathBuf::from);
     if from.is_some() && to.is_some() {
         return Err("conflicting --from-file and --to-file options".into());
     }
@@ -208,7 +207,7 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
                     (&mut b, &a)
                 };
                 if let Some(name) = Path::new(file).file_name() {
-                    *dir = Path::new(dir).join(name).display().to_string();
+                    dir.push(name);
                 }
             }
             match job.compare(&a, &b, true, out) {
@@ -229,31 +228,35 @@ impl Job<'_> {
         self.p.options.iter().any(|o| o.name == key)
     }
     fn val(&self, key: &str) -> Option<&str> {
-        self.p
-            .options
-            .iter()
-            .rev()
-            .find(|o| o.name == key)?
-            .value?
-            .to_str()
+        self.raw(key)?.to_str()
     }
-    fn compare(&mut self, a: &str, b: &str, root: bool, out: &mut impl Write) -> Result<u8> {
-        let meta = |s: &str| {
+    fn raw(&self, key: &str) -> Option<&std::ffi::OsStr> {
+        self.p.options.iter().rev().find(|o| o.name == key)?.value
+    }
+    fn compare(
+        &mut self,
+        left: &Path,
+        right: &Path,
+        root: bool,
+        out: &mut impl Write,
+    ) -> Result<u8> {
+        let (a, b) = (left.to_string_lossy(), right.to_string_lossy());
+        let meta = |s: &Path| {
             if self.has("no-dereference") {
                 fs::symlink_metadata(s)
             } else {
                 fs::metadata(s)
             }
         };
-        let ma = meta(a).ok();
-        let mb = meta(b).ok();
+        let ma = meta(left).ok();
+        let mb = meta(right).ok();
         let da = ma.as_ref().is_some_and(fs::Metadata::is_dir);
         let db = mb.as_ref().is_some_and(fs::Metadata::is_dir);
         let emit =
             |out: &mut dyn Write, s: String| out.write_all(s.as_bytes()).map_err(|e| e.to_string());
         if da || db {
             if da && mb.is_some() && !db || db && ma.is_some() && !da {
-                let (d, f) = if da { (a, b) } else { (b, a) };
+                let (d, f) = if da { (&a, &b) } else { (&b, &a) };
                 emit(
                     out,
                     format!("File {d} is a directory while file {f} is a regular file\n"),
@@ -273,7 +276,7 @@ impl Job<'_> {
                 return Err("recursive directory loop".into());
             }
             self.active.extend(ids.iter().copied());
-            let r = self.tree(a, b, root, out);
+            let r = self.tree(left, right, root, out);
             for id in ids {
                 self.active.remove(&id);
             }
@@ -313,14 +316,14 @@ impl Job<'_> {
                 return Ok(1);
             }
         }
-        let read = |name: &str, m: Option<&fs::Metadata>, left: bool| -> Result<Vec<u8>> {
+        let read = |name: &Path, m: Option<&fs::Metadata>, left: bool| -> Result<Vec<u8>> {
             if m.is_some_and(|m| m.is_symlink()) {
                 return fs::read_link(name)
                     .map(|v| v.as_os_str().as_encoded_bytes().to_vec())
                     .map_err(|e| e.to_string());
             }
             if m.is_none()
-                && name != "-"
+                && name != Path::new("-")
                 && (self.has("new-file") || left && self.has("unidirectional-new-file"))
                 && matches!(meta(name),Err(e) if e.kind()==io::ErrorKind::NotFound)
             {
@@ -328,11 +331,11 @@ impl Job<'_> {
             }
             input(name)
         };
-        let x = read(a, ma.as_ref(), true)?;
-        let y = if a == b {
+        let x = read(left, ma.as_ref(), true)?;
+        let y = if left == right {
             x.clone()
         } else {
-            read(b, mb.as_ref(), false)?
+            read(right, mb.as_ref(), false)?
         };
         let binary = !self.has("text")
             && [&x, &y]
@@ -376,7 +379,7 @@ impl Job<'_> {
             };
             emit(out, format!("{prefix} {a} and {b} differ\n"))?;
         } else if !self.has("brief") && !binary {
-            let bytes = self.render(&d, a, b)?;
+            let bytes = self.render(&d, left, right)?;
             if !root && !bytes.is_empty() {
                 let mut labels = self
                     .p
@@ -384,8 +387,8 @@ impl Job<'_> {
                     .iter()
                     .filter(|o| o.name == "label")
                     .filter_map(|o| o.value?.to_str());
-                let left = bu_quote::Style::Shell.quote(labels.next().unwrap_or(a));
-                let right = bu_quote::Style::Shell.quote(labels.next().unwrap_or(b));
+                let left = bu_quote::Style::Shell.quote(labels.next().unwrap_or(&a));
+                let right = bu_quote::Style::Shell.quote(labels.next().unwrap_or(&b));
                 emit(out, format!("{} {left} {right}\n", self.header))?;
             }
             out.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -395,8 +398,8 @@ impl Job<'_> {
         }
         Ok(different.into())
     }
-    fn tree(&mut self, a: &str, b: &str, root: bool, out: &mut impl Write) -> Result<u8> {
-        let mut entries = BTreeMap::<String, [Option<String>; 2]>::new();
+    fn tree(&mut self, a: &Path, b: &Path, root: bool, out: &mut impl Write) -> Result<u8> {
+        let mut entries = BTreeMap::<OsString, [Option<OsString>; 2]>::new();
         let fold = self
             .p
             .options
@@ -408,21 +411,25 @@ impl Job<'_> {
             let list = match fs::read_dir(dir) {
                 Ok(l) => l,
                 Err(e) if !root && e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(format!("{dir}: {}", bu_diag::file_error(&e))),
+                Err(e) => return Err(format!("{}: {}", dir.display(), bu_diag::file_error(&e))),
             };
             for item in list {
-                let name = item
-                    .map_err(|e| e.to_string())?
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned();
-                if self.exclude.iter().any(|p| bu_walk::matches(p, &name))
-                    || root && self.val("starting-file").is_some_and(|s| name.as_str() < s)
+                let name = item.map_err(|e| e.to_string())?.file_name();
+                if self
+                    .exclude
+                    .iter()
+                    .any(|p| bu_walk::matches(p, &name.to_string_lossy()))
+                    || root
+                        && self
+                            .raw("starting-file")
+                            .is_some_and(|s| name.as_os_str() < s)
                 {
                     continue;
                 }
                 let key = if fold {
-                    name.to_lowercase()
+                    name.to_str()
+                        .map(|n| OsString::from(n.to_lowercase()))
+                        .unwrap_or_else(|| name.to_ascii_lowercase())
                 } else {
                     name.clone()
                 };
@@ -437,18 +444,14 @@ impl Job<'_> {
                 && !(l.is_none() && self.has("unidirectional-new-file"))
             {
                 let dir = if l.is_some() { a } else { b };
-                writeln!(out, "Only in {dir}: {name}").map_err(|e| e.to_string())?;
+                writeln!(out, "Only in {}: {}", dir.display(), name.to_string_lossy())
+                    .map_err(|e| e.to_string())?;
                 status = status.max(1);
                 continue;
             }
             let left = Path::new(a).join(l.as_ref().unwrap_or(name));
             let right = Path::new(b).join(r.as_ref().unwrap_or(name));
-            match self.compare(
-                &left.to_string_lossy(),
-                &right.to_string_lossy(),
-                false,
-                out,
-            ) {
+            match self.compare(&left, &right, false, out) {
                 Ok(n) => status = status.max(n),
                 Err(e) => {
                     eprintln!("diff: {e}");
