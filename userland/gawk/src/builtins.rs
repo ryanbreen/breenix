@@ -377,10 +377,17 @@ impl Evaluator<'_> {
                 Str(out)
             });
         }
-        if count > 0 || matches!(&place, Some(Place::Field(i)) if *i > self.fields.len()) {
+        if count > 0 {
             match place {
                 Some(p) => self.store(p, Str(out))?,
                 None => self.record(out)?,
+            }
+        } else if let Some(Place::Field(i)) = place {
+            if i > self.fields.len() {
+                // Finish any earlier assignment before extending NF without rebuilding $0.
+                self.whole_record()?;
+                self.fields.resize(i, Unset);
+                self.set("NF", Num(i as f64));
             }
         }
         Ok(Num(count as f64))
