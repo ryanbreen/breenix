@@ -1045,7 +1045,7 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
 
 enum StatSource<'a> {
     Number(i32),
-    Held(&'a crate::ipc::fd::FileDescriptor),
+    Snapshot(&'a crate::ipc::fd::FileDescriptor),
 }
 
 fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
@@ -1153,7 +1153,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
         })
     };
     let kind = match source {
-        StatSource::Held(entry) => describe(entry)?,
+        StatSource::Snapshot(entry) => describe(entry)?,
         StatSource::Number(fd) => {
             let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?;
             let guard = crate::process::manager();
@@ -2288,7 +2288,7 @@ fn access_resolved(
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => {
             if let Some(held) = &resolved.held {
-                let stat = match descriptor_stat(StatSource::Held(held)) {
+                let stat = match descriptor_stat(StatSource::Snapshot(held)) {
                     Ok(stat) => stat,
                     Err(errno) => return SyscallResult::Err(errno),
                 };
@@ -4117,7 +4117,7 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => return match resolved.held.as_ref().map_or_else(
             || virtual_node::stat(full_path),
-            |held| descriptor_stat(StatSource::Held(held)),
+            |held| descriptor_stat(StatSource::Snapshot(held)),
         ) {
             Ok(stat) => out.write(&stat),
             Err(e) => SyscallResult::Err(e),
