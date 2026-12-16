@@ -139,11 +139,22 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     if echo {
         lines.extend(p.operands.iter().map(|s| s.as_bytes().to_vec()))
     } else if range.is_none() && limit != Some(0) {
+        let mut capacity = limit.unwrap_or(usize::MAX);
         let input: Box<dyn BufRead> = match p.operands.first() {
-            Some(&path) if path != "-" => Box::new(BufReader::new(File::open(path)?)),
+            Some(&path) if path != "-" => {
+                let file = File::open(path)?;
+                // Small files can use the partial shuffle below. A short seed
+                // then pays for K draws instead of one per remaining record.
+                if file
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
+                {
+                    capacity = usize::MAX;
+                }
+                Box::new(BufReader::new(file))
+            }
             _ => Box::new(io::stdin().lock()),
         };
-        let capacity = limit.unwrap_or(usize::MAX);
         for record in input.split(end) {
             let record = record?;
             population += 1;
@@ -158,7 +169,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             }
         }
         // The reservoir is a uniform subset, but its order is not random.
-        if limit.is_some() && (!repeat || population > lines.len()) {
+        if population > lines.len() {
             for i in 0..lines.len() {
                 let j = i + draw.below(lines.len() - i)?;
                 lines.swap(i, j);
@@ -181,7 +192,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 *moved.entry(draw.below(population)?).or_insert(next)
             } else if repeat {
                 draw.below(size)?
-            } else if !echo && range.is_none() && limit.is_some() {
+            } else if population > size {
                 i
             } else {
                 let j = i + draw.below(size - i)?;

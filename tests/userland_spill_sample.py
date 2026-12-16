@@ -49,6 +49,16 @@ class StreamTests(unittest.TestCase):
                     self.assertEqual(child.wait(), -signal.SIGTERM)
                 self.assertEqual(list(root.glob("sort-*")), [])
 
+    def test_short_seed_for_regular_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "seed").write_bytes(bytes(16))
+            (root / "data").write_bytes(b"".join(f"{i}\n".encode() for i in range(1000)))
+            result = subprocess.check_output(
+                [binary / "shuf", "-n5", "--random-source=seed", "data"], cwd=root,
+            )
+            self.assertEqual(result, b"0\n1\n2\n3\n4\n")
+
     def test_three_from_stream(self):
         # 64 MiB through a pipe. Each input record identifies its position.
         with subprocess.Popen(
