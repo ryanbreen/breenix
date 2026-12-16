@@ -19,6 +19,40 @@ class Find(unittest.TestCase):
         return subprocess.run([FIND, *args], cwd=self.root, check=True,
                               stdout=options.get("stdout", subprocess.PIPE)).stdout
 
+    def test_swap(self):
+        swap = ("-exec", "sh", "-c", 'mv top/d moved && ln -s "$PWD/victim" top/d', ";")
+        for action in [("-delete",), ("-execdir", "cat", "{}", ";"),
+                       ("-execdir", "rm", "{}", "+"), ("-o", "-type", "f", "-print")]:
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "top/d").mkdir(parents=True)
+                (root / "victim").mkdir()
+                (root / "top/d/f").write_text("ours")
+                (root / "victim/f").write_text("theirs")
+                descent = action[0] == "-o"
+                p = subprocess.run([FIND, "top", "-name", "d" if descent else "f",
+                                    *swap, *action], cwd=root, capture_output=True)
+                self.assertEqual((root / "victim/f").read_text(), "theirs")
+                self.assertEqual(p.returncode, int(descent), p.stderr)
+                self.assertEqual(p.stdout, b"ours" if "cat" in action else b"")
+                self.assertEqual((root / "moved/f").exists(), descent or "cat" in action)
+                if descent:
+                    self.assertIn(b"Not a directory", p.stderr)
+
+    def test_brackets(self):
+        for name in ("Upper", "lower", "junk", "9"):
+            (self.root / name).touch()
+        for op, pattern, expected in [
+            ("-iname", "[[:upper:]]*", b"Upper"),
+            ("-ipath", "./[[:upper:]]*", b"Upper"),
+            ("-iname", "[[:lower:]]*", b"junklower"),
+            ("-ipath", "./[[:lower:]]*", b"junklower"),
+            ("-name", "[[=j=]]*", b"junk"),
+            ("-name", "[[.j.]]*", b"junk"),
+        ]:
+            with self.subTest(op=op, pattern=pattern):
+                self.assertEqual(self.find(".", "-type", "f", op, pattern, "-printf", "%f"), expected)
+
     def test_ancestor(self):
         folder = self.root / os.fsdecode(b"caf\xe9")
         folder.mkdir()

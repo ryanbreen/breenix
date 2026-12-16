@@ -19,6 +19,15 @@ def wait_for(predicate):
 
 
 class Parallel(unittest.TestCase):
+    def test_inherited_child(self):
+        # Leave a completed child for the exec'd process without reaping it.
+        for parallel in ("-P1", "-P2"):
+            with self.subTest(parallel=parallel):
+                p = subprocess.run([sys.executable, __file__, XARGS, "--inherit", parallel, "-n1", "echo"],
+                                   input=b"a b c\n", capture_output=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(sorted(p.stdout.splitlines()), [b"a", b"b", b"c"])
+
     def test_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -53,4 +62,10 @@ class Parallel(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--inherit"]:
+        pid = os.fork()
+        if not pid:
+            os._exit(255)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        os.execv(XARGS, [XARGS, *sys.argv[2:]])
     unittest.main()
