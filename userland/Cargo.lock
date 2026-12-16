@@ -907,6 +907,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ps"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-time",
+]
+
+[[package]]
+name = "pstree"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+]
+
+[[package]]
 name = "pwd"
 version = "0.1.0"
 dependencies = [

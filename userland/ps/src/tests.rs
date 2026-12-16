@@ -1,0 +1,68 @@
+use super::*;
+use std::fs;
+
+#[test]
+fn snapshot() {
+    let root = std::env::temp_dir().join(format!("ps-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let proc = bu_proc::Proc::new(&root);
+    for (pid, parent, name, uid, ticks) in [
+        (1, 0, "init", 0, 0),
+        (2, 1, "parent", 2, 200),
+        (3, 2, "leaf", 2, 1000),
+        (4, 2, "peer", 3, 90),
+    ] {
+        let dir = proc.process(pid);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("stat"),
+            format!(
+                "{pid} ({name}) S {parent} 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 100 10240 2"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("status"),
+            format!("Uid:\t{uid} {uid} {uid} {uid}\nGid:\t1 1 1 1\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("cmdline"), b"program\0\xff\0").unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut out = Vec::new();
+        execute(
+            &proc,
+            3,
+            args.iter().map(|a| a.as_bytes()).collect(),
+            &mut out,
+        )
+        .unwrap();
+        out
+    };
+    fs::write(root.join("proc/uptime"), "21.00 0.00\n").unwrap();
+    fs::write(root.join("proc/meminfo"), "MemTotal: 800 kB\n").unwrap();
+    assert_eq!(
+        run(&["-eo", "pid,ppid,user,%cpu,%mem,etime,comm", "--sort=-%cpu"])
+            .split(|&x| x == b'\n')
+            .nth(1)
+            .unwrap(),
+        b"      3       2 2        50.0  1.0       00:20 leaf"
+    );
+    assert_eq!(
+        run(&["-u2", "--forest", "-o", "comm="]),
+        b"parent\n \\_ leaf\n"
+    );
+    assert_eq!(run(&["-p3", "-oargs="]), b"program \xff\n");
+    assert!(run(&["aux"]).starts_with(b"USER         PID %CPU %MEM"));
+    assert!(run(&["-ef"]).ends_with(b"program \xff\n"));
+    assert_eq!(
+        run(&["axk-pid", "--headers", "--rows=3", "-o", "comm"]),
+        b"COMMAND\npeer\nleaf\nCOMMAND\nparent\ninit\n"
+    );
+    assert_eq!(run(&["-p2,3", "-H", "-o", "comm="]), b"parent\n  leaf\n");
+    assert_eq!(
+        run(&["-p2", "-o", "comm=", "--width=3", "-ww"]),
+        b"parent\n"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
