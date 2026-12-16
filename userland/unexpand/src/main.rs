@@ -94,6 +94,11 @@ fn main() -> ExitCode {
                         continue;
                     }
                     if matches!(c, ' ' | '\t') {
+                        if stops.next(col).is_none() {
+                            out.write_all(bytes)?;
+                            col += 1;
+                            continue;
+                        }
                         let start = col;
                         let mut blank = c;
                         let mut count = 0;
@@ -104,7 +109,9 @@ fn main() -> ExitCode {
                             } else {
                                 col + 1
                             };
-                            if !matches!(chars.peek(), Some((' ' | '\t', _))) {
+                            if stops.next(col).is_none()
+                                || !matches!(chars.peek(), Some((' ' | '\t', _)))
+                            {
                                 break;
                             }
                             blank = chars.next().unwrap().0

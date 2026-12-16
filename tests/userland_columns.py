@@ -44,5 +44,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     check("nl -fa -w1", b"a\n\\:\\:\nb\n\\:\nc\n", b"1\ta\n\n1\tb\n\n1\tc\n")
 
+    check("unexpand -t4,8", b"a\tb\tc\td\n", b"a\tb\tc\td\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")
