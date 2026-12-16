@@ -70,7 +70,8 @@ enum Atom {
 pub struct Regex {
     branches: Branches,
     groups: usize,
-    required: Option<(char, bool)>,
+    // Mandatory literal, case folding, and maximum bytes before it.
+    required: Option<(char, bool, usize)>,
 }
 pub const DEFAULT_LIMIT: usize = 10_000_000;
 impl Regex {

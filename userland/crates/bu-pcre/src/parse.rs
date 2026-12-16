@@ -39,24 +39,51 @@ pub fn compile(pattern: &str) -> Result<Regex> {
     if p.highest_ref == 0 {
         assign_memo_ids(&mut branches, 0);
     }
-    // A mandatory literal from one alternative need not occur in
-    // another. Leave the leading character to the start filter.
-    let required = match branches.as_slice() {
-        [seq] => seq.iter().skip(1).rev().find_map(|piece| {
-            let Atom::Char(set) = &piece.atom else {
+    // Only skip starts that cannot reach the literal in ANY alternative.
+    let required = required_literal(&branches[0]).and_then(|(c, fold, mut bound)| {
+        for seq in &branches[1..] {
+            let (other, other_fold, width) = required_literal(seq)?;
+            if (c, fold) != (other, other_fold) {
                 return None;
-            };
-            match set.parts.as_slice() {
-                [Part::Literal(c)] if piece.min > 0 && !set.inverted => Some((*c, set.fold)),
-                _ => None,
             }
-        }),
-        _ => None,
-    };
+            bound = bound.max(width);
+        }
+        Some((c, fold, bound))
+    });
     Ok(Regex {
         branches,
         groups,
         required,
+    })
+}
+
+fn required_literal(seq: &[Piece]) -> Option<(char, bool, usize)> {
+    seq.iter().enumerate().skip(1).rev().find_map(|(i, piece)| {
+        let Atom::Char(set) = &piece.atom else {
+            return None;
+        };
+        match set.parts.as_slice() {
+            [Part::Literal(c)] if piece.min > 0 && !set.inverted => {
+                Some((*c, set.fold, max_bytes(&seq[..i])))
+            }
+            _ => None,
+        }
+    })
+}
+
+// Saturation, unbounded repeats and unknown capture lengths all disable
+// the distance skip. A scalar or CRLF consumes at most four UTF-8 bytes.
+fn max_bytes(seq: &[Piece]) -> usize {
+    seq.iter().fold(0usize, |sum, p| {
+        let width = match &p.atom {
+            Atom::Char(_) | Atom::Newline => 4,
+            Atom::Anchor(..) | Atom::Reset | Atom::Look { .. } => 0,
+            Atom::Ref(..) => usize::MAX,
+            Atom::Group(b, _) | Atom::Atomic(b) => {
+                b.iter().map(|s| max_bytes(s)).max().unwrap_or(0)
+            }
+        };
+        sum.saturating_add(width.saturating_mul(p.max))
     })
 }
 

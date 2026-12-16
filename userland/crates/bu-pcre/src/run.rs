@@ -66,14 +66,19 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
         undo: Vec::new(),
     };
     let mut stack = Stack::default();
-    if let Some((literal, fold)) = re.required {
-        let mut chars = text[offset..].chars();
+    let mut earliest = offset;
+    if let Some((literal, fold, bound)) = re.required {
+        let mut chars = text[offset..].char_indices();
         loop {
-            let Some(c) = chars.next() else {
+            let Some((i, c)) = chars.next() else {
                 return Ok(None);
             };
             state.tick()?;
             if class::equal(literal, c, fold) {
+                earliest += i.saturating_sub(bound);
+                while !text.is_char_boundary(earliest) {
+                    earliest += 1;
+                }
                 break;
             }
         }
@@ -103,9 +108,9 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
             }
         }
     }
-    for start in text[offset..]
+    for start in text[earliest..]
         .char_indices()
-        .map(|(i, _)| offset + i)
+        .map(|(i, _)| earliest + i)
         .chain([text.len()])
     {
         // A leading .* already tried the suffix at each reachable

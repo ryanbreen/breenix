@@ -1,6 +1,47 @@
 use bu_pcre::{Error, Regex};
 
 #[test]
+fn bounded_repeats_reach_late_delimiters() {
+    let hex = "0123456789abcdef".repeat(4096);
+    let mail = format!("{hex} @ user@example.com");
+    let sum = format!("{hex} : {}:", "ab".repeat(32));
+    let mut failures = Vec::new();
+    for (pattern, text, want) in [
+        (r"([\w.+-]{1,64})@([\w.-]+)", &mail, 65_539..65_555),
+        (r"\w[\w.+-]{0,63}@[\w.-]+", &mail, 65_539..65_555),
+        (r"(?<![.])[\w.+-]{1,64}@[\w.-]+", &mail, 65_539..65_555),
+        (r"[\w.+-]{1,64}+@[\w.-]+", &mail, 65_539..65_555),
+        (r"[\w.+-]{1,64}@[\w.-]+|root@", &mail, 65_539..65_555),
+        ("([0-9a-f]{32,64}):", &sum, 65_539..65_604),
+        ("(?:[0-9a-f]{32,64}):", &sum, 65_539..65_604),
+        ("([0-9a-f]{64}):", &sum, 65_539..65_604),
+        ("[0-9a-f]{32,64}+:", &sum, 65_539..65_604),
+        ("(?:[0-9a-f]{2}){16,32}:", &sum, 65_539..65_604),
+        ("(?:sha256:)?[0-9a-f]{32,64}:", &sum, 65_539..65_604),
+    ] {
+        let got = Regex::new(pattern).unwrap().find(text);
+        if got != Ok(Some(want)) {
+            failures.push((pattern, got));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    let miss = format!("{hex} @ ");
+    assert_eq!(
+        Regex::new(r"[\w.+-]{0,64}@").unwrap().find(&miss),
+        Ok(Some(65_537..65_538))
+    );
+    assert_eq!(
+        Regex::new("([0-9a-f]{32,64}):")
+            .unwrap()
+            .find(&format!("{hex} : x")),
+        Ok(None)
+    );
+    for pattern in [r"[\w.+-]{0,64}@[\w.-]+", r"([\w.+-]{1,64})@([\w.-]+)"] {
+        assert_eq!(Regex::new(pattern).unwrap().find(&miss), Ok(None));
+    }
+}
+
+#[test]
 fn counted_prefix_preserves_exit_order_and_byte_offsets() {
     for (pattern, text, offset, want) in [
         ("π{2,3}π", "ππππ", 0, 0..8),
@@ -42,7 +83,10 @@ fn grouped_repeats_share_failed_suffixes() {
 
 #[test]
 fn search_skips_preserve_later_matches() {
+    assert_eq!(Regex::new(r"\G.:").unwrap().find_at("xx🙂:", 1), Ok(None));
     for (pattern, text, offset, want) in [
+        ("x:|.{2}:", "x🙂🙂:", 1, 1..10),
+        ("a:", "x🙂a:", 1, 5..7),
         (".*foo", "π\nxfoo", 0, 3..7),
         ("(?s).*foo", "π\nxfoo", 2, 2..7),
         ("(?i)a+k", "!AAK", 0, 1..6),

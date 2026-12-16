@@ -20,8 +20,12 @@ step limit. There is also a ceiling on saved frames, choices and capture
 history. Both limits return the same error. Only atomic groups (including
 possessive repeats) and lookaround need nested matcher calls.
 
-For a single alternative the search can reject a record missing a
-mandatory literal and skip starts outside the leading character set.
+When all alternatives select the same mandatory literal with the same
+case folding, the search rejects records missing it. For ordinary
+backtracking, it skips starts too far from the first occurrence to
+reach it, using the longest possible prefix across alternatives.
+An unknown or unbounded prefix disables this skip. A single alternative
+can also skip starts outside the leading character set.
 A leading `.*` needs one attempt per line, or one per search in dotall
 mode. Without backreferences, the matcher remembers up to 500,000
 outer unbounded repeat states by loop and byte offset once the minimum
