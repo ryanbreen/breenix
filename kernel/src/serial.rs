@@ -1216,36 +1216,38 @@ pub fn _diag_print(args: fmt::Arguments) {
 /// (`drain_log_while`). Until an idle loop drains the log every caller waits.
 #[doc(hidden)]
 pub fn _log_print(args: fmt::Arguments) {
-    log_at(crate::log_buffer::printk()[1], args);
+    SerialLogger::_log_print(crate::log_buffer::printk()[1], args);
 }
 
-pub(crate) fn log_at(level: u8, args: fmt::Arguments) {
-    use core::sync::atomic::Ordering;
+impl SerialLogger {
+    pub(crate) fn _log_print(level: u8, args: fmt::Arguments) {
+        use core::sync::atomic::Ordering;
 
-    if crate::panic_serial::closed() {
-        return;
-    }
-    write_notices_from_thread();
-
-    let may_wait = !LOG_IDLE_DRAIN.load(Ordering::Acquire)
-        || (crate::per_cpu::is_initialized()
-            && crate::arch_interrupts_enabled()
-            && crate::per_cpu::preempt_count() == 0);
-    if may_wait {
-        // Make room first, so a backlog does not drop this line.
-        let backlog = crate::arch_without_interrupts(|| {
-            let ring = LOG_RING.lock();
-            (ring.len() > LOG_RING_BYTES / 2).then_some(ring.accepted())
-        });
-        if let Some(target) = backlog {
-            drain_until(target, core::hint::spin_loop);
+        if crate::panic_serial::closed() {
+            return;
         }
-    }
-    let end = enqueue_at(level, args);
-    if may_wait {
-        drain_until(end, core::hint::spin_loop);
-    } else {
-        let _ = write_burst(SHORT_BURST);
+        write_notices_from_thread();
+
+        let may_wait = !LOG_IDLE_DRAIN.load(Ordering::Acquire)
+            || (crate::per_cpu::is_initialized()
+                && crate::arch_interrupts_enabled()
+                && crate::per_cpu::preempt_count() == 0);
+        if may_wait {
+            // Make room first, so a backlog does not drop this line.
+            let backlog = crate::arch_without_interrupts(|| {
+                let ring = LOG_RING.lock();
+                (ring.len() > LOG_RING_BYTES / 2).then_some(ring.accepted())
+            });
+            if let Some(target) = backlog {
+                drain_until(target, core::hint::spin_loop);
+            }
+        }
+        let end = enqueue_at(level, args);
+        if may_wait {
+            drain_until(end, core::hint::spin_loop);
+        } else {
+            let _ = write_burst(SHORT_BURST);
+        }
     }
 }
 

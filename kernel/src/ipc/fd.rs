@@ -536,13 +536,13 @@ impl FileDescriptor {
     }
 
     /// Whether read(2), or with `write` write(2), may use this entry. A path
-    /// handle allows neither, and a device or the console only what it was
+    /// handle allows neither, and devices, proc files and the console only what they were
     /// opened for. The other kinds check their own direction, or have an error
     /// of their own (EISDIR).
     pub(crate) fn allows_io(&self, write: bool) -> bool {
         let opened_for = if write { self.writable() } else { self.readable() };
         self.status_flags() & super::fd_flags::O_PATH == 0
-            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_)))
+            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_) | FdKind::ProcfsFile { .. }))
     }
 
     /// Whether the open file description was opened for reading.

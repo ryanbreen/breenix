@@ -175,7 +175,7 @@ impl Log for CombinedLogger {
                 None => {
                     // If we can't acquire the lock, fall back to basic log serial output (COM2)
                     // This prevents deadlocks when logging from interrupt handlers
-                    crate::serial::log_at(
+                    crate::serial::SerialLogger::_log_print(
                         crate::log_buffer::severity(level),
                         format_args!("[INTR] {}: {}\n", target, args),
                     );
@@ -193,7 +193,7 @@ impl Log for CombinedLogger {
                         }
                         None => {
                             // Fall back to log serial (COM2) if buffer is locked
-                            crate::serial::log_at(
+                            crate::serial::SerialLogger::_log_print(
                                 crate::log_buffer::severity(level),
                                 format_args!("[BUFF] {}: {}\n", target, args),
                             );
@@ -201,7 +201,7 @@ impl Log for CombinedLogger {
                     }
                 }
                 LoggerState::SerialReady | LoggerState::FullyInitialized => {
-                    crate::serial::log_at(
+                    crate::serial::SerialLogger::_log_print(
                         crate::log_buffer::severity(level),
                         format_args!("[{:>5}] {}: {}\n", level, target, args),
                     );
