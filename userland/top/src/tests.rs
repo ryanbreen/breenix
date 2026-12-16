@@ -369,3 +369,22 @@ fn changed_selection_restarts_sampling() {
     }
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+#[test]
+fn ordered_filters_compare_displayed_numbers() {
+    for (query, field, expected) in [
+        ("PID>9", "10", true),
+        ("RES>5000", "13356", true),
+        ("VIRT<9000", "63084", false),
+        ("%CPU>3.0", "100.0", true),
+        ("!NI<-2", "-10", false),
+        ("RES>9000", "12.0m", true),
+        ("TIME+>9:00.00", "10:00.00", true),
+        ("PID=1", "10", true),
+    ] {
+        for exact in [false, true] {
+            let p = Predicate::parse(query.as_bytes(), exact).unwrap();
+            assert_eq!(p.accepts(field.as_bytes()), expected, "{query}");
+        }
+    }
+}

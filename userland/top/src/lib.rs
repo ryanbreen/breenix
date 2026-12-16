@@ -140,6 +140,29 @@ impl Predicate {
             invert: body.len() != raw.len(),
         })
     }
+    fn numeric(&self, value: &[u8]) -> Option<f64> {
+        match COLUMNS[self.index].0 {
+            "USER" | "S" | "COMMAND" => return None,
+            "TIME+" => {
+                let text = std::str::from_utf8(value).ok()?;
+                if let Some((minutes, seconds)) = text.split_once(':') {
+                    return Some(minutes.parse::<f64>().ok()? * 60. + seconds.parse::<f64>().ok()?);
+                }
+            }
+            "VIRT" | "RES" | "SHR" => {
+                let (&last, digits) = value.split_last()?;
+                if let Some(i) = b"mgtpe"
+                    .iter()
+                    .position(|b| *b == last.to_ascii_lowercase())
+                {
+                    return Some(number::<f64>(digits)? * 1024f64.powi(i as i32 + 1));
+                }
+            }
+            _ => {}
+        }
+        number(value)
+    }
+
     fn accepts(&self, field: &[u8]) -> bool {
         let folded;
         let field = if self.exact {
@@ -150,8 +173,18 @@ impl Predicate {
         };
         let matched = match self.test {
             b'=' => field.windows(self.value.len()).any(|s| s == self.value),
-            b'<' => field < self.value.as_slice(),
-            _ => field > self.value.as_slice(),
+            op => {
+                let order = self
+                    .numeric(field)
+                    .zip(self.numeric(&self.value))
+                    .and_then(|(a, b)| a.partial_cmp(&b))
+                    .unwrap_or_else(|| field.cmp(&self.value));
+                if op == b'<' {
+                    order.is_lt()
+                } else {
+                    order.is_gt()
+                }
+            }
         };
         matched != self.invert
     }
