@@ -24,6 +24,12 @@ const OPT: &[Spec] = &[
     Spec::new("version", Some('V'), Arg::Flag),
 ];
 
+struct Binary {
+    byte: u8,
+    line: u64,
+}
+
+#[derive(Clone, Copy)]
 struct Mode {
     dos: bool,
     keep: bool,
@@ -36,7 +42,12 @@ struct Mode {
 }
 
 impl Mode {
-    fn convert(&self, input: impl Read, out: &mut impl Write, file: bool) -> io::Result<()> {
+    fn convert(
+        &self,
+        input: impl Read,
+        out: &mut impl Write,
+        file: bool,
+    ) -> io::Result<Option<Binary>> {
         let mut bytes = BufReader::new(input).bytes();
         let mut start = Vec::new();
         for &expected in b"\xef\xbb\xbf" {
@@ -55,15 +66,17 @@ impl Mode {
         if bom {
             start.clear()
         }
+        let mut line = 1;
         let mut cr = false;
         let mut ended = true;
         let nl: &[u8] = if self.dos { b"\r\n" } else { b"\n" };
         for byte in start.into_iter().map(Ok).chain(bytes) {
             let b = byte?;
             if file && !self.force && matches!(b,0..=6|14..=26|28..=31) {
-                return Err(io::Error::other("binary file skipped"));
+                return Ok(Some(Binary { byte: b, line }));
             }
             if b == b'\n' {
+                line += 1;
                 out.write_all(nl)?;
                 if self.double && self.dos != cr {
                     out.write_all(nl)?
@@ -87,9 +100,9 @@ impl Mode {
         if self.eol && !ended {
             out.write_all(nl)?
         }
-        Ok(())
+        Ok(None)
     }
-    fn file(&self, src: &Path, dst: &Path) -> io::Result<()> {
+    fn file(&self, src: &Path, dst: &Path) -> io::Result<Option<Binary>> {
         let meta = src.symlink_metadata()?;
         if !meta.is_file() {
             return Err(io::Error::other("not a regular file"));
@@ -110,7 +123,16 @@ impl Mode {
             .mode(0o600)
             .open(&tmp)?;
         let result = (|| {
-            bu_io::buffered(&mut f, |out| self.convert(input, out, true))?;
+            let mut skipped = None;
+            bu_io::buffered(&mut f, |out| {
+                skipped = self.convert(input, out, true)?;
+                Ok(())
+            })?;
+            if skipped.is_some() {
+                drop(f);
+                fs::remove_file(&tmp)?;
+                return Ok(skipped);
+            }
             let mut permissions = meta.mode() & 0o777;
             if src == dst {
                 let new = f.metadata()?;
@@ -132,7 +154,8 @@ impl Mode {
                 )?
             }
             drop(f);
-            fs::rename(&tmp, dst)
+            fs::rename(&tmp, dst)?;
+            Ok(None)
         })();
         if result.is_err() {
             let _ = fs::remove_file(tmp);
@@ -163,8 +186,7 @@ Convert line endings in place, in file pairs (-n) or as a filter.
 -b retains a UTF-8 BOM, -r removes it, -m adds it, -e completes the last line.
 "
     );
-    // All options are flags. Parse each word in place so a later -n or -o
-    // cannot reinterpret earlier paths. Validate every pair before writing.
+    // Snapshot the flags for each conversion, but validate all pairs before writing.
     let mut files = Vec::new();
     let mut pending = None;
     let mut literal = false;
@@ -176,11 +198,11 @@ Convert line endings in place, in file pairs (-n) or as a filter.
         if literal || !arg.as_encoded_bytes().starts_with(b"-") || arg == "-" {
             let path = Path::new(arg);
             if let Some(src) = pending.take() {
-                files.push((src, path, true));
+                files.push((src, path, true, mode));
             } else if pair {
                 pending = Some(path);
             } else {
-                files.push((path, path, false));
+                files.push((path, path, false, mode));
             }
             continue;
         }
@@ -202,7 +224,10 @@ Convert line endings in place, in file pairs (-n) or as a filter.
                 "force" => mode.force = true,
                 "safe" => mode.force = false,
                 "keep-bom" => mode.bom = true,
-                "remove-bom" => mode.bom = false,
+                "remove-bom" => {
+                    mode.bom = false;
+                    mode.add = false;
+                }
                 "add-bom" => mode.add = true,
                 "newline" => mode.double = true,
                 "add-eol" => mode.eol = true,
@@ -218,12 +243,20 @@ Convert line endings in place, in file pairs (-n) or as a filter.
     }
     if files.is_empty() {
         return d.finish(
-            bu_io::stdout(|out| mode.convert(io::stdin().lock(), out, false)),
+            bu_io::stdout(|out| mode.convert(io::stdin().lock(), out, false).map(drop)),
             0,
         );
     }
     let mut status = ExitCode::SUCCESS;
-    for (src, dst, pair) in files {
+    for (src, dst, pair, mode) in files {
+        let result = mode.file(src, dst);
+        if let Ok(Some(Binary { byte, line })) = result {
+            if !mode.quiet {
+                eprintln!("{name}: Binary symbol 0x{byte:02x} found at line {line}");
+                eprintln!("{name}: Skipping binary file {}", src.display());
+            }
+            continue;
+        }
         if !mode.quiet {
             eprintln!(
                 "{name}: converting file {}{} to {} format...",
@@ -236,7 +269,7 @@ Convert line endings in place, in file pairs (-n) or as a filter.
                 if dos { "DOS" } else { "Unix" }
             )
         }
-        if let Err(e) = mode.file(src, dst) {
+        if let Err(e) = result {
             if !mode.quiet {
                 status = d.operand(&src.to_string_lossy(), e)
             } else {
