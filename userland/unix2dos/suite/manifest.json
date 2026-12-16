@@ -21,6 +21,17 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "safe",
+      "argv": [
+        "-f",
+        "first.bin",
+        "-s",
+        "photo.bin"
+      ],
+      "source": "gnu",
+      "fixture": "safe"
     }
   ]
 }

@@ -1,4 +1,5 @@
-"""Set BREENIX_BIN to the directory of host-built commands."""
+"""Set BREENIX_BIN to the host binary directory and run python3 -m unittest tests/userland_dump.py."""
+import json
 import os
 from pathlib import Path
 import struct
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 
 BIN = Path(os.environ["BREENIX_BIN"]).resolve()
+USERLAND = Path(__file__).resolve().parents[1] / "userland"
 
 
 class Commands(unittest.TestCase):
@@ -33,6 +35,32 @@ class Commands(unittest.TestCase):
                          [b"a\n", b"b\n", b"c\r\n", b"d\r\n", b"c\n", b"d\n"])
         self.invoke("unix2dos a -n c -o b", status=1)
         self.assertEqual(Path("a").read_bytes(), b"a\n")
+
+    def check_files(self, program, case, expected):
+        suite = USERLAND / program / "suite"
+        cases = json.loads((suite / "manifest.json").read_text())["cases"]
+        spec = next(item for item in cases if item["id"] == case)
+        fixture = suite / "fixtures" / (spec["fixture"] + ".json")
+        for entry in json.loads(fixture.read_text())["entries"]:
+            Path(entry["path"]).write_bytes(entry["text"].encode())
+        result = subprocess.run([BIN / program, *spec["argv"]], capture_output=True)
+        self.assertEqual({p.name: p.read_bytes() for p in Path.cwd().iterdir()}, expected)
+        golden = suite / "golden" / case
+        self.assertEqual(result.returncode, int(golden.with_suffix(".status").read_text()))
+        self.assertEqual(result.stdout, golden.with_suffix(".out").read_bytes())
+        self.assertEqual(result.stderr, golden.with_suffix(".err").read_bytes().replace(
+            b"{prog}", program.encode()))
+
+    def test_force(self):
+        self.check_files("dos2unix", "force", {"photo.bin": b"\0\1B\r\nC\n",
+                                               "notes.txt": b"notes.txt\n"})
+
+    def test_safe(self):
+        self.check_files("unix2dos", "safe", {"first.bin": b"\0\1B\r\nC\r\n",
+                                              "photo.bin": b"\0\1B\r\nC\n"})
+
+    def test_bom(self):
+        self.check_files("dos2unix", "bom", {"a": b"\xef\xbb\xbfa\n", "b": b"b\n"})
 
     def test_permissions(self):
         Path("src").write_bytes(b"a\r\n")

@@ -21,6 +21,27 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "photo.bin",
+        "-f",
+        "notes.txt"
+      ],
+      "source": "gnu",
+      "fixture": "force"
+    },
+    {
+      "id": "bom",
+      "argv": [
+        "-m",
+        "a",
+        "-r",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "bom"
     }
   ]
 }
