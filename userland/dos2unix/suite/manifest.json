@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "dos2unix",
+  "binary": "dos2unix",
+  "cases": [
+    {
+      "id": "strip",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pair",
+      "argv": [
+        "-n",
+        "-k",
+        "-q",
+        "file",
+        "out"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "photo.bin",
+        "-f",
+        "notes.txt"
+      ],
+      "source": "gnu",
+      "fixture": "force"
+    },
+    {
+      "id": "bom",
+      "argv": [
+        "-m",
+        "a",
+        "-r",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "bom"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "program": "base32",
+  "binary": "base32",
+  "cases": [
+    {
+      "id": "pad",
+      "argv": [
+        "-w0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "decode",
+      "argv": [
+        "-d"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

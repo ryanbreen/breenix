@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "base64",
+  "binary": "base64",
+  "cases": [
+    {
+      "id": "wrap",
+      "argv": [
+        "-w3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "noise",
+      "argv": [
+        "-di"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-d"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

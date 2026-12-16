@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "tr",
+  "binary": "tr",
+  "cases": [
+    {
+      "id": "case",
+      "argv": [
+        "[:lower:]",
+        "[:upper:]"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delete",
+      "argv": [
+        "-cd",
+        "a-z\\n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "squeeze",
+      "argv": [
+        "-s",
+        "[:space:]",
+        "\\n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-t",
+        "a-z",
+        "12"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "repeat",
+      "argv": [
+        "a-f",
+        "[x*]"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "range",
+      "argv": [
+        "z-a",
+        "a"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

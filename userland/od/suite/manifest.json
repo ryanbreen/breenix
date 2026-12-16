@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "program": "od",
+  "binary": "od",
+  "cases": [
+    {
+      "id": "mixed",
+      "argv": [
+        "-Ax",
+        "-tx1z",
+        "-j1",
+        "-N5",
+        "-w4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "squeeze",
+      "argv": [
+        "-x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "chars",
+      "argv": [
+        "-An",
+        "-vc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sizes",
+      "argv": [
+        "-Ad",
+        "-td2",
+        "-tu1",
+        "-w4"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "program": "xxd",
+  "binary": "xxd",
+  "cases": [
+    {
+      "id": "reverse",
+      "argv": [
+        "-r"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "-p",
+        "-s1",
+        "-l5",
+        "-c3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "include",
+      "argv": [
+        "-i",
+        "-c2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "groups",
+      "argv": [
+        "-c5"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "scan",
+      "argv": [
+        "-r",
+        "-p"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

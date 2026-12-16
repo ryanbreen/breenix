@@ -18,16 +18,6 @@ enum Oracle {
 }
 
 impl Oracle {
-    fn image(&self) -> &'static str {
-        // bookworm-slim omits bsdextrautils. Pin the locally augmented
-        // image at build time so ORACLE identifies the actual image.
-        if self.name() == "column" {
-            option_env!("BCAPTURE_COLUMN_IMAGE").unwrap_or(DEBIAN)
-        } else {
-            DEBIAN
-        }
-    }
-
     fn new(binary: &str, debian: bool) -> Result<Self> {
         let name = match binary {
             "gawk" => "awk",
@@ -70,6 +60,18 @@ impl Oracle {
             }
         }
         Err(format!("install Homebrew {formula} for {executable}").into())
+    }
+
+    fn image(&self) -> &'static str {
+        match self.name() {
+            // The optional column image adds bsdextrautils to bookworm-slim.
+            "column" => option_env!("BCAPTURE_COLUMN_IMAGE").unwrap_or(DEBIAN),
+            "cal" => "breenix-p2c-util",
+            "hexdump" | "hd" | "xxd" | "dos2unix" | "unix2dos" | "strings" | "getopt" => {
+                "breenix-p2c-oracle"
+            }
+            _ => DEBIAN,
+        }
     }
 
     fn name(&self) -> &str {
@@ -193,12 +195,28 @@ impl Oracle {
         };
         let output = reporter
             .command(&scratch_tree(scratch.path())?, None)?
-            .arg(if ncurses { "-V" } else { "--version" })
+            .arg(if ncurses {
+                "-V"
+            } else if self.name() == "xxd" {
+                "-v"
+            } else {
+                "--version"
+            })
             .output()?;
-        let banner = std::str::from_utf8(&output.stdout)?;
+        let banner = std::str::from_utf8(
+            if matches!(self.name(), "xxd" | "dos2unix" | "unix2dos") && output.stdout.is_empty() {
+                &output.stderr
+            } else {
+                &output.stdout
+            },
+        )?;
         let version = banner.lines().next().unwrap_or("");
         let dd_prefix = "dd (coreutils) ";
-        let verified = if ncurses {
+        let verified = if matches!(self.name(), "cal" | "hexdump" | "hd" | "getopt") {
+            version.contains("util-linux")
+        } else if matches!(self.name(), "dos2unix" | "unix2dos" | "xxd") {
+            version.starts_with(&format!("{} ", self.name()))
+        } else if ncurses {
             version.starts_with("ncurses ")
         } else if matches!(self.name(), "bc" | "dc") {
             version.starts_with(&format!("{} ", self.name()))
