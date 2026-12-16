@@ -199,3 +199,38 @@ fn large_memory_and_fifo_keep_columns_aligned() {
     assert_eq!(&row[17..48], " rt   0   12.0g   2.3g   1.0g R");
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+#[test]
+fn sort_by_proc_fields_and_distinguish_unavailable_data() {
+    let p = fixture("fields");
+    fs::write(
+        p.process(9).join("stat"),
+        "9 (worker 9) S 1 9 9 4 9 0 42 0 6 0 20 0 0 0 20 0 3 0 1 1048576 100\n",
+    )
+    .unwrap();
+    fs::write(
+        p.process(9).join("status"),
+        "Uid:\t99 34 34 34\nGid:\t1 2 3 4\n",
+    )
+    .unwrap();
+    let etc = p.procfs().parent().unwrap().join("etc");
+    fs::create_dir_all(&etc).unwrap();
+    fs::write(etc.join("group"), "staff:x:2:\n").unwrap();
+    for field in [
+        "GROUP", "nTH", "PGRP", "SID", "TTY", "nMin", "nMaj", "GID", "RUID",
+    ] {
+        let o = options(&[b"-o", field.as_bytes()]);
+        let mut frame = History::default().read(&p, &o).unwrap();
+        frame.lines(&o, 160);
+        assert_eq!(frame.first(), Some(9), "{field}");
+    }
+    assert_eq!(
+        parse(&[b"-onsIPC"]).err().unwrap(),
+        b"unsupported field name 'nsIPC'"
+    );
+    assert_eq!(
+        parse(&[b"-oNLWP"]).err().unwrap(),
+        b"unrecognized field name 'NLWP'"
+    );
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}

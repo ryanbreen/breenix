@@ -157,8 +157,41 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
                             | b"TIME+"
                             | b"COMMAND"
                             | b"P"
-                            | b"NLWP"
+                            | b"NTH"
+                            | b"PGRP"
+                            | b"SID"
+                            | b"TTY"
+                            | b"TPGID"
+                            | b"TGID"
+                            | b"NMIN"
+                            | b"NMAJ"
+                            | b"VMN"
+                            | b"VMJ"
+                            | b"CLS"
+                            | b"GID"
+                            | b"RUID"
+                            | b"SUID"
+                            | b"RUSER"
+                            | b"SUSER"
+                            | b"CODE"
+                            | b"RSLK"
+                            | b"NFD"
+                            | b"GROUP"
+                            | b"SUPGRPS"
+                            | b"SUPGIDS"
+                            | b"EXE"
+                            | b"STARTED"
+                            | b"ELAPSED"
+                            | b"%CUU"
+                            | b"%CUC"
                     ) {
+                        let known = "AGID AGNI CGNAME CGROUPS DATA ENVIRON FLAGS LOGID LXC NU OOMA OOMS PSS PSAN PSFD PSSH RSS RSAN RSFD RSSH SWAP USED USS WCHAN IOR IOROP IOW IOWOP NDRT NSCGROUP NSIPC NSMNT NSNET NSPID NSTIME NSUSER NSUTS";
+                        if known
+                            .split_ascii_whitespace()
+                            .any(|key| key.as_bytes() == o.order)
+                        {
+                            return Err(bad(b"unsupported field name", v));
+                        }
                         return Err(bad(b"unrecognized field name", v));
                     }
                 }
