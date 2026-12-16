@@ -22,6 +22,37 @@ fn stamp(us: i128) -> io::Result<Timestamp> {
     .map_err(|_| io::Error::other("timestamp out of range"))
 }
 
+fn bound(zone: &Zone, s: &str, now: Timestamp) -> Option<Timestamp> {
+    let s = s.trim();
+    if matches!(s, "today" | "tomorrow" | "yesterday") {
+        return zone.parse(&format!("{s} 00:00:00"), now).ok();
+    }
+    if s.len() == 14 && s.bytes().all(|b| b.is_ascii_digit()) {
+        let (date, seconds) = s.split_at(12);
+        return zone
+            .parse_numeric(&format!("{date}.{seconds}"), now, true)
+            .ok();
+    }
+    // Short offsets measure elapsed time, even across a clock change.
+    let ago = s.strip_suffix(" ago");
+    let offset = ago.unwrap_or(s);
+    if ago.is_some() || offset.starts_with(['+', '-']) {
+        let scale = match offset.as_bytes().last() {
+            Some(b's') => 1,
+            Some(b'm') => 60,
+            Some(b'h') => 3600,
+            Some(b'd') => 86400,
+            Some(b'w') => 604800,
+            _ => return zone.parse(s, now).ok(),
+        };
+        if let Ok(n) = offset[..offset.len() - 1].parse::<i64>() {
+            let delta = n.checked_mul(if ago.is_some() { -scale } else { scale })?;
+            return Timestamp::new(now.seconds().checked_add(delta)?, now.nanoseconds()).ok();
+        }
+    }
+    zone.parse(s, now).ok()
+}
+
 impl Clock {
     pub fn new(o: &Options) -> crate::Result<Self> {
         let mut clock = Self {
@@ -53,14 +84,14 @@ impl Clock {
         )
         .map_err(|_| "invalid TZ")?;
         let now = stamp(wall).map_err(|_| "invalid system time")?;
-        let bound = |word: &std::ffi::OsStr| {
+        let parse = |word: &std::ffi::OsStr| {
             word.to_str()
-                .and_then(|s| clock.zone.parse(s, now).ok())
+                .and_then(|s| bound(&clock.zone, s, now))
                 .map(|t| i128::from(t.seconds()) * 1_000_000 + i128::from(t.nanoseconds() / 1000))
                 .ok_or_else(|| crate::error_value("invalid time value \"", word, "\""))
         };
-        clock.since = o.since.map(bound).transpose()?;
-        clock.until = o.until.map(bound).transpose()?;
+        clock.since = o.since.map(parse).transpose()?;
+        clock.until = o.until.map(parse).transpose()?;
         Ok(clock)
     }
 
@@ -283,5 +314,39 @@ impl<'a, W: Write> Output<'a, W> {
             self.out.write_all(b"\n   ]\n}\n")?;
         }
         self.out.flush()
+    }
+}
+
+#[test]
+fn calendar_bounds_use_local_midnight_even_on_a_short_day() {
+    let zone = Zone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    let now = Timestamp::new(1_772_985_600, 0).unwrap(); // 2026-03-08 16:00 UTC
+    for (word, date) in [
+        ("today", "2026-03-08 00:00:00"),
+        ("tomorrow", "2026-03-09 00:00:00"),
+        ("20261217213740", "2026-12-17 21:37:40"),
+    ] {
+        assert_eq!(
+            bound(&zone, word, now),
+            Some(zone.parse(date, now).unwrap()),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn short_offsets_preserve_fractional_seconds() {
+    let now = Timestamp::new(1_800_000_000, 123_456_000).unwrap();
+    for (word, seconds) in [
+        ("-1h", -3600),
+        ("-30m", -1800),
+        ("-2d", -172800),
+        ("-90s", -90),
+        ("-1w", -604800),
+        ("1h ago", -3600),
+        ("+5h", 18000),
+    ] {
+        let expected = Timestamp::new(now.seconds() + seconds, now.nanoseconds()).unwrap();
+        assert_eq!(bound(&Zone::utc(), word, now), Some(expected), "{word}");
     }
 }

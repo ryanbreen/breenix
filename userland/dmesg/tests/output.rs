@@ -18,7 +18,10 @@ fn closed_reader_stops_the_producer() {
 #[cfg(target_os = "linux")]
 #[test]
 fn full_output_is_a_write_error() {
-    let full = std::fs::File::options().write(true).open("/dev/full").unwrap();
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
     let out = saved_log().arg("-r").stdout(full).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stderr, b"dmesg: write error: No space left on device\n");
