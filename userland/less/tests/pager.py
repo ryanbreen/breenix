@@ -18,6 +18,7 @@ import unittest
 
 
 BINARY = Path(sys.argv.pop(1)).resolve()
+PAGES = Path(__file__).resolve().parents[1] / "suite/inputs/pipe.in"
 
 
 class Pager(unittest.TestCase):
@@ -53,6 +54,19 @@ class Pager(unittest.TestCase):
             self.assertTrue(ready, (marker, buf[-300:]))
             buf.extend(os.read(self.master, 4096))
         return buf
+
+    def test_search_visible_edges(self):
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"/alpha\r")
+        first = self.until(b"\x1b[6;2H")
+        self.assertIn(b"\x1b[7ma\x1b[27m", first)
+        os.write(self.master, b"?five\r")
+        last = self.until(b"\x1b[6;2H")
+        self.assertIn(b"\x1b[7mf\x1b[27m", last)
+        self.assertIn(b"red fox", last)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
 
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:

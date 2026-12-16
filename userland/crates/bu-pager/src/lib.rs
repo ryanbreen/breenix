@@ -283,6 +283,7 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
                 _ => continue,
             }
         }
+        let new_search = editing.is_some();
         let mut repeat = None;
         if let Some(mark) = editing {
             if key == Key::Escape || (key == Key::Backspace && editor.line().is_empty()) {
@@ -293,7 +294,11 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
             }
             if let Some(pattern) = editor.edit(key) {
                 editing = None;
-                if !pattern.is_empty() {
+                if pattern.is_empty() {
+                    if let Some(query) = &mut search {
+                        query.backwards = mark == b'?';
+                    }
+                } else {
                     match Search::new(&pattern, mark == b'?', opt) {
                         Ok(query) => search = Some(query),
                         Err(_) => {
@@ -387,7 +392,17 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
         }
         if let Some(reverse) = repeat {
             if let Some(query) = &search {
-                let start = if query.backwards ^ reverse {
+                // less(1): / and ? include the visible lines. Only n and N
+                // skip the target line. A wrapped bottom line is still visible.
+                let start = if new_search && !opt.more {
+                    if !query.backwards {
+                        top.byte
+                    } else if page.next.row == 0 {
+                        page.next.byte
+                    } else {
+                        src.next(page.next.byte, false)?
+                    }
+                } else if query.backwards ^ reverse {
                     top.byte
                 } else if opt.more {
                     page.next.byte
