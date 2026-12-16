@@ -7,7 +7,6 @@ Show input in blocks. -A d|o|x|n selects offsets. -t acdfoux accepts numeric siz
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{
-    fs::File,
     io::{self, Read, Write},
     process::ExitCode,
 };
@@ -218,7 +217,11 @@ fn address(radix: &str, n: u64) -> String {
     }
 }
 
-fn dump(p: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
+fn dump(
+    status: &std::cell::Cell<u8>,
+    p: bu_opt::Parsed<'_>,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let mut radix = "o".to_string();
     let mut width = None;
     let (mut skip, mut limit, mut verbose, mut big) = (0, u64::MAX, false, false);
@@ -283,15 +286,16 @@ fn dump(p: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
         .map(|f| (f.width() + 1) * unit / f.size)
         .max()
         .unwrap();
-    let mut input: Box<dyn Read> = Box::new(io::empty());
+    let diag = Diagnostics("od");
+    let mut input: Box<dyn Read + '_> = Box::new(io::empty());
     if p.operands.is_empty() {
         input = Box::new(io::stdin().lock())
     }
     for path in p.operands {
-        let next: Box<dyn Read> = if path == "-" {
+        let next: Box<dyn Read + '_> = if path == "-" {
             Box::new(io::stdin())
         } else {
-            Box::new(File::open(path)?)
+            Box::new(diag.input(path, status))
         };
         input = Box::new(input.chain(next))
     }
@@ -405,8 +409,9 @@ fn main() -> ExitCode {
             _ => (),
         }
     }
+    let status = std::cell::Cell::new(0);
     d.finish(
-        bu_sys::default_sigpipe().and_then(|()| bu_io::stdout(|out| dump(p, out))),
-        0,
+        bu_sys::default_sigpipe().and_then(|()| bu_io::stdout(|out| dump(&status, p, out))),
+        status.get(),
     )
 }

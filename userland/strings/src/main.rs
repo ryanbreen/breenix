@@ -7,7 +7,6 @@ Find runs of printable bytes. Select 7/8-bit or big/little-endian 16/32-bit inpu
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{
-    fs::File,
     io::{self, BufReader, Read, Write},
     process::ExitCode,
 };
@@ -149,6 +148,7 @@ fn main() -> ExitCode {
             _ => return d.usage("invalid argument", 1),
         }
     }
+    let status = std::cell::Cell::new(0);
     d.finish(
         bu_sys::default_sigpipe().and_then(|()| {
             bu_io::stdout(|out| {
@@ -159,11 +159,11 @@ fn main() -> ExitCode {
                     if f == "-" {
                         continue;
                     }
-                    s.scan(File::open(f)?, &f.to_string_lossy(), out)?
+                    s.scan(d.input(f, &status), &f.to_string_lossy(), out)?
                 }
                 Ok(())
             })
         }),
-        0,
+        status.get(),
     )
 }

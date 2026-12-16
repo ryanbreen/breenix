@@ -50,3 +50,14 @@ class Commands(unittest.TestCase):
 
     def test_high_bytes(self):
         self.assertEqual(self.invoke("od -An -w2 -tcz", b"\xc3\xa9"), b" 303 251  >..<\n")
+
+    def test_read_errors(self):
+        Path("a").write_bytes(b"hello\n")
+        Path("z").write_bytes(b"world\n")
+        Path("sub").mkdir()
+        for cmd in ["od -An -tx1z", "hexdump -C", "strings"]:
+            with self.subTest(cmd=cmd):
+                expected = self.invoke(cmd + " a z")
+                self.assertIn(b"world", expected)
+                self.assertEqual(self.invoke(cmd + " a sub z missing", status=1,
+                                            errors=[b"sub", b"missing"]), expected)

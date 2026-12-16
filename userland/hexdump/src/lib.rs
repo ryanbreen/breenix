@@ -3,7 +3,7 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use format::Format;
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, Read, Write},
     process::ExitCode,
 };
@@ -80,7 +80,12 @@ enum View {
     Custom(Format),
 }
 
-fn dump(name: &str, p: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
+fn dump(
+    status: &std::cell::Cell<u8>,
+    name: &str,
+    p: bu_opt::Parsed<'_>,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let mut views = Vec::new();
     let mut length = u64::MAX;
     let mut skip = 0;
@@ -153,12 +158,13 @@ fn dump(name: &str, p: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<(
     if paths.is_empty() {
         paths.push(std::ffi::OsStr::new("-"))
     }
+    let diag = Diagnostics(name);
     let mut files = paths.into_iter().peekable();
     while let Some(path) = files.next() {
-        let mut input: Box<dyn Read> = if path == "-" {
+        let mut input: Box<dyn Read + '_> = if path == "-" {
             Box::new(io::stdin().lock())
         } else {
-            Box::new(File::open(path)?)
+            Box::new(diag.input(path, status))
         };
         let skipped = io::copy(&mut input.by_ref().take(skip), &mut io::sink())?;
         offset += skipped;
@@ -241,8 +247,9 @@ Formats consist of repeated [count/size] quoted printf fields.
             _ => (),
         }
     }
+    let status = std::cell::Cell::new(0);
     d.finish(
-        bu_sys::default_sigpipe().and_then(|()| bu_io::stdout(|out| dump(name, p, out))),
-        0,
+        bu_sys::default_sigpipe().and_then(|()| bu_io::stdout(|out| dump(&status, name, p, out))),
+        status.get(),
     )
 }
