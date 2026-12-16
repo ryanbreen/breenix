@@ -1,7 +1,7 @@
 mod options;
 use bu_diag::Diagnostics;
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     process::ExitCode,
 };
 fn main() -> ExitCode {
@@ -71,6 +71,20 @@ fn input(name: &Path) -> Result<Vec<u8>> {
         .and_then(|mut f| f.read_to_end(&mut data))
         .map_err(|e| format!("{}: {}", name.display(), bu_diag::file_error(&e)))?;
     Ok(data)
+}
+fn differ(a: &mut dyn BufRead, b: &mut dyn BufRead) -> io::Result<bool> {
+    loop {
+        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+        let n = x.len().min(y.len());
+        if n == 0 {
+            return Ok(x.len() != y.len());
+        }
+        if x[..n] != y[..n] {
+            return Ok(true);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     let mut job = Job {
@@ -316,31 +330,102 @@ impl Job<'_> {
                 return Ok(1);
             }
         }
-        let read = |name: &Path, m: Option<&fs::Metadata>, left: bool| -> Result<Vec<u8>> {
-            if m.is_some_and(|m| m.is_symlink()) {
-                return fs::read_link(name)
-                    .map(|v| v.as_os_str().as_encoded_bytes().to_vec())
-                    .map_err(|e| e.to_string());
+        let open =
+            |name: &Path, m: Option<&fs::Metadata>, left: bool| -> Result<Box<dyn BufRead>> {
+                if m.is_some_and(|m| m.is_symlink()) {
+                    return fs::read_link(name)
+                        .map(|v| {
+                            Box::new(io::Cursor::new(v.as_os_str().as_encoded_bytes().to_vec()))
+                                as Box<dyn BufRead>
+                        })
+                        .map_err(|e| e.to_string());
+                }
+                if m.is_none()
+                    && name != Path::new("-")
+                    && (self.has("new-file") || left && self.has("unidirectional-new-file"))
+                    && matches!(meta(name),Err(e) if e.kind()==io::ErrorKind::NotFound)
+                {
+                    return Ok(Box::new(io::empty()));
+                }
+                bu_io::input(name.as_os_str())
+                    .map_err(|e| format!("{}: {}", name.display(), bu_diag::file_error(&e)))
+            };
+        let brief = self.has("brief");
+        let exact = !self.p.options.iter().any(|o| {
+            matches!(
+                o.name,
+                "ignore-case"
+                    | "ignore-blank-lines"
+                    | "ignore-matching-lines"
+                    | "strip-trailing-cr"
+                    | "ignore-all-space"
+                    | "ignore-space-change"
+                    | "ignore-tab-expansion"
+                    | "ignore-trailing-space"
+            )
+        });
+        let common_output = !brief
+            && (matches!(self.format, Format::SideBySide(_))
+                || self.has("ifdef")
+                || self.p.options.iter().any(|o| o.name.ends_with("-format")));
+        let report = |out: &mut dyn Write, different: bool| -> Result<u8> {
+            if different {
+                let prefix = if brief { "Files" } else { "Binary files" };
+                emit(out, format!("{prefix} {a} and {b} differ\n"))?;
+            } else if self.has("report-identical-files") {
+                emit(out, format!("Files {a} and {b} are identical\n"))?;
             }
-            if m.is_none()
-                && name != Path::new("-")
-                && (self.has("new-file") || left && self.has("unidirectional-new-file"))
-                && matches!(meta(name),Err(e) if e.kind()==io::ErrorKind::NotFound)
-            {
-                return Ok(vec![]);
-            }
-            input(name)
+            Ok(different.into())
         };
-        let x = read(left, ma.as_ref(), true)?;
-        let y = if left == right {
-            x.clone()
+        let mut first = open(left, ma.as_ref(), true)?;
+        if left == right && !common_output {
+            return report(out, false);
+        }
+        let mut second = if left == right {
+            None
         } else {
-            read(right, mb.as_ref(), false)?
+            Some(open(right, mb.as_ref(), false)?)
         };
-        let binary = !self.has("text")
-            && [&x, &y]
-                .iter()
-                .any(|s| s.iter().take(8192).any(|&c| c == 0));
+        let err = |e: io::Error| e.to_string();
+        let mut x = vec![];
+        let mut y = vec![];
+        if let Some(other) = second.as_mut() {
+            if brief && exact {
+                return report(out, differ(&mut first, other).map_err(err)?);
+            }
+            first.by_ref().take(8192).read_to_end(&mut x).map_err(err)?;
+            other.by_ref().take(8192).read_to_end(&mut y).map_err(err)?;
+            if !self.has("text") && (x.contains(&0) || y.contains(&0)) {
+                return report(out, x != y || differ(&mut first, other).map_err(err)?);
+            }
+            // Only regular files can be read again if a long common prefix ends.
+            if !common_output
+                && x == y
+                && left != Path::new("-")
+                && right != Path::new("-")
+                && ma.as_ref().is_some_and(fs::Metadata::is_file)
+                && mb.as_ref().is_some_and(fs::Metadata::is_file)
+            {
+                if !differ(&mut first, other).map_err(err)? {
+                    return report(out, false);
+                }
+                first = open(left, ma.as_ref(), true)?;
+                *other = open(right, mb.as_ref(), false)?;
+                x.clear();
+                y.clear();
+            }
+            other.read_to_end(&mut y).map_err(err)?;
+        }
+        first.read_to_end(&mut x).map_err(err)?;
+        if second.is_none() {
+            if !self.has("text") && x.iter().take(8192).any(|&c| c == 0) {
+                return report(out, false);
+            }
+            y.clone_from(&x);
+        }
+        if !common_output && x == y {
+            return report(out, false);
+        }
         let ignored = |s: &[u8]| {
             self.ignore
                 .iter()
@@ -370,15 +455,11 @@ impl Job<'_> {
                 horizon: self.val("horizon-lines").and_then(|s| s.parse().ok()),
             },
         );
-        let different = if binary { x != y } else { d.different() };
-        if different && (binary || self.has("brief")) {
-            let prefix = if binary && !self.has("brief") {
-                "Binary files"
-            } else {
-                "Files"
-            };
-            emit(out, format!("{prefix} {a} and {b} differ\n"))?;
-        } else if !self.has("brief") && !binary {
+        let different = d.different();
+        if brief {
+            return report(out, different);
+        }
+        {
             let bytes = self.render(&d, left, right)?;
             if !root && !bytes.is_empty() {
                 let mut labels = self
