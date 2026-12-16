@@ -126,28 +126,8 @@ const COMMON: [Spec; 2] = [
 
 pub fn run(name: &str) -> ExitCode {
     let all = name == "killall";
-    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut sig = SIGTERM;
-    if all || name == "pkill" {
-        if let Some(n) = args
-            .first()
-            .and_then(|a| a.as_bytes().strip_prefix(b"-"))
-            .and_then(signal)
-        {
-            sig = n;
-            args.remove(0);
-        }
-    }
-    let mut table = if all {
-        killall::options()
-    } else {
-        select::options()
-    };
-    table.extend(COMMON);
-    if name != "pkill" && !all {
-        table.push(Spec::short_only("inverse", 'v'));
-    }
-    let parsed = match bu_opt::getopt_native(&table, &args) {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let (parsed, mut sig) = match parse_args(name, &args) {
         Ok(v) => v,
         Err(e) => {
             let _ = io::stderr().write_all(&[name.as_bytes(), b": ", e.as_bytes(), b"\n"].concat());
@@ -228,4 +208,58 @@ fn reparented_worker_retains_identity() {
     .unwrap();
     assert!(!still_selected(&proc, &row));
     fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
+}
+
+fn parse_args<'a>(name: &str, args: &'a [OsString]) -> Result<(Parsed<'a>, i32), OsString> {
+    let all = name == "killall";
+    let mut table = if all {
+        killall::options()
+    } else {
+        select::options()
+    };
+    table.extend(COMMON);
+    if name != "pkill" && !all {
+        table.push(Spec::short_only("inverse", 'v'));
+    }
+    // Only getopt knows which words are option values or follow "--".
+    let shorthand = std::cell::Cell::new(None);
+    let mut parsed = bu_opt::parse_native(
+        &table,
+        args,
+        std::env::var_os("POSIXLY_CORRECT").is_some(),
+        |word| {
+            if (all || name == "pkill") && shorthand.get().is_none() {
+                shorthand.set(word.strip_prefix(b"-").and_then(signal));
+                return shorthand.get().is_some();
+            }
+            false
+        },
+    )?;
+    if let Some(sig) = shorthand.get() {
+        let index = parsed
+            .operands
+            .iter()
+            .position(|arg| arg.as_bytes().strip_prefix(b"-").and_then(signal) == Some(sig))
+            .unwrap();
+        parsed.operands.remove(index);
+    }
+    Ok((parsed, shorthand.get().unwrap_or(SIGTERM)))
+}
+
+#[test]
+fn signal_position_respects_values_and_terminator() {
+    for (name, words, expected) in [
+        ("pkill", ["-f", "-WINCH", "alpha"], SIGWINCH),
+        ("killall", ["-q", "alpha", "-0"], 0),
+        ("pkill", ["-F", "-9", "alpha"], SIGTERM),
+        ("killall", ["-v", "--", "-9"], SIGTERM),
+    ] {
+        let args = Vec::from(words.map(OsString::from));
+        let (parsed, sig) = parse_args(name, &args).unwrap();
+        assert_eq!(sig, expected);
+        assert_eq!(
+            parsed.operands,
+            [if words[1] == "--" { "-9" } else { "alpha" }]
+        );
+    }
 }
