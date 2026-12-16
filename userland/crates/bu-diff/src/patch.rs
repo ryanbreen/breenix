@@ -424,6 +424,18 @@ pub fn apply_partial(
         let missing = h.old.rows.len().saturating_sub(src.len() - p.start);
         h.old.rows.truncate(h.old.rows.len() - missing);
         h.new.rows.truncate(h.new.rows.len() - missing);
+        // Leave shared trailing context in the source for the next
+        // search. The cursor copies it exactly once, even at EOF.
+        let trailing = h
+            .old
+            .rows
+            .iter()
+            .rev()
+            .zip(h.new.rows.iter().rev())
+            .take_while(|(a, b)| a.0 && b.0)
+            .count();
+        h.old.rows.truncate(h.old.rows.len() - trailing);
+        h.new.rows.truncate(h.new.rows.len() - trailing);
         let mut original = h
             .old
             .rows
