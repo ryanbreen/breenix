@@ -1,0 +1,34 @@
+"""Set BREENIX_BIN to the directory of host-built commands."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+BIN = Path(os.environ["BREENIX_BIN"]).resolve()
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=BIN)
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp.name)
+
+    def invoke(self, cmd, data=b"", *, status=0, errors=(), extra=(), umask=-1):
+        program, *args = cmd.split()
+        p = subprocess.run([BIN / program, *args, *extra], input=data,
+                           capture_output=True, umask=umask)
+        self.assertEqual(p.returncode, status, p.stderr)
+        for error in errors:
+            self.assertIn(error, p.stderr)
+        return p.stdout
+
+    def test_mixed(self):
+        for name in "abcd":
+            Path(name).write_bytes(name.encode() + b"\r\n")
+        self.invoke("dos2unix -n c e -o a b -n d f")
+        self.assertEqual([Path(n).read_bytes() for n in "abcdef"],
+                         [b"a\n", b"b\n", b"c\r\n", b"d\r\n", b"c\n", b"d\n"])
+        self.invoke("unix2dos a -n c -o b", status=1)
+        self.assertEqual(Path("a").read_bytes(), b"a\n")

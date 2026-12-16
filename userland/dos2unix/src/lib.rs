@@ -139,10 +139,6 @@ impl Mode {
 pub fn run(name: &str) -> ExitCode {
     let d = Diagnostics(name);
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let parsed = match bu_opt::getopt_long(OPT, &args) {
-        Ok(p) => p,
-        Err(e) => return d.usage(e, 1),
-    };
     let dos = name == "unix2dos";
     let mut mode = Mode {
         dos,
@@ -162,40 +158,67 @@ Convert line endings in place, in file pairs (-n) or as a filter.
 -b retains a UTF-8 BOM, -r removes it, -m adds it, -e completes the last line.
 "
     );
-    for o in parsed.options {
-        match o.name {
-            "help" => return d.help(&help, 0),
-            "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
-            "newfile" => pair = true,
-            "oldfile" => pair = false,
-            "keepdate" => mode.keep = true,
-            "quiet" => mode.quiet = true,
-            "force" => mode.force = true,
-            "safe" => mode.force = false,
-            "keep-bom" => mode.bom = true,
-            "remove-bom" => mode.bom = false,
-            "add-bom" => mode.add = true,
-            "newline" => mode.double = true,
-            "add-eol" => mode.eol = true,
-            _ => unreachable!(),
+    // All options are flags. Parse each word in place so a later -n or -o
+    // cannot reinterpret earlier paths. Validate every pair before writing.
+    let mut files = Vec::new();
+    let mut pending = None;
+    let mut literal = false;
+    for arg in &args {
+        if !literal && arg == "--" {
+            literal = true;
+            continue;
+        }
+        if literal || !arg.as_encoded_bytes().starts_with(b"-") || arg == "-" {
+            let path = Path::new(arg);
+            if let Some(src) = pending.take() {
+                files.push((src, path, true));
+            } else if pair {
+                pending = Some(path);
+            } else {
+                files.push((path, path, false));
+            }
+            continue;
+        }
+        let parsed = match bu_opt::parse(OPT, std::slice::from_ref(arg), false) {
+            Ok(p) => p,
+            Err(e) => return d.usage(e, 1),
+        };
+        for o in parsed.options {
+            if pending.is_some() && matches!(o.name, "oldfile" | "newfile") {
+                return d.error("target file not specified in new-file mode", 1);
+            }
+            match o.name {
+                "help" => return d.help(&help, 0),
+                "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
+                "newfile" => pair = true,
+                "oldfile" => pair = false,
+                "keepdate" => mode.keep = true,
+                "quiet" => mode.quiet = true,
+                "force" => mode.force = true,
+                "safe" => mode.force = false,
+                "keep-bom" => mode.bom = true,
+                "remove-bom" => mode.bom = false,
+                "add-bom" => mode.add = true,
+                "newline" => mode.double = true,
+                "add-eol" => mode.eol = true,
+                _ => unreachable!(),
+            }
         }
     }
     if let Err(e) = bu_sys::default_sigpipe() {
         return d.error(e, 1);
     }
-    if pair && (parsed.operands.len() % 2 != 0 || parsed.operands.is_empty()) {
+    if pending.is_some() || (pair && files.is_empty()) {
         return d.error("target file not specified in new-file mode", 1);
     }
-    if parsed.operands.is_empty() {
+    if files.is_empty() {
         return d.finish(
             bu_io::stdout(|out| mode.convert(io::stdin().lock(), out, false)),
             0,
         );
     }
     let mut status = ExitCode::SUCCESS;
-    for paths in parsed.operands.chunks(if pair { 2 } else { 1 }) {
-        let src = Path::new(paths[0]);
-        let dst = Path::new(paths[paths.len() - 1]);
+    for (src, dst, pair) in files {
         if !mode.quiet {
             eprintln!(
                 "{name}: converting file {}{} to {} format...",
