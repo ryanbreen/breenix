@@ -75,6 +75,14 @@ class Grep(unittest.TestCase):
         (self.root / "pf").write_bytes(name + b"\n")
         self.check(["-af", "pf"], data + b"caf\xea\n", data)
 
+    def test_implicit_root(self):
+        for d in [".git", "src"]:
+            (self.root / d).mkdir()
+            (self.root / d / "x").write_bytes(b"cat\n")
+        args = ["-r", "--exclude-dir=.*", "cat"]
+        self.check(args, b"", b"src/x:cat\n")
+        self.check([*args, "."], b"", b"", 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,7 @@ impl<W: Write> Run<'_, W> {
             }
             return Ok(());
         }
-        if !o.accepts(path, true, true) {
+        if !o.implicit && !o.accepts(path, true, true) {
             return Ok(());
         }
         match o.dirs {
