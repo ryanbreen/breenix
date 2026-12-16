@@ -256,7 +256,8 @@ impl Vm {
             icase: self.get("IGNORECASE").truth() && !self.cfg.traditional,
             ..Default::default()
         };
-        bu_regex::Regex::new(s, options).map_err(|e| format!("invalid regexp: {e}").into())
+        bu_regex::Regex::new(&parser::regex_pattern(s), options)
+            .map_err(|e| format!("invalid regexp: {e}").into())
     }
     fn record(&mut self, s: String) -> Res<()> {
         self.fields = self

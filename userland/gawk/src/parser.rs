@@ -111,6 +111,57 @@ fn escapes(s: &str, ere: bool) -> String {
     out
 }
 
+// bu-regex uses POSIX bracket syntax. Quote escaped members as
+// single collating elements so even ']' and '-' retain literal meaning.
+pub(super) fn regex_pattern(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    let mut class = false;
+    let mut first = false;
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(escaped) = chars.next() {
+                if class {
+                    out.push_str("[.");
+                    out.push(escaped);
+                    out.push_str(".]");
+                    first = false;
+                } else {
+                    out.push('\\');
+                    out.push(escaped);
+                }
+                continue;
+            }
+        } else if class {
+            if c == '[' && matches!(chars.peek(), Some(':' | '.' | '=')) {
+                out.push(c);
+                let marker = chars.next().unwrap();
+                out.push(marker);
+                for ch in chars.by_ref() {
+                    out.push(ch);
+                    if ch == marker {
+                        break;
+                    }
+                }
+                if chars.next_if_eq(&']').is_some() {
+                    out.push(']')
+                }
+                first = false;
+                continue;
+            }
+            if c == ']' && !first {
+                class = false
+            }
+            first = first && c == '^';
+        } else if c == '[' {
+            class = true;
+            first = true;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn id_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
