@@ -11,7 +11,17 @@ use std::{
     path::{Path, PathBuf},
 };
 mod pattern;
-pub use pattern::matches;
+pub use pattern::{matches, matches_with_case};
+
+/// A name can be replaced between lookup and open. Check the handle before use.
+pub fn verify_directory(dir: &fs::File, expected: (u64, u64)) -> io::Result<()> {
+    let found = dir.metadata()?;
+    if (found.dev(), found.ino()) == expected {
+        Ok(())
+    } else {
+        Err(io::Error::other("directory changed during traversal"))
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Follow {

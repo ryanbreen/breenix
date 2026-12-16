@@ -200,6 +200,9 @@ version = "0.1.0"
 [[package]]
 name = "bu-walk"
 version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
 
 [[package]]
 name = "cal"
@@ -506,6 +509,22 @@ name = "fgrep"
 version = "0.1.0"
 dependencies = [
  "grep",
+]
+
+[[package]]
+name = "find"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
+ "chown",
 ]
 
 [[package]]
@@ -867,6 +886,7 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]
@@ -1229,6 +1249,18 @@ name = "whoami"
 version = "0.1.0"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "xargs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
