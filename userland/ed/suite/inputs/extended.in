@@ -1,0 +1,6 @@
+1,$s/(one|four)/[\1]&/gp
+g/^two/d
+w save
+E save
+,p
+q

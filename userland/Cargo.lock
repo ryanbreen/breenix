@@ -194,6 +194,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-lines"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-regex",
+]
+
+[[package]]
 name = "bu-locale"
 version = "0.1.0"
 
@@ -560,6 +569,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-lines",
+ "bu-opt",
+]
+
+[[package]]
 name = "egrep"
 version = "0.1.0"
 dependencies = [
@@ -575,6 +593,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "ex"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-lines",
+ "bu-opt",
 ]
 
 [[package]]

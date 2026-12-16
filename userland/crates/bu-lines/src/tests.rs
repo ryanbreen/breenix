@@ -1,0 +1,89 @@
+use super::*;
+use std::{
+    fs,
+    os::unix::ffi::OsStrExt,
+    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+};
+
+#[test]
+fn ex_requires_force_after_rename_or_in_readonly_mode() {
+    // POSIX.1-2024 ex, Write, rules 2 and 5 (including append).
+    let path = std::env::temp_dir().join(format!("ex-write-{}", std::process::id()));
+    let name = path.as_os_str().as_bytes();
+    fs::write(&path, b"old\n").unwrap();
+    let mut e = Editor::new(Options {
+        ex: true,
+        readonly: true,
+        ..Default::default()
+    });
+    let mut out = Vec::new();
+    e.buffer.load(b"other\n", false);
+    e.file_command(b'f', None, name, false, &mut out).unwrap();
+    let appended = e.command(b"write >>", &mut io::empty(), &mut out);
+    e.options.readonly = false;
+    let renamed = e.command(b"write", &mut io::empty(), &mut out);
+    let data = fs::read(&path).unwrap();
+    e.command(b"write!", &mut io::empty(), &mut out).unwrap();
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(appended.is_err() && renamed.is_err());
+    assert_eq!(data, b"old\n");
+    assert_eq!(saved, b"other\n");
+}
+
+#[test]
+fn history_groups_global_edits_and_preserves_registers() {
+    let mut e = Editor::new(Options::default());
+    let mut out = Vec::new();
+    e.run(
+        &mut &b"a\nax\nb\nax\n.\n2ka\n2y\ng/x/d\n1x\nu\nu\n'ap\n,p\nQ\n"[..],
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out, b"b\nax\nb\nax\n");
+    e.buffer.redo().unwrap();
+    assert_eq!(e.buffer.bytes(), b"b\n");
+    e.buffer.redo().unwrap();
+    assert_eq!(e.buffer.bytes(), b"b\nb\n");
+}
+
+#[test]
+fn empty_matches_advance_one_unit_including_malformed_bytes() {
+    let mut e = Editor::new(Options::default());
+    let mut out = Vec::new();
+    e.run(&mut &b"a\n\xc3\xa9\xff\n.\ns/x*/_/gp\nQ\n"[..], &mut out)
+        .unwrap();
+    assert_eq!(out, b"_\xc3\xa9_\xff_\n");
+}
+
+#[test]
+fn failed_stage_and_linked_saves() {
+    let dir = std::env::temp_dir().join(format!("bu-lines-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("doc");
+    let link = dir.join("alias");
+    fs::write(&path, b"old").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let original = fs::metadata(&path).unwrap();
+    let result = file::replace(&path, |f| {
+        f.write_all(b"partial")?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    symlink("doc", &link).unwrap();
+    file::replace(&link, |f| f.write_all(b"saved")).unwrap();
+    assert!(link.is_symlink());
+    let saved = fs::metadata(&path).unwrap();
+    assert_ne!(original.ino(), saved.ino());
+    assert_eq!(
+        (original.mode(), original.uid(), original.gid()),
+        (saved.mode(), saved.uid(), saved.gid())
+    );
+    fs::hard_link(&path, dir.join("second")).unwrap();
+    file::replace(&path, |f| f.write_all(b"x")).unwrap();
+    assert_eq!(fs::read(dir.join("second")).unwrap(), b"x");
+    assert_eq!(fs::metadata(&link).unwrap().ino(), saved.ino());
+    fs::remove_dir_all(dir).unwrap();
+}

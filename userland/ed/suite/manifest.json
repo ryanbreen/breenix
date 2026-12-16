@@ -1,0 +1,158 @@
+{
+  "program": "ed",
+  "binary": "ed",
+  "format": 1,
+  "cases": [
+    {
+      "id": "edit",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "prompt",
+      "argv": [
+        "-p",
+        ">>",
+        "+2",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "extended",
+      "argv": [
+        "--extended-regexp",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "global",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "marks",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "shell",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "read",
+      "argv": [
+        "--script",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "traditional",
+      "argv": [
+        "-G",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "restricted",
+      "argv": [
+        "-rv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "path",
+      "argv": [
+        "--restricted",
+        "-v"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "loose",
+      "argv": [
+        "-l",
+        "-v"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "missing"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nomatch",
+      "argv": [
+        "-sv",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-s",
+        {
+          "hex": "78ff"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "raw"
+    },
+    {
+      "id": "dirty",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "crlf",
+      "argv": [
+        "--strip-trailing-cr",
+        "dos"
+      ],
+      "source": "gnu",
+      "fixture": "dos"
+    },
+    {
+      "id": "control",
+      "argv": [
+        "-sv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unsafe",
+      "argv": [
+        "--unsafe-names",
+        "-s"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

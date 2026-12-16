@@ -1,0 +1,7 @@
+!echo hello
+a
+ok
+.
+w result
+!cat result
+q
