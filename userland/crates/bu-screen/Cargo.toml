@@ -1,0 +1,12 @@
+[package]
+name = "bu-screen"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-locale = { path = "../bu-locale" }
+libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+
+[lints]
+workspace = true
