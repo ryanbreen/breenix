@@ -140,12 +140,23 @@ impl Editor {
         let mut first = last;
         while matches!(s.first(), Some(b',' | b';')) {
             let semi = take(s)? == b';';
-            let start = last.unwrap_or(if semi { self.buffer.dot } else { 1 });
+            let start = last.unwrap_or(if semi || self.options.ex {
+                self.buffer.dot
+            } else {
+                1
+            });
             if semi {
                 self.buffer.dot = start
             }
             first = Some(start);
-            last = Some(self.address(s)?.unwrap_or(len));
+            // In ed only a bare separator extends to the end. In ex
+            // either omitted address denotes dot (updated by ';').
+            let default_end = if self.options.ex {
+                self.buffer.dot
+            } else {
+                last.unwrap_or(len)
+            };
+            last = Some(self.address(s)?.unwrap_or(default_end));
         }
         if first > last {
             return Err(ADDRESS);

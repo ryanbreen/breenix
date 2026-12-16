@@ -87,3 +87,25 @@ fn failed_stage_and_linked_saves() {
     assert_eq!(fs::metadata(&link).unwrap().ino(), saved.ino());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn omitted_addresses_follow_the_editor_dialect() {
+    for (ex, cmd, expected) in [
+        (false, "2,d", "a\nc\nd\n"),
+        (false, "2;d", "a\nc\nd\n"),
+        (false, ",d", ""),
+        (true, ",d", "a\nb\nd\n"),
+        (true, "2,d", "a\nd\n"),
+        (true, "2;d", "a\nc\nd\n"),
+    ] {
+        let mut e = Editor::new(Options {
+            ex,
+            ..Default::default()
+        });
+        e.buffer.load(b"a\nb\nc\nd\n", false);
+        e.buffer.dot = 3;
+        e.command(cmd.as_bytes(), &mut io::empty(), &mut io::sink())
+            .unwrap();
+        assert_eq!(e.buffer.bytes(), expected.as_bytes(), "ex={ex} {cmd}");
+    }
+}
