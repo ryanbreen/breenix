@@ -11,6 +11,19 @@ pub enum Mode {
     Idle,
 }
 
+/// A blocked thread can keep its CPU until an interrupt, with no idle
+/// dispatch. Resolve the local clock again on return in case it migrated.
+#[inline]
+pub fn account_halt(blocked: bool, enter: impl Fn(Mode), halt: impl FnOnce()) {
+    if blocked {
+        enter(Mode::Idle);
+    }
+    halt();
+    if blocked {
+        enter(Mode::System);
+    }
+}
+
 // proc_stat(5), USER_HZ = 100 as in times(2).
 const TICK: u64 = 10_000_000;
 

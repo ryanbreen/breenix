@@ -107,6 +107,28 @@ fn switches_and_short_idle_conserve_cpu_time() {
 }
 
 #[test]
+fn blocked_halts_without_an_idle_dispatch_count_as_idle() {
+    use cpu_time::{Clock, Mode::*};
+    use std::cell::Cell;
+    let cpu = Clock::new();
+    let now = Cell::new(0u64);
+    let enter = |mode| cpu.enter(mode, || now.get());
+    // Each tick wakes the pinned sleeper itself. It runs for 50 us in
+    // user space and 10 us in the kernel before halting until the tick.
+    for tick in 1..=2000 {
+        enter(User);
+        now.set(now.get() + 50_000);
+        enter(System);
+        now.set(now.get() + 10_000);
+        let halt = || now.set(tick * 5_000_000);
+        cpu_time::account_halt(true, enter, halt);
+    }
+    // The final interrupt returns directly to kernel work.
+    let ns = cpu.sample(|| now.get() + 20_000_000);
+    assert_eq!(ns.map(|n| n / 10_000_000), [10, 0, 4, 988]);
+}
+
+#[test]
 fn live_interval_and_switch_agree_across_tick_boundaries() {
     use cpu_time::{Clock, Mode::*};
     let cpu = Clock::new();

@@ -602,14 +602,19 @@ pub fn arch_halt() {
 #[inline(always)]
 pub fn arch_halt_with_interrupts() {
     per_cpu::note_wait_loop_park();
-    #[cfg(target_arch = "x86_64")]
-    {
-        arch_impl::x86_64::cpu::X86Cpu::halt_with_interrupts()
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        arch_impl::aarch64::cpu::Aarch64Cpu::halt_with_interrupts()
-    }
+    // Some kernel workers block and halt directly. Keep the block check
+    // and clock transition together until the architecture enables IRQs.
+    // SAFETY: both halt primitives below unmask interrupts.
+    unsafe { arch_disable_interrupts() };
+    let blocked = per_cpu::is_initialized()
+        && task::thread::current_thread_signals()
+            .is_some_and(|s| s.usage.blocked_out.load(core::sync::atomic::Ordering::Relaxed));
+    task::cpu_time::account_halt(blocked, task::usage::enter, || {
+        #[cfg(target_arch = "x86_64")]
+        arch_impl::x86_64::cpu::X86Cpu::halt_with_interrupts();
+        #[cfg(target_arch = "aarch64")]
+        arch_impl::aarch64::cpu::Aarch64Cpu::halt_with_interrupts();
+    });
 }
 
 /// Park a waiting thread until its wake: return at once if the current thread
@@ -724,16 +729,19 @@ pub fn arch_halt_while_blocked() {
         if !task::park::may_switch_now() {
             task::park::halt_as_current();
         }
-        x86_64::instructions::interrupts::enable_and_hlt();
+        task::cpu_time::account_halt(true, task::usage::enter, || {
+            x86_64::instructions::interrupts::enable_and_hlt();
+        });
     }
     #[cfg(target_arch = "aarch64")]
-    task::park::halt_as_current();
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: a non-preemptible caller keeps its CPU. A pending IRQ wakes
-    // the masked WFI and is taken by the following unmask.
-    unsafe {
-        crate::arch_impl::aarch64::irq_mask_account::closing();
-        core::arch::asm!("wfi", "msr daifclr, #3", options(nomem, nostack));
+    {
+        task::park::halt_as_current();
+        // SAFETY: a non-preemptible caller keeps its CPU. A pending IRQ wakes
+        // the masked WFI and is taken by the following unmask.
+        task::cpu_time::account_halt(true, task::usage::enter, || unsafe {
+            crate::arch_impl::aarch64::irq_mask_account::closing();
+            core::arch::asm!("wfi", "msr daifclr, #3", options(nomem, nostack));
+        });
     }
 }
 
