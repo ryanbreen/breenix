@@ -1,0 +1,11 @@
+[package]
+name = "less"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-pager = { path = "../crates/bu-pager" }
+
+[lints]
+workspace = true

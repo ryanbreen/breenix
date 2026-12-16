@@ -1,0 +1,203 @@
+"""Run on a procfs host with the path to the built less binary.
+
+The btest file size limit is smaller than the sparse fixture. Exercise the
+actual key loop, including a live producer and a controlling terminal.
+"""
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+PAGES = Path(__file__).resolve().parents[1] / "suite/inputs/pipe.in"
+
+
+class Pager(unittest.TestCase):
+    def launch(self, *args, pipe=False, less=""):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        termios.tcsetwinsize(slave, (6, 80))
+        self.saved = termios.tcgetattr(slave)
+        self.master = master
+
+        def session():
+            os.setsid()
+            fcntl.ioctl(1, termios.TIOCSCTTY, 0)
+
+        self.child = subprocess.Popen(
+            [BINARY, *args], stdout=slave, stderr=slave, preexec_fn=session,
+            stdin=subprocess.PIPE if pipe else slave, env={"TERM": "xterm", "LESS": less})
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        if self.child.poll() is None:
+            self.child.kill()
+            self.child.wait()
+        if self.child.stdin:
+            self.child.stdin.close()
+
+    def until(self, marker):
+        end = time.monotonic() + 5  # Same deadline as a btest case.
+        buf = bytearray()
+        while marker not in buf:
+            ready, _, _ = select.select([self.master], [], [], max(0, end - time.monotonic()))
+            self.assertTrue(ready, (marker, buf[-300:]))
+            buf.extend(os.read(self.master, 4096))
+        return buf
+
+    def test_search_visible_edges(self):
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"/alpha\r")
+        first = self.until(b"\x1b[6;2H")
+        self.assertIn(b"\x1b[7ma\x1b[27m", first)
+        os.write(self.master, b"?five\r")
+        last = self.until(b"\x1b[6;2H")
+        self.assertIn(b"\x1b[7mf\x1b[27m", last)
+        self.assertIn(b"red fox", last)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_less_defaults_without_dash(self):
+        self.launch(pipe=True, less="FRX")
+        self.child.stdin.write(b"\x1b[31mone\x1b[m\ntwo\n")
+        self.child.stdin.close()
+        self.assertEqual(self.child.wait(timeout=5), 0)
+        output = self.until(b"two")
+        self.assertIn(b"\x1b[31mone", output)
+
+    def test_truncate_while_paging(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            path.write_bytes(b"before\n" * 32000)
+            self.launch(path)
+            self.until(b"before")
+            path.write_bytes(b"")
+            os.write(self.master, b"G")
+            self.until(b"~")
+            path.write_bytes(b"replacement\n")
+            os.write(self.master, b"G")
+            self.until(b"replacement")
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_missing_before_file(self):
+        result = subprocess.run([BINARY, "nosuch", PAGES], capture_output=True, env={})
+        self.assertEqual(result.stdout, PAGES.read_bytes())
+        self.assertEqual((result.returncode, result.stderr),
+                         (0, b"nosuch: No such file or directory\n"))
+        self.launch("nosuch", PAGES)
+        output = self.until(b"pipe.in")
+        self.assertIn(b"nosuch: No such file or directory\r\n", output)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 1)
+
+    def test_directory_before_file(self):
+        result = subprocess.run([BINARY, ".", PAGES], capture_output=True, env={})
+        self.assertEqual(result.stdout, PAGES.read_bytes())
+        self.assertEqual((result.returncode, result.stderr), (0, b". is a directory\n"))
+
+    def test_pipe_file_boundaries(self):
+        self.launch(pipe=True)
+        self.child.stdin.write(PAGES.read_bytes())
+        self.child.stdin.close()
+        self.until(b"alpha")
+        os.write(self.master, b":p")
+        self.until(b"No previous file  (press RETURN)")
+        os.write(self.master, b"\r:n")
+        self.until(b"No next file  (press RETURN)")
+        os.write(self.master, b"\r ")
+        self.until(b"red fox")
+        os.write(self.master, b"g")
+        self.until(b"alpha")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_counted_G(self):
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"10G")
+        page = self.until(b"\x1b[6;2H")
+        self.assertIn(b"red bird", page)
+        self.assertIn(b"fourteen", page)
+        os.write(self.master, b"G")
+        self.until(b"(END)")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_sparse_end_and_hangup(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "sparse"
+            tail = b"\nlast page\nend marker\n"
+            with path.open("wb") as f:
+                f.write(b"start\n" * 6)
+                f.seek((1 << 30) - len(tail))
+                f.write(tail)
+            self.launch(path)
+            self.until(b"start")
+            os.write(self.master, b"G")
+            self.until(b"end marker")
+            # proc_pid_io(5): rchar includes cached reads and holes.
+            stats = Path(f"/proc/{self.child.pid}/io").read_text()
+            count = int(dict(line.split(": ") for line in stats.splitlines())["rchar"])
+            print("sparse rchar", count)
+            self.assertGreaterEqual(count, len(tail))
+            self.assertLess(count, 1 << 20)  # head + tail, including runtime I/O
+            self.assertNotEqual(termios.tcgetattr(self.master), self.saved)
+            self.child.send_signal(signal.SIGHUP)
+            self.assertEqual(self.child.wait(timeout=5), -signal.SIGHUP)
+            self.assertEqual(termios.tcgetattr(self.master), self.saved)
+
+    def test_numbered_tail(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            with path.open("wb") as f:
+                f.seek(8 << 20)
+                f.write(b"\nfirst\nsecond\nthird\nfourth\nlast\n")
+            self.launch("-NS", "+G", path)
+            self.until(b"last")
+            stats = Path(f"/proc/{self.child.pid}/io").read_text()
+            count = int(dict(line.split(": ") for line in stats.splitlines())["rchar"])
+            self.assertLess(count, 1 << 20)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_empty_follow(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            path.touch()
+            self.launch("+F", path)
+            self.until(b"Waiting")
+            path.write_bytes(b"appended\n")
+            self.until(b"appended")
+            os.write(self.master, b"\x18q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_open_pipe(self):
+        self.launch(pipe=True)
+        write = self.child.stdin.write
+        write(b"one\n\xfftwo\nthree\nfour\nfive\nsix\n")
+        self.child.stdin.flush()
+        self.until(b"\xfftwo")
+        write(b"seven\neight\nnine\nten\neleven\n")
+        self.child.stdin.flush()
+        os.write(self.master, b" ")
+        self.until(b"ten")
+        os.write(self.master, b"g")
+        self.until(b"\xfftwo")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
