@@ -70,13 +70,15 @@ impl Reader {
         } else {
             None
         };
+        let (mut scanned, mut quoted, mut field_start) = (0, false, true);
         loop {
             if paragraph {
                 self.start = self.buf.len() - self.buf[self.start..].trim_start_matches('\n').len();
             }
             let text = &self.buf[self.start..];
             let sep = if csv {
-                csv_end(text).map(|i| i..i + 1)
+                csv_end(text, &mut scanned, &mut quoted, &mut field_start, self.eof)
+                    .map(|i| i..i + 1)
             } else if paragraph {
                 text.find("\n\n")
                     .map(|i| i..text.len() - text[i..].trim_start_matches('\n').len())
@@ -133,20 +135,25 @@ impl Reader {
     }
 }
 
-fn csv_end(text: &str) -> Option<usize> {
-    let mut quoted = false;
-    let mut field_start = true;
-    let mut iter = text.bytes().enumerate().peekable();
-    while let Some((i, b)) = iter.next() {
+fn csv_end(
+    text: &str,
+    scanned: &mut usize,
+    quoted: &mut bool,
+    field_start: &mut bool,
+    eof: bool,
+) -> Option<usize> {
+    let bytes = text.as_bytes();
+    while let Some(&b) = bytes.get(*scanned) {
         match b {
-            b'"' if quoted && iter.peek().is_some_and(|&(_, c)| c == b'"') => {
-                iter.next();
-            }
-            b'"' if field_start || quoted => quoted = !quoted,
-            b'\n' if !quoted => return Some(i),
+            // A doubled quote can straddle the next refill.
+            b'"' if *quoted && *scanned + 1 == bytes.len() && !eof => break,
+            b'"' if *quoted && bytes.get(*scanned + 1) == Some(&b'"') => *scanned += 1,
+            b'"' if *field_start || *quoted => *quoted = !*quoted,
+            b'\n' if !*quoted => return Some(*scanned),
             _ => {}
         }
-        field_start = b == b',' && !quoted;
+        *field_start = b == b',' && !*quoted;
+        *scanned += 1;
     }
     None
 }
