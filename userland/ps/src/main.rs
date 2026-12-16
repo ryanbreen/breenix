@@ -185,7 +185,7 @@ fn line(out: &mut dyn Write, opt: &Options, row: Option<&Row>, prefix: &[u8]) ->
     let mut buf = Vec::new();
     for (i, col) in opt.columns.iter().enumerate() {
         let v = match row {
-            Some(r) => col.render(r, opt, prefix),
+            Some(r) => col.render(r, opt, prefix, i + 1 == opt.columns.len()),
             None => col.header.clone(),
         };
         let pad = col.width.saturating_sub(v.len());

@@ -54,8 +54,8 @@ impl Column {
             "ruser" => ("RUSER", 8, true),
             "group" | "egroup" => ("GROUP", 8, true),
             "rgroup" => ("RGROUP", 8, true),
-            "comm" | "args" | "cmd" | "command" | "ucomm" => ("COMMAND", 15, true),
-            "ucmd" => ("CMD", 15, true),
+            "comm" | "args" | "cmd" | "command" | "ucomm" => ("COMMAND", 27, true),
+            "ucmd" => ("CMD", 27, true),
             "tty" | "tname" => ("TTY", 8, true),
             "state" | "s" => ("S", 1, true),
             "stat" => ("STAT", 4, true),
@@ -137,7 +137,7 @@ impl Column {
             _ => self.number(a).cmp(&self.number(b)),
         }
     }
-    pub fn render(&self, r: &Row, opt: &Options, prefix: &[u8]) -> Vec<u8> {
+    pub fn render(&self, r: &Row, opt: &Options, prefix: &[u8], last: bool) -> Vec<u8> {
         if let Some(n) = self.number(r) {
             return n.to_string().into_bytes();
         }
@@ -155,7 +155,15 @@ impl Column {
         // Escape only for display. Selection and sorting use the original bytes.
         let command = |value: &[u8]| {
             let mut out = prefix.to_vec();
-            out.extend(value.iter().map(|&b| match b {
+            if !last {
+                out.truncate(self.width);
+            }
+            let limit = if last {
+                value.len()
+            } else {
+                self.width - out.len()
+            };
+            out.extend(value.iter().take(limit).map(|&b| match b {
                 0..=31 | 127 => b'.',
                 128..=255 => b'?',
                 _ => b,

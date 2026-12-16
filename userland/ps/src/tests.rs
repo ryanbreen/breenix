@@ -73,6 +73,19 @@ fn snapshot() {
         b"init\nparent\n \\_ leaf\n \\_ peer\n"
     );
     fs::write(
+        proc.process(4).join("cmdline"),
+        b"abcdefghijklmnopqrstuvwxyz012345\0",
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["-p4", "-o", "cmd=,comm="]),
+        b"abcdefghijklmnopqrstuvwxyz0 peer\n"
+    );
+    assert_eq!(
+        run(&["-p4", "-o", "comm:2=,args="]),
+        b"pe abcdefghijklmnopqrstuvwxyz012345\n"
+    );
+    fs::write(
         proc.process(2).join("status"),
         b"Name:\tevil\nx\nPid:\t2\nUid:\t2 2\nGid:\t1 1\n",
     )
