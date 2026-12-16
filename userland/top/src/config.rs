@@ -59,10 +59,13 @@ impl Options {
         o.path = path;
         if !privileged {
             if let Ok(raw) = fs::read(etc.join("toprc")) {
-                let mut lines = raw.split(|&b| b == b'\n');
-                if lines.next().is_some_and(|s| s.trim_ascii() == b"s") {
+                // top(1) §6d permits trailing comments on both lines.
+                let mut lines = raw
+                    .split(|&b| b == b'\n')
+                    .map(|line| line.split(|&b| b == b'#').next().unwrap().trim_ascii());
+                if lines.next() == Some(b"s") {
                     o.secure = true;
-                    if let Some(d) = lines.next().and_then(|v| delay(v.trim_ascii()).ok()) {
+                    if let Some(d) = lines.next().and_then(|v| delay(v).ok()) {
                         o.delay = d;
                     }
                 }

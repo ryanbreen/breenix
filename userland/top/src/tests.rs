@@ -623,3 +623,26 @@ fn panel_tabs_keep_argument_and_variable_boundaries() {
     }
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+#[test]
+fn commented_restrictions_apply_to_unprivileged_users() {
+    let p = fixture("restrictions");
+    let dir = p.procfs();
+    let etc = dir.parent().unwrap();
+    fs::write(
+        etc.join("toprc"),
+        b"s    # secure mode switch\n5.0  # delay in seconds\n",
+    )
+    .unwrap();
+    let mut o = Options::load(&[], None, etc, false).unwrap();
+    assert!(o.secure);
+    assert_eq!(o.delay, Duration::from_secs(5));
+    o.key(b'k');
+    assert!(o.prompt().is_none());
+    assert_eq!(
+        Options::load(&[b"-d1"], None, etc, false).err().unwrap(),
+        br#"-d disallowed in "secure" mode"#
+    );
+    assert!(!Options::load(&[b"-d1"], None, etc, true).unwrap().secure);
+    fs::remove_dir_all(etc).unwrap();
+}
