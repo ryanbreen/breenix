@@ -13,3 +13,29 @@ fn newline_in_whitespace_modes() {
         );
     }
 }
+
+#[test]
+fn ignored_deletion_before_visible_change() {
+    let options = Options {
+        ignore: Some(&|s| s.starts_with(b"#")),
+        ..Default::default()
+    };
+    let d = compare(
+        b"u17\n#x6\n#x6\nu18\n\nu20\n",
+        b"u17\nu18\nu19\nu20\n",
+        &options,
+    );
+    for format in [Format::Unified(1), Format::Context(1)] {
+        let patch = d.render(format, [b"a", b"b"], false).unwrap();
+        assert_eq!(
+            apply(
+                b"u17\n#x6\n#x6\nu18\n\nu20\n",
+                &patch,
+                PatchOptions::default()
+            )
+            .unwrap()
+            .bytes,
+            b"u17\nu18\nu19\nu20\n"
+        );
+    }
+}

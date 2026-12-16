@@ -146,7 +146,7 @@ impl Diff<'_> {
                 let gap = rest[end].old.start - rest[end - 1].old.end;
                 // An ignored edit inside visible context must be included
                 // or the coordinates on the two sides no longer agree.
-                let ignored = rest[end].ignored || rest[end - 1].ignored;
+                let ignored = rest[end].ignored;
                 if (ignored && gap >= n) || gap > n.saturating_mul(2) {
                     break;
                 }
