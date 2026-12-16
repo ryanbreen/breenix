@@ -72,3 +72,8 @@ class Commands(unittest.TestCase):
     def test_alternative(self):
         self.assertEqual(self.invoke("getopt -a -o vo: -l value:,output: -- -v -o f -value g"),
                          b" -v -o 'f' --value 'g' --\n")
+
+    def test_argument_bytes(self):
+        args = [b"-o", b"caf\xe9", b"--out=\xff", b"-o\xfe", b"\xfd"]
+        self.assertEqual(self.invoke("getopt -o o: -l out: --", extra=args),
+                         b" -o 'caf\xe9' --out '\xff' -o '\xfe' -- '\xfd'\n")

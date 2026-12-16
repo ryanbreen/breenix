@@ -373,7 +373,6 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
- "bu-quote",
  "bu-sys",
 ]
 

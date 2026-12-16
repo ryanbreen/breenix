@@ -8,7 +8,6 @@ publish.workspace = true
 bu-diag = { path = "../crates/bu-diag" }
 bu-io = { path = "../crates/bu-io" }
 bu-opt = { path = "../crates/bu-opt" }
-bu-quote = { path = "../crates/bu-quote" }
 bu-sys = { path = "../crates/bu-sys" }
 
 [lints]

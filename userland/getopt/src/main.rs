@@ -6,7 +6,7 @@ Normalize options for a shell. Append : for a value or :: for an optional value.
 
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
-use std::{io::Write, process::ExitCode};
+use std::{io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
 
 const OPT: &[Spec] = &[
     Spec::new("alternative", Some('a'), Arg::Flag),
@@ -32,25 +32,23 @@ fn arity(s: &str) -> Arg {
     }
 }
 
-fn quoted(s: &str, raw: bool, csh: bool) -> String {
+fn quoted(text: &mut Vec<u8>, s: &[u8], raw: bool, csh: bool) {
+    text.push(b' ');
     if raw {
-        return s.into();
+        text.extend_from_slice(s);
+        return;
     }
-    if !csh && !s.contains('\'') {
-        return bu_quote::Style::ShellAlways.quote(s);
-    }
-    let mut text = String::from("'");
-    for c in s.chars() {
+    text.push(b'\'');
+    for &c in s {
         match c {
-            '\'' => text.push_str("'\\''"),
-            '!' if csh => text.push_str("'\\!'"),
-            '\n' if csh => text.push_str("\\n"),
-            c if csh && c.is_whitespace() => text.push_str(&format!("'\\{c}'")),
+            b'\'' => text.extend_from_slice(b"'\\''"),
+            b'!' if csh => text.extend_from_slice(b"'\\!'"),
+            b'\n' if csh => text.extend_from_slice(b"\\n"),
+            c if csh && c.is_ascii_whitespace() => text.extend([b'\'', b'\\', c, b'\'']),
             _ => text.push(c),
         }
     }
-    text.push('\'');
-    text
+    text.push(b'\'');
 }
 
 fn main() -> ExitCode {
@@ -63,11 +61,8 @@ fn main() -> ExitCode {
     let legacy = compat
         || args
             .first()
-            .is_some_and(|s| !s.to_string_lossy().starts_with('-'));
-    let mut words = args
-        .iter()
-        .map(|s| s.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+            .is_some_and(|s| !s.as_bytes().starts_with(b"-"));
+    let mut words = args.iter().map(|s| s.as_bytes()).collect::<Vec<_>>();
     let mut short = None;
     let mut long = Vec::new();
     let mut name = String::from("getopt");
@@ -108,15 +103,11 @@ fn main() -> ExitCode {
                 _ => unreachable!(),
             }
         }
-        words = parsed
-            .operands
-            .iter()
-            .map(|s| s.to_string_lossy().into_owned())
-            .collect();
+        words = parsed.operands.iter().map(|s| s.as_bytes()).collect();
     }
     let mut it = words.into_iter();
     let Some(mut short) = short
-        .or_else(|| it.next())
+        .or_else(|| it.next().map(|s| String::from_utf8_lossy(s).into_owned()))
         .or_else(|| compat.then(String::new))
     else {
         return diag.usage("missing optstring argument", 2);
@@ -127,8 +118,8 @@ fn main() -> ExitCode {
     let stop = short.starts_with('+') || std::env::var_os("POSIXLY_CORRECT").is_some();
     let inline = short.starts_with('-');
     let short = short.strip_prefix(['+', '-']).unwrap_or(&short);
-    let quote = |s: &str| quoted(s, raw, csh);
-    let mut output = String::new();
+    let quote = |out: &mut Vec<u8>, s: &[u8]| quoted(out, s, raw, csh);
+    let mut output = Vec::new();
     let mut operands = Vec::new();
     let mut status = 0;
     let mut error = |s: String| {
@@ -138,12 +129,12 @@ fn main() -> ExitCode {
         }
     };
     while let Some(word) = it.next() {
-        if word == "--" {
+        if word == b"--" {
             break;
         }
-        if !word.starts_with('-') || word == "-" {
+        if !word.starts_with(b"-") || word == b"-" {
             if inline {
-                output.push_str(&format!(" {}", quote(&word)))
+                quote(&mut output, word)
             } else {
                 operands.push(word);
                 if stop {
@@ -152,21 +143,22 @@ fn main() -> ExitCode {
             }
             continue;
         }
-        let double = word.starts_with("--");
+        let double = word.starts_with(b"--");
         let body = &word[if double { 2 } else { 1 }..];
-        let declared_short = body.chars().count() == 1 && short.contains(body);
+        let declared_short = body.len() == 1 && short.as_bytes().contains(&body[0]);
         if double || (alt && !declared_short) {
-            let (key, value) = body
-                .split_once('=')
-                .map_or((body, None), |(k, v)| (k, Some(v)));
+            let mut parts = body.splitn(2, |&b| b == b'=');
+            let key = parts.next().unwrap();
+            let value = parts.next();
             let candidates = long
                 .iter()
-                .filter(|(k, _)| k.starts_with(key))
+                .filter(|(k, _)| k.as_bytes().starts_with(key))
                 .collect::<Vec<_>>();
-            let exact = long.iter().find(|(k, _)| k == key);
+            let exact = long.iter().find(|(k, _)| k.as_bytes() == key);
             if exact.is_none() && candidates.len() > 1 {
                 error(format!(
-                    "option '{word}' is ambiguous; possibilities: {}",
+                    "option '{}' is ambiguous; possibilities: {}",
+                    String::from_utf8_lossy(word),
                     candidates
                         .iter()
                         .map(|(k, _)| format!("'--{k}'"))
@@ -181,9 +173,9 @@ fn main() -> ExitCode {
                     continue;
                 }
                 let val = match a {
-                    Arg::Flag => String::new(),
-                    Arg::Optional => value.unwrap_or("").into(),
-                    Arg::Required => match value.map(str::to_owned).or_else(|| it.next()) {
+                    Arg::Flag => &b""[..],
+                    Arg::Optional => value.unwrap_or_default(),
+                    Arg::Required => match value.or_else(|| it.next()) {
                         Some(v) => v,
                         None => {
                             error(format!("option '--{k}' requires an argument"));
@@ -191,46 +183,54 @@ fn main() -> ExitCode {
                         }
                     },
                 };
-                output.push_str(&format!(" --{k}"));
+                output.extend_from_slice(b" --");
+                output.extend_from_slice(k.as_bytes());
                 if *a != Arg::Flag {
-                    output.push_str(&format!(" {}", quote(&val)))
+                    quote(&mut output, val)
                 }
                 continue;
             }
-            if double || !short.contains(body.chars().next().unwrap()) {
-                error(format!("unrecognized option '{word}'"));
+            if double || !short.as_bytes().contains(&body[0]) {
+                error(format!(
+                    "unrecognized option '{}'",
+                    String::from_utf8_lossy(word)
+                ));
                 continue;
             }
         }
-        let mut cluster = body.chars();
-        while let Some(ch) = cluster.next() {
+        let mut cluster = body;
+        while let Some((&byte, tail)) = cluster.split_first() {
+            cluster = tail;
+            let ch = char::from(byte);
             let Some((_, rest)) = short.split_once(ch).filter(|_| ch != ':') else {
                 error(format!("invalid option -- '{ch}'"));
                 continue;
             };
             let a = arity(rest);
             if a == Arg::Flag {
-                output.push_str(&format!(" -{ch}"));
+                output.extend([b' ', b'-', byte]);
                 continue;
             }
-            let val = if !cluster.as_str().is_empty() || a == Arg::Optional {
-                cluster.as_str().to_owned()
+            let val = if !cluster.is_empty() || a == Arg::Optional {
+                cluster
             } else if let Some(v) = it.next() {
                 v
             } else {
                 error(format!("option requires an argument -- '{ch}'"));
                 break;
             };
-            output.push_str(&format!(" -{ch} {}", quote(&val)));
+            output.extend([b' ', b'-', byte]);
+            quote(&mut output, val);
             break;
         }
     }
-    output.push_str(" --");
+    output.extend_from_slice(b" --");
     for w in operands.into_iter().chain(it) {
-        output.push_str(&format!(" {}", quote(&w)))
+        quote(&mut output, w)
     }
     if silent {
         return status.into();
     }
-    diag.finish(bu_io::stdout(|out| writeln!(out, "{output}")), status)
+    output.push(b'\n');
+    diag.finish(bu_io::stdout(|out| out.write_all(&output)), status)
 }
