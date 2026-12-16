@@ -1,5 +1,9 @@
 use super::*;
 
+fn assignment(op: &str) -> bool {
+    matches!(op, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=")
+}
+
 impl Evaluator<'_> {
     fn arithmetic(&self, op: &str, a: &Value, b: &Value) -> Res<Value> {
         let (x, y) = (a.num(), b.num());
@@ -128,7 +132,7 @@ impl Evaluator<'_> {
     }
     async fn binary(&mut self, op: &str, a: &Expr, b: &Expr) -> Res<Value> {
         stack::boxed(self.stack, async move {
-            if matches!(op, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=") {
+            if assignment(op) {
                 let p = self.place(a).await?;
                 let mut rhs = self.eval(b).await?;
                 if op != "=" {
@@ -142,6 +146,17 @@ impl Evaluator<'_> {
                 }
                 self.store(p, rhs.clone())?;
                 return Ok(rhs);
+            }
+            // A delimiter conditional can inspect a growing string on every
+            // record. Testing emptiness needs neither a clone nor case folding.
+            if matches!(op, "==" | "!=") {
+                if let (Expr::Var(k), Expr::Str(s)) | (Expr::Str(s), Expr::Var(k)) = (a, b) {
+                    if s.is_empty() {
+                        if let Some(Str(value)) = self.lookup(k) {
+                            return Ok((value.is_empty() == (op == "==")).into());
+                        }
+                    }
+                }
             }
             let l = self.eval(a).await?;
             match op {
@@ -352,9 +367,30 @@ impl Evaluator<'_> {
         })
         .await
     }
+    // Evaluate the suffix before taking the destination only when no
+    // subexpression can overwrite it, including a user-defined function.
+    fn read_only(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(_) | Expr::Str(_) | Expr::Num(_) | Expr::Regex(_) => true,
+            Expr::Field(i) => self.read_only(i),
+            Expr::Call(name, args) => {
+                matches!(
+                    name.as_str(),
+                    "sprintf" | "substr" | "length" | "tolower" | "toupper" | "int" | "index"
+                ) && !self.program.functions.contains_key(name)
+                    && args.iter().all(|arg| self.read_only(arg))
+            }
+            Expr::Ternary(test, yes, no) => {
+                self.read_only(test) && self.read_only(yes) && self.read_only(no)
+            }
+            Expr::Binary(op, a, b) => {
+                op != "in" && !assignment(op) && self.read_only(a) && self.read_only(b)
+            }
+            _ => false,
+        }
+    }
     // Only discard-context assignments can reuse the value without making
-    // a copy for the enclosing expression. Leave calls, increments and
-    // computed subscripts to normal evaluation: they can overwrite the LHS.
+    // a copy for the enclosing expression.
     async fn append(&mut self, e: &Expr) -> Res<bool> {
         let Expr::Binary(op, lhs, rhs) = e else {
             return Ok(false);
@@ -368,10 +404,7 @@ impl Evaluator<'_> {
         let mut head = rhs.as_ref();
         let mut parts = Vec::new();
         while let Expr::Binary(op, left, right) = head {
-            if op != " "
-                || !(matches!(right.as_ref(), Expr::Var(_) | Expr::Str(_) | Expr::Num(_))
-                    || matches!(right.as_ref(),Expr::Field(i) if matches!(i.as_ref(),Expr::Num(_))))
-            {
+            if op != " " || !self.read_only(right) {
                 return Ok(false);
             }
             parts.push(right.as_ref());
