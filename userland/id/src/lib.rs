@@ -151,7 +151,9 @@ pub fn run(name: &str) -> ExitCode {
                     if name == "groups" {
                         return None;
                     }
-                    by_name.get_key_value(users.get(&id(key)?)?)
+                    // Only the operand syntax permits a leading plus.
+                    let number = id(key.strip_prefix(b"+").unwrap_or(key))?;
+                    by_name.get_key_value(users.get(&number)?)
                 });
                 let Some((&login, &(uid, gid))) = account else {
                     let reason = if name == "groups" {
