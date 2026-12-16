@@ -1036,18 +1036,9 @@ pub(super) fn current_fd_table() -> Option<crate::ipc::FdTable> {
 }
 
 pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
-    let result = do_read(fd, buf_ptr, count);
-    if let Some(s) = crate::task::thread::current_thread_signals() {
-        use core::sync::atomic::Ordering::Relaxed;
-        s.usage.io[2].fetch_add(1, Relaxed);
-        if let SyscallResult::Ok(n) = &result {
-            s.usage.io[0].fetch_add(*n, Relaxed);
-        }
-    }
-    result
-}
-
-fn do_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    // Keep the blocking routes in sys_read. The closure funnels early
+    // returns through the same accounting as the final descriptor match.
+    let read = || -> SyscallResult {
     use crate::ipc::FdKind;
 
     // Use trace level for stdin reads to avoid log spam during interactive shell
@@ -1548,6 +1539,16 @@ fn do_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             SyscallResult::Err(super::errno::EINVAL as u64)
         }
     }
+    };
+    let result = read();
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[2].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[0].fetch_add(*n, Relaxed);
+        }
+    }
+    result
 }
 
 /// sys_yield - Yield CPU to another task
