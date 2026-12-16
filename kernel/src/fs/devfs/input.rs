@@ -10,6 +10,9 @@ pub struct Directory {
     position: spin::Mutex<usize>,
 }
 impl IpcFile for Directory {
+    fn virtual_directory(&self) -> Option<&str> {
+        Some("/dev/input")
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }

@@ -15,3 +15,6 @@ grep-interval	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c
 sed-quantifiers	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
 sed-interval	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
 sed-unclosed	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-dot	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+bytes-negated	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+bytes-class	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8

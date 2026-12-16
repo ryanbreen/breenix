@@ -222,7 +222,7 @@ fn flock(fd: i32, operation: i32) -> Result<(), i32> {
             .and_then(|manager| manager.find_process_by_thread(tid))
             .ok_or(errno::EBADF)?;
         let entry = process.fd_table.get(fd).ok_or(errno::EBADF)?;
-        let description = entry.open_description();
+        let description = entry.flock_description()?;
         let key = if mode.is_some() && description.flock.get().is_none() {
             FileKey::of(entry)?
         } else {

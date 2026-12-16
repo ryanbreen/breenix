@@ -1,4 +1,5 @@
 //! Table-driven option parsing. Pass arguments after argv[0].
+use bu_bytes::ByteSlice;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
@@ -83,7 +84,7 @@ pub fn parse<'a>(
             continue;
         }
         if let Some(body) = word.as_bytes().strip_prefix(b"--") {
-            let spec = &table[long(table, &String::from_utf8_lossy(body))?];
+            let spec = &table[long(table, &body.diagnostic().to_string())?];
             let name = spec.name;
             let attached = body.splitn(2, |&b| b == b'=').nth(1).map(OsStr::from_bytes);
             let value = match (spec.arg, attached) {
@@ -99,18 +100,19 @@ pub fn parse<'a>(
             };
             result.options.push(OptionValue { name, value });
         } else {
-            let text = word.to_string_lossy();
-            let mut cluster = text[1..].chars();
-            while let Some(ch) = cluster.next() {
+            let mut cluster = &word.as_bytes()[1..];
+            while let Some(unit) = cluster.units().next() {
+                let ch = unit
+                    .scalar()
+                    .ok_or_else(|| format!("invalid option -- '{}'", cluster[..1].diagnostic()))?;
+                cluster = &cluster[unit.width()..];
                 let spec = table
                     .iter()
                     .find(|s| s.short == Some(ch))
                     .ok_or_else(|| format!("invalid option -- '{ch}'"))?;
                 let value = match spec.arg {
                     Arg::Flag => None,
-                    _ if !cluster.as_str().is_empty() => Some(OsStr::from_bytes(
-                        &word.as_bytes()[text.len() - cluster.as_str().len()..],
-                    )),
+                    _ if !cluster.is_empty() => Some(OsStr::from_bytes(cluster)),
                     Arg::Required => Some(
                         words
                             .next()

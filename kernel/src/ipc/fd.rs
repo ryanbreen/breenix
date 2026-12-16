@@ -139,6 +139,7 @@ pub enum FdKind {
     /// the frames and kmem reports hold a boot-reserved slot until the last
     /// descriptor on it is closed, `procfs::report`)
     ProcfsFile {
+        inode: u64,
         mode: u32,
         content: crate::fs::procfs::Content,
         position: usize,
@@ -160,6 +161,16 @@ pub enum FdKind {
 }
 
 impl FdKind {
+    pub fn virtual_directory(&self) -> Option<&str> {
+        match self {
+            Self::ProcfsDirectory { path, .. } => Some(path),
+            Self::DevfsDirectory { .. } => Some("/dev"),
+            Self::DevptsDirectory { .. } => Some("/dev/pts"),
+            Self::Ipc(file) => file.virtual_directory(),
+            _ => None,
+        }
+    }
+
     /// The bytes a copy of this kind owns: only FIFO and procfs directory
     /// descriptors have any.
     fn owned_path(&self) -> Option<&str> {
@@ -200,7 +211,8 @@ impl FdKind {
             Self::FifoReadWrite(_, buffer, entry) => {
                 Self::FifoReadWrite(path, buffer.clone(), entry.clone())
             }
-            Self::ProcfsFile { mode, content, position, owner } => Self::ProcfsFile {
+            Self::ProcfsFile { inode, mode, content, position, owner } => Self::ProcfsFile {
+                inode: *inode,
                 mode: *mode,
                 content: content.clone(),
                 position: *position,
@@ -425,6 +437,14 @@ impl FileDescriptor {
         self.description.clone()
     }
 
+    pub(crate) fn flock_description(&self) -> Result<Arc<OpenFileDescription>, i32> {
+        // A path handle can name an inode without permission to open it for I/O.
+        if self.status_flags() & super::fd_flags::O_PATH != 0 {
+            return Err(crate::syscall::errno::EBADF);
+        }
+        Ok(self.open_description())
+    }
+
     /// The open file description this descriptor refers to, as a reference
     /// that does not keep it open: epoll watches descriptions this way.
     pub(crate) fn description_ref(&self) -> Weak<OpenFileDescription> {
@@ -445,7 +465,12 @@ impl FileDescriptor {
     /// Allocate a description before opening an object that may publish state.
     pub(crate) fn prepare_open(open_flags: u32) -> Result<PreparedOpen, u64> {
         let flags = super::fd_flags::from_open_flags(open_flags);
-        let word = (open_flags & status_flags::O_ACCMODE) | (open_flags & SETTABLE_STATUS_FLAGS);
+        let word = if open_flags & super::fd_flags::O_PATH != 0 {
+            // sys_open_from already discarded unrelated flags.
+            open_flags & !super::fd_flags::O_CLOEXEC
+        } else {
+            (open_flags & status_flags::O_ACCMODE) | (open_flags & SETTABLE_STATUS_FLAGS)
+        };
         Ok(PreparedOpen {
             flags,
             description: Arc::try_new(OpenFileDescription::new(word)).map_err(|_| 12u64)?,
@@ -500,7 +525,7 @@ impl FileDescriptor {
     /// Whether the open file description was opened for reading.
     pub fn readable(&self) -> bool {
         matches!(
-            self.status_flags() & status_flags::O_ACCMODE,
+            self.status_flags() & (status_flags::O_ACCMODE | super::fd_flags::O_PATH),
             status_flags::O_RDONLY | status_flags::O_RDWR
         )
     }
@@ -508,7 +533,7 @@ impl FileDescriptor {
     /// Whether the open file description was opened for writing.
     pub fn writable(&self) -> bool {
         matches!(
-            self.status_flags() & status_flags::O_ACCMODE,
+            self.status_flags() & (status_flags::O_ACCMODE | super::fd_flags::O_PATH),
             status_flags::O_WRONLY | status_flags::O_RDWR
         )
     }

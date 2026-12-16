@@ -192,6 +192,30 @@
         "s/a{1/X/p"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "bytes-dot",
+      "argv": [
+        "-aEo",
+        ".+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes-negated",
+      "argv": [
+        "-aEo",
+        "[^z]+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes-class",
+      "argv": [
+        "-aEo",
+        "[[:alpha:]]+|[0-9]+"
+      ],
+      "source": "gnu"
     }
   ]
 }

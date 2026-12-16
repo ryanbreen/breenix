@@ -10,7 +10,7 @@ use crate::fs::devfs::entries::MQUEUE_DIRECTORY_INO;
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::{DirentBatch, IpcFile};
-use crate::syscall::errno::{EACCES, EFAULT, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, ESRCH};
+use crate::syscall::errno::{EACCES, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, ESRCH};
 use crate::syscall::fs::{Stat, O_DIRECTORY, O_TRUNC};
 use crate::syscall::SyscallResult;
 use alloc::sync::Arc;
@@ -112,7 +112,7 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
     }))
 }
 
-pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
+pub fn stat_path(path: &str) -> Option<Result<Stat, u64>> {
     let mut st = Stat::zeroed();
     let filled = match entry(path)? {
         Entry::Directory => {
@@ -125,10 +125,7 @@ pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
         }),
         Entry::Nothing => Err(ENOENT as u64),
     };
-    Some(result(filled.and_then(|()| {
-        crate::syscall::userptr::copy_to_user(statbuf as *mut Stat, &st).map_err(|_| EFAULT as u64)?;
-        Ok(0)
-    })))
+    Some(filled.map(|()| st))
 }
 
 /// access(2): the directory's mode, or the queue's owner and mode.
@@ -195,6 +192,9 @@ impl MqDirectory {
 }
 
 impl IpcFile for MqDirectory {
+    fn virtual_directory(&self) -> Option<&str> {
+        Some("/dev/mqueue")
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }

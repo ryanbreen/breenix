@@ -21,7 +21,7 @@ impl Union {
         if !text.is_char_boundary(from) {
             return Err(Error::Offset);
         }
-        Ok(dfa::cached(p, text, from, false, edges, &mut self.cache.borrow_mut()).0)
+        Ok(dfa::cached(p, text.as_bytes(), from, false, edges, &mut self.cache.borrow_mut()).0)
     }
 }
 
@@ -35,7 +35,7 @@ impl Regex {
             match inst {
                 Inst::Save(_) | Inst::Clear(..) => {}
                 Inst::Assert(_) => literal = false,
-                Inst::Rune(c) => prefix.push(*c),
+                Inst::Rune(bu_bytes::Unit::Scalar(c)) => prefix.push(*c),
                 Inst::Match => return (prefix, literal),
                 _ => break,
             }
@@ -48,13 +48,14 @@ impl Regex {
     /// Save/restore on Split isolates them, so storage is the maximum, not sum.
     pub fn union(parts: Vec<Self>, word: bool, exact: bool) -> Result<Union, Error> {
         let first = parts.first().ok_or(Error::Pattern)?;
-        let mut p = compile::compile(
-            "",
+        let mut p = compile::parse(
+            b"",
             super::Options {
                 icase: first.0.icase,
                 newline: first.0.newline,
                 ..Default::default()
             },
+            false,
         )?;
         p.insts.clear();
         let bounds = if exact {

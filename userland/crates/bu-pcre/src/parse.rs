@@ -4,10 +4,11 @@ use super::{
     Error::Syntax,
     Flags, Piece, Regex, Result,
 };
+use bu_bytes::{ByteSlice, Unit};
 use std::collections::HashMap;
 
 struct Parser<'a> {
-    rest: &'a str,
+    rest: &'a [u8],
     flags: Flags,
     quoted: bool,
     depth: usize,
@@ -17,7 +18,7 @@ struct Parser<'a> {
     highest_ref: usize,
 }
 
-pub fn compile(pattern: &str) -> Result<Regex> {
+pub fn compile(pattern: &[u8]) -> Result<Regex> {
     let mut p = Parser {
         rest: pattern,
         flags: Flags::default(),
@@ -77,6 +78,7 @@ fn max_bytes(seq: &[Piece]) -> usize {
     seq.iter().fold(0usize, |sum, p| {
         let width = match &p.atom {
             Atom::Char(_) | Atom::Newline => 4,
+            Atom::Invalid(_) => 1,
             Atom::Anchor(..) | Atom::Reset | Atom::Look { .. } => 0,
             Atom::Ref(..) => usize::MAX,
             Atom::Group(b, _) | Atom::Atomic(b) => {
@@ -114,30 +116,45 @@ impl Piece {
         }
     }
 }
+fn syntax(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| Syntax("invalid character in pattern syntax"))
+}
 impl<'a> Parser<'a> {
     fn eat(&mut self, s: &str) -> bool {
-        if let Some(t) = self.rest.strip_prefix(s) {
+        if let Some(t) = self.rest.strip_prefix(s.as_bytes()) {
             self.rest = t;
             true
         } else {
             false
         }
     }
+    fn invalid(&mut self) -> Option<Atom> {
+        if let Some(Unit::Invalid(b)) = self.rest.units().next() {
+            self.rest = &self.rest[1..];
+            Some(Atom::Invalid(b))
+        } else {
+            None
+        }
+    }
     fn bump(&mut self) -> Result<char> {
         let c = self
             .rest
-            .chars()
+            .units()
             .next()
-            .ok_or(Syntax("unexpected end of pattern"))?;
+            .ok_or(Syntax("unexpected end of pattern"))?
+            .scalar()
+            .ok_or(Syntax("expected a character"))?;
         self.rest = &self.rest[c.len_utf8()..];
         Ok(c)
     }
     fn until(&mut self, end: char) -> Result<&'a str> {
-        let (s, t) = self
+        let i = self
             .rest
-            .split_once(end)
+            .iter()
+            .position(|&b| b == end as u8)
             .ok_or(Syntax("missing delimiter"))?;
-        self.rest = t;
+        let s = syntax(&self.rest[..i])?;
+        self.rest = &self.rest[i + 1..];
         Ok(s)
     }
     // Quoting changes tokenization, so a following quantifier still binds
@@ -151,12 +168,20 @@ impl<'a> Parser<'a> {
             } else if self.eat("\\Q") {
                 self.quoted = true
             } else if !in_class && self.flags.x {
-                self.rest = self
+                while self
                     .rest
-                    .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+                    .first()
+                    .is_some_and(|b| b.is_ascii_whitespace() || *b == 0x0b)
+                {
+                    self.rest = &self.rest[1..];
+                }
                 if self.eat("#") {
-                    self.rest = self.rest.split_once('\n').map_or("", |(_, s)| s)
-                } else if !self.rest.starts_with("\\Q") && !self.rest.starts_with("\\E") {
+                    self.rest = self
+                        .rest
+                        .splitn(2, |&b| b == b'\n')
+                        .nth(1)
+                        .unwrap_or_default()
+                } else if !self.rest.starts_with(b"\\Q") && !self.rest.starts_with(b"\\E") {
                     break;
                 }
             } else {
@@ -171,10 +196,14 @@ impl<'a> Parser<'a> {
             let mut seq = vec![];
             loop {
                 self.skip(false);
-                if self.rest.is_empty() || !self.quoted && self.rest.starts_with([')', '|']) {
+                if self.rest.is_empty()
+                    || !self.quoted && matches!(self.rest.first(), Some(b')' | b'|'))
+                {
                     break;
                 }
-                let atom = if self.quoted {
+                let atom = if let Some(a) = self.invalid() {
+                    a
+                } else if self.quoted {
                     let c = self.bump()?;
                     self.single(Part::Literal(c))
                 } else {
@@ -228,17 +257,18 @@ impl<'a> Parser<'a> {
         if self.eat("?") {
             return Ok(Some((0, 1)));
         }
-        let Some(body) = self.rest.strip_prefix('{') else {
+        let Some(body) = self.rest.strip_prefix(b"{") else {
             return Ok(None);
         };
         let len = body
-            .bytes()
+            .iter()
+            .copied()
             .take_while(|b| matches!(b, b'0'..=b'9' | b' ' | b'\t' | b','))
             .count();
-        let Some(tail) = body[len..].strip_prefix('}') else {
+        let Some(tail) = body[len..].strip_prefix(b"}") else {
             return Ok(None);
         };
-        let spec = &body[..len];
+        let spec = syntax(&body[..len])?;
         let (a, b) = spec.split_once(',').unwrap_or((spec, spec));
         let (a, b) = (a.trim(), b.trim());
         if a.is_empty() && b.is_empty()
@@ -371,7 +401,7 @@ impl<'a> Parser<'a> {
                 return Some(sum);
             }
             let n = match &p.atom {
-                Atom::Char(_) => 1,
+                Atom::Char(_) | Atom::Invalid(_) => 1,
                 Atom::Group(b, _) | Atom::Atomic(b) => self.common(b)?,
                 Atom::Newline => return None,
                 Atom::Ref(id, _) => self.widths.get(*id).copied().flatten()?,
@@ -397,6 +427,9 @@ impl<'a> Parser<'a> {
         Ok(Atom::Ref(id, self.flags.i))
     }
     fn escape(&mut self) -> Result<Atom> {
+        if let Some(a) = self.invalid() {
+            return Ok(a);
+        }
         let start = self.rest;
         let c = self.bump()?;
         match c {
@@ -405,8 +438,10 @@ impl<'a> Parser<'a> {
             'R' => Ok(Atom::Newline),
             'N' => Ok(self.single(Part::Kind('n'))),
             '1'..='9' => {
-                self.rest = self.rest.trim_start_matches(|c: char| c.is_ascii_digit());
-                self.reference(&start[..start.len() - self.rest.len()])
+                while self.rest.first().is_some_and(u8::is_ascii_digit) {
+                    self.rest = &self.rest[1..];
+                }
+                self.reference(syntax(&start[..start.len() - self.rest.len()])?)
             }
             'k' | 'g' => {
                 let s = match self.bump()? {
@@ -414,8 +449,10 @@ impl<'a> Parser<'a> {
                     '<' if c == 'k' => self.until('>')?,
                     '\'' if c == 'k' => self.until('\'')?,
                     '0'..='9' | '-' if c == 'g' => {
-                        self.rest = self.rest.trim_start_matches(|c: char| c.is_ascii_digit());
-                        &start[1..start.len() - self.rest.len()]
+                        while self.rest.first().is_some_and(u8::is_ascii_digit) {
+                            self.rest = &self.rest[1..];
+                        }
+                        syntax(&start[1..start.len() - self.rest.len()])?
                     }
                     _ => return Err(Syntax("invalid backreference")),
                 };
@@ -453,7 +490,8 @@ impl<'a> Parser<'a> {
                 } else {
                     let len = self
                         .rest
-                        .chars()
+                        .iter()
+                        .map(|&b| b as char)
                         .take(2)
                         .take_while(|c| c.is_digit(radix))
                         .count();
@@ -462,7 +500,7 @@ impl<'a> Parser<'a> {
                     if len == 0 {
                         "0"
                     } else {
-                        digits
+                        syntax(digits)?
                     }
                 };
                 u32::from_str_radix(digits, radix)
@@ -483,10 +521,13 @@ impl<'a> Parser<'a> {
             }
             if self.eat("[:") {
                 let neg = self.eat("^");
-                let (s, t) = self
+                let i = self
                     .rest
-                    .split_once(":]")
+                    .windows(2)
+                    .position(|w| w == b":]")
                     .ok_or(Syntax("unterminated character class"))?;
+                let s = syntax(&self.rest[..i])?;
+                let t = &self.rest[i + 2..];
                 class::posix(s, 'a', false).ok_or(Syntax("unknown character class"))?;
                 self.rest = t;
                 return Ok(Part::Posix(s.to_owned(), neg));
@@ -504,7 +545,7 @@ impl<'a> Parser<'a> {
             }
             let first = self.part()?;
             self.skip(true);
-            if !self.quoted && !self.rest.starts_with("-]") && self.eat("-") {
+            if !self.quoted && !self.rest.starts_with(b"-]") && self.eat("-") {
                 self.skip(true);
                 match (first, self.part()?) {
                     (Part::Literal(a), Part::Literal(b)) if a <= b => parts.push(Part::Range(a, b)),
