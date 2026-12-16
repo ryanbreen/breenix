@@ -92,10 +92,7 @@ fn main() -> ExitCode {
             b"-s" | b"--signal" => words.next().unwrap_or_default(),
             _ => a
                 .strip_prefix(b"--signal=")
-                .or_else(|| {
-                    a.strip_prefix(b"-s")
-                        .filter(|s| s.first().is_some_and(u8::is_ascii_digit))
-                })
+                .or_else(|| a.strip_prefix(b"-s").filter(|_| parse(&a[1..]).is_none()))
                 .unwrap_or(&a[1..]),
         };
         let Some(n) = parse(v) else {

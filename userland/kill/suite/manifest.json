@@ -74,6 +74,17 @@
       "env": {
         "BTEST_PROCESS": "9"
       }
+    },
+    {
+      "id": "joined",
+      "argv": [
+        "-sKILL",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }
