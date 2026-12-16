@@ -1,0 +1,84 @@
+{
+  "format": 1,
+  "program": "pgrep",
+  "binary": "pgrep",
+  "cases": [
+    {
+      "id": "absent",
+      "argv": [
+        "-cx",
+        "-P",
+        "2147483647",
+        "bt1c_missing"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "names",
+      "argv": [
+        "-ilx",
+        "-P",
+        "{parent}",
+        "-d",
+        ":",
+        "{name}|{peer}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "oldest",
+      "argv": [
+        "-ox",
+        "-u",
+        "btest",
+        "-P",
+        "{parent}",
+        "{name}|{peer}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "newest",
+      "argv": [
+        "-nf",
+        "-P",
+        "{parent}",
+        "/({name}|{peer}) __fixture$"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-fx",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "cgroup",
+      "argv": [
+        "--cgroup=test"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "namespace",
+      "argv": [
+        "--ns=1"
+      ],
+      "source": "manual"
+    }
+  ]
+}
