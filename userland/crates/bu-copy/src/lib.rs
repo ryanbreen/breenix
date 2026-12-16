@@ -166,6 +166,25 @@ fn lookup(p: &Path) -> io::Result<Option<Metadata>> {
         Err(e) => Err(e),
     }
 }
+fn directory_conflict(src: &Path, dst: &Path, source_directory: bool) -> io::Error {
+    let (from, to) = if source_directory {
+        ("directory", "non-directory")
+    } else {
+        ("non-directory", "directory")
+    };
+    io::Error::new(
+        if source_directory {
+            io::ErrorKind::NotADirectory
+        } else {
+            io::ErrorKind::IsADirectory
+        },
+        format!(
+            "cannot overwrite {to} {} with {from} {}",
+            bu_quote::diagnostic(dst),
+            bu_quote::diagnostic(src)
+        ),
+    )
+}
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
 }
@@ -392,7 +411,7 @@ impl Engine {
                 }
             }
             if dest.is_dir() != m.is_dir() {
-                return Err(invalid("directory and non-directory operands"));
+                return Err(directory_conflict(src, dst, m.is_dir()));
             }
             // Replacing the referent with its own link loses the payload.
             // A backup moves that payload aside before publication.

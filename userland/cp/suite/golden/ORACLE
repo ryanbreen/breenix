@@ -24,3 +24,5 @@ argument-ff	Homebrew gcp	cp (GNU coreutils) 9.12
 input-ff	Homebrew gcp	cp (GNU coreutils) 9.12
 argument-latin	Homebrew gcp	cp (GNU coreutils) 9.12
 input-latin	Homebrew gcp	cp (GNU coreutils) 9.12
+conflict-0	Homebrew gcp	cp (GNU coreutils) 9.12
+conflict-1	Homebrew gcp	cp (GNU coreutils) 9.12

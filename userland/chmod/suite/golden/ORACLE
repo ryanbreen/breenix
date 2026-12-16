@@ -13,3 +13,4 @@ argument-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
 input-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
 argument-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
 input-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
+conflict-0	Homebrew gchmod	chmod (GNU coreutils) 9.12

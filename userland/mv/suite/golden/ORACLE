@@ -10,3 +10,5 @@ argument-ff	Homebrew gmv	mv (GNU coreutils) 9.12
 input-ff	Homebrew gmv	mv (GNU coreutils) 9.12
 argument-latin	Homebrew gmv	mv (GNU coreutils) 9.12
 input-latin	Homebrew gmv	mv (GNU coreutils) 9.12
+conflict-0	Homebrew gmv	mv (GNU coreutils) 9.12
+conflict-1	Homebrew gmv	mv (GNU coreutils) 9.12

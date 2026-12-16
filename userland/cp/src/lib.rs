@@ -586,8 +586,12 @@ fn execute(name: &str) -> ExitCode {
                             quote(src)
                         )
                     }
-                    _ if e.kind() == io::ErrorKind::IsADirectory && src.is_dir() => {
-                        format!("-r not specified; omitting directory {}", quote(src))
+                    _ if e.kind() == io::ErrorKind::IsADirectory
+                        && e.get_ref().is_none()
+                        && src.is_dir() =>
+                    {
+                        let prefix = if installing { "" } else { "-r not specified; " };
+                        format!("{prefix}omitting directory {}", quote(src))
                     }
                     _ if e.kind() == io::ErrorKind::NotFound
                         && fs::symlink_metadata(src).is_err() =>

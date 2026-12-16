@@ -345,6 +345,9 @@ pub fn run(name: &str) -> ExitCode {
     if recursive && walk.follow == Follow::Physical && deref == Some(true) {
         return d.error("-R --dereference requires either -H or -L", 1);
     }
+    if reference.is_some() && !minus_modes.is_empty() {
+        return d.usage("cannot combine mode and --reference options", 1);
+    }
     let mut files = parsed.operands.as_slice();
     let change = if let Some(path) = reference {
         let m = match fs::metadata(path) {

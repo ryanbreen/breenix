@@ -100,6 +100,7 @@
     {"id": "argument-ff", "argv": [{"hex": "2d2d626164ff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
     {"id": "input-ff", "argv": ["600", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
     {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
-    {"id": "input-latin", "argv": ["600", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"}
+    {"id": "input-latin", "argv": ["600", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "conflict-0", "argv": ["--reference=a", "-x", "b"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}}
   ]
 }
