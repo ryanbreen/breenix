@@ -245,8 +245,8 @@ fn run_window_loop(win: &mut Window, simulation: &mut Simulation) {
                         redraw = true;
                     }
                     Event::MouseMove { .. } => redraw = true,
-                    // bwm derives focus from the press before forwarding that
-                    // press. The two notices can arrive in separate reads.
+                    // Ignore the press that raised the window or just restored
+                    // focus. bwm sends focus first, possibly in a separate read.
                     Event::FocusGained => {
                         focus_source = libbreenix::input::abi::derived_source(delivered.serial)
                             .map(|(source, _)| source);
