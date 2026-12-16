@@ -5,6 +5,38 @@ mod slew;
 use discipline::*;
 
 #[test]
+fn absolute_deadlines_follow_the_adjusted_clock() {
+    const SECOND: u64 = 1_000_000_000;
+    for (nominal, tick, freq, delta, seconds) in [
+        (5000, 5500, 0, 0, 10),
+        (1000, 1100, 0, 0, 10),
+        (5000, 5000, 32_768_000, 0, 3600),
+        (1000, 900, -32_768_000, 0, 10),
+        (5000, 5500, 0, 5_000_000, 2),  // During a slew.
+        (1000, 1100, 0, -1_000_000, 10), // Past its end.
+    ] {
+        let mut clock = Discipline::new(nominal);
+        clock.tick = tick;
+        clock.freq = freq;
+        let sample = WallSample {
+            monotonic: 3 * SECOND,
+            base_ns: 1_700_000_000_000_000_000,
+            start: 2 * SECOND,
+            delta,
+            rate: clock.rate(),
+        };
+        let deadline = sample.realtime() + i128::from(seconds * SECOND);
+        assert_eq!(sample.wake_ns(i128::from(i64::MAX) * i128::from(SECOND)), u64::MAX);
+        assert_eq!(sample.wake_ns(sample.realtime()), sample.monotonic);
+        let wake = sample.wake_ns(deadline);
+        let at = WallSample { monotonic: wake, ..sample }.realtime();
+        let before = WallSample { monotonic: wake - 1, ..sample }.realtime();
+        assert!(before < deadline && deadline <= at,
+            "tick {tick}, freq {freq}, delta {delta}: {} ns late", at - deadline);
+    }
+}
+
+#[test]
 fn rate_changes_preserve_elapsed_correction_and_pending_slew() {
     let mut clock = Discipline::new(5000);
     let mut tx = [0; 26];

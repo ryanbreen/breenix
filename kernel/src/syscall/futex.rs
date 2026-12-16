@@ -414,13 +414,14 @@ impl FutexTable {
             let realtime = matches!(deadline, Deadline::Realtime(_));
             // Nothing wakes the waiters when a dying owner leaves its CPU:
             // they look again shortly.
-            let wake_ns = if owner_state == OwnerState::Dying {
-                let recheck = monotonic_ns().saturating_add(PI_DYING_RECHECK_NS);
-                Some(deadline.wake_ns().map_or(recheck, |at| at.min(recheck)))
-            } else {
-                deadline.wake_ns()
-            };
             let published = crate::task::scheduler::with_current(|sched| {
+                // Sample under the same lock as clock-change wakeups.
+                let wake_ns = if owner_state == OwnerState::Dying {
+                    let recheck = monotonic_ns().saturating_add(PI_DYING_RECHECK_NS);
+                    Some(deadline.wake_ns().map_or(recheck, |at| at.min(recheck)))
+                } else {
+                    deadline.wake_ns()
+                };
                 if let Some(thread) = sched.current_thread_mut() {
                     thread.realtime_sleep = realtime;
                 }
@@ -632,11 +633,6 @@ fn monotonic_ns() -> u64 {
     secs * 1_000_000_000 + nanos
 }
 
-fn realtime_ns() -> i128 {
-    let (secs, nanos) = crate::time::get_real_time_ns();
-    i128::from(secs) * 1_000_000_000 + i128::from(nanos)
-}
-
 /// When a futex wait times out.
 #[derive(Clone, Copy)]
 enum Deadline {
@@ -653,12 +649,7 @@ impl Deadline {
         match *self {
             Deadline::Never => None,
             Deadline::Monotonic(at) => Some(at),
-            Deadline::Realtime(at) => {
-                let now_real = realtime_ns();
-                let now_mono = monotonic_ns();
-                let left = (at - now_real).max(0);
-                Some((i128::from(now_mono) + left).min(i128::from(u64::MAX)) as u64)
-            }
+            Deadline::Realtime(at) => Some(crate::time::wall_sample().wake_ns(at)),
         }
     }
 
@@ -666,7 +657,7 @@ impl Deadline {
         match *self {
             Deadline::Never => false,
             Deadline::Monotonic(at) => monotonic_ns() >= at,
-            Deadline::Realtime(at) => realtime_ns() >= at,
+            Deadline::Realtime(at) => crate::time::wall_sample().realtime() >= at,
         }
     }
 }

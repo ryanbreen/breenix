@@ -14,6 +14,7 @@ pub mod rtc;
 mod slew;
 mod discipline;
 use discipline::Discipline;
+pub(crate) use discipline::WallSample;
 pub mod time;
 pub mod timer;
 pub(crate) mod wakeup;
@@ -71,6 +72,11 @@ pub fn get_real_time() -> DateTime {
 /// Returns the Unix timestamp with nanosecond precision by combining
 /// the RTC boot time with TSC-based elapsed time.
 pub fn get_real_time_ns() -> (i64, i64) {
+    let ns = wall_sample().realtime();
+    (ns.div_euclid(1_000_000_000) as i64, ns.rem_euclid(1_000_000_000) as i64)
+}
+
+pub(crate) fn wall_sample() -> WallSample {
     loop {
         let seq = WALL_SEQUENCE.load(Ordering::Acquire);
         if seq & 1 != 0 {
@@ -87,16 +93,14 @@ pub fn get_real_time_ns() -> (i64, i64) {
         if WALL_SEQUENCE.load(Ordering::Relaxed) != seq {
             continue;
         }
-        let nanos = mono_nanos + offset_nanos;
-        let secs = i128::from(rtc::get_boot_wall_time())
-            + i128::from(mono_secs)
-            + i128::from(offset_secs)
-            + i128::from(nanos / 1_000_000_000);
-        let mono = mono_secs.saturating_mul(1_000_000_000).saturating_add(mono_nanos);
-        let corrected = secs * 1_000_000_000 + i128::from(nanos % 1_000_000_000)
-            + i128::from(slew::correction(slew_delta, mono.saturating_sub(slew_start), rate));
-        return (corrected.div_euclid(1_000_000_000) as i64,
-                corrected.rem_euclid(1_000_000_000) as i64);
+        return WallSample {
+            monotonic: mono_secs.saturating_mul(1_000_000_000).saturating_add(mono_nanos),
+            base_ns: (i128::from(rtc::get_boot_wall_time()) + i128::from(offset_secs))
+                * 1_000_000_000 + i128::from(offset_nanos),
+            start: slew_start,
+            delta: slew_delta,
+            rate,
+        };
     }
 }
 
@@ -147,7 +151,7 @@ static FREQ: AtomicI64 = AtomicI64::new(0);
 static TICK: AtomicI64 = AtomicI64::new(NOMINAL);
 static RATE: AtomicI64 = AtomicI64::new(0);
 
-fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Result<(), u64> {
+fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Result<bool, u64> {
     crate::arch_without_interrupts(|| {
         let seq = loop {
             let seq = WALL_SEQUENCE.load(Ordering::Acquire);
@@ -179,7 +183,7 @@ fn update_wall(f: impl FnOnce(&mut Discipline, u64) -> Result<bool, u64>) -> Res
             user_clock::publish_wall(secs, nanos, clock.start, clock.delta, clock.rate());
         }
         WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
-        result.map(|_| ())
+        result
     })
 }
 
@@ -193,7 +197,7 @@ pub fn set_real_time_ns(secs: i64, nanos: i64) {
     });
 }
 
-pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<(), u64> {
+pub fn adjtimex(tx: &mut [i64; 26], root: bool) -> Result<bool, u64> {
     update_wall(|clock, now| {
         clock.adjust(tx, root, now)?;
         Ok(!matches!(tx[0] as u32, 0 | 0xa001))
