@@ -272,3 +272,26 @@ mod file_status;
 pub use file_status::{
     fstatfs, group_name, mode_string, mounts, owner_name, statfs, Mount, Statfs,
 };
+
+/// Wait for any child. For commands that own all children of the process.
+pub fn wait_any(block: bool) -> io::Result<Option<(u32, std::process::ExitStatus)>> {
+    use std::os::unix::process::ExitStatusExt;
+    extern "C" {
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    let options = if block { 0 } else { libbreenix::process::WNOHANG };
+    loop {
+        let mut status = 0;
+        // SAFETY: status is writable throughout the call.
+        match unsafe { waitpid(-1, &mut status, options) } {
+            -1 => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            0 => return Ok(None),
+            pid => return Ok(Some((pid as u32, std::process::ExitStatus::from_raw(status)))),
+        }
+    }
+}

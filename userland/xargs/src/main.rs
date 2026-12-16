@@ -202,17 +202,16 @@ struct Jobs<'a> {
     status: u8,
 }
 impl Jobs<'_> {
-    fn reap(&mut self) -> io::Result<()> {
-        let mut ready = None;
-        for (i, (_, child)) in self.children.iter_mut().enumerate() {
-            if child.try_wait()?.is_some() {
-                ready = Some(i);
-                break;
-            }
-        }
-        let index = ready.unwrap_or(0);
-        let result = self.children[index].1.wait()?;
-        self.children.remove(index);
+    fn reap(&mut self, block: bool) -> io::Result<bool> {
+        let Some((pid, result)) = bu_sys::wait_any(block)? else {
+            return Ok(false);
+        };
+        let index = self
+            .children
+            .iter()
+            .position(|(_, child)| child.id() == pid)
+            .ok_or_else(|| io::Error::other("unknown child process"))?;
+        self.children.swap_remove(index);
         let name = self.o.cmd[0].to_string_lossy();
         let code = match result.code() {
             Some(0) => 0,
@@ -230,12 +229,16 @@ impl Jobs<'_> {
             }
         };
         self.status = self.status.max(code);
-        Ok(())
+        Ok(true)
     }
     fn launch(&mut self, words: &[OsString]) -> io::Result<()> {
         let o = self.o;
-        if o.parallel != 0 && self.children.len() >= o.parallel {
-            self.reap()?
+        // Drain completed jobs even under -P0. Only block at capacity.
+        while !self.children.is_empty() {
+            let full = o.parallel != 0 && self.children.len() >= o.parallel;
+            if !self.reap(full)? {
+                break;
+            }
         }
         if self.status >= 124 {
             return Ok(());
@@ -290,7 +293,7 @@ impl Jobs<'_> {
             }
         }
         if o.parallel == 1 && !self.children.is_empty() {
-            self.reap()?
+            self.reap(true)?;
         }
         Ok(())
     }
@@ -475,7 +478,7 @@ fn run(o: &Options) -> io::Result<u8> {
     }
     .read(input);
     while !jobs.children.is_empty() {
-        jobs.reap()?
+        jobs.reap(true)?;
     }
     result.map(|()| jobs.status)
 }
