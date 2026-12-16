@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "program": "lspci",
+  "binary": "lspci",
+  "cases": [
+    {
+      "id": "plain",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "functions",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "numbers",
+      "argv": [
+        "-nn"
+      ],
+      "source": "gnu",
+      "fixture": "functions",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "driver",
+      "argv": [
+        "-k"
+      ],
+      "source": "manual",
+      "fixture": "functions",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-vnn"
+      ],
+      "source": "manual",
+      "fixture": "functions",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        {
+          "hex": "2dff"
+        }
+      ],
+      "source": "manual"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "dev"
+    },
+    {
+      "kind": "directory",
+      "path": "dev/bus"
+    },
+    {
+      "kind": "directory",
+      "path": "dev/bus/usb"
+    },
+    {
+      "kind": "directory",
+      "path": "dev/bus/usb/001"
+    },
+    {
+      "kind": "file",
+      "path": "dev/bus/usb/001/002",
+      "hex": "1201000200000040fecaefbe0101010203010902190001010080320904000001030101000705810308000a"
+    },
+    {
+      "kind": "directory",
+      "path": "proc"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/bus"
+    },
+    {
+      "kind": "directory",
+      "path": "proc/bus/usb"
+    },
+    {
+      "kind": "file",
+      "path": "proc/bus/usb/devices",
+      "text": "T:  Bus=01 Lev=01 Prnt=00 Port=02 Cnt=01 Dev#=  2 Spd=12 MxCh= 0\nD:  Ver= 2.00 Cls=00 Sub=00 Prot=00 MxPS=64 #Cfgs=  1\nP:  Vendor=cafe ProdID=beef Rev= 1.01\nS:  Manufacturer=Acme\nS:  Product=Input Pad\nS:  SerialNumber=A001\nC:* #Ifs= 1 Cfg#= 1 Atr=80 MxPwr=100mA\nI:  If#= 0 Alt= 0 #EPs= 1 Cls=03 Sub=01 Prot=01 Driver=keyboard\nE:  Ad=81(I) Atr=03(Int.) MxPS=   8 Ivl=10ms\n\n"
+    }
+  ]
+}

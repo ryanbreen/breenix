@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "program": "lsusb",
+  "binary": "lsusb",
+  "cases": [
+    {
+      "id": "tree",
+      "argv": [
+        "-t"
+      ],
+      "source": "manual",
+      "fixture": "keyboard",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "detail",
+      "argv": [
+        "--tree",
+        "-v"
+      ],
+      "source": "manual",
+      "fixture": "keyboard",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "bare",
+      "argv": [],
+      "fixture": "keyboard",
+      "source": "manual",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "plain",
+      "argv": [],
+      "source": "manual",
+      "fixture": "strings",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "--verbose"
+      ],
+      "source": "manual",
+      "fixture": "strings",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "broken",
+      "argv": [
+        "-v"
+      ],
+      "source": "manual",
+      "fixture": "broken",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "mixed",
+      "argv": [],
+      "source": "manual",
+      "fixture": "mixed",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        {
+          "hex": "2dff"
+        }
+      ],
+      "source": "manual"
+    }
+  ]
+}

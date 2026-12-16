@@ -1,0 +1,4 @@
+plain	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lspci	pciutils 1:3.13.0-2
+numbers	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lspci	pciutils 1:3.13.0-2
+driver	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lspci	pciutils 1:3.13.0-2
+verbose	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 lspci	pciutils 1:3.13.0-2
