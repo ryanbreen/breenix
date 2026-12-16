@@ -101,6 +101,12 @@ impl Read for Reader {
         if buf.is_empty() {
             return Ok(0);
         }
+        self.view = None;
+        let mut input = self.input.lock().unwrap();
+        if input.start == input.end && buf.len() >= input.block.len() {
+            return input.file.read(buf);
+        }
+        drop(input);
         let n = self.fill_buf()?.read(buf)?;
         self.consume(n);
         Ok(n)

@@ -13,6 +13,8 @@ fn stream_boundaries() {
         input.read_exact(&mut byte).unwrap();
         let mut copy = File::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
         assert_eq!(copy.stream_position().unwrap(), 1);
+        let mut bulk = [0; 64];
+        assert_eq!(input.read(&mut bulk).unwrap(), bulk.len());
         let mut err = bu_io::stderr().unwrap();
         err.write_all(b"err").unwrap();
         bu_io::stdout(|out| {
