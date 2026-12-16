@@ -41,9 +41,9 @@ fn index(s: &str) -> Option<usize> {
     s.parse::<usize>().ok()?.checked_sub(1)
 }
 struct Row {
-    raw: String,
-    fields: Vec<String>,
-    key: String,
+    raw: Vec<u8>,
+    fields: Vec<Vec<u8>>,
+    key: Vec<u8>,
 }
 struct Source<'a> {
     lines: Split<Box<dyn BufRead>>,
@@ -56,7 +56,7 @@ struct Source<'a> {
     current: Option<Row>,
 }
 impl Source<'_> {
-    fn matches(&self, key: &str) -> bool {
+    fn matches(&self, key: &[u8]) -> bool {
         self.current.as_ref().is_some_and(|r| r.key == key)
     }
     fn advance(&mut self) -> io::Result<()> {
@@ -65,24 +65,37 @@ impl Source<'_> {
             return Ok(());
         };
         self.line += 1;
-        let text = String::from_utf8_lossy(&bytes);
-        let fields: Vec<String> = match self.sep {
-            Some("") => vec![text.to_string()],
-            Some(s) => text.split(s).map(str::to_owned).collect(),
-            None => text
-                .split([' ', '\t', '\n'])
+        let fields: Vec<Vec<u8>> = match self.sep {
+            Some("") => vec![bytes.clone()],
+            Some(s) => {
+                let mut rest = bytes.as_slice();
+                let mut fields = Vec::new();
+                while let Some(i) = rest.windows(s.len()).position(|w| w == s.as_bytes()) {
+                    fields.push(rest[..i].to_vec());
+                    rest = &rest[i + s.len()..];
+                }
+                fields.push(rest.to_vec());
+                fields
+            }
+            None => bytes
+                .split(|b| matches!(b, b' ' | b'\t' | b'\n'))
                 .filter(|s| !s.is_empty())
-                .map(str::to_owned)
+                .map(<[u8]>::to_vec)
                 .collect(),
         };
         let mut key = fields.get(self.key).cloned().unwrap_or_default();
         if self.insensitive {
-            key = key.to_lowercase()
+            let mut folded = Vec::with_capacity(key.len());
+            for chunk in key.utf8_chunks() {
+                folded.extend_from_slice(chunk.valid().to_lowercase().as_bytes());
+                folded.extend_from_slice(chunk.invalid());
+            }
+            key = folded;
         }
         self.current = Some(Row {
             fields,
             key,
-            raw: text.into_owned(),
+            raw: bytes,
         });
         Ok(())
     }
@@ -90,11 +103,13 @@ impl Source<'_> {
         let row = self.current.take().unwrap();
         self.advance()?;
         if let Some(next) = &self.current {
-            if !self.warned
-                && check.unwrap_or(unpaired)
-                && bu_locale::collate(&row.key, &next.key).is_gt()
-            {
-                let msg = format!("{}:{}: is not sorted: {}", self.name, self.line, next.raw);
+            if !self.warned && check.unwrap_or(unpaired) && row.key.cmp(&next.key).is_gt() {
+                let msg = format!(
+                    "{}:{}: is not sorted: {}",
+                    self.name,
+                    self.line,
+                    String::from_utf8_lossy(&next.raw)
+                );
                 if check == Some(true) {
                     return Err(io::Error::other(msg));
                 }
@@ -120,19 +135,19 @@ impl Output<'_> {
         let field = |i: usize, k: usize| {
             rows[i]
                 .and_then(|r| r.fields.get(k))
-                .map(String::as_str)
+                .map(Vec::as_slice)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(self.empty)
+                .unwrap_or(self.empty.as_bytes())
         };
         let side = usize::from(rows[0].is_none());
         let key = field(side, self.keys[side]);
         let mut first = true;
-        let mut put = |s: &str| -> io::Result<()> {
+        let mut put = |s: &[u8]| -> io::Result<()> {
             if !first {
                 out.write_all(self.sep.unwrap_or(" ").as_bytes())?
             }
             first = false;
-            out.write_all(s.as_bytes())
+            out.write_all(s)
         };
         if self.fields.is_empty() {
             put(key)?;
@@ -294,7 +309,7 @@ fn main() -> ExitCode {
                 (None, None) => break,
                 (Some(_), None) => 0,
                 (None, Some(_)) => 1,
-                (Some(a), Some(b)) => match bu_locale::collate(&a.key, &b.key) {
+                (Some(a), Some(b)) => match a.key.cmp(&b.key) {
                     Ordering::Less => 0,
                     Ordering::Greater => 1,
                     Ordering::Equal => {

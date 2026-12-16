@@ -34,5 +34,9 @@ with tempfile.TemporaryDirectory() as directory:
     check("unexpand -a", b"caf\xe9    x\n", b"caf\xe9\tx\n")
     check("column -t", b"caf\xe9\tx\nnext\ty\n", b"caf\\xe9  x\nnext     y\n")
 
+    left.write_bytes(b"k caf\xe9\n\xe8 left\n")
+    right.write_bytes(b"k v\n\xe9 right\n")
+    check("join left right", b"", b"k caf\xe9 v\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")
