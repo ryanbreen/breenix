@@ -26,6 +26,19 @@ const SETGID: u64 = CALLS[5];
 fn result(raw: u64) -> Result<u64> {
     Error::from_syscall(raw as i64).map_err(super::os_error)
 }
+
+/// ioprio_get(2) for a query, ioprio_set(2) for a packed priority.
+pub fn ioprio(which: u32, who: u32, priority: Option<u32>) -> Result<u32> {
+    // SAFETY: both calls take only scalar arguments.
+    let raw = unsafe {
+        match priority {
+            Some(value) => syscall3(nr::IOPRIO_SET, which.into(), who.into(), value.into()),
+            None => syscall2(nr::IOPRIO_GET, which.into(), who.into()),
+        }
+    };
+    result(raw).map(|value| value as u32)
+}
+
 // getpriority(2), libc crate PRIO_*.
 #[derive(Clone, Copy)]
 pub enum Scope {
