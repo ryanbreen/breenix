@@ -17,7 +17,8 @@ pub fn buffered<W: Write>(
     f: impl FnOnce(&mut BufWriter<W>) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut output = BufWriter::new(sink);
-    let result = f(&mut output).and_then(|()| output.flush());
+    // Keep completed rows on input errors and preserve the original error.
+    let result = f(&mut output).and(output.flush());
     // Never let Drop issue another write after a failed flush.
     let _ = output.into_parts();
     result
