@@ -4,6 +4,32 @@
   "binary": "top",
   "cases": [
     {
+      "id": "dirty",
+      "argv": [
+        "-onDRT",
+        "-n0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "eq",
+      "argv": [
+        "-n=1",
+        "-oBAD"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "spaced",
+      "argv": [
+        "--iterations",
+        "=",
+        "1",
+        "-oBAD"
+      ],
+      "source": "gnu"
+    },
+    {
       "id": "iterations",
       "argv": [
         "-b",
