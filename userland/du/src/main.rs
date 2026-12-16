@@ -297,7 +297,7 @@ fn main() -> ExitCode {
     let mut settings = Settings::default();
     let mut summary = false;
     let mut files = None;
-    let mut style = env::var_os("TIME_STYLE");
+    let mut style = None;
     for opt in parsed.options {
         let raw = opt.value.unwrap_or_default();
         let value = match raw.to_str() {
@@ -444,11 +444,25 @@ fn main() -> ExitCode {
     if settings.time.is_some() {
         settings.zone =
             Some(Zone::load(env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc()));
-        settings.format = match style
-            .as_deref()
-            .unwrap_or(OsStr::new("long-iso"))
-            .as_bytes()
-        {
+        let env_style = env::var_os("TIME_STYLE");
+        let style = match style.as_deref() {
+            Some(option) => option.as_bytes(),
+            None => {
+                // Only the shared environment variable accepts ls conventions.
+                let mut value = env_style
+                    .as_deref()
+                    .unwrap_or(OsStr::new("locale"))
+                    .as_bytes();
+                if value == b"locale" {
+                    value = b"long-iso";
+                }
+                while let Some(rest) = value.strip_prefix(b"posix-") {
+                    value = rest;
+                }
+                value
+            }
+        };
+        settings.format = match style {
             b"full-iso" => b"%F %T.%N %z".as_slice(),
             b"long-iso" => b"%F %R",
             b"iso" => b"%F",
