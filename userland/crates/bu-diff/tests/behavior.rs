@@ -94,3 +94,27 @@ fn unmarked_context() {
         b"\tindent\nC\n"
     );
 }
+
+#[test]
+fn patch_envelope() {
+    for delta in [
+        &b"From abc\nSubject: edit\n\ndiff --git a/a b/a\nold mode 100644\nnew mode 100755\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n-- \n2.45.1\n\n"[..],
+        b"Index: a\r\n--- a\r\n+++ b\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n",
+    ] {
+        assert_eq!(apply(b"a\n", delta, PatchOptions::default()).unwrap().bytes, b"b\n");
+    }
+    let delta = b"@@ -1 +1 @@\n-a\r\n+b\r\n";
+    assert_eq!(
+        apply(b"a\r\n", delta, PatchOptions::default())
+            .unwrap()
+            .bytes,
+        b"b\r\n"
+    );
+    for tail in ["@@ broken\n", "--- other\n+++ file\n", "+extra\n"] {
+        let malformed = format!("@@ -1 +1 @@\n-a\n+b\n{tail}");
+        assert_eq!(
+            apply(b"a\n", malformed.as_bytes(), PatchOptions::default()).unwrap_err(),
+            PatchError::Malformed
+        );
+    }
+}

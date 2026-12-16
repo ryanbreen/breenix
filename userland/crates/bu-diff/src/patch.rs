@@ -236,19 +236,25 @@ fn parse(delta: &[u8]) -> Result<Vec<Hunk<'_>>> {
             unified(&mut input)?
         } else if s.starts_with(b"***************") {
             context(&mut input)?
-        } else if s.first().is_some_and(u8::is_ascii_digit) {
-            normal(&mut input)?
-        } else if hunks.is_empty()
-            && (s.starts_with(b"--- ")
-                || s.starts_with(b"+++ ")
-                || s.starts_with(b"*** ")
-                || s.starts_with(b"diff ")
-                || s.starts_with(b"index "))
+        } else if s.first().is_some_and(u8::is_ascii_digit)
+            && s.iter()
+                .all(|b| b.is_ascii_digit() || b",acd\n".contains(b))
         {
-            take(&mut input)?;
-            continue;
+            normal(&mut input)?
         } else {
-            return Err(Malformed);
+            // Skip surrounding prose, but never swallow another file,
+            // a broken hunk header or surplus patch rows as a trailer.
+            if s.starts_with(b"@@")
+                || (!hunks.is_empty()
+                    && s != b"-- \n"
+                    && (s.starts_with(b"diff ")
+                        || s.starts_with(b"Index: ")
+                        || s.first().is_some_and(|c| b"+-*<>!\\ ".contains(c))))
+            {
+                return Err(Malformed);
+            }
+            input.next();
+            continue;
         };
         if h.old.rows.len() != h.old.range.len()
             || h.new.rows.len() != h.new.range.len()
@@ -335,6 +341,24 @@ fn locate(
 /// Apply normal, unified or context text for one file. Rejection numbers
 /// are one-based. Offsets refer to original input lines, before edits.
 pub fn apply(source: &[u8], delta: &[u8], options: PatchOptions) -> Result<Applied> {
+    // Strip one transport CR only when headers and data use CRLF
+    // throughout. LF headers with CRLF data describe literal CR bytes.
+    let normalized;
+    let delta = if delta.ends_with(b"\r\n")
+        && delta
+            .split_inclusive(|&c| c == b'\n')
+            .all(|line| line.ends_with(b"\r\n"))
+    {
+        let mut bytes = Vec::with_capacity(delta.len());
+        for line in delta.split_inclusive(|&c| c == b'\n') {
+            bytes.extend_from_slice(&line[..line.len() - 2]);
+            bytes.push(b'\n');
+        }
+        normalized = bytes;
+        &normalized
+    } else {
+        delta
+    };
     let src = split(source);
     let mut result = Applied {
         bytes: Vec::new(),
