@@ -176,6 +176,22 @@
       "id": "random-range",
       "argv": [],
       "source": "gnu"
+    },
+    {
+      "id": "define-eof",
+      "argv": [
+        "lib"
+      ],
+      "source": "manual",
+      "fixture": "define-eof"
+    },
+    {
+      "id": "quit-eof",
+      "argv": [
+        "script"
+      ],
+      "source": "manual",
+      "fixture": "quit-eof"
     }
   ],
   "provenance": "GNU via bcapture. Corpus uses Python Random(4173), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."

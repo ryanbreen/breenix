@@ -493,15 +493,21 @@ BC_STRING_MAX   = 2147483647\n"
             for b in lexer.illegal.drain(..) {
                 report(number, &format!("illegal character: \\{b:03o}"));
             }
-            if !line.ends_with(b"\n") && !lexer.tokens.is_empty() {
-                break;
-            }
             if !complete {
                 continue;
             }
             let tokens = std::mem::take(&mut lexer.tokens);
             if tokens.iter().any(|s| s == "quit") {
                 return Ok(true);
+            }
+            // A definition ends at its closing brace. Ordinary statement
+            // lists still require a newline, even at end of input.
+            if !line.ends_with(b"\n")
+                && !tokens.is_empty()
+                && !matches!(&tokens[..], [first, .., last] if first == "define" && last == "}")
+            {
+                report(number, "syntax error");
+                break;
             }
             if self.strict || self.warn {
                 let mut rejected = false;
