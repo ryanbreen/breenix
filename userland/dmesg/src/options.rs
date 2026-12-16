@@ -321,6 +321,15 @@ impl<'a> Options<'a> {
         if o.prefix && (o.syslog || o.clear || o.file.is_some() && !o.device_file) {
             return Err("only kmsg supports multi-line messages".into());
         }
+        // Raw classic streams bypass per-record selection. JSON still parses them.
+        if o.raw
+            && !o.json
+            && !o.device_file
+            && (o.file.is_some() || o.syslog)
+            && (o.kernel || o.user || !o.levels.is_empty() || !o.facilities.is_empty())
+        {
+            return Err("--raw can be used together with --level or --facility only when reading messages from /dev/kmsg".into());
+        }
         o.color = !o.json
             && color.unwrap_or_else(|| {
                 tty && std::env::var_os("NO_COLOR").is_none() && !colors_disabled()
@@ -361,4 +370,22 @@ fn size_only_limits_explicit_nonclearing_syslog_reads() {
         Options::parse(&args, false).unwrap().unwrap().size
     });
     assert_eq!(limits, [None, None, None, Some(4096), Some(16392)]);
+}
+
+#[test]
+fn raw_priority_filters_require_device_records() {
+    for input in ["-Flog", "-S"] {
+        for filter in ["-lerr", "-fdaemon", "-k", "-u"] {
+            let args = ["-r", input, filter].map(OsString::from);
+            assert_eq!(
+                Options::parse(&args, false).err().as_deref(),
+                Some(OsStr::new("--raw can be used together with --level or --facility only when reading messages from /dev/kmsg"))
+            );
+        }
+    }
+    for input in ["-Klog", "-s100000"] {
+        let args = ["-r", input, "-lerr"].map(OsString::from);
+        let o = Options::parse(&args, false).unwrap().unwrap();
+        assert!(o.selected(3) && !o.selected(6));
+    }
 }
