@@ -105,3 +105,21 @@ fn unreadable_subtree_keeps_siblings() {
     assert_eq!(out, b"27\n");
     assert!(err.windows(7).any(|w| w == b"private"));
 }
+
+#[test]
+fn partial_match_lists_once_and_fails() {
+    let f = Fixture::new("partial");
+    let held = f.1.join("tree/sub/file");
+    let other = f.1.join("other");
+    let file = held.as_os_str().as_bytes();
+    let name = other.as_os_str().as_bytes();
+    assert_eq!(check(&f.0, &[b"-tp27,28"]), (1, b"27\n".to_vec(), vec![]));
+    let (status, out, err) = check(&f.0, &[b"-t", name, file]);
+    assert_eq!((status, out), (1, b"27\n".to_vec()));
+    assert!(err.windows(name.len()).any(|w| w == name));
+    std::fs::write(other.as_path(), b"").unwrap();
+    assert_eq!(
+        check(&f.0, &[b"-t", file, name]),
+        (1, b"27\n".to_vec(), vec![])
+    );
+}

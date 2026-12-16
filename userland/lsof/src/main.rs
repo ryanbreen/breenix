@@ -2,7 +2,7 @@
 use bu_holds::{escaped, files, uid, user, Id};
 use bu_proc::Proc;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs,
     io::{self, Write},
@@ -17,8 +17,9 @@ use std::{
 struct Selection {
     pids: Vec<(u32, bool)>,
     users: Vec<(u32, bool)>,
-    objects: HashSet<Id>,
-    devices: HashSet<(u64, u64)>,
+    objects: HashMap<Id, Vec<usize>>,
+    devices: HashMap<(u64, u64), Vec<usize>>,
+    operands: usize,
     terse: bool,
 }
 fn warn(err: &mut dyn Write, path: &Path, error: io::Error) -> io::Result<()> {
@@ -30,7 +31,12 @@ impl Selection {
     // +D follows neither descendant symlinks nor mount points. Collect
     // identities, not strings: the same object may be held under an alias.
     fn add(&mut self, p: &Proc, path: &Path, recurse: bool, err: &mut dyn Write) -> io::Result<()> {
-        let meta = fs::metadata(path)?;
+        let index = self.operands;
+        self.operands += 1;
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return warn(err, path, e),
+        };
         let id = Id::of(&meta);
         let block = meta.file_type().is_block_device();
         if !recurse && (block || meta.is_dir()) {
@@ -44,14 +50,16 @@ impl Selection {
                         continue;
                     }
                     self.devices
-                        .insert(Id::of(&fs::metadata(mount.target)?).device);
+                        .entry(Id::of(&fs::metadata(mount.target)?).device)
+                        .or_default()
+                        .push(index);
                 } else if fs::metadata(mount.target).is_ok_and(|m| Id::of(&m) == id) {
-                    self.devices.insert(id.device);
+                    self.devices.entry(id.device).or_default().push(index);
                     return Ok(());
                 }
             }
         }
-        self.objects.insert(id);
+        self.objects.entry(id).or_default().push(index);
         if !recurse {
             return Ok(());
         }
@@ -90,7 +98,7 @@ impl Selection {
                 if m.is_symlink() || key.device != id.device {
                     continue;
                 }
-                self.objects.insert(key);
+                self.objects.entry(key).or_default().push(index);
                 if m.is_dir() {
                     dirs.push((entry.path(), key))
                 }
@@ -100,10 +108,19 @@ impl Selection {
     }
     fn list(&self, p: &Proc, out: &mut dyn Write) -> io::Result<u8> {
         let mut found = false;
-        let all = self.objects.is_empty()
-            && self.devices.is_empty()
-            && self.users.iter().all(|v| v.1)
-            && self.pids.iter().all(|v| v.1);
+        let mut matched = vec![false; self.operands];
+        let mut remaining_pids: HashSet<_> = self
+            .pids
+            .iter()
+            .filter_map(|&(n, exclude)| (!exclude).then_some(n))
+            .collect();
+        let mut remaining_users: HashSet<_> = self
+            .users
+            .iter()
+            .filter_map(|&(n, exclude)| (!exclude).then_some(n))
+            .collect();
+        let all =
+            self.operands == 0 && self.users.iter().all(|v| v.1) && self.pids.iter().all(|v| v.1);
         for s in p.select(|_| true)? {
             let id = uid(p, s.pid);
             let login = user(p, id);
@@ -122,21 +139,38 @@ impl Selection {
             if !selected && self.objects.is_empty() && self.devices.is_empty() {
                 continue;
             }
+            let mut printed = false;
             for f in files(p, s.pid) {
-                if !selected
-                    && !f.id.is_some_and(|id| {
-                        self.objects.contains(&id) || self.devices.contains(&id.device)
-                    })
-                {
+                let mut include = selected;
+                if let Some(key) = f.id {
+                    for &index in self
+                        .objects
+                        .get(&key)
+                        .into_iter()
+                        .chain(self.devices.get(&key.device))
+                        .flatten()
+                    {
+                        matched[index] = true;
+                        include = true;
+                    }
+                }
+                if !include {
                     continue;
+                }
+                remaining_pids.remove(&s.pid);
+                if let Some(uid) = id {
+                    remaining_users.remove(&uid);
                 }
                 if !found && !self.terse {
                     writeln!(out, "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME")?
                 }
                 found = true;
                 if self.terse {
-                    writeln!(out, "{}", s.pid)?;
-                    break;
+                    if !printed {
+                        writeln!(out, "{}", s.pid)?;
+                        printed = true;
+                    }
+                    continue;
                 }
                 out.write_all(&escaped(&s.comm))?;
                 write!(out, " {} ", s.pid)?;
@@ -163,7 +197,12 @@ impl Selection {
                 writeln!(out)?
             }
         }
-        Ok(u8::from(!found))
+        Ok(u8::from(
+            !found
+                || matched.contains(&false)
+                || !remaining_pids.is_empty()
+                || !remaining_users.is_empty(),
+        ))
     }
 }
 fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {
