@@ -97,6 +97,10 @@ bin echo bin 0755 0
 bin env bin 0755 0
 bin printenv usr/bin 0755 0
 bin printf bin 0755 0
+bin pmap bin 0755 0
+bin pwdx bin 0755 0
+bin fuser bin 0755 0
+bin lsof bin 0755 0
 bin time usr/bin 0755 0
 bin free usr/bin 0755 0
 bin uptime usr/bin 0755 0

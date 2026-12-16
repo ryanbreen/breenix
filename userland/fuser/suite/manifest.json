@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "program": "fuser",
+  "binary": "fuser",
+  "cases": [
+    {
+      "id": "unused",
+      "argv": [
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "unused"
+    },
+    {
+      "id": "tcp",
+      "argv": [
+        "-n",
+        "tcp",
+        "80"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "executable",
+      "argv": [
+        "-sk",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
+    }
+  ]
+}

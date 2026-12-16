@@ -302,7 +302,7 @@ pub use libbreenix::fs::Stat;
 
 mod file_status;
 pub use file_status::{
-    fstatfs, group_name, mode_string, mounts, owner_name, statfs, Mount, Statfs,
+    fstatfs, group_name, mode_string, mounts, mounts_at, owner_name, statfs, Mount, Statfs,
 };
 
 /// Restore waitable child exits even if the invoking shell ignored SIGCHLD.
