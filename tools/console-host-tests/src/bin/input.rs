@@ -40,7 +40,8 @@ mod console {
     pub(crate) use crate::keys;
     pub mod splash { pub fn key() -> bool { false } }
     pub mod vt {
-        pub const VT_COUNT: usize = 6;
+        pub const VT_COUNT: usize = 8;
+        pub fn allocated(n: usize) -> bool { n <= 6 }
         pub fn foreground() -> usize { crate::FG.load(crate::Ordering::Relaxed) }
         pub fn foreground_graphics() -> bool { crate::GRAPHICS.load(crate::Ordering::Relaxed) }
         pub fn key_switch_pending() -> Option<usize> { None }

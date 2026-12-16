@@ -10,7 +10,7 @@
 //! - `/dev/console` - System console: tty1 (serial and the screen)
 //! - `/dev/tty` - Current process's controlling terminal
 //! - `/dev/tty0` - The foreground virtual terminal
-//! - `/dev/tty1` .. `/dev/tty6` - The virtual terminals
+//! - `/dev/tty1` .. `/dev/tty8` - The virtual terminals
 //! - `/dev/vcs`, `/dev/vcsa` and their numbered forms - The terminals' screens
 //!   (`docs/console/contract.md` section 3)
 //!
@@ -50,7 +50,7 @@ pub const TTY_GID: u32 = 5;
 /// Each virtual terminal's owner, group and permission bits. A terminal is
 /// root's and the tty group's at 0620 until login gives it to an account; getty
 /// returns it when it next serves the terminal (`docs/users/design.md`, section 2).
-static VT_METADATA: Mutex<[(u32, u32, u32); 6]> = Mutex::new([(0, TTY_GID, 0o620); 6]);
+static VT_METADATA: Mutex<[(u32, u32, u32); crate::console::vt::VT_COUNT]> = Mutex::new([(0, TTY_GID, 0o620); crate::console::vt::VT_COUNT]);
 
 /// Change virtual terminal `n`'s (1-based) permission bits or owner by the
 /// rules for any file: its owner or root may change the mode, only root may
@@ -96,9 +96,9 @@ fn vt_attrs(n: usize) -> crate::fs::attrs::InodeAttrs {
     crate::fs::attrs::InodeAttrs::new(0o020000 | mode, uid, gid)
 }
 
-const VT_NAMES: [&str; 7] = ["tty0", "tty1", "tty2", "tty3", "tty4", "tty5", "tty6"];
-const VCS_NAMES: [&str; 7] = ["vcs", "vcs1", "vcs2", "vcs3", "vcs4", "vcs5", "vcs6"];
-const VCSA_NAMES: [&str; 7] = ["vcsa", "vcsa1", "vcsa2", "vcsa3", "vcsa4", "vcsa5", "vcsa6"];
+const VT_NAMES: [&str; 9] = ["tty0", "tty1", "tty2", "tty3", "tty4", "tty5", "tty6", "tty7", "tty8"];
+const VCS_NAMES: [&str; 9] = ["vcs", "vcs1", "vcs2", "vcs3", "vcs4", "vcs5", "vcs6", "vcs7", "vcs8"];
+const VCSA_NAMES: [&str; 9] = ["vcsa", "vcsa1", "vcsa2", "vcsa3", "vcsa4", "vcsa5", "vcsa6", "vcsa7", "vcsa8"];
 
 impl DeviceType {
     /// Get the device name (without /dev/ prefix)
@@ -242,10 +242,10 @@ pub fn init() {
 
     // Major 4 = virtual terminals, major 7 = their screens (`devices.txt`).
     devfs.devices.push(DeviceNode::new(DeviceType::Tty0, 4, 0));
-    for n in 1..=6u8 {
+    for n in 1..=crate::console::vt::VT_COUNT as u8 {
         devfs.devices.push(DeviceNode::new(DeviceType::Vt(n), 4, u32::from(n)));
     }
-    for n in 0..=6u8 {
+    for n in 0..=crate::console::vt::VT_COUNT as u8 {
         devfs.devices.push(DeviceNode::new(DeviceType::Vcs(n), 7, u32::from(n)));
         devfs.devices.push(DeviceNode::new(DeviceType::Vcsa(n), 7, 128 + u32::from(n)));
     }
@@ -371,7 +371,7 @@ pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32
         DeviceType::Tty0 | DeviceType::Vt(_) => match device_type.terminal() {
             Some(1) => crate::ipc::stdin::read_bytes(buf).map_err(|e| -e),
             Some(number) => match crate::ipc::stdin::vt_input(number - 1) {
-                Some(input) => input.read_or_prepare(buf, true, &|| true).map_err(|_| -11),
+                Some(input) => input.read_or_prepare(buf, true, &|| true, &mut None).map_err(|_| -11),
                 None => Err(-6),
             },
             None => Err(-6),
@@ -417,13 +417,23 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
 /// log. Diagnostics and harness receipts that serial readers need, and a person
 /// at the console does not, are written here (ruling DEV-235).
 pub fn console_serial_write(buf: &[u8]) -> Result<usize, i32> {
-    let mut unit = [0u8; 128];
-    let mut used = 0;
-    let flush = |unit: &[u8]| {
+    serial_units(buf, |unit| {
         crate::serial_writer::terminal(unit, |line| {
             crate::serial::write_bytes_atomic(crate::serial::Writer::Tty, line)
         })
-    };
+    });
+    Ok(buf.len())
+}
+
+/// D5 (contract 1.2). Do not hold partial lines behind a blocked route,
+/// or enqueue the copy on a stopped tty1.
+pub(crate) fn redirect_serial_write(buf: &[u8]) {
+    serial_units(buf, crate::serial::write_redirected);
+}
+
+fn serial_units(buf: &[u8], flush: impl Fn(&[u8])) {
+    let mut unit = [0u8; 128];
+    let mut used = 0;
     for &byte in buf {
         if used + 2 > unit.len() {
             flush(&unit[..used]);
@@ -437,7 +447,6 @@ pub fn console_serial_write(buf: &[u8]) -> Result<usize, i32> {
         used += 1;
     }
     flush(&unit[..used]);
-    Ok(buf.len())
 }
 
 include!("screen_evidence.rs");

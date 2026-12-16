@@ -1,4 +1,4 @@
-//! Six virtual terminals on the screen console (`docs/console/contract.md`,
+//! Eight virtual terminals on the screen console (`docs/console/contract.md`,
 //! sections 1, 3 and 4).
 //!
 //! A terminal has its own grid, scrollback, KD mode and VT mode, kept under
@@ -16,7 +16,43 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 /// The number of virtual terminals (one constant, contract section 1.1).
-pub const VT_COUNT: usize = 6;
+pub const VT_COUNT: usize = 8;
+/// Permanent terminals with login prompts (contract 1.1).
+pub const LOGIN_COUNT: usize = 6;
+
+
+/// Published with grid installation/removal for keyboard chords (contract 4.1).
+static SPARE_GRIDS: AtomicUsize = AtomicUsize::new(0);
+
+/// TIOCCONS(2const), with lifetime tied to the installing open description,
+/// including dup/fork (contract 4.1). A weak reference tracks last close.
+pub(crate) struct Redirect<D, T>(Option<(alloc::sync::Weak<D>, T)>);
+
+impl<D, T: Clone> Default for Redirect<D, T> {
+    fn default() -> Self { Self::new() }
+}
+
+impl<D, T: Clone> Redirect<D, T> {
+    pub(crate) const fn new() -> Self { Self(None) }
+
+    pub(crate) fn set(&mut self, root: bool, target: Option<(&alloc::sync::Arc<D>, T)>) -> Result<(), i32> {
+        if !root { return Err(EPERM); }
+        if target.is_some() && self.target().is_some() { return Err(EBUSY); }
+        self.0 = target.map(|(fd, to)| (alloc::sync::Arc::downgrade(fd), to));
+        Ok(())
+    }
+
+    /// Pin the installing description before releasing the route lock.
+    pub(crate) fn acquire(&self) -> Option<(alloc::sync::Arc<D>, T)> {
+        let (owner, target) = self.0.as_ref()?;
+        Some((owner.upgrade()?, target.clone()))
+    }
+
+    pub(crate) fn target(&self) -> Option<T> {
+        let (owner, target) = self.0.as_ref()?;
+        (owner.strong_count() != 0).then(|| target.clone())
+    }
+}
 /// How long a `VT_PROCESS` owner has to answer a release or an acquisition.
 pub const VT_RELEASE_TIMEOUT_MS: u64 = 3000;
 pub const VT_ACQUIRE_TIMEOUT_MS: u64 = 3000;
@@ -283,6 +319,26 @@ fn now_ms() -> u64 {
 }
 
 impl Terminals<'_> {
+    /// The process manager serializes descriptor installation. Preserve storage
+    /// for the foreground frame and outstanding switches (contract 4.1).
+    pub(super) fn release(&mut self, index: usize, open: bool) -> Result<Option<Vt>, i32> {
+        if open || self.sw.fg == index || self.sw.check == Some(index)
+            || self.sw.pending.is_some_and(|p| p.from == index || p.to == index)
+            || self.sw.next.is_some_and(|(to, _)| to == index)
+            || self.vts[index].process.is_some() || self.vts[index].graphics.is_some()
+        {
+            return Err(EBUSY);
+        }
+        let vt = &mut self.vts[index];
+        if index < LOGIN_COUNT {
+            vt.grid.set_size(vt.grid.cols(), vt.grid.rows());
+            vt.replies = Replies::new();
+            Ok(None)
+        } else {
+            Ok(Some(core::mem::replace(vt, Vt::new())))
+        }
+    }
+
     /// Publish what lock-free readers see: the foreground, whether it is
     /// drawn by the kernel, and whether the display owner may present.
     fn publish(&mut self) {
@@ -304,7 +360,7 @@ impl Terminals<'_> {
 
     /// A switch request (section 4.4): `VT_ACTIVATE`, `chvt` or a key.
     pub(super) fn request(&mut self, to: usize, source: Source, effects: &mut Effects) -> Result<(), i32> {
-        if to >= VT_COUNT {
+        if to >= VT_COUNT || (to >= LOGIN_COUNT && self.vts[to].grid.cols() == 0) {
             return Err(ENXIO);
         }
         // The previous switch's read-back holds the displayed frame. A release
@@ -710,6 +766,30 @@ fn with_terminals<R>(f: impl FnOnce(&mut Terminals<'_>, &mut Effects) -> R) -> R
     }
 }
 
+/// Storage is allocated and dropped outside the interrupt-masked lock.
+pub(crate) fn install(number: usize, grid: Grid) -> Result<(), i32> {
+    super::with_grid(|c| {
+        c.vts[number - 1].grid = grid;
+        SPARE_GRIDS.fetch_or(1 << number, Ordering::Release);
+    }).ok_or(EBUSY)
+}
+
+pub(crate) fn disallocate(number: usize, open: bool) -> Result<(), i32> {
+    let retired = super::with_grid(|c| {
+        let retired = Terminals { vts: &mut c.vts, sw: &mut c.sw }.release(number - 1, open)?;
+        if retired.is_some() {
+            SPARE_GRIDS.fetch_and(!(1 << number), Ordering::Release);
+        }
+        Ok::<_, i32>(retired)
+    }).ok_or(EBUSY)??;
+    drop(retired);
+    Ok(())
+}
+
+pub(crate) fn allocated(number: usize) -> bool {
+    number <= LOGIN_COUNT || (number <= VT_COUNT && SPARE_GRIDS.load(Ordering::Acquire) & (1 << number) != 0)
+}
+
 /// The foreground terminal (1-based).
 pub fn foreground() -> usize {
     FOREGROUND.load(Ordering::Acquire) + 1
@@ -768,6 +848,7 @@ pub fn wait_active(vt: u64) -> Result<(), i32> {
         return Err(ENXIO);
     }
     let index = vt as usize - 1;
+    if !allocated(index + 1) { return Err(ENXIO); }
     loop {
         // The condition is tested and the waiter published under the
         // console's lock, which a completion takes before it wakes waiters.

@@ -111,10 +111,10 @@ mod ipc {
         pub static INPUT_READERS: WaitQueueHead = WaitQueueHead;
         pub struct VtInput { pub readers: WaitQueueHead }
         pub fn vt_input(_: usize) -> Option<VtInput> { unreachable!() }
-        pub fn read_or_prepare(_: &mut [u8], _: bool, _: &dyn Fn() -> bool)
+        pub fn read_or_prepare(_: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
             -> Result<usize, PrepareOutcome> { unreachable!() }
         impl VtInput {
-            pub fn read_or_prepare(&self, _: &mut [u8], _: bool, _: &dyn Fn() -> bool)
+            pub fn read_or_prepare(&self, _: &mut [u8], _: bool, _: &dyn Fn() -> bool, _: &mut Option<()>)
                 -> Result<usize, PrepareOutcome> { unreachable!() }
         }
     }

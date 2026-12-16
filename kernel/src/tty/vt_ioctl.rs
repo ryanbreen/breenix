@@ -1,6 +1,6 @@
 //! The virtual-terminal and KD requests on a virtual terminal's descriptor
 //! (`docs/console/contract.md` section 4.1). Numbers and layouts are the
-//! published `linux/vt.h` and `linux/kd.h`; the behaviour is the contract's.
+//! ioctl_list(2) numbers and ioctl_console(2) layouts and the contract's extensions.
 //!
 //! "The descriptor's VT" is resolved before dispatch: VT *n* for `/dev/ttyN`,
 //! tty1 for `/dev/console`, the foreground for `/dev/tty0`.
@@ -9,6 +9,10 @@ use crate::console::vt::{self, Source};
 use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, EPERM, ESRCH};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 
+// Debian buster ioctl_list(2), ioctl_console(2) and contract 4.1.
+pub const TIOCLINUX: u64 = 0x541C;
+pub const TIOCCONS: u64 = 0x541D;
+pub const VT_DISALLOCATE: u64 = 0x5608;
 pub const VT_OPENQRY: u64 = 0x5600;
 pub const VT_GETMODE: u64 = 0x5601;
 pub const VT_SETMODE: u64 = 0x5602;
@@ -24,11 +28,71 @@ pub const VT_SCROLLVIEW: u64 = 0x56B0;
 const KD_TEXT: u64 = 0;
 const KD_GRAPHICS: u64 = 1;
 
+/// TIOCCONS(2const) redirects only the two console aliases. Hold neither
+/// the process manager nor the route lock over a potentially blocking write.
+#[derive(Clone)]
+enum Target {
+    Screen(alloc::sync::Weak<super::TtyDevice>, u64),
+    Slave(alloc::sync::Weak<super::pty::PtyPair>, u64),
+}
+
+static REDIRECT: crate::sync::SpinLock<vt::Redirect<crate::ipc::fd::OpenFileDescription, Target>> =
+    crate::sync::SpinLock::new(vt::Redirect::new());
+
+pub(crate) fn redirect(fd: i32) -> Result<i32, i32> {
+    use crate::fs::devfs::DeviceType;
+    use crate::ipc::fd::FdKind;
+    use crate::syscall::errno::{EBADF, EIO};
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
+    let guard = crate::process::manager();
+    let (_, row) = guard.as_ref().and_then(|pm| pm.find_process_by_thread(tid)).ok_or(ESRCH)?;
+    let entry = row.fd_table.get_io(fd).ok_or(EBADF)?;
+    if row.cred.euid != 0 { return Err(EPERM); }
+    if entry.terminal_revoked() { return Err(EIO); }
+    let owner = entry.open_description();
+    let target = match &entry.kind {
+        FdKind::Device(DeviceType::Console | DeviceType::Tty0) => None,
+        FdKind::Device(DeviceType::Vt(n)) => {
+            let tty = super::driver::vt(usize::from(*n)).ok_or(ENOTTY)?;
+            Some((&owner, Target::Screen(alloc::sync::Arc::downgrade(&tty), entry.opened())))
+        }
+        FdKind::PtyMaster(p) | FdKind::PtySlave(p) =>
+            Some((&owner, Target::Slave(alloc::sync::Arc::downgrade(p), entry.opened()))),
+        _ => return Err(ENOTTY),
+    };
+    REDIRECT.lock().set(row.cred.euid == 0, target)?;
+    Ok(0)
+}
+
+pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate::syscall::SyscallResult> {
+    use crate::syscall::SyscallResult;
+    let (_owner, target) = REDIRECT.lock().acquire()?;
+    // Contract 1.2 (D5): serial gets the attempted write before the target
+    // can sleep, refuse it or accept a prefix. Return the target's result.
+    match target {
+        Target::Screen(tty, opened) => {
+            let tty = tty.upgrade()?;
+            if super::revoke::vt_revoked_since(tty.vt(), opened) { return None; }
+            crate::fs::devfs::redirect_serial_write(bytes);
+            Some(match tty.write_redirected(bytes, nonblocking, opened) {
+                Ok(()) => SyscallResult::Ok(bytes.len() as u64),
+                Err(e) => SyscallResult::Err(e as u64),
+            })
+        }
+        Target::Slave(pair, opened) => {
+            let pair = pair.upgrade()?;
+            if pair.master_closed() || pair.revoked_since(opened) { return None; }
+            crate::fs::devfs::redirect_serial_write(bytes);
+            Some(super::pty::io::write_slave(&pair, bytes, nonblocking, opened))
+        }
+    }
+}
+
 /// Whether `request` is one of this module's.
 pub fn handles(request: u64) -> bool {
     matches!(
         request,
-        VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
+        VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
             | KDGETMODE | VT_SCROLLVIEW
     )
 }
@@ -71,40 +135,60 @@ fn permit(caller: &Caller, vt: usize, own: bool) -> Result<(), i32> {
     }
 }
 
-/// The terminals some process has open: bit *n* for VT *n*. A descriptor for
-/// `/dev/ttyN`, for `/dev/console` (or the console's standard streams) or for
-/// `/dev/tty` resolved to a terminal counts; `/dev/tty0` and the screens do not.
-fn open_terminals() -> u16 {
-    use crate::fs::devfs::DeviceType;
-    use crate::ipc::fd::FdKind;
-    let guard = crate::process::manager();
-    let Some(pm) = guard.as_ref() else {
-        return 0;
-    };
-    let mut open = 0u16;
-    for (_, row) in pm.iter_processes() {
-        for kind in row.fd_table.kinds() {
-            match kind {
-                FdKind::Device(DeviceType::Console | DeviceType::Tty) | FdKind::StdIo(_) => open |= 1 << 1,
-                FdKind::Device(DeviceType::Vt(n)) => open |= 1 << n,
-                _ => {}
-            }
-        }
-    }
-    open
-}
 
 /// Run request `request` on virtual terminal `vt` (1-based).
 pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
     match request {
+        TIOCLINUX => {
+            // Breenix subcodes (contract 4.1). Only SET takes a second byte.
+            let code = copy_from_user(arg as *const u8).map_err(|_| EFAULT)?;
+            match code {
+                11 => {
+                    if !caller()?.root { return Err(EPERM); }
+                    let bytes = copy_from_user(arg as *const [u8; 2]).map_err(|_| EFAULT)?;
+                    let n = usize::from(bytes[1]);
+                    let _guard = crate::process::manager();
+                    if !vt::allocated(n) { return Err(crate::syscall::errno::ENXIO); }
+                    crate::console::set_log_console(n);
+                    Ok(0)
+                }
+                12 => Ok(vt::foreground() as i32),
+                17 => Ok(crate::console::log_console() as i32),
+                _ => Err(EINVAL),
+            }
+        }
+        VT_DISALLOCATE => {
+            permit(&caller()?, vt, false)?;
+            if arg > vt::VT_COUNT as u64 { return Err(crate::syscall::errno::ENXIO); }
+            let _guard = crate::process::manager();
+            let open = crate::ipc::fd::vt_open_mask();
+            for n in 1..=vt::VT_COUNT {
+                if arg != 0 && arg != n as u64 { continue; }
+                let busy = open & (1 << n) != 0 || crate::console::log_console() == n
+                    || super::driver::vt(n).is_some_and(|t| t.get_session().is_some());
+                let vt_was_allocated = vt::allocated(n);
+                match vt::disallocate(n, busy) {
+                    Err(_) if arg == 0 => continue,
+                    Err(e) => return Err(e),
+                    Ok(()) if n > vt::LOGIN_COUNT => {
+                        if vt_was_allocated {
+                            super::revoke::retire_and_wake(n);
+                        }
+                        super::driver::remove_spare(n);
+                    }
+                    Ok(()) => {}
+                }
+            }
+            Ok(0)
+        }
         VT_OPENQRY => {
-            let open = open_terminals();
+            let open = crate::ipc::fd::vt_open_mask();
             let free = (1..=vt::VT_COUNT).find(|n| open & (1 << n) == 0).map_or(-1, |n| n as i32);
             copy_to_user(arg as *mut i32, &free).map_err(|_| EFAULT)?;
             Ok(0)
         }
         VT_GETSTATE => {
-            let state = [vt::foreground() as u16, 0, open_terminals() & !1];
+            let state = [vt::foreground() as u16, 0, crate::ipc::fd::vt_open_mask() & !1];
             copy_to_user(arg as *mut [u16; 3], &state).map_err(|_| EFAULT)?;
             Ok(0)
         }
