@@ -1,0 +1,29 @@
+SED PROGRAM:
+  1 {
+    h
+    s/xy/X/
+    p
+  }
+  2 x
+INPUT:   'b' line 1
+PATTERN: xy
+COMMAND: 1 {
+COMMAND:   h
+HOLD:    xy
+COMMAND:   s/xy/X/
+MATCHED REGEX REGISTERS
+  regex[0] = 0-2 'xy'
+PATTERN: X
+COMMAND:   p
+X
+COMMAND: }
+COMMAND: 2 x
+END-OF-CYCLE:
+INPUT:   'b' line 2
+PATTERN: zz
+COMMAND: 1 {
+COMMAND: }
+COMMAND: 2 x
+PATTERN: xy
+HOLD:    zz
+END-OF-CYCLE:

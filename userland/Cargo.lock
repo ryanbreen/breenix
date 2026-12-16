@@ -784,6 +784,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sed"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
 name = "seq"
 version = "0.1.0"
 dependencies = [
