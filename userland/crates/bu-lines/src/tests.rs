@@ -131,3 +131,13 @@ fn writable_file_in_read_only_directory() {
     assert_eq!(after_failure, b"original");
     assert_eq!(contents, b"new");
 }
+
+#[test]
+fn stream_write_follows_a_device_link() {
+    let path = std::env::temp_dir().join(format!("bu-stream-{}", std::process::id()));
+    symlink("/dev/null", &path).unwrap();
+    let result = file::replace(&path, |f| f.write_all(b"data\n"));
+    assert!(path.is_symlink());
+    fs::remove_file(path).unwrap();
+    result.unwrap();
+}

@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Seek, Write},
-    os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{fchown, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -22,16 +22,17 @@ pub(crate) fn replace(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(m) if m.is_symlink() => fs::canonicalize(path)?,
-        Ok(_) => path.to_owned(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_owned(),
-        Err(e) => return Err(e),
-    };
-    let old = match fs::metadata(&target) {
-        Ok(m) if m.is_file() => {
-            let f = OpenOptions::new().write(true).open(&target)?;
-            if !same(&m, &f.metadata()?) {
+    // Follow descriptor links by opening them directly. A pipe may have
+    // no canonical pathname, and streams cannot be staged or renamed.
+    let old = match fs::metadata(path) {
+        Ok(m) if !m.is_dir() => {
+            let mut f = OpenOptions::new().write(true).open(path)?;
+            let opened = f.metadata()?;
+            let kind = opened.file_type();
+            if kind.is_fifo() || kind.is_char_device() || kind.is_block_device() {
+                return write(&mut f);
+            }
+            if !m.is_file() || !same(&m, &opened) {
                 return Err(io::Error::other("File changed"));
             }
             Some((m, f))
@@ -39,6 +40,11 @@ pub(crate) fn replace(
         Ok(_) => return Err(io::Error::other("Not a regular file")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
+    };
+    let target = if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        fs::canonicalize(path)?
+    } else {
+        path.to_owned()
     };
     let tmp = target.with_file_name(format!(".bu-lines-{}", std::process::id()));
     if tmp == target {
