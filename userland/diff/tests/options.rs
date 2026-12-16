@@ -24,3 +24,23 @@ fn numeric_context() {
     assert_eq!(run(&["-u2p"]), run(&["-U2", "-p"]));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn changed_format() {
+    let root = std::env::temp_dir().join(format!("diff-group-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("a"), "1\n2\n3\n").unwrap();
+    fs::write(root.join("b"), "2\n3\n4\n").unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_diff"))
+        .current_dir(&root)
+        .args([
+            "--changed-group-format=%<",
+            "--unchanged-group-format=",
+            "a",
+            "b",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(r.stdout, b"1\n");
+    fs::remove_dir_all(root).unwrap();
+}

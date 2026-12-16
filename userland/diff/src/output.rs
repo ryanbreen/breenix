@@ -293,7 +293,9 @@ impl Job<'_> {
             conditional = [group("old").unwrap_or(b"%<"), group("new").unwrap_or(b"%>")].concat();
             &conditional
         } else {
-            group(key).unwrap_or(default.as_bytes())
+            group(key)
+                .or_else(|| if common { None } else { group("changed") })
+                .unwrap_or(default.as_bytes())
         };
         expand(fmt, out, |c, out| {
             if matches!(c, b'<' | b'>' | b'=') {
