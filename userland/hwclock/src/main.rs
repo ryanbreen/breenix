@@ -220,7 +220,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         let at = Instant::now();
         Ok((decode(scale, t, initial)?, at))
     };
-    let mut target = if matches!(action, "set" | "systohc") {
+    let (target, anchor) = if matches!(action, "set" | "systohc") {
         let t = date.unwrap_or(initial);
         if update {
             let (rtc, at) = sample(true)?;
@@ -236,9 +236,9 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         } else {
             adj.set(t, None)?;
         }
-        t
+        (t, start)
     } else {
-        let (raw, _) = sample(action == "hctosys" && !dry)?;
+        let (raw, at) = sample(action == "adjust" || (action == "hctosys" && !dry))?;
         let corrected = if action == "show" {
             raw
         } else {
@@ -266,7 +266,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                     }
                     return Ok(());
                 }
-                corrected
+                (corrected, at)
             }
             _ => {
                 out.line(format_args!("{}", display(corrected)?));
@@ -285,17 +285,15 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         }
         return Ok(());
     }
-    if action != "adjust" {
-        // hwclock(8) --delay is the phase after the whole second at which
-        // to set the RTC. Use the existing one-tick wait, without retries.
-        let phase = Duration::from_secs_f64(delay);
-        let elapsed = Duration::from_nanos(target.nanoseconds().into()) + start.elapsed();
-        let tick = elapsed.saturating_sub(phase).as_secs() + u64::from(elapsed >= phase);
-        let due = Duration::from_secs(tick) + phase;
-        std::thread::sleep(due.saturating_sub(elapsed));
-        target =
-            Timestamp::new(target.seconds() + tick as i64, 0).map_err(|_| "date out of range")?;
-    }
+    // hwclock(8) --delay is the phase after the whole second at which
+    // to set the RTC. Use the existing one-tick wait, without retries.
+    let phase = Duration::from_secs_f64(delay);
+    let elapsed = Duration::from_nanos(target.nanoseconds().into()) + anchor.elapsed();
+    let tick = elapsed.saturating_sub(phase).as_secs() + u64::from(elapsed >= phase);
+    let due = Duration::from_secs(tick) + phase;
+    std::thread::sleep(due.saturating_sub(elapsed));
+    let target =
+        Timestamp::new(target.seconds() + tick as i64, 0).map_err(|_| "date out of range")?;
     rtc_set(file.as_fd(), &calendar(scale, target)?).map_err(|e| e.to_string())?;
     if let Some(path) = path {
         adj.save(path, target)?
