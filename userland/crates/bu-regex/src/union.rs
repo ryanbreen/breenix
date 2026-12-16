@@ -26,6 +26,10 @@ impl Union {
 }
 
 impl Regex {
+    pub fn has_backrefs(&self) -> bool {
+        self.0.backrefs
+    }
+
     /// Mandatory initial run of literals, and whether it is the entire language.
     /// Stop at the first branch, even if both arms might share more text.
     pub fn literal_prefix(&self) -> (String, bool) {

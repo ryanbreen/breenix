@@ -40,6 +40,11 @@ class Grep(unittest.TestCase):
         self.check(["-Ebo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
                    b"0:\xc3\n2:x\n")
 
+    def test_mixed_backref_budget(self):
+        data = b"aaa\n" + b"abcd " * 400000 + b"aaa\nbbb\n"
+        self.check(["-Ec", "-e", r"(\w)\1\1", "-e", "[0-9]+ms", "-e", "err.*"],
+                   data, b"3\n")
+
     def test_union(self):
         self.check(["-Ewo", "-e", "cat\ncat-d", "-e", "(a)\\1", "-e", "(b)\\1"],
                    b"cat-dog aa bb ab\n", b"cat\naa\nbb\n")

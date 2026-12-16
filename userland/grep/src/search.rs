@@ -63,7 +63,7 @@ impl Pattern {
 
 pub struct Search {
     literals: crate::literals::Trie,
-    regex: Option<Pattern>,
+    regex: Vec<Pattern>,
     unfiltered: bool,
     word: bool,
     exact: bool,
@@ -95,7 +95,7 @@ impl Search {
             return Err("the -P option only supports a single pattern".into());
         }
         let mut literals = crate::literals::Trie::new(o.fold);
-        let mut regex = None;
+        let mut regex = Vec::new();
         let mut unfiltered = false;
         let mut arms = Vec::new();
         for raw in &o.patterns {
@@ -117,7 +117,7 @@ impl Search {
                 if o.fold {
                     expr.insert_str(0, "(?i)")
                 }
-                regex = Some(Pattern::Perl(
+                regex.push(Pattern::Perl(
                     bu_pcre::Regex::new(&expr).map_err(|e| e.to_string())?,
                 ));
                 unfiltered = true;
@@ -138,13 +138,19 @@ impl Search {
             } else {
                 unfiltered = true;
             }
-            if !literal {
+            if arm.has_backrefs() {
+                // Keep the backtracking budget local to this pattern. A
+                // singleton union applies the same -w/-x assertions.
+                regex.push(Pattern::Posix(
+                    bu_regex::Regex::union(vec![arm], o.word, o.exact).map_err(diagnostic)?,
+                ));
+            } else if !literal {
                 arms.push(arm);
             }
         }
         literals.finish();
         if !arms.is_empty() {
-            regex = Some(Pattern::Posix(
+            regex.push(Pattern::Posix(
                 bu_regex::Regex::union(arms, o.word, o.exact).map_err(diagnostic)?,
             ));
         }
@@ -166,17 +172,21 @@ impl Search {
     ) -> Result<Option<Range<usize>>, String> {
         let (literal, prefix) = self.literals.find(s, pos, self.word, self.exact, ascii);
         let from = if self.unfiltered { Some(pos) } else { prefix };
-        let (Some(re), Some(from)) = (&self.regex, from) else {
+        let Some(from) = from else {
             return Ok(literal);
         };
         if literal.as_ref().is_some_and(|r| r.start < from) {
             return Ok(literal);
         }
-        let hit = re.find(s, text, from)?;
-        Ok(literal
-            .into_iter()
-            .chain(hit)
-            .max_by_key(|r| (std::cmp::Reverse(r.start), r.end)))
+        let mut best = literal;
+        for re in &self.regex {
+            let hit = re.find(s, text, from)?;
+            best = best
+                .into_iter()
+                .chain(hit)
+                .max_by_key(|r| (std::cmp::Reverse(r.start), r.end));
+        }
+        Ok(best)
     }
 
     // An empty vector inside Some can represent a
