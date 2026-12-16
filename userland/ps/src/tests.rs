@@ -176,6 +176,8 @@ fn wave_four() {
     fs::write(dir.join("io"), "read_bytes: 500\nsyscw: 4\n").unwrap();
     std::os::unix::fs::symlink("/gone", dir.join("fd/7")).unwrap();
     fs::write(dir.join("smaps"),"1000-2000 r-xp 0 00:00 1 /prog\nRss: 4 kB\nPss: 2 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 0 kB\n2000-4000 rw-p 0 00:00 0 [heap]\nRss: 4 kB\nPss: 4 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 4 kB\n").unwrap();
+    std::os::unix::fs::symlink("/a\x1b\nb", proc.process(6).join("exe")).unwrap();
+    fs::write(proc.process(6).join("environ"), b"K=\xff\x1b\n\0").unwrap();
     let cases: &[(&[&str], &[u8])] = &[
         (
             &["-m", "-Cjob", "--delimiter=|", "-opid=,tid="],
@@ -254,6 +256,10 @@ fn wave_four() {
                 "99999999",
             ],
             include_bytes!("../suite/golden/io.out"),
+        ),
+        (
+            &["-p6", "--delimiter=|", "-oexe=,environ="],
+            b"/a..b|K=\xff..\n",
         ),
         (&["-q6,5", "-opid="], b"      6\n      5\n"),
         (&["H", "-p5", "-otid="], b"      8\n      9\n"),

@@ -452,7 +452,7 @@ impl Column {
             v
         };
         // Escape only for display. Selection and sorting use the original bytes.
-        let command = |value: &[u8]| {
+        let display = |prefix: &[u8], value: &[u8]| {
             let mut out = prefix.to_vec();
             if !last {
                 out.truncate(self.width);
@@ -468,6 +468,7 @@ impl Column {
             }));
             out
         };
+        let command = |value: &[u8]| display(prefix, value);
         let percent = |ratio: f64| format!("{:.1}", (ratio * 10.).floor() / 10.);
         match self.key.as_str() {
             "user" | "euser" | "uname" => return name(r.uid, &r.user),
@@ -544,11 +545,7 @@ impl Column {
                     return n.to_string().into_bytes();
                 }
                 if let Some(v) = r.details.text.get(key) {
-                    return if last {
-                        v.clone()
-                    } else {
-                        v[..v.len().min(self.width)].to_vec()
-                    };
+                    return display(&[], v);
                 }
                 return vec![b'-'];
             }
