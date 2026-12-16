@@ -3,7 +3,7 @@ use bu_opt::{Arg::*, Spec};
 use std::{
     ffi::{OsStr, OsString},
     io::Read,
-    os::unix::ffi::OsStrExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
 };
 
@@ -140,8 +140,8 @@ pub struct Options {
     pub devices: Option<bool>,
     pub dirs: Dirs,
     pub logical: bool,
-    pub filters: Vec<(bool, String)>,
-    pub excluded: Vec<String>,
+    pub filters: Vec<(bool, OsString)>,
+    pub excluded: Vec<OsString>,
     pub implicit: bool,
 }
 
@@ -168,9 +168,9 @@ impl<T: Into<String>> From<T> for ParseError {
 
 impl Options {
     pub fn accepts(&self, path: &Path, dir: bool, operand: bool) -> bool {
-        let matches = |glob: &str| {
+        let matches = |glob: &OsStr| {
             if operand {
-                bu_walk::matches_path_suffix(glob.as_ref(), path)
+                bu_walk::matches_path_suffix(glob, path)
             } else {
                 bu_walk::matches(glob, path.file_name().unwrap_or_default())
             }
@@ -305,13 +305,19 @@ impl Options {
                     o.dirs = Dirs::Recurse;
                     o.logical = opt.name == "dereference-recursive"
                 }
-                "include" | "exclude" => o.filters.push((opt.name == "include", v.into_owned())),
+                "include" | "exclude" => o.filters.push((opt.name == "include", raw.to_owned())),
                 "exclude-from" => o.filters.extend(
                     lines(raw)?
                         .into_iter()
-                        .map(|g| (false, String::from_utf8_lossy(&g).into_owned())),
+                        .map(|g| (false, OsString::from_vec(g))),
                 ),
-                "exclude-dir" => o.excluded.push(v.trim_end_matches('/').into()),
+                "exclude-dir" => {
+                    let mut bytes = raw.as_bytes();
+                    while let Some(rest) = bytes.strip_suffix(b"/") {
+                        bytes = rest;
+                    }
+                    o.excluded.push(OsStr::from_bytes(bytes).to_owned());
+                }
                 "binary" => {} // Native streams have no CRLF translation.
                 "version" | "help" => {
                     o.mode = if opt.name == "version" { 'V' } else { '?' };

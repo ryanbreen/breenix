@@ -8,7 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, Metadata},
     io::{self, BufRead, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -79,7 +79,7 @@ const OPTIONS: &[Spec] = &[
 #[derive(Default)]
 struct Settings {
     walk: Options,
-    patterns: Vec<String>,
+    patterns: Vec<OsString>,
     all: bool,
     separate: bool,
     links: bool,
@@ -149,7 +149,7 @@ impl Settings {
     fn excluded(&self, path: &Path) -> bool {
         self.patterns
             .iter()
-            .any(|pattern| bu_walk::matches_path_suffix(pattern.as_ref(), path))
+            .any(|pattern| bu_walk::matches_path_suffix(pattern, path))
     }
 }
 
@@ -347,10 +347,12 @@ fn main() -> ExitCode {
                 };
                 settings.threshold = Some((value.starts_with('-'), amount));
             }
-            "exclude" => settings.patterns.push(value.into_owned()),
+            "exclude" => settings.patterns.push(raw.to_owned()),
             "exclude-from" => {
                 match input(raw).and_then(|f| f.lines().collect::<io::Result<Vec<_>>>()) {
-                    Ok(patterns) => settings.patterns.extend(patterns),
+                    Ok(patterns) => settings
+                        .patterns
+                        .extend(patterns.into_iter().map(OsString::from)),
                     Err(e) => return DIAG.operand(raw, bu_diag::file_error(&e)),
                 }
             }
