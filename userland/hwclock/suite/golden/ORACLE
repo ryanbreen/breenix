@@ -1,1 +1,7 @@
 conflict	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
+predict	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
+no-scale	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
+missing-date	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
+scales	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
+drift	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
+prediction-drift	sha256:1e9853b7433dc7c1864030e209458b51dfa5564dd52a3b2b1e5675c61c61da1e hwclock	util-linux-extra 2.41.5-0+deb13u1
