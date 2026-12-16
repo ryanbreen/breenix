@@ -749,11 +749,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "shuf"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-fmt",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "sort"
+version = "0.1.0"
+dependencies = [
+ "bu-collate",
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
+name = "split"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
  "bu-opt",
  "bu-quote",
  "bu-sys",
@@ -858,6 +895,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tr"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "tree"
 version = "0.1.0"
 dependencies = [
@@ -926,6 +974,16 @@ dependencies = [
  "bu-fmt",
  "bu-io",
  "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "uniq"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
  "bu-opt",
  "bu-sys",
 ]

@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "program": "uniq",
+  "binary": "uniq",
+  "cases": [
+    {
+      "id": "counts",
+      "argv": [
+        "-icf1",
+        "-s1",
+        "-w2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "--all-repeated=separate"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "--group=both"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "single",
+      "argv": [
+        "-u"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dups",
+      "argv": [
+        "-d"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

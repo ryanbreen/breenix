@@ -104,6 +104,11 @@ bin rev bin 0755 0
 bin column usr/bin 0755 0
 bin tail bin 0755 0
 bin wc bin 0755 0
+bin sort bin 0755 0
+bin uniq bin 0755 0
+bin tr bin 0755 0
+bin shuf bin 0755 0
+bin split bin 0755 0
 bin tee bin 0755 0
 bin truncate bin 0755 0
 bin mktemp bin 0755 0
