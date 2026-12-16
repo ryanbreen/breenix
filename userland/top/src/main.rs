@@ -124,6 +124,10 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
                         None => continue,
                         Some(Action::Quit) => return Ok(()),
                         Some(Action::Refresh) => break,
+                        Some(Action::Resample) => {
+                            history.resample(p, &o, bu_sys::wait_interval)?;
+                            break;
+                        }
                         Some(Action::Nice(..) | Action::Kill(..)) if o.readonly => {
                             Err(io::ErrorKind::PermissionDenied.into())
                         }

@@ -343,3 +343,29 @@ fn field_selection_and_width() {
     assert_eq!(options(&[b"-b"]).dimensions(30, 150).1, 150);
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+#[test]
+fn changed_selection_restarts_sampling() {
+    let p = fixture("selection");
+    for (args, keys) in [
+        (b"-p7".as_slice(), b"=".as_slice()),
+        (b"-u12", b"u34\n"),
+        (b"-b", b"H"),
+    ] {
+        let mut o = options(&[args]);
+        sample(&p, 0, 1);
+        let mut h = History::default();
+        h.read(&p, &o).unwrap();
+        let action = keys.iter().find_map(|&key| o.key(key));
+        assert_eq!(action, Some(Action::Resample));
+        h.resample(&p, &o, |_| {
+            sample(&p, 1, 1);
+            Ok(())
+        })
+        .unwrap();
+        let lines = h.read(&p, &o).unwrap().lines(&o, 120);
+        assert_eq!(lines[7][49..54].trim_ascii(), b"40.0");
+        assert_eq!(lines[8][49..54].trim_ascii(), b"0.0");
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}

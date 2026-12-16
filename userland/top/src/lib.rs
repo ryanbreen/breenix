@@ -74,6 +74,7 @@ enum Prompt {
 pub enum Action {
     Quit,
     Refresh,
+    Resample,
     Kill(i32, Vec<u8>),
     Nice(u32, i32),
     Invalid,
@@ -561,7 +562,7 @@ impl Options {
                             };
                             self.pids.clear();
                             self.offset = 0;
-                            return Some(Action::Refresh);
+                            return Some(Action::Resample);
                         }
                         Prompt::Delay => {
                             if !raw.is_empty() {
@@ -640,7 +641,7 @@ impl Options {
             b'h' | b'?' => self.help_page = true,
             b'H' => {
                 self.threads = !self.threads;
-                return Some(Action::Refresh);
+                return Some(Action::Resample);
             }
             b'f' => self.field_cursor = Some(0),
             b'J' => self.numeric_left = !self.numeric_left,
@@ -685,7 +686,7 @@ impl Options {
                 self.predicates.clear();
                 self.search.clear();
                 self.collapsed.clear();
-                return Some(Action::Refresh);
+                return Some(Action::Resample);
             }
             b'P' | b'M' | b'N' | b'T' => {
                 self.order = match key {

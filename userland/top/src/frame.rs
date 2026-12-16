@@ -226,9 +226,20 @@ impl History {
         wait: impl FnOnce(u64) -> io::Result<()>,
     ) -> io::Result<Self> {
         let mut history = Self::default();
-        history.read(p, o)?;
-        wait(200_000_000)?;
+        history.resample(p, o, wait)?;
         Ok(history)
+    }
+
+    // A newly visible task may already have a lifetime of CPU ticks.
+    // Take the baseline in the new selection, preserving replay position.
+    pub fn resample(
+        &mut self,
+        p: &Proc,
+        o: &Options,
+        wait: impl FnOnce(u64) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.read(p, o)?;
+        wait(200_000_000)
     }
 
     pub fn read(&mut self, p: &Proc, o: &Options) -> io::Result<Frame> {
