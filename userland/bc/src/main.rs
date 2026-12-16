@@ -11,6 +11,7 @@ use std::{
     process::ExitCode,
     rc::Rc,
 };
+const DIM_MAX: i64 = 16_777_215;
 type Result<T> = std::result::Result<T, String>;
 fn num(n: impl ToString) -> N {
     n.to_string().parse().unwrap()
@@ -81,7 +82,7 @@ impl Machine {
             )),
             Expr::Index(name, i) => {
                 let index = integer(&self.eval(i)?)?;
-                if !(0..=65535).contains(&index) {
+                if !(0..=DIM_MAX).contains(&index) {
                     return Err("Array subscript out of bounds".into());
                 }
                 Ok(Location::Element(self.array(name), index))
@@ -323,7 +324,7 @@ impl Machine {
                 "halt" | "quit" => return Ok(Flow::Halt),
                 "limits" => println!(
                     "BC_BASE_MAX     = 2147483647\n\
-BC_DIM_MAX      = 65535\n\
+BC_DIM_MAX      = {DIM_MAX}\n\
 BC_SCALE_MAX    = 2147483647\n\
 BC_STRING_MAX   = 2147483647"
                 ),
