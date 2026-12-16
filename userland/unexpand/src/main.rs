@@ -78,9 +78,13 @@ fn main() -> ExitCode {
             };
 
             let mut line = Vec::new();
-            while let Some(1..) =
-                diag.input_result(file, input.read_until(b'\n', &mut line), &mut failed)
-            {
+            loop {
+                line.clear();
+                let Some(1..) =
+                    diag.input_result(file, input.read_until(b'\n', &mut line), &mut failed)
+                else {
+                    break;
+                };
                 let mut chars = bu_locale::units(&line).peekable();
                 while let Some((c, bytes)) = chars.next() {
                     if c == '\n' {
@@ -136,7 +140,6 @@ fn main() -> ExitCode {
                     }
                     out.write_all(bytes)?
                 }
-                line.clear()
             }
         }
 
