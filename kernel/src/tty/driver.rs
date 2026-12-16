@@ -325,7 +325,7 @@ pub struct TtyDevice {
     pub num: u32,
 
     /// Line discipline for input processing
-    ldisc: Mutex<LineDiscipline>,
+    pub(crate) ldisc: Mutex<LineDiscipline>,
     input_sources: super::input_source::InputSources,
 
     /// Foreground process group ID
@@ -404,11 +404,12 @@ impl TtyDevice {
     /// Returns whether anything moved.
     fn transfer_input(&self, ldisc: &mut super::line_discipline::LineDiscipline) -> bool {
         ldisc.has_data()
-            && crate::ipc::stdin::admit(self.num as usize, |buf| ldisc.read(buf)) == Some(true)
+            && crate::ipc::stdin::admit(self.num as usize, ldisc) == Some(true)
     }
 
     /// Retry `transfer_input` for input a busy or full queue left in the discipline.
     fn retry_input_transfer(&self) {
+        if !self.is_console() { return; }
         let Some(mut ldisc) = self.ldisc.try_lock() else { return };
         if self.transfer_input(&mut ldisc) {
             drop(ldisc);
@@ -419,7 +420,7 @@ impl TtyDevice {
     /// Bytes waiting for this terminal's readers.
     pub fn input_available(&self) -> usize {
         match crate::ipc::stdin::vt_input(self.num as usize) {
-            Some(input) => input.available(),
+            Some(_) => self.ldisc.lock().bytes_available(),
             None => crate::ipc::stdin::available(),
         }
     }
@@ -427,7 +428,7 @@ impl TtyDevice {
     /// Whether this terminal's readers have input waiting.
     pub fn input_ready(&self) -> bool {
         match crate::ipc::stdin::vt_input(self.num as usize) {
-            Some(input) => input.has_data(),
+            Some(_) => self.ldisc.lock().has_data(),
             None => crate::ipc::stdin::has_data(),
         }
     }
@@ -542,6 +543,7 @@ impl TtyDevice {
             None => return false,
         };
 
+        if !ldisc.can_receive(c) { return false; }
         self.input_sources.record(source);
 
         // Process the character through line discipline (echo, signals, line editing)
@@ -625,7 +627,16 @@ impl TtyDevice {
     /// Used by tcsetattr ioctl (Phase 4).
     #[allow(dead_code)]
     pub fn set_termios(&self, termios: &Termios) {
-        self.ldisc.lock().set_termios(*termios);
+        let mut d = self.ldisc.lock();
+        d.set_termios(*termios);
+        self.input_flow_stopped.store(d.flow_stopped(), Ordering::Release);
+        self.publish_serial_flow();
+        if self.is_console() { self.transfer_input(&mut d); }
+        drop(d);
+        match crate::ipc::stdin::vt_input(self.num as usize) {
+            Some(input) => input.readers.wake_up(),
+            None => crate::ipc::stdin::INPUT_READERS.wake_up(),
+        }
     }
 
     /// Set the foreground process group
@@ -794,15 +805,10 @@ impl TtyDevice {
 
     /// Set the session leader
     pub fn set_session(&self, session: Option<ProcessId>) {
-        *self.session.lock() = session;
-        // While a session other than init's has the console (a getty and its
-        // login), the screen console draws the console's own output and no
-        // kernel record until a panic.
-        if self.is_console() {
-            crate::console::console_session(
-                session.is_some_and(|sid| sid.as_u64() != crate::process::RESERVED_INIT_PID),
-            );
-        }
+        let mut owner = self.session.lock();
+        *owner = session;
+        crate::console::terminal_session(self.vt(),
+            session.is_some_and(|sid| sid.as_u64() != crate::process::RESERVED_INIT_PID));
     }
 
     /// Detach the console foreground group while keeping its IRQ snapshot current.
@@ -824,11 +830,9 @@ impl TtyDevice {
     /// Used by TCFLSH ioctl (Phase 4).
     #[allow(dead_code)]
     pub fn flush_input(&self) {
-        self.ldisc.lock().flush_input();
-        match crate::ipc::stdin::vt_input(self.num as usize) {
-            Some(input) => input.flush(),
-            None => crate::ipc::stdin::flush_input(),
-        }
+        let mut d = self.ldisc.lock();
+        d.flush_input();
+        if self.is_console() { crate::ipc::stdin::flush_input(); }
     }
 
     /// The console target has started: from now on the first USB keyboard byte
@@ -1210,6 +1214,33 @@ static CONSOLE_TTY: Mutex<Option<Arc<TtyDevice>>> = Mutex::new(None);
 /// tty2 to tty6 (TTY 1 to 5), made with the console.
 static OTHER_VTS: spin::Once<[Arc<TtyDevice>; 5]> = spin::Once::new();
 
+// Only handles exist at boot. Holders mask interrupts (contract 1.1).
+static SPARES: Mutex<[Option<Arc<TtyDevice>>; 2]> = Mutex::new([None, None]);
+
+/// Called with the process manager held, before publishing the descriptor.
+pub(crate) fn open_vt(number: usize) -> Result<(), i32> {
+    use crate::console::{grid::Grid, vt};
+    if number <= vt::LOGIN_COUNT || self::vt(number).is_some() { return Ok(()); }
+    let (cols, rows) = vt::size(1);
+    if cols == 0 || rows == 0 { return Err(crate::syscall::errno::ENXIO); }
+    let tty = Arc::try_new(TtyDevice::try_new(number as u32 - 1)?).map_err(|_| crate::syscall::errno::ENOMEM)?;
+    let grid = Grid::allocated(cols, rows)?;
+    crate::arch_without_interrupts(|| SPARES.lock()[number - vt::LOGIN_COUNT - 1] = Some(tty));
+    if let Err(e) = vt::install(number, grid) {
+        remove_spare(number);
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_spare(number: usize) {
+    let old = crate::arch_without_interrupts(|| {
+        *PENDING_KEYS[number - 1].lock() = super::keyboard_input::PendingInput::new();
+        SPARES.lock()[number - crate::console::vt::LOGIN_COUNT - 1].take()
+    });
+    drop(old);
+}
+
 /// Get a reference to the console TTY device
 ///
 /// Returns None if the TTY subsystem has not been initialized.
@@ -1224,6 +1255,7 @@ pub fn vt(number: usize) -> Option<Arc<TtyDevice>> {
     match number {
         1 => console(),
         2..=6 => OTHER_VTS.get().map(|vts| Arc::clone(&vts[number - 2])),
+        7..=8 => crate::arch_without_interrupts(|| SPARES.lock()[number - 7].clone()),
         _ => None,
     }
 }
@@ -1359,8 +1391,8 @@ pub fn push_char_nonblock_from(c: u8, source: super::InputSource) -> bool {
 const KEY_QUEUE_SPINS: usize = 100_000;
 
 // These queues exist independently of the TTY lookup lock and retain their destination.
-static PENDING_KEYS: [Mutex<super::keyboard_input::PendingInput>; 6] =
-    [const { Mutex::new(super::keyboard_input::PendingInput::new()) }; 6];
+static PENDING_KEYS: [Mutex<super::keyboard_input::PendingInput>; crate::console::vt::VT_COUNT] =
+    [const { Mutex::new(super::keyboard_input::PendingInput::new()) }; crate::console::vt::VT_COUNT];
 
 impl TtyDevice {
     fn admit_key(&self, byte: u8, source: super::InputSource) -> bool {

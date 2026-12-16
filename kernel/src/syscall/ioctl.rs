@@ -73,6 +73,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
 
     if fd > i32::MAX as u64 { return SyscallResult::Err(EBADF); }
 
+    if request == crate::tty::vt_ioctl::TIOCCONS {
+        return match crate::tty::vt_ioctl::redirect(fd as i32) {
+            Ok(n) => SyscallResult::Ok(n as u64),
+            Err(e) => SyscallResult::Err(e as u64),
+        };
+    }
     let (kind, revoked) = match get_fd_state(fd as i32) {
         Ok(state) => state, Err(error) => return SyscallResult::Err(error),
     };

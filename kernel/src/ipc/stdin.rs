@@ -347,57 +347,40 @@ pub fn push_byte_from_irq(byte: u8) -> bool {
     false
 }
 
-/// Move what `take` releases into the input queue of terminal `num` (0 is the console,
-/// whose queue is the one above) under one try of the queue's lock, then wake its
-/// readers. `take` is a line discipline's read: it fills at most the slice it is given,
-/// Ok(0) once it is empty, or Err(EOF_MARKER) for an end-of-file record. It is
-/// asked for at most the room the queue has, so what the queue cannot take stays
-/// with the caller. None while the queue's lock is busy; otherwise whether bytes moved.
-/// claim-lint:ok: #1680 Rust None is a source token, not an empirical quantifier.
-pub(crate) fn admit(num: usize, mut take: impl FnMut(&mut [u8]) -> Result<usize, i32>) -> Option<bool> {
-    fn fill(buffer: &mut StdinBuffer, take: &mut impl FnMut(&mut [u8]) -> Result<usize, i32>) -> bool {
-        let mut chunk = [0u8; 256];
-        let mut moved = false;
-        loop {
-            let room = buffer.room().min(chunk.len());
-            if room == 0 {
-                return moved;
-            }
-            match take(&mut chunk[..room]) {
-                Ok(0) => return moved,
-                Ok(n) => {
-                    for &byte in &chunk[..n] {
-                        let pushed = buffer.push_byte(byte);
-                        debug_assert!(pushed);
-                    }
-                }
-                Err(crate::tty::line_discipline::EOF_MARKER) => {
-                    let pushed = buffer.push_eof();
+/// tty1 also accepts already-processed input from the boot observer. Preserve
+/// canonical boundaries when moving line discipline records to its shared ring.
+pub(crate) fn admit(num: usize, discipline: &mut crate::tty::LineDiscipline) -> Option<bool> {
+    if let Some(input) = vt_input(num) {
+        // Numbered terminals read the discipline directly.
+        input.readers.wake_up_deferred();
+        return Some(true);
+    }
+    let mut buffer = STDIN_BUFFER.try_lock()?;
+    let mut moved = false;
+    let mut chunk = [0; 256];
+    while buffer.room() != 0 && discipline.has_data() {
+        let record = discipline.record_len();
+        let room = buffer.room().min(chunk.len());
+        match discipline.read(&mut chunk[..room]) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &byte in &chunk[..n] {
+                    let pushed = buffer.push_byte(byte);
                     debug_assert!(pushed);
                 }
-                Err(_) => return moved,
+                if record == Some(n) { buffer.end_record(); }
             }
-            moved = true;
+            Err(crate::tty::line_discipline::EOF_MARKER) => {
+                let pushed = buffer.push_eof();
+                debug_assert!(pushed);
+            }
+            Err(_) => break,
         }
+        moved = true;
     }
-    let Some(input) = vt_input(num) else {
-        let mut buffer = STDIN_BUFFER.try_lock()?;
-        let moved = fill(&mut buffer, &mut take);
-        if moved {
-            INPUT_READERS.wake_up_deferred();
-        }
-        drop(buffer);
-        if moved {
-            wake_blocked_readers_try();
-        }
-        return Some(moved);
-    };
-    let mut buffer = input.buffer.try_lock()?;
-    let moved = fill(&mut buffer, &mut take);
-    if moved {
-        input.readers.wake_up_deferred();
-    }
+    if moved { INPUT_READERS.wake_up_deferred(); }
     drop(buffer);
+    if moved { wake_blocked_readers_try(); }
     Some(moved)
 }
 
@@ -565,31 +548,46 @@ pub extern "C" fn debug_inject_stdin_char(byte: u64) {
     push_byte_from_irq(byte as u8);
 }
 
+use crate::tty::line_discipline::ReadState;
+
+fn now_ns() -> u64 {
+    let (sec, ns) = crate::time::get_monotonic_time_ns();
+    sec.saturating_mul(1_000_000_000).saturating_add(ns)
+}
+
 /// Check/copy and publish under one ring guard with local IRQs masked.
 /// The guard is dropped here before the scheduler wait lifecycle.
 pub(crate) fn read_or_prepare(
     buf: &mut [u8],
     is_nonblocking: bool,
     live: &dyn Fn() -> bool,
+    state: &mut Option<ReadState>,
 ) -> Result<usize, PrepareOutcome> {
     // A process reading the console ends the boot splash.
     crate::console::splash::reader();
+    let tty = crate::tty::console();
+    let discipline = tty.as_ref().map(|tty| tty.ldisc.lock());
+    let read = state.get_or_insert_with(ReadState::default);
     crate::arch_without_interrupts(|| {
         let mut buffer = STDIN_BUFFER.lock();
         // A revoked reader takes no input: end of file (`tty::revoke`).
         if !live() {
             return Ok(0);
         }
-        if !buffer.is_empty() || buf.is_empty() {
+        let ready = discipline.as_ref().map_or(!buffer.is_empty() || buf.is_empty(), |d| {
+            read.ready(d.termios(), buf.len(), buffer.available(), !buffer.is_empty(), now_ns())
+        });
+        if ready || buffer.eof_ready() || (is_nonblocking && !buffer.is_empty()) {
             return Ok(buffer.read_bytes(buf));
         }
         if is_nonblocking {
             return Err(PrepareOutcome::Mismatch);
         }
+        let waiting = buffer.available();
         Err(INPUT_READERS.prepare_to_wait_checked(
             crate::task::thread::ThreadState::BlockedOnIO,
-            None,
-            || buffer.is_empty() && live(),
+            read.deadline,
+            || buffer.is_empty() && live() || (waiting > 0 && buffer.available() == waiting && live()),
         ))
     })
 }
@@ -603,58 +601,41 @@ pub(crate) fn input_witness(tid: u64) -> (bool, usize) {
     })
 }
 
-/// The input queue of one of tty2 to tty6: what its line discipline released,
-/// and the readers waiting for it (`docs/console/contract.md` section 1.1).
-/// tty1, the console, uses the queue above.
+/// The wait queue is stable across deallocation. The input bytes live only
+/// in the allocated terminal's line discipline (console contract 1.1).
 pub(crate) struct VtInput {
-    buffer: Mutex<StdinBuffer>,
     pub(crate) readers: WaitQueueHead,
+    number: usize,
 }
 
 impl VtInput {
-    const fn new() -> Self {
-        Self { buffer: Mutex::new(StdinBuffer::new()), readers: WaitQueueHead::new() }
+    const fn new(number: usize) -> Self {
+        Self { readers: WaitQueueHead::new(), number }
     }
 
-    pub(crate) fn flush(&self) {
-        crate::arch_without_interrupts(|| self.buffer.lock().flush());
-    }
-
-    pub(crate) fn available(&self) -> usize {
-        crate::arch_without_interrupts(|| self.buffer.lock().available())
-    }
-
-    pub(crate) fn has_data(&self) -> bool {
-        crate::arch_without_interrupts(|| !self.buffer.lock().is_empty())
-    }
-
-    /// As `read_or_prepare`: copy what is queued, or publish the caller as a
-    /// waiter under the same guard.
-    pub(crate) fn read_or_prepare(&self, buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn() -> bool) -> Result<usize, PrepareOutcome> {
-        crate::arch_without_interrupts(|| {
-            let mut buffer = self.buffer.lock();
-            if !live() {
-                return Ok(0);
-            }
-            if !buffer.is_empty() || buf.is_empty() {
-                return Ok(buffer.read_bytes(buf));
-            }
-            if is_nonblocking {
-                return Err(PrepareOutcome::Mismatch);
-            }
-            Err(self.readers.prepare_to_wait_checked(
-                crate::task::thread::ThreadState::BlockedOnIO,
-                None,
-                || buffer.is_empty() && live(),
-            ))
-        })
+    pub(crate) fn read_or_prepare(&self, buf: &mut [u8], is_nonblocking: bool, live: &dyn Fn() -> bool,
+        state: &mut Option<ReadState>) -> Result<usize, PrepareOutcome> {
+        let Some(tty) = crate::tty::driver::vt(self.number) else { return Ok(0) };
+        let mut d = tty.ldisc.lock();
+        if !live() { return Ok(0); }
+        let read = state.get_or_insert_with(ReadState::default);
+        if read.ready(d.termios(), buf.len(), d.bytes_available(), d.has_data(), now_ns())
+            || (is_nonblocking && d.has_data())
+        {
+            return Ok(d.read(buf).unwrap_or(0));
+        }
+        if is_nonblocking { return Err(PrepareOutcome::Mismatch); }
+        Err(self.readers.prepare_to_wait_checked(
+            crate::task::thread::ThreadState::BlockedOnIO, read.deadline, live,
+        ))
     }
 }
 
-static VT_INPUTS: [VtInput; 5] = [const { VtInput::new() }; 5];
+static VT_INPUTS: [VtInput; crate::console::vt::VT_COUNT - 1] = [
+    VtInput::new(2), VtInput::new(3), VtInput::new(4), VtInput::new(5),
+    VtInput::new(6), VtInput::new(7), VtInput::new(8),
+];
 
-/// The input queue of TTY `num` (1 to 5: tty2 to tty6). The console's queue
-/// is this module's own, so TTY 0 has no entry here.
 pub(crate) fn vt_input(num: usize) -> Option<&'static VtInput> {
     num.checked_sub(1).and_then(|index| VT_INPUTS.get(index))
 }

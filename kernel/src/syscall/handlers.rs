@@ -481,6 +481,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         },
         Device {
             device_type: crate::fs::devfs::DeviceType,
+            is_nonblocking: bool,
         },
         PtyMaster {
             hold: crate::tty::pty::PtyHold,
@@ -551,6 +552,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 FdKind::Directory(_) => WriteOperation::Eisdir,
                 FdKind::Device(device_type) => WriteOperation::Device {
                     device_type: device_type.clone(),
+                    is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
                 },
                 FdKind::DevfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::DevptsDirectory { .. } => WriteOperation::Eisdir,
@@ -667,7 +669,15 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             Ok(n) => SyscallResult::Ok(n),
             Err(e) => SyscallResult::Err(e),
         },
-        WriteOperation::StdIo => write_to_stdio(fd, &buffer),
+        WriteOperation::StdIo => {
+            if let Some(tty) = crate::tty::console() {
+                use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
+                if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
+                    return SyscallResult::Err(e as u64);
+                }
+            }
+            write_to_stdio(fd, &buffer)
+        }
         WriteOperation::Ebadf => SyscallResult::Err(9), // EBADF
         WriteOperation::Eisdir => SyscallResult::Err(super::errno::EISDIR as u64),
         WriteOperation::Revoked => SyscallResult::Err(super::errno::EIO as u64),
@@ -689,8 +699,19 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             socket,
             is_nonblocking,
         } => super::socket::socket_write(&socket, &buffer, is_nonblocking),
-        WriteOperation::Device { device_type } => {
+        WriteOperation::Device { device_type, is_nonblocking } => {
             use crate::fs::devfs::DeviceType;
+            if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
+                use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
+                if let Err(e) = check(&TtyRef::Vt(tty), JobOp::Write) {
+                    return SyscallResult::Err(e as u64);
+                }
+            }
+            if matches!(device_type, DeviceType::Console | DeviceType::Tty0) {
+                if let Some(result) = crate::tty::vt_ioctl::redirected_write(&buffer, is_nonblocking) {
+                    return result;
+                }
+            }
             match device_type {
                 DeviceType::Kmsg => match crate::fs::devfs::audit_write(&buffer) {
                     Ok(n) => SyscallResult::Ok(n as u64),

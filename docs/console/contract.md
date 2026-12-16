@@ -1,7 +1,7 @@
 # The screen console contract
 
 This is the contract of the `console` effort (`docs/efforts/path.json`): the boot logo, the text console and
-its six virtual terminals on the firmware or boot framebuffer of each target, or, where the GPU core owns the
+its eight virtual terminals on the firmware or boot framebuffer of each target, or, where the GPU core owns the
 display, on the kernel's scanout target the core shows (ruling F25). Lanes build to it, and the
 `console` suite (`docs/suites/console.json`) measures it. A lane that needs a decision this document does not
 make records it here in the same pull request as its code.
@@ -9,8 +9,8 @@ make records it here in the same pull request as its code.
 **Sources.** The contract is written from published specifications and documentation only: the UEFI Graphics
 Output Protocol, the Intel SDM (PAT), the virtio specification (GPU 2D, input), POSIX.1-2024 (terminals),
 `console_ioctl(2)`, `vcs(4)`, `chvt(1)`, `keymaps(5)`, and the device numbers in the published `devices.txt`.
-Ioctl numbers, structure layouts and input key codes are interface facts taken from the published headers
-(`linux/vt.h`, `linux/kd.h`, `input-event-codes.h`). Where those documents are silent, this contract chooses
+For request numbers see `ioctl_list(2)`, for layouts and subcodes see `ioctl_console(2)` and
+`ioctl_tty(2)`. Section 9 defines the keyboard contract. Where those documents are silent, this contract chooses
 and says so; it does not claim to behave as another system does. Lanes do not read Linux, BSD or vendor
 source, and they do not open `kernel/src/drivers/usb/` (#1743). The legacy VMware
 implementation formerly at `kernel/src/drivers/vmware/svga3.rs` (#1770) is deleted
@@ -26,19 +26,19 @@ beside a rule owns its implementation.
 
 ### 1.1 Terminals and devices
 
-There are six virtual terminals, `tty1` to `tty6` (`VT_COUNT = 6`, one constant). Each is a terminal device
+There are eight virtual terminals, `tty1` to `tty8` (`VT_COUNT = 8`). Each is a terminal device
 with its own line discipline, termios, session, foreground process group, blocked-reader wait queue, screen
 grid, cursor, attributes, scrollback, keyboard mode state (Caps Lock), KD mode and VT mode (section 4).
 
 | Node | Device number (major, minor) | What it is |
 |---|---|---|
 | `/dev/tty0` | 4, 0 | The foreground terminal at the time of each operation: writes, reads and ioctls go to whichever VT is in the foreground then |
-| `/dev/tty1` .. `/dev/tty6` | 4, 1 .. 4, 6 | The six terminals |
+| `/dev/tty1` .. `/dev/tty8` | 4, 1 .. 4, 8 | Six login terminals and two spares |
 | `/dev/console` | 5, 1 | tty1: the same device as `/dev/tty1` |
 | `/dev/tty` | 5, 0 | The caller's controlling terminal: a VT, tty1 through `/dev/console`, or a pseudo-terminal; ENXIO without one |
 | `/dev/vcs`, `/dev/vcsa` | 7, 0 and 7, 128 | The foreground VT's screen, resolved at each `read` (section 3) |
-| `/dev/vcs1` .. `/dev/vcs6` | 7, 1 .. 7, 6 | VT *n*'s screen text |
-| `/dev/vcsa1` .. `/dev/vcsa6` | 7, 129 .. 7, 134 | VT *n*'s screen text with attributes |
+| `/dev/vcs1` .. `/dev/vcs8` | 7, 1 .. 7, 8 | VT *n*'s screen text |
+| `/dev/vcsa1` .. `/dev/vcsa8` | 7, 129 .. 7, 136 | VT *n*'s screen text with attributes |
 
 `/dev/tty` already resolves the controlling terminal through `syscall/fs.rs::handle_devfs_open` and
 `tty/ctty.rs`. V4 extends that resolution from `TtyId::Console` to a numbered VT (`TtyId::Vt(n)`), keeps its
@@ -47,28 +47,62 @@ pseudo-terminal and ENXIO behaviour, and moves the console-specific job-control 
 The terminal nodes keep the owner and mode `/dev/console` has today. The `vcs` nodes are owned by root with
 mode 0600.
 
+tty1 through tty6 are present from boot. tty7 and tty8 have names but no getty. First open of
+the numbered terminal allocates its line discipline, screen buffers and history in process context.
+Screen reads and switch requests leave allocation unchanged. See `VT_DISALLOCATE` in section 4.1.
+
+**Terminal I/O** follows `termios(3)` and `ioctl_tty(2)`. Breenix `TCGETS` and `TCSETS` use four
+32-bit flag words (input, output, control, local), a discipline byte and 19 control bytes
+(`VTIME` at index 5 and `VMIN` at 6). A canonical read stops at one line, including during a paste.
+With `ICANON` clear, the same rule applies to a VT and a pseudo-terminal slave. MIN = TIME = 0
+poll immediately. MIN alone waits for that many bytes or a full request. TIME alone limits the
+wait for the first byte. With both set, the timer starts on the first byte and restarts on each
+new arrival. TIME is in tenths of a second. `OPOST` enables `ONLCR` newline expansion. With `TOSTOP`,
+background writes to the controlling terminal follow the SIGTTOU job-control rules.
+
+Breenix uses 64-byte chunks for terminal queue copies to user memory. An invalid address range
+leaves the queue intact. A later fault consumes the attempted chunk and returns the copied prefix or
+EFAULT if empty. The pseudo-terminal `TCXONC` priority queue sends START and STOP best effort.
+
 ### 1.2 tty1 is the console
 
 - tty1 is the device that is `/dev/console` today (TTY 0 in `tty/driver.rs`). It has two sinks, serial and
-  the screen, and two sources, serial and the keyboard. tty2 to tty6 have the screen and the keyboard only.
+  the screen, and two sources, serial and the keyboard. tty2 to tty8 have the screen and the keyboard only.
 - **Serial input goes to tty1** whichever VT is in the foreground. **Keyboard input goes to the foreground
   VT.**
 - tty1's output goes to serial regardless of which VT is in the foreground, and into tty1's grid. Output of
-  tty2 to tty6 does not go to serial.
+  tty2 to tty8 does not go to serial.
 - The `shell`, `console` and `default` boot modes and C4's getty keep using this device.
 - `/dev/console-serial` (root, write-only, 0200) sends bytes to the console's serial line as tty1's output goes
   there (LF as CR LF), and not to the screen or the kernel log. ARM64's `/usr/bin/heartbeat` writes its
   `[heartbeat]` and `[net-rx-counters]` lines there, and init writes the bsshd readiness, bssh oracle and desktop
   receipts there, so serial readers keep them and a held console does not show them (ruling DEV-235).
 
+**Console redirection (DEV-442 D5).** `TIOCCONS(2const)` describes redirecting writes to
+`/dev/console` and `/dev/tty0`. Breenix redirects their screen output and keeps the
+boot harness's serial copy. Effective UID 0 supplies the privilege for installing or resetting
+the route. A numbered terminal receives the output directly. Either side of a pseudo-terminal
+selects its slave. A second route fails with EBUSY. Issuing the request on either console alias
+resets the route. It ends on last close of the installing open file description. Direct writes
+to numbered terminals, `/dev/tty` and the kernel's initial tty1 standard streams stay private.
+The initial streams count as open tty1 descriptors for `VT_GETSTATE` and `VT_OPENQRY`.
+`TIOCCONS` on those streams returns ENOTTY. For a PTY, serial gets the accepted prefix when
+the write returns, so output flow control can delay it. Getty binds its session to the
+numbered terminal so a shell inherits that terminal directly. A revoked target or hung-up
+PTY falls back to normal output. Reset or last close releases the reservation. This request leaves reads,
+settings and the kernel-message destination alone.
+
 ### 1.3 The kernel log on the screen
 
-The kernel log is drawn on tty1 only, under C1's policy: records at INFO and above while tty1 belongs to
-init's session or to no session. Once a getty or login session holds tty1, kernel records stay off the screen,
-warnings and errors included, until a panic, whose records draw (ruling DEV-235). Serial keeps each record. Screen records select the main screen, use the default pen and full-screen
+The message terminal defaults to tty1. Root can select another allocated VT or follow the
+foreground using `TIOCLINUX` (section 4.1). The console level (`syslog(2)`, initially INFO
+and above) and DEV-235 apply at that destination. While a session other than init's owns it,
+even warnings and errors stay off that screen. Serial retains the records independently.
+Panic output goes to the foreground regardless of either setting or session ownership.
+Screen records select the main screen, use the default pen and full-screen
 scrolling, and discard control bytes other than LF (which starts a new line). TTY parser state and drawing
 modes are preserved; an active alternate screen is left so warnings remain visible. Records written while
-another VT is in the foreground go into tty1's grid and scrollback and are not drawn over the foreground VT. While the splash is up, records go into tty1's grid, so
+another VT is in the foreground go into the selected terminal's grid and scrollback and are not drawn over the foreground VT. While the splash is up, records go into tty1's grid, so
 Shift+PageUp after the hand-over shows the boot log.
 
 **Diagnostic records are not drawn on the screen**, on ARM64 or x86-64: census and trace lines the kernel
@@ -115,7 +149,7 @@ the VT's own size succeeds without effect; with any other size it fails with EIN
   their history when their screens are initialized, before keyboard input can reach them; allocation
   runs in thread context. If allocation fails, the VT runs without scrollback and the kernel
   logs `[console] ttyN scrollback unavailable` once.
-- Once tty2 to tty6 have their screens and scrollback, the kernel logs what they took from the heap,
+- Once tty2 to tty8 have their screens and scrollback, the kernel logs what they took from the heap,
   measured, beside the size they add up to, and the heap's high-water mark (plan Q10): `[console]
   terminals: tty2 to tty6 took <n> KiB of the kernel heap, measured (calculated: ...); heap high-water <n>
   KiB of <heap size> KiB`. `/proc/meminfo`'s `KernelHeapPeak` gives the high-water mark at any later time.
@@ -230,14 +264,17 @@ check.
 
 ### 4.1 The requests
 
-Numbers and layouts are from the published `linux/vt.h` and `linux/kd.h`. They work on a descriptor for
-`/dev/tty1` .. `/dev/tty6`, `/dev/tty0`, `/dev/console`, or `/dev/tty` when the controlling terminal is a VT.
+Numbers follow `ioctl_list(2)` and layouts follow `ioctl_console(2)` unless specified here. They work on a descriptor for
+`/dev/tty1` .. `/dev/tty8`, `/dev/tty0`, `/dev/console`, or `/dev/tty` when the controlling terminal is a VT.
 On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor's VT" means VT *n* for
 `/dev/ttyN`, tty1 for `/dev/console`, and the foreground VT at the time of the call for `/dev/tty0`.
 
 | Request | Number | Argument | Does | Errors |
 |---|---|---|---|---|
-| `VT_OPENQRY` | 0x5600 | `int *` | Writes the lowest VT number that no process has open, or -1 when the six are open | EFAULT |
+| `TIOCCONS` | 0x541D | unused | Install or reset the screen route (section 1.2) | EPERM, EBUSY |
+| `TIOCLINUX` | 0x541C | `unsigned char *` | Byte 0 selects the request. For 11, root sets the message VT from byte 1 (0 follows foreground). Requests 12 and 17 return the foreground and configured message VT respectively | EPERM, EFAULT, ENXIO, EINVAL for other subcodes |
+| `VT_DISALLOCATE` | 0x5608 | VT number by value | Release an unused spare, or clear the screen and history of an unused login VT. 0 acts on each unused terminal | EBUSY, ENXIO, EPERM |
+| `VT_OPENQRY` | 0x5600 | `int *` | Writes the lowest VT number that no process has open, or -1 when eight are open | EFAULT |
 | `VT_GETMODE` | 0x5601 | `struct vt_mode *` | Writes the descriptor's VT's mode | EFAULT |
 | `VT_SETMODE` | 0x5602 | `const struct vt_mode *` | Sets the descriptor's VT's mode (section 4.4) | EFAULT, EINVAL, EPERM, EBUSY |
 | `VT_GETSTATE` | 0x5603 | `struct vt_stat *` | Writes the foreground VT and the open VTs | EFAULT |
@@ -257,18 +294,19 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   open while a process holds a descriptor for `/dev/ttyN`, for `/dev/console` (tty1, as are the console
   standard streams the kernel gives a process it creates), or for `/dev/tty` resolved to it. Descriptors
   for `/dev/tty0` and the `vcs` devices do not count.
-- **`VT_SCROLLVIEW`** is not in `linux/vt.h`: its number is outside the range that header uses, and its
+- **`VT_DISALLOCATE`** leaves open, foreground, session-owned and switching terminals alone.
+  Naming a busy terminal fails with EBUSY. Releasing the selected spare returns kernel messages to tty1.
+- **`VT_SCROLLVIEW`** is a Breenix request. Its
   argument is the line count as a signed `long`. A view on the alternate screen does not move.
-- **Permission.** The requests that change state (`VT_SETMODE`, `VT_ACTIVATE`, `KDSETMODE`, `VT_SCROLLVIEW`) need root, or a
+- **Permission.** The requests that change state (`VT_SETMODE`, `VT_ACTIVATE`, `KDSETMODE`, `VT_DISALLOCATE`, `VT_SCROLLVIEW`) need root, or a
   controlling terminal that is a VT; `VT_SETMODE` and `KDSETMODE` without root also need that controlling
   terminal to be the descriptor's VT. Otherwise they fail with EPERM. `VT_RELDISP` is answered only by the
   VT's `VT_PROCESS` owner (EPERM for any other process, root included). The read-only requests and
   `VT_WAITACTIVE` need only the descriptor.
-- **Numbers outside 1-6.** `VT_ACTIVATE` and `VT_WAITACTIVE` fail with ENXIO for a VT number outside 1 to 6.
+- **Unavailable terminals.** `VT_ACTIVATE` and `VT_WAITACTIVE` fail with ENXIO for a VT number outside 1 to 8 or an unallocated spare.
   `console_ioctl(2)` lists EINVAL for an invalid argument in general; Breenix answers ENXIO because the
   argument is well formed and names a terminal that does not exist, the meaning ENXIO has for `open`.
-- **Other VT and KD requests** (`VT_DISALLOCATE`, `VT_RESIZE`, `KDGKBMODE`, `KDSKBMODE` and the rest of those
-  two headers) fail with ENOTTY in this effort.
+- **Other VT and KD requests** including `VT_RESIZE`, `KDGKBMODE` and `KDSKBMODE` fail with ENOTTY.
 
 ### 4.2 Display ownership
 
@@ -780,19 +818,20 @@ the backstop does not pass.
 
 ### 9.1 Bindings
 
-Key codes are the published `input-event-codes.h` values the input core uses (V5). Either Alt key and either
+Key codes are the Breenix input ABI values the input core uses (V5). Either Alt key and either
 Ctrl key counts; Shift and Super do not change a binding. Only a press (value 1) acts: repeats (value 2) of a
 binding's key have no effect, and the release of a consumed press is consumed too.
 
 | Chord | `keymaps(5)` action | On a text VT | On a graphics VT, no grab | Under a compositor grab |
 |---|---|---|---|---|
-| **Ctrl+Alt+F1 .. F6** | `Console_1` .. `Console_6` | Switch | Switch (section 4.4; refused while a `VT_AUTO` display owner holds) | **Reserved:** reaches the console and switches; the grab holder sees neither the press nor the release |
-| **Ctrl+Alt+F7 .. F12** | (no action) | Consumed, no effect | Consumed, no effect | Reserved: consumed, no effect |
-| **Alt+F1 .. F6** | `Console_1` .. `Console_6` | Switch | Delivered to the VT as input (`ESC` then the F-key's bytes) | Delivered to the grab holder |
-| **Alt+F7 .. F12** | (no action) | Consumed, no effect | Delivered to the VT as input | Delivered to the grab holder |
-| **Alt+Left / Alt+Right** | `Decr_Console` / `Incr_Console` | Previous / next VT, wrapping within 1-6 | Delivered to the VT as input | Delivered to the grab holder |
+| **Ctrl+Alt+F1 .. F8** | `Console_1` .. `Console_8` | Switch | Switch (section 4.4; refused while a `VT_AUTO` display owner holds) | **Reserved:** reaches the console and switches; the grab holder sees neither the press nor the release |
+| **Ctrl+Alt+F9 .. F12** | (no action) | Consumed, no effect | Consumed, no effect | Reserved: consumed, no effect |
+| **Alt+F1 .. F8** | `Console_1` .. `Console_8` | Switch | Delivered to the VT as input (`ESC` then the F-key's bytes) | Delivered to the grab holder |
+| **Alt+F9 .. F12** | (no action) | Consumed, no effect | Delivered to the VT as input | Delivered to the grab holder |
+| **Alt+Left / Alt+Right** | `Decr_Console` / `Incr_Console` | Previous / next VT, wrapping among allocated terminals | Delivered to the VT as input | Delivered to the grab holder |
 | **Shift+PageUp / PageDown** | `Scroll_Backward` / `Scroll_Forward` | Scroll the view (1.6) | Delivered to the VT as input | Delivered to the grab holder |
 
+- A switch key for an unallocated spare is consumed without switching.
 - A text VT is one in `KD_TEXT`. A switch key that acts is consumed: no VT sees it as bytes.
 - Ctrl+Alt+F1..F12 are reserved so that applications keep Alt+Fn, and so that raising `VT_COUNT` later takes
   no shortcut from an application.
@@ -922,8 +961,8 @@ but supplies no motion (the launcher records this limitation beside its
 - **`chvt N`** (V4u): opens `/dev/tty0`, calls `VT_ACTIVATE(N)` then `VT_WAITACTIVE(N)`, and exits 0. It exits
   1 with `chvt: <error>` on stderr when a call fails or `N` is not a number.
 - **`getty <tty>`** (V4u): `getty tty3` opens `/dev/tty3`, calls `setsid` and `TIOCSCTTY`, and runs C4's
-  prompt and checks. Without an argument it uses `/dev/console`, as today.
-- **`init console`** starts a getty on each VT, tty1 through `/dev/console`, each respawned independently with
+  prompt and checks. Without an argument it uses `/dev/tty1`.
+- **`init console`** starts a getty on tty1 through tty6, each respawned independently with
   C4's rate limit. **`init shell`** keeps bsh on tty1 and starts no process on tty2 to tty6, so `VT_OPENQRY`
   answers 2. **`init` (default mode)** issues `KDSETMODE(KD_TEXT)` on tty1 as section 7 says.
 - The `getty` cases replace `/etc/passwd` and root's `/etc/shadow` entry on their disposable

@@ -47,12 +47,8 @@ pub enum JobOp {
 /// reader moved to the background is caught), writes, flushes, flow control
 /// and breaks on the slave side of a PTY, and for attribute changes and
 /// tcsetpgrp on either side, which Linux checks against the slave behind a
-/// master (`real_tty`). The virtual terminals keep the console's own
-/// foreground handling in this effort, and are allowed here.
+/// master. VT foreground group assignment is handled by its own ioctl.
 pub fn check(t: &TtyRef, op: JobOp) -> Result<(), i32> {
-    if let TtyRef::Vt(_) = t {
-        return Ok(());
-    }
     let sig = match op {
         JobOp::Read => SIGTTIN,
         JobOp::Write if t.termios().c_lflag & TOSTOP == 0 => return Ok(()),

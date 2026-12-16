@@ -126,15 +126,35 @@ enum Escape {
     },
 }
 
+// Boot storage can precede the heap. Spares own their storage so
+// VT_DISALLOCATE can release it outside the grid lock (contract 1.1).
+enum Cells {
+    Boot(&'static mut [Cell]),
+    Owned(alloc::vec::Vec<Cell>),
+}
+
+impl core::ops::Deref for Cells {
+    type Target = [Cell];
+    fn deref(&self) -> &[Cell] {
+        match self { Self::Boot(c) => c, Self::Owned(c) => c }
+    }
+}
+
+impl core::ops::DerefMut for Cells {
+    fn deref_mut(&mut self) -> &mut [Cell] {
+        match self { Self::Boot(c) => c, Self::Owned(c) => c }
+    }
+}
+
 pub struct Grid {
     cols: usize,
     rows: usize,
     /// The main and alternate screens, `cols` cells per row.
-    cells: &'static mut [Cell],
-    alternate: &'static mut [Cell],
+    cells: Cells,
+    alternate: Cells,
     /// Scrollback: `HISTORY_LINES` rows of `cols` cells, the oldest at
     /// `history_start`, `history_len` of them filled.
-    history: &'static mut [Cell],
+    history: Cells,
     history_start: usize,
     history_len: usize,
     /// Lines back from the live screen that are shown (0: the live screen).
@@ -168,9 +188,9 @@ impl Grid {
             cols: 0,
             rows: 0,
             // set_storage provides the cells before the grid has a size.
-            cells: &mut [],
-            alternate: &mut [],
-            history: &mut [],
+            cells: Cells::Boot(&mut []),
+            alternate: Cells::Boot(&mut []),
+            history: Cells::Boot(&mut []),
             history_start: 0,
             history_len: 0,
             view: 0,
@@ -195,11 +215,27 @@ impl Grid {
         }
     }
 
+    /// Allocate before publishing a spare. Return ENOMEM if a buffer cannot be allocated.
+    pub fn allocated(cols: usize, rows: usize) -> Result<Self, i32> {
+        fn blank(n: usize) -> Result<Cells, i32> {
+            let mut cells = alloc::vec::Vec::new();
+            cells.try_reserve_exact(n).map_err(|_| 12)?;
+            cells.resize(n, BLANK);
+            Ok(Cells::Owned(cells))
+        }
+        let mut grid = Self::new();
+        grid.cells = blank(cols * rows)?;
+        grid.alternate = blank(cols * rows)?;
+        grid.history = blank(cols * HISTORY_LINES)?;
+        grid.set_size(cols, rows);
+        Ok(grid)
+    }
+
     /// Give the grid its screens' cells. Each must hold the size it is then
     /// given (`set_size`); a size they cannot hold leaves the grid empty.
     pub fn set_storage(&mut self, cells: &'static mut [Cell], alternate: &'static mut [Cell]) {
-        self.cells = cells;
-        self.alternate = alternate;
+        self.cells = Cells::Boot(cells);
+        self.alternate = Cells::Boot(alternate);
     }
 
     pub fn set_size(&mut self, cols: usize, rows: usize) {
@@ -281,7 +317,7 @@ impl Grid {
     /// Install the scrollback: `HISTORY_LINES` rows of the grid's width.
     pub fn set_history(&mut self, history: &'static mut [Cell]) {
         if history.len() >= HISTORY_LINES * self.cols && self.cols != 0 {
-            self.history = history;
+            self.history = Cells::Boot(history);
             self.history_start = 0;
             self.history_len = 0;
         }
@@ -330,16 +366,16 @@ impl Grid {
     /// A row of the live screen.
     pub fn row(&self, row: usize) -> &[Cell] {
         let start = ((self.state.top + row) % self.rows.max(1)) * self.cols;
-        let cells: &[Cell] = if self.alt { self.alternate } else { self.cells };
+        let cells: &[Cell] = if self.alt { &self.alternate } else { &self.cells };
         &cells[start..start + self.cols]
     }
 
     fn row_mut(&mut self, row: usize) -> &mut [Cell] {
         let start = ((self.state.top + row) % self.rows.max(1)) * self.cols;
         let cells: &mut [Cell] = if self.alt {
-            self.alternate
+            &mut self.alternate
         } else {
-            self.cells
+            &mut self.cells
         };
         &mut cells[start..start + self.cols]
     }

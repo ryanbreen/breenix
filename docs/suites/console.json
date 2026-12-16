@@ -2,7 +2,7 @@
   "id": "console",
   "title": "Screen console & virtual terminals",
   "area": "Screen console & virtual terminals",
-  "summary": "Each target boots behind the Breenix logo and hands the screen to a text console sized for its display, with six virtual terminals that keep their own screens, scrollback and sessions, switched by ioctl, chvt and the keyboard, each screen checked by reading its displayed pixels back.",
+  "summary": "Each target boots behind the Breenix logo and hands the screen to a text console sized for its display, with eight virtual terminals that keep their own screens, scrollback and sessions, switched by ioctl, chvt and the keyboard, each screen checked by reading its displayed pixels back.",
   "binary": "/sbin/suite-console",
   "timingSensitive": true,
   "sequence": "first",
@@ -132,8 +132,8 @@
       "title": "Terminal devices",
       "cases": [
         {
-          "id": "six-terminals",
-          "title": "tty1 to tty6 exist with their device numbers and open independently"
+          "id": "eight-terminals",
+          "title": "tty1 to tty8 exist with their device numbers and open independently"
         },
         {
           "id": "tty1-is-console",
@@ -190,6 +190,40 @@
       ]
     },
     {
+      "id": "text",
+      "title": "Text terminal I/O",
+      "cases": [
+        {
+          "id": "raw-min",
+          "title": "A text terminal waits for MIN bytes without a newline"
+        },
+        {
+          "id": "vtime",
+          "title": "tty1 times out with and without an initial byte"
+        },
+        {
+          "id": "paste",
+          "title": "A pasted canonical line stays separate from the next one"
+        },
+        {
+          "id": "redirect-root",
+          "title": "Root redirects the console aliases until reset or last close"
+        },
+        {
+          "id": "redirect-user",
+          "title": "An inherited terminal gives a user no redirect authority"
+        },
+        {
+          "id": "log-console",
+          "title": "Kernel records follow the selected screen and respect its session"
+        },
+        {
+          "id": "spares",
+          "title": "Open, switch, release and query spare terminals"
+        }
+      ]
+    },
+    {
       "id": "vt-switch",
       "title": "Switching & display ownership",
       "cases": [
@@ -199,7 +233,7 @@
         },
         {
           "id": "activate-enxio",
-          "title": "VT_ACTIVATE outside 1 to 6 fails with ENXIO"
+          "title": "VT_ACTIVATE on an absent terminal fails with ENXIO"
         },
         {
           "id": "waitactive",
@@ -323,7 +357,7 @@
         },
         {
           "id": "chvt-bad-number",
-          "title": "chvt with a number outside 1 to 6 exits 1 with the error"
+          "title": "chvt with an absent terminal number exits 1 with the error"
         }
       ]
     },

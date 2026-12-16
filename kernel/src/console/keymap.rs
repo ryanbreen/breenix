@@ -16,10 +16,10 @@ use event::*;
 const ESC: u8 = 0x1b;
 
 /// The chords that switch, by name, as a switch's log line gives its source.
-pub const CHORDS: [&str; 14] = [
+pub const CHORDS: [&str; 18] = [
     "alt-f1", "alt-f2", "alt-f3", "alt-f4", "alt-f5", "alt-f6",
     "ctrl-alt-f1", "ctrl-alt-f2", "ctrl-alt-f3", "ctrl-alt-f4", "ctrl-alt-f5", "ctrl-alt-f6",
-    "alt-left", "alt-right",
+    "alt-left", "alt-right", "alt-f7", "alt-f8", "ctrl-alt-f7", "ctrl-alt-f8",
 ];
 const ALT_F1: u8 = 0;
 const CTRL_ALT_F1: u8 = 6;

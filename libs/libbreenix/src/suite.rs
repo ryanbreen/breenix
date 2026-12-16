@@ -1308,6 +1308,19 @@ impl Suite {
     /// Finish a suite-owned evidence producer after the cases and memory verdict,
     /// before publishing readiness to the boot driver or replacing this process.
     pub fn run_with_finalizer(&self, finalize: impl FnOnce()) -> ! {
+        self.run_selected(None, finalize)
+    }
+
+    /// Accept one additional --case selector naming an explicit list. Keep
+    /// manifest order, isolation, original case deadlines and individual verdicts.
+    pub fn run_with_selection(&self, selector: &str, cases: &[&str]) -> ! {
+        self.run_selected(Some((selector, cases)), || {
+            if let Some(finalize) = self.finalizer { finalize(); }
+        })
+    }
+
+    fn run_selected(&self, selection: Option<(&str, &[&str])>, finalize: impl FnOnce()) -> ! {
+        use super::suite_selection::{includes, validate};
         let scoped = scoped_gui(self.gui);
         let mut result_table_error = None;
         if scoped { result_table_error = start_scoped_runner().err(); }
@@ -1340,17 +1353,20 @@ impl Suite {
         let names: Vec<String> = self.categories.iter().flat_map(|category| {
             category.cases.iter().map(move |case| std::format!("{}/{}", category.id, case.id))
         }).collect();
+        let list = selection.and_then(|(id, cases)| (only == Some(id)).then_some(cases));
         let error = if !usable_args {
             Some(std::format!("expected [--case <category>[/<case>]] [--hostkeys <method>], found {:?}", args))
         } else if result_table_error.is_some() {
             result_table_error
+        } else if let Some(cases) = list {
+            validate(&names, cases).err()
         } else {
             only.filter(|name| !names.iter().any(|valid| valid == name) && !self.categories.iter().any(|c| c.id == *name))
                 .map(|name| std::format!("unknown case {}; valid ids: {}", name, names.join(", ")))
         };
         // An invalid selection is one failure; a category counts its cases.
         let total = if error.is_some() { 1 } else {
-            names.iter().filter(|name| only.is_none_or(|selected| name.as_str() == selected || name.starts_with(&std::format!("{selected}/")))).count()
+            names.iter().filter(|name| includes(name, only, list)).count()
         };
         let suffix = only.map_or(String::new(), |name| std::format!(" only={name}"));
         let mut states: Vec<Vec<State>> = self.categories.iter()
@@ -1471,7 +1487,7 @@ impl Suite {
             }
             for (k, case) in category.cases.iter().enumerate() {
                 let name = std::format!("{}/{}", category.id, case.id);
-                if only.is_some_and(|selected| selected != name && selected != category.id) { continue; }
+                if !includes(&name, only, list) { continue; }
                 states[c][k] = State::Running;
                 let progress = std::format!("Running {}/{} ({} of {})", category.id, case.id, done + 1, total);
                 feed.start(&name);

@@ -22,6 +22,9 @@ use libbreenix::types::Fd;
 #[path = "suite_console_keys.rs"]
 mod keys;
 pub use keys::*;
+#[path = "suite_console_text.rs"]
+mod text;
+pub use text::*;
 
 const VT_OPENQRY: u64 = 0x5600;
 const VT_GETMODE: u64 = 0x5601;
@@ -58,7 +61,7 @@ const KD_TEXT: u64 = 0;
 const KD_GRAPHICS: u64 = 1;
 const WNOHANG: i32 = 1;
 
-/// `struct termios` as TCGETS and TCSETS carry it (`linux/termbits.h`).
+/// `struct termios` as TCGETS and TCSETS carry it (termios(3), ioctl_tty(2), contract 1.1).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Termios {
@@ -114,7 +117,7 @@ impl Term {
 
     fn ioctl(&self, request: u64, arg: u64) -> i64 {
         // SAFETY: each request here takes a value or a pointer to a live local
-        // of the size the published header gives it.
+        // of the size in console contract 4.1.
         unsafe { raw::syscall3(nr::IOCTL, self.fd.raw(), request, arg) as i64 }
     }
 
@@ -411,7 +414,7 @@ fn handle(sig: i32, handler: extern "C" fn(i32)) -> Verdict {
     signal::sigaction(sig, Some(&signal::Sigaction::new(handler)), None).map_err(|e| format!("sigaction {sig}: {e}"))
 }
 
-/// `struct vt_mode` (`linux/vt.h`): mode, waitv, relsig, acqsig, frsig.
+/// `struct vt_mode` (console contract 4.1): mode, waitv, relsig, acqsig, frsig.
 fn vt_mode(mode: u8, relsig: i16, acqsig: i16) -> [u8; 8] {
     let mut bytes = [0u8; 8];
     bytes[0] = mode;
@@ -437,24 +440,28 @@ fn signalled(counter: &AtomicU32, at_least: u32, ms: u64) -> bool {
 // vt-devices
 // ---------------------------------------------------------------------------
 
-pub fn vt_devices_six_terminals() -> CaseResult {
+pub fn vt_devices_eight_terminals() -> CaseResult {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     measured(|| {
-        for (path, rdev) in (0..=6).map(|n| (format!("/dev/tty{n}"), (4u64 << 8) | n as u64)) {
+        for (path, rdev) in (0..=8).map(|n| (format!("/dev/tty{n}"), (4u64 << 8) | n as u64)) {
             let meta = std::fs::metadata(&path).map_err(|e| format!("stat {path}: {e}"))?;
             require(meta.file_type().is_char_device(), &format!("{path} is not a character device"))?;
             require(meta.rdev() == rdev, &format!("{path} is device {:#x}, expected {rdev:#x}", meta.rdev()))?;
         }
-        let terms = (1..=6).map(Term::vt).collect::<Verdict<Vec<_>>>()?;
+        let terms = (1..=8).map(Term::vt).collect::<Verdict<Vec<_>>>()?;
         let state = terms[0].state()?;
-        require(state[2] & 0b111_1110 == 0b111_1110, &format!("v_state {:#x} with each of tty1 to tty6 open", state[2]))?;
+        require(state[2] & 0b1_1111_1110 == 0b1_1111_1110, &format!("v_state {:#x} with each of tty1 to tty8 open", state[2]))?;
         for (n, term) in terms.iter().enumerate() {
-            let label = mark(&format!("six-{}", n + 1));
+            let label = mark(&format!("eight-{}", n + 1));
             term.write(format!("\r\n{label}\r\n").as_bytes())?;
             require(vcs_has(n + 1, &label)?, &format!("tty{} did not take its own output", n + 1))?;
-            for other in (1..=6).filter(|&o| o != n + 1) {
+            for other in (1..=8).filter(|&o| o != n + 1) {
                 require(!vcs_has(other, &label)?, &format!("tty{}'s output reached tty{other}", n + 1))?;
             }
+        }
+        drop(terms);
+        for n in [7, 8] {
+            tty0()?.ok("release spare", text::VT_DISALLOCATE, n)?;
         }
         Ok(())
     })
@@ -763,7 +770,7 @@ pub fn vt_switch_activate() -> CaseResult {
 pub fn vt_switch_activate_enxio() -> CaseResult {
     measured(|| {
         let tty0 = tty0()?;
-        for n in [0, 7, 64] {
+        for n in [0, 7, 8, 9, 64] {
             tty0.fails("VT_ACTIVATE", VT_ACTIVATE, n, ENXIO)?;
             tty0.fails("VT_WAITACTIVE", VT_WAITACTIVE, n, ENXIO)?;
         }
@@ -835,7 +842,7 @@ pub fn vt_switch_openqry() -> CaseResult {
             Ok(free)
         };
         let first = query()?;
-        require((2..=6).contains(&first), &format!("VT_OPENQRY answered {first}"))?;
+        require((2..=8).contains(&first), &format!("VT_OPENQRY answered {first}"))?;
         let _also_tty0 = Term::open("/dev/tty0")?;
         let _screen = std::fs::File::open(format!("/dev/vcs{first}")).map_err(|e| format!("open vcs: {e}"))?;
         require(query()? == first, "a descriptor for /dev/tty0 or a screen counted as open")?;
@@ -1225,7 +1232,7 @@ pub fn vt_switch_eperm_unprivileged() -> CaseResult {
             let tty2 = Term::vt(2)?;
             // SAFETY: setuid takes its user ID by value.
             require(unsafe { raw::syscall1(SETUID, 1000) } as i64 == 0, "setuid(1000)")?;
-            for path in ["/dev/console", "/dev/tty0", "/dev/tty1", "/dev/tty2", "/dev/tty3", "/dev/tty4", "/dev/tty5", "/dev/tty6"] {
+            for path in ["/dev/console", "/dev/tty0", "/dev/tty1", "/dev/tty2", "/dev/tty3", "/dev/tty4", "/dev/tty5", "/dev/tty6", "/dev/tty7", "/dev/tty8"] {
                 for mode in [fs::O_RDONLY, fs::O_RDWR] {
                     match fs::open(path, mode | O_NOCTTY) {
                         Ok(fd) => {

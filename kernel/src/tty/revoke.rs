@@ -18,8 +18,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 static CLOCK: AtomicU64 = AtomicU64::new(0);
 
-/// When each of tty1 to tty6 was last revoked.
-static VT_REVOKED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// When each of tty1 to tty8 was last revoked.
+static VT_REVOKED: [AtomicU64; crate::console::vt::VT_COUNT] = [const { AtomicU64::new(0) }; crate::console::vt::VT_COUNT];
 
 /// The open clock: the stamp a description created now carries.
 pub fn now() -> u64 {

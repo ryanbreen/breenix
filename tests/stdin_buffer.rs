@@ -55,3 +55,19 @@ fn eof_survives_a_wrapped_byte_ring_and_zero_length_read() {
     assert!(ring.is_empty());
     assert_eq!(ring.available(), 0);
 }
+
+#[test]
+fn ka_paste_preserves_records_across_short_reads() {
+    let mut ring = StdinBuffer::new();
+    for byte in b"abc\n" { assert!(ring.push_byte(*byte)); }
+    ring.end_record();
+    assert!(ring.push_byte(b'd'));
+    ring.end_record(); // VEOF after data
+    assert!(ring.push_byte(b'e'));
+    let mut out = [0; 64];
+    assert_eq!(ring.read_bytes(&mut out[..2]), 2);
+    assert_eq!(ring.read_bytes(&mut out), 2);
+    assert_eq!(&out[..2], b"c\n");
+    assert_eq!(ring.read_bytes(&mut out), 1);
+    assert_eq!(out[0], b'd');
+}

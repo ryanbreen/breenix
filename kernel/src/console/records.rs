@@ -2,7 +2,24 @@
 use super::{grid, vt, with_grid, REPLY_QUEUED, RUNNING, SESSION};
 #[cfg(any(target_arch = "x86_64", test))]
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+
+// TIOCLINUX (ioctl_console(2)), default and session policy from contract 1.3.
+static LOG: AtomicUsize = AtomicUsize::new(1);
+static HELD: AtomicU16 = AtomicU16::new(0);
+
+pub(crate) fn set_log_console(number: usize) {
+    LOG.store(number, Ordering::Release);
+}
+
+pub(crate) fn log_console() -> usize {
+    LOG.load(Ordering::Acquire)
+}
+
+fn target() -> Option<usize> {
+    super::routing::record_target(log_console(), vt::foreground(),
+        HELD.load(Ordering::Acquire), PANIC.load(Ordering::Acquire)).map(|n| n - 1)
+}
 
 /// A log line formatted into fixed storage; longer lines are cut short.
 #[cfg(any(target_arch = "x86_64", test))]
@@ -35,35 +52,31 @@ pub fn panic_began() {
     PANIC.store(true, Ordering::Release);
 }
 
-/// Whether a kernel record of `level` is drawn on tty1. By default INFO and
-/// above are drawn while tty1 belongs to init's session or to no session.
-/// While getty or a login session holds it, the screen is the user's: kernel
-/// records, warnings and errors included, stay off it until a panic begins
-/// (ruling DEV-235). Serial and the kernel log keep each record.
+/// Severity is independent of the screen destination (syslog(2)).
 fn drawn(level: log::Level) -> bool {
-    if PANIC.load(Ordering::Acquire) && level <= log::Level::Error {
+    if PANIC.load(Ordering::Acquire) {
         return true;
     }
     #[cfg(any(target_os = "none", target_os = "breenix"))]
     let admitted = crate::log_buffer::visible(crate::log_buffer::severity(level));
     #[cfg(not(any(target_os = "none", target_os = "breenix")))]
     let admitted = level <= log::Level::Info;
-    admitted && !SESSION.load(Ordering::Acquire)
+    admitted && target().is_some()
 }
 
 /// The caller checked the actual syslog severity, which may differ from
 /// the legacy INFO label. A login session still owns its screen.
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 pub(crate) fn console_audit(line: &str) {
-    if !SESSION.load(Ordering::Acquire) {
-        with_grid(|console| {
-            let tty1 = &mut console.vts[0].grid;
-            tty1.write_kernel(b" INFO: ", true);
-            tty1.write_kernel(line.as_bytes(), false);
-            tty1.write_kernel(b"\n", false);
-            console.kernel_line_open = false;
-        });
-    }
+    with_grid(|console| {
+            let Some(index) = target() else { return };
+            let grid = &mut console.vts[index].grid;
+            if grid.cols() == 0 { return; }
+            grid.write_kernel(b" INFO: ", true);
+            grid.write_kernel(line.as_bytes(), false);
+            grid.write_kernel(b"\n", false);
+            console.kernel_line_open = None;
+    });
 }
 
 /// Put a kernel log record on the console, as its own line.
@@ -78,10 +91,12 @@ pub fn log_record(level: log::Level, args: &fmt::Arguments) {
     };
     let _ = write!(line, "{:>5}: {}", level, args);
     with_grid(|console| {
-        let tty1 = &mut console.vts[0].grid;
-        tty1.write_kernel(&line.bytes[..line.len], true);
-        tty1.write_kernel(b"\n", false);
-        console.kernel_line_open = false;
+        let Some(index) = target() else { return };
+        let grid = &mut console.vts[index].grid;
+        if grid.cols() == 0 { return; }
+        grid.write_kernel(&line.bytes[..line.len], true);
+        grid.write_kernel(b"\n", false);
+        console.kernel_line_open = None;
     });
 }
 
@@ -96,7 +111,7 @@ pub fn log_bytes(bytes: &[u8]) {
     let level = crate::log_buffer::printk();
     #[cfg(not(any(target_os = "none", target_os = "breenix")))]
     let level = [7, 4, 1, 7];
-    if !SESSION.load(Ordering::Acquire) && level[1] < level[0] {
+    if PANIC.load(Ordering::Acquire) || level[1] < level[0] {
         draw_bytes(bytes);
     }
 }
@@ -116,10 +131,11 @@ fn draw_bytes(bytes: &[u8]) {
         return;
     }
     with_grid(|console| {
-        console.vts[0]
-            .grid
-            .write_kernel(bytes, !console.kernel_line_open);
-        console.kernel_line_open = !bytes.ends_with(b"\n");
+        let Some(index) = target() else { return };
+        let grid = &mut console.vts[index].grid;
+        if grid.cols() == 0 { return; }
+        grid.write_kernel(bytes, console.kernel_line_open != Some(index));
+        console.kernel_line_open = (!bytes.ends_with(b"\n")).then_some(index);
     });
 }
 
@@ -136,9 +152,9 @@ pub fn write_tty(bytes: &[u8], mut serial: impl FnMut(&[u8])) {
     for chunk in bytes.chunks(CHUNK) {
         let mut out = [0u8; CHUNK + grid::HELD];
         let forwarded = with_grid(|console| {
-            if console.kernel_line_open {
+            if console.kernel_line_open == Some(0) {
                 console.vts[0].grid.begin_line();
-                console.kernel_line_open = false;
+                console.kernel_line_open = None;
             }
             let vt::Vt { grid, replies, .. } = &mut console.vts[0];
             if answering {
@@ -166,4 +182,18 @@ pub fn write_tty(bytes: &[u8], mut serial: impl FnMut(&[u8])) {
 /// (`true`), or the console is back in init's session or out of sessions (`false`).
 pub fn console_session(held: bool) {
     SESSION.store(held, Ordering::Release);
+    update_session(1, held);
+}
+
+fn update_session(number: usize, held: bool) {
+    let bit = 1 << number;
+    if held {
+        HELD.fetch_or(bit, Ordering::Release);
+    } else {
+        HELD.fetch_and(!bit, Ordering::Release);
+    }
+}
+
+pub(crate) fn terminal_session(number: usize, held: bool) {
+    if number == 1 { console_session(held); } else { update_session(number, held); }
 }

@@ -1,0 +1,253 @@
+//! Text console fixture (docs/console/contract.md sections 1 and 4).
+//! Use the production uinput ABI and read the retained grids via vcs.
+use super::*;
+use libbreenix::input::{key, kind, Batch, Capability, Injector};
+
+// ioctl_list(2), ioctl_console(2), TIOCCONS(2const).
+const TIOCCONS: u64 = 0x541d;
+const TIOCLINUX: u64 = 0x541c;
+pub(super) const VT_DISALLOCATE: u64 = 0x5608;
+
+fn log_request(tty: &Term, code: u8, target: u8) -> Verdict<u8> {
+    let bytes = [code, target];
+    tty.ok("TIOCLINUX", TIOCLINUX, bytes.as_ptr() as u64).map(|n| n as u8)
+}
+
+struct Restore {
+    foreground: usize,
+    log: u8,
+    control: Term,
+}
+
+impl Restore {
+    fn save() -> Verdict<Self> {
+        let control = tty0()?;
+        let foreground = foreground()?;
+        require(log_request(&control, 12, 0)? as usize == foreground, "TIOCLINUX foreground")?;
+        Ok(Self { foreground, log: log_request(&control, 17, 0)?, control })
+    }
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = log_request(&self.control, 11, self.log);
+        let _ = switch_to(self.foreground);
+    }
+}
+
+struct Keyboard(Injector);
+
+impl Keyboard {
+    fn new() -> Verdict<Self> {
+        let caps = [key::A, key::B, key::ENTER].map(|code| Capability {
+            kind: kind::KEY, code, minimum: 0, maximum: 1,
+        });
+        Injector::create(&caps, false).map(Self).map_err(|e| format!("uinput keyboard: {e}"))
+    }
+
+    fn type_bytes(&self, bytes: &[u8]) -> Verdict {
+        let mut storage = [0; 4096];
+        for part in bytes.chunks(60) {
+            let mut batch = Batch::new(&mut storage);
+            for byte in part {
+                let code = match byte {
+                    b'a' => key::A,
+                    b'b' => key::B,
+                    b'\n' => key::ENTER,
+                    _ => return Err("unknown fixture key".into()),
+                };
+                for value in [1, 0] {
+                    batch.event(kind::KEY, code, value, 0).map_err(|e| e.to_string())?;
+                }
+            }
+            batch.finish(0).map_err(|e| e.to_string())?;
+            self.0.inject(&batch).map_err(|e| format!("uinput device {}: {e}", self.0.id()))?;
+        }
+        Ok(())
+    }
+}
+
+// The parent owns the saved attributes. A stuck read dies with the child
+// before the fixture restores the terminal. No map, font or KD mode changes.
+fn input_case(n: usize, run: impl FnOnce(&Term, &Keyboard) -> Verdict) -> Verdict {
+    let _restore = Restore::save()?;
+    let term = Term::vt(n)?;
+    let attrs = term.termios()?;
+    let result = (|| {
+        switch_to(n)?;
+        term.raw_mode()?;
+        let keyboard = Keyboard::new()?;
+        Child::spawn(|| run(&term, &keyboard))?.finish(6000)
+    })();
+    term.ok("TCFLSH", TCFLSH, 0)?;
+    term.set_termios(&attrs)?;
+    result
+}
+
+fn pending(term: &Term, want: usize) -> Verdict {
+    if within(1000, || term.available() == want as i32) { return Ok(()); }
+    Err(format!("uinput sent {want} bytes to {}, foreground {:?}, FIONREAD {}",
+        term.name, foreground(), term.available()))
+}
+
+pub fn text_raw() -> CaseResult {
+    measured(|| input_case(2, |term, keys| {
+        let mut attrs = term.termios()?;
+        attrs.cc[VMIN] = 0;
+        term.set_termios(&attrs)?;
+        let mut out = [0; 8];
+        require(io::read(term.fd, &mut out).map_err(|e| e.to_string())? == 0, "poll returned data")?;
+        attrs.cc[VMIN] = 2;
+        term.set_termios(&attrs)?;
+        keys.type_bytes(b"a")?;
+        pending(term, 1)?;
+        let mut reader = Child::spawn(|| {
+            let n = io::read(term.fd, &mut out).map_err(|e| e.to_string())?;
+            require(&out[..n] == b"ab", "MIN read did not return ab")
+        })?;
+        sleep(50);
+        require(reader.running(), "VMIN=2 returned on one byte")?;
+        keys.type_bytes(b"b")?;
+        reader.finish(1500)
+    }))
+}
+
+pub fn text_vtime() -> CaseResult {
+    measured(|| input_case(1, |term, keys| {
+        let mut attrs = term.termios()?;
+        attrs.cc[VTIME] = 1;
+        for min in [0, 2] {
+            attrs.cc[VMIN] = min;
+            term.set_termios(&attrs)?;
+            if min != 0 {
+                keys.type_bytes(b"a")?;
+                pending(term, 1)?;
+            }
+            let mut out = [0; 4];
+            let start = now_ms();
+            let n = io::read(term.fd, &mut out).map_err(|e| e.to_string())?;
+            let elapsed = now_ms() - start;
+            require((100..2000).contains(&elapsed), &format!("MIN={min} TIME=1 took {elapsed} ms"))?;
+            require(if min == 0 { n == 0 } else { &out[..n] == b"a" }, "VTIME payload")?;
+        }
+        Ok(())
+    }))
+}
+
+pub fn text_paste() -> CaseResult {
+    measured(|| input_case(1, |term, keys| {
+        let mut attrs = term.termios()?;
+        attrs.lflag |= ICANON;
+        term.set_termios(&attrs)?;
+        let mut paste = b"abba".repeat(900);
+        paste.extend_from_slice(b"\nb\n");
+        keys.type_bytes(&paste)?;
+        pending(term, paste.len())?;
+        let mut out = vec![0; 4096];
+        for want in paste.split_inclusive(|b| *b == b'\n') {
+            let n = io::read(term.fd, &mut out).map_err(|e| e.to_string())?;
+            require(&out[..n] == want, &format!("paste read {n}, expected {} bytes", want.len()))?;
+        }
+        Ok(())
+    }))
+}
+
+pub fn redirect_root() -> CaseResult {
+    measured(|| {
+        let console = Term::open("/dev/console")?;
+        let alias = tty0()?;
+        let target = Term::vt(5)?;
+        let original = foreground()?;
+        require(original != 5, "tty5 already foreground")?;
+        target.ok("redirect", TIOCCONS, 0)?;
+        Term::vt(4)?.fails("second redirect", TIOCCONS, 0, EBUSY)?;
+        for (source, label) in [(&console, "KA-console-copy"), (&alias, "KA-tty0-copy")] {
+            let marker = mark(label);
+            source.write(format!("\r\n{marker}\r\n").as_bytes())?;
+            require(vcs_has(5, &marker)? && !vcs_has(original, &marker)?, "redirect screen mismatch")?;
+        }
+        let private = mark("private-tty1");
+        Term::vt(1)?.write(format!("\r\n{private}\r\n").as_bytes())?;
+        require(!vcs_has(5, &private)? && vcs_has(1, &private)?, "captured direct tty output")?;
+        alias.ok("reset redirect", TIOCCONS, 0)?;
+        target.ok("redirect again", TIOCCONS, 0)?;
+        drop(target);
+        let after = mark("after-close");
+        console.write(format!("\r\n{after}\r\n").as_bytes())?;
+        require(vcs_has(1, &after)? && !vcs_has(5, &after)?, "redirect survived last close")
+    })
+}
+
+pub fn redirect_user() -> CaseResult {
+    measured(|| {
+        let target = Term::vt(5)?;
+        let alias = tty0()?;
+        Child::spawn(|| {
+            // SAFETY: UID is passed by value on both architectures.
+            require(unsafe { raw::syscall1(nr::SETUID, 1000) } as i64 == 0, "setuid")?;
+            target.fails("unprivileged redirect", TIOCCONS, 0, EPERM)?;
+            alias.fails("unprivileged reset", TIOCCONS, 0, EPERM)?;
+            let set = [11u8, 5];
+            alias.fails("unprivileged setlogcons", TIOCLINUX, set.as_ptr() as u64, EPERM)
+        })?.finish(2000)
+    })
+}
+
+fn audit(label: &str) -> Verdict<String> {
+    use std::io::Write;
+    let marker = mark(label);
+    let mut file = std::fs::OpenOptions::new().write(true).open("/dev/kmsg").map_err(|e| e.to_string())?;
+    file.write_all(format!("<3>{marker}\n").as_bytes()).map_err(|e| e.to_string())?;
+    require(kmsg()?.contains(&marker), "missing kernel log copy")?;
+    Ok(marker)
+}
+
+pub fn log_console() -> CaseResult {
+    measured(|| {
+        let saved = Restore::save()?;
+        log_request(&saved.control, 11, 4)?;
+        require(log_request(&saved.control, 17, 0)? == 4, "log target is not tty4")?;
+        let marker = audit("KA-log-moved")?;
+        require(vcs_has(4, &marker)? && !vcs_has(1, &marker)?, "kernel message did not move")?;
+        Child::spawn(|| {
+            libbreenix::process::setsid().map_err(|e| e.to_string())?;
+            let term = Term::vt(4)?;
+            term.ok("hold tty4", TIOCSCTTY, 0)?;
+            let held = audit("KA-log-held")?;
+            require(!vcs_has(4, &held)?, "record on session's screen")
+        })?.finish(2500)?;
+        log_request(&saved.control, 11, 0)?;
+        switch_to(3)?;
+        let marker = audit("KA-log-active")?;
+        require(vcs_has(3, &marker)? && !vcs_has(4, &marker)?, "kernel log did not follow foreground")
+    })
+}
+
+pub fn spare_lifetime() -> CaseResult {
+    measured(|| {
+        let saved = Restore::save()?;
+        let tty = &saved.control;
+        let _login = (1..=6).map(Term::vt).collect::<Verdict<Vec<_>>>()?;
+        let query = |want: i32| -> Verdict {
+            let mut n = 0i32;
+            tty.ok("VT_OPENQRY", VT_OPENQRY, &mut n as *mut i32 as u64)?;
+            require(n == want, &format!("VT_OPENQRY {n}, expected {want}"))
+        };
+        query(7)?;
+        let a = Term::vt(7)?;
+        query(8)?;
+        let b = Term::vt(8)?;
+        query(-1)?;
+        for (n, term) in [(7, a), (8, b)] {
+            require(!vcs_has(n, "login:")?, "spare has a login prompt")?;
+            tty.fails("open spare", VT_DISALLOCATE, n as u64, EBUSY)?;
+            switch_to(n)?;
+            drop(term);
+            tty.fails("foreground spare", VT_DISALLOCATE, n as u64, EBUSY)?;
+            switch_to(saved.foreground)?;
+            tty.ok("free spare", VT_DISALLOCATE, n as u64)?;
+            tty.fails("unallocated spare", VT_ACTIVATE, n as u64, ENXIO)?;
+        }
+        query(7)
+    })
+}

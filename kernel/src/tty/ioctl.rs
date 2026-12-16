@@ -378,8 +378,8 @@ fn pty_termios_ioctl(
                     let attrs = pair.termios_snapshot();
                     let c = attrs.c_cc[if arg == 2 { super::termios::VSTOP } else { super::termios::VSTART }];
                     if c != 0 {
-                        // Linux tty_send_xchar returns success even when its
-                        // driver cannot enqueue this priority byte.
+                        // TCXONC requests STOP or START (ioctl_tty(2), termios(3)).
+                        // The bounded priority queue is best effort on Breenix.
                         if side == Side::Master { pair.send_flow_char_to_slave(c); }
                         else { pair.send_flow_char_to_master(c); }
                     }

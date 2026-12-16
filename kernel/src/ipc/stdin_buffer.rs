@@ -4,6 +4,8 @@ use super::STDIN_BUF_SIZE;
 pub(super) struct StdinBuffer {
     /// Circular buffer storage
     buffer: [u8; STDIN_BUF_SIZE],
+    // A bit on the last byte, including a nonempty VEOF record (termios(3)).
+    ends: [u64; STDIN_BUF_SIZE / 64],
     /// Read position
     read_pos: usize,
     /// Write position
@@ -25,6 +27,7 @@ impl StdinBuffer {
     pub(super) const fn new() -> Self {
         StdinBuffer {
             buffer: [0; STDIN_BUF_SIZE],
+            ends: [0; STDIN_BUF_SIZE / 64],
             read_pos: 0,
             write_pos: 0,
             len: 0,
@@ -44,6 +47,7 @@ impl StdinBuffer {
             return false;
         }
 
+        self.ends[self.write_pos / 64] &= !(1 << (self.write_pos % 64));
         self.buffer[self.write_pos] = byte;
         self.write_pos = (self.write_pos + 1) % STDIN_BUF_SIZE;
         self.len += 1;
@@ -68,6 +72,11 @@ impl StdinBuffer {
         (STDIN_BUF_SIZE - 1).saturating_sub(self.len + self.eof_len)
     }
 
+    pub(super) fn end_record(&mut self) {
+        let last = (self.write_pos + STDIN_BUF_SIZE - 1) % STDIN_BUF_SIZE;
+        self.ends[last / 64] |= 1 << (last % 64);
+    }
+
     /// Read bytes from the buffer into the provided slice
     /// Returns the number of bytes actually read
     pub(super) fn read_bytes(&mut self, buf: &mut [u8]) -> usize {
@@ -83,10 +92,12 @@ impl StdinBuffer {
         let mut read = 0;
 
         while read < to_read && !self.eof_ready() {
+            let end = self.ends[self.read_pos / 64] & (1 << (self.read_pos % 64)) != 0;
             buf[read] = self.buffer[self.read_pos];
             self.read_pos = (self.read_pos + 1) % STDIN_BUF_SIZE;
             read += 1;
             self.consumed = self.consumed.wrapping_add(1);
+            if end { break; }
         }
 
         self.len -= read;

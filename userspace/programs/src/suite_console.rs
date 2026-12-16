@@ -52,7 +52,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("cursor-report", "CSI 6n answers the cursor position on the terminal's input", emulation_cursor_report),
     ]),
     category("vt-devices", "Terminal devices", &[
-        case("six-terminals", "tty1 to tty6 exist with their device numbers and open independently", vt_devices_six_terminals),
+        case("eight-terminals", "tty1 to tty8 exist with their device numbers and open independently", vt_devices_eight_terminals),
         case("tty1-is-console", "/dev/console and /dev/tty1 are the same terminal", vt_devices_tty1_is_console),
         case("tty0-is-foreground", "/dev/tty0 reaches the foreground terminal", vt_devices_tty0_is_foreground),
         case("dev-tty-is-ctty", "/dev/tty opens the caller's controlling terminal when it is a VT", vt_devices_dev_tty_is_ctty),
@@ -67,9 +67,18 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("background-read-waits", "A read on a terminal in the background waits and takes keyboard input once it is in the foreground", vt_devices_background_read_waits),
         case("switch-sends-no-signal", "A switch sends no signal and leaves each foreground process group unchanged", vt_devices_switch_sends_no_signal),
     ]),
+    category("text", "Text terminal I/O", &[
+        case("raw-min", "A text terminal waits for MIN bytes without a newline", text_raw),
+        case("vtime", "tty1 times out with and without an initial byte", text_vtime),
+        case("paste", "A pasted canonical line stays separate from the next one", text_paste),
+        case("redirect-root", "Root redirects the console aliases until reset or last close", redirect_root),
+        case("redirect-user", "An inherited terminal gives a user no redirect authority", redirect_user),
+        case("log-console", "Kernel records follow the selected screen and respect its session", log_console),
+        case("spares", "Open, switch, release and query spare terminals", spare_lifetime),
+    ]),
     category("vt-switch", "Switching & display ownership", &[
         case("activate", "VT_ACTIVATE switches the foreground terminal", vt_switch_activate),
-        case("activate-enxio", "VT_ACTIVATE outside 1 to 6 fails with ENXIO", vt_switch_activate_enxio),
+        case("activate-enxio", "VT_ACTIVATE on an absent terminal fails with ENXIO", vt_switch_activate_enxio),
         case("waitactive", "VT_WAITACTIVE returns once the terminal is in the foreground", vt_switch_waitactive),
         case("waitactive-after-draw", "VT_WAITACTIVE returns only after the new screen is on the display", vt_switch_waitactive_after_draw),
         case("waitactive-eintr", "A signal interrupts VT_WAITACTIVE with EINTR", vt_switch_waitactive_eintr),
@@ -101,7 +110,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
     category("chvt", "chvt", &[
         case("chvt-switches", "chvt N switches to terminal N and exits 0", chvt_chvt_switches),
         case("chvt-waits", "chvt returns only once the terminal is in the foreground", chvt_chvt_waits),
-        case("chvt-bad-number", "chvt with a number outside 1 to 6 exits 1 with the error", chvt_chvt_bad_number),
+        case("chvt-bad-number", "chvt with an absent terminal number exits 1 with the error", chvt_chvt_bad_number),
     ]),
     category("getty", "A login on each terminal", &[
         case("prompt-each-vt", "Each of tty1 to tty6 shows the login prompt, read back from its own screen", getty_prompt_each_vt),
@@ -127,7 +136,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
     ]),
 ]).defer_display().with_finalizer(final_upload);
 
-/// `VT_GETSTATE`, from the published `linux/vt.h`: writes a 6-byte `struct vt_stat`.
+/// `VT_GETSTATE`, ioctl_console(2): writes a 6-byte `struct vt_stat`.
 const VT_GETSTATE: u64 = 0x5603;
 /// `O_NOCTTY`, the same on x86-64 and ARM64, so opening a terminal does not make it the case's controlling terminal.
 const O_NOCTTY: u32 = 0o400;
@@ -968,7 +977,7 @@ fn chvt_chvt_switches() -> CaseResult {
 fn chvt_chvt_bad_number() -> CaseResult {
     measured(|| {
         let before = foreground()?;
-        for number in ["0", "7", "18446744073709551615", "abc"] {
+        for number in ["0", "7", "8", "9", "18446744073709551615", "abc"] {
             let mut child = VtChild::spawn("/usr/bin/chvt", &["chvt", number])?;
             require(child.wait()? == 256, "invalid chvt did not exit 1")?;
             require(foreground()? == before, "invalid chvt changed the foreground")?;
@@ -1357,7 +1366,7 @@ fn prepare() -> Result<(), String> {
     }
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
-    if selected.is_none_or(|case| case == "getty" || case.starts_with("getty/")) {
+    if selected.is_none_or(|case| matches!(case, "getty" | "text-acceptance") || case.starts_with("getty/")) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }
     Ok(())
@@ -1370,5 +1379,16 @@ fn final_upload() {
 
 fn main() {
     SUITE.setup(prepare);
-    SUITE.run()
+    // metal-run accepts one selector. Keep separate case processes and
+    // deadlines, including the original console, serial and login witnesses.
+    SUITE.run_with_selection("text-acceptance", &[
+        "vt-devices/eight-terminals", "vt-devices/tty1-is-console",
+        "vt-devices/tty0-is-foreground", "emulation/cursor-report",
+        "text/raw-min", "text/vtime", "text/paste", "text/redirect-root",
+        "text/redirect-user", "text/log-console", "text/spares",
+        "vt-switch/openqry", "vt-switch/activate-enxio",
+        "getty/prompt-each-vt", "getty/login-on-vt", "getty/root-login-on-vt",
+        "getty/held-screen-only-prompt", "keys/foreground-owns-input",
+        "keys/report-joins-typed-line",
+    ])
 }
