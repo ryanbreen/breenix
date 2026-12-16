@@ -64,3 +64,7 @@ class Commands(unittest.TestCase):
 
     def test_string_length(self):
         self.assertEqual(self.invoke("od -S 3", b"ab\0hello\0"), b"0000003 hello\n")
+
+    def test_hex_pairs(self):
+        self.assertEqual(self.invoke("xxd -r -p", b"0x61, 0x62"), b"ab")
+        self.assertEqual(self.invoke("xxd -r", b"00000000: 61 6 2 63\n"), b"ac")

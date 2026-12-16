@@ -76,6 +76,8 @@ fn decode_hex(data: &[u8], max: usize) -> Vec<u8> {
             } else {
                 high = Some(x)
             }
+        } else {
+            high = None;
         }
     }
     bytes
@@ -92,12 +94,15 @@ impl Config {
         if self.plain {
             let mut high = None;
             for b in reader.bytes() {
-                if let Some(x) = (b? as char).to_digit(16) {
+                let b = b?;
+                if let Some(x) = (b as char).to_digit(16) {
                     if let Some(a) = high.take() {
                         out.write_all(&[(a * 16 + x) as u8])?
                     } else {
                         high = Some(x)
                     }
+                } else if !b.is_ascii_whitespace() {
+                    high = None;
                 }
             }
             return Ok(());
