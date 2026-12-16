@@ -30,7 +30,7 @@ fn run() -> io::Result<bool> {
                 break;
             }
             b"--help" | b"-h" => {
-                println!("Usage: pidof [-scqtwx] [-o PID,...] [-S SEP] NAME...\n-s one result per name  -c same root  -q status only  -t threads\n-w include empty command lines  -x include interpreted scripts\n-o omit IDs or %PPID  -S choose a separator (empty for NUL)");
+                println!("Usage: pidof [-scqtwx] [-o PID,...] [-S SEP] NAME...\n-s one result per name  -c same root  -q status only  -t threads\n-w include empty command lines  -x include interpreted scripts\n-o omit IDs or %PPID  -S or -d choose a separator (empty for NUL)");
                 return Ok(true);
             }
             b"--version" | b"-V" => {
@@ -64,10 +64,16 @@ fn run() -> io::Result<bool> {
                             omit.insert(if id == b"%PPID" {
                                 proc.stat(me)?.ppid
                             } else {
-                                std::str::from_utf8(id)
-                                    .ok()
-                                    .and_then(|s| s.parse().ok())
-                                    .ok_or_else(|| io::Error::other("invalid omit pid"))?
+                                let Some(pid) =
+                                    std::str::from_utf8(id).ok().and_then(|s| s.parse().ok())
+                                else {
+                                    io::stderr().lock().write_all(
+                                        &[b"pidof: invalid omit pid: " as &[u8], id, b"\n"]
+                                            .concat(),
+                                    )?;
+                                    return Ok(false);
+                                };
+                                pid
                             });
                         }
                     } else {
@@ -82,9 +88,8 @@ fn run() -> io::Result<bool> {
     if names.is_empty() {
         return Ok(false);
     }
-    let root = |pid| fs::metadata(proc.process(pid).join("root")).map(|m| (m.dev(), m.ino()));
     let own = if check_root && bu_sys::user_ids().1 == 0 {
-        Some(root(me).map_err(|_| io::Error::other("-c requires /proc/PID/root"))?)
+        Some(process_root(&proc, me)?)
     } else {
         None
     };
@@ -94,7 +99,7 @@ fn run() -> io::Result<bool> {
         .into_iter()
         .rev()
     {
-        if own.is_some() && root(stat.pid).ok() != own {
+        if own.is_some() && process_root(&proc, stat.pid).ok() != own {
             continue;
         }
         let argv = proc.cmdline(stat.pid).unwrap_or_default();
@@ -162,4 +167,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+// pidof(1) ignores -c for non-root. Never silently widen a privileged
+// search if proc_pid_root(5) is unavailable.
+fn process_root(proc: &Proc, pid: u32) -> io::Result<(u64, u64)> {
+    fs::metadata(proc.process(pid).join("root"))
+        .map(|m| (m.dev(), m.ino()))
+        .map_err(|e| io::Error::other(format!("-c requires /proc/PID/root for pid {pid}: {e}")))
+}
+
+#[test]
+fn missing_process_root() {
+    let proc = Proc::new("suite");
+    let err = process_root(&proc, 1).unwrap_err().to_string();
+    assert!(err.contains("-c") && err.contains("/proc/PID/root") && err.contains("pid 1"));
 }

@@ -1,0 +1,2 @@
+hwclock: RTC uses UTC
+hwclock: would set RTC to 2025-01-02 03:04:05

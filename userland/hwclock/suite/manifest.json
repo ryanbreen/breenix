@@ -40,6 +40,169 @@
         "--test"
       ],
       "source": "manual"
+    },
+    {
+      "id": "predict",
+      "argv": [
+        "--predict",
+        "--date=2025-01-02 03:04:05",
+        "--adjfile=adj",
+        "--utc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-scale",
+      "argv": [
+        "--noadjfile"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-date",
+      "argv": [
+        "--predict"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "scales",
+      "argv": [
+        "-ul"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "drift",
+      "argv": [
+        "--update-drift",
+        "--show"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "param-get",
+      "argv": [
+        "--param-get",
+        "0"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "param-set",
+      "argv": [
+        "--param-set",
+        "0=1"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "param-index",
+      "argv": [
+        "--param-index",
+        "0"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vl-read",
+      "argv": [
+        "--vl-read"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "vl-clear",
+      "argv": [
+        "--vl-clear"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "systz",
+      "argv": [
+        "--systz"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "directisa",
+      "argv": [
+        "--directisa"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "getepoch",
+      "argv": [
+        "--getepoch"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "setepoch",
+      "argv": [
+        "--setepoch"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "epoch",
+      "argv": [
+        "--epoch",
+        "1952"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "local-get",
+      "argv": [
+        "--get",
+        "-l",
+        "--noadjfile"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TIME": "1",
+        "TZ": "UTC0"
+      }
+    },
+    {
+      "id": "dry-set",
+      "argv": [
+        "--set",
+        "--date=2025-01-02 03:04:05",
+        "--delay=0",
+        "-u",
+        "--test",
+        "--update-drift",
+        "--adjfile=adj",
+        "-v"
+      ],
+      "source": "manual",
+      "env": {
+        "TZ": "UTC0"
+      }
+    },
+    {
+      "id": "adjust",
+      "argv": [
+        "--adjust",
+        "--adjfile=adj",
+        "-D",
+        "--test"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "prediction-drift",
+      "source": "gnu",
+      "fixture": "drift",
+      "argv": [
+        "--predict",
+        "--date=2025-01-02 00:00:00",
+        "--adjfile=adj"
+      ]
     }
   ]
 }

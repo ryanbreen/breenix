@@ -44,6 +44,42 @@
         "BTEST_PROCESS": "alive",
         "BTEST_TIME": "1"
       }
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "0x0",
+        "true"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "stride",
+      "argv": [
+        "--cpu-list",
+        "0-3:0",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "0x0,00000001",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "plus",
+      "argv": [
+        "+1",
+        "true"
+      ],
+      "source": "gnu"
     }
   ]
 }
