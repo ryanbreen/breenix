@@ -894,6 +894,19 @@ fn reopen_held(
             crate::ipc::fd::add_reference(&entry.kind);
             Ok(entry.with_inode(fd.namespace_node.map(|node| (node, fd.mount_flags))))
         }
+        FdKind::ProcfsFile { source, inode, mode, owner, .. } => {
+            if flags & (3 | O_TRUNC) != O_RDONLY {
+                return Err(30);
+            }
+            check_open_access(crate::fs::attrs::InodeAttrs::new(*mode, owner.0, owner.1), flags, cred)?;
+            // Render again under the opener's credentials. Never hand out
+            // the prior reader's snapshot of a restricted report.
+            let content = crate::fs::procfs::open_entry(*source)
+                .map_err(|errno| errno.unsigned_abs() as u64)?;
+            FileDescriptor::try_opened(FdKind::ProcfsFile {
+                source: *source, inode: *inode, mode: *mode, owner: *owner, content, position: 0,
+            }, flags)
+        }
         _ => Err(6), // ENXIO, including sockets
     }
 }
@@ -2441,6 +2454,7 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
     };
 
     let fd_kind = FdKind::ProcfsFile {
+        source: entry.entry_type,
         inode: entry.entry_type.inode(),
         mode: match attrs {
             Some(attrs) => attrs.permissions(),

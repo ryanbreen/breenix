@@ -179,6 +179,7 @@ pub enum FdKind {
     /// the frames and kmem reports hold a boot-reserved slot until the last
     /// descriptor on it is closed, `procfs::report`)
     ProcfsFile {
+        source: crate::fs::procfs::ProcEntryType,
         inode: u64,
         mode: u32,
         content: crate::fs::procfs::Content,
@@ -251,7 +252,8 @@ impl FdKind {
             Self::FifoReadWrite(_, buffer, entry) => {
                 Self::FifoReadWrite(path, buffer.clone(), entry.clone())
             }
-            Self::ProcfsFile { inode, mode, content, position, owner } => Self::ProcfsFile {
+            Self::ProcfsFile { source, inode, mode, content, position, owner } => Self::ProcfsFile {
+                source: *source,
                 inode: *inode,
                 mode: *mode,
                 content: content.clone(),

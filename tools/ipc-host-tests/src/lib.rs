@@ -97,6 +97,8 @@ pub mod procfs_report;
 pub mod fs {
     pub mod procfs {
         pub use crate::procfs_report::Content;
+        #[derive(Clone, Copy, Debug)]
+        pub enum ProcEntryType {}
     }
     pub use crate::attrs;
     pub use crate::fs_errno as errno;

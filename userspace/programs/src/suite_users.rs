@@ -1412,6 +1412,10 @@ fn proc_fd_other() -> CaseResult {
     ok("narrow to read", try_open(&link, O_RDONLY))?;
     ok("narrow to write", try_open(&link, O_WRONLY))?;
     close(null);
+    let report = ok("open meminfo", open("/proc/meminfo", O_RDONLY, 0))?;
+    let bytes = std::fs::read(format!("/proc/self/fd/{report}")).map_err(|e| e.to_string())?;
+    check(bytes.starts_with(b"MemTotal:"), "reopened meminfo")?;
+    close(report);
     // proc_pid_fd(5). A replacement at the same name must not be opened.
     let dir = Dir::new("proc-fd", 0o700, 0, 0)?;
     let path = dir.file("held", 0, 0, 0o600, b"original")?;
