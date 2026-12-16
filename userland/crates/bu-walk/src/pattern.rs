@@ -39,6 +39,33 @@ fn consume(pattern: &str, c: char) -> Option<&str> {
                 return (hit != negate).then_some(chars.as_str());
             }
             first = false;
+            if lo == '[' {
+                if let Some((name, rest)) = chars
+                    .as_str()
+                    .strip_prefix(':')
+                    .and_then(|s| s.split_once(":]"))
+                {
+                    use bu_locale::Class::*;
+                    let class = match name {
+                        "alnum" => Alnum,
+                        "alpha" => Alpha,
+                        "blank" => Blank,
+                        "cntrl" => Cntrl,
+                        "digit" => Digit,
+                        "graph" => Graph,
+                        "lower" => Lower,
+                        "print" => Print,
+                        "punct" => Punct,
+                        "space" => Space,
+                        "upper" => Upper,
+                        "xdigit" => Xdigit,
+                        _ => return None,
+                    };
+                    hit |= class.matches(c);
+                    chars = rest.chars();
+                    continue;
+                }
+            }
             if lo == '\\' {
                 lo = chars.next()?;
             }
