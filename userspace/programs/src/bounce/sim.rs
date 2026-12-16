@@ -100,6 +100,10 @@ impl Sphere {
 
         // Round the divisor up so truncating both components stays inside the cap.
         let speed = (speed_sq - 1).isqrt() as i128 + 1;
+        // A collision or the speed control can already have taken us past the cap.
+        if speed >= MAX_IMPEL_SPEED {
+            return;
+        }
         if speed * 3 > MAX_IMPEL_SPEED * 2 {
             self.vx = (i128::from(self.vx) * MAX_IMPEL_SPEED / speed) as i64;
             self.vy = (i128::from(self.vy) * MAX_IMPEL_SPEED / speed) as i64;

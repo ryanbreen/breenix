@@ -52,6 +52,23 @@ fn empty_clicks_cap_each_sphere_at_the_fastest_launch_at_400_percent() {
 }
 
 #[test]
+fn clicks_leave_balls_already_above_the_boost_cap_unchanged() {
+    let mut sim = Simulation::new(400, 300);
+    for _ in 0..5 {
+        assert!(!sim.click(8, 8));
+    }
+    for _ in 0..10 {
+        sim.change_speed(true);
+    }
+    assert_eq!(sim.speed_pct(), 400);
+    let before = sim.spheres.clone();
+    assert!(!sim.click(8, 8));
+    for (ball, prior) in sim.spheres.iter().zip(&before) {
+        assert_eq!((ball.vx, ball.vy), (prior.vx, prior.vy));
+    }
+}
+
+#[test]
 fn empty_clicks_keep_squared_speeds_representable_in_i64() {
     let mut sim = Simulation::new(400, 300);
     for _ in 0..30 {
