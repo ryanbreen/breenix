@@ -1,15 +1,15 @@
 //! Suite adapter only. The manifest supplies grep -o records or a single
 //! sed substitution whose replacement contains literals and numbered groups.
-use bu_regex::{Options, Regex};
+use bu_regex::{Error, Options, Regex};
 use std::io::{self, Read};
 
 fn spec() {
     let ere = |p| Regex::new(p, Options::default()).unwrap();
-    // POSIX.1-2024 XBD 9.1 and 9.4.6.
-    assert_eq!(ere(".*?c").find("abc abc").unwrap(), Some(0..3));
+    // GNU stacked quantifiers and POSIX subexpression priority.
+    assert_eq!(ere(".*?c").find("abc abc").unwrap(), Some(0..7));
     assert_eq!(
         ere("(.*?).*").captures("abcdef").unwrap().unwrap()[1],
-        Some(0..0)
+        Some(0..6)
     );
     assert_eq!(
         ere("(wee|week)(knights|nights)")
@@ -96,10 +96,46 @@ fn pathological() {
     );
 }
 
+fn long_records(case: &str) {
+    let check = |pattern, text: String, expected| {
+        let re = Regex::new(pattern, Options::default()).unwrap();
+        let result = re.find(&text);
+        assert_eq!(result, Ok(expected));
+    };
+    match case {
+        "statements" => {
+            for size in [4002, 8004, 16008] {
+                let mut line = String::new();
+                for i in 0..size / 14 {
+                    line.push_str(&format!("var x=y({i:04});"));
+                }
+                line.push_str(&" ".repeat(size - line.len()));
+                check(r"(.+);\1;", line, None);
+            }
+            check(r"(.+);\1;", "x;ab;ab;".into(), Some(2..8));
+        }
+        "tail" => check(
+            r"(.)\1.*",
+            format!("aa{}", "xy".repeat(150_000)),
+            Some(0..300_002),
+        ),
+        "single" => {
+            check(r"(a*)\1c", "a".repeat(4000), None);
+            let re = Regex::new(r"(a*)\1c", Options::default()).unwrap();
+            let text = format!("c{}", "a".repeat(2000));
+            assert_eq!(re.find(&text), Ok(Some(0..1)));
+            assert_eq!(re.find_at(&text, 1), Ok(None));
+        }
+        "double" => check(r"(a*)(a*)\1c", "a".repeat(2000), None),
+        _ => unreachable!(),
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let flags = &args[0];
     match flags.as_str() {
+        "statements" | "tail" | "single" | "double" => return long_records(flags),
         "spec" => return spec(),
         "pathological" => return pathological(),
         _ => {}
@@ -109,7 +145,28 @@ fn main() {
     if args[1] == "-n" {
         let mut fields = args[2].split('/');
         assert_eq!(fields.next(), Some("s"));
-        let re = Regex::new(fields.next().unwrap(), Options::default()).unwrap();
+        let re = match Regex::new(
+            fields.next().unwrap(),
+            Options {
+                sed: true,
+                ..Options::default()
+            },
+        ) {
+            Ok(re) => re,
+            Err(err @ (Error::Bounds | Error::Brace)) => {
+                let message = if err == Error::Brace {
+                    r"Unmatched \{"
+                } else {
+                    r"Invalid content of \{\}"
+                };
+                eprintln!(
+                    "bu-regex: -e expression #1, char {}: {message}",
+                    args[2].chars().count()
+                );
+                std::process::exit(1);
+            }
+            Err(e) => panic!("{e}"),
+        };
         let replacement = fields.next().unwrap();
         assert_eq!(fields.next(), Some("p"));
         for line in text.split_terminator('\n') {
@@ -138,7 +195,7 @@ fn main() {
         Options {
             extended: flags.contains('E'),
             icase: flags.contains('i'),
-            newline: false,
+            ..Options::default()
         },
     )
     .unwrap();

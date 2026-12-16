@@ -115,6 +115,7 @@ struct Parser<'a> {
     pattern: &'a str,
     i: usize,
     ere: bool,
+    sed: bool,
     prog: Prog,
     /// Groups opened so far, and which of them are closed (for back-references).
     groups: u32,
@@ -238,7 +239,7 @@ impl Parser<'_> {
             } else if self.ere && c == Some(b'?') {
                 self.i += 1;
                 (0, Some(1))
-            } else if self.ere && c == Some(b'{') && self.ere_interval() {
+            } else if self.ere && c == Some(b'{') && (self.sed || self.ere_interval()) {
                 self.i += 1;
                 self.interval()?
             } else if !self.ere && c == Some(b'\\') && self.peek2() == Some(b'{') {
@@ -257,7 +258,9 @@ impl Parser<'_> {
                 return Err(Error::Repetition);
             }
             self.repeat(start, min, max)?;
-            if self.ere && self.peek() == Some(b'?') {
+            // GNU parses *?, +? and ?? as stacked quantifiers. Keep
+            // the existing minimal policy for interval suffixes.
+            if self.ere && c == Some(b'{') && self.peek() == Some(b'?') {
                 self.i += 1;
                 let tag = 2 * self.prog.minimal;
                 self.prog.minimal += 1;
@@ -432,6 +435,7 @@ impl Parser<'_> {
                 self.literal(b'*')?;
                 Ok(true)
             }
+            b'{' if self.ere && self.sed => Err(Error::Repetition),
             b'+' | b'?' | b'{' if self.ere && first => {
                 self.literal(c)?;
                 Ok(true)
@@ -594,6 +598,7 @@ pub(crate) fn compile(pattern: &str, options: Options) -> Result<Prog> {
         pattern,
         i: 0,
         ere: options.extended,
+        sed: options.sed,
         prog: Prog {
             insts: Vec::new(),
             brackets: Vec::new(),

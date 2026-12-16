@@ -10,3 +10,8 @@ absent	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab4
 subgroups	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
 paired	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
 alternatives	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+grep-quantifiers	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+grep-interval	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+sed-quantifiers	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+sed-interval	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+sed-unclosed	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9

@@ -117,6 +117,81 @@
       ],
       "source": "manual",
       "timeout_ms": 2000
+    },
+    {
+      "id": "statements",
+      "argv": [
+        "statements"
+      ],
+      "source": "manual",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "tail",
+      "argv": [
+        "tail"
+      ],
+      "source": "manual",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "single",
+      "argv": [
+        "single"
+      ],
+      "source": "manual",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "double",
+      "argv": [
+        "double"
+      ],
+      "source": "manual",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "grep-quantifiers",
+      "argv": [
+        "-Eo",
+        "(a+?|c.*?d|ee??)"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "grep-interval",
+      "argv": [
+        "-Eo",
+        "a{1,x}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sed-quantifiers",
+      "argv": [
+        "-E",
+        "-n",
+        "s/(a+?|c.*?d|ee??)/X/p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sed-interval",
+      "argv": [
+        "-E",
+        "-n",
+        "s/a{1,x}/X/p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sed-unclosed",
+      "argv": [
+        "-E",
+        "-n",
+        "s/a{1/X/p"
+      ],
+      "source": "gnu"
     }
   ]
 }
