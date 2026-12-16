@@ -1,9 +1,29 @@
 //! proc_pid_maps(5), proc_pid_smaps(5), proc_pid_statm(5).
 use super::text::Text;
-use crate::ipc::fd::OpenName;
+use crate::fs::vfs::held_names::HeldName;
 use crate::memory::address_space::{AddressSpace, Mapping};
-use alloc::{string::String, sync::Arc, vec::Vec};
-use core::fmt::Write;
+use alloc::{sync::Arc, vec::Vec};
+use core::fmt::{self, Write};
+
+/// proc_pid_maps(5): a newline in a pathname shows as \012.
+struct Name<'a>(&'a [u8]);
+
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, line) in self.0.split(|byte| *byte == b'\n').enumerate() {
+            if i != 0 {
+                f.write_str("\\012")?;
+            }
+            for chunk in line.utf8_chunks() {
+                f.write_str(chunk.valid())?;
+                if !chunk.invalid().is_empty() {
+                    f.write_char(char::REPLACEMENT_CHARACTER)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 struct Row<'a> {
@@ -13,7 +33,7 @@ struct Row<'a> {
     shared: bool,
     offset: u64,
     label: &'a [u8],
-    file: Option<Arc<OpenName>>,
+    file: Option<Arc<HeldName>>,
     rss: u64,
     pss: u64,
     clean: [u64; 2],
@@ -152,47 +172,16 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
         if r.start >= r.end {
             continue;
         }
-        let (mount, ino, path) = if let Some(f) = &r.file {
-            // A removed ancestor or a changed root can hide the name
-            // without invalidating the mapping or its accounting.
-            let path = match f.path() {
-                Err(2) => Vec::new(),
-                other => other?,
-            };
-            (f.mount, f.ino, path)
-        } else {
-            (0, 0, r.label.to_vec())
-        };
-        let mut vm = String::new();
-        let mut perms = String::new();
-        for (bit, c, flag) in [(1, 'r', " rd"), (2, 'w', " wr"), (4, 'x', " ex")] {
-            if r.prot & bit != 0 {
-                perms.push(c);
-                vm.push_str(flag);
-            } else {
-                perms.push('-');
-            }
-        }
-        perms.push(if r.shared { 's' } else { 'p' });
-        if r.shared {
-            vm.push_str(" sh");
-        }
-        if r.locked != 0 {
-            vm.push_str(" lo");
-        }
-        if r.label == b"[stack]" {
-            vm.push_str(" gd");
-        }
+        let shown = r.file.as_ref().map(|f| f.shown()).transpose()?;
+        let (mount, ino) = r.file.as_ref().map_or((0, 0), |f| (f.mount, f.ino));
+        let path = Name(shown.as_deref().unwrap_or(r.label));
+        let set = |bit, c| if r.prot & bit != 0 { c } else { '-' };
+        let (read, write, exec) = (set(1, 'r'), set(2, 'w'), set(4, 'x'));
+        let shared = if r.shared { 's' } else { 'p' };
         writeln!(
             out,
-            "{:08x}-{:08x} {} {:08x} 00:{:02x} {} {}",
-            r.start,
-            r.end,
-            perms,
-            r.offset,
-            mount,
-            ino,
-            String::from_utf8_lossy(&path).replace('\n', "\\012")
+            "{:08x}-{:08x} {read}{write}{exec}{shared} {:08x} 00:{mount:02x} {ino} {path}",
+            r.start, r.end, r.offset,
         )
         .map_err(|_| 12u64)?;
         if detail {
@@ -218,7 +207,18 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
             ] {
                 writeln!(out, "{key}: {n:>8} kB").map_err(|_| 12u64)?;
             }
-            writeln!(out, "VmFlags:{vm}").map_err(|_| 12u64)?;
+            out.write_str("VmFlags:").map_err(|_| 12u64)?;
+            for (on, flag) in [
+                (r.prot & 1 != 0, " rd"),
+                (r.prot & 2 != 0, " wr"),
+                (r.prot & 4 != 0, " ex"),
+                (r.shared, " sh"),
+                (r.locked != 0, " lo"),
+                (r.label == b"[stack]", " gd"),
+            ] {
+                out.write_str(if on { flag } else { "" }).map_err(|_| 12u64)?;
+            }
+            out.write_str("\n").map_err(|_| 12u64)?;
         }
     }
     Ok(out.finish().into_bytes())

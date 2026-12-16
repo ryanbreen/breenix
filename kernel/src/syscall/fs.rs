@@ -6,8 +6,10 @@ mod statx;
 mod virtual_node;
 
 use alloc::string::String;
+use super::held_open::{self, PathOnly};
 use super::open_directory::{self, check_open_access, DirectoryOpen};
 use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
+use crate::fs::vfs::held_names::{self, HeldName};
 use super::SyscallResult;
 use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
@@ -309,29 +311,14 @@ fn sys_open_create(
 fn open_name(
     r: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>,
     ino: u64,
-) -> Result<Option<alloc::sync::Arc<crate::ipc::fd::OpenName>>, crate::fs::errno::Errno> {
-    use crate::fs::errno::Errno;
-    let Some(parent) = r.lookup_parent().or_else(|| r.entry_dir()) else {
-        return Ok(None);
-    };
-    let mut leaf = alloc::vec::Vec::new();
-    leaf.try_reserve_exact(r.final_name().len())
-        .map_err(|_| Errno(super::errno::ENOMEM))?;
-    leaf.extend_from_slice(r.final_name());
-    alloc::sync::Arc::try_new(crate::ipc::fd::OpenName {
-        parent: parent.clone(),
-        mount: r.mount().map_or(parent.mount, |m| m.0),
-        leaf,
-        ino,
-    })
-    .map(Some)
-    .map_err(|_| Errno(super::errno::ENOMEM))
+) -> Result<Option<alloc::sync::Arc<HeldName>>, crate::fs::errno::Errno> {
+    r.mount().map(|mount| HeldName::new(mount.0, ino, &r.path)).transpose()
 }
 
 /// Allocate the open description before any namespace or size mutation.
 fn prepare_open_descriptor(
     open: crate::fs::vfs::file::OpenFile,
-    name: Option<alloc::sync::Arc<crate::ipc::fd::OpenName>>,
+    name: Option<alloc::sync::Arc<HeldName>>,
     directory_mount: Option<usize>,
     flags: u32,
     mount_flags: crate::fs::attrs::MountFlags,
@@ -787,8 +774,7 @@ fn reopen_held(
     flags: u32,
     cred: &FileCredentials,
 ) -> Result<crate::ipc::fd::FileDescriptor, u64> {
-    use crate::fs::vfs::file::OpenFile;
-    use crate::ipc::fd::FileDescriptor;
+    use crate::fs::vfs::{file::OpenFile, FileSystem};
     if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
         return Err(17);
     }
@@ -813,7 +799,7 @@ fn reopen_held(
                 fd.mount_flags,
             )?;
             if flags & O_TRUNC != 0 {
-                fs.resize(&file.open.node, 0, cred.euid != 0, &|_| Ok(()))?;
+                FileSystem::resize(fs.as_ref(), &file.open.node, 0, cred.euid != 0, &|_| Ok(()))?;
             }
             Ok(entry)
         }
@@ -834,80 +820,13 @@ fn reopen_held(
                 fd.mount_flags,
             )?)
         }
-        FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => {
-            let (uid, gid) = pipe.lock().owner;
-            check_open_access(crate::fs::attrs::InodeAttrs::new(0o600, uid, gid), flags, cred)?;
-            if (flags & 3) != (fd.status_flags() & 3) {
-                return Err(13);
-            }
-            let entry = FileDescriptor::try_opened(fd.kind, flags)?;
-            crate::ipc::fd::add_reference(&entry.kind);
-            Ok(entry)
-        }
-        FdKind::Device(_)
-        | FdKind::StdIo(_)
-        | FdKind::PtyMaster(_)
-        | FdKind::PtySlave(_)
-        | FdKind::FifoRead(..)
-        | FdKind::FifoWrite(..)
-        | FdKind::FifoReadWrite(..) => {
-            if fd.terminal_revoked() {
-                return Err(13);
-            }
-            // Check the object's permissions separately from inspection. A
-            // FIFO pathname may already refer to a different inode.
-            match &fd.kind {
-                FdKind::Device(device) => {
-                    if !device.is_writable() && flags & 3 != O_RDONLY {
-                        return Err(13);
-                    }
-                    check_open_access(device.attrs(), flags, cred)?;
-                }
-                FdKind::PtySlave(pair) => {
-                    if !pair.is_unlocked() || pair.master_closed() {
-                        return Err(5);
-                    }
-                    let (uid, gid, mode) = pair.slave_owner();
-                    check_open_access(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), flags, cred)?;
-                }
-                FdKind::FifoRead(_, _, fifo)
-                | FdKind::FifoWrite(_, _, fifo)
-                | FdKind::FifoReadWrite(_, _, fifo) => {
-                    let node = crate::arch_without_interrupts(|| fifo.lock().handle.clone())
-                        .ok_or(13u64)?;
-                    check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
-                    if flags & 3 != fd.status_flags() & 3 && !matches!(fd.kind, FdKind::FifoReadWrite(..)) {
-                        return Err(13);
-                    }
-                }
-                _ => return Err(13),
-            }
-            if let Some(node) = &fd.namespace_node {
-                check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
-            }
-            let kind = match (fd.kind, flags & 3) {
-                (FdKind::FifoReadWrite(path, buffer, fifo), O_RDONLY) => FdKind::FifoRead(path, buffer, fifo),
-                (FdKind::FifoReadWrite(path, buffer, fifo), O_WRONLY) => FdKind::FifoWrite(path, buffer, fifo),
-                (kind, _) => kind,
-            };
-            let entry = FileDescriptor::try_opened(kind, flags)?.on_mount(fd.mount_flags);
-            crate::ipc::fd::add_reference(&entry.kind);
-            Ok(entry.with_inode(fd.namespace_node.map(|node| (node, fd.mount_flags))))
-        }
-        FdKind::ProcfsFile { source, inode, mode, owner, .. } => {
-            if flags & (3 | O_TRUNC) != O_RDONLY {
-                return Err(30);
-            }
-            check_open_access(crate::fs::attrs::InodeAttrs::new(*mode, owner.0, owner.1), flags, cred)?;
-            // Render under the opener's credentials so a restricted report
-            // cannot leak through the prior reader's snapshot.
-            let content = crate::fs::procfs::open_entry(*source)
-                .map_err(|errno| errno.unsigned_abs() as u64)?;
-            FileDescriptor::try_opened(FdKind::ProcfsFile {
-                source: *source, inode: *inode, mode: *mode, owner: *owner, content, position: 0,
-            }, flags)
-        }
-        _ => Err(6), // ENXIO, including sockets
+        _ => held_open::open(fd, flags, cred, &|device| {
+            let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?; // ESRCH
+            let guard = crate::process::manager();
+            let (_, process) = guard.as_ref()
+                .and_then(|manager| manager.find_process_by_thread(tid)).ok_or(3u64)?;
+            Ok(may_read_terminal(device, process))
+        }),
     }
 }
 
@@ -1086,6 +1005,7 @@ fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
     }
 
     let describe = |fd_entry: &crate::ipc::fd::FileDescriptor| -> Result<FstatKind, u64> {
+        let fd_entry = PathOnly::held(&fd_entry.kind).unwrap_or(fd_entry);
         Ok(if fd_entry.namespace_node.is_some() {
             match fd_entry.try_snapshot() {
                 Ok(entry) => FstatKind::Native(entry),
@@ -1767,6 +1687,8 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    // The inode the backend moved, unless both names were links to it.
+    let moved = core::cell::Cell::new(None);
     let result = (|| {
         let (fs, old_dir, _) = names::entry_dir(&old)?;
         let (_, new_dir, _) = names::entry_dir(&new)?;
@@ -1782,11 +1704,18 @@ fn sys_rename_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64, mod
                 if (old.trailing_slash || new.trailing_slash) && source.kind != NodeKind::Directory {
                     return Err(Errno(super::errno::ENOTDIR));
                 }
+                let same = victim.is_some_and(|v| v.ino == source.ino);
+                moved.set((!same).then_some((source.ino, source.kind == NodeKind::Directory)));
                 Ok(())
             })
     })();
     match result {
-        Ok(()) => SyscallResult::Ok(0),
+        Ok(()) => {
+            if let Some((ino, directory)) = moved.get() {
+                held_names::renamed(mount.0, ino, directory, &old.path, &new.path);
+            }
+            SyscallResult::Ok(0)
+        }
         Err(errno) => SyscallResult::Err(errno.into()),
     }
 }
@@ -2500,6 +2429,20 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
     }
 }
 
+/// Whether `process` may read terminal `device`: the rule handle_devfs_open
+/// states, shared with opens through /proc/<pid>/fd.
+fn may_read_terminal(device: crate::fs::devfs::DeviceType, process: &crate::process::Process) -> bool {
+    use crate::fs::devfs::DeviceType;
+    process.cred.euid == 0
+        || match device {
+            DeviceType::Tty0 => false,
+            DeviceType::Console | DeviceType::Vt(_) => device.terminal().is_some_and(|number| {
+                process.ctty == Some(crate::tty::ctty::TtyId::Vt(number as u8))
+            }),
+            _ => true,
+        }
+}
+
 /// * `flags` - Open flags. Every device descriptor records their access mode,
 ///   status flags and O_CLOEXEC.
 ///
@@ -2644,19 +2587,8 @@ fn handle_devfs_open(
     // Numbered terminals may expose input only to their controlling session.
     // tty0 follows the foreground dynamically, so an unprivileged reader
     // cannot retain it across a switch to another session's login prompt.
-    if flags & 3 != 1 && process.cred.euid != 0 {
-        let permitted = match device.device_type {
-            devfs::DeviceType::Tty0 => false,
-            devfs::DeviceType::Console | devfs::DeviceType::Vt(_) => {
-                device.device_type.terminal().is_some_and(|number| {
-                    process.ctty == Some(crate::tty::ctty::TtyId::Vt(number as u8))
-                })
-            }
-            _ => true,
-        };
-        if !permitted {
-            return SyscallResult::Err(13); // EACCES
-        }
+    if flags & 3 != O_WRONLY && !may_read_terminal(device.device_type, process) {
+        return SyscallResult::Err(13); // EACCES
     }
 
     // Allocate file descriptor with Device kind
@@ -4598,7 +4530,8 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
         let entry = guard
             .as_ref()
             .and_then(|m| m.find_process_by_thread(tid))
-            .and_then(|(_, p)| p.fd_table.get(fd));
+            .and_then(|(_, p)| p.fd_table.get(fd))
+            .map(|e| PathOnly::held(&e.kind).unwrap_or(e));
         match entry {
             Some(e) => match e.kind.try_snapshot() {
                 Ok(kind) => (e.namespace_node.clone(), kind, e.mount_flags),

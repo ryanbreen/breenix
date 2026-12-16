@@ -20,20 +20,6 @@ pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
     let parent = fs.open(parent)?;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     lap.lap(crate::profile::WORK_ANC_OPEN);
-    let name = child_name(&parent, node.ino)?;
-    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-    lap.lap(crate::profile::WORK_ANC_SCAN);
-    if fs.parent(node.ino)? != parent.ino {
-        return Err(Errno(ENOENT));
-    }
-    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-    lap.lap(crate::profile::WORK_ANC_RECHECK);
-    Ok((parent, name))
-}
-
-/// Find the current spelling of a held inode in this directory.
-pub fn child_name(parent: &VNode, ino: u64) -> Result<Vec<u8>, Errno> {
-    let fs = &parent.filesystem;
     let mut name = None;
     // A readdir call may end early, as getdents64 replies do (BreenFS ends
     // one at a batch boundary after a concurrent edit): resume from its
@@ -43,7 +29,7 @@ pub fn child_name(parent: &VNode, ino: u64) -> Result<Vec<u8>, Errno> {
         let mut seen = false;
         let next = fs.readdir(parent.ino, cookie, &mut |entry, _| {
             seen = true;
-            if entry.ino != ino || entry.name == b"." || entry.name == b".." {
+            if entry.ino != node.ino || entry.name == b"." || entry.name == b".." {
                 return Ok(true);
             }
             name = Some(entry.name);
@@ -54,7 +40,15 @@ pub fn child_name(parent: &VNode, ino: u64) -> Result<Vec<u8>, Errno> {
         }
         cookie = next;
     }
-    name.ok_or(Errno(ENOENT))
+    let name = name.ok_or(Errno(ENOENT))?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_SCAN);
+    if fs.parent(node.ino)? != parent.ino {
+        return Err(Errno(ENOENT));
+    }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_RECHECK);
+    Ok((parent, name))
 }
 
 #[cfg(not(test))]

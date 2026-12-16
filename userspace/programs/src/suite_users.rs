@@ -1397,7 +1397,13 @@ fn renice_other() -> CaseResult {
 // ---------------------------------------------------------------------------
 // proc-dev
 
+#[path = "proc_fd_case.rs"]
+mod proc_fd_case;
+
 fn proc_fd_other() -> CaseResult {
+    proc_fd_case::second_user()?;
+    proc_fd_case::device_access()?;
+    proc_fd_case::names()?;
     let (reader, writer) = io::pipe()?;
     let inherited = format!("/proc/self/fd/{}", reader.raw());
     let result = as_user(B, || {

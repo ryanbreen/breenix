@@ -1037,7 +1037,7 @@ fn walk_in(
                 if terminal {
                     let device = node.as_ref().map_or(parent_node.mount, |node| node.mount);
                     terminal_attrs = Some((device, inode));
-                    if mode == Mode::Entry || inode.kind == NodeKind::Regular {
+                    if mode == Mode::Entry {
                         terminal_parent = Some(parent_node);
                     }
                 }
@@ -1071,10 +1071,8 @@ fn walk_in(
             // filesystem unless the name is a filesystem root.
             let below = stack.len().checked_sub(2).map_or_else(|| namespace_root(view), |i| stack[i].node);
             let entry_dir = match (mode, last, below) {
-                (_, Last::Name, Node::Fs(dir_mount, dir))
-                    if dir_mount == mount
-                        && (matches!(mode, Mode::Rename | Mode::Entry)
-                            || inode.kind == NodeKind::Regular) =>
+                (Mode::Rename | Mode::Entry, Last::Name, Node::Fs(dir_mount, dir))
+                    if dir_mount == mount =>
                 {
                     Some(match terminal_parent.or_else(|| stack.len().checked_sub(2).and_then(|i| stack[i].pin.clone())) {
                         Some(parent) => parent,
@@ -1209,14 +1207,7 @@ fn walk_cached_prefix(
             let target = Target::Inode { mount: Mount(mount), ino: attrs.ino, file_type: attrs.kind };
             (target, node.filter(|_| !mode.uses_terminal_attrs()), Some((device, attrs)))
         }
-        Ok(None) => (
-            Target::Absent {
-                mount: Mount(mount),
-                parent: parent.ino,
-            },
-            Some(parent.clone()),
-            None,
-        ),
+        Ok(None) => (Target::Absent { mount: Mount(mount), parent: parent.ino }, Some(parent), None),
         Err(error) => return Some(Err(error.into())),
     };
     Some(copy_bytes(path).map(|path| Resolved {
@@ -1227,7 +1218,7 @@ fn walk_cached_prefix(
         virtual_absent: false,
         terminal_attrs,
         pin,
-        entry_dir: Some(parent),
+        entry_dir: None,
         held: None,
     }))
 }
@@ -1559,6 +1550,33 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
     let root = frames(&root)?;
     let stack = frames(dir)?;
     relative_path(&stack, &root)
+}
+
+/// The pathname proc_pid_fd(5) and proc_pid_cwd(5) show for a held directory.
+pub(crate) fn shown_dir(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
+    Ok(shown_path(join(&frames(dir)?)?).0)
+}
+
+/// A physical pathname as the calling process names it from its root
+/// directory, and whether it is below that root. One outside is shown whole,
+/// as a black-box run on Linux after chroot(2) shows.
+pub(crate) fn shown_path(path: Vec<u8>) -> (Vec<u8>, bool) {
+    if !ROOT_CHANGED.load(Ordering::Acquire) {
+        return (path, true);
+    }
+    let root = try_current_dirs().and_then(|(_, root)| join(&frames(&root)?));
+    let Ok(root) = root else { return (path, false) };
+    if root == b"/" {
+        return (path, true);
+    }
+    match path.strip_prefix(root.as_slice()) {
+        Some(b"") => (copy_bytes(b"/").unwrap_or(path), true),
+        Some(rest) if rest.starts_with(b"/") => match copy_bytes(rest) {
+            Ok(rest) => (rest, true),
+            Err(_) => (path, false),
+        },
+        _ => (path, false),
+    }
 }
 
 /// The physical directory stack of a working directory, retaining each ancestor.

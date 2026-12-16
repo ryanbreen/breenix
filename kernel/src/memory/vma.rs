@@ -91,7 +91,7 @@ impl MmapFlags {
 #[derive(Debug)]
 #[allow(dead_code)]
 pub struct Vma {
-    pub(crate) file_name: Option<alloc::sync::Arc<crate::ipc::fd::OpenName>>,
+    pub(crate) file_name: Option<alloc::sync::Arc<crate::fs::vfs::held_names::HeldName>>,
     pub(crate) file_offset: u64,
     /// Start address (page-aligned)
     pub start: VirtAddr,

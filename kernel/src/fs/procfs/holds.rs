@@ -1,16 +1,17 @@
 //! Per-process entries. Check the same process row that supplies the snapshot.
 //! No filesystem call or sleeping cursor lock while PROCESS_MANAGER is held.
 use super::{pid_path, text::Text, Hold};
-use crate::fs::namei::{working_dir_path_bytes, Mount, WorkingDir};
+use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::process::{privilege, process::Process, ProcessId};
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
-use core::fmt::Write;
+use crate::syscall::held_open::PathOnly;
+use alloc::{string::String, vec::Vec};
+use core::fmt::{self, Write};
 pub(crate) type HeldFd = FileDescriptor;
+
+fn rendered(args: fmt::Arguments<'_>) -> Result<Vec<u8>, u64> {
+    super::text::render(args).map(String::into_bytes).map_err(|_| 12)
+}
 
 fn inspect<T>(pid: u64, f: impl FnOnce(&Process) -> Result<T, u64>) -> Result<T, u64> {
     with_manager(pid, |_, p| f(p))
@@ -65,7 +66,7 @@ pub(crate) fn list_fds(path: &str) -> Option<Result<Vec<String>, u64>> {
             .try_reserve_exact(p.fd_table.open_fd_count())
             .map_err(|_| 12u64)?;
         for n in p.fd_table.numbers() {
-            names.push(n.to_string());
+            names.push(super::text::render(format_args!("{n}")).map_err(|_| 12u64)?);
         }
         Ok(names)
     }))
@@ -109,33 +110,33 @@ fn directory(mount: usize, dir: alloc::sync::Arc<crate::fs::vfs::VNode>) -> Work
     }
 }
 
-impl crate::ipc::fd::OpenName {
-    pub(crate) fn path(&self) -> Result<Vec<u8>, u64> {
-        let mut path = working_dir_path_bytes(&WorkingDir::Fs {
-            mount: Mount(self.mount),
-            dir: self.parent.clone(),
-        })?;
-        let fs = &self.parent.filesystem;
-        let mut deleted = false;
-        let renamed;
-        let leaf = if fs.lookup(self.parent.ino, &self.leaf).ok() == Some(self.ino) {
-            &self.leaf
-        } else if fs.getattr(self.ino)?.nlink == 0 {
-            deleted = true;
-            &self.leaf
-        } else {
-            renamed = crate::fs::vfs::names::child_name(&self.parent, self.ino)?;
-            &renamed
-        };
-        path.try_reserve(leaf.len() + 11).map_err(|_| 12u64)?;
-        if !path.ends_with(b"/") {
-            path.push(b'/');
-        }
-        path.extend_from_slice(leaf);
-        if deleted {
+impl crate::fs::vfs::held_names::HeldName {
+    /// The current pathname, with " (deleted)" once it no longer names the
+    /// file: proc_pid_fd(5), proc_pid_maps(5).
+    pub(crate) fn shown(&self) -> Result<Vec<u8>, u64> {
+        let (mut path, inside) = namei::shown_path(self.text()?);
+        if self.deleted(&path, inside) {
+            path.try_reserve_exact(10).map_err(|_| 12u64)?;
             path.extend_from_slice(b" (deleted)");
         }
         Ok(path)
+    }
+
+    fn deleted(&self, path: &[u8], inside: bool) -> bool {
+        let attrs = crate::fs::vfs::mount::filesystem(self.mount).and_then(|fs| fs.getattr(self.ino));
+        match attrs {
+            Ok(attrs) if attrs.nlink == 0 => true,
+            // Another hard link can outlive this name.
+            Ok(_) if inside => {
+                let cred = crate::fs::permissions::Credentials::kernel();
+                match namei::resolve_attrs_from(path, false, None, &cred) {
+                    Ok(found) => !matches!(found.target, namei::Target::Inode { mount, ino, .. }
+                        if mount.0 == self.mount && ino == self.ino),
+                    Err(error) => matches!(error, 2 | 20), // ENOENT, ENOTDIR
+                }
+            }
+            _ => false,
+        }
     }
 }
 
@@ -149,36 +150,46 @@ pub(super) fn target(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                 p.cwd.root_dir()
             })
         })?;
-        return working_dir_path_bytes(&dir);
+        return namei::shown_dir(&dir);
     }
     let Hold::Link(n) = h else { return Err(22) };
+    fd_target(descriptor(pid, n)?)
+}
+
+fn fd_target(fd: HeldFd) -> Result<Vec<u8>, u64> {
     use FdKind::*;
-    Ok(match descriptor(pid, n)?.kind {
-        RegularFile(f) => return f.name.as_ref().ok_or(2u64)?.path(),
+    if let Some(held) = PathOnly::held(&fd.kind) {
+        return fd_target(held.try_snapshot().map_err(|e| e as u64)?);
+    }
+    let name = match &fd.kind {
+        RegularFile(f) => return f.name.as_ref().ok_or(2u64)?.shown(),
         Directory(d) => {
             let dir = {
                 let d = d.lock();
                 directory(d.namespace_mount, d.open.node.clone())
             };
-            return working_dir_path_bytes(&dir);
+            return namei::shown_dir(&dir);
         }
-        PipeRead(p) | PipeWrite(p) => format!("pipe:[{}]", p.lock().inode()),
-        Socket(s) => format!("socket:[{}]", s.common.ino()),
-        Device(d) => format!("/dev/{}", d.name()),
-        StdIo(_) => "/dev/console".into(),
+        PipeRead(p) | PipeWrite(p) => {
+            let inode = p.lock().inode();
+            return rendered(format_args!("pipe:[{inode}]"));
+        }
+        Socket(s) => return rendered(format_args!("socket:[{}]", s.common.ino())),
+        Device(d) => return rendered(format_args!("/dev/{}", d.name())),
+        StdIo(_) => "/dev/console",
         FifoRead(path, ..)
         | FifoWrite(path, ..)
         | FifoReadWrite(path, ..)
         | ProcfsDirectory { path, .. } => path,
-        DevfsDirectory { .. } => "/dev".into(),
-        DevptsDirectory { .. } => "/dev/pts".into(),
-        PtyMaster(_) => "/dev/ptmx".into(),
-        PtySlave(_) => "/dev/tty".into(),
-        Epoll(_) => "anon_inode:[eventpoll]".into(),
-        ProcfsFile { .. } => "anon_inode:[proc]".into(),
-        Ipc(_) => "anon_inode:[ipc]".into(),
-    }
-    .into_bytes())
+        DevfsDirectory { .. } => "/dev",
+        DevptsDirectory { .. } => "/dev/pts",
+        PtyMaster(_) => "/dev/ptmx",
+        PtySlave(_) => "/dev/tty",
+        Epoll(_) => "anon_inode:[eventpoll]",
+        ProcfsFile { .. } => "anon_inode:[proc]",
+        Ipc(_) => "anon_inode:[ipc]",
+    };
+    rendered(format_args!("{name}"))
 }
 
 // proc_pid_fdinfo(5). O_CLOEXEC is a descriptor bit, not a status flag.
@@ -211,7 +222,7 @@ fn info(fd: HeldFd) -> Result<Vec<u8>, u64> {
         } => (position, 0, inode),
         _ => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
     };
-    Ok(format!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n").into_bytes())
+    rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n"))
 }
 
 pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
@@ -236,7 +247,7 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
         // proc_pid_io(5). No delayed-write cancellation accounting.
         Hold::Io => with_manager(pid, |manager, p| {
             let [r, w, sr, sw, rb, wb] = crate::task::usage::group(manager, &p.cpu).io;
-            Ok(format!("rchar: {r}\nwchar: {w}\nsyscr: {sr}\nsyscw: {sw}\nread_bytes: {rb}\nwrite_bytes: {wb}\ncancelled_write_bytes: 0\n").into_bytes())
+            rendered(format_args!("rchar: {r}\nwchar: {w}\nsyscr: {sr}\nsyscw: {sw}\nread_bytes: {rb}\nwrite_bytes: {wb}\ncancelled_write_bytes: 0\n"))
         }),
         Hold::Maps | Hold::Smaps => {
             let (space, path) = inspect(pid, |p| {
@@ -263,22 +274,21 @@ pub(super) fn read(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
                     .map(|v| v.size())
                     .sum::<u64>();
             let shared = super::maps::file_pages(&mapping, &space);
-            Ok(format!(
+            rendered(format_args!(
                 "{} {} {} {} 0 {} 0\n",
                 m.virtual_size.div_ceil(4096),
                 m.resident_pages,
                 shared,
                 m.code.div_ceil(4096),
                 data.div_ceil(4096)
-            )
-            .into_bytes())
+            ))
         }
         Hold::Comm | Hold::Limits => {
             let limits = {
                 let guard = crate::process::manager();
                 let p = guard.as_ref().and_then(|m| m.get_process(id)).ok_or(2u64)?;
                 if h == Hold::Comm {
-                    return Ok(format!("{}\n", pid_path::command_name(&p.name)).into_bytes());
+                    return rendered(format_args!("{}\n", pid_path::command_name(&p.name)));
                 }
                 p.limits.clone()
             };
@@ -315,20 +325,23 @@ fn limit_rows(limits: &crate::process::limits::Limits) -> Result<Vec<u8>, u64> {
         "Limit", "Soft Limit", "Hard Limit"
     )
     .map_err(|_| 12u64)?;
-    let value = |v| {
-        if v == crate::process::limits::INFINITY {
-            "unlimited".to_string()
-        } else {
-            u64::to_string(&v)
+    struct Value(u64);
+    impl fmt::Display for Value {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            if self.0 == crate::process::limits::INFINITY {
+                f.pad("unlimited")
+            } else {
+                fmt::Display::fmt(&self.0, f)
+            }
         }
-    };
+    }
     for (i, (name, units)) in ROWS.iter().enumerate() {
         let v = limits.get(i);
         writeln!(
             out,
             "Max {name:<21} {:<20} {:<20} {units}",
-            value(v.soft),
-            value(v.hard)
+            Value(v.soft),
+            Value(v.hard)
         )
         .map_err(|_| 12u64)?;
     }

@@ -70,7 +70,7 @@ pub mod fcntl_cmd {
 /// The open node and mount metadata are immutable. The cursor serializes
 /// implicit transfers and seeks independently of descriptor-table access.
 pub struct RegularFile {
-    pub(crate) name: Option<Arc<OpenName>>,
+    pub(crate) name: Option<Arc<crate::fs::vfs::held_names::HeldName>>,
     pub open: crate::fs::vfs::file::OpenFile,
     pub inode_num: u64,
     pub mount_id: usize,
@@ -78,15 +78,6 @@ pub struct RegularFile {
     /// The description's readahead state and its `posix_fadvise` hint
     /// (docs/plans/e3-page-cache.md 8.1), which its mmap populations use.
     pub(crate) readahead: crate::sync::SpinLock<crate::memory::readahead::Readahead>,
-}
-
-/// proc_pid_fd(5). Keep the entry identity independent of the cursor.
-#[derive(Debug)]
-pub(crate) struct OpenName {
-    pub parent: Arc<crate::fs::vfs::VNode>,
-    pub mount: usize,
-    pub leaf: Vec<u8>,
-    pub ino: u64,
 }
 
 /// Directory file descriptor (for getdents)
@@ -445,6 +436,13 @@ impl FileDescriptor {
         })
     }
 
+    /// This entry on an open file description of its own, so a path-only
+    /// handle keeps no flock, write-open count or epoll watch alive.
+    pub(crate) fn detached(mut self) -> Result<Self, u64> {
+        self.description = Arc::try_new(OpenFileDescription::new(self.status_flags())).map_err(|_| 12u64)?;
+        Ok(self)
+    }
+
     pub(crate) fn open_description(&self) -> Arc<OpenFileDescription> {
         self.description.clone()
     }
@@ -532,6 +530,16 @@ impl FileDescriptor {
     /// status flags.
     pub fn status_flags(&self) -> u32 {
         self.description.status_flags()
+    }
+
+    /// Whether read(2), or with `write` write(2), may use this entry. A path
+    /// handle allows neither, and a device or the console only what it was
+    /// opened for. The other kinds check their own direction, or have an error
+    /// of their own (EISDIR).
+    pub(crate) fn allows_io(&self, write: bool) -> bool {
+        let opened_for = if write { self.writable() } else { self.readable() };
+        self.status_flags() & super::fd_flags::O_PATH == 0
+            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_)))
     }
 
     /// Whether the open file description was opened for reading.
@@ -1361,6 +1369,16 @@ impl FdTableInner {
     /// but have no I/O endpoint, even when they hold a directory open.
     pub fn get_io(&self, fd: i32) -> Option<&FileDescriptor> {
         self.get(fd).filter(|entry| entry.status_flags() & super::fd_flags::O_PATH == 0)
+    }
+
+    /// The entry read(2) may use (`FileDescriptor::allows_io`), or EBADF.
+    pub fn get_for_read(&self, fd: i32) -> Option<&FileDescriptor> {
+        self.get(fd).filter(|entry| entry.allows_io(false))
+    }
+
+    /// The entry write(2) may use, as `get_for_read`.
+    pub fn get_for_write(&self, fd: i32) -> Option<&FileDescriptor> {
+        self.get(fd).filter(|entry| entry.allows_io(true))
     }
 
     /// A missing entry gives poll POLLNVAL and select EBADF before parking.
