@@ -409,3 +409,217 @@ fn missed_locate_keeps_view() {
     }
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+fn keys(o: &mut Options, raw: &[u8]) {
+    for &b in raw {
+        o.key(b);
+    }
+}
+
+#[test]
+fn rest_linux_arguments() {
+    let mut failures = Vec::new();
+    for (id, args) in [
+        ("dirty", &[b"-onDRT".as_slice(), b"-n0"][..]),
+        ("eq", &[b"-n=1".as_slice(), b"-oBAD"][..]),
+        (
+            "spaced",
+            &[b"--iterations".as_slice(), b"=", b"1", b"-oBAD"][..],
+        ),
+    ] {
+        let error = parse(args).err().unwrap();
+        if [b"{prog}: ".as_slice(), &error, b"\n"].concat()
+            != fs::read(format!("suite/golden/{id}.err")).unwrap()
+        {
+            failures.push(id);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn rest_sort_measurements() {
+    let p = fixture("measurements");
+    for (pid, n) in [(7, 1), (9, 2)] {
+        let dir = p.process(pid);
+        let stat = fs::read_to_string(dir.join("stat")).unwrap();
+        fs::write(
+            dir.join("stat"),
+            format!("{}{} {n}\n", stat.trim_end(), " 0".repeat(16)),
+        )
+        .unwrap();
+        fs::write(dir.join("statm"), format!("100 20 3 1 0 {n} 0\n")).unwrap();
+        fs::write(
+            dir.join("io"),
+            format!("read_bytes: {n}\nsyscr: {n}\nwrite_bytes: {n}\nsyscw: {n}\n"),
+        )
+        .unwrap();
+        let records = [
+            "rw-p 0 00:00 0 [heap]",
+            "r-xp 0 00:01 1 /app",
+            "rw-s 0 00:00 0",
+        ];
+        let mut smaps = String::new();
+        for (i, desc) in records.iter().enumerate() {
+            let anon = if i == 1 { 0 } else { n };
+            smaps.push_str(&format!(
+                "{:x}000-{:x}000 {desc}\nRss: {n} kB\nPss: {n} kB\nAnonymous: {anon} kB\n\
+                 Swap: {n} kB\nPrivate_Clean: {n} kB\nPrivate_Dirty: 0 kB\n",
+                i + 1,
+                i + 2
+            ));
+        }
+        fs::write(dir.join("smaps"), smaps).unwrap();
+    }
+    let mut failures = Vec::new();
+    for name in [
+        "CLS", "DATA", "SWAP", "USED", "RSan", "RSfd", "RSsh", "PSan", "PSfd", "PSsh", "RSS",
+        "PSS", "USS", "ioR", "ioW", "ioRop", "ioWop",
+    ] {
+        for (sign, first) in [("+", 9), ("-", 7)] {
+            let Ok(o) = parse(&[b"-o", format!("{sign}{name}").as_bytes()]) else {
+                failures.push(name);
+                continue;
+            };
+            let mut f = History::default().read(&p, &o).unwrap();
+            f.lines(&o, 120);
+            if f.first() != Some(first) {
+                failures.push(name);
+            }
+        }
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn rest_fields_move_and_filter() {
+    let p = fixture("move");
+    let mut o = options(&[]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    keys(&mut o, b"f\x1b[C\x1b[B\nq");
+    assert!(f.lines(&o, 100)[6].starts_with(b"USER"));
+    keys(&mut o, b"f");
+    let menu = o.field_menu();
+    let pos = menu
+        .iter()
+        .position(|line| line.split(u8::is_ascii_whitespace).any(|s| s == b"PPID"))
+        .unwrap()
+        - 1;
+    keys(&mut o, &b"\x1b[B".repeat(pos));
+    keys(&mut o, b"d\x1b[C\x1b[H\nqoPPID=2\n");
+    let lines = f.lines(&o, 100);
+    assert!(lines[6].trim_ascii_start().starts_with(b"PPID"));
+    assert_eq!(lines.len(), 7);
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn rest_windows_keep_independent_settings() {
+    let p = fixture("windows");
+    let mut o = options(&[]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    keys(&mut o, b"AaGJobs\nN");
+    let lines = f.interactive_lines(&mut o, 110);
+    assert!(lines.iter().any(|s| s.windows(4).any(|t| t == b"Jobs")));
+    assert!(lines.len() >= 18);
+    keys(&mut o, b"-wA");
+    assert!(f.interactive_lines(&mut o, 110)[6].starts_with(b"    PID USER"));
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn rest_palette_and_cpu() {
+    let p = fixture("palette");
+    let mut o = options(&[]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    keys(&mut o, b"zZT1\n!");
+    let lines = f.interactive_lines(&mut o, 110);
+    assert!(lines[2].windows(3).any(|s| s == b"0-1"));
+    assert!(lines.last().unwrap().starts_with(b"\x1b[31m"));
+    keys(&mut o, b"ZT4q4");
+    let lines = f.interactive_lines(&mut o, 110);
+    assert!(lines[2].windows(5).any(|s| s == b"%Cpu1"));
+    assert!(lines.last().unwrap().starts_with(b"\x1b[31m"));
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn rest_panels_follow_selection() {
+    let p = fixture("panels");
+    fs::write(p.process(7).join("environ"), b"K=\xff\0").unwrap();
+    let mut o = options(&[b"-oPID"]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    keys(&mut o, b"\x1b[B\x0e");
+    let lines = f.interactive_lines(&mut o, 100);
+    assert!(lines.last().unwrap().windows(3).any(|s| s == b"K=\xff"));
+    keys(&mut o, b"\x0eY7\n");
+    assert!(f.interactive_lines(&mut o, 100)[0].starts_with(b"Inspect"));
+    keys(&mut o, b"\n/Uid\n");
+    let inspect = f.screen(&mut o, 100, 24);
+    assert!(inspect[2].starts_with(b"Uid:"));
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn rest_write_configuration() {
+    let mut o = options(&[]);
+    let p = fixture("config");
+    let procdir = p.procfs();
+    let etc = procdir.parent().unwrap();
+    let path = Some(etc.join("toprc-personal"));
+    o.path = path.clone();
+    keys(&mut o, b"Ag3\nc1SiGMem\xff\nOPID>5\n");
+    assert!(o.key(b'W').is_some());
+    o.save().unwrap();
+    let loaded = Options::load(&[b"-c1Si"], path.clone(), etc, false).unwrap();
+    assert!(loaded.alternate && loaded.current == 2 && loaded.name == b"Mem\xff");
+    assert!(!loaded.args && !loaded.cores && !loaded.active && !loaded.cumulative);
+    assert_eq!(loaded.predicates[0].raw(), b"PID>5");
+    fs::write(etc.join("toprc"), b"s\n1.2\n").unwrap();
+    let clean = Options::load(&[b"-A"], path, etc, false).unwrap();
+    assert!(clean.secure && !clean.alternate && clean.delay.as_millis() == 1200);
+    fs::remove_dir_all(etc).unwrap();
+}
+
+#[test]
+fn rest_physical_and_mixed_cores() {
+    let p = fixture("topology");
+    fs::write(p.procfs().join("cpuinfo"),b"processor : 0\nphysical id : 0\ncore id : 3\n\nprocessor : 1\nphysical id : 0\ncore id : 3\n\nprocessor : 2\nphysical id : 0\ncore id : 4\n").unwrap();
+    fs::write(p.procfs().join("stat"),b"cpu 20 0 0 10 0 0 0 0\ncpu0 10 0 0 0 0 0 0 0\ncpu1 0 0 0 10 0 0 0 0\ncpu2 10 0 0 0 0 0 0 0\n").unwrap();
+    let mut o = options(&[b"-1"]);
+    let mut frame = History::default().read(&p, &o).unwrap();
+    o.key(b'^');
+    let grouped = frame.interactive_lines(&mut o, 100);
+    assert!(grouped[2].windows(7).any(|s| s == b"50.0 us") && grouped[4].starts_with(b"MiB"));
+    keys(&mut o, b"^555");
+    let mixed = frame.interactive_lines(&mut o, 100);
+    assert!(mixed[2].starts_with(b"%CpE2") && mixed[3].starts_with(b"MiB"));
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn panel_tabs_keep_argument_and_variable_boundaries() {
+    let p = fixture("elements");
+    fs::write(p.process(9).join("environ"), b"ONE=two words\0TWO=\xff\0").unwrap();
+    fs::write(p.process(9).join("cmdline"), b"one two\0three\0").unwrap();
+    let mut o = options(&[b"-oPID"]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    for (key, first, next) in [
+        (14, b"ONE=two words".as_slice(), b"TWO=\xff".as_slice()),
+        (11, b"one two", b"three"),
+    ] {
+        o.key(key);
+        let lines = f.screen(&mut o, 80, 24);
+        assert!(lines
+            .iter()
+            .any(|l| l.windows(first.len()).any(|s| s == first)));
+        o.key(b'\t');
+        let lines = f.screen(&mut o, 80, 24);
+        assert!(lines
+            .last()
+            .unwrap()
+            .starts_with(&[b"\x1b[7m".as_slice(), next].concat()));
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}

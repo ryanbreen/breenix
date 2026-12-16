@@ -1,11 +1,19 @@
-//! Task monitor from procps-ng top(1), sections 1, 2 and 4.
+//! Task monitor from top(1), sections 1 through 6.
+mod config;
+mod fields;
 mod frame;
+mod inspect;
+mod topology;
+mod window;
 pub use frame::{clip, Frame, History};
+use inspect::Inspect;
 use std::time::Duration;
+use window::{field, Window};
 
 #[derive(Default)]
 pub struct Options {
     pub batch: bool,
+    pub smt_shift: Option<u32>,
     pub threads: bool,
     pub frames: Option<u32>,
     pub delay: Duration,
@@ -16,41 +24,29 @@ pub struct Options {
     pub width: Option<usize>,
     summary_scale: usize,
     task_scale: usize,
-    active: bool,
-    cumulative: bool,
     solaris: bool,
-    filter: Option<Filter>,
-    limit: usize,
-    offset: usize,
-    column: usize,
+    task_time: usize,
+    extra_width: i32,
     pub field_cursor: Option<usize>,
-    hidden: [bool; COLUMNS.len()],
-    numeric_left: bool,
-    text_right: bool,
-    suppress_zero: bool,
-    mark_sort: bool,
-    forest: bool,
-    collapsed: std::collections::BTreeSet<u32>,
-    search: Vec<u8>,
-    locate_next: Option<bool>,
-    predicates: Vec<Predicate>,
-    color: bool,
-    highlight: bool,
-    reverse: bool,
-    coordinates: bool,
-    hide_load: bool,
-    cpu_mode: u8,
-    mem_mode: u8,
+    moving: bool,
+    windows: [Window; 4],
+    current: usize,
+    alternate: bool,
+    palette: Option<window::Palette>,
+    panel: Option<u8>,
+    element: usize,
+    messages: Vec<Vec<u8>>,
+    inspect: Option<Inspect>,
+    entries: Vec<Vec<u8>>,
+    path: Option<std::path::PathBuf>,
+    page: usize,
+    parameter: u8,
     pub help_page: bool,
     pub readonly: bool,
     escape: bool,
     sequence: bool,
     self_indices: Vec<usize>,
     pids: Vec<u32>,
-    order: Vec<u8>,
-    ascending: bool,
-    cores: bool,
-    args: bool,
     input: Vec<u8>,
     prompt: Option<Prompt>,
     pub first: Option<i32>,
@@ -60,6 +56,11 @@ pub struct Options {
 }
 #[derive(Clone, Copy)]
 enum Prompt {
+    Window,
+    Rename,
+    Extra,
+    Inspect,
+    Find,
     Target(bool),
     User(bool),
     Delay,
@@ -72,6 +73,7 @@ enum Prompt {
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
+    Save,
     Quit,
     Refresh,
     Resample,
@@ -92,26 +94,10 @@ fn bad(label: &[u8], v: &[u8]) -> Vec<u8> {
 // top(1) sections 1 and 3. Spelling and listing order from bcapture
 // --linux top -O (procps 4.0.4). Keep field names case sensitive.
 pub const FIELDS: &str = "PID PPID UID USER RUID RUSER SUID SUSER GID GROUP PGRP TTY TPGID SID PR NI nTH P %CPU TIME TIME+ %MEM VIRT SWAP RES CODE DATA SHR nMaj nMin nDRT S COMMAND WCHAN Flags CGROUPS SUPGIDS SUPGRPS TGID OOMa OOMs ENVIRON vMj vMn USED nsIPC nsMNT nsNET nsPID nsUSER nsUTS LXC RSan RSfd RSlk RSsh CGNAME NU LOGID EXE RSS PSS PSan PSfd PSsh USS ioR ioRop ioW ioWop AGID AGNI STARTED ELAPSED %CUU %CUC nsCGROUP nsTIME";
-const UNAVAILABLE: &str = "nDRT WCHAN CGROUPS OOMa OOMs nsIPC nsMNT nsNET nsPID nsUSER nsUTS LXC CGNAME NU LOGID AGID AGNI nsCGROUP nsTIME";
-// top(1) section 5, other filters operate on displayed field values.
-// These are the cell boundaries of the captured default table.
-const COLUMNS: [(&str, usize); 12] = [
-    ("PID", 0),
-    ("USER", 8),
-    ("PR", 17),
-    ("NI", 21),
-    ("VIRT", 25),
-    ("RES", 33),
-    ("SHR", 40),
-    ("S", 47),
-    ("%CPU", 49),
-    ("%MEM", 55),
-    ("TIME+", 61),
-    ("COMMAND", 71),
-];
-
+const UNAVAILABLE: &str = "Docker WCHAN CGROUPS OOMa OOMs nsIPC nsMNT nsNET nsPID nsUSER nsUTS LXC CGNAME NU LOGID AGID AGNI nsCGROUP nsTIME";
+// top(1) section 5. Keep filters attached to names across field moves.
 struct Predicate {
-    index: usize,
+    name: &'static str,
     test: u8,
     value: Vec<u8>,
     exact: bool,
@@ -121,15 +107,13 @@ impl Predicate {
     fn parse(raw: &[u8], exact: bool) -> Option<Self> {
         let body = raw.strip_prefix(b"!").unwrap_or(raw);
         let at = body.iter().position(|c| b"=<>".contains(c))?;
-        let index = COLUMNS
-            .iter()
-            .position(|(field, _)| field.as_bytes() == &body[..at])?;
+        let name = field(&body[..at])?;
         let value = body[at + 1..].to_vec();
         if value.is_empty() {
             return None;
         }
         Some(Self {
-            index,
+            name,
             test: body[at],
             value: if exact {
                 value
@@ -141,15 +125,15 @@ impl Predicate {
         })
     }
     fn numeric(&self, value: &[u8]) -> Option<f64> {
-        match COLUMNS[self.index].0 {
-            "USER" | "S" | "COMMAND" => return None,
+        match self.name {
+            name if window::text(name) => return None,
             "TIME+" => {
                 let text = std::str::from_utf8(value).ok()?;
                 if let Some((minutes, seconds)) = text.split_once(':') {
                     return Some(minutes.parse::<f64>().ok()? * 60. + seconds.parse::<f64>().ok()?);
                 }
             }
-            "VIRT" | "RES" | "SHR" => {
+            name if window::memory(name) => {
                 let (&last, digits) = value.split_last()?;
                 if let Some(i) = b"mgtpe"
                     .iter()
@@ -260,13 +244,17 @@ fn delay(v: &[u8]) -> Result<Duration, Vec<u8>> {
 }
 
 pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
-    // top(1) defaults. -A is exclusive and selects these same built-ins.
-    let mut o = Options {
-        delay: Duration::from_secs(3),
-        order: b"%CPU".to_vec(),
-        summary_scale: 1,
-        ..Options::default()
-    };
+    parse_with(args, Options::defaults())
+}
+
+fn parse_with(args: &[&[u8]], mut o: Options) -> Result<Options, Vec<u8>> {
+    if args.len() != 1
+        && args
+            .iter()
+            .any(|arg| matches!(*arg, b"-A" | b"--apply-defaults"))
+    {
+        return Err(b"-A must be used alone".to_vec());
+    }
     let mut delay_set = false;
     let mut words = args.iter().copied().peekable();
     while let Some(arg) = words.next() {
@@ -301,9 +289,9 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
                         if !rest.is_empty() {
                             Some(rest)
                         } else if key == b'w'
-                            && !words
-                                .peek()
-                                .is_some_and(|w| w.first().is_some_and(u8::is_ascii_digit))
+                            && !words.peek().is_some_and(|w| {
+                                w.starts_with(b"=") || w.first().is_some_and(u8::is_ascii_digit)
+                            })
                         {
                             Some(&b""[..])
                         } else {
@@ -311,6 +299,14 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
                         }
                     })
                     .ok_or_else(|| bad(b"option requires an argument --", &[key]))?;
+                // top(1) §1 permits spaces on either side of '='.
+                let v = if v == b"=" || (attached.is_some() && v.is_empty()) {
+                    words.next().unwrap_or_default()
+                } else if attached.is_none() {
+                    v.strip_prefix(b"=").unwrap_or(v)
+                } else {
+                    v
+                };
                 rest = b"";
                 match key {
                     b'n' => {
@@ -347,7 +343,9 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
                         }
                     }
                     b'o' => {
-                        o.ascending = v.starts_with(b"-");
+                        if matches!(v.first(), Some(b'+' | b'-')) {
+                            o.ascending = v.starts_with(b"-");
+                        }
                         let field = v
                             .strip_prefix(b"-")
                             .or_else(|| v.strip_prefix(b"+"))
@@ -358,14 +356,9 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
                         {
                             return Err(bad(b"unsupported field name", v));
                         }
-                        if !FIELDS
-                            .split_ascii_whitespace()
-                            .any(|f| f.as_bytes() == field)
-                            && field != b"nFD"
-                        {
-                            return Err(bad(b"unrecognized field name", v));
-                        }
-                        o.order = field.to_ascii_uppercase();
+                        o.order = window::field(field)
+                            .ok_or_else(|| bad(b"unrecognized field name", v))?;
+                        o.forest = false;
                     }
                     b'p' => {
                         if v.is_empty() {
@@ -402,11 +395,11 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
                 b'A' if args.len() == 1 && matches!(arg, b"-A" | b"--apply-defaults") => (),
                 b'b' => o.batch = true,
                 b'H' => o.threads = true,
-                b'c' => o.args = true,
-                b'1' => o.cores = true,
-                b'S' => o.cumulative = true,
+                b'c' => o.args = !o.args,
+                b'1' => o.cores = !o.cores,
+                b'S' => o.cumulative = !o.cumulative,
                 b's' => o.secure = true,
-                b'i' => o.active = true,
+                b'i' => o.active = !o.active,
                 b'h' => {
                     o.help = true;
                     return Ok(o);
@@ -469,6 +462,11 @@ impl Options {
 
     pub fn prompt(&self) -> Option<Vec<u8>> {
         let label = match self.prompt? {
+            Prompt::Window => "Window (1-4): ".into(),
+            Prompt::Rename => "Window name: ".into(),
+            Prompt::Extra => "Extra width (negative for automatic): ".into(),
+            Prompt::Inspect => format!("Inspect PID [{}]: ", self.first.unwrap_or_default()),
+            Prompt::Find => "Find: ".into(),
             Prompt::User(any) => if any {
                 "Any user: "
             } else {
@@ -489,81 +487,53 @@ impl Options {
         };
         Some([label.as_bytes(), &self.input].concat())
     }
-    pub fn field_menu(&self) -> Vec<Vec<u8>> {
-        let mut lines =
-            vec![b"Fields: arrows move, space or d toggles, s sorts, q returns".to_vec()];
-        for (i, (field, _)) in COLUMNS.iter().enumerate() {
-            lines.push(
-                format!(
-                    "{} {} {field} {}",
-                    if self.field_cursor == Some(i) {
-                        ">"
-                    } else {
-                        " "
-                    },
-                    if self.hidden[i] { " " } else { "*" },
-                    if field.as_bytes() == self.order {
-                        "(sort)"
-                    } else {
-                        ""
-                    }
-                )
-                .into_bytes(),
-            );
+    pub fn pending_escape(&self) -> bool {
+        self.escape
+            && (self.field_cursor.is_some() || self.inspect.is_some() || self.palette.is_some())
+    }
+    pub fn cancel_menu(&mut self) {
+        self.escape = false;
+        if self.field_cursor.is_some() {
+            self.field_key(27);
+        } else if self.palette.is_some() {
+            self.palette_key(27);
+        } else if self.inspect.is_some() {
+            self.inspect_key(27);
         }
-        lines
     }
     pub fn key(&mut self, key: u8) -> Option<Action> {
         // ECMA-48 CSI and SS3 sequences are single keys. Do not execute
         // numeric parameters or function-key finals as top commands.
         if self.sequence {
-            if (0x40..=0x7e).contains(&key) {
+            if key.is_ascii_digit() {
+                self.parameter = self.parameter.saturating_mul(10).saturating_add(key - b'0');
+            } else if (0x40..=0x7e).contains(&key) {
                 self.sequence = false;
-                if let Some(cursor) = &mut self.field_cursor {
-                    match key {
-                        b'A' => *cursor = cursor.saturating_sub(1),
-                        b'B' => *cursor = (*cursor + 1).min(COLUMNS.len() - 1),
-                        b'H' => *cursor = 0,
-                        b'F' => *cursor = COLUMNS.len() - 1,
-                        _ => (),
-                    }
-                    return None;
-                }
-                match key {
-                    b'A' => self.offset = self.offset.saturating_sub(1),
-                    b'B' => self.offset = self.offset.saturating_add(1),
-                    b'H' => {
-                        self.offset = 0;
-                        self.column = 0;
-                        self.search.clear();
-                    }
-                    b'C' => self.column = (self.column + 1).min(COLUMNS.len() - 1),
-                    b'D' => self.column = self.column.saturating_sub(1),
-                    _ => (),
-                }
+                self.navigate(key);
             }
             return None;
         }
         if std::mem::take(&mut self.escape) && matches!(key, b'[' | b'O') {
             self.sequence = true;
+            self.parameter = 0;
             return None;
         }
         if key == 27 {
             self.escape = true;
-        }
-        if let Some(i) = self.field_cursor {
-            match key {
-                b'q' => self.field_cursor = None,
-                b'd' | b' ' => {
-                    self.hidden[i] = !self.hidden[i];
-                    self.column = 0;
-                }
-                b's' => {
-                    self.order = COLUMNS[i].0.as_bytes().to_vec();
-                    self.ascending = false;
-                }
-                _ => (),
+            if self.pending_escape() && self.prompt.is_none() {
+                return None;
             }
+        }
+        if self.field_cursor.is_some() {
+            self.field_key(key);
+            return None;
+        }
+        if self.palette.is_some() {
+            self.palette_key(key);
+            return None;
+        }
+        if self.inspect.is_some() && self.prompt.is_none() {
+            self.inspect_key(key);
             return None;
         }
         if self.help_page {
@@ -584,6 +554,35 @@ impl Options {
                     let raw = std::mem::take(&mut self.input);
                     self.prompt = None;
                     match prompt {
+                        Prompt::Window => match number::<usize>(&raw) {
+                            Some(n @ 1..=4) => self.current = n - 1,
+                            _ => return Some(Action::Invalid),
+                        },
+                        // Breenix display limit, in cells, for the window label.
+                        Prompt::Rename if !raw.is_empty() => self.name = clip(&raw, 12),
+                        Prompt::Rename => (),
+                        Prompt::Extra => {
+                            let Some(n) = number::<i32>(&raw) else {
+                                return Some(Action::Invalid);
+                            };
+                            self.extra_width = n.clamp(-1, 512);
+                        }
+                        Prompt::Inspect => {
+                            let pid = if raw.is_empty() {
+                                self.first
+                            } else {
+                                number(&raw)
+                            };
+                            let Some(pid) = pid.filter(|n| *n > 0) else {
+                                return Some(Action::Invalid);
+                            };
+                            self.inspect = Some(Inspect::new(pid));
+                        }
+                        Prompt::Find => {
+                            if let Some(view) = &mut self.inspect {
+                                view.find(raw);
+                            }
+                        }
                         Prompt::User(any) => {
                             self.filter = if raw.is_empty() {
                                 None
@@ -675,7 +674,62 @@ impl Options {
                 self.threads = !self.threads;
                 return Some(Action::Resample);
             }
+            b'W' => return Some(Action::Save),
+            b'Y' => self.prompt = Some(Prompt::Inspect),
+            b'X' => self.prompt = Some(Prompt::Extra),
+            b'g' => self.prompt = Some(Prompt::Window),
+            b'G' => self.prompt = Some(Prompt::Rename),
+            b'A' => self.alternate = !self.alternate,
+            b'a' | b'w' if self.alternate => self.cycle(key),
+            b'-' if self.alternate => self.off = !self.off,
+            b'_' if self.alternate => {
+                for w in &mut self.windows {
+                    w.off = !w.off;
+                }
+            }
+            b'B' => self.no_bold = !self.no_bold,
+            b'Z' => self.open_palette(),
             b'f' => self.field_cursor = Some(0),
+            b'F' if self.forest => {
+                self.focus = if self.focus.is_some() {
+                    None
+                } else {
+                    self.first.map(|p| p as u32)
+                };
+                self.offset = 0;
+            }
+            // top(1) §§4a, 4d, 5e. ASCII control codes.
+            5 => self.task_time = (self.task_time + 1) % 5,
+            1 | 7 | 11 | 12 | 14 | 15 | 16 | 21 => {
+                self.panel = (self.panel != Some(key)).then_some(key);
+                self.element = 0;
+            }
+            9 => self.element = self.element.wrapping_add(1),
+            b'4' => {
+                self.cores = true;
+                self.adjacent = self.adjacent % 8 + 1;
+                self.combine = 1;
+            }
+            b'!' => {
+                self.cores = true;
+                self.physical = false;
+                self.hybrid = 0;
+                self.combine = self.combine.saturating_mul(2);
+            }
+            b'^' => {
+                self.physical = !self.physical;
+                self.hybrid = 0;
+                self.cores = true;
+                self.combine = 1;
+            }
+            b'5' => {
+                self.physical = false;
+                self.hybrid = (self.hybrid + 1) % 4;
+                self.cores = true;
+                self.combine = 1;
+            }
+            // top(1) §§4a-b require autogroups and NUMA node counters.
+            b'2' | b'3' | 18 => return Some(Action::Invalid),
             b'J' => self.numeric_left = !self.numeric_left,
             b'j' => self.text_right = !self.text_right,
             b'0' => self.suppress_zero = !self.suppress_zero,
@@ -704,44 +758,38 @@ impl Options {
             b'e' => self.task_scale = (self.task_scale + 1) % 5,
             b'l' => self.hide_load = !self.hide_load,
             b't' => self.cpu_mode = (self.cpu_mode + 1) % 4,
-            b'm' => self.mem_mode = (self.mem_mode + 1) % 4,
+            b'm' => self.mem_mode = (self.mem_mode + 1) % 5,
             b'u' | b'U' => self.prompt = Some(Prompt::User(key == b'U')),
             b'n' | b'#' => self.prompt = Some(Prompt::Limit),
             b'd' | b's' if !self.secure => self.prompt = Some(Prompt::Delay),
             b'=' | b'+' => {
                 self.pids.clear();
-                self.filter = None;
-                self.limit = 0;
-                self.offset = 0;
-                self.active = false;
-                self.column = 0;
-                self.predicates.clear();
-                self.search.clear();
-                self.collapsed.clear();
+                self.panel = None;
+                if key == b'+' {
+                    for w in &mut self.windows {
+                        w.reset();
+                    }
+                } else {
+                    self.reset();
+                }
                 return Some(Action::Resample);
             }
             b'P' | b'M' | b'N' | b'T' => {
                 self.order = match key {
-                    b'P' => b"%CPU".as_slice(),
-                    b'M' => b"%MEM",
-                    b'N' => b"PID",
-                    _ => b"TIME+",
-                }
-                .to_vec();
+                    b'P' => "%CPU",
+                    b'M' => "%MEM",
+                    b'N' => "PID",
+                    _ => "TIME+",
+                };
                 self.ascending = false;
+                self.forest = false;
             }
-            b'<' | b'>' => {
-                let mut names = COLUMNS.iter().map(|(name, _)| name.as_bytes());
-                let index = names.clone().position(|n| n == self.order).unwrap_or(0);
-                if let Some(field) = names.nth(if key == b'<' {
-                    index.saturating_sub(1)
-                } else {
-                    index + 1
-                }) {
-                    self.order = field.to_vec();
-                }
+            b'<' | b'>' => self.move_sort(key),
+            b'1' => {
+                self.cores = !self.cores;
+                self.combine = 1;
+                self.adjacent = 1;
             }
-            b'1' => self.cores = !self.cores,
             b'c' => self.args = !self.args,
             b'k' | b'r' if !self.secure => self.prompt = Some(Prompt::Target(key == b'k')),
             _ => (),

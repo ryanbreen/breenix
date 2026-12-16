@@ -1,5 +1,8 @@
-use super::Options;
-use bu_proc::{Proc, Stat};
+use super::{
+    fields::{Process, Row},
+    window, Options, Window,
+};
+use bu_proc::Proc;
 use bu_time::{Timestamp, Zone};
 use std::{collections::BTreeMap, fs, io, rc::Rc, time::SystemTime};
 
@@ -12,82 +15,9 @@ pub struct History {
     // CPU ticks, minor faults and major faults at the previous sample.
     tasks: BTreeMap<(u32, i128), [u64; 3]>,
 }
-struct Row {
-    stat: Stat,
-    tgid: u32,
-    status_number: Option<u32>,
-    status_text: Rc<[u8]>,
-    faults: [u64; 2],
-    utilization: f64,
-    user: Vec<u8>,
-    args: Rc<[u8]>,
-    shared: Option<u64>,
-    ticks: u64,
-    children: u64,
-    extra: Option<u64>,
-    cpu: f64,
-}
-impl Row {
-    // proc_pid_stat(5) field numbers. Breenix uses 4 KiB pages on both targets.
-    fn field(&self, n: usize) -> i128 {
-        self.stat.field(n).unwrap_or_default()
-    }
-    fn rss(&self) -> i128 {
-        self.field(24).max(0) * 4
-    }
-    fn command(&self, args: bool) -> &[u8] {
-        if args && !self.args.is_empty() {
-            &self.args
-        } else {
-            &self.stat.comm
-        }
-    }
-    fn time(&self, o: &Options) -> u64 {
-        self.ticks
-            .saturating_add(if o.cumulative { self.children } else { 0 })
-    }
-    fn compare(&self, b: &Self, o: &Options) -> std::cmp::Ordering {
-        match &o.order[..] {
-            b"PID" => self.stat.pid.cmp(&b.stat.pid),
-            b"PPID" => self.stat.ppid.cmp(&b.stat.ppid),
-            b"USER" => self.user.cmp(&b.user),
-            b"UID" | b"GID" | b"RUID" | b"SUID" | b"NFD" | b"CODE" | b"RSLK" => {
-                self.status_number.cmp(&b.status_number)
-            }
-            b"GROUP" | b"SUPGRPS" | b"RUSER" | b"SUSER" | b"SUPGIDS" | b"EXE" => {
-                self.status_text.cmp(&b.status_text)
-            }
-            b"PR" => self.field(18).cmp(&b.field(18)),
-            b"NI" => self.field(19).cmp(&b.field(19)),
-            b"VIRT" => self.field(23).cmp(&b.field(23)),
-            b"RES" | b"%MEM" => self.rss().cmp(&b.rss()),
-            b"SHR" => self.shared.cmp(&b.shared),
-            b"S" => self.stat.state.cmp(&b.stat.state),
-            b"TIME" | b"TIME+" => self.time(o).cmp(&b.time(o)),
-            b"COMMAND" => self.command(o.args).cmp(b.command(o.args)),
-            b"P" => self.field(39).cmp(&b.field(39)),
-            b"NTH" => self.field(20).cmp(&b.field(20)),
-            b"PGRP" => self.field(5).cmp(&b.field(5)),
-            b"SID" => self.field(6).cmp(&b.field(6)),
-            b"TTY" => self.stat.tty.cmp(&b.stat.tty),
-            b"TPGID" => self.field(8).cmp(&b.field(8)),
-            b"TGID" => self.tgid.cmp(&b.tgid),
-            b"NMIN" => self.field(10).cmp(&b.field(10)),
-            b"NMAJ" => self.field(12).cmp(&b.field(12)),
-            b"VMN" => self.faults[0].cmp(&b.faults[0]),
-            b"VMJ" => self.faults[1].cmp(&b.faults[1]),
-            b"CLS" => self.field(41).cmp(&b.field(41)),
-            b"STARTED" => self.field(22).cmp(&b.field(22)),
-            b"ELAPSED" => b.field(22).cmp(&self.field(22)),
-            b"%CUU" | b"%CUC" => self.utilization.total_cmp(&b.utilization),
-            b"FLAGS" => self.field(9).cmp(&b.field(9)),
-            b"ENVIRON" => self.status_text.cmp(&b.status_text),
-            b"%CPU" => self.cpu.total_cmp(&b.cpu),
-            _ => self.extra.cmp(&b.extra),
-        }
-    }
-}
 pub struct Frame {
+    root: Proc,
+    topology: std::cell::OnceCell<Option<super::topology::Topology>>,
     title: String,
     cpus: Vec<(Vec<u8>, Cpu)>,
     memory: [[u64; 4]; 2],
@@ -96,59 +26,7 @@ pub struct Frame {
     rows: Vec<Row>,
 }
 
-// Additional sort counters follow proc_pid_status(5), proc_pid_io(5)
-// and proc_pid_smaps(5). Missing values sort before measured ones in ascending order.
-fn counter(p: &Proc, pid: u32, fields: &bu_proc::Fields, key: &[u8]) -> Option<u64> {
-    let get = |map: &bu_proc::Fields, k: &[u8]| {
-        super::number::<u64>(
-            map.get(k)?
-                .trim_ascii()
-                .split(u8::is_ascii_whitespace)
-                .next()?,
-        )
-    };
-    match key {
-        b"DATA" => get(fields, b"VmData")?.checked_add(get(fields, b"VmStk")?),
-        b"RSAN" => get(fields, b"RssAnon"),
-        b"RSFD" => get(fields, b"RssFile"),
-        b"RSSH" => get(fields, b"RssShmem"),
-        b"SWAP" => get(fields, b"VmSwap"),
-        b"USED" => get(fields, b"VmRSS")?.checked_add(get(fields, b"VmSwap")?),
-        b"IOR" | b"IOW" | b"IOROP" | b"IOWOP" => {
-            let name = match key {
-                b"IOR" => b"read_bytes:".as_slice(),
-                b"IOW" => b"write_bytes:",
-                b"IOROP" => b"syscr:",
-                _ => b"syscw:",
-            };
-            fs::read(p.process(pid).join("io"))
-                .ok()?
-                .split(|b| *b == b'\n')
-                .find_map(|line| super::number(line.strip_prefix(name)?.trim_ascii()))
-        }
-        b"RSS" | b"PSS" | b"PSAN" | b"PSFD" | b"PSSH" | b"USS" => {
-            let name = match key {
-                b"RSS" => b"Rss".as_slice(),
-                b"PSS" => b"Pss",
-                b"PSAN" => b"Pss_Anon",
-                b"PSFD" => b"Pss_File",
-                _ => b"Pss_Shmem",
-            };
-            p.smaps(pid).ok()?.iter().try_fold(0u64, |n, m| {
-                let value = if key == b"USS" {
-                    get(&m.details, b"Private_Clean")?
-                        .checked_add(get(&m.details, b"Private_Dirty")?)?
-                } else {
-                    get(&m.details, name)?
-                };
-                n.checked_add(value)
-            })
-        }
-        _ => None,
-    }
-}
-
-fn percent(n: u64, total: u64) -> f64 {
+pub(super) fn percent(n: u64, total: u64) -> f64 {
     if total == 0 {
         0.0
     } else {
@@ -328,76 +206,7 @@ impl History {
             } else {
                 continue;
             };
-            // proc_pid_status(5): second UID is effective. proc_pid_statm(5):
-            // shared is the third page count, absent on pre-KB kernels.
-            let mut status = p.status(pid).unwrap_or_default();
-            let value = |field: &[u8], index: usize| {
-                super::number::<u32>(
-                    status
-                        .get(field)?
-                        .split(|b| b.is_ascii_whitespace())
-                        .filter(|s| !s.is_empty())
-                        .nth(index)?,
-                )
-            };
-            if let Some(filter) = &o.filter {
-                let matched =
-                    (0..4).any(|i| (filter.any || i == 1) && value(b"Uid", i) == Some(filter.uid));
-                if matched == filter.invert {
-                    continue;
-                }
-            }
-            let extra = counter(p, pid, &status, &o.order);
-            let mut username = |uid: Option<u32>| match uid {
-                Some(id) => users
-                    .entry(id)
-                    .or_insert_with(|| p.user(id).unwrap_or_else(|_| id.to_string().into_bytes()))
-                    .clone(),
-                None => b"?".to_vec(),
-            };
-            let user = username(value(b"Uid", 1));
-            let status_number = match o.order.as_slice() {
-                b"GID" => value(b"Gid", 1),
-                b"RUID" => value(b"Uid", 0),
-                b"SUID" => value(b"Uid", 2),
-                b"NFD" => value(b"FdCount", 0),
-                b"CODE" => value(b"VmCode", 0),
-                b"RSLK" => value(b"VmLck", 0),
-                _ => value(b"Uid", 1),
-            };
-            let group = |id: u32| p.group(id).unwrap_or_else(|_| id.to_string().into_bytes());
-            let status_text: Rc<[u8]> = match o.order.as_slice() {
-                b"GROUP" => value(b"Gid", 1).map(group).unwrap_or_default(),
-                b"SUPGRPS" => status
-                    .get(b"Groups".as_slice())
-                    .into_iter()
-                    .flat_map(|s| s.split(u8::is_ascii_whitespace))
-                    .filter_map(super::number)
-                    .map(group)
-                    .collect::<Vec<_>>()
-                    .join(&b','),
-                b"RUSER" => username(value(b"Uid", 0)),
-                b"SUSER" => username(value(b"Uid", 2)),
-                b"SUPGIDS" => status.remove(b"Groups".as_slice()).unwrap_or_default(),
-                b"ENVIRON" => fs::read(p.process(pid).join("environ")).unwrap_or_default(),
-                b"EXE" => fs::read_link(p.process(pid).join("exe"))
-                    .unwrap_or_default()
-                    .into_os_string()
-                    .into_encoded_bytes(),
-                _ => Vec::new(),
-            }
-            .into();
-            let shared = fs::read_to_string(p.process(pid).join("statm"))
-                .ok()
-                .and_then(|s| {
-                    s.split_ascii_whitespace()
-                        .nth(2)?
-                        .parse::<u64>()
-                        .ok()?
-                        .checked_mul(4)
-                });
-            // A process may have many threads but only one argument vector.
-            let args: Rc<[u8]> = p.cmdline(pid).unwrap_or_default().join(&b' ').into();
+            let process = Rc::new(Process::read(p, pid, &mut users));
             for stat in stats {
                 let ticks = (stat.field(14).unwrap_or(0) + stat.field(15).unwrap_or(0)) as u64;
                 let key = (stat.pid, stat.field(22).unwrap_or(0));
@@ -411,25 +220,14 @@ impl History {
                 let children = (stat.field(16).unwrap_or_default()
                     + stat.field(17).unwrap_or_default())
                 .max(0) as u64;
-                let lifetime = if o.order == b"%CUC" {
-                    ticks.saturating_add(children)
-                } else {
-                    ticks
-                };
-                let age = (uptime * 100.0 - key.1 as f64).max(1.0);
+                let age = (uptime * 100.0 - key.1 as f64).max(0.);
                 rows.push(Row {
                     stat,
-                    tgid: pid,
-                    status_number,
-                    status_text: status_text.clone(),
+                    process: process.clone(),
                     faults: [minor.saturating_sub(min), major.saturating_sub(maj)],
-                    utilization: lifetime as f64 / age,
-                    user: user.clone(),
-                    args: args.clone(),
-                    shared,
+                    age,
                     ticks,
                     children,
-                    extra,
                     cpu,
                 });
             }
@@ -437,6 +235,8 @@ impl History {
         self.tasks = tasks;
         self.cpus = current;
         Ok(Frame {
+            topology: std::cell::OnceCell::new(),
+            root: Proc::new(p.procfs().parent().unwrap()),
             title: title(p, uptime, boot)?,
             first_pid: None,
             cpus,
@@ -485,7 +285,7 @@ pub fn clip(raw: &[u8], limit: usize) -> Vec<u8> {
     cells(raw, limit).0
 }
 
-fn memory_field(kib: u64, width: usize, scale: usize) -> String {
+pub(super) fn memory_field(kib: u64, width: usize, scale: usize) -> String {
     let mut text = kib.to_string();
     let mut value = kib as f64;
     for (level, suffix) in ['m', 'g', 't', 'p', 'e'].into_iter().enumerate() {
@@ -500,9 +300,9 @@ fn memory_field(kib: u64, width: usize, scale: usize) -> String {
 
 // Preserve sibling sort order and bound traversal even when a procfs
 // snapshot straddles a reparenting or PID reuse.
-fn ordered<'a>(rows: &'a [Row], o: &Options) -> Vec<(&'a Row, usize)> {
+fn ordered<'a>(rows: &[&'a Row], o: &Window) -> Vec<(&'a Row, usize)> {
     if !o.forest {
-        return rows.iter().map(|r| (r, 0)).collect();
+        return rows.iter().map(|&r| (r, 0)).collect();
     }
     let ids = rows
         .iter()
@@ -510,9 +310,9 @@ fn ordered<'a>(rows: &'a [Row], o: &Options) -> Vec<(&'a Row, usize)> {
         .collect::<std::collections::BTreeSet<_>>();
     let mut children = BTreeMap::<u32, Vec<&Row>>::new();
     let mut stack = Vec::new();
-    for row in rows.iter().rev() {
-        let parent = if row.tgid != row.stat.pid {
-            row.tgid
+    for &row in rows.iter().rev() {
+        let parent = if row.process.pid != row.stat.pid {
+            row.process.pid
         } else {
             row.stat.ppid
         };
@@ -521,6 +321,13 @@ fn ordered<'a>(rows: &'a [Row], o: &Options) -> Vec<(&'a Row, usize)> {
         } else {
             stack.push((row, 0));
         }
+    }
+    if let Some(pid) = o.focus {
+        stack = rows
+            .iter()
+            .find(|r| r.stat.pid == pid)
+            .map(|&r| vec![(r, 0)])
+            .unwrap_or_default();
     }
     let mut result = Vec::new();
     while let Some((row, depth)) = stack.pop() {
@@ -534,46 +341,114 @@ fn ordered<'a>(rows: &'a [Row], o: &Options) -> Vec<(&'a Row, usize)> {
     result
 }
 
-// top(1) section 3b. Fixed columns occupy whole fields, COMMAND takes
-// the remaining cells. Keep byte lengths separate from display widths.
-struct Table(Vec<(usize, usize)>);
+// top(1) section 3b.
+// Fixed widths from the captured batch table and top(1) §4a X.
+// Reserve the headings first, then share remaining space among wide fields.
+struct Table(Vec<(&'static str, usize)>);
 impl Table {
-    fn new(o: &Options, width: usize) -> Self {
-        let mut columns = Vec::new();
-        let mut used = 0;
-        for (i, (_, start)) in super::COLUMNS.iter().enumerate().skip(o.column) {
-            if o.hidden[i] {
-                continue;
-            }
-            let n = super::COLUMNS
-                .get(i + 1)
-                .map_or(width.saturating_sub(used), |(_, next)| next - start - 1);
-            if used + n > width || (used + n == width && i != 11) || n == 0 {
+    fn new(frame: &Frame, o: &Options, w: &Window, width: usize) -> Self {
+        let mut cols = Vec::new();
+        let mut room = width;
+        let mut flex = Vec::new();
+        for name in w.visible().skip(w.column) {
+            let adjustable = match name {
+                "GID" | "UID" | "RUID" | "SUID" | "LOGID" => 5,
+                "USER" | "GROUP" | "SUSER" | "RUSER" | "TTY" | "Docker" | "LXC" => 8,
+                "WCHAN" => 10,
+                n if n.starts_with("ns") => 10,
+                _ => 0,
+            };
+            let variable = matches!(
+                name,
+                "COMMAND" | "EXE" | "ENVIRON" | "SUPGIDS" | "SUPGRPS" | "CGROUPS"
+            );
+            let n = if adjustable > 0 {
+                if o.extra_width >= 0 {
+                    adjustable + o.extra_width as usize
+                } else {
+                    frame
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            let data = row.value(&frame.root, w, name).format(
+                                name,
+                                width,
+                                o,
+                                frame.total,
+                                1,
+                            );
+                            cells(&data, width).1
+                        })
+                        .max()
+                        .unwrap_or(0)
+                        .max(adjustable)
+                }
+            } else if variable {
+                name.len().min(room)
+            } else {
+                match name {
+                    "PID" | "PPID" | "PGRP" | "TPGID" | "TGID" | "SID" | "VIRT" => 7,
+                    "PR" | "NI" | "CLS" => 3,
+                    "S" => 1,
+                    "%CPU" | "%MEM" => 5,
+                    "TIME+" => 9,
+                    "Flags" | "TIME" | "STARTED" | "ELAPSED" => 8,
+                    _ => 6,
+                }
+            };
+            if n == 0 || n > room || (!variable && n == room) {
                 break;
             }
-            columns.push((i, n));
-            used += n + 1;
+            if variable {
+                flex.push(cols.len());
+            }
+            cols.push((name, n));
+            room = room.saturating_sub(n + 1);
         }
-        Self(columns)
+        if !flex.is_empty() {
+            let mut spare =
+                width.saturating_sub(cols.iter().map(|(_, n)| n + 1).sum::<usize>() - 1);
+            let mut count = flex.len();
+            for i in flex {
+                cols[i].1 += spare / count;
+                spare -= spare / count;
+                count -= 1;
+            }
+        }
+        Self(cols)
     }
-    fn assemble(&self, o: &Options, fields: &[Vec<u8>], heading: bool) -> Vec<u8> {
+
+    fn line(
+        &self,
+        w: &Window,
+        heading: bool,
+        mut get: impl FnMut(&str, usize) -> Vec<u8>,
+    ) -> Vec<u8> {
         let mut line = Vec::new();
-        for &(i, n) in &self.0 {
+        for &(name, n) in &self.0 {
             if !line.is_empty() {
                 line.push(b' ');
             }
-            let text = matches!(i, 1 | 7 | 11);
-            let mut raw = fields[i].as_slice();
-            if !heading && o.suppress_zero && !text && matches!(raw, b"0" | b"0.0") {
-                raw = b"";
+            let text = window::text(name);
+            let mut raw = get(name, n);
+            if !heading
+                && w.suppress_zero
+                && !text
+                && matches!(raw.as_slice(), b"0" | b"0.0" | b"0.00")
+            {
+                raw.clear();
             }
-            let (bytes, len) = truncated(raw, n);
+            let (bytes, len) = truncated(&raw, n);
             let right = if text {
-                !heading && o.text_right
+                !heading && w.text_right
             } else {
-                heading || !o.numeric_left
+                heading || !w.numeric_left
             };
             let spaces = std::iter::repeat_n(b' ', n - len);
+            let mark = w.mark_sort && name == w.order;
+            if mark {
+                line.extend(b"\x1b[7m");
+            }
             if right {
                 line.extend(spaces.clone());
             }
@@ -581,51 +456,95 @@ impl Table {
             if !right {
                 line.extend(spaces);
             }
+            if mark {
+                line.extend(b"\x1b[27m");
+            }
         }
         line.truncate(line.trim_ascii_end().len());
         line
     }
 }
 
+fn adjacent(parts: &[Vec<u8>], width: usize) -> Vec<u8> {
+    let n = width / parts.len();
+    parts
+        .iter()
+        .map(|v| clip(v, n.saturating_sub(1)))
+        .collect::<Vec<_>>()
+        .join(&b' ')
+}
+
 impl Frame {
-    pub fn first(&self) -> Option<i32> {
-        self.first_pid
-    }
-    pub fn lines(&mut self, o: &Options, width: usize) -> Vec<Vec<u8>> {
-        self.render(o, width).0
-    }
-
-    pub fn interactive_lines(&mut self, o: &mut Options, width: usize) -> Vec<Vec<u8>> {
-        let Some(next) = o.locate_next.take() else {
-            return self.lines(o, width);
-        };
-        // Locate is a one-time scroll. Commit the new offset only on a hit.
-        let limit = std::mem::take(&mut o.limit);
-        let (lines, first) = self.render(o, width);
-        o.limit = limit;
-        let found = lines[first..]
-            .iter()
-            .enumerate()
-            .skip(usize::from(next))
-            .find(|(_, line)| line.windows(o.search.len()).any(|v| v == o.search));
-        if let Some((distance, _)) = found {
-            o.offset += distance;
-            return self.lines(o, width);
+    fn cpu_lines(&self, w: &Options, width: usize, lines: &mut Vec<Vec<u8>>) {
+        if !w.cores || self.cpus.len() < 2 {
+            lines.push(cpu_line(&self.cpus[0].0, self.cpus[0].1, w.cpu_mode));
+            return;
         }
-        let mut view = self.lines(o, width);
-        let prefix = if next { b"another ".as_slice() } else { b"" };
-        view[first - 2] = clip(&[prefix, b"\"", &o.search, b"\" not found"].concat(), width);
-        view
+        let mut items = Vec::new();
+        let topology = if w.physical || w.hybrid != 0 {
+            self.topology
+                .get_or_init(|| {
+                    super::topology::Topology::read(
+                        &self.root,
+                        w.smt_shift,
+                        self.cpus[1..]
+                            .iter()
+                            .filter_map(|(label, _)| super::number(&label[3..])),
+                    )
+                })
+                .as_ref()
+        } else {
+            None
+        };
+        if let Some(t) = topology.filter(|t| w.physical || t.hybrid) {
+            for indices in t.groups.values() {
+                if w.physical {
+                    let mut total = [0; 8];
+                    for &i in indices {
+                        for (dst, v) in total.iter_mut().zip(self.cpus[i].1) {
+                            *dst += v;
+                        }
+                    }
+                    items.push(cpu_line(&self.cpus[indices[0]].0, total, w.cpu_mode));
+                } else {
+                    let big = indices.len() > 1;
+                    if (w.hybrid == 2 && !big) || (w.hybrid == 3 && big) {
+                        continue;
+                    }
+                    for &i in indices {
+                        let mut line = cpu_line(&self.cpus[i].0, self.cpus[i].1, w.cpu_mode);
+                        line[3] = if big { b'P' } else { b'E' };
+                        items.push(line);
+                    }
+                }
+            }
+        } else {
+            for group in self.cpus[1..].chunks(w.combine) {
+                let mut label = group[0].0.clone();
+                if group.len() > 1 {
+                    label.push(b'-');
+                    label.extend(&group.last().unwrap().0[3..]);
+                }
+                let mut sum = [0; 8];
+                for (_, cpu) in group {
+                    for (dst, val) in sum.iter_mut().zip(cpu) {
+                        *dst += val;
+                    }
+                }
+                items.push(cpu_line(&label, sum, w.cpu_mode));
+            }
+        }
+        for group in items.chunks(w.adjacent) {
+            lines.push(if group.len() == 1 {
+                group[0].clone()
+            } else {
+                adjacent(group, width)
+            });
+        }
     }
-
-    fn render(&mut self, o: &Options, width: usize) -> (Vec<Vec<u8>>, usize) {
-        self.rows.sort_by(|a, b| {
-            let ord = a.compare(b, o);
-            (if o.ascending { ord } else { ord.reverse() })
-                .then_with(|| a.stat.pid.cmp(&b.stat.pid))
-        });
+    fn summary(&self, o: &Options, width: usize) -> Vec<Vec<u8>> {
         let mut counts = [0; 4];
-        for r in &self.rows {
+        for r in self.rows.iter().filter(|r| r.process.matches(o)) {
             counts[match r.stat.state {
                 b'R' => 0,
                 b'T' | b't' => 2,
@@ -638,30 +557,31 @@ impl Frame {
         let summary = format!(
             "{label}: {:3} total, {running:3} running, {sleeping:3} sleeping, \
              {stopped:3} stopped, {zombie:3} zombie",
-            self.rows.len()
+            counts.iter().sum::<usize>()
         );
         let mut lines = Vec::new();
         if !o.hide_load {
-            lines.push(self.title.as_bytes().to_vec());
+            let mut title = self.title.as_bytes().to_vec();
+            if o.alternate {
+                title.splice(..3, o.name.iter().copied());
+            }
+            lines.push(title);
         }
         if o.cpu_mode != 3 {
             lines.push(summary.into_bytes());
-            let range = if o.cores && self.cpus.len() > 1 {
-                &self.cpus[1..]
-            } else {
-                &self.cpus[..1]
-            };
-            for (label, delta) in range {
-                lines.push(cpu_line(label, *delta, o.cpu_mode));
-            }
+            self.cpu_lines(o, width, &mut lines);
         }
-        if o.mem_mode != 3 {
+        if o.mem_mode != 4 {
+            let start = lines.len();
             let level = o.summary_scale;
             let unit = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"][level];
             for (i, values) in self.memory.iter().enumerate() {
                 let name = if i == 0 { "Mem " } else { "Swap" };
                 let label = format!("{unit} {name}:");
-                if o.mem_mode != 0 {
+                if o.mem_mode == 3 && i == 1 {
+                    break;
+                }
+                if matches!(o.mem_mode, 1 | 2) {
                     lines.push(graph(&label, percent(values[2], values[0]), o.mem_mode));
                     continue;
                 }
@@ -681,118 +601,204 @@ impl Frame {
                     format!("{label} {total} total, {free} free, {used} used{tail}").into_bytes(),
                 );
             }
+            if o.adjacent > 1 && lines.len() == start + 2 {
+                let second = lines.pop().unwrap();
+                lines[start] = adjacent(&[lines[start].clone(), second], width);
+            }
+        }
+        for line in &mut lines {
+            *line = o.style(0, clip(line, width));
         }
         lines.push(if o.coordinates {
-            format!("row {} column {}", o.offset.saturating_add(1), o.column + 1).into_bytes()
+            clip(
+                format!("row {} column {}", o.offset.saturating_add(1), o.column + 1).as_bytes(),
+                width,
+            )
         } else {
             Vec::new()
         });
-        let table = Table::new(o, width);
-        let names = super::COLUMNS.map(|(name, _)| name.as_bytes().to_vec());
-        let heading = table.assemble(o, &names, true);
-        lines.push(heading);
-        self.first_pid = None;
-        let limit = if o.limit == 0 { usize::MAX } else { o.limit };
-        let cores = self.cpus.len().saturating_sub(1).max(1);
-        let mut skip = o.offset;
-        let mut shown = 0;
-        let first_task = lines.len();
-        for (r, depth) in ordered(&self.rows, o) {
-            if o.active && r.cpu == 0. {
-                continue;
-            }
-            let shared = r
-                .shared
-                .map(|v| memory_field(v, 6, o.task_scale))
-                .unwrap_or_else(|| "-".into());
-            // Breenix pid_stat::USER_HZ = 100, TIME+ in hundredths.
-            let time = format!(
-                "{}:{:02}.{:02}",
-                r.time(o) / 6000,
-                r.time(o) / 100 % 60,
-                r.time(o) % 100
-            );
-            let mut command = Vec::new();
-            if depth > 0 {
-                command.resize(depth.min(width) * 2, b' ');
-                command.extend(b"\x60- ");
-            }
-            command.extend_from_slice(r.command(o.args));
-            let cpu = if o.solaris {
-                r.cpu / cores as f64
-            } else {
-                r.cpu
-            };
-            let fields = [
-                r.stat.pid.to_string().into_bytes(),
-                r.user.clone(),
-                if r.field(18) == -100 {
-                    b"rt".to_vec()
-                } else {
-                    r.field(18).to_string().into_bytes()
-                },
-                r.field(19).to_string().into_bytes(),
-                memory_field((r.field(23) / 1024) as u64, 7, o.task_scale).into_bytes(),
-                memory_field(r.rss() as u64, 6, o.task_scale).into_bytes(),
-                shared.into_bytes(),
-                vec![r.stat.state],
-                format!("{cpu:.1}").into_bytes(),
-                format!("{:.1}", percent(r.rss() as u64, self.total)).into_bytes(),
-                time.into_bytes(),
-                command,
-            ];
-            if !o.predicates.iter().all(|p| p.accepts(&fields[p.index])) {
-                continue;
-            }
-            let line = table.assemble(o, &fields, false);
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            if shown >= limit {
-                break;
-            }
-            shown += 1;
-            if self.first_pid.is_none() {
-                self.first_pid = r.stat.pid.try_into().ok();
-            }
-            let style: &[u8] = if o.highlight && r.stat.state == b'R' {
-                if o.reverse {
-                    b"\x1b[7m".as_slice()
-                } else {
-                    b"\x1b[1m"
-                }
-            } else if o.color {
-                b"\x1b[32m"
-            } else {
-                b""
-            };
-            lines.push(if style.is_empty() {
-                line
-            } else {
-                [style, &line, b"\x1b[m"].concat()
+        lines
+    }
+    fn tasks(&self, o: &Options, w: &Window, width: usize) -> (Vec<u8>, Vec<(i32, Vec<u8>)>) {
+        let prefix = if o.alternate {
+            [w.name.as_slice(), b" "].concat()
+        } else {
+            Vec::new()
+        };
+        let table = Table::new(self, o, w, width.saturating_sub(cells(&prefix, width).1));
+        let heading = table.line(w, true, |name, _| name.as_bytes().to_vec());
+        let header = w.style(2, [clip(&prefix, width), heading].concat());
+        let mut rows = self
+            .rows
+            .iter()
+            .filter(|r| r.process.matches(w))
+            .collect::<Vec<_>>();
+        if w.ascending {
+            rows.sort_by_cached_key(|r| (r.value(&self.root, w, w.order), r.stat.pid));
+        } else {
+            rows.sort_by_cached_key(|r| {
+                (
+                    std::cmp::Reverse(r.value(&self.root, w, w.order)),
+                    r.stat.pid,
+                )
             });
         }
-        for line in &mut lines[..first_task - 1] {
-            *line = clip(line, width);
-        }
-        if o.mark_sort {
-            let header = &mut lines[first_task - 1];
-            if let Some((start, end)) = table
-                .0
-                .iter()
-                .scan(0, |pos, &(i, n)| {
-                    let start = *pos;
-                    *pos += n + 1;
-                    Some((i, start, *pos - 1))
-                })
-                .find(|(i, _, _)| super::COLUMNS[*i].0.as_bytes() == o.order)
-                .map(|(_, a, b)| (a, b.min(header.len())))
-            {
-                header.splice(end..end, b"\x1b[m".iter().copied());
-                header.splice(start..start, b"\x1b[7m".iter().copied());
+        let cores = self.cpus.len().saturating_sub(1).max(1);
+        let mut result = Vec::new();
+        for (row, depth) in ordered(&rows, w) {
+            if w.active && row.cpu == 0. {
+                continue;
             }
+            let cell = |name: &str, n: usize| {
+                row.value(&self.root, w, name)
+                    .format(name, n, o, self.total, cores)
+            };
+            if !w.predicates.iter().all(|p| {
+                let n = table
+                    .0
+                    .iter()
+                    .find(|(name, _)| *name == p.name)
+                    .map_or(width, |(_, n)| *n);
+                p.accepts(&cell(p.name, n))
+            }) {
+                continue;
+            }
+            let mut line = table.line(w, false, |name, n| {
+                let bytes = cell(name, n);
+                if name == "COMMAND" && depth > 0 {
+                    [vec![b' '; depth.min(width) * 2], b"\x60- ".to_vec(), bytes].concat()
+                } else {
+                    bytes
+                }
+            });
+            if !prefix.is_empty() {
+                line = [vec![b' '; cells(&prefix, width).1], line].concat();
+            }
+            let running = w.highlight && row.stat.state == b'R';
+            if running && (w.reverse || !w.no_bold) {
+                let code = if w.reverse { b"\x1b[7m" } else { b"\x1b[1m" };
+                line = [code.as_slice(), &line, b"\x1b[m"].concat();
+            }
+            result.push((
+                row.stat.pid as i32,
+                w.style(if running { 4 } else { 3 }, line),
+            ));
         }
-        (lines, first_task)
+        (header, result)
+    }
+    pub fn first(&self) -> Option<i32> {
+        self.first_pid
+    }
+    pub fn lines(&mut self, o: &Options, width: usize) -> Vec<Vec<u8>> {
+        self.render(o, width, usize::MAX, None).0
+    }
+    pub fn interactive_lines(&mut self, o: &mut Options, width: usize) -> Vec<Vec<u8>> {
+        self.screen(o, width, usize::MAX)
+    }
+    pub fn screen(&mut self, o: &mut Options, width: usize, height: usize) -> Vec<Vec<u8>> {
+        if o.field_cursor.is_some() || o.palette.is_some() {
+            let mut menu = if o.palette.is_some() {
+                o.palette_menu()
+            } else {
+                o.field_menu()
+            };
+            let start = o
+                .field_cursor
+                .unwrap_or(0)
+                .saturating_sub(height.saturating_sub(2));
+            if start > 0 {
+                menu.drain(1..=start);
+            }
+            return menu.into_iter().map(|l| clip(&l, width)).collect();
+        }
+        if o.inspect.is_some() {
+            return o.inspect_lines(&self.root, width, height);
+        }
+        if o.combine > self.cpus.len().saturating_sub(1) {
+            o.combine = 1;
+        }
+        let next = o.locate_next.take();
+        let (mut lines, offset, page) = self.render(o, width, height, next);
+        o.offset = offset;
+        o.page = page;
+        if let Some(key) = o.panel {
+            let proc = self
+                .rows
+                .iter()
+                .find(|r| Some(r.stat.pid as i32) == self.first_pid)
+                .map(|r| r.process.as_ref());
+            let panel = o.bottom(&self.root, proc, key, width, height);
+            lines.truncate(height.saturating_sub(panel.len()));
+            lines.extend(panel);
+        }
+        lines
+    }
+    fn render(
+        &mut self,
+        o: &Options,
+        width: usize,
+        height: usize,
+        next: Option<bool>,
+    ) -> (Vec<Vec<u8>>, usize, usize) {
+        let mut lines = self.summary(o, width);
+        let message = lines.len() - 1;
+        self.first_pid = None;
+        let mut offset = o.offset;
+        let mut page = 0;
+        let mut remaining = o.windows.iter().filter(|w| !w.off).count();
+        for (i, w) in o.windows.iter().enumerate() {
+            let current = i == o.current;
+            if if o.alternate { w.off } else { !current } {
+                continue;
+            }
+            let (heading, tasks) = self.tasks(o, w, width);
+            let room = height.saturating_sub(lines.len());
+            let allocation = if o.alternate {
+                let n = room / remaining;
+                remaining -= 1;
+                n
+            } else {
+                room
+            };
+            if allocation == 0 {
+                continue;
+            }
+            lines.push(heading);
+            let limit = if w.limit == 0 {
+                allocation - 1
+            } else {
+                w.limit.min(allocation - 1)
+            };
+            let mut skip = w.offset.min(tasks.len().saturating_sub(1));
+            if current {
+                if let Some(again) = next.filter(|_| !w.search.is_empty()) {
+                    if let Some((at, _)) = tasks
+                        .iter()
+                        .enumerate()
+                        .skip(skip + usize::from(again))
+                        .find(|(_, (_, line))| line.windows(w.search.len()).any(|v| v == w.search))
+                    {
+                        skip = at;
+                    } else {
+                        let prefix = if again { b"another ".as_slice() } else { b"" };
+                        lines[message] =
+                            clip(&[prefix, b"\"", &w.search, b"\" not found"].concat(), width);
+                    }
+                }
+                offset = skip;
+                page = limit.min(tasks.len());
+                if limit > 0 {
+                    self.first_pid = tasks.get(skip).map(|r| r.0);
+                }
+            }
+            lines.extend(
+                tasks
+                    .into_iter()
+                    .skip(skip)
+                    .take(limit)
+                    .map(|(_, line)| line),
+            );
+        }
+        (lines, offset, page)
     }
 }
