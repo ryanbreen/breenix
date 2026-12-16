@@ -207,7 +207,14 @@ impl Vm {
             .enumerate()
             .map(|(i, s)| (i.to_string(), Input(s.clone())))
             .collect();
-        let env = std::env::vars().map(|(k, v)| (k, Input(v))).collect();
+        let env = std::env::vars_os()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    Input(v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
         let mut info = BTreeMap::from([
             ("FS".into(), Str("FS".into())),
             ("pid".into(), Num(std::process::id() as f64)),

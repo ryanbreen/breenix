@@ -213,11 +213,11 @@ impl Sources {
         if depth > 128 {
             return Err("fatal: too many nested includes".into());
         }
-        let mut src = String::new();
+        let mut src = Vec::new();
         let result = if stdin {
-            io::stdin().read_to_string(&mut src)
+            io::stdin().read_to_end(&mut src)
         } else {
-            fs::File::open(&path).and_then(|mut file| file.read_to_string(&mut src))
+            fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut src))
         };
         result.map_err(|e| {
             format!(
@@ -225,7 +225,7 @@ impl Sources {
                 bu_diag::file_error(&e)
             )
         })?;
-        self.append(&src, depth)
+        self.append(&String::from_utf8_lossy(&src), depth)
     }
 
     fn append(&mut self, src: &str, depth: usize) -> Result<(), String> {
