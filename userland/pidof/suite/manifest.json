@@ -63,6 +63,18 @@
       "env": {
         "BTEST_PROCESS": "alive"
       }
+    },
+    {
+      "id": "single-each",
+      "argv": [
+        "-s",
+        "{name}",
+        "{peer}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     }
   ]
 }

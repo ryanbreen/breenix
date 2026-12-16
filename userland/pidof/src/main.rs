@@ -30,7 +30,7 @@ fn run() -> io::Result<bool> {
                 break;
             }
             b"--help" | b"-h" => {
-                println!("Usage: pidof [-scqtwx] [-o PID,...] [-S SEP] NAME...\n-s one result  -c same root  -q status only  -t threads\n-w include empty command lines  -x include interpreted scripts\n-o omit IDs or %PPID  -S choose a separator (empty for NUL)");
+                println!("Usage: pidof [-scqtwx] [-o PID,...] [-S SEP] NAME...\n-s one result per name  -c same root  -q status only  -t threads\n-w include empty command lines  -x include interpreted scripts\n-o omit IDs or %PPID  -S choose a separator (empty for NUL)");
                 return Ok(true);
             }
             b"--version" | b"-V" => {
@@ -129,17 +129,19 @@ fn run() -> io::Result<bool> {
     }
     let mut out = io::stdout().lock();
     let mut found = false;
-    for pid in groups.into_iter().flatten() {
-        if quiet {
-            return Ok(true);
-        }
-        if found {
-            out.write_all(sep)?
-        }
-        write!(out, "{pid}")?;
-        found = true;
-        if single {
-            break;
+    for group in groups {
+        for pid in group {
+            if quiet {
+                return Ok(true);
+            }
+            if found {
+                out.write_all(sep)?
+            }
+            write!(out, "{pid}")?;
+            found = true;
+            if single {
+                break;
+            }
         }
     }
     if found {
