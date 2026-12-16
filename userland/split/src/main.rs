@@ -95,6 +95,20 @@ fn positive(s: &str) -> io::Result<usize> {
         .filter(|&n| n > 0)
         .ok_or_else(|| io::Error::other(format!("invalid number: ‘{s}’")))
 }
+// A filter may consume just a prefix. Continue counting the rest of this
+// piece so the next filter starts at the correct input boundary.
+struct Filter(std::process::ChildStdin);
+impl Write for Filter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.write(bytes) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(bytes.len()),
+            result => result,
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 struct Piece {
     output: Option<BufWriter<Box<dyn Write>>>,
     child: Option<std::process::Child>,
@@ -178,6 +192,10 @@ impl Names {
             })?
         }
         if let Some(cmd) = &self.filter {
+            use bu_sys::signals::{sigaction, Sigaction, SIGPIPE};
+            // Ignored dispositions survive exec. Restore the child's default
+            // before each spawn, then handle EPIPE in the parent alone.
+            bu_sys::default_sigpipe()?;
             let mut child =
                 Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()))
                     .arg("-c")
@@ -185,9 +203,11 @@ impl Names {
                     .env("FILE", &name)
                     .stdin(Stdio::piped())
                     .spawn()?;
+            sigaction(SIGPIPE, Some(&Sigaction::ignore()), None)
+                .map_err(|e| io::Error::other(e.to_string()))?;
             let pipe = child.stdin.take().unwrap();
             return Ok(Piece {
-                output: Some(BufWriter::new(Box::new(pipe))),
+                output: Some(BufWriter::new(Box::new(Filter(pipe)))),
                 child: Some(child),
             });
         }
