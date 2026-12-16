@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "program": "free",
+  "binary": "free",
+  "cases": [
+    {
+      "id": "count",
+      "argv": [
+        "-c",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delay",
+      "argv": [
+        "-s",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "wide",
+      "argv": [
+        "-wt"
+      ],
+      "source": "manual",
+      "stdout_prefix_bytes": 93
+    },
+    {
+      "id": "c",
+      "argv": [
+        "-c",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "s",
+      "argv": [
+        "-s",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    }
+  ]
+}
