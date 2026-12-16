@@ -858,14 +858,26 @@ fn walk_in(
                                 last = Last::Dot;
                                 continue;
                             }
+                            // All following operations see the same inode. Open also
+                            // needs the descriptor's mount restrictions and open name.
+                            let mut target = Target::Virtual;
+                            let mut pin = None;
+                            if let Some((mount, node)) = crate::fs::procfs::held_node(&held) {
+                                let attrs = node.filesystem.getattr(node.ino)?;
+                                target = Target::Inode {
+                                    mount: Mount(mount), ino: node.ino, file_type: attrs.kind,
+                                };
+                                terminal_attrs = Some((node.mount, attrs));
+                                pin = Some(node);
+                            }
                             return Ok(Some(Resolved {
                                 path: joined,
-                                target: Target::Virtual,
+                                target,
                                 last,
                                 trailing_slash,
                                 virtual_absent: false,
-                                terminal_attrs: None,
-                                pin: None,
+                                terminal_attrs,
+                                pin,
                                 entry_dir: None,
                                 held: Some(held),
                             }));

@@ -90,6 +90,10 @@ pub(crate) fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
 
 pub(crate) fn held_node(fd: &HeldFd) -> Option<(usize, alloc::sync::Arc<crate::fs::vfs::VNode>)> {
     match &fd.kind {
+        FdKind::RegularFile(file) => Some((
+            file.name.as_ref().map_or(file.mount_id, |name| name.mount),
+            file.open.node.clone(),
+        )),
         FdKind::Directory(d) => {
             let dir = d.lock();
             Some((dir.namespace_mount, dir.open.node.clone()))

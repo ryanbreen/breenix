@@ -1003,20 +1003,24 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
 }
 
 fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
-    use super::errno::{EBADF, EFAULT};
+    use super::errno::EFAULT;
     if out.address() == 0 {
         return SyscallResult::Err(EFAULT as u64);
     }
 
-    // Get current process
-    let thread_id = match crate::task::scheduler::current_thread_id() {
-        Some(id) => id,
-        None => {
-            log::error!("sys_fstat: No current thread");
-            return SyscallResult::Err(3); // ESRCH
-        }
-    };
+    match descriptor_stat(StatSource::Number(fd)) {
+        Ok(stat) => out.write(&stat),
+        Err(errno) => SyscallResult::Err(errno),
+    }
+}
 
+enum StatSource<'a> {
+    Number(i32),
+    Held(&'a crate::ipc::fd::FileDescriptor),
+}
+
+fn descriptor_stat(source: StatSource<'_>) -> Result<Stat, u64> {
+    use super::errno::EBADF;
     // Describe what kind of fstat this is, extracting only the data we need
     // under the PM lock. Release PM before filesystem I/O so IRQ-driven disk
     // completions can run.
@@ -1052,31 +1056,11 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
         Native(crate::ipc::fd::FileDescriptor),
     }
 
-    let kind = {
-        let manager_guard = crate::process::manager();
-        let process = match &*manager_guard {
-            Some(manager) => match manager.find_process_by_thread(thread_id) {
-                Some((_, p)) => p,
-                None => {
-                    log::error!("sys_fstat: Process not found for thread {}", thread_id);
-                    return SyscallResult::Err(3); // ESRCH
-                }
-            },
-            None => {
-                log::error!("sys_fstat: Process manager not initialized");
-                return SyscallResult::Err(3); // ESRCH
-            }
-        };
-
-        let fd_entry = match process.fd_table.get(fd) {
-            Some(entry) => entry,
-            None => return SyscallResult::Err(EBADF as u64),
-        };
-
-        if fd_entry.namespace_node.is_some() {
+    let describe = |fd_entry: &crate::ipc::fd::FileDescriptor| -> Result<FstatKind, u64> {
+        Ok(if fd_entry.namespace_node.is_some() {
             match fd_entry.try_snapshot() {
                 Ok(entry) => FstatKind::Native(entry),
-                Err(error) => return SyscallResult::Err(error as u64),
+                Err(error) => return Err(error as u64),
             }
         } else {
             match &fd_entry.kind {
@@ -1137,8 +1121,17 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
                 },
                 FdKind::Epoll(_) => FstatKind::Epoll,
             }
+        })
+    };
+    let kind = match source {
+        StatSource::Held(entry) => describe(entry)?,
+        StatSource::Number(fd) => {
+            let tid = crate::task::scheduler::current_thread_id().ok_or(3u64)?;
+            let guard = crate::process::manager();
+            let (_, process) = guard.as_ref()
+                .and_then(|manager| manager.find_process_by_thread(tid)).ok_or(3u64)?;
+            describe(process.fd_table.get(fd).ok_or(EBADF as u64)?)?
         }
-        // manager_guard drops here — PM lock released, IRQs restored
     };
 
     // Build file and directory attributes through the backend after releasing
@@ -1149,18 +1142,18 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
     match kind {
         FstatKind::Ipc(object) => {
             if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
-                if let Err(e) = fill_user_stat(file.mount, file.node, &mut stat) { return SyscallResult::Err(e); }
+                if let Err(e) = fill_user_stat(file.mount, file.node, &mut stat) { return Err(e); }
             } else if let Some(file) = object.as_any().downcast_ref::<PathFile>() {
                 stat = match file.current_stat() {
                     Ok(st) => st,
-                    Err(e) => return SyscallResult::Err(e),
+                    Err(e) => return Err(e),
                 };
             } else { object.fill_stat(&mut stat); }
         },
         FstatKind::Native(entry) => {
-            let Some(handle) = entry.namespace_node else { return SyscallResult::Err(EBADF as u64); };
+            let Some(handle) = entry.namespace_node else { return Err(EBADF as u64); };
             if let Err(e) = fill_handle_stat(&mut stat, &handle) {
-                return SyscallResult::Err(e);
+                return Err(e);
             }
         }
         FstatKind::StdIo(io_fd) => {
@@ -1191,7 +1184,7 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
             // Backend I/O happens here with the PM lock released.
             let attrs = match open.fs.getattr(open.node.ino) {
                 Ok(attrs) => attrs,
-                Err(error) => return SyscallResult::Err(error.into()),
+                Err(error) => return Err(error.into()),
             };
             stat.st_dev = (mount_id as u64) + 1;
             stat.st_ino = attrs.ino;
@@ -1225,7 +1218,7 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
         FstatKind::PtySlave(pair) => fill_pty_slave_stat(&mut stat, &pair),
         FstatKind::Fifo(entry) => {
             if let Err(e) = fill_fifo_stat(&mut stat, &entry) {
-                return SyscallResult::Err(e);
+                return Err(e);
             }
         }
         FstatKind::ProcfsFile { inode, size, owner, mode } => {
@@ -1252,7 +1245,7 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
         }
     }
 
-    out.write(&stat)
+    Ok(stat)
 }
 
 /// A FIFO descriptor keeps the inode open, even after its name is removed.
@@ -2265,6 +2258,18 @@ fn access_resolved(
         Target::Inode { .. } => {},
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
         Target::Virtual => {
+            if let Some(held) = &resolved.held {
+                let stat = match descriptor_stat(StatSource::Held(held)) {
+                    Ok(stat) => stat,
+                    Err(errno) => return SyscallResult::Err(errno),
+                };
+                let attrs = crate::fs::attrs::InodeAttrs::new(stat.st_mode, stat.st_uid, stat.st_gid);
+                return if cred.may(attrs, mode) {
+                    SyscallResult::Ok(0)
+                } else {
+                    SyscallResult::Err(EACCES as u64)
+                };
+            }
             if let Some(result) = crate::ipc::mqueue::dev::access_path(resolved.virtual_path().unwrap_or(""), mode, cred) {
                 return result;
             }
@@ -4080,7 +4085,10 @@ fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallRes
         }
         Target::Inode { .. } => {}
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
-        Target::Virtual => return match virtual_node::stat(full_path) {
+        Target::Virtual => return match resolved.held.as_ref().map_or_else(
+            || virtual_node::stat(full_path),
+            |held| descriptor_stat(StatSource::Held(held)),
+        ) {
             Ok(stat) => out.write(&stat),
             Err(e) => SyscallResult::Err(e),
         },

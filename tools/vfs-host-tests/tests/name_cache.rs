@@ -170,6 +170,22 @@ fn fd_directory_walk_uses_held_node() {
 }
 
 #[test]
+fn fd_follow_exposes_native_target_and_pin() {
+    use crate::fs::procfs::HELD_NODE;
+    let (_registry, root) = fixture();
+    let ino = root.file(root.root, b"file");
+    *HELD_NODE.lock().unwrap() = Some(root.fs.open(ino).unwrap());
+    let result = resolve_from(b"5", true,
+        Some(WorkingDir::Virtual("/proc/1/fd".into())), &Credentials::kernel());
+    HELD_NODE.lock().unwrap().take();
+    let resolved = result.unwrap();
+    assert!(matches!(resolved.target, Target::Inode { ino: n, .. } if n == ino));
+    assert_eq!(resolved.handle().unwrap().ino, ino);
+    assert_eq!(resolved.terminal_attrs.unwrap().1.ino, ino);
+    assert!(resolved.held.is_some());
+}
+
+#[test]
 fn virtual_dirfd_walks_children_without_native_inodes() {
     use crate::open_directory::{self, DirectoryOpen, O_NOFOLLOW};
     let (_registry, _root) = fixture();
