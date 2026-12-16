@@ -37,9 +37,16 @@ impl FileSystem for Tree<'_> {
     }
 }
 
+fn identity(file: &fs::File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata().ok()?;
+    m.is_file().then_some((m.dev(), m.ino()))
+}
+
 struct Run<'a, W> {
     opts: &'a Options,
     search: Search,
+    output: Option<(u64, u64)>,
     palette: Palette,
     out: &'a mut W,
     matched: bool,
@@ -145,28 +152,39 @@ impl<W: Write> Run<'_, W> {
         // Duplicate seekable stdin so -m can put the shared open file
         // description back just after the last selected record, even with -A.
         let o = self.opts;
-        let mut regular = None;
-        if file == "-" && o.max.is_some() {
-            if let Ok(fd) = io::stdin().as_fd().try_clone_to_owned() {
-                let mut f = fs::File::from(fd);
-                if let Ok(start) = f.stream_position() {
-                    regular = Some((BufReader::new(f), start));
-                }
-            }
-        }
-        let mut stream;
-        let input: &mut dyn BufRead = if let Some((reader, _)) = &mut regular {
-            reader
+        let input_file = if file == "-" {
+            io::stdin().as_fd().try_clone_to_owned().map(fs::File::from)
         } else {
-            stream = match bu_io::input(file.as_ref()) {
-                Ok(input) => input,
-                Err(e) => {
-                    self.error(name, e);
-                    return Ok(());
-                }
-            };
-            &mut *stream
+            fs::File::open(file)
         };
+        let mut f = match input_file {
+            Ok(f) => f,
+            Err(e) => {
+                self.error(name, e);
+                return Ok(());
+            }
+        };
+        if !o.quiet
+            && !o.count
+            && o.list.is_none()
+            && self.output.is_some()
+            && identity(&f) == self.output
+        {
+            self.failed = true;
+            if !o.silent {
+                Diagnostics("grep").error(
+                    format_args!("{name}: input file is also the output"),
+                    TROUBLE,
+                );
+            }
+            return Ok(());
+        }
+        let start = if file == "-" && o.max.is_some() {
+            f.stream_position().ok()
+        } else {
+            None
+        };
+        let mut input = BufReader::new(f);
         let mut resume = None;
         let mut printer = Output {
             out: self.out,
@@ -295,8 +313,8 @@ impl<W: Write> Run<'_, W> {
                 history.push_back(row);
             }
         }
-        if let (Some((mut reader, start)), Some(end)) = (regular, resume) {
-            reader.seek(SeekFrom::Start(start + end))?;
+        if let (Some(start), Some(end)) = (start, resume) {
+            input.seek(SeekFrom::Start(start + end))?;
         }
         printer.summary(count)?;
         if let Some(e) = read_error {
@@ -339,6 +357,11 @@ pub fn run(name: &str) -> ExitCode {
         let mut state = Run {
             opts: &o,
             search,
+            output: io::stdout()
+                .as_fd()
+                .try_clone_to_owned()
+                .ok()
+                .and_then(|fd| identity(&fs::File::from(fd))),
             palette: Palette::new(o.color),
             out,
             matched: false,
