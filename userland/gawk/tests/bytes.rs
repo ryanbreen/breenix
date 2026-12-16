@@ -1,6 +1,26 @@
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
 
 #[test]
+fn pretty_print_keeps_utf8_comment_endings() {
+    let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
+        .args(["-o-", "  # voilà \t\nBEGIN{print 1} # 😅"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout, "# voilà\nBEGIN{print 1} # 😅\n".as_bytes());
+}
+
+#[test]
+fn numeric_byte_views_only_skip_ascii_space() {
+    let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
+        .args(["-M", r#"BEGIN{print "\2405"+1,strtonum("\2050x10")}"#])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout, b"1 0\n");
+}
+
+#[test]
 fn arguments_and_environment_keep_distinct_bytes() {
     let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
         .env(OsStr::from_bytes(b"K\xfd"), OsStr::from_bytes(b"\xfe"))

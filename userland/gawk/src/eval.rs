@@ -10,7 +10,7 @@ impl Evaluator<'_> {
         if self.cfg.big {
             let decimal = |v: &Value| {
                 syntax(&v.text())
-                    .trim()
+                    .trim_ascii()
                     .parse::<bu_num::Number>()
                     .or_else(|_| v.num().to_string().parse())
             };

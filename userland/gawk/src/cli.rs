@@ -237,7 +237,7 @@ impl Sources {
         for line in src.lines() {
             let mut rest = line;
             loop {
-                let start = rest.trim_start();
+                let start = rest.trim_ascii_start();
                 let (prefix, arg) = if let Some(arg) = start.strip_prefix("@include") {
                     ("include", arg)
                 } else if let Some(arg) = start.strip_prefix("@load") {
@@ -246,7 +246,7 @@ impl Sources {
                     break;
                 };
                 let Some((file, tail)) = arg
-                    .trim_start()
+                    .trim_ascii_start()
                     .strip_prefix('"')
                     .and_then(|s| s.split_once('"'))
                 else {
@@ -256,7 +256,7 @@ impl Sources {
                     return Err(load_error(file));
                 }
                 self.file(OsStr::from_bytes(&raw(file)), true, depth + 1)?;
-                rest = tail.trim_start().trim_start_matches(';');
+                rest = tail.trim_ascii_start().trim_start_matches(';');
             }
             self.text.push_str(rest);
             self.text.push('\n');
@@ -517,7 +517,7 @@ pub(super) fn dump(
 // warnings and brace counting. Spans retain the original spelling.
 fn spans(mut line: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
-        line = line.trim_start();
+        line = line.trim_ascii_start();
         let first = line.chars().next()?;
         let mut end = first.len_utf8();
         if first == '#' {
@@ -592,7 +592,7 @@ fn indent(src: &str) -> String {
     let mut out = String::new();
     let mut depth = 0_usize;
     for line in src.lines() {
-        let line = line.trim();
+        let line = line.trim_ascii();
         let pad = depth.saturating_sub(usize::from(line.starts_with('}')));
         if !line.is_empty() {
             out.push_str(&"\t".repeat(pad));

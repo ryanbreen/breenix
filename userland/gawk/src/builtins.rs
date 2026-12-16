@@ -607,7 +607,7 @@ impl Evaluator<'_> {
                 "atan2" => Num(n.atan2(second())),
                 "strtonum" => {
                     let text = syntax(&x.text());
-                    let s = text.trim_start();
+                    let s = text.trim_ascii_start();
                     let sign = if s.starts_with('-') { -1.0 } else { 1.0 };
                     let digits = s.trim_start_matches(['-', '+']);
                     let radix = if digits.starts_with("0x") || digits.starts_with("0X") {
