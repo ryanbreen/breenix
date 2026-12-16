@@ -80,3 +80,64 @@ fn interactive() {
         .unwrap();
     assert!(out.contains(&format!("after 18x64 {original}")));
 }
+
+#[test]
+fn background_job() {
+    use libbreenix::{process::*, signal::*, termios::*, Fd};
+    use std::os::unix::process::CommandExt;
+
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "background_job", "--nocapture"])
+        .env("TERM", "xterm");
+    let pid = std::process::id() as i32;
+    match std::env::var("PTY_ROLE").as_deref() {
+        Ok("job") => {
+            let mut tty = Terminal::open().unwrap();
+            // Return the terminal to the shell before handling termination.
+            tcsetpgrp(Fd::STDIN, getsid(0).unwrap().raw() as i32).unwrap();
+            kill(pid, SIGSTOP).unwrap();
+            assert_eq!(
+                tty.wait(Duration::from_secs(2)).unwrap(),
+                Event::Signal(SIGTERM)
+            );
+        }
+        Ok("shell") => {
+            let mut job = cmd.env("PTY_ROLE", "job").process_group(0).spawn().unwrap();
+            let child = job.id() as i32;
+            let stopped = |signal| {
+                let mut status = 0;
+                waitpid(child, &mut status, WUNTRACED).unwrap();
+                assert!(wifstopped(status));
+                assert_eq!(wstopsig(status), signal);
+            };
+            let mut attrs = Termios::default();
+            stopped(SIGTTOU);
+            tcgetattr(Fd::STDIN, &mut attrs).unwrap();
+            assert_ne!(attrs.c_lflag & lflag::ECHO, 0);
+            tcsetpgrp(Fd::STDIN, child).unwrap();
+            kill(child, SIGCONT).unwrap();
+            stopped(SIGSTOP);
+            attrs.c_lflag &= !lflag::ECHO;
+            tcsetattr(Fd::STDIN, TCSANOW, &attrs).unwrap();
+            kill(child, SIGTERM).unwrap();
+            kill(child, SIGCONT).unwrap();
+            assert!(job.wait().unwrap().success());
+            let mut after = Termios::default();
+            tcgetattr(Fd::STDIN, &mut after).unwrap();
+            assert_eq!(after.c_lflag, attrs.c_lflag);
+        }
+        _ => {
+            cmd.env("PTY_ROLE", "shell");
+            bu_sys::prepare_case_child(&mut cmd, &[]);
+            let script = Script::parse(Json::parse(r#"[{"exit":true}]"#).unwrap()).unwrap();
+            let (status, _, err) = terminal::run(
+                &mut cmd,
+                &script,
+                Instant::now() + Duration::from_secs(5),
+                None,
+            )
+            .unwrap();
+            assert!(status.success(), "{}", String::from_utf8_lossy(&err));
+        }
+    }
+}

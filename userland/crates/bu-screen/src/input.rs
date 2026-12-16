@@ -27,6 +27,8 @@ static FLAGS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static LINE: AtomicU8 = AtomicU8::new(0);
 static CC: [AtomicU8; cc::NCCS] = [const { AtomicU8::new(0) }; cc::NCCS];
 static EXIT: OnceLock<bool> = OnceLock::new();
+// Blocking SIGTTOU authorizes a background TCSETS (POSIX Terminal Access Control).
+const CHANGE_MASK: u64 = !(1 << (SIGTTOU - 1));
 
 fn publish(fd: Fd, t: Termios) {
     for (word, value) in FLAGS
@@ -47,6 +49,13 @@ extern "C" fn restore() {
     if fd < 0 {
         return;
     }
+    let fd = Fd::from_raw(fd as u64);
+    let Ok(group) = libbreenix::process::getpgrp() else {
+        return;
+    };
+    if tcgetpgrp(fd).ok() != Some(group.raw() as i32) {
+        return;
+    }
     let [c_iflag, c_oflag, c_cflag, c_lflag] = FLAGS.each_ref().map(|a| a.load(Ordering::Relaxed));
     let t = Termios {
         c_iflag,
@@ -57,7 +66,7 @@ extern "C" fn restore() {
         c_cc: CC.each_ref().map(|a| a.load(Ordering::Relaxed)),
         ..Termios::default()
     };
-    let _ = tcsetattr(Fd::from_raw(fd as u64), TCSANOW, &t);
+    let _ = tcsetattr(fd, TCSANOW, &t);
 }
 
 extern "C" fn notify(sig: i32) {
@@ -66,7 +75,7 @@ extern "C" fn notify(sig: i32) {
     } else {
         restore();
         match sig {
-            SIGTSTP | SIGTTIN | SIGTTOU => SUSPEND.store(true, Ordering::Relaxed),
+            SIGTSTP | SIGTTIN => SUSPEND.store(true, Ordering::Relaxed),
             SIGINT | SIGTERM | SIGHUP | SIGQUIT => STOP.store(sig, Ordering::Relaxed),
             _ => {
                 // A synchronous fault cannot safely return to the event loop.
@@ -135,7 +144,7 @@ impl Terminal {
         // signal(7), Breenix NSIG. Leave ignored notifications and
         // continuation alone. No handler can catch SIGSTOP or SIGKILL.
         let action = Sigaction {
-            mask: u64::MAX,
+            mask: CHANGE_MASK,
             ..Sigaction::new(notify)
         };
         for sig in 1..=64 {
@@ -143,7 +152,13 @@ impl Terminal {
                 continue;
             }
             let mut old = Sigaction::default();
-            sigaction(sig, Some(&action), Some(&mut old)).map_err(error)?;
+            // Let the kernel stop a background opener and restart TCSETS on fg.
+            let handler = if sig == SIGTTOU {
+                Sigaction::default_action()
+            } else {
+                action
+            };
+            sigaction(sig, Some(&handler), Some(&mut old)).map_err(error)?;
             tty.actions.push((sig, old));
         }
         publish(fd, tty.saved);
@@ -168,7 +183,7 @@ impl Terminal {
         // A stop between the last check and TCSETS must not re-arm raw
         // mode behind the handler's back.
         let mut mask = 0;
-        sigprocmask(SIG_BLOCK, Some(&u64::MAX), Some(&mut mask)).map_err(error)?;
+        sigprocmask(SIG_SETMASK, Some(&CHANGE_MASK), Some(&mut mask)).map_err(error)?;
         let result = if self.stopping() || SUSPEND.load(Ordering::Relaxed) {
             Ok(())
         } else {
@@ -181,7 +196,7 @@ impl Terminal {
         SUSPEND.swap(false, Ordering::Relaxed)
     }
     pub(super) fn suspend(&self) -> io::Result<()> {
-        tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)?;
+        // notify already restored the foreground terminal before requesting suspension.
         // SIGCONT resumes execution here, outside the signal handler.
         kill(std::process::id() as i32, SIGSTOP).map_err(error)?;
         self.raw()
