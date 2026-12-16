@@ -22,7 +22,14 @@ struct Entry {
     name: OsString,
     meta: Metadata,
     grouped_dir: bool,
+    link: Option<Box<Link>>,
 }
+
+struct Link {
+    target: io::Result<PathBuf>,
+    meta: Option<Metadata>,
+}
+
 fn groups_as_directory(path: &Path, meta: &Metadata) -> bool {
     meta.is_dir() || (meta.is_symlink() && path.is_dir())
 }
@@ -69,11 +76,20 @@ impl Entry {
             }
         };
         let grouped_dir = o.group_dirs && groups_as_directory(&path, &meta);
+        // The scan itself owns one of the links in /proc/self/fd. Save its
+        // target and display metadata now, but report errors in listing order.
+        let link = (o.format == Format::Long && meta.is_symlink()).then(|| {
+            Box::new(Link {
+                target: fs::read_link(&path),
+                meta: fs::metadata(&path).ok(),
+            })
+        });
         Ok(Self {
             path,
             name,
             meta,
             grouped_dir,
+            link,
         })
     }
     fn timestamp(&self, time: Time) -> Option<Timestamp> {

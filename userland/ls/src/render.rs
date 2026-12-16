@@ -84,8 +84,9 @@ impl Listing<'_> {
         c: &mut Cell,
         name: &std::ffi::OsStr,
         m: Option<&Metadata>,
-        path: Option<&Path>,
+        entry: Option<&Entry>,
     ) {
+        let path = entry.map(|e| e.path.as_path());
         let (key, mark) = m.map_or(("mi", ""), kind);
         let mut quoted = quoted_name(self.o.quote, name);
         if self.o.mask {
@@ -98,9 +99,12 @@ impl Listing<'_> {
         }
         let mut color = key;
         if key == "ln" && self.link_target {
-            color = path
-                .and_then(|p| fs::metadata(p).ok())
-                .map_or("or", |target| kind(&target).0);
+            color = match entry.and_then(|e| e.link.as_deref()) {
+                Some(link) => link.meta.as_ref().map_or("or", |m| kind(m).0),
+                None => path
+                    .and_then(|p| fs::metadata(p).ok())
+                    .map_or("or", |m| kind(&m).0),
+            };
         }
         let link = path
             .filter(|_| self.o.hyperlink)
@@ -290,19 +294,14 @@ impl Listing<'_> {
             if align && quoted_name(o.quote, &entry.name) == entry.name.as_encoded_bytes() {
                 c.append(b" ", 1);
             }
-            self.name(&mut c, &entry.name, Some(&entry.meta), Some(&entry.path));
-            if o.format == Format::Long && entry.meta.is_symlink() {
-                match fs::read_link(&entry.path) {
+            self.name(&mut c, &entry.name, Some(&entry.meta), Some(entry));
+            if let Some(link) = &entry.link {
+                match &link.target {
                     Ok(target) => {
                         c.append(b" -> ", 4);
-                        self.name(
-                            &mut c,
-                            target.as_os_str(),
-                            fs::metadata(&entry.path).ok().as_ref(),
-                            None,
-                        )
+                        self.name(&mut c, target.as_os_str(), link.meta.as_ref(), None)
                     }
-                    Err(e) => self.fail("read symbolic link", &entry.path, &e, 1),
+                    Err(e) => self.fail("read symbolic link", &entry.path, e, 1),
                 }
             }
             cells.push(c);
