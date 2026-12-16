@@ -1,0 +1,2 @@
+# The last character printed by -b here is a literal space.
+golden/print.out binary

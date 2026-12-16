@@ -2,7 +2,9 @@
 //! any timestamps) and the resolved color policy to Diff::render.
 mod patch;
 mod render;
-pub use patch::{apply, apply_ed, Applied, PatchError, PatchOptions, Placement};
+pub use patch::{
+    apply, apply_ed, apply_partial, Applied, Partial, PatchError, PatchOptions, Placement,
+};
 pub use render::{Format, IncompleteEd};
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
@@ -19,6 +21,9 @@ pub type LinePredicate<'a> = dyn Fn(&[u8]) -> bool + 'a;
 #[derive(Default)]
 pub struct Options<'a> {
     pub ignore_case: bool,
+    pub tab_width: Option<usize>,
+    pub trim_end: bool,
+    pub horizon: Option<usize>,
     pub space: Space,
     pub ignore_blank: bool,
     /// Match any compiled -I expression on the original line without LF.
@@ -44,6 +49,19 @@ pub struct Diff<'a> {
 }
 
 impl Diff<'_> {
+    pub fn edits(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+        self.changes
+            .iter()
+            .filter(|c| !c.ignored)
+            .map(|c| (c.old.clone(), c.new.clone()))
+    }
+    pub fn lines(&self, old: bool) -> &[Cow<'_, [u8]>] {
+        if old {
+            &self.a
+        } else {
+            &self.b
+        }
+    }
     pub fn different(&self) -> bool {
         self.changes.iter().any(|c| !c.ignored)
     }
@@ -73,12 +91,24 @@ fn content(s: &[u8]) -> &[u8] {
     s.strip_suffix(b"\n").unwrap_or(s)
 }
 fn key<'a>(line: &'a [u8], o: &Options) -> Line<'a> {
-    if o.space == Space::Exact && !o.ignore_case {
+    if o.space == Space::Exact && !o.ignore_case && !o.trim_end && o.tab_width.is_none() {
         return Cow::Borrowed(line);
     }
     let mut out = Vec::with_capacity(line.len());
     let mut gap = false;
-    for &c in content(line) {
+    let mut data = content(line);
+    if o.trim_end {
+        while data.last().is_some_and(u8::is_ascii_whitespace) {
+            data = &data[..data.len() - 1];
+        }
+    }
+    for &c in data {
+        if c == b'\t' && o.space == Space::Exact {
+            if let Some(w) = o.tab_width.filter(|&n| n > 0) {
+                out.resize(out.len() + w - out.len() % w, b' ');
+                continue;
+            }
+        }
         if o.space != Space::Exact && (c.is_ascii_whitespace() || c == 11) {
             gap = o.space == Space::Changes;
         } else {
@@ -137,20 +167,20 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
     let mut counts = vec![[0usize; 2]; table.len()];
     drop(table);
     let (a, b) = ids.split_at(a.len());
-    // Retain a context window for shifting equivalent edit boundaries.
+    // Default to one standard unified context window (diff -u, three rows).
     let start = a
         .iter()
         .zip(b)
         .take_while(|(x, y)| x == y)
         .count()
-        .saturating_sub(3);
+        .saturating_sub(options.horizon.unwrap_or(3));
     let tail = a[start..]
         .iter()
         .rev()
         .zip(b[start..].iter().rev())
         .take_while(|(x, y)| x == y)
         .count()
-        .saturating_sub(3);
+        .saturating_sub(options.horizon.unwrap_or(3));
     let (a, b) = (&a[start..a.len() - tail], &b[start..b.len() - tail]);
 
     for &id in a {
@@ -159,8 +189,8 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
     for &id in b {
         counts[id][1] += 1;
     }
-    let (x, ix) = candidates(a, &counts, 1, options.minimal);
-    let (y, iy) = candidates(b, &counts, 0, options.minimal);
+    let (x, ix) = candidates(a, &counts, 1);
+    let (y, iy) = candidates(b, &counts, 0);
     drop(counts);
     let mut deleted = vec![true; a.len()];
     let mut inserted = vec![true; b.len()];
@@ -195,52 +225,14 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
     changes
 }
 
-// Return the keys that can anchor a match and their original line numbers.
-// Absent keys never match. In heuristic modes, also ignore isolated common
-// rows (e.g. blank lines) inside a mostly unrelated replacement. Scale the
-// frequency threshold by roughly the square root of the number of lines.
-fn candidates(
-    rows: &[usize],
-    counts: &[[usize; 2]],
-    side: usize,
-    minimal: bool,
-) -> (Vec<usize>, Vec<usize>) {
-    let freq = |i: usize| counts[rows[i]][side];
-    let threshold = 5 << ((rows.len() / 64).max(1).ilog2() / 2);
-    let mut keep: Vec<_> = (0..rows.len()).map(|i| freq(i) > 0).collect();
-    if !minimal {
-        let mut i = 0;
-        while i < rows.len() {
-            if keep[i] {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            let mut end = i;
-            while i < rows.len() && (freq(i) == 0 || freq(i) > threshold) {
-                if !keep[i] {
-                    end = i + 1;
-                }
-                i += 1;
-            }
-            // Require at least three absent lines on either side, and
-            // at most one shared row per four lines in the run.
-            if end - start >= 7
-                && keep[start..end].iter().filter(|&&k| k).count() * 4 <= end - start
-            {
-                let solid = |j: &usize| !keep[*j..*j + 3].contains(&true);
-                let mut blocks = (start..=end - 3).filter(solid);
-                if let (Some(left), Some(right)) = (blocks.next(), blocks.next_back()) {
-                    keep[left..right].fill(false);
-                }
-            }
-        }
-    }
+// Only discard rows absent from the other input. A repeated line can
+// still anchor a match, regardless of its frequency or neighbors.
+fn candidates(rows: &[usize], counts: &[[usize; 2]], side: usize) -> (Vec<usize>, Vec<usize>) {
     rows.iter()
         .enumerate()
-        .filter(|(i, _)| keep[*i])
+        .filter(|(_, id)| counts[**id][side] != 0)
         .map(|(i, &id)| (id, i))
-        .unzip::<_, _, Vec<_>, Vec<_>>()
+        .unzip()
 }
 
 // A depth d explores O(d²) diagonal positions. The square-root budget

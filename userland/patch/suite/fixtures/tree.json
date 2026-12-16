@@ -1,0 +1,37 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "a"
+    },
+    {
+      "kind": "directory",
+      "path": "b"
+    },
+    {
+      "path": "a/f",
+      "text": "\tWord  \r\n#old\n",
+      "kind": "file"
+    },
+    {
+      "path": "b/f",
+      "text": "        word\n#new\n",
+      "kind": "file"
+    },
+    {
+      "path": "a/g.bak",
+      "text": "a",
+      "kind": "file"
+    },
+    {
+      "path": "b/new",
+      "text": "new\n",
+      "kind": "file"
+    },
+    {
+      "path": "f",
+      "text": "top\nnew\nend\n",
+      "kind": "file"
+    }
+  ]
+}
