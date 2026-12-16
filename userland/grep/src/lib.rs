@@ -260,12 +260,11 @@ impl<W: Write> Run<'_, W> {
                 .search
                 .spans(&row.bytes, ordinary && (o.only || o.color))
                 .map_err(io::Error::other)?;
-            let selected = hits.is_some() != o.invert;
+            // After -m, finish the trailing window without counting another
+            // selection or extending the window on a matching context row.
+            let selected = count < limit && hits.is_some() != o.invert;
             row.hits = hits.unwrap_or_default();
             if selected {
-                if count == limit {
-                    break;
-                }
                 self.matched = true;
                 count += 1;
                 if count == limit {
