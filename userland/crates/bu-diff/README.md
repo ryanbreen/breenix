@@ -11,8 +11,9 @@ Variations](https://doi.org/10.1007/BF01840446), using two frontiers
 and linear scratch space. It skips lines absent from the other input.
 By default it also skips isolated frequent lines inside replacements
 and limits the depth of each search. If the frontiers do not meet, it
-splits near a shared line close to the middle of both inputs, falling
-back to the midpoints when no balanced match exists. This can produce
+splits where the search matched the most rows, provided they cover at
+least a quarter of the shorter input. Otherwise it uses a unique shared
+line near both centers or falls back to the midpoints. This can produce
 a longer script. `--speed-large-files` lowers the depth limit.
 `--minimal` overrides both heuristics and guarantees a shortest script.
 Equal-cost paths and heuristic splits can differ from GNU diff.

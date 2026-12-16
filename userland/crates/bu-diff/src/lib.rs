@@ -358,6 +358,7 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
     let mut front = vec![-1isize; 2 * depth as usize + 3];
     front[idx(1)] = 0;
     let mut back = front.clone();
+    let mut best = (0, (0, 0));
     for d in 0..=depth {
         for reverse in [false, true] {
             let (v, other) = if reverse {
@@ -386,6 +387,13 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
                     x += 1;
                     y += 1;
                 }
+                // Each edit consumes one row and each match consumes two.
+                // Keep the earliest path on ties so extra edits cannot
+                // move the split past the last match or outside the grid.
+                let matches = (x + y - d) / 2;
+                if matches > best.0 {
+                    best = (matches, if reverse { (n - x, m - y) } else { (x, y) });
+                }
                 v[idx(k)] = x;
                 let opposite = delta - k;
                 if (delta & 1) == isize::from(!reverse)
@@ -399,6 +407,13 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
                 }
             }
         }
+    }
+    // A large insertion can displace a whole unchanged block from the
+    // midpoint. Prefer a frontier that matched at least a quarter of the
+    // shorter input, ensuring substantial progress on both sides.
+    if best.0 * 4 >= n.min(m) {
+        let (_, (i, j)) = best;
+        return (i as usize, j as usize);
     }
     // Avoid arbitrary matches inside repeated blocks. Use a unique pair
     // near the center or bisect both ranges if none gives a balanced cut.

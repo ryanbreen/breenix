@@ -1,6 +1,37 @@
 use bu_diff::*;
 
 #[test]
+fn inserted_block_preserves_unchanged_lines() {
+    let body = |tag: &str, n: usize| -> Vec<String> {
+        (0..n)
+            .map(|i| match i % 8 {
+                3 | 5 => format!("    common_{}();\n", i % 37),
+                6 => "    }\n".into(),
+                7 => "}\n".into(),
+                _ => format!("    {tag}{i}();\n"),
+            })
+            .collect()
+    };
+    let old = body("old", 450);
+    let mut new = old.clone();
+    new.splice(64..64, body("new", 3000));
+    new.insert(new.len() - 1, "}\n".into());
+    let (a, b) = (old.concat(), new.concat());
+    for speed_large_files in [false, true] {
+        let options = Options {
+            speed_large_files,
+            ..Default::default()
+        };
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            assert_eq!(
+                compare(from.as_bytes(), to.as_bytes(), &options).distance(),
+                3001
+            );
+        }
+    }
+}
+
+#[test]
 fn minimal_overrides_the_large_file_cutoff() {
     // Swapping the outer blocks makes the center row a tempting split.
     // A shortest script keeps the longer block instead.
