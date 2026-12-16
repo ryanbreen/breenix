@@ -247,14 +247,20 @@ impl Proc {
         Ok(links)
     }
     pub fn user(&self, uid: u32) -> Result<Vec<u8>> {
-        for line in lines(&fs::read(self.0.join("etc/passwd"))?) {
+        self.account("etc/passwd", uid)
+    }
+    pub fn group(&self, gid: u32) -> Result<Vec<u8>> {
+        self.account("etc/group", gid)
+    }
+    fn account(&self, file: &str, id: u32) -> Result<Vec<u8>> {
+        for line in lines(&fs::read(self.0.join(file))?) {
             let mut f = line.split(|&b| b == b':');
             let name = f.next().unwrap();
-            if f.nth(1).and_then(|v| number(v).ok()) == Some(uid) {
+            if f.nth(1).and_then(|v| number(v).ok()) == Some(id) {
                 return Ok(name.to_vec());
             }
         }
-        Ok(uid.to_string().into_bytes())
+        Ok(id.to_string().into_bytes())
     }
     /// proc_stat(5), including repeated rows and the older two-counter cpuN format.
     pub fn system_stat(&self) -> Result<Vec<(Vec<u8>, Vec<u64>)>> {
