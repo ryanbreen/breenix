@@ -45,6 +45,7 @@ pub struct File {
     pub fd: String,
     pub path: PathBuf,
     pub id: Option<Id>,
+    pub rdev: Option<(u64, u64)>,
     pub kind: &'static str,
     pub inode: Option<u64>,
     pub size: Option<u64>,
@@ -83,12 +84,17 @@ impl File {
             let (_, s) = split(raw, b'[')?;
             number(s.strip_suffix(b"]")?, 10)
         });
+        let rdev = meta
+            .as_ref()
+            .filter(|m| m.file_type().is_char_device() || m.file_type().is_block_device())
+            .map(|m| Id::device(m.rdev()));
         let size = meta.filter(|m| m.is_file() || m.is_dir()).map(|m| m.len());
         Self {
             fd,
             path,
             id,
             kind,
+            rdev,
             inode,
             size,
             pos: None,

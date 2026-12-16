@@ -138,3 +138,44 @@ fn denied_descriptors_are_visible() {
     assert!(out.windows(4).any(|w| w == b"NOFD"));
     assert!(out.windows(17).any(|w| w == b"Permission denied"));
 }
+
+#[test]
+fn device_and_mapping_columns() {
+    use std::os::unix::fs::MetadataExt;
+    let f = Fixture::new("columns");
+    let dir = f.0.process(27);
+    std::os::unix::fs::symlink("/dev/null", dir.join("fd/6")).unwrap();
+    let path = f.1.join("mapped");
+    std::fs::write(&path, b"1234567").unwrap();
+    let meta = path.metadata().unwrap();
+    let (major, minor) = bu_holds::Id::of(&meta).device;
+    let dev = if cfg!(target_os = "linux") {
+        format!("{major:x}:{minor:x}")
+    } else {
+        format!("00:{:x}", meta.dev() - 1)
+    };
+    std::fs::write(
+        dir.join("maps"),
+        format!(
+            "1000-2000 r--p 00000000 {dev} {} {}\n",
+            meta.ino(),
+            path.display()
+        ),
+    )
+    .unwrap();
+    let out = String::from_utf8(check(&f.0, &[b"-p27"]).1).unwrap();
+    let header = out.lines().next().unwrap();
+    let mem = out.lines().find(|s| s.ends_with("/mapped")).unwrap();
+    assert_eq!(mem.split_whitespace().nth(6), Some("7"));
+    let chr = out.lines().find(|s| s.ends_with("/dev/null")).unwrap();
+    assert_ne!(chr.split_whitespace().nth(5), mem.split_whitespace().nth(5));
+    let raw = std::fs::metadata("/dev/null").unwrap().rdev();
+    let device = format!(
+        "{},{}",
+        ((raw >> 8) & 0xfff) | ((raw >> 32) & 0xfffff000),
+        (raw & 255) | ((raw >> 12) & 0xffffff00)
+    );
+    assert_eq!(chr.split_whitespace().nth(5), Some(device.as_str()));
+    assert_eq!(header.find("NAME"), mem.find('/'));
+    assert_eq!(header.find("NAME"), chr.find('/'));
+}

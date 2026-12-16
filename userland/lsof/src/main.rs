@@ -108,6 +108,12 @@ impl Selection {
     }
     fn list(&self, p: &Proc, out: &mut dyn Write) -> io::Result<u8> {
         let mut found = false;
+        let header = [
+            "COMMAND", "PID", "USER", "FD", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME",
+        ]
+        .map(|s| s.as_bytes().to_vec());
+        let mut widths = header.each_ref().map(Vec::len);
+        let mut rows = vec![header];
         let mut matched = vec![false; self.operands];
         let mut remaining_pids: HashSet<_> = self
             .pids
@@ -161,9 +167,6 @@ impl Selection {
                 if let Some(uid) = id {
                     remaining_users.remove(&uid);
                 }
-                if !found && !self.terse {
-                    writeln!(out, "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME")?
-                }
                 found = true;
                 if self.terse {
                     if !printed {
@@ -172,29 +175,57 @@ impl Selection {
                     }
                     continue;
                 }
-                out.write_all(&escaped(&s.comm))?;
-                write!(out, " {} ", s.pid)?;
-                out.write_all(&escaped(&login))?;
-                write!(out, " {} {} ", f.fd, f.kind)?;
-                if let Some(id) = f.id {
-                    write!(out, "{},{} ", id.device.0, id.device.1)?
+                let device = f.rdev.or_else(|| f.id.map(|key| key.device));
+                // A mapped pathname can now refer to a replacement file.
+                let size = if f.fd == "mem" {
+                    fs::metadata(&f.path)
+                        .ok()
+                        .filter(|m| Some(Id::of(m)) == f.id)
+                        .map(|m| m.len())
                 } else {
-                    write!(out, "- ")?
+                    f.size
+                };
+                let row = [
+                    escaped(&s.comm),
+                    s.pid.to_string().into_bytes(),
+                    escaped(&login),
+                    f.fd.into_bytes(),
+                    f.kind.as_bytes().to_vec(),
+                    device
+                        .map_or_else(|| "-".into(), |(a, b)| format!("{a},{b}"))
+                        .into_bytes(),
+                    size.map(|n| n.to_string())
+                        .or_else(|| f.pos.map(|pos| format!("0t{pos}")))
+                        .unwrap_or_else(|| "-".into())
+                        .into_bytes(),
+                    f.inode
+                        .map_or_else(|| "-".into(), |n| n.to_string())
+                        .into_bytes(),
+                    escaped(f.path.as_os_str().as_bytes()),
+                ];
+                for (width, value) in widths.iter_mut().zip(&row) {
+                    *width = (*width).max(value.len());
                 }
-                if let Some(size) = f.size {
-                    write!(out, "{size} ")?
-                } else if let Some(pos) = f.pos {
-                    write!(out, "0t{pos} ")?
-                } else {
-                    write!(out, "- ")?
+                rows.push(row);
+            }
+        }
+        if found && !self.terse {
+            for row in rows {
+                for (i, value) in row.iter().enumerate() {
+                    let pad = widths[i] - value.len();
+                    if i == 0 {
+                        out.write_all(value)?;
+                        write!(out, "{:pad$}", "")?;
+                    } else {
+                        if i == 8 {
+                            write!(out, " ")?;
+                        } else {
+                            write!(out, " {:pad$}", "")?;
+                        }
+                        out.write_all(value)?;
+                    }
                 }
-                if let Some(ino) = f.inode {
-                    write!(out, "{ino} ")?
-                } else {
-                    write!(out, "- ")?
-                }
-                out.write_all(&escaped(f.path.as_os_str().as_bytes()))?;
-                writeln!(out)?
+                writeln!(out)?;
             }
         }
         Ok(u8::from(
