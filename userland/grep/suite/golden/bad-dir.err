@@ -1,2 +1,2 @@
 {prog}: unknown directories method
-Try 'grep --help' for more information.
+Try '{prog} --help' for more information.
