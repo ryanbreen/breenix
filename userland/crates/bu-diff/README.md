@@ -9,13 +9,13 @@ after any requested CR stripping.
 The search follows Myers, [An O(ND) Difference Algorithm and Its
 Variations](https://doi.org/10.1007/BF01840446), using two frontiers
 and linear scratch space. It skips lines absent from the other input.
-By default it also skips isolated frequent lines inside replacements
-and limits the depth of each search. If the frontiers do not meet, it
-splits where the search matched the most rows, provided they cover at
-least a quarter of the shorter input. Otherwise it uses a unique shared
-line near both centers or falls back to the midpoints. This can produce
-a longer script. `--speed-large-files` lowers the depth limit.
-`--minimal` overrides both heuristics and guarantees a shortest script.
+Repeated lines remain eligible. If the frontiers do not meet within
+the search budget, use the endpoint with the most matches when it
+it covers at least a quarter of the shorter input. Otherwise use the
+nearest unique shared line if its distance from the midpoint is at most
+a quarter of the combined length. Fall back to the midpoint if neither
+split qualifies. This can produce a longer script. `--speed-large-files`
+lowers the depth limit. `--minimal` searches to overlap.
 Equal-cost paths and heuristic splits can differ from GNU diff.
 
 `apply` takes one file and its uncolored normal, context or unified patch.
@@ -38,3 +38,38 @@ sequences against an independent recurrence, patch round trips and
 rejections, and time bounds for sparse, disjoint and shuffled inputs.
 Set `BU_DIFF_TIMINGS=1` outside the suite to print comparison times
 for the dense cases.
+
+## Reproducing the search budgets and placements
+
+From the checkout root with Git history and the Debian bcapture images
+available, build the release binaries for bcapture, diff and patch.
+Use a new scratch directory. Capture once and reuse it for comparisons.
+
+```sh
+test_file=userland/crates/bu-diff/tests/history.py
+oracle=tools/bcapture/target/release/bcapture
+nice -n 15 python3 "$test_file" target/history - calibrate
+nice -n 15 python3 "$test_file" target/history "$oracle" diff
+nice -n 15 python3 "$test_file" target/history "$oracle" patch
+nice -n 15 python3 "$test_file" target/history - check-diff
+nice -n 15 python3 "$test_file" target/history - check-patch
+```
+
+The test takes 600 modified Rust file pairs from the paths listed in
+`revisions()` at 758cc80290de. It computes shortest distances independently
+of bu-diff. With two frontiers, the required depth is half the distance
+rounded up. The raw 99th percentile is 155. After excluding absent rows
+the maximum is 51. Moving the first half, third or quarter of each old
+file to its end gives 634 moves longer than the default budget with a
+unique anchor. The largest distance from the midpoint to the nearest
+unique pair was a quarter of the combined length, reached on half swaps.
+That leaves at least a quarter of the rows on either side, up to rounding.
+Use this same minimum progress for frontier matches relative to the
+shorter side, so inserting a large block cannot raise the threshold.
+The comparison uses fixed labels so timestamps cannot
+affect the byte comparison.
+
+Seed 3830 generates 3,990 two-hunk patches in batches of 30 files.
+Each target has competing copies of a block, shifted by deletions and
+perturbed with non-UTF-8 bytes. A distinct replacement per hunk reveals
+its position or rejection even when the original lines are identical.
