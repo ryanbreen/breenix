@@ -12,7 +12,14 @@ struct Edge {
     accept: Option<usize>,
 }
 
-fn transition(p: &Prog, state: &[u32], cx: Context, seen: &mut [usize], stamp: usize) -> Edge {
+fn transition(
+    p: &Prog,
+    state: &[u32],
+    cx: Context,
+    seen: &mut [usize],
+    stamp: usize,
+    edges: (bool, bool),
+) -> Edge {
     let mut next = Vec::new();
     let mut origins = Vec::new();
     let mut accept = None;
@@ -31,7 +38,7 @@ fn transition(p: &Prog, state: &[u32], cx: Context, seen: &mut [usize], stamp: u
                 Inst::Jmp(a) => stack.push(a),
                 Inst::Clear(..) | Inst::Save(_) | Inst::Mark(_) => stack.push(pc + 1),
                 Inst::Assert(a) => {
-                    if cx.holds(a, p.newline) {
+                    if cx.holds(a, p.newline, edges) {
                         stack.push(pc + 1);
                     }
                 }
@@ -52,7 +59,7 @@ fn transition(p: &Prog, state: &[u32], cx: Context, seen: &mut [usize], stamp: u
     }
 }
 
-pub(super) fn find(p: &Prog, text: &str, from: usize) -> Option<Range<usize>> {
+pub(super) fn find(p: &Prog, text: &str, from: usize, edges: (bool, bool)) -> Option<Range<usize>> {
     let mut cache = HashMap::new();
     let mut weight = 0;
     let mut state: Rc<[u32]> = Rc::from([]);
@@ -69,7 +76,7 @@ pub(super) fn find(p: &Prog, text: &str, from: usize) -> Option<Range<usize>> {
             weight = 0;
         }
         let edge = cache.entry((state.clone(), cx)).or_insert_with(|| {
-            let edge = transition(p, &state, cx, &mut seen, pos);
+            let edge = transition(p, &state, cx, &mut seen, pos, edges);
             weight += state.len() + edge.next.len();
             edge
         });

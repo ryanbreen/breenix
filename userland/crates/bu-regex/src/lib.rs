@@ -97,13 +97,24 @@ impl Regex {
 
     /// Skip earlier starts without creating a new anchor or word boundary.
     pub fn find_at(&self, text: &str, from: usize) -> Result<Option<Range<usize>>, Error> {
+        self.find_in_chunk(text, from, (true, true))
+    }
+
+    /// Search valid UTF-8 within a record. Only real record edges admit anchors.
+    /// The pair indicates whether the chunk includes the start and end respectively.
+    pub fn find_in_chunk(
+        &self,
+        text: &str,
+        from: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, Error> {
         if !text.is_char_boundary(from) {
             return Err(Error::Offset);
         }
         if !self.0.backrefs && self.0.minimal == 0 {
-            return Ok(dfa::find(&self.0, text, from));
+            return Ok(dfa::find(&self.0, text, from, edges));
         }
-        Ok(self.captures_at(text, from)?.and_then(|mut v| v[0].take()))
+        Ok(capture::search(&self.0, text, from, false, edges)?.and_then(|mut v| v[0].take()))
     }
 
     pub fn captures(&self, text: &str) -> Result<Option<Captures>, Error> {
@@ -112,13 +123,13 @@ impl Regex {
 
     /// Break equal whole-match ties by subexpression length in group order.
     pub fn captures_at(&self, text: &str, from: usize) -> Result<Option<Captures>, Error> {
-        capture::search(&self.0, text, from, false)
+        capture::search(&self.0, text, from, false, (true, true))
     }
 
     /// For sed replacements, prefer the first successful alternative on
     /// a whole-match tie, as observed with GNU sed.
     pub fn gnu_captures_at(&self, text: &str, from: usize) -> Result<Option<Captures>, Error> {
-        capture::search(&self.0, text, from, true)
+        capture::search(&self.0, text, from, true, (true, true))
     }
 }
 
@@ -145,17 +156,17 @@ impl Context {
         }
     }
 
-    fn holds(self, a: Assert, newline: bool) -> bool {
+    fn holds(self, a: Assert, newline: bool, edges: (bool, bool)) -> bool {
         let right = self.next.is_some_and(word);
         match a {
-            Assert::LineStart => self.start || newline && self.after_lf,
-            Assert::LineEnd => self.next.is_none() || newline && self.next == Some('\n'),
+            Assert::LineStart => edges.0 && self.start || newline && self.after_lf,
+            Assert::LineEnd => edges.1 && self.next.is_none() || newline && self.next == Some('\n'),
             Assert::WordBoundary => self.after_word != right,
             Assert::NotWordBoundary => self.after_word == right,
             Assert::WordStart => !self.after_word && right,
             Assert::WordEnd => self.after_word && !right,
-            Assert::TextStart => self.start,
-            Assert::TextEnd => self.next.is_none(),
+            Assert::TextStart => edges.0 && self.start,
+            Assert::TextEnd => edges.1 && self.next.is_none(),
         }
     }
 }

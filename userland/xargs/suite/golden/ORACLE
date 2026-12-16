@@ -1,0 +1,10 @@
+quoted	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+nul	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+delim	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+lines	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+insert	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+empty	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+stop	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+size	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+parallel	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0
+file	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e xargs	xargs (GNU findutils) 4.9.0

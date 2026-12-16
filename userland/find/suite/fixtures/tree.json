@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "path": "root",
+      "kind": "directory"
+    },
+    {
+      "path": "root/sub",
+      "kind": "directory"
+    },
+    {
+      "path": "root/sub/A.txt",
+      "kind": "file",
+      "text": "abc",
+      "mtime": 1234567890,
+      "mode": "0640"
+    },
+    {
+      "path": "alias",
+      "kind": "symlink",
+      "target": "root/sub/A.txt"
+    },
+    {
+      "path": "zero",
+      "kind": "file",
+      "text": "",
+      "mtime": 1000000000
+    }
+  ]
+}

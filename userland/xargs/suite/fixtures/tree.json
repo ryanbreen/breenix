@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "args",
+      "kind": "file",
+      "text": "one two\n"
+    }
+  ]
+}
