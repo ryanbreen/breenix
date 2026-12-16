@@ -168,6 +168,7 @@ pub fn setresgid(real: u32, effective: u32, saved: u32) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub enum Ipc {
     Queue,
     Semaphore,
@@ -210,6 +211,31 @@ pub fn ipc_ctl(kind: Ipc, id: i32, query: Query) -> Result<(u64, [u64; 16])> {
     };
     Ok((result(value)?, record))
 }
+/// semctl(2) GETVAL, GETNCNT, GETZCNT and GETPID for one semaphore.
+pub fn semaphore_status(id: i32, index: u64) -> Result<[u64; 4]> {
+    let get = |op| {
+        // SAFETY: these four queries take scalar arguments only.
+        result(unsafe { syscall4(nr::SEMCTL, id as u64, index, op, 0) })
+    };
+    Ok([get(12)?, get(14)?, get(15)?, get(11)?])
+}
+
+/// msgctl(2), shmctl(2), semctl(2). Return identifiers with sequence
+/// numbers so a reused slot cannot redirect a later IPC_RMID.
+pub fn ipc_entries(kind: Ipc) -> Result<Vec<(i32, [u64; 16])>> {
+    let (last, _) = ipc_ctl(kind, 0, Query::Limits)?;
+    let mut rows = Vec::new();
+    for index in 0..=last as i32 {
+        match ipc_ctl(kind, index, Query::ByIndex) {
+            Ok((id, r)) => rows.push((id as i32, r)),
+            // libc crate EINVAL and EIDRM: vacant slot or concurrent removal.
+            Err(e) if matches!(e.raw_os_error(), Some(22 | 43)) => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(rows)
+}
+
 /// rtc(4) struct rtc_time, seconds through daylight-saving flag.
 pub type RtcTime = [i32; 9];
 pub fn rtc_read(fd: BorrowedFd<'_>) -> Result<RtcTime> {

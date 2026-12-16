@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "program": "lscpu",
+  "binary": "lscpu",
+  "cases": [
+    {
+      "id": "invalid",
+      "argv": [
+        "-p=bogus"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "extended",
+      "argv": [
+        "-e=CPU,CORE,SOCKET,ONLINE",
+        "-r",
+        "-s",
+        "."
+      ],
+      "source": "manual",
+      "fixture": "cpu"
+    },
+    {
+      "id": "parse",
+      "argv": [
+        "-p=CPU,CORE",
+        "-s",
+        "."
+      ],
+      "source": "manual",
+      "fixture": "cpu"
+    }
+  ]
+}

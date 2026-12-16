@@ -1,0 +1,12 @@
+[package]
+name = "chroot"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-run = { path = "../crates/bu-run" }
+bu-sys = { path = "../crates/bu-sys" }
+
+[lints]
+workspace = true

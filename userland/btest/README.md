@@ -211,3 +211,5 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   under the btest state directory. Mixed-privilege manifests are rejected.
   Use the ordinary account for other suites. Clock cases must save and
   restore the original time even on failure.
+  For a remote run, set `BTEST_ALLOW_ROOT=PACKAGE` on the local
+  `bdev test PACKAGE` invocation. The package must be named explicitly.

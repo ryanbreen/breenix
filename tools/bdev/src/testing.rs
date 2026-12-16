@@ -363,7 +363,18 @@ pub(super) fn run_btest(
     output: &mut impl Write,
 ) -> Result<ExitCode> {
     let workspace = format!("BTEST_WORKSPACE={}/userland", remote.source);
-    let mut words = vec!["/bin/env", &workspace, runner, "run"];
+    let mut words = vec!["/bin/env", &workspace];
+    // Only pass the operator's explicit package approval for a named run.
+    // btest still verifies the manifest and exact package before elevation.
+    let approval;
+    if let Ok(name) = env::var("BTEST_ALLOW_ROOT") {
+        if paths.is_some() || !identifier(&name) || !programs.contains(&name) {
+            return Err("BTEST_ALLOW_ROOT requires an explicitly selected package".into());
+        }
+        approval = format!("BTEST_ALLOW_ROOT={name}");
+        words.push(&approval);
+    }
+    words.extend([runner, "run"]);
     let stdin = if let Some(paths) = paths {
         words.extend(["--changed", "-"]);
         let mut input = tempfile::tempfile()?;

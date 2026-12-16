@@ -107,6 +107,34 @@ impl File {
         }
     }
 }
+/// Apply stdbuf(1) before constructors. Later setvbuf(3) calls take precedence.
+pub(crate) unsafe fn configure_standard_streams() {
+    let saved = crate::pthread::errno();
+    for (stream, key) in [
+        (stdin, b"_STDBUF_I"),
+        (stdout, b"_STDBUF_O"),
+        (stderr, b"_STDBUF_E"),
+    ] {
+        if let Some(value) = crate::env::getenv_bytes(key) {
+            configure_stream(stream, value);
+        }
+    }
+    crate::pthread::set_errno(saved);
+}
+
+pub(crate) unsafe fn configure_stream(stream: *mut File, value: &[u8]) {
+    // setbuf(3), libc crate _IOLBF, _IONBF and _IOFBF.
+    let (mode, size) = match value {
+        b"L" if stream != stdin => (1, 0),
+        b"0" => (2, 0),
+        _ => match core::str::from_utf8(value).ok().and_then(|s| s.parse::<usize>().ok()) {
+            Some(n) if n > 0 && n <= isize::MAX as usize => (0, n),
+            _ => return,
+        },
+    };
+    setvbuf(stream, ptr::null_mut(), mode, size);
+}
+
 static mut INPUT: File = File::new(0, true, false, false);
 static mut OUTPUT: File = File::new(1, false, true, false);
 static mut ERROR: File = File::new(2, false, true, false);

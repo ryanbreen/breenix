@@ -359,10 +359,10 @@ impl Streams {
         // Implicit close at exit drains pipes before buffered stdout.
         self.stdout
             .get_or_insert_with(|| {
-                if io::stdout().is_terminal() {
+                if io::stdout().is_terminal() && std::env::var_os("_STDBUF_O").is_none() {
                     Box::new(io::stdout())
                 } else {
-                    Box::new(io::BufWriter::new(bu_sys::Stdout))
+                    Box::new(bu_io::Output::stdout(bu_sys::Stdout))
                 }
             })
             .write_all(data)?;

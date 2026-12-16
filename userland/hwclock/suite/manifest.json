@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "program": "hwclock",
+  "binary": "hwclock",
+  "cases": [
+    {
+      "id": "conflict",
+      "argv": [
+        "-r",
+        "-w",
+        "--test"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "read",
+      "argv": [
+        "-r",
+        "--utc"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TIME": "1"
+      }
+    },
+    {
+      "id": "system",
+      "argv": [
+        "-s",
+        "--utc",
+        "--test"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "hardware",
+      "argv": [
+        "--systohc",
+        "--utc",
+        "--test"
+      ],
+      "source": "manual"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "stdbuf",
+  "binary": "stdbuf",
+  "cases": [
+    {
+      "id": "streams",
+      "argv": [
+        "-i0",
+        "-oL",
+        "--error=2K",
+        "printenv",
+        "_STDBUF_I",
+        "_STDBUF_O",
+        "_STDBUF_E"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-o0",
+        "echo",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-iL",
+        "true"
+      ],
+      "source": "manual"
+    }
+  ]
+}
