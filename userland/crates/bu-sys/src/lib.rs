@@ -13,6 +13,7 @@ mod pattern;
 pub use pattern::BasicPattern;
 pub mod configuration;
 pub mod process;
+pub mod launch;
 pub use libbreenix::signal as signals;
 pub use libbreenix::termios::{self, Termios};
 use libbreenix::{error::Error, types::Fd};

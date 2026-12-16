@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "program": "setsid",
+  "binary": "setsid",
+  "cases": [
+    {
+      "id": "wait",
+      "argv": [
+        "-fw",
+        "false"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "--fork",
+        "--wait",
+        "echo",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ctty",
+      "argv": [
+        "-cfw",
+        "tty",
+        "-s"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TERMINAL": "1"
+      }
+    }
+  ]
+}

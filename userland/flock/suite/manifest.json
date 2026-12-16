@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "program": "flock",
+  "binary": "flock",
+  "cases": [
+    {
+      "id": "conflict",
+      "argv": [
+        "-x",
+        "lock",
+        "/proc/self/exe",
+        "-n",
+        "-E",
+        "42",
+        "lock",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "shared",
+      "argv": [
+        "-s",
+        "lock",
+        "/proc/self/exe",
+        "-sw",
+        "0.1",
+        "lock",
+        "echo",
+        "shared"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "shell",
+      "argv": [
+        "-o",
+        "lock",
+        "-c",
+        "echo inside"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "exec",
+      "argv": [
+        "-F",
+        "lock",
+        "echo",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "descriptor",
+      "argv": [
+        "-u",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "deadline",
+      "source": "gnu",
+      "argv": [
+        "-x",
+        "lock",
+        "/proc/self/exe",
+        "-w",
+        "0.05",
+        "-E",
+        "43",
+        "lock",
+        "true"
+      ]
+    }
+  ]
+}

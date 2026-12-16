@@ -217,6 +217,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-run"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+]
+
+[[package]]
 name = "bu-sched"
 version = "0.1.0"
 dependencies = [
@@ -289,6 +297,14 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-walk",
+]
+
+[[package]]
+name = "chroot"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
 ]
 
 [[package]]
@@ -578,6 +594,14 @@ dependencies = [
  "bu-time",
  "bu-walk",
  "chown",
+]
+
+[[package]]
+name = "flock"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
 ]
 
 [[package]]
@@ -896,6 +920,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nohup"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "nproc"
 version = "0.1.0"
 dependencies = [
@@ -1099,6 +1131,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "setsid"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "sha1sum"
 version = "0.1.0"
 dependencies = [
@@ -1197,6 +1237,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stdbuf"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "strings"
 version = "0.1.0"
 dependencies = [
@@ -1266,6 +1314,14 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "timeout"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
  "bu-sys",
 ]
 

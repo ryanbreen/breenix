@@ -196,7 +196,8 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         let mut n = 0u64;
         let mut printed = false;
         let line = |w: &mut dyn Write, s: &[u8]| w.write_all(s).and_then(|()| w.write_all(&[end]));
-        // Keep only the first record until a second one proves a duplicate.
+        // Plain uniq can publish the first record without waiting for a duplicate.
+        let immediate = !(count || repeated || single || all || group);
         for item in input.split(end).map(Some).chain(std::iter::once(None)) {
             let current = item.transpose()?;
             if let Some(prev) = &first {
@@ -219,7 +220,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                         continue;
                     }
                 }
-                if !(all || group || repeated && n == 1 || single && n > 1) {
+                if !(immediate || all || group || repeated && n == 1 || single && n > 1) {
                     if count {
                         write!(out, "{n:7} ")?
                     }
@@ -230,7 +231,9 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 }
             }
             if let Some(next) = &current {
-                if group {
+                if immediate {
+                    line(out, next)?;
+                } else if group {
                     if method == "prepend"
                         || method == "both" && !printed
                         || method == "separate" && printed

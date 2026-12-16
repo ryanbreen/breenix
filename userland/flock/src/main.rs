@@ -1,0 +1,156 @@
+//! flock(1), flock(2). Keep the open description alive while waiting.
+use bu_run::*;
+use bu_sys::{launch, signals::*};
+use std::{
+    ffi::OsStr,
+    fs::{File, OpenOptions},
+    io,
+    os::fd::AsRawFd,
+    process::{exit, Command},
+    time::{Duration, Instant},
+};
+// libc crate LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN.
+const SH: i32 = 1;
+const EX: i32 = 2;
+const NB: i32 = 4;
+const UN: i32 = 8;
+extern "C" fn alarm_handler(_: i32) {}
+fn timed(fd: i32, op: i32, d: Duration) -> io::Result<()> {
+    let error = |_| io::Error::other("cannot configure lock timer");
+    sigaction(SIGALRM, Some(&Sigaction::new(alarm_handler)), None).map_err(error)?;
+    let timer = Itimerval {
+        it_value: Timeval {
+            tv_sec: d
+                .as_secs()
+                .try_into()
+                .map_err(|_| io::Error::other("timeout too large"))?,
+            tv_usec: d.subsec_micros().max(1).into(),
+        },
+        ..Default::default()
+    };
+    setitimer(ITIMER_REAL, &timer, None).map_err(error)?;
+    let result = launch::lock_number(fd, op);
+    setitimer(ITIMER_REAL, &Itimerval::default(), None).map_err(error)?;
+    result
+}
+fn number<T: std::str::FromStr>(a: &OsStr) -> T {
+    a.to_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| usage("flock", "invalid number"))
+}
+fn open(path: &OsStr) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)
+        .or_else(|_| File::open(path))
+}
+fn run() -> io::Result<i32> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    const HELP:&str="[-xesuonF] [-w SECONDS] [-E CODE] FILE COMMAND [ARG]...\nOr FILE -c SCRIPT, FD or --fd FD COMMAND. -x/-e exclusive, -s shared, -u unlock. -n returns immediately on conflict, -w limits waiting, -E chooses conflict status. -o closes the child descriptor, -F replaces the locker. --verbose reports acquisition.";
+    let p = options(
+        "flock",
+        &args,
+        [
+            Spec::new("exclusive", Some('x'), Flag),
+            Spec::short_only("exclusive", 'e'),
+            Spec::new("shared", Some('s'), Flag),
+            Spec::new("unlock", Some('u'), Flag),
+            Spec::new("nonblocking", Some('n'), Flag),
+            Spec::new("nb", None, Flag),
+            Spec::new("timeout", Some('w'), Required),
+            Spec::new("wait", None, Required),
+            Spec::new("conflict-exit-code", Some('E'), Required),
+            Spec::new("close", Some('o'), Flag),
+            Spec::new("no-fork", Some('F'), Flag),
+            Spec::new("verbose", None, Flag),
+            Spec::new("fd", None, Required),
+        ],
+        HELP,
+    );
+    let (mut op, mut nb, mut code, mut wait) = (EX, false, 1u8, None);
+    let (mut close, mut replace, mut verbose, mut explicit) = (false, false, false, None);
+    for o in p.options {
+        match o.name {
+            "exclusive" => op = EX,
+            "shared" => op = SH,
+            "unlock" => op = UN,
+            "nonblocking" | "nb" => nb = true,
+            "timeout" | "wait" => {
+                wait = Some(
+                    seconds(o.value.unwrap()).unwrap_or_else(|| usage("flock", "invalid timeout")),
+                )
+            }
+            "conflict-exit-code" => code = number(o.value.unwrap()),
+            "close" => close = true,
+            "no-fork" => replace = true,
+            "verbose" => verbose = true,
+            _ => explicit = Some(number::<i32>(o.value.unwrap())),
+        }
+    }
+    if close && replace {
+        usage("flock", "--close and --no-fork are incompatible")
+    }
+    let file;
+    let (fd, words) = if let Some(n) = explicit {
+        (n, &p.operands[..])
+    } else {
+        let Some((path, tail)) = p.operands.split_first() else {
+            usage("flock", "missing file or descriptor")
+        };
+        if tail.is_empty() {
+            (number(path), tail)
+        } else {
+            file = open(path).unwrap_or_else(|e| fail("flock", file_error(&e), 66));
+            (file.as_raw_fd(), tail)
+        }
+    };
+    let start = Instant::now();
+    let result = match wait {
+        Some(d) if !nb && !d.is_zero() => timed(fd, op, d),
+        _ => launch::lock_number(fd, if nb || wait.is_some() { op | NB } else { op }),
+    };
+    if let Err(e) = result {
+        if e.kind() == io::ErrorKind::WouldBlock
+            || (wait.is_some() && e.kind() == io::ErrorKind::Interrupted)
+        {
+            return Ok(code.into());
+        }
+        if e.raw_os_error() == Some(9) {
+            // EBADF
+            fail("flock", file_error(&e), 65)
+        }
+        return Err(e);
+    }
+    if verbose {
+        println!(
+            "flock: getting lock took {:.6} seconds",
+            start.elapsed().as_secs_f64()
+        );
+    }
+    if words.is_empty() {
+        return Ok(0);
+    }
+    let mut cmd = if matches!(words[0].as_encoded_bytes(), b"-c" | b"--command") {
+        if words.len() != 2 {
+            usage("flock", "-c requires one command")
+        }
+        let mut c = Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
+        c.arg("-c").arg(words[1]);
+        c
+    } else {
+        command("flock", words)
+    };
+    launch::inherit(fd, close)?;
+    if replace {
+        exec("flock", cmd)
+    }
+    Ok(status(
+        cmd.status()
+            .unwrap_or_else(|e| launch_error("flock", &cmd, e)),
+    ))
+}
+fn main() {
+    exit(run().unwrap_or_else(|e| fail("flock", file_error(&e), 71)))
+}

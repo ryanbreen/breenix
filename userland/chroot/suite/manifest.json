@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "chroot",
+  "binary": "chroot",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "--userspec=0:0",
+        "--groups=0",
+        "absent",
+        "true"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "--skip-chdir",
+        ".",
+        "true"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "version",
+      "argv": [
+        "--version"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "identity",
+      "source": "manual",
+      "argv": [
+        "--userspec=0:0",
+        "--groups=0",
+        "--skip-chdir",
+        "/",
+        "id",
+        "-u"
+      ],
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    }
+  ]
+}

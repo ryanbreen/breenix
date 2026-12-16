@@ -1,0 +1,2 @@
+{prog}: option --skip-chdir only permitted if NEWROOT is old '/'
+Try '{prog} --help' for more information.
