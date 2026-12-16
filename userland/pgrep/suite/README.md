@@ -7,9 +7,11 @@ before any action. The remaining daily selectors apply to all three.
 
 Shared additions are `-c -g -G -i -r -s -t -U --inverse -A -F -H -O --signal`.
 Only pgrep adds `-d -Q`, only pkill adds `-e`. The short form of inverse
-is unavailable in pkill. Leave thread selection for per-thread stat,
-environment selection for environ, queued signals for sigqueue, and
-locked PID file checks for lock inspection. Newer manual options
+is unavailable in pkill. All three commands use `--env` for initial
+environment entries and `-L` for locked PID files. The thread selector
+`-w` applies to pgrep and pidwait. Only pkill queues a value with `-q`.
+The pinned Linux pidwait rejects `-w`, so thread selection follows the
+current pgrep(1) manual and uses host fixtures. Newer manual options
 `-p` and `--quiet` are outside this tally. Namespace, cgroup and memory
 release diagnostics do not count.
 

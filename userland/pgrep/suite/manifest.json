@@ -79,6 +79,30 @@
         "--ns=1"
       ],
       "source": "manual"
+    },
+    {
+      "id": "threads",
+      "argv": [
+        "-wc",
+        "-P",
+        "2147483647"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "environment",
+      "argv": [
+        "-cx",
+        "--env",
+        "PATH",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     }
   ]
 }

@@ -1,7 +1,7 @@
 // Drop a target as soon as it exits or the PID acquires a new start time.
-pub fn wait(
-    mut targets: Vec<(i32, i128)>,
-    mut probe: impl FnMut(i32) -> std::io::Result<Option<i128>>,
+pub fn wait<T: Copy>(
+    mut targets: Vec<(T, i128)>,
+    mut probe: impl FnMut(T) -> std::io::Result<Option<i128>>,
     mut tick: impl FnMut(),
 ) -> std::io::Result<()> {
     while !targets.is_empty() {

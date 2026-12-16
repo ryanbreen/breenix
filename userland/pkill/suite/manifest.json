@@ -63,6 +63,37 @@
         "--mrelease"
       ],
       "source": "manual"
+    },
+    {
+      "id": "queue",
+      "argv": [
+        "-q",
+        "42",
+        "--signal",
+        "0",
+        "-cx",
+        "-P",
+        "2147483647",
+        "bt4c_missing"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "queued-send",
+      "argv": [
+        "-q",
+        "-42",
+        "--signal",
+        "KILL",
+        "-ex",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }
