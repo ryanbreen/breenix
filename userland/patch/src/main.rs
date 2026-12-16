@@ -325,6 +325,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 if path == target {
                     return Err(invalid("backup file is the input file"));
                 }
+                if has("prefix") {
+                    if let Some(dir) = path.parent() {
+                        fs::create_dir_all(dir)?;
+                    }
+                }
                 publish(&path, &source, Some(&target))?;
             }
         }
