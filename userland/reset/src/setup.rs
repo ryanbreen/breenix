@@ -117,15 +117,14 @@ pub fn tset() -> ExitCode {
     if query {
         return diag.finish(bu_io::stdout(|out| writeln!(out, "{term}")), 0);
     }
-    if has("modes") || !has("window") {
-        let mut sane = sane_termios(attrs);
+    if !keys.is_empty() && (has("modes") || !has("window")) {
         for (index, value, name) in keys {
-            if !has("quiet") && sane.c_cc[index] != value {
+            if !has("quiet") && attrs.c_cc[index] != value {
                 eprintln!("{name} set to {}", value.escape_ascii())
             }
-            sane.c_cc[index] = value;
+            attrs.c_cc[index] = value;
         }
-        if let Err(e) = tcsetattr(fd, TCSANOW, &sane) {
+        if let Err(e) = tcsetattr(fd, TCSANOW, &attrs) {
             return diag.error(e, 1);
         }
     }
