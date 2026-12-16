@@ -107,6 +107,22 @@ class Pager(unittest.TestCase):
         self.assertEqual(result.stdout, PAGES.read_bytes())
         self.assertEqual((result.returncode, result.stderr), (0, b". is a directory\n"))
 
+    def test_pipe_file_boundaries(self):
+        self.launch(pipe=True)
+        self.child.stdin.write(PAGES.read_bytes())
+        self.child.stdin.close()
+        self.until(b"alpha")
+        os.write(self.master, b":p")
+        self.until(b"No previous file  (press RETURN)")
+        os.write(self.master, b"\r:n")
+        self.until(b"No next file  (press RETURN)")
+        os.write(self.master, b"\r ")
+        self.until(b"red fox")
+        os.write(self.master, b"g")
+        self.until(b"alpha")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sparse"

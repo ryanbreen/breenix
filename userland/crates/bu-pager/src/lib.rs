@@ -14,7 +14,6 @@ use input::{InputFile, Source};
 use layout::{Layout, Position};
 use options::Options;
 use std::{
-    ffi::OsStr,
     io::{self, Write},
     os::{fd::AsFd, unix::ffi::OsStrExt},
     process::ExitCode,
@@ -102,7 +101,8 @@ enum Action {
     Signal(i32),
 }
 
-fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action> {
+fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action> {
+    let name = &opt.files[index];
     let mut display = Display::new(opt.more)?;
     let mut decoder = Decoder::default();
     let mut editor = Prompt::default();
@@ -206,7 +206,7 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
             if let Some(mark) = editing {
                 label.push(mark);
                 label.extend_from_slice(editor.line());
-            } else if let Some(msg) = message.take() {
+            } else if let Some(msg) = message {
                 label.extend_from_slice(msg);
             } else if following {
                 label.extend_from_slice(b"Waiting for data... (^X or interrupt to abort)");
@@ -284,14 +284,27 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
             }
             continue;
         }
+        if message.take().is_some() && key == Key::Enter {
+            changed = true;
+            continue;
+        }
         if prefix {
             prefix = false;
-            match key {
+            let notice: &[u8] = match key {
+                Key::Byte(b'n') if index + 1 == opt.files.len() => b"No next file  (press RETURN)",
+                Key::Byte(b'p') if index == 0 => b"No previous file  (press RETURN)",
                 Key::Byte(b'n') => return Ok(Action::Next),
                 Key::Byte(b'p') => return Ok(Action::Previous),
                 Key::Byte(b'q') => return Ok(Action::Quit),
                 _ => continue,
+            };
+            message = Some(notice);
+            if opt.more {
+                display.prompt(notice)?;
+            } else {
+                changed = true;
             }
+            continue;
         }
         let new_search = editing.is_some();
         let mut repeat = None;
@@ -487,10 +500,10 @@ fn execute(mode: Mode) -> io::Result<u8> {
             i += 1;
             continue;
         }
-        match page_file(&opt, name, Source::new(input)?)? {
+        match page_file(&opt, i, Source::new(input)?)? {
             Action::Quit => break,
             Action::Next => i += 1,
-            Action::Previous => i = i.saturating_sub(1),
+            Action::Previous => i -= 1,
             Action::Signal(sig) => {
                 if sig == SIGHUP {
                     bu_sys::process::kill(std::process::id() as i32, sig)?;
