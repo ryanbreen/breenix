@@ -19,9 +19,9 @@ mod virtual_node {
         pub static NAME: Cell<Rc<Cell<i64>>> = Cell::new(Rc::new(Cell::new(0)));
     }
 
-    pub struct Held(Rc<Cell<i64>>);
+    pub struct SyntheticNode(Rc<Cell<i64>>);
 
-    impl Held {
+    impl SyntheticNode {
         pub fn current_stat(&self, _: &str) -> Result<Stat, u64> {
             let mut st = Stat::zeroed();
             st.st_mode = super::S_IFREG | 0o600;
@@ -30,10 +30,10 @@ mod virtual_node {
         }
     }
 
-    pub fn lookup(path: &str) -> Result<(Stat, Held), u64> {
+    pub fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
         let file = NAME.take();
         NAME.set(file.clone());
-        let held = Held(file);
+        let held = SyntheticNode(file);
         Ok((held.current_stat(path)?, held))
     }
 }

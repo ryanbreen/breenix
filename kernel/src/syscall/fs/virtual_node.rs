@@ -7,14 +7,14 @@ use crate::ipc::{mqueue, shmem, object::IpcFile};
 
 /// Hold replaceable objects across unlink or PTY number reuse. The remaining
 /// synthetic names are stable (including process IDs, which are not reused).
-pub(super) enum Held {
+pub(super) enum SyntheticNode {
     Named,
     Shared(shmem::ShmFile),
     Queue(mqueue::MqFile),
     Slave(alloc::sync::Arc<crate::tty::pty::PtyPair>),
 }
 
-impl Held {
+impl SyntheticNode {
     pub(super) fn current_stat(&self, path: &str) -> Result<Stat, u64> {
         let mut st = Stat::zeroed();
         st.st_blksize = 4096;
@@ -32,12 +32,12 @@ pub(super) fn stat(path: &str) -> Result<Stat, u64> {
     lookup(path).map(|(st, _)| st)
 }
 
-pub(super) fn lookup(path: &str) -> Result<(Stat, Held), u64> {
+pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
     if let Some(result) = crate::ipc::mqueue::dev::stat_path(path) {
-        return result.map(|(st, file)| (st, file.map_or(Held::Named, Held::Queue)));
+        return result.map(|(st, file)| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Queue)));
     }
     if let Some(result) = crate::ipc::shmem::stat_path(path) {
-        return result.map(|(st, file)| (st, file.map_or(Held::Named, Held::Shared)));
+        return result.map(|(st, file)| (st, file.map_or(SyntheticNode::Named, SyntheticNode::Shared)));
     }
     let mut st = Stat::zeroed();
     st.st_blksize = 4096;
@@ -52,7 +52,7 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, Held), u64> {
             let pair = devptsfs::lookup(&path[9..]).and_then(crate::tty::pty::get)
                 .ok_or(ENOENT as u64)?;
             fill_pty_slave_stat(&mut st, &pair);
-            return Ok((st, Held::Slave(pair)));
+            return Ok((st, SyntheticNode::Slave(pair)));
         }
         _ if path.starts_with("/dev/") => {
             let device = devfs::lookup(&path[5..]).ok_or(ENOENT as u64)?;
@@ -60,7 +60,7 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, Held), u64> {
         }
         _ => fill_proc(&mut st, path)?,
     }
-    Ok((st, Held::Named))
+    Ok((st, SyntheticNode::Named))
 }
 
 pub(super) fn proc_mode(path: &str) -> u32 {

@@ -624,7 +624,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         if flags & O_PATH != 0 && !is_dir {
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             // Keep the VNode for live fstat without opening a FIFO or device.
-            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::Held::Named };
+            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named };
             return install_path(file, flags, Some((node, mount_flags)));
         }
         if attrs.kind == NodeKind::Symlink { return SyscallResult::Err(ELOOP as u64); }
@@ -688,7 +688,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
 // inode, synthetic files retain the identity seen during lookup.
 struct PathFile {
     kind: u32,
-    node: virtual_node::Held,
+    node: virtual_node::SyntheticNode,
     path: String,
 }
 
