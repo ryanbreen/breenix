@@ -14,7 +14,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Seek, SeekFrom, Write},
-    os::fd::AsFd,
+    os::{fd::AsFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -45,6 +45,13 @@ fn identity(file: &fs::File) -> Option<(u64, u64)> {
     m.is_file().then_some((m.dev(), m.ino()))
 }
 
+fn report(path: &OsStr, message: &str) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_all(b"grep: ");
+    let _ = err.write_all(path.as_bytes());
+    let _ = writeln!(err, ": {message}");
+}
+
 struct Run<'a, W> {
     opts: &'a Options,
     search: Search,
@@ -60,10 +67,7 @@ impl<W: Write> Run<'_, W> {
     fn error(&mut self, path: &OsStr, e: io::Error) {
         self.failed = true;
         if !self.opts.silent {
-            Diagnostics("grep").error(
-                format_args!("{}: {}", path.to_string_lossy(), file_error(&e)),
-                TROUBLE,
-            );
+            report(path, &file_error(&e));
         }
     }
 
@@ -119,6 +123,7 @@ impl<W: Write> Run<'_, W> {
                 if tree.done.get() {
                     return;
                 }
+                let disk_path = path.as_os_str();
                 let path = if o.implicit {
                     path.strip_prefix(".").unwrap_or(path)
                 } else {
@@ -129,19 +134,14 @@ impl<W: Write> Run<'_, W> {
                     Err(e) => self.error(name, e),
                     Ok(Event::Cycle) => {
                         if !o.silent {
-                            Diagnostics("grep").error(
-                                format_args!(
-                                    "warning: {}: recursive directory loop",
-                                    name.to_string_lossy()
-                                ),
-                                TROUBLE,
-                            );
+                            report(name, "warning: recursive directory loop");
                         }
                     }
                     Ok(Event::Leaf(node)) if !node.symlink && o.accepts(path, false, false) => {
                         match fs::metadata(path) {
                             Ok(m) if m.is_file() || o.devices.unwrap_or(o.logical) => {
-                                result = self.scan(name, name, o.filename.unwrap_or(true), m.len())
+                                result =
+                                    self.scan(disk_path, name, o.filename.unwrap_or(true), m.len())
                             }
                             Err(e) => self.error(name, e),
                             _ => {}
@@ -179,10 +179,7 @@ impl<W: Write> Run<'_, W> {
         {
             self.failed = true;
             if !o.silent {
-                Diagnostics("grep").error(
-                    format_args!("{}: input file is also the output", name.to_string_lossy()),
-                    TROUBLE,
-                );
+                report(name, "input file is also the output");
             }
             return Ok(());
         }
@@ -191,7 +188,7 @@ impl<W: Write> Run<'_, W> {
         } else {
             None
         };
-        let mut input = BufReader::new(f);
+        let mut input = BufReader::with_capacity(128 * 1024, f);
         let mut resume = None;
         let mut printer = Output {
             out: self.out,
@@ -244,6 +241,7 @@ impl<W: Write> Run<'_, W> {
                 if binary && bytes.is_empty() && buf[0] == 0 {
                     repeats = buf.iter().take_while(|&&b| b == 0).count();
                     input.consume(repeats);
+                    inspected = inspected.saturating_sub(repeats);
                     len += repeats;
                     break;
                 }
@@ -311,10 +309,7 @@ impl<W: Write> Run<'_, W> {
             input.seek(SeekFrom::Start(start + end))?;
         }
         if printer.suppressed && o.binary == Binary::Detect {
-            Diagnostics("grep").error(
-                format_args!("{}: binary file matches", name.to_string_lossy()),
-                0,
-            );
+            report(name, "binary file matches");
         }
         printer.summary(count)?;
         if let Some(e) = read_error {
@@ -329,24 +324,29 @@ pub fn run(name: &str) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, TROUBLE);
     }
-    if matches!(name, "egrep" | "fgrep") {
-        let flag = if name == "egrep" { "-E" } else { "-F" };
-        Diagnostics(name).error(
-            format_args!("warning: {name} is obsolescent; using grep {flag}"),
-            0,
-        );
-    }
     let o = match Options::parse(name, &options::arguments()) {
         Ok(o) => o,
+        Err(options::ParseError::File(path, e)) => {
+            report(&path, &file_error(&e));
+            return TROUBLE.into();
+        }
+        Err(options::ParseError::Usage) => {
+            eprintln!("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.");
+            return TROUBLE.into();
+        }
         Err(options::ParseError::Trouble(e)) => return diag.error(e, TROUBLE),
         Err(options::ParseError::Directory(value)) => {
-            use std::os::unix::ffi::OsStrExt;
             let mut err = io::stderr().lock();
-            let _ = write!(err, "grep: invalid argument ‘");
-            let _ = err.write_all(value.as_bytes());
+            let reason = if matches!(value.as_bytes(), b"" | b"r" | b"re") {
+                "ambiguous"
+            } else {
+                "invalid"
+            };
+            let _ = write!(err, "grep: {reason} argument ");
+            let _ = err.write_all(&bu_quote::Style::Locale.quote_bytes(value.as_bytes()));
             let _ = writeln!(
                 err,
-                "’ for ‘--directories’
+                " for ‘--directories’
 Valid arguments are:
   - ‘read’
   - ‘recurse’
@@ -362,7 +362,11 @@ Try 'grep --help' for more information."
         'V' => return diag.version(env!("CARGO_PKG_VERSION"), 0),
         _ => {}
     }
-    if o.max == Some(0) {
+    if o.list != Some(false)
+        && (o.max == Some(0)
+            || !o.invert && o.patterns.is_empty()
+            || o.invert && !o.exact && !o.word && o.patterns.iter().any(Vec::is_empty))
+    {
         return ExitCode::FAILURE;
     }
     let search = match Search::new(&o) {
@@ -402,6 +406,6 @@ Try 'grep --help' for more information."
     });
     match result {
         Ok(()) => status.into(),
-        Err(e) => diag.error(e, TROUBLE),
+        Err(e) => diag.error(format!("write error: {}", file_error(&e)), TROUBLE),
     }
 }

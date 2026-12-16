@@ -1,5 +1,7 @@
 """Linux host check. Pass the xargs binary as the first argument."""
 import os
+import signal
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +29,24 @@ class Parallel(unittest.TestCase):
                                    input=b"a b c\n", capture_output=True)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(sorted(p.stdout.splitlines()), [b"a", b"b", b"c"])
+
+    def test_resize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkfifo(Path(tmp) / "gate")
+            with subprocess.Popen([XARGS, "-P1", "-n1", sys.executable,
+                                   str(Path(__file__).resolve()), XARGS, "--worker"],
+                                  cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+                proc.stdin.write(b"first second third\n")
+                proc.stdin.close()
+                self.assertEqual(proc.stdout.readline(), b"first\n")
+                try:
+                    proc.send_signal(signal.SIGUSR1)
+                    self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                    self.assertEqual(proc.stdout.readline(), b"second\n")
+                finally:
+                    (Path(tmp) / "gate").write_text("done\n")
+                self.assertEqual(proc.stdout.read(), b"third\n")
+                self.assertEqual(proc.wait(), 0)
 
     def test_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,6 +82,12 @@ class Parallel(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--worker"]:
+        print(sys.argv[2], flush=True)
+        if sys.argv[2] == "first":
+            with open("gate") as gate:
+                gate.read()
+        sys.exit(0)
     if sys.argv[1:2] == ["--inherit"]:
         pid = os.fork()
         if not pid:

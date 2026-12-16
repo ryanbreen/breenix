@@ -25,10 +25,30 @@ impl Palette {
         let mut p = Self::default();
         if enabled {
             p.erase = true;
-            let colors = std::env::var("GREP_COLORS").unwrap_or_default();
+            let colors = std::env::var_os("GREP_COLORS").unwrap_or_default();
+            let legacy = std::env::var_os("GREP_COLOR");
+            let old = legacy
+                .as_ref()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b == b';' || b.is_ascii_digit()))
+                .map(|s| format!("mt={s}"));
+            if let Some(mt) = &old {
+                if colors.is_empty() {
+                    eprintln!(
+                        "grep: warning: GREP_COLOR='{}' is deprecated; use GREP_COLORS='{mt}'",
+                        &mt[3..]
+                    );
+                }
+            }
             for item in "mt=01;31:fn=35:ln=32:bn=32:se=36"
                 .split(':')
-                .chain(colors.split(':'))
+                .chain(old.as_deref())
+                .chain(
+                    colors
+                        .as_bytes()
+                        .split(|&b| b == b':')
+                        .filter_map(|s| std::str::from_utf8(s).ok()),
+                )
             {
                 match item {
                     "ne" => p.erase = false,
@@ -141,9 +161,11 @@ impl<W: Write> Output<'_, W> {
     pub fn row(&mut self, row: &Row, selected: bool) -> io::Result<()> {
         let o = self.opts;
         if o.only && (!selected || o.invert || row.hits.is_empty()) {
+            self.previous = row.line;
             return Ok(());
         }
-        if o.binary != Binary::Text && std::str::from_utf8(&row.bytes).is_err() {
+        // For -o only the emitted spans need to be valid text.
+        if !o.only && o.binary != Binary::Text && std::str::from_utf8(&row.bytes).is_err() {
             self.suppressed = true;
             self.previous = row.line;
             return Ok(());
@@ -159,6 +181,10 @@ impl<W: Write> Output<'_, W> {
         let kind = if selected { "ms" } else { "mc" };
         if o.only {
             for r in &row.hits {
+                if o.binary != Binary::Text && std::str::from_utf8(&row.bytes[r.clone()]).is_err() {
+                    self.suppressed = true;
+                    break;
+                }
                 self.prefix(row, true, r.start)?;
                 self.palette.paint(self.out, kind, &row.bytes[r.clone()])?;
                 self.end()?;
@@ -172,6 +198,15 @@ impl<W: Write> Output<'_, W> {
             "cx"
         };
         let mut at = 0;
+        if row.hits.first().is_some_and(|r| r.start == 0) {
+            if let Some(code) = self.palette.codes.get(base).filter(|s| !s.is_empty()) {
+                write!(
+                    self.out,
+                    "\x1b[{code}m{}",
+                    if self.palette.erase { "\x1b[K" } else { "" }
+                )?;
+            }
+        }
         for r in &row.hits {
             self.palette
                 .paint(self.out, base, &row.bytes[at..r.start])?;

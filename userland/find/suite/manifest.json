@@ -424,6 +424,474 @@
       ],
       "source": "gnu",
       "fixture": "tree"
+    },
+    {
+      "id": "collation",
+      "argv": [
+        ".dot",
+        "[br",
+        "-name",
+        "[[.]*"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "exec-root",
+      "argv": [
+        "/",
+        "-maxdepth",
+        "0",
+        "-execdir",
+        "echo",
+        "{}",
+        ";"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "trailing",
+      "argv": [
+        "real/",
+        "-maxdepth",
+        "0",
+        "-printf",
+        "%f\\n",
+        "-execdir",
+        "echo",
+        "{}",
+        ";"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "format-warning",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-printf",
+        "%q\\x41\\q"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "fraction",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-mtime",
+        "-0.5"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "plus-perm",
+      "argv": [
+        "real",
+        "-perm",
+        "+111"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "level",
+      "argv": [
+        "-O9",
+        "real",
+        "-maxdepth",
+        "0",
+        "-print"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "no-context",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-printf",
+        "<%Z>"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "emacs-class",
+      "argv": [
+        ".dot",
+        "-regex",
+        "\\.[[:lower:]]+"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "unknown-class",
+      "argv": [
+        "[br",
+        "-name",
+        "[[[:foo:]]*"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "stderr",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-fprint",
+        "/dev/stderr"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "bad-glob",
+      "argv": [
+        "real",
+        "-name",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "paren",
+      "argv": [
+        "real",
+        "(",
+        "-true"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "bad-action",
+      "argv": [
+        "real",
+        "-exec",
+        "echo",
+        "x{}",
+        "+",
+        ";"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "files-missing",
+      "argv": [
+        "-files0-from",
+        "absent"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "bad-output",
+      "argv": [
+        "real",
+        "-fprint",
+        "no/file"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "empty-root",
+      "argv": [
+        "-files0-from",
+        "-",
+        "-maxdepth",
+        "0"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-emacs",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "emacs",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-posix-basic",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "posix-basic",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-posix-extended",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "posix-extended",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-posix-awk",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "posix-awk",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-awk",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "awk",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-egrep",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "egrep",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-grep",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "grep",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-posix-egrep",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "posix-egrep",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-gnu-awk",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "gnu-awk",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-sed",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "sed",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-ed",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "ed",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-posix-minimal-basic",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "posix-minimal-basic",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
+    },
+    {
+      "id": "syntax-findutils-default",
+      "argv": [
+        "real",
+        "-maxdepth",
+        "0",
+        "-regextype",
+        "findutils-default",
+        "-regex",
+        "rea+l",
+        "-printf",
+        "plus",
+        "-o",
+        "-regex",
+        "rea\\+l",
+        "-printf",
+        "escaped"
+      ],
+      "source": "gnu",
+      "fixture": "starts"
     }
   ]
 }

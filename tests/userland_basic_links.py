@@ -22,6 +22,7 @@ class BasicLinks(unittest.TestCase):
             names.extend('mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath'.split())
             names.extend('cut paste comm expand unexpand fold nl tac rev'.split())
             names.extend('sort uniq tr shuf split'.split())
+            names.extend('find xargs grep egrep fgrep'.split())
             names.extend('sed awk diff cmp patch'.split())
             names.extend('bc dc expr seq cksum md5sum sha1sum sha256sum sha512sum'.split())
             required = bins / 'required'

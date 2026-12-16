@@ -1,0 +1,69 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "fragment-count",
+      "hex": "5e636166c30a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-suffix",
+      "hex": "a9240a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-alt",
+      "hex": "e2807c706c61696e0a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-fold",
+      "hex": "434146c30a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-regex-fold",
+      "hex": "5e434146c30a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-invalid",
+      "hex": "434146ff0a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-class",
+      "hex": "5e5b5b3a616c7068613a5d5d2ec30a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-only",
+      "hex": "c30a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-omit",
+      "hex": "e90a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-fixed",
+      "hex": "2b284b29c30a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-backref",
+      "hex": "5c28c35c29a95c310a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-mixed",
+      "hex": "69645c7ce90a"
+    },
+    {
+      "kind": "file",
+      "path": "fragment-chain",
+      "hex": "c37ca9240a"
+    }
+  ]
+}

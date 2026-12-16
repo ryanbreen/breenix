@@ -1,0 +1,3 @@
+{prog}: warning: unrecognized format directive `%q'
+{prog}: warning: unrecognized escape `\x'
+{prog}: warning: unrecognized escape `\q'

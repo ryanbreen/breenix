@@ -24,6 +24,21 @@ class Grep(unittest.TestCase):
         print(flags, f"{elapsed:.4f}s")
         self.assertLess(elapsed, 0.100)  # Release binary, including launch.
 
+    def test_live_arms(self):
+        self.timed_list("-E", "[a-z]+@host{:03}")
+
+    def test_pending_matches(self):
+        for pattern in ("[Ee]rror", r"([Ee])\1rror"):
+            with self.subTest(pattern=pattern):
+                start = time.monotonic()
+                self.check(["-Eo", "-e", "user", "-e", pattern],
+                           b"user," * 12000 + b"\n", b"user\n" * 12000)
+                self.assertLess(time.monotonic() - start, 0.25)
+
+    def test_binary_window(self):
+        (self.root / "bin").write_bytes(b"x\n" * 48000 + b"\0")
+        self.check(["-I", "x", "bin"], b"", b"", 1)
+
     def test_no_prefix(self):
         self.timed_list("-E", "[XYZ]needle{:03}")
 
@@ -33,12 +48,40 @@ class Grep(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.timed_list(flags, "needle{:03}" + suffix)
 
+    def test_folded_byte_list(self):
+        (self.root / "patterns").write_bytes(b"".join(
+            b"nom%05d\xe9\n" % i for i in range(500)))
+        data = b"caf\xe9 alpha beta zeta gamma caf\xe9 alpha\n" * 6500
+        # The same key can end on a standalone byte or inside a scalar.
+        start = time.monotonic()
+        self.check(["-ciFf", "patterns"], data + b"NOM00007\xe9\nnom00008\xe9\x80\x80\n",
+                   b"2\n")
+        elapsed = time.monotonic() - start
+        print("-Fi", f"{elapsed:.4f}s")
+        self.assertLess(elapsed, 0.100)
+
+    def test_only_valid_spans(self):
+        data = b"caf\xe9 id=42\nplain id=7\n"
+        for flags in ("-o", "-oI"):
+            with self.subTest(flags=flags):
+                self.check([flags, "id=[0-9]*"], data, b"id=42\nid=7\n")
+
     def test_partial_utf8_literal(self):
         data = "plain\nit’s\ncafé\ncopy ©\n".encode()
+        # The guest suite supplies these bytes via -f. Exercise argv too.
+        self.check(["-c", b"^caf\xc3"], data, b"1\n")
+        self.check(["-Fic", b"CAF\xc3"], data, b"1\n")
         self.check(["-n", b"\xe2\x80"], data, "2:it’s\n".encode())
         self.check(["-nF", b"\xa9"], data, "3:café\n4:copy ©\n".encode())
-        self.check(["-Ebo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
+        self.check(["-aEbo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
                    b"0:\xc3\n2:x\n")
+
+    def test_folded_fragment_start(self):
+        data = "café\nplain\nvidéo\n".encode()
+        self.check(["-vi", b"\xa9"], data, data)
+        self.check(["-Fic", b"\xa9"], data + b"\xa9\n", b"1\n")
+        self.check(["-ic", b"\xa9$"], data, b"0\n", 1)
+        self.check(["-aEio", b"F\xc3|\xa9"], data, b"f\xc3\n")
 
     def test_mixed_backref_budget(self):
         data = b"aaa\n" + b"abcd " * 400000 + b"aaa\nbbb\n"

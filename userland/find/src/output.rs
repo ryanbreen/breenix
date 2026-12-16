@@ -1,12 +1,17 @@
 use super::*;
 use bu_fmt::escape;
 use std::fs::File;
-pub(super) fn print(out: &mut dyn Write, path: &Path, end: u8) -> io::Result<()> {
-    out.write_all(path.as_os_str().as_bytes())?;
+pub(super) fn print(out: &mut dyn Write, path: &Path, end: u8, terminal: bool) -> io::Result<()> {
+    if end == b'\n' && terminal {
+        out.write_all(&bu_quote::Style::ShellEscape.quote_bytes(path.as_os_str().as_bytes()))?;
+    } else {
+        out.write_all(path.as_os_str().as_bytes())?;
+    }
     out.write_all(&[end])
 }
 pub(super) struct Output {
     file: Option<File>,
+    stderr: bool,
     style: Style,
 }
 enum Style {
@@ -26,9 +31,10 @@ enum Field {
     Flush,
 }
 impl Output {
-    pub fn new(op: &str, file: Option<&OsStr>, fmt: Option<&str>) -> Result<Self> {
+    pub fn new(op: &str, file: Option<&OsStr>, fmt: Option<&OsStr>) -> Result<Self> {
+        let stderr = file == Some(OsStr::new("/dev/stderr"));
         let file = file
-            .filter(|&name| name != "/dev/stdout")
+            .filter(|&name| !stderr && name != "/dev/stdout")
             .map(|name| -> io::Result<File> {
                 // All actions open before traversal. Truncate then append so
                 // independent descriptors for the same inode cannot overwrite.
@@ -39,7 +45,13 @@ impl Output {
                 Ok(f)
             })
             .transpose()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                format!(
+                    "‘{}’: {}",
+                    file.unwrap().as_bytes().diagnostic(),
+                    bu_diag::file_error(&e)
+                )
+            })?;
         let style = if let Some(f) = fmt {
             Style::Format(compile(f)?)
         } else if op.ends_with("ls") {
@@ -47,7 +59,11 @@ impl Output {
         } else {
             Style::Print(if op.ends_with('0') { 0 } else { b'\n' })
         };
-        Ok(Self { file, style })
+        Ok(Self {
+            file,
+            style,
+            stderr,
+        })
     }
     pub fn flush(&mut self) -> io::Result<()> {
         if let Some(file) = &mut self.file {
@@ -56,12 +72,15 @@ impl Output {
         Ok(())
     }
     pub fn write(&mut self, e: &Entry, s: &mut State) -> io::Result<()> {
+        let mut stderr = io::stderr();
+        let terminal = self.file.is_none() && bu_sys::isatty_fd(if self.stderr { 2 } else { 1 });
         let out: &mut dyn Write = match &mut self.file {
             Some(f) => f,
+            None if self.stderr => &mut stderr,
             None => s.out,
         };
         match &self.style {
-            Style::Print(end) => print(out, e.path, *end),
+            Style::Print(end) => print(out, e.path, *end, terminal),
             Style::List => list(out, e, s.plan),
             Style::Format(fields) => {
                 for field in fields {
@@ -75,7 +94,19 @@ impl Output {
                             width,
                             precision,
                         } => {
+                            if *code == 'Z' {
+                                eprintln!(
+                                    "find: getfilecon failed: ‘{}’: No data available",
+                                    e.path.as_os_str().as_bytes().diagnostic()
+                                );
+                                s.failed = true;
+                            }
                             let mut value = value(e, s.plan, *code, *time);
+                            if terminal && "fhlpP".contains(*code) {
+                                value = OsString::from_vec(
+                                    bu_quote::Style::ShellEscape.quote_bytes(value.as_bytes()),
+                                );
+                            }
                             let numeric = matches!(code, 'm' | 'd');
                             if numeric {
                                 let mut digits_text = value.into_string().unwrap();
@@ -139,7 +170,7 @@ fn digits(input: &mut &[u8]) -> Result<usize> {
     *input = &input[n..];
     Ok(v)
 }
-fn compile(fmt: &str) -> Result<Vec<Field>> {
+fn compile(fmt: &OsStr) -> Result<Vec<Field>> {
     let mut input = fmt.as_bytes();
     let mut fields = vec![];
     let mut text = vec![];
@@ -147,6 +178,16 @@ fn compile(fmt: &str) -> Result<Vec<Field>> {
         input = rest;
         match b {
             b'\\' => {
+                if let Some(&c) = input.first() {
+                    if !b"abcfnrtv\\01234567".contains(&c) {
+                        eprintln!(
+                            "find: warning: unrecognized escape \x60\\{}'",
+                            input[..1].diagnostic()
+                        );
+                        text.push(b'\\');
+                        continue;
+                    }
+                }
                 if !escape::one(&mut text, &mut input, escape::Mode::Format)
                     .map_err(|e| e.to_string())?
                 {
@@ -186,7 +227,11 @@ fn compile(fmt: &str) -> Result<Vec<Field>> {
                     None
                 };
                 if !"aAbBcCdDfFgGhHiklmMnPpsStuUyYZT".contains(code) {
-                    eprintln!("find: warning: unrecognized format directive ‘%{code}’");
+                    eprintln!(
+                        "find: warning: unrecognized format directive \x60%{}'",
+                        [c].diagnostic()
+                    );
+                    text.push(b'%');
                     text.push(c);
                     continue;
                 }
@@ -206,20 +251,19 @@ fn compile(fmt: &str) -> Result<Vec<Field>> {
     }
     Ok(fields)
 }
-fn owner(m: &Metadata) -> String {
-    bu_sys::owner_name(m.uid())
-        .map(crate::legacy_text)
-        .unwrap_or_else(|| m.uid().to_string())
+fn owner(m: &Metadata) -> OsString {
+    bu_sys::owner_name(m.uid()).unwrap_or_else(|| m.uid().to_string().into())
 }
-fn group(m: &Metadata) -> String {
-    bu_sys::group_name(m.gid())
-        .map(crate::legacy_text)
-        .unwrap_or_else(|| m.gid().to_string())
+fn group(m: &Metadata) -> OsString {
+    bu_sys::group_name(m.gid()).unwrap_or_else(|| m.gid().to_string().into())
 }
 fn value(e: &Entry, p: &Plan, k: char, time: Option<char>) -> OsString {
     match k {
         'p' => e.path.into(),
-        'f' => e.name().into(),
+        'F' => e.filesystem(),
+        'g' => group(&e.meta),
+        'u' => owner(&e.meta),
+        'f' => e.display_leaf(),
         'h' => match e.path.parent() {
             Some(dir) if dir == Path::new("/") => OsString::new(),
             Some(dir) if !dir.as_os_str().is_empty() => dir.into(),
@@ -238,9 +282,6 @@ fn attribute(e: &Entry, p: &Plan, k: char, time: Option<char>) -> String {
         'd' => e.depth.to_string(),
         's' => m.len().to_string(),
         'D' => m.dev().to_string(),
-        'F' => e.filesystem(),
-        'g' => group(m),
-        'u' => owner(m),
         'G' => m.gid().to_string(),
         'U' => m.uid().to_string(),
         'i' => m.ino().to_string(),
@@ -277,7 +318,7 @@ fn attribute(e: &Entry, p: &Plan, k: char, time: Option<char>) -> String {
                 Some('@') => return format!("{}.{:09}0", t.seconds(), t.nanoseconds()),
                 Some('+') => "%Y-%m-%d+%T.%N0".into(),
                 Some('S') => "%S.%N0".into(),
-                Some('T') => "%T.%N0".into(),
+                Some('T' | 'X') => "%T.%N0".into(),
                 Some(ch) => format!("%{ch}"),
             };
             p.zone.format(t, &fmt).unwrap_or_default()
@@ -312,17 +353,17 @@ fn list(out: &mut dyn Write, e: &Entry, p: &Plan) -> io::Result<()> {
     };
     write!(
         out,
-        "{:9} {:6} {} {:3} {:8} {:8} {:8} {} {}",
+        "{:9} {:6} {} {:3} ",
         m.ino(),
         blocks,
         bu_sys::mode_string(m.mode()),
         m.nlink(),
-        owner(m),
-        group(m),
-        m.len(),
-        date,
-        quote(e.path.as_os_str())
     )?;
+    for field in [owner(m), group(m)] {
+        out.write_all(field.as_bytes())?;
+        bu_io::pad(&mut &mut *out, b' ', 8usize.saturating_sub(field.len()) + 1)?;
+    }
+    write!(out, "{:8} {} {}", m.len(), date, quote(e.path.as_os_str()))?;
     if m.is_symlink() {
         write!(out, " -> {}", quote(&e.link()))?
     }

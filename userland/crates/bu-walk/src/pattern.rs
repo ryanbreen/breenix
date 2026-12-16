@@ -86,6 +86,8 @@ fn consume(pattern: &[u8], c: Unit, fold: bool) -> Option<&[u8]> {
             if lo == Unit::Scalar('[') {
                 if let Some(unit) = symbol(&mut rest) {
                     lo = unit;
+                } else if rest.starts_with(b".") {
+                    return None;
                 } else if let Some(class_body) = rest.strip_prefix(b":") {
                     if let Some(end) = class_body.windows(2).position(|s| s == b":]") {
                         let name = std::str::from_utf8(&class_body[..end]).ok()?;
@@ -103,7 +105,12 @@ fn consume(pattern: &[u8], c: Unit, fold: bool) -> Option<&[u8]> {
                             "space" => Space,
                             "upper" => Upper,
                             "xdigit" => Xdigit,
-                            _ => return None,
+                            _ => {
+                                if hit && !negate {
+                                    return rest[end + 3..].strip_prefix(b"]");
+                                }
+                                return None;
+                            }
                         };
                         hit |= c.scalar().is_some_and(|ch| class.matches(ch));
                         rest = &class_body[end + 2..];

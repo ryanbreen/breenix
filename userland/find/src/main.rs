@@ -3,13 +3,6 @@
 mod action;
 mod output;
 mod parse;
-// Stage 2 removes this boundary when the command's formatter accepts bytes.
-fn legacy_text(value: std::ffi::OsString) -> String {
-    value
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
-}
-
 use action::Exec;
 use bu_bytes::ByteSlice;
 use bu_diag::Diagnostics;
@@ -21,9 +14,9 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, Metadata},
-    io::{self, Write},
+    io::{self, BufRead, Write},
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
@@ -33,7 +26,7 @@ use std::{
 use std::{fs::File, os::fd::AsFd, rc::Rc};
 
 const DIAG: Diagnostics = Diagnostics("find");
-const HELP: &str = "Usage: find [-H|-L|-P] [-O0..3] [PATH...] [EXPRESSION]
+const HELP: &str = "Usage: find [-H|-L|-P] [-O0..3] [-D categories] [PATH...] [EXPRESSION]
 Visit each starting point (default .) and its descendants. Print matches
 unless an output, execution or deletion action is present.
  -H follow starting links, -L follow all links, -P keep links
@@ -58,6 +51,8 @@ struct Plan {
     depth: bool,
     ignore_race: bool,
     level: u8,
+    debug: HashSet<String>,
+    files: Option<OsString>,
     zone: Zone,
     now: Timestamp,
     daystart: bool,
@@ -65,6 +60,9 @@ struct Plan {
     implicit: bool,
 }
 impl Plan {
+    fn trace(&self, category: &str) -> bool {
+        self.debug.contains(category) || self.debug.contains("all")
+    }
     fn follow(&self, depth: usize) -> bool {
         self.walk.follow == Follow::Logical || depth == 0 && self.walk.follow == Follow::Arguments
     }
@@ -76,12 +74,16 @@ struct State<'a> {
     failed: bool,
     quit: bool,
     prune: bool,
+    tested: usize,
+    matched: usize,
 }
 impl State<'_> {
     fn origin(&self) -> io::Result<&File> {
-        self.origin
-            .as_ref()
-            .map_err(|err| io::Error::new(err.kind(), err.to_string()))
+        self.origin.as_ref().map_err(|err| {
+            err.raw_os_error()
+                .map(io::Error::from_raw_os_error)
+                .unwrap_or_else(|| io::Error::new(err.kind(), err.to_string()))
+        })
     }
 
     fn error(&mut self, path: &Path, error: io::Error) {
@@ -136,6 +138,15 @@ impl Entry<'_> {
         let name = bytes.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
         OsStr::from_bytes(name.unwrap_or(b"/"))
     }
+    fn display_leaf(&self) -> OsString {
+        let mut leaf = self.name().to_owned();
+        if self.depth == 0 && leaf != "/" {
+            let bytes = self.path.as_os_str().as_bytes();
+            let n = bytes.iter().rev().take_while(|&&c| c == b'/').count();
+            leaf.push(OsStr::from_bytes(&bytes[bytes.len() - n..]));
+        }
+        leaf
+    }
     fn kind(&self, follow: bool) -> char {
         if follow == self.follow {
             return kind(&self.meta);
@@ -156,7 +167,7 @@ impl Entry<'_> {
             OsString::new()
         }
     }
-    fn filesystem(&self) -> String {
+    fn filesystem(&self) -> OsString {
         let base = if self.meta.is_symlink() {
             Path::new(".")
         } else {
@@ -176,12 +187,70 @@ impl Entry<'_> {
                     .filter(|m| path.starts_with(&m.target))
                     .max_by_key(|m| m.target.len())
             })
-            .map(|m| legacy_text(m.kind))
+            .map(|m| m.kind)
             .unwrap_or_default()
     }
 }
 fn glob(pattern: &OsStr, name: &OsStr, fold: bool) -> bool {
-    bu_walk::matches_bytes(pattern.as_bytes(), name.as_bytes(), fold)
+    let (pat, text) = (pattern.as_bytes(), name.as_bytes());
+    if std::str::from_utf8(text).is_err() || std::str::from_utf8(pat).is_err() {
+        return byte_glob(pat, text, fold);
+    }
+    bu_walk::matches_bytes(pat, text, fold)
+}
+
+// GNU find counts bytes throughout a malformed name. A one-byte
+// candidate cannot decode a partial scalar or satisfy a printable class.
+fn byte_glob(mut pat: &[u8], mut text: &[u8], fold: bool) -> bool {
+    let mut star = None;
+    while let Some((&b, tail)) = text.split_first() {
+        if let Some(rest) = pat.strip_prefix(b"*") {
+            pat = rest;
+            star = Some((pat, tail));
+            continue;
+        }
+        let width = match pat.first() {
+            Some(b'[') => {
+                let mut i = 1 + usize::from(matches!(pat.get(1), Some(b'!' | b'^')));
+                if pat.get(i) == Some(&b']') {
+                    i += 1;
+                }
+                while i < pat.len() && pat[i] != b']' {
+                    if pat[i] == b'[' && matches!(pat.get(i + 1), Some(b':' | b'.' | b'=')) {
+                        if let Some(end) = pat[i + 2..]
+                            .windows(2)
+                            .position(|w| w == [pat[i + 1], b']'])
+                        {
+                            i += end + 4;
+                            continue;
+                        }
+                    }
+                    i += if pat[i] == b'\\' { 2 } else { 1 };
+                }
+                if i < pat.len() {
+                    i + 1
+                } else {
+                    1
+                }
+            }
+            Some(b'\\') => 2,
+            _ => 1,
+        };
+        if pat
+            .get(..width)
+            .is_some_and(|token| bu_walk::matches_bytes(token, &[b], fold))
+        {
+            pat = &pat[width..];
+            text = tail;
+        } else if let Some((rest, next)) = star {
+            pat = rest;
+            text = next;
+            star = next.get(1..).map(|tail| (rest, tail));
+        } else {
+            return false;
+        }
+    }
+    pat.iter().all(|&b| b == b'*')
 }
 
 fn kind(m: &Metadata) -> char {
@@ -250,7 +319,7 @@ enum Expr {
     Count(String, Number),
     Unknown(bool),
     Access(u32),
-    Filesystem(String),
+    Filesystem(OsString),
     Same(u64, u64),
     Newer(char, Timestamp),
     Age(char, Number, i128, i128),
@@ -388,7 +457,16 @@ impl Expr {
                     Ok(()) => true,
                     Err(err) if s.plan.ignore_race && err.kind() == io::ErrorKind::NotFound => true,
                     Err(err) => {
-                        s.error(e.path, err);
+                        let message = if err.raw_os_error() == Some(39) {
+                            "Directory not empty".to_owned()
+                        } else {
+                            bu_diag::file_error(&err)
+                        };
+                        eprintln!(
+                            "find: cannot delete ‘{}’: {message}",
+                            e.path.as_os_str().as_bytes().diagnostic()
+                        );
+                        s.failed = true;
                         false
                     }
                 }
@@ -449,18 +527,18 @@ fn open_directory(
 
 #[derive(Clone)]
 struct Visit {
-    path: PathBuf,
     leaf: PathBuf,
     depth: usize,
 }
 struct Frame {
     visit: Visit,
+    display_len: usize,
     meta: Metadata,
     identity: (u64, u64),
     dir: Option<Rc<File>>,
 }
 enum Step {
-    Enter(Visit),
+    Enter(PathBuf),
     Leave,
 }
 
@@ -475,7 +553,7 @@ fn pin(path: &Path) -> io::Result<File> {
 // Keep the starting directory and a bounded window of recent ancestors.
 // A queued -execdir owns its own pin. On ascent refill a window at a time,
 // checking every component exactly as on descent, never reopening a display path.
-const WINDOW: usize = 64;
+const WINDOW: usize = 3;
 fn parent_dir(base: &Rc<File>, frames: &mut [Frame], plan: &Plan) -> io::Result<Rc<File>> {
     let Some(last) = frames.last() else {
         return Ok(base.clone());
@@ -528,7 +606,6 @@ fn start(root: &Path) -> io::Result<(Visit, Rc<File>)> {
     let dir = pin(parent)?;
     Ok((
         Visit {
-            path: root.to_owned(),
             leaf: leaf.to_owned(),
             depth: 0,
         },
@@ -544,10 +621,59 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
         origin: pin(Path::new(".")),
         failed: false,
         prune: false,
+        tested: 0,
+        matched: 0,
         quit: false,
     };
-    for root in &plan.roots {
-        let ready = if root.is_relative() {
+    let terminal = bu_sys::isatty_fd(1);
+    let mut roots = plan.roots.iter().cloned();
+    let mut stream = match &plan.files {
+        Some(file) => match bu_io::input(file) {
+            Ok(input) => Some(input),
+            Err(e) => {
+                eprintln!(
+                    "find: cannot open ‘{}’ for reading: {}",
+                    file.as_bytes().diagnostic(),
+                    bu_diag::file_error(&e)
+                );
+                return Ok(false);
+            }
+        },
+        None => None,
+    };
+    let mut record = 0;
+    loop {
+        let path = if let Some(input) = &mut stream {
+            let mut bytes = Vec::new();
+            if input.read_until(0, &mut bytes)? == 0 {
+                break;
+            }
+            record += 1;
+            if bytes.last() == Some(&0) {
+                bytes.pop();
+            }
+            if bytes.is_empty() {
+                let file = plan.files.as_deref().unwrap();
+                let label = if file == "-" {
+                    OsStr::new("(standard input)")
+                } else {
+                    file
+                };
+                eprintln!(
+                    "find: ‘{}’:{record}: invalid zero-length file name",
+                    label.as_bytes().diagnostic()
+                );
+                s.failed = true;
+                continue;
+            }
+            PathBuf::from(OsString::from_vec(bytes))
+        } else if let Some(path) = roots.next() {
+            path
+        } else {
+            break;
+        };
+        let root = &path;
+        let ready = if root.is_relative() || s.origin.is_ok() {
             s.origin()
                 .and_then(|dir| bu_sys::change_directory(dir.as_fd()))
         } else {
@@ -560,20 +686,59 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                 continue;
             }
         };
-        let mut stack = vec![Step::Enter(first)];
+        let mut stack = vec![Step::Enter(first.leaf)];
+        let mut display = root.clone();
         let mut frames: Vec<Frame> = Vec::new();
         let mut ancestors = HashSet::new();
         let mut device = None;
         while let Some(step) = stack.pop() {
+            // Restore the exact directory spelling before a sibling or a
+            // postorder visit. PathBuf::pop normalizes trailing /. and //.
+            if let Some(frame) = frames.last() {
+                let mut bytes = display.into_os_string().into_vec();
+                bytes.truncate(frame.display_len);
+                display = OsString::from_vec(bytes).into();
+            }
             let (v, previous) = match step {
-                Step::Enter(v) => (v, None),
+                Step::Enter(leaf) => {
+                    if !frames.is_empty() {
+                        display.push(&leaf);
+                    }
+                    (
+                        Visit {
+                            leaf,
+                            depth: frames.len(),
+                        },
+                        None,
+                    )
+                }
                 Step::Leave => {
                     let Frame {
                         visit: v,
                         meta,
                         identity,
+                        dir,
                         ..
                     } = frames.pop().unwrap();
+                    // Ascend through the child handle, even after a rename.
+                    // A followed link can lead elsewhere. If the identity
+                    // differs, parent_dir must replay the verified descent.
+                    if let (Some(child), Some(parent)) = (dir, frames.last_mut()) {
+                        if parent.dir.is_none() {
+                            let up = bu_sys::change_directory(child.as_fd())
+                                .and_then(|_| pin(Path::new("..")));
+                            if let Ok(file) = up {
+                                if bu_walk::verify_directory(
+                                    &file,
+                                    (parent.meta.dev(), parent.meta.ino()),
+                                )
+                                .is_ok()
+                                {
+                                    parent.dir = Some(Rc::new(file));
+                                }
+                            }
+                        }
+                    }
                     ancestors.remove(&(meta.dev(), meta.ino()));
                     if !plan.depth {
                         continue;
@@ -583,6 +748,13 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
             };
             // find is single-threaded. Resolve std metadata, link and access
             // calls in the pinned parent. Ordinary -exec uses origin.
+            if plan.trace("search") {
+                eprintln!(
+                    "search: depth {} {}",
+                    v.depth,
+                    display.as_os_str().as_bytes().diagnostic()
+                );
+            }
             let result = (|| -> io::Result<()> {
                 let parent = parent_dir(&base, &mut frames, plan)?;
                 bu_sys::change_directory(parent.as_fd())?;
@@ -593,6 +765,9 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                 let (meta, identity) = if let Some(saved) = previous {
                     saved
                 } else {
+                    if plan.trace("stat") {
+                        eprintln!("stat: {}", display.as_os_str().as_bytes().diagnostic());
+                    }
                     let physical = fs::symlink_metadata(&v.leaf)?;
                     let identity = (physical.dev(), physical.ino());
                     let meta = if follow && physical.is_symlink() {
@@ -601,7 +776,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         physical
                     };
                     if trailing && !meta.is_dir() {
-                        return Err(io::ErrorKind::NotADirectory.into());
+                        return Err(io::Error::from_raw_os_error(20));
                     }
                     (meta, identity)
                 };
@@ -615,7 +790,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                     return Err(io::Error::other("File system loop detected"));
                 }
                 let entry = Entry {
-                    path: &v.path,
+                    path: &display,
                     root,
                     depth: v.depth,
                     meta,
@@ -626,11 +801,16 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                 };
                 s.prune = false;
                 if v.depth >= plan.min && !(descend && plan.depth) {
-                    match expr.eval(&entry, &mut s) {
+                    s.tested += 1;
+                    let verdict = expr.eval(&entry, &mut s);
+                    if matches!(verdict, Ok(true)) {
+                        s.matched += 1;
+                    }
+                    match verdict {
                         Ok(true) if plan.implicit && !s.quit => {
-                            output::print(s.out, &v.path, b'\n')?
+                            output::print(s.out, &display, b'\n', terminal)?
                         }
-                        Err(err) => s.error(&v.path, err),
+                        Err(err) => s.error(&display, err),
                         _ => {}
                     }
                 }
@@ -645,6 +825,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         }
                         frames.push(Frame {
                             visit: v.clone(),
+                            display_len: display.as_os_str().len(),
                             meta: entry.meta,
                             identity,
                             dir: children.as_ref().ok().map(|(_, dir)| dir.clone()),
@@ -652,13 +833,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         stack.push(Step::Leave);
                         let (mut names, _) = children?;
                         names.sort_unstable();
-                        stack.extend(names.into_iter().rev().map(|name| {
-                            Step::Enter(Visit {
-                                path: v.path.join(&name),
-                                leaf: name.into(),
-                                depth: v.depth + 1,
-                            })
-                        }));
+                        stack.extend(names.into_iter().rev().map(|name| Step::Enter(name.into())));
                     } else {
                         ancestors.remove(&id);
                     }
@@ -667,7 +842,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
             })();
             if let Err(err) = result {
                 if !(v.depth > 0 && plan.ignore_race && err.kind() == io::ErrorKind::NotFound) {
-                    s.error(&v.path, err)
+                    s.error(&display, err)
                 }
             }
             if s.quit {
@@ -677,6 +852,9 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
         if s.quit {
             break;
         }
+    }
+    if plan.trace("rates") {
+        eprintln!("rates: expression matched {} of {}", s.matched, s.tested);
     }
     expr.finish(&mut s)?;
     Ok(!s.failed)
