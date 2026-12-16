@@ -10,8 +10,13 @@ mod substitute;
 #[cfg(test)]
 mod tests;
 
+use bu_screen::{InputMode, Terminal};
+use bu_sys::signals::{SIGHUP, SIGINT, SIGTERM};
 pub use buffer::Buffer;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::{
+    io::{self, BufRead, BufReader, IsTerminal, Write},
+    rc::Rc,
+};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const ADDRESS: &str = "Invalid address";
@@ -43,6 +48,7 @@ pub struct Options {
 #[derive(Default)]
 pub struct Editor {
     pub buffer: Buffer,
+    terminal: Option<Rc<Terminal>>,
     options: Options,
     name: Vec<u8>,
     renamed: bool,
@@ -135,14 +141,26 @@ impl Editor {
     pub fn take_visual(&mut self) -> bool {
         std::mem::take(&mut self.visual)
     }
+    fn interrupted(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|tty| tty.stopping())
+    }
+    fn checkpoint(&self) -> Result<()> {
+        if self.interrupted() {
+            return Err("Interrupted");
+        }
+        Ok(())
+    }
     pub fn run(&mut self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
         while !self.quit && !self.visual {
+            self.checkpoint()?;
             if self.prompt {
                 out.write_all(self.options.prompt.as_deref().unwrap_or(b"*"))
                     .map_err(|_| WRITE)?;
             }
             out.flush().map_err(|_| WRITE)?;
-            let Some(line) = command_line(input)? else {
+            let line = command_line(input)?;
+            self.checkpoint()?;
+            let Some(line) = line else {
                 if !self.options.ex && self.buffer.modified() && !self.warned {
                     self.diagnose(MODIFIED, out)?;
                     return Err("Unexpected end of file");
@@ -150,6 +168,7 @@ impl Editor {
                 break;
             };
             if let Err(err) = self.command(&line, input, out) {
+                self.checkpoint()?;
                 self.diagnose(err, out)?;
                 if !self.options.ex && !self.options.loose && !io::stdin().is_terminal() {
                     return Err(err);
@@ -161,7 +180,28 @@ impl Editor {
     /// Run a command-line editor. GNU ed(1) distinguishes command errors
     /// (1) from an unexpected end of input on a modified buffer (2).
     pub fn session(&mut self, file: Option<&[u8]>, initial: &[Vec<u8>]) -> u8 {
-        let mut input = io::stdin().lock();
+        // The native Mac command-file runner has no Breenix/Linux syscall ABI.
+        if cfg!(target_vendor = "apple") {
+            return self.line_session(file, initial, &mut io::stdin().lock());
+        }
+        let Ok(tty) = Terminal::open_input(InputMode::Line {
+            catch_term: self.options.ex,
+        }) else {
+            return 1;
+        };
+        let tty = Rc::new(tty);
+        self.terminal = Some(tty.clone());
+        let status = self.line_session(file, initial, &mut BufReader::new(tty.as_ref()));
+        // Release the signal actions before vi acquires the same terminal.
+        self.terminal = None;
+        status
+    }
+    fn line_session(
+        &mut self,
+        file: Option<&[u8]>,
+        initial: &[Vec<u8>],
+        input: &mut dyn BufRead,
+    ) -> u8 {
         let mut out = io::stdout().lock();
         if let Some(name) = file {
             if let Err(err) = self.open(name, &mut out) {
@@ -188,10 +228,13 @@ impl Editor {
             }
         }
         for cmd in initial {
-            if self.quit {
+            if self.quit || self.interrupted() {
                 break;
             }
-            if let Err(err) = self.command(cmd, &mut input, &mut out) {
+            if let Err(err) = self.command(cmd, input, &mut out) {
+                if self.interrupted() {
+                    break;
+                }
                 if self.diagnose(err, &mut out).is_err() {
                     return 1;
                 }
@@ -200,7 +243,33 @@ impl Editor {
                 }
             }
         }
-        let result = self.run(&mut input, &mut out);
+        let result = loop {
+            let result = self.run(input, &mut out);
+            let Some(tty) = &self.terminal else {
+                break result;
+            };
+            match tty.take_signal() {
+                Some(SIGHUP | SIGTERM) => return self.hangup(&mut out),
+                Some(SIGINT) => {
+                    // POSIX ex exits for non-terminal input. In command mode
+                    // discard the unfinished line, including any tty typeahead.
+                    if self.options.ex && !io::stdin().is_terminal() {
+                        return 1;
+                    }
+                    // A disconnect can race the interrupt. Preserve the
+                    // buffer if the tty can no longer accept commands.
+                    if tty.discard_input().is_err() {
+                        return self.hangup(&mut out);
+                    }
+                    self.warned = false;
+                    let message: &[u8] = if self.options.ex { b"\n" } else { b"\n?\n" };
+                    if out.write_all(message).is_err() {
+                        return self.hangup(&mut out);
+                    }
+                }
+                _ => break result,
+            }
+        };
         if out.flush().is_err() {
             return 1;
         }
