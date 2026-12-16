@@ -152,7 +152,8 @@ fn permissions(text: &str, mask: u32) -> Option<u32> {
     if let Ok(m) = u32::from_str_radix(text.strip_prefix('=').unwrap_or(text), 8) {
         return (m <= 0o7777).then_some(m);
     }
-    let mut mode = 0o777 & !mask;
+    // Symbolic changes start from a=rwx. A lone +t keeps the default access bits.
+    let mut mode = if text == "+t" { 0o777 & !mask } else { 0o777 };
     for clause in text.split(',') {
         let mut chars = clause.chars().peekable();
         let mut who = 0;

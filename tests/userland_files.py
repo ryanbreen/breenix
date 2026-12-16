@@ -52,6 +52,13 @@ class Files(unittest.TestCase):
         self.assertEqual((self.root / "other").read_bytes(), b"payload")
         self.assertTrue((self.root / "other").is_symlink())
 
+    def test_mkdir_symbolic_umask(self):
+        for mode, bits in [("g+w", 0o777), ("o-rwx", 0o770), ("u=g", 0o777),
+                           ("g+s", 0o2777), ("+t", 0o1700)]:
+            with self.subTest(mode=mode):
+                self.command("mkdir", "-m", mode, mode, umask=0o077)
+                self.assertEqual((self.root / mode).stat().st_mode & 0o7777, bits)
+
     def test_ln_symbolic_alias(self):
         src = self.root / "conf"
         src.write_bytes(b"precious")
