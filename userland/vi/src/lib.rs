@@ -162,31 +162,95 @@ pub fn run(name: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
-    let mut tty = Terminal::open_in(InputMode::Editor)?;
+// bu-lines flushes ex output before starting a shell, including read and
+// write pipes. Drop the alternate screen at that boundary and retain the
+// signal handlers while the child uses the original terminal settings.
+type Display = Screen<io::BufWriter<io::StdoutLock<'static>>>;
+struct ExOutput<'a> {
+    text: Vec<u8>,
+    screen: &'a mut Option<Display>,
+    tty: &'a Terminal,
+}
+
+impl Write for ExOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.text.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if self.screen.take().is_some() {
+            self.tty.restore()?;
+        }
+        Ok(())
+    }
+}
+
+fn enter() -> io::Result<Display> {
     let mut screen = Screen::new(io::BufWriter::new(io::stdout().lock()), false)?;
     screen.bracketed_paste(true)?;
+    Ok(screen)
+}
+
+fn resume() -> io::Result<Display> {
+    // The primary screen remembers its cursor across alternate-screen visits.
+    io::stdout().write_all(b"\r\n")?;
+    enter()
+}
+
+fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
+    let mut tty = Terminal::open_in(InputMode::Editor)?;
+    let mut screen = Some(enter()?);
     let mut decoder = Decoder::default();
     vi.line_mode = false;
     while !vi.editor.done() && !vi.line_mode {
-        let (rows, cols) = tty.window();
-        let (lines, row, col) = vi.frame(rows, cols, window);
-        screen.draw_at(rows, cols, &lines, row, col)?;
+        if let Some(active) = &mut screen {
+            let (rows, cols) = tty.window();
+            let (lines, row, col) = vi.frame(rows, cols, window);
+            active.draw_at(rows, cols, &lines, row, col)?;
+        }
         match decoder.read(&mut tty, Duration::MAX)? {
-            Input::Key(key) => vi.key(key),
+            Input::Key(_) if screen.is_none() => screen = Some(resume()?),
+            Input::Key(key) => {
+                let mut out = ExOutput {
+                    text: Vec::new(),
+                    screen: &mut screen,
+                    tty: &tty,
+                };
+                vi.key(key, &mut out);
+                if vi.message.is_empty() && !out.text.is_empty() {
+                    vi.message = out.text.trim_ascii_end().to_vec();
+                }
+                if screen.is_none() {
+                    // POSIX vi: leave child output visible until acknowledged.
+                    tty.raw()?;
+                    let mut stdout = io::stdout().lock();
+                    stdout.write_all(b"Press RETURN or enter a key to continue")?;
+                    stdout.flush()?;
+                }
+            }
             Input::Signal(SIGINT | SIGQUIT) => {
                 // POSIX ex Asynchronous Events. Finish text input like Escape,
                 // otherwise alert and abandon the partially entered command.
                 tty.raw()?;
                 decoder = Decoder::default();
-                if !vi.inserting {
-                    screen.bell();
+                if let Some(active) = &mut screen {
+                    if !vi.inserting {
+                        active.bell();
+                    }
+                    vi.key(Key::Escape, &mut io::sink());
+                } else {
+                    screen = Some(resume()?);
                 }
-                vi.key(Key::Escape);
             }
             Input::Signal(sig) => return Ok(Some(sig)),
-            Input::Resize => screen.invalidate(),
-            Input::Suspend => screen.suspend(&tty, true)?,
+            Input::Resize => {
+                if let Some(active) = &mut screen {
+                    active.invalidate();
+                }
+            }
+            Input::Suspend => match &mut screen {
+                Some(active) => active.suspend(&tty, true)?,
+                None => tty.suspend()?,
+            },
             Input::Eof => return Err(io::Error::other("terminal input closed")),
             Input::Timeout => (),
         }

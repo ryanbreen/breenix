@@ -61,13 +61,13 @@ impl Visual {
         self.asking = None;
         self.keys.clear();
     }
-    pub fn key(&mut self, key: Key) {
+    pub fn key(&mut self, key: Key, out: &mut dyn io::Write) {
         self.message.clear();
         if self.keys.is_empty() {
             self.editor.buffer.focus(self.pos.row)
         }
         self.keys.push(key.clone());
-        let result = self.dispatch(key);
+        let result = self.dispatch(key, out);
         if let Err(e) = result {
             self.message = if e == "File is read-only" {
                 // view/suite readonly, Vim E45.
@@ -92,7 +92,7 @@ impl Visual {
             self.editor.buffer.focus(self.pos.row);
         }
     }
-    fn dispatch(&mut self, key: Key) -> Result<()> {
+    fn dispatch(&mut self, key: Key, out: &mut dyn io::Write) -> Result<()> {
         // Control bytes from ASCII and POSIX vi command descriptions.
         if self.inserting {
             if matches!(key, Key::Escape | Key::Byte(3)) {
@@ -122,7 +122,7 @@ impl Visual {
             if let Some(line) = self.prompt.edit(key) {
                 self.asking = None;
                 if kind == b':' {
-                    self.ex(&line)?
+                    self.ex(&line, out)?
                 } else {
                     self.backward = kind == b'?';
                     let (op, n) = self.take_count()?;
@@ -165,8 +165,8 @@ impl Visual {
         if let Some(prefix) = self.prefix.take() {
             match (prefix, k) {
                 (b'g', b'g') => (),
-                (b'Z', b'Z') => return self.ex(b"x"),
-                (b'Z', b'Q') => return self.ex(b"q!"),
+                (b'Z', b'Z') => return self.ex(b"x", out),
+                (b'Z', b'Q') => return self.ex(b"q!", out),
                 _ => return Err("Unknown command"),
             }
         } else if matches!(k, b'g' | b'Z') {
@@ -305,7 +305,7 @@ impl Visual {
                     }
                     return Ok(());
                 }
-                b'.' => return self.repeat(count),
+                b'.' => return self.repeat(count, out),
                 b'Q' => {
                     self.line_mode = true;
                     return Ok(());
@@ -336,7 +336,7 @@ impl Visual {
         }
         Ok((op.map(|p| p.0), count))
     }
-    fn repeat(&mut self, n: usize) -> Result<()> {
+    fn repeat(&mut self, n: usize, out: &mut dyn io::Write) -> Result<()> {
         if self.last.is_empty() {
             return Err("No previous change");
         }
@@ -361,14 +361,14 @@ impl Visual {
             keys.splice(..digits, n.to_string().bytes().map(Key::Byte));
         }
         for k in keys {
-            self.key(k);
+            self.key(k, out);
             if !self.message.is_empty() {
                 break;
             }
         }
         Ok(())
     }
-    fn ex(&mut self, line: &[u8]) -> Result<()> {
+    fn ex(&mut self, line: &[u8], out: &mut dyn io::Write) -> Result<()> {
         self.editor.buffer.focus(self.pos.row);
         // In screen mode these commands traverse the same history as
         // u and Ctrl-R. Scripted ex retains its compatibility toggle.
@@ -386,15 +386,12 @@ impl Visual {
             _ => (),
         }
         let old = self.editor.buffer.current();
-        let mut out = Vec::new();
-        let result = self.editor.command(line, &mut io::empty(), &mut out);
+        let result = self.editor.command(line, &mut io::empty(), out);
         if old != self.editor.buffer.current() || line.starts_with(b"e") {
             self.sync()
         }
         self.editor.take_visual();
-        result?;
-        self.message = out.trim_ascii_end().to_vec();
-        Ok(())
+        result
     }
     fn begin(&mut self, copies: usize, open: bool) {
         self.anchor = None;

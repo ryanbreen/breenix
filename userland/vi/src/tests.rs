@@ -17,11 +17,14 @@ fn edit(text: &[u8], keys: &[u8]) -> Visual {
     ed.buffer.finish();
     let mut vi = Visual::new(ed);
     for &b in keys {
-        vi.key(match b {
-            27 => Key::Escape,
-            13 => Key::Enter,
-            _ => Key::Byte(b),
-        });
+        vi.key(
+            match b {
+                27 => Key::Escape,
+                13 => Key::Enter,
+                _ => Key::Byte(b),
+            },
+            &mut Vec::new(),
+        );
     }
     vi
 }

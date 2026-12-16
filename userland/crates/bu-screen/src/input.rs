@@ -192,7 +192,11 @@ impl Terminal {
             .as_ref()
             .map_or(Fd::STDIN, |f| Fd::from_raw(f.as_raw_fd() as u64))
     }
-    /// Reapply the selected input settings after a signal restored the tty.
+    /// Give a foreground command the original settings, keeping the signal guards.
+    pub fn restore(&self) -> io::Result<()> {
+        tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)
+    }
+    /// Reapply the selected input settings after restoring the tty.
     pub fn raw(&self) -> io::Result<()> {
         let mut attrs = self.saved;
         // termios(3), TCGETS bits as in stty/src/modes.rs. The two
@@ -243,7 +247,7 @@ impl Terminal {
     pub fn suspend_requested(&self) -> bool {
         SUSPEND.swap(false, Ordering::Relaxed)
     }
-    pub(super) fn suspend(&self) -> io::Result<()> {
+    pub fn suspend(&self) -> io::Result<()> {
         // notify already restored the foreground terminal before requesting suspension.
         // SIGCONT resumes execution here, outside the signal handler.
         kill(std::process::id() as i32, SIGSTOP).map_err(error)?;
