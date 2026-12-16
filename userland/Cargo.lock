@@ -837,6 +837,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-regex",
  "bu-sys",
 ]
 
