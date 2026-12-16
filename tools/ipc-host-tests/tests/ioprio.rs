@@ -41,13 +41,14 @@ mod process {
         pub pgid: ProcessId,
         pub nice: i8,
         pub ioprio: u16,
+        pub zombie: bool,
     }
     impl Process {
         pub fn is_non_leader_thread(&self) -> bool {
             false
         }
         pub fn is_terminated(&self) -> bool {
-            false
+            self.zombie
         }
         pub fn is_unpublished(&self) -> bool {
             false
@@ -74,9 +75,10 @@ mod process {
     }
 }
 
-#[test]
-fn selectors_ownership_and_priority() {
-    use SyscallResult::{Err, Ok};
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn fixture() -> std::sync::MutexGuard<'static, ()> {
+    let lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // tools/bcapture/ioprio.txt, selectors and raw values from the probe.
     let row = |id, uid, euid| Process {
         id: ProcessId(id),
@@ -85,12 +87,20 @@ fn selectors_ownership_and_priority() {
         pgid: ProcessId(11),
         nice: 0,
         ioprio: 0,
+        zombie: false,
     };
     *manager() = Some(ProcessManager(vec![
         row(1, 10, 20),
         row(2, 20, 30),
         row(3, 30, 20),
     ]));
+    lock
+}
+
+#[test]
+fn selectors_ownership_and_priority() {
+    use SyscallResult::{Err, Ok};
+    let _guard = fixture();
     assert_eq!(get(1, 0), Ok(0));
     assert_eq!(get(2, 0), Ok(16388));
     assert_eq!(set(1, 0, 16390), Ok(0));
@@ -108,7 +118,7 @@ fn selectors_ownership_and_priority() {
         assert_eq!(set(1, 0, value), Ok(0));
         assert_eq!(get(1, 0), Ok(value));
     }
-    for value in [1, 8200, 16392, 32768, 65536] {
+    for value in [1, 32768, 65536] {
         assert_eq!(set(1, 0, value), Err(errno::EINVAL as u64));
     }
     assert_eq!(get(4, 0), Err(errno::EINVAL as u64));
@@ -121,4 +131,44 @@ fn selectors_ownership_and_priority() {
     assert_eq!(get(2, 0), Ok(8199));
     assert_eq!(set(1, 3, 0), Ok(0));
     assert_eq!(get(2, 0), Ok(16388));
+}
+
+// tools/bcapture/ioprio.txt, follow-up probe (no capabilities).
+#[test]
+fn raw_class_data() {
+    use SyscallResult::{Err, Ok};
+    let _guard = fixture();
+    for raw in [16392, 16400, 16401, 24575] {
+        assert_eq!(set(1, 0, raw), Ok(0));
+        assert_eq!(get(1, 0), Ok(raw));
+    }
+    assert_eq!(set(1, 0, 8200), Err(errno::EPERM as u64));
+}
+
+#[test]
+fn realtime_permission_precedes_lookup() {
+    let _guard = fixture();
+    assert_eq!(set(1, 99, 8192), SyscallResult::Err(errno::EPERM as u64));
+}
+
+#[test]
+fn own_tid_beats_unrelated_leader() {
+    use SyscallResult::Ok;
+    let _guard = fixture();
+    manager().as_mut().unwrap().0[1].id = ProcessId(41);
+    assert_eq!(set(1, 41, 16391), Ok(0));
+    assert_eq!(get(1, 0), Ok(16391));
+    assert_eq!(get(1, 41), Ok(16391));
+    assert_eq!(get(1, 42), Ok(0));
+}
+
+#[test]
+fn zombie_has_no_live_priority() {
+    use SyscallResult::Ok;
+    let _guard = fixture();
+    assert_eq!(set(1, 2, 16385), Ok(0));
+    manager().as_mut().unwrap().0[1].zombie = true;
+    assert_eq!(get(1, 2), Ok(0));
+    assert_eq!(set(1, 2, 16390), Ok(0));
+    assert_eq!(get(1, 2), Ok(0));
 }

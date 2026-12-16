@@ -325,6 +325,11 @@ fn main() {
                 switch(nr::SETGID, nr::GETGID, nr::GETEGID, id(2), id(3), 20)
             }
         }
+        Some("ioprio") => {
+            // tools/bcapture/ioprio.txt, PROCESS and BE + 16.
+            let priority = sys(libbreenix::syscall::nr::IOPRIO_GET, [1, 0, 0, 0]);
+            process::exit(if priority == 16400 { 0 } else { 1 })
+        }
         Some("ran") => process::exit(77),
         _ => process::exit(2),
     }

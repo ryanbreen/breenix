@@ -21,8 +21,9 @@ fn validate(raw: u32) -> Result<u16, u64> {
         value >> IOPRIO_CLASS_SHIFT,
         value & ((1 << IOPRIO_CLASS_SHIFT) - 1),
     ) {
-        // Idle has no scheduling level, but ionice supplies data that get must preserve.
-        (NONE, 0) | (IDLE, _) | (RT | BE, 0..=7) => Ok(value),
+        // tools/bcapture/ioprio.txt: levels 0..7 describe scheduling,
+        // while get preserves the raw class data (including BE+8 and BE+16).
+        (NONE, 0) | (RT | BE | IDLE, _) => Ok(value),
         _ => Err(EINVAL as u64),
     }
 }
@@ -35,7 +36,7 @@ enum Target {
 
 impl Target {
     fn matches(&self, id: ProcessId, row: &Process) -> bool {
-        if row.is_terminated() || row.is_unpublished() {
+        if row.is_unpublished() {
             return false;
         }
         match self {
@@ -48,10 +49,16 @@ impl Target {
     fn priority(&self, row: &Process) -> u16 {
         // A single-thread query reports the raw reset value. Group and user
         // queries compare effective priorities (tools/bcapture/ioprio.txt).
-        if row.ioprio == NONE && !matches!(self, Self::Thread(_)) {
-            (BE << IOPRIO_CLASS_SHIFT) | ((row.nice + 20) as u16 / 5)
+        // A zombie has released its I/O context (tools/bcapture/ioprio.txt).
+        let raw = if row.is_terminated() {
+            NONE
         } else {
             row.ioprio
+        };
+        if raw == NONE && !matches!(self, Self::Thread(_)) {
+            (BE << IOPRIO_CLASS_SHIFT) | ((row.nice + 20) as u16 / 5)
+        } else {
+            raw
         }
     }
 }
@@ -61,11 +68,17 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
     let mut guard = crate::process::manager();
     let manager = guard.as_mut().ok_or(ESRCH as u64)?;
     let (me, caller) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
+    // The RT privilege check precedes target lookup, even for a missing
+    // PID (tools/bcapture/ioprio.txt). Ownership still applies per row.
+    let cred = &caller.cred;
+    if set.is_some_and(|value| value >> IOPRIO_CLASS_SHIFT == RT) && !cred.privileged() {
+        return Err(EPERM as u64);
+    }
     let target = match which {
-        IOPRIO_WHO_PROCESS if who == 0 => Target::Thread(me),
+        IOPRIO_WHO_PROCESS if who == 0 || u64::from(who) == tid => Target::Thread(me),
         IOPRIO_WHO_PROCESS => {
-            // Breenix allocates PIDs and TIDs separately. Prefer a process
-            // leader on collision, then resolve the TID to exactly one row.
+            // Breenix allocates PIDs and TIDs separately. After self (0 or
+            // gettid), prefer a process leader over an unrelated TID.
             let pid = ProcessId::new(who as u64);
             if manager
                 .get_process(pid)
@@ -90,19 +103,17 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
 
     // ioprio_set(2) restricts changes only. Breenix uses effective root
     // for both CAP_SYS_NICE (ownership override) and CAP_SYS_ADMIN (RT).
-    let cred = &caller.cred;
     let mut best = None;
     for (id, row) in manager.iter_processes() {
         if !target.matches(id, row) {
             continue;
         }
-        if let Some(value) = set {
-            if !cred.privileged()
-                && (value >> IOPRIO_CLASS_SHIFT == RT
-                    || (row.cred.uid != cred.uid && row.cred.uid != cred.euid))
-            {
-                return Err(EPERM as u64);
-            }
+        if set.is_some()
+            && !cred.privileged()
+            && row.cred.uid != cred.uid
+            && row.cred.uid != cred.euid
+        {
+            return Err(EPERM as u64);
         }
         let priority = target.priority(row);
         best = Some(best.map_or(priority, |old: u16| old.min(priority)));
@@ -114,7 +125,7 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
     // Check the entire selection before mutating any member. Holding the
     // manager across both passes pins membership and credentials.
     for (id, row) in manager.iter_processes_mut() {
-        if target.matches(id, row) {
+        if target.matches(id, row) && !row.is_terminated() {
             row.ioprio = value;
         }
     }

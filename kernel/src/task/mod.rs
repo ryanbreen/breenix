@@ -11,6 +11,7 @@ pub mod accounting;
 pub mod completion;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod cpu_progress;
+pub(crate) mod cpu_time;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod dispatch_strand_census;
 pub mod usage;

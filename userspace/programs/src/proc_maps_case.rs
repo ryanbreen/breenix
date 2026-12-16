@@ -48,5 +48,51 @@ pub fn run() -> CaseResult {
         }
     }
     memory::munmap(mapping, 4096)?;
+    path_bytes()
+}
+
+/// proc_pid_maps(5): newline is escaped, other bytes survive unlink.
+pub fn path_bytes() -> CaseResult {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = super::Tmp::new()?;
+    let mut path = tmp.dir.as_bytes().to_vec();
+    path.extend_from_slice(b"/map\x80\n\xff");
+    let path = std::ffi::OsStr::from_bytes(&path);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let result = file
+        .set_len(4096)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            memory::mmap(
+                core::ptr::null_mut(),
+                4096,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+            .map_err(|e| e.to_string())
+        });
+    std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    let mapping = result?;
+    drop(file);
+    let mut expected = tmp.dir.as_bytes().to_vec();
+    expected.extend_from_slice(b"/map\x80\\012\xff (deleted)");
+    for name in ["maps", "smaps"] {
+        let data = std::fs::read(format!("/proc/self/{name}")).map_err(|e| e.to_string())?;
+        check(
+            data.split(|b| *b == b'\n')
+                .any(|row| row.ends_with(&expected)),
+            name,
+        )?;
+    }
+    memory::munmap(mapping, 4096)?;
     Ok(())
 }

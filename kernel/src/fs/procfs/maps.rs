@@ -1,46 +1,8 @@
 //! proc_pid_maps(5), proc_pid_smaps(5), proc_pid_statm(5).
-use super::text::Text;
-use crate::fs::vfs::held_names::HeldName;
 use crate::memory::address_space::{AddressSpace, Mapping};
-use alloc::{sync::Arc, vec::Vec};
-use core::fmt::{self, Write};
+use alloc::vec::Vec;
 
-/// proc_pid_maps(5): a newline in a pathname shows as \012.
-struct Name<'a>(&'a [u8]);
-
-impl fmt::Display for Name<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, line) in self.0.split(|byte| *byte == b'\n').enumerate() {
-            if i != 0 {
-                f.write_str("\\012")?;
-            }
-            for chunk in line.utf8_chunks() {
-                f.write_str(chunk.valid())?;
-                if !chunk.invalid().is_empty() {
-                    f.write_char(char::REPLACEMENT_CHARACTER)?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct Row<'a> {
-    start: u64,
-    end: u64,
-    prot: u32,
-    shared: bool,
-    offset: u64,
-    label: &'a [u8],
-    file: Option<Arc<HeldName>>,
-    rss: u64,
-    pss: u64,
-    clean: [u64; 2],
-    dirty: [u64; 2],
-    locked: u64,
-    referenced: u64,
-}
+include!("maps_render.rs");
 
 pub(super) fn file_pages(m: &Mapping, space: &AddressSpace) -> u64 {
     let mut count = 0;
@@ -167,59 +129,5 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
         }
     }
     // Reconstruct names only after releasing mapping and page-table guards.
-    let mut out = Text::default();
-    for r in rows {
-        if r.start >= r.end {
-            continue;
-        }
-        let shown = r.file.as_ref().map(|f| f.shown()).transpose()?;
-        let (mount, ino) = r.file.as_ref().map_or((0, 0), |f| (f.mount, f.ino));
-        let path = Name(shown.as_deref().unwrap_or(r.label));
-        let set = |bit, c| if r.prot & bit != 0 { c } else { '-' };
-        let (read, write, exec) = (set(1, 'r'), set(2, 'w'), set(4, 'x'));
-        let shared = if r.shared { 's' } else { 'p' };
-        writeln!(
-            out,
-            "{:08x}-{:08x} {read}{write}{exec}{shared} {:08x} 00:{mount:02x} {ino} {path}",
-            r.start, r.end, r.offset,
-        )
-        .map_err(|_| 12u64)?;
-        if detail {
-            let anon = if r.file.is_none() && (r.label.is_empty() || r.label.starts_with(b"[")) {
-                r.rss
-            } else {
-                0
-            };
-            for (key, n) in [
-                ("Size", (r.end - r.start) / 1024),
-                ("Rss", r.rss),
-                ("Pss", r.pss / 1024),
-                ("Shared_Clean", r.clean[1]),
-                ("Shared_Dirty", r.dirty[1]),
-                ("Private_Clean", r.clean[0]),
-                ("Private_Dirty", r.dirty[0]),
-                ("Referenced", r.referenced),
-                ("Anonymous", anon),
-                ("Swap", 0),
-                ("KernelPageSize", 4),
-                ("MMUPageSize", 4),
-                ("Locked", r.locked),
-            ] {
-                writeln!(out, "{key}: {n:>8} kB").map_err(|_| 12u64)?;
-            }
-            out.write_str("VmFlags:").map_err(|_| 12u64)?;
-            for (on, flag) in [
-                (r.prot & 1 != 0, " rd"),
-                (r.prot & 2 != 0, " wr"),
-                (r.prot & 4 != 0, " ex"),
-                (r.shared, " sh"),
-                (r.locked != 0, " lo"),
-                (r.label == b"[stack]", " gd"),
-            ] {
-                out.write_str(if on { flag } else { "" }).map_err(|_| 12u64)?;
-            }
-            out.write_str("\n").map_err(|_| 12u64)?;
-        }
-    }
-    Ok(out.finish().into_bytes())
+    render(rows, detail)
 }
