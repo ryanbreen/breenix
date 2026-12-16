@@ -247,31 +247,38 @@ fn run(args: &[OsString], root: &Path, out: &mut dyn Write) -> io::Result<bool> 
     if has("all") {
         return sys.list(&root.join(PROC), b"");
     }
-    if has("system") {
-        return sys.system();
+    // A closed pipe can deliver SIGPIPE on the first write. Defer stdout
+    // until the batch finishes. Read-only queries can still stream.
+    let load = has("load") || has("");
+    let mut pending = Vec::new();
+    if has("system") || load || parsed.operands.iter().any(|s| s.as_bytes().contains(&b'=')) {
+        sys.out = &mut pending;
     }
-    if has("load") || has("") {
+    let result = if has("system") {
+        sys.system()
+    } else if load {
         files.extend(parsed.operands);
-        return sys.load(&files);
-    }
-    if parsed.operands.is_empty() {
+        sys.load(&files)
+    } else if parsed.operands.is_empty() {
         if args.is_empty() {
             eprintln!("{HELP}");
         } else {
             diagnostic(&[b"no variables specified\nTry \x60sysctl --help' for more information."]);
         }
-        return Ok(false);
-    }
-    let mut ok = true;
-    for operand in parsed.operands {
-        let word = operand.as_bytes();
-        if has("write") || word.contains(&b'=') {
-            ok &= sys.assignment(word, b"command line", 0)?;
-        } else {
-            ok &= sys.access(word, None, false)?;
-        }
-    }
-    Ok(ok)
+        Ok(false)
+    } else {
+        parsed.operands.iter().try_fold(true, |ok, operand| {
+            let word = operand.as_bytes();
+            let success = if has("write") || word.contains(&b'=') {
+                sys.assignment(word, b"command line", 0)?
+            } else {
+                sys.access(word, None, false)?
+            };
+            Ok(ok && success)
+        })
+    };
+    out.write_all(&pending)?;
+    result
 }
 
 fn main() -> ExitCode {
