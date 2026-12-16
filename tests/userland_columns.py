@@ -18,6 +18,8 @@ binary = Path(sys.argv[1]).resolve()
 failures = []
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
+    check("paste -d é - - -", b"1\n2\n3\n", "1é2é3\n".encode())
+    check("paste -s -d €x", b"a\nb\nc\nd\n", "a€bxc€d\n".encode())
     check("cut -d: -f3 -s", b"a:b\nc:d:e\nx\n", b"\ne\n")
     check("cut -d: -f1,2 --complement -s", b"a:b\n", b"\n")
     left, right = work / "left", work / "right"

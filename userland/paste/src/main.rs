@@ -1,3 +1,4 @@
+use bu_bytes::ByteSlice;
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{io::Write, process::ExitCode};
@@ -41,27 +42,28 @@ fn main() -> ExitCode {
 
     let mut serial = false;
     let mut term = b'\n';
-    let mut separators = vec![Some(b'\t')];
+    let mut separators: Vec<&[u8]> = vec![b"\t"];
     for opt in parsed.options {
         match opt.name {
             "serial" => serial = true,
             "zero-terminated" => term = 0,
             "delimiters" => {
                 separators.clear();
-                let mut chars = opt.value.unwrap().as_encoded_bytes().iter().copied();
+                let bytes = opt.value.unwrap().as_encoded_bytes();
+                let mut chars = bytes.unit_indices().map(|(i, u)| &bytes[i..i + u.width()]);
                 while let Some(ch) = chars.next() {
-                    separators.push(if ch != b'\\' {
-                        Some(ch)
+                    separators.push(if ch != b"\\" {
+                        ch
                     } else {
                         match chars.next() {
-                            Some(b'0') => None,
-                            Some(b't') => Some(b'\t'),
-                            Some(b'n') => Some(b'\n'),
-                            Some(b'b') => Some(b'\x08'),
-                            Some(b'r') => Some(b'\r'),
-                            Some(b'f') => Some(b'\x0c'),
-                            Some(b'v') => Some(b'\x0b'),
-                            Some(c) => Some(c),
+                            Some(b"0") => b"",
+                            Some(b"t") => b"\t",
+                            Some(b"n") => b"\n",
+                            Some(b"b") => b"\x08",
+                            Some(b"r") => b"\r",
+                            Some(b"f") => b"\x0c",
+                            Some(b"v") => b"\x0b",
+                            Some(c) => c,
                             None => {
                                 return diag
                                     .error("delimiter list ends with an unescaped backslash", 1)
@@ -70,7 +72,7 @@ fn main() -> ExitCode {
                     })
                 }
                 if separators.is_empty() {
-                    separators.push(None)
+                    separators.push(b"")
                 }
             }
             _ => {}
@@ -106,9 +108,7 @@ fn main() -> ExitCode {
         let mut line = Vec::new();
         let mut row = Vec::new();
         let sep = |row: &mut Vec<u8>, i: usize| {
-            if let Some(ch) = separators[i % separators.len()] {
-                row.push(ch)
-            }
+            row.extend_from_slice(separators[i % separators.len()])
         };
         if serial {
             'files: for file in files {
