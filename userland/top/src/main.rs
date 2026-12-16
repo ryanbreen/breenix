@@ -1,5 +1,5 @@
 use bu_proc::Proc;
-use bu_screen::{Event, Screen, Terminal};
+use bu_screen::{Event, InputMode, Screen, Terminal};
 use bu_sys::{
     process::{kill, setpriority, Scope},
     signals::{signame, SIGHUP, SIGSYS, SIGTERM},
@@ -64,7 +64,7 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
     if !io::stdin().is_terminal() {
         return Err(io::Error::other("failed tty get"));
     }
-    let mut tty = Terminal::open()?;
+    let mut tty = Terminal::open_in(InputMode::Prompt)?;
     o.monitor_pid = std::process::id().try_into().ok();
     let redirected = !io::stdout().is_terminal();
     let mut screen = Screen::primary(io::stdout().lock(), false);

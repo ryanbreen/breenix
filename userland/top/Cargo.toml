@@ -9,7 +9,7 @@ bu-proc = { path = "../crates/bu-proc" }
 bu-locale = { path = "../crates/bu-locale" }
 bu-time = { path = "../crates/bu-time" }
 
-[target.'cfg(target_os = "breenix")'.dependencies]
+[target.'cfg(any(target_os = "breenix", target_os = "linux"))'.dependencies]
 bu-screen = { path = "../crates/bu-screen" }
 bu-sys = { path = "../crates/bu-sys" }
 

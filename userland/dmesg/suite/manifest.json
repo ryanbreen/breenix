@@ -31,6 +31,15 @@
     {"id":"bytes-level","argv":["-l",{"hex":"666680"}],"source":"gnu","fixture":"logs","env":{"BTEST_ROOT":"1"}},
     {"id":"bad-two","argv":["-K","kmsg","-F","log"],"source":"gnu","fixture":"logs","env":{"BTEST_ROOT":"1"}},
     {"id":"human-page","argv":["-Ht","--color=never","-F","log"],"fixture":"logs","source":"manual","env":{"BTEST_ROOT":"1","BTEST_TERMINAL":"1","LINES":"3"}},
+    {
+      "id":"pager-lines","argv":["-Ht","--color=never","-F","log"],"fixture":"logs","source":"manual",
+      "env":{"BTEST_ROOT":"1","TERM":"xterm","LINES":"3"},
+      "steps":[
+        {"wait":"--More--","row":3,"col":1},
+        {"send":"q"},
+        {"exit":true,"terminal_only":true}
+      ]
+    },
     {"id":"clear","argv":["-C"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"clear"}},
     {"id":"console","argv":["-n","err"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"console"}},
     {"id":"follow","argv":["-wt","-f","local7"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KMSG":"follow"}},

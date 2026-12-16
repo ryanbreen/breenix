@@ -3,7 +3,7 @@ mod capabilities;
 mod input;
 mod keys;
 pub use capabilities::{capability, entry, template, Entry};
-pub use input::{Event, Terminal};
+pub use input::{Event, InputMode, Terminal};
 pub use keys::{Decoder, Input, Key, Prompt};
 use std::io::{self, Write};
 

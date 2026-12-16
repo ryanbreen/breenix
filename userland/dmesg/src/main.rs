@@ -95,8 +95,8 @@ fn parse_device(data: &[u8]) -> io::Result<record::Record<'_>> {
 // The image's file viewer cannot take a stream. Page a finite -H
 // snapshot on the controlling terminal, leaving redirected output alone.
 fn page(data: &[u8]) -> io::Result<()> {
-    use bu_screen::{Event, Terminal};
-    let mut tty = Terminal::open()?;
+    use bu_screen::{Event, InputMode, Terminal};
+    let mut tty = Terminal::open_in(InputMode::Prompt)?;
     let mut out = io::stdout().lock();
     let mut remaining = tty.size().0.saturating_sub(1).max(1);
     for line in data.split_inclusive(|&c| c == b'\n') {

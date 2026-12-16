@@ -4,6 +4,57 @@
   "binary": "watch",
   "cases": [
     {
+      "id": "key-interrupt",
+      "argv": ["-t","echo running >/dev/tty; exec cat </dev/tty"],
+      "source": "gnu",
+      "env": {"TERM":"xterm"},
+      "steps": [
+        {"wait":"running","row":1,"col":1},
+        {"screen":true},
+        {"send":{"hex":"03"}},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "key-quit",
+      "argv": ["-t","echo running >/dev/tty; exec cat </dev/tty"],
+      "source": "gnu",
+      "env": {"TERM":"xterm"},
+      "steps": [
+        {"wait":"running","row":1,"col":1},
+        {"screen":true},
+        {"send":{"hex":"1c"}},
+        {"exit":true,"expect_signal":3}
+      ]
+    },
+    {
+      "id": "key-suspend",
+      "argv": ["-t","echo running >/dev/tty; exec cat </dev/tty"],
+      "source": "gnu",
+      "env": {"TERM":"xterm"},
+      "steps": [
+        {"wait":"running","row":1,"col":1},
+        {"screen":true},
+        {"send":{"hex":"1a"}},
+        {"stopped":true},
+        {"signal":18},
+        {"signal":15},
+        {"exit":true,"terminal_only":true}
+      ]
+    },
+    {
+      "id": "key-terminate",
+      "argv": ["-t","echo running >/dev/tty; exec cat </dev/tty"],
+      "source": "gnu",
+      "env": {"TERM":"xterm"},
+      "steps": [
+        {"wait":"running","row":1,"col":1},
+        {"screen":true},
+        {"signal":15},
+        {"exit":true}
+      ]
+    },
+    {
       "id": "quit",
       "argv": [
         "-t",

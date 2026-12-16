@@ -5,10 +5,15 @@ mod terminal;
 use std::{
     io::{self, Read, Write},
     os::unix::process::ExitStatusExt,
-    process::Command,
     time::{Duration, Instant},
 };
 fn capture() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "__pty-job")
+    {
+        return Ok(terminal::job()?);
+    }
     let mut args = std::env::args_os().skip(1);
     let timeout = args
         .next()
@@ -19,7 +24,7 @@ fn capture() -> Result<(), Box<dyn std::error::Error>> {
     let script = bu_case::Script::parse(bu_case::json::Json::parse(
         args.next().ok_or("steps")?.to_str().ok_or("steps")?,
     )?)?;
-    let mut command = Command::new(args.next().ok_or("program")?);
+    let mut command = terminal::command(&args.next().ok_or("program")?, Some(&script))?;
     let mut bytes = Vec::new();
     let pipe = args.next().ok_or("input")? == "pipe";
     if pipe {
@@ -35,10 +40,14 @@ fn capture() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     match status.code() {
         Some(code @ 0..=123) => println!("status {code}"),
-        None if script
-            .steps
-            .iter()
-            .any(|s| matches!(s,bu_case::Step::Signal(n) if Some(*n)==status.signal())) =>
+        None if script.steps.iter().any(|s| match s {
+            bu_case::Step::Signal(n)
+            | bu_case::Step::Exit {
+                expect_signal: Some(n),
+                ..
+            } => Some(*n) == status.signal(),
+            _ => false,
+        }) =>
         {
             println!("status signal:{}", status.signal().unwrap())
         }
