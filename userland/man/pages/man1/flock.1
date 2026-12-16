@@ -1,0 +1,31 @@
+.TH FLOCK 1 "December 2026" Breenix "User Commands"
+.SH NAME
+flock \- run a command while holding a file lock
+.SH SYNOPSIS
+.B flock [OPTION]... FILE COMMAND [ARG]...
+.SH DESCRIPTION
+Wait for an exclusive lock before launching the command. After FILE use -c
+SCRIPT for a shell command. A lone numeric operand acts on an open
+descriptor. Use --fd FD with a command to lock an existing descriptor.
+.SH OPTIONS
+.TP
+.B \-x, \-e, \-s, \-u
+Request exclusive access with -x or -e, shared access with -s or unlock
+with -u.
+.TP
+.B \-n, \-\-nb, \-w SECONDS, \-\-wait SECONDS, \-E CODE
+Fail immediately on contention, bound the wait or set the conflict status
+(default one).
+.TP
+.B \-o, \-F
+Close the descriptor in the child or replace the locker with the command.
+These options conflict.
+.TP
+.B \-\-verbose
+Report how long acquisition took.
+.SH EXAMPLE
+.EX
+flock -n report.lock cat report
+.EE
+.SH SEE ALSO
+setsid(1)

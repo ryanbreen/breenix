@@ -1,0 +1,18 @@
+.TH NOHUP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+nohup \- start a command that ignores hangups
+.SH SYNOPSIS
+.B nohup COMMAND [ARG]...
+.SH DESCRIPTION
+Ignore the hangup signal before starting COMMAND. Terminal input becomes
+unreadable. If standard output is a terminal append to nohup.out here or,
+if that fails, under HOME. Terminal error output follows standard output.
+.PP
+Redirected output already going to a file stays there. Use the shell's &
+operator to run in the background.
+.SH EXAMPLE
+.EX
+nohup sort data > sorted &
+.EE
+.SH SEE ALSO
+setsid(1)

@@ -1,0 +1,30 @@
+.TH XXD 1 "December 2026" Breenix "User Commands"
+.SH NAME
+xxd \- write a hex dump or reconstruct bytes from one
+.SH SYNOPSIS
+.B xxd [OPTION]... [INPUT [OUTPUT]]
+.SH DESCRIPTION
+Display addresses, grouped hexadecimal digits and text. Omit paths to work
+between standard streams.
+.SH OPTIONS
+.TP
+.B \-r, \-p, \-P
+Reverse a dump, writing at its addresses. Combine -r with -p to read plain
+hex. -P also selects plain format.
+.TP
+.B \-s OFFSET, \-l N, \-o OFFSET
+Set the starting position, limit input length or adjust displayed
+addresses.
+.TP
+.B \-c N, \-g N, \-e, \-b, \-u
+Choose bytes per row or per group, show little-endian groups, print bits
+or use uppercase hex.
+.TP
+.B \-i, \-n NAME, \-C
+Produce a C array, specify its identifier or capitalize the identifier.
+.SH EXAMPLE
+.EX
+xxd -p -l 32 data
+.EE
+.SH SEE ALSO
+hd(1), od(1)

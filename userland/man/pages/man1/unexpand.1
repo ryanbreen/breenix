@@ -1,0 +1,24 @@
+.TH UNEXPAND 1 "December 2026" Breenix "User Commands"
+.SH NAME
+unexpand \- replace runs of blanks with tabs
+.SH SYNOPSIS
+.B unexpand [OPTION]... [FILE]...
+.SH DESCRIPTION
+Compress indentation while keeping text at its original tab positions. The
+default spacing is eight columns.
+.SH OPTIONS
+.TP
+.B \-a, \-\-first\-only
+Include blanks within the line or explicitly restrict conversion to the
+prefix.
+.TP
+.B \-t LIST
+Set one interval or increasing stops. A final /N uses multiples of N and
++N repeats from the last stop. This selects all blanks unless --first-only
+is present.
+.SH EXAMPLE
+.EX
+unexpand -t 4 --first-only source
+.EE
+.SH SEE ALSO
+expand(1)

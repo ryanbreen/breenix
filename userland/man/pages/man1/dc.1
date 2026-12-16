@@ -1,0 +1,27 @@
+.TH DC 1 "December 2026" Breenix "User Commands"
+.SH NAME
+dc \- calculate with a stack and registers
+.SH SYNOPSIS
+.B dc [OPTION]... [FILE]...
+.SH DESCRIPTION
+Push numbers before operators. The example prints 14. Use +, -, *, / and ^
+for arithmetic and v for a square root. p prints the top, f the whole
+stack and q quits.
+.PP
+Use k for precision and i and o for input and output bases. Store with s
+followed by a register letter and retrieve with l and the letter. Enclose
+commands in brackets and run them with x.
+.SH OPTIONS
+.TP
+.B \-e SCRIPT, \-f FILE
+Evaluate commands or read a script in option order. With no scripts or
+files read standard input.
+.TP
+.B \-\-max\-recursion=N
+Limit nesting of macro calls.
+.SH EXAMPLE
+.EX
+dc -e '3 4 + 2 * p'
+.EE
+.SH SEE ALSO
+bc(1)

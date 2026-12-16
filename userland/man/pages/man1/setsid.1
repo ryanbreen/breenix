@@ -1,0 +1,26 @@
+.TH SETSID 1 "December 2026" Breenix "User Commands"
+.SH NAME
+setsid \- launch a command in a new session
+.SH SYNOPSIS
+.B setsid [\-cfw] COMMAND [ARG]...
+.SH DESCRIPTION
+Create a session before starting COMMAND. A process group leader must fork
+to start a new session.
+.SH OPTIONS
+.TP
+.B \-f, \-\-fork
+Always start a child, even when the caller could create the session
+directly.
+.TP
+.B \-c, \-\-ctty
+Claim standard input as the controlling terminal. A pipe cannot serve as
+one.
+.TP
+.B \-w, \-\-wait
+Wait for the command and return its status.
+.SH EXAMPLE
+.EX
+setsid -w pwd
+.EE
+.SH SEE ALSO
+nohup(1)

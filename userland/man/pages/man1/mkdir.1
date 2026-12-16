@@ -1,0 +1,28 @@
+.TH MKDIR 1 "December 2026" Breenix "User Commands"
+.SH NAME
+mkdir \- create directories and missing parents
+.SH SYNOPSIS
+.B mkdir [OPTION]... DIRECTORY...
+.SH DESCRIPTION
+Each operand names a new directory. An existing name normally causes an
+error.
+.SH OPTIONS
+.TP
+.B \-p, \-\-parents
+Create missing ancestors and accept existing directories. A file blocking
+the path still fails.
+.TP
+.B \-m, \-\-mode=MODE
+Set permissions on the final directory using octal or symbolic notation.
+.TP
+.B \-v, \-\-verbose
+Print each directory created.
+.SH LIMITS
+Breenix sets no security labels. -Z has no effect and --context=LABEL
+gives a warning.
+.SH EXAMPLE
+.EX
+mkdir -p -m 750 work/in
+.EE
+.SH SEE ALSO
+rmdir(1), chmod(1)

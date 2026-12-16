@@ -1,0 +1,21 @@
+.TH UPTIME 1 "December 2026" Breenix "User Commands"
+.SH NAME
+uptime \- show running time and system load
+.SH SYNOPSIS
+.B uptime [\-p | \-s]
+.SH DESCRIPTION
+With no option print the clock, elapsed time since boot and load
+information.
+.SH OPTIONS
+.TP
+.B \-p, \-\-pretty
+Describe just the elapsed duration.
+.TP
+.B \-s, \-\-since
+Print the date and time of the boot instead.
+.SH EXAMPLE
+.EX
+uptime -s
+.EE
+.SH SEE ALSO
+date(1), top(1)

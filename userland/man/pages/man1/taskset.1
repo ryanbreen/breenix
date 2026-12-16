@@ -1,0 +1,25 @@
+.TH TASKSET 1 "December 2026" Breenix "User Commands"
+.SH NAME
+taskset \- inspect or set CPU affinity
+.SH SYNOPSIS
+.B taskset [OPTION]... MASK COMMAND [ARG]...
+.SH DESCRIPTION
+Start COMMAND on the CPUs selected by MASK. A hexadecimal mask uses its
+low bit for CPU zero. A mask selecting no usable CPU fails.
+.SH OPTIONS
+.TP
+.B \-p, \-\-pid
+Use -p PID to read the current mask or -p MASK PID to change it.
+.TP
+.B \-c, \-\-cpu\-list
+Use comma-separated CPU numbers or ranges. A stride after a colon selects
+every Nth CPU, so 0-6:2 selects 0, 2, 4 and 6.
+.TP
+.B \-a, \-\-all\-tasks
+Include the threads of the selected process.
+.SH EXAMPLE
+.EX
+taskset -cp 1
+.EE
+.SH SEE ALSO
+lscpu(1), nproc(1), chrt(1)

@@ -1,0 +1,20 @@
+.TH NICE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+nice \- read niceness or adjust it for a new command
+.SH SYNOPSIS
+.B nice [\-n N] [COMMAND [ARG]...]
+.SH DESCRIPTION
+With no arguments print the current nice value. When starting a command
+add ten to the inherited value by default.
+.SH OPTIONS
+.TP
+.B \-n N, \-\-adjustment=N
+Add N instead. A negative adjustment can require extra privilege.
+.SH LIMITS
+Breenix records niceness but does not yet use it to divide CPU time.
+.SH EXAMPLE
+.EX
+nice -n 5 nice
+.EE
+.SH SEE ALSO
+renice(1)

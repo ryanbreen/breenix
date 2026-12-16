@@ -1,0 +1,31 @@
+.TH PRINTF 1 "December 2026" Breenix "User Commands"
+.SH NAME
+printf \- format arguments as text and numbers
+.SH SYNOPSIS
+.B printf FORMAT [VALUE]...
+.SH DESCRIPTION
+Reuse FORMAT until the values run out. Include \en for a newline. Use
+digits or * for width and precision and a position such as %2$s to select
+a value.
+.SH OPTIONS
+.TP
+.B %s, %c, %b, %q
+Write text, one byte, escape-expanded text or a shell-quoted value. A
+doubled percent sign prints one percent sign.
+.TP
+.B %d, %o, %x, %f, %e, %g
+Print decimal, octal or hexadecimal integers or format floating point
+values in fixed, exponential or general notation.
+.TP
+.B Escapes
+Use \et for tab, \exHH for a byte, \euHHHH for a Unicode value and \ec to
+stop.
+.SH LIMITS
+Output goes to the standard stream. Shell variable assignment with -v is
+not provided.
+.SH EXAMPLE
+.EX
+printf '%04d %s\en' 7 apples
+.EE
+.SH SEE ALSO
+echo(1)

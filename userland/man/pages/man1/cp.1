@@ -1,0 +1,68 @@
+.TH CP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+cp \- copy files or directory trees
+.SH SYNOPSIS
+.B cp [OPTION]... SOURCE... DEST
+.SH DESCRIPTION
+Copy one file to a new name or collect sources in a directory. A directory
+source requires recursion.
+.SH OPTIONS
+.TP
+.B \-R, \-r, \-a
+Descend into directories. Archive mode also keeps links and file
+attributes.
+.TP
+.B \-P, \-H, \-L
+Copy links as links, follow operand links only or follow all links. Use -d
+to retain link relationships without following links.
+.TP
+.B \-p, \-\-preserve[=LIST]
+Keep mode, ownership and timestamps. LIST can also name links or all. Use
+--no-preserve=LIST to drop attributes.
+.TP
+.B \-\-parents, \-x
+Recreate the source path under DEST. Use -x to stay on one filesystem.
+.TP
+.B \-l, \-s, \-\-attributes\-only
+Make hard links, make symbolic links or copy metadata without transferring
+file contents.
+.TP
+.B \-\-sparse=WHEN, \-\-reflink[=WHEN]
+Choose auto, always or never for hole creation. Cloning in auto mode falls
+back to a normal copy.
+.TP
+.B \-\-remove\-destination, \-\-copy\-contents
+Unlink the destination first, or read special files during recursion.
+.TP
+.B \-i, \-n, \-f
+Prompt before overwriting, leave existing files alone or force
+replacement.
+.TP
+.B \-u, \-\-update[=WHEN]
+Replace only older files by default. Choose all, none or none-fail to
+replace unconditionally, skip or fail on a skip.
+.TP
+.B \-\-strip\-trailing\-slashes
+Trim slashes from the ends of source names.
+.TP
+.B \-t DIR, \-T
+Use DIR as the destination directory or treat DEST as the exact output
+name.
+.TP
+.B \-b, \-\-backup[=CONTROL], \-S TEXT
+Save replaced entries. Choose simple or numbered backups. Set the simple
+suffix with -S.
+.TP
+.B \-v, \-\-verbose
+Report each completed operation.
+.SH LIMITS
+Bare --reflink and --reflink=always fail. Explicit --preserve=context and
+--preserve=xattr are rejected. Combining --backup with --no-clobber fails.
+Breenix sets no security labels. -Z has no effect and --context=LABEL
+gives a warning.
+.SH EXAMPLE
+.EX
+cp -a --parents src/data backup/
+.EE
+.SH SEE ALSO
+mv(1), install(1), ln(1)

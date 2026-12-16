@@ -1,0 +1,25 @@
+.TH BASENAME 1 "December 2026" Breenix "User Commands"
+.SH NAME
+basename \- extract the last component of a path
+.SH SYNOPSIS
+.B basename NAME [SUFFIX]
+.SH DESCRIPTION
+Ignore trailing slashes and print the final component. A matching suffix
+is removed unless that would remove the entire name. This is a text
+operation, so the path need not exist.
+.SH OPTIONS
+.TP
+.B \-a, \-\-multiple
+Treat every operand as a path.
+.TP
+.B \-s TEXT, \-\-suffix=TEXT
+Apply the same suffix rule to several paths. This implies -a.
+.TP
+.B \-z, \-\-zero
+End each result with NUL.
+.SH EXAMPLE
+.EX
+basename -s .rs main.rs lib.rs
+.EE
+.SH SEE ALSO
+dirname(1)

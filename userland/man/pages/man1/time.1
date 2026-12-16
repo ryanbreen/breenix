@@ -1,0 +1,27 @@
+.TH TIME 1 "December 2026" Breenix "User Commands"
+.SH NAME
+time \- measure elapsed time and resource use
+.SH SYNOPSIS
+.B time [OPTION]... COMMAND [ARG]...
+.SH DESCRIPTION
+Run COMMAND and write a resource report to standard error after it exits.
+Its own standard output remains separate.
+.SH OPTIONS
+.TP
+.B \-v, \-p, \-f FORMAT
+Choose a detailed report, a portable summary or custom fields. %e gives
+elapsed seconds, %U and %S give user and system seconds, %M peak resident
+size and %x exit status.
+.TP
+.B \-o FILE, \-a, \-q
+Save the report to FILE, append rather than truncate with -a or omit the
+exit diagnostic with -q.
+.SH LIMITS
+Average memory fields %X, %D, %p, %K and %t return zero because those
+counters are not maintained.
+.SH EXAMPLE
+.EX
+time -f '%e %M' sort data
+.EE
+.SH SEE ALSO
+timeout(1), top(1)

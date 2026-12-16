@@ -1,0 +1,15 @@
+.TH WHOAMI 1 "December 2026" Breenix "User Commands"
+.SH NAME
+whoami \- print the effective account name
+.SH SYNOPSIS
+.B whoami
+.SH DESCRIPTION
+Look up the process's effective user ID and print the corresponding name.
+This is the identity selected by id -un. An extra operand or missing
+account name causes an error.
+.SH EXAMPLE
+.EX
+whoami
+.EE
+.SH SEE ALSO
+id(1), logname(1)

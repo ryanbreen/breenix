@@ -1,0 +1,31 @@
+.TH FUSER 1 "December 2026" Breenix "User Commands"
+.SH NAME
+fuser \- find processes using a file or socket
+.SH SYNOPSIS
+.B fuser [OPTION]... NAME...
+.SH DESCRIPTION
+Write process IDs to standard output. Names and access details go to
+standard error so a pipe receives just the IDs.
+.SH OPTIONS
+.TP
+.B \-v, \-s
+Include owner, access and command or suppress the report.
+.TP
+.B \-m
+Select users of the containing filesystem. This conflicts with socket
+selection.
+.TP
+.B \-n file|tcp|udp
+Choose files or a socket protocol. Supply a port and optionally a peer and
+peer port separated by commas. A /tcp or /udp suffix also selects the
+protocol.
+.TP
+.B \-k
+Send KILL to matching processes. Check the selection first, especially
+with -m.
+.SH EXAMPLE
+.EX
+fuser -v report
+.EE
+.SH SEE ALSO
+lsof(8), ps(1)

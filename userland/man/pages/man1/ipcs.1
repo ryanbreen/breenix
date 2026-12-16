@@ -1,0 +1,27 @@
+.TH IPCS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+ipcs \- inspect System V interprocess communication objects
+.SH SYNOPSIS
+.B ipcs [OPTION]...
+.SH DESCRIPTION
+List visible shared memory segments, message queues and semaphore sets.
+Use the identifier column when asking for details about one object.
+.SH OPTIONS
+.TP
+.B \-m, \-q, \-s, \-a
+Select memory, queues, semaphores or all types.
+.TP
+.B \-i ID
+Inspect a specific identifier of the selected type.
+.TP
+.B \-c, \-l, \-p, \-t, \-u
+Show creator information, limits, process IDs, times or a usage summary.
+.TP
+.B \-b, \-\-human
+Display byte counts directly or use scaled units.
+.SH EXAMPLE
+.EX
+ipcs -m
+.EE
+.SH SEE ALSO
+ipcrm(1)

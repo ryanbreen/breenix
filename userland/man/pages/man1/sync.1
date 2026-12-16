@@ -1,0 +1,23 @@
+.TH SYNC 1 "December 2026" Breenix "User Commands"
+.SH NAME
+sync \- flush pending writes to storage
+.SH SYNOPSIS
+.B sync [\-d | \-f] [FILE]...
+.SH DESCRIPTION
+With no files request a system-wide flush. With paths, open each named
+object and flush it. A missing name causes an error.
+.SH OPTIONS
+.TP
+.B \-d, \-\-data
+Flush file data and the metadata needed to retrieve it. Supply at least
+one path.
+.TP
+.B \-f, \-\-file\-system
+Request a filesystem flush. Breenix flushes all mounts. This mode
+conflicts with -d.
+.SH EXAMPLE
+.EX
+sync -d report
+.EE
+.SH SEE ALSO
+dd(1)

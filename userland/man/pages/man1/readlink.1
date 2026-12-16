@@ -1,0 +1,26 @@
+.TH READLINK 1 "December 2026" Breenix "User Commands"
+.SH NAME
+readlink \- read symbolic link text or resolve a path
+.SH SYNOPSIS
+.B readlink [OPTION]... FILE...
+.SH DESCRIPTION
+Without a resolution option print the stored link target, including any
+relative components. An ordinary file has no link text to read. Use
+realpath for --relative-to and --relative-base.
+.SH OPTIONS
+.TP
+.B \-f, \-e, \-m
+Resolve to an absolute path. Allow a missing final name with -f, require
+every name with -e or allow missing directories with -m.
+.TP
+.B \-n, \-z
+Omit the final newline or terminate results with NUL.
+.TP
+.B \-q, \-s, \-v
+Silence diagnostics with -q or -s. Request them with -v.
+.SH EXAMPLE
+.EX
+readlink -f current
+.EE
+.SH SEE ALSO
+realpath(1), ln(1)

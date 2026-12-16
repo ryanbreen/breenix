@@ -1,0 +1,30 @@
+.TH GETOPT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+getopt \- arrange command options for a shell script
+.SH SYNOPSIS
+.B getopt \-o SHORT [\-l LONG] [OPTION]... \-\- ARG...
+.SH DESCRIPTION
+Describe the options before -- and put the arguments to parse after it.
+Output groups options with their values, then a separator and remaining
+operands.
+.SH OPTIONS
+.TP
+.B \-o SHORT, \-l LONG
+List short letters together and long names separated by commas. Append one
+colon for a required value or two for an optional value.
+.TP
+.B \-a, \-n NAME
+Allow long names after one dash or set the name in diagnostics.
+.TP
+.B \-s SHELL, \-u
+Choose sh or csh quoting or turn quoting off.
+.TP
+.B \-q, \-Q, \-T
+Hide errors, suppress normal output or probe the interface by returning
+status 4.
+.SH EXAMPLE
+.EX
+getopt -o ab: -l output: -- -a -b file text
+.EE
+.SH SEE ALSO
+env(1)

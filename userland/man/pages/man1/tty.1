@@ -1,0 +1,18 @@
+.TH TTY 1 "December 2026" Breenix "User Commands"
+.SH NAME
+tty \- identify the terminal on standard input
+.SH SYNOPSIS
+.B tty [\-s]
+.SH DESCRIPTION
+Print the device name and return zero for terminal input. For a pipe or a
+regular file print "not a tty" and return one.
+.SH OPTIONS
+.TP
+.B \-s, \-\-silent, \-\-quiet
+Give the result through the exit status alone.
+.SH EXAMPLE
+.EX
+tty -s
+.EE
+.SH SEE ALSO
+stty(1)

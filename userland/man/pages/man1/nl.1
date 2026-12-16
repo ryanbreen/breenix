@@ -1,0 +1,30 @@
+.TH NL 1 "December 2026" Breenix "User Commands"
+.SH NAME
+nl \- number selected lines by page section
+.SH SYNOPSIS
+.B nl [OPTION]... [FILE]...
+.SH DESCRIPTION
+Number nonempty body lines by default. A section delimiter repeated three,
+two or one times on a line starts a header, body or footer respectively.
+.SH OPTIONS
+.TP
+.B \-b STYLE, \-h STYLE, \-f STYLE
+Choose body, header or footer numbering. Use a for all, t for nonempty, n
+for none or p followed by a basic regular expression.
+.TP
+.B \-d TEXT, \-p
+Set the delimiter (normally \e:) or continue numbering across pages.
+.TP
+.B \-v N, \-i N, \-l N
+Choose the starting number, increment or number of adjacent blank lines
+counted as one.
+.TP
+.B \-n STYLE, \-w N, \-s TEXT
+Align left with ln, right with rn or right with zero padding with rz. Set
+the field width and the following separator.
+.SH EXAMPLE
+.EX
+nl -ba -nrz -w4 notes
+.EE
+.SH SEE ALSO
+cat(1)

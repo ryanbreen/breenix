@@ -1,0 +1,33 @@
+.TH DATE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+date \- format a date or set the system clock
+.SH SYNOPSIS
+.B date [OPTION]... [+FORMAT]
+.SH DESCRIPTION
+Display the current instant by default. Begin a custom format with +. Use
+%F for the date, %T for the time, %N for nanoseconds, %:z for the offset
+and %s for epoch seconds.
+.SH OPTIONS
+.TP
+.B \-d WHEN, \-\-date=WHEN, \-f FILE, \-r FILE
+Parse a calendar expression, a relative time or an epoch count prefixed
+with @, such as @0. Use -f for one expression per line or -r for a file's
+modification time.
+.TP
+.B \-u, \-I[UNIT], \-R, \-\-rfc\-3339=UNIT
+Use UTC, ISO format, an email date or an RFC timestamp. ISO precision
+ranges from date to ns. --rfc-2822 and --rfc-822 also select email dates.
+--uct and --universal also select UTC.
+.TP
+.B \-s WHEN
+Set the clock with privilege. The numeric form MMDDhhmm[[CC]YY][.ss] also
+sets it.
+.TP
+.B \-\-debug, \-\-resolution
+Explain input parsing or print the clock resolution.
+.SH EXAMPLE
+.EX
+date -u -d yesterday '+%F %T'
+.EE
+.SH SEE ALSO
+touch(1), hwclock(8)

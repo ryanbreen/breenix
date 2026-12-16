@@ -1,0 +1,29 @@
+.TH REALPATH 1 "December 2026" Breenix "User Commands"
+.SH NAME
+realpath \- resolve absolute paths or express them relative to a directory
+.SH SYNOPSIS
+.B realpath [OPTION]... FILE...
+.SH DESCRIPTION
+Resolve each name, allowing a missing last component by default.
+.SH OPTIONS
+.TP
+.B \-e, \-m, \-E
+Require all components, permit absent directories or allow only the final
+name to be absent.
+.TP
+.B \-L, \-P, \-s, \-\-no\-symlinks
+Handle .. before links, follow links first or keep symbolic link names
+without expansion.
+.TP
+.B \-\-relative\-to=DIR, \-\-relative\-base=DIR
+Measure paths from the first directory. Restrict relative results to paths
+under the second.
+.TP
+.B \-q, \-z
+Hide lookup errors or terminate each path with NUL.
+.SH EXAMPLE
+.EX
+realpath --relative-to=. src/main.rs
+.EE
+.SH SEE ALSO
+readlink(1), pwd(1)

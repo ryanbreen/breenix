@@ -1,0 +1,48 @@
+.TH SORT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+sort \- order, merge or check records by key
+.SH SYNOPSIS
+.B sort [OPTION]... [FILE]...
+.SH DESCRIPTION
+Read files or standard input. Compare entire lines unless keys are
+specified. Use -z for NUL records and --files0-from=FILE for NUL-separated
+paths.
+.SH OPTIONS
+.TP
+.B \-k START[,END], \-t SEP
+Select fields separated by SEP. Each endpoint is a field number, optional
+dot and byte position, then optional ordering flags. Positions start at
+one. Repeat -k for tie breakers.
+.TP
+.B \-b, \-d, \-f, \-i
+Skip initial blanks, use dictionary order, fold case or ignore nonprinting
+bytes.
+.TP
+.B \-n, \-g, \-h, \-M, \-V
+Compare decimals, floating point values, scaled sizes, months or versions.
+.TP
+.B \-r, \-s, \-u, \-R
+Reverse the order, preserve tied input order, emit one record per key or
+randomize key order. Supply random bytes with --random-source=FILE.
+.TP
+.B \-c, \-C, \-\-debug
+Report the first disorder, check silently or annotate key positions.
+.TP
+.B \-m, \-o FILE
+Merge already sorted inputs or send the result to a file.
+.TP
+.B \-S SIZE, \-T DIR, \-\-batch\-size=N
+Set the buffer budget, temporary directory and number of runs per merge.
+--compress-program=PROG packs temporary runs.
+.TP
+.B \-\-sort=WORD, \-\-check[=MODE]
+Select numeric, general-numeric, human-numeric, month, random or version
+order. Check modes are diagnose-first, quiet and silent.
+.SH LIMITS
+--parallel=N validates a worker limit. The sort still runs serially.
+.SH EXAMPLE
+.EX
+sort -t: -k3,3n /etc/passwd
+.EE
+.SH SEE ALSO
+uniq(1), join(1), comm(1)

@@ -1,0 +1,29 @@
+.TH CAT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+cat \- join files on standard output
+.SH SYNOPSIS
+.B cat [OPTION]... [FILE]...
+.SH DESCRIPTION
+Read the files in order. A dash reads standard input at that point. With
+no operands read standard input alone.
+.SH OPTIONS
+.TP
+.B \-n, \-\-number, \-b, \-\-number\-nonblank
+Number output lines. With -b, blank lines get no number even if -n is also
+present.
+.TP
+.B \-s, \-\-squeeze\-blank
+Keep only one line from each run of empty lines.
+.TP
+.B \-E, \-T, \-v
+Show line endings with $, tabs with ^I or nonprinting bytes in visible
+notation. Use -e for -vE, -t for -vT and -A for -vET.
+.TP
+.B \-u
+Accepted without changing the transfer mode.
+.SH EXAMPLE
+.EX
+cat -bET notes
+.EE
+.SH SEE ALSO
+head(1), tail(1)

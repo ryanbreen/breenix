@@ -1,0 +1,43 @@
+.TH HWCLOCK 8 "December 2026" Breenix "Administration"
+.SH NAME
+hwclock \- read the real-time clock or synchronize clocks
+.SH SYNOPSIS
+.B hwclock [FUNCTION] [OPTION]...
+.SH DESCRIPTION
+The hardware clock and the running system clock are separate. Choose one
+function. Use --test to describe an operation without writing changes.
+.SH OPTIONS
+.TP
+.B \-r, \-\-show, \-\-get, \-a
+Read the clock, read with drift correction or adjust the hardware clock
+for drift.
+.TP
+.B \-s, \-\-hctosys, \-w, \-\-systohc
+Copy hardware time to the system with -s or write system time to hardware
+with -w.
+.TP
+.B \-\-set, \-\-predict, \-\-date=TIME
+Supply a date to set the clock or predict its reading. Device writes
+require years from 2000 through 2099.
+.TP
+.B \-u, \-l, \-f DEVICE
+Interpret the device as UTC or local time and select an alternate clock
+with -f.
+.TP
+.B \-\-adjfile=PATH, \-\-noadjfile, \-\-update\-drift
+Choose drift data, disable it with an explicit time scale or recalibrate
+with --set or -w. Disabling drift data conflicts with adjustment and
+prediction.
+.TP
+.B \-\-delay=SECONDS, \-v, \-D
+Choose the write phase or explain the action with verbose or debug output.
+.SH LIMITS
+The clock interface refuses --systz, --directisa, --vl-read, --vl-clear,
+--getepoch, --setepoch, --epoch, --param-get, --param-set and
+--param-index.
+.SH EXAMPLE
+.EX
+hwclock --show --utc
+.EE
+.SH SEE ALSO
+date(1), adjtimex(8)

@@ -1,0 +1,19 @@
+.TH ECHO 1 "December 2026" Breenix "User Commands"
+.SH NAME
+echo \- print words separated by spaces
+.SH SYNOPSIS
+.B echo [\-neE]... [WORD]...
+.SH DESCRIPTION
+End the line with a newline unless -n is present. A word containing an
+unknown option letter starts the data, as does --.
+.SH OPTIONS
+.TP
+.B \-e, \-E
+Expand backslash sequences such as \et and \en or treat them literally.
+With expansion, \ec ends output immediately.
+.SH EXAMPLE
+.EX
+echo -e 'left\etright'
+.EE
+.SH SEE ALSO
+printf(1)

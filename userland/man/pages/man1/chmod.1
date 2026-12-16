@@ -1,0 +1,34 @@
+.TH CHMOD 1 "December 2026" Breenix "User Commands"
+.SH NAME
+chmod \- change permission bits
+.SH SYNOPSIS
+.B chmod [OPTION]... MODE FILE...
+.SH DESCRIPTION
+Give an octal mode such as 640 or comma-separated edits. Select owner,
+group, others or all with u, g, o or a. Add, remove or assign permissions
+with +, - or = and letters such as r, w and x.
+.SH OPTIONS
+.TP
+.B \-\-reference=FILE
+Take the new value from FILE instead of supplying it separately.
+.TP
+.B \-R, \-H, \-L, \-P
+Recurse with -R. When walking follow operand links only with -H, all links
+with -L or none with -P.
+.TP
+.B \-h, \-\-no\-dereference, \-\-dereference
+Use -h to leave both a symbolic link and its target unchanged. Use
+--dereference for the target. With -R, explicit --dereference conflicts
+with -P.
+.TP
+.B \-\-preserve\-root, \-\-no\-preserve\-root
+Forbid or allow a recursive operation on /.
+.TP
+.B \-v, \-c, \-f, \-\-quiet
+Report every decision, report changes only or silence file errors.
+.SH EXAMPLE
+.EX
+chmod u+x,go-w build.sh
+.EE
+.SH SEE ALSO
+chown(1), stat(1)

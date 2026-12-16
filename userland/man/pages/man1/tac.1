@@ -1,0 +1,22 @@
+.TH TAC 1 "December 2026" Breenix "User Commands"
+.SH NAME
+tac \- reverse records within each file
+.SH SYNOPSIS
+.B tac [OPTION]... [FILE]...
+.SH DESCRIPTION
+Process files in the order given but print the last record of each first.
+A newline normally belongs to the preceding record.
+.SH OPTIONS
+.TP
+.B \-s TEXT, \-r
+Split on TEXT, using an empty argument for NUL. With -r the separator is a
+regular expression.
+.TP
+.B \-b
+Attach separators to the following text.
+.SH EXAMPLE
+.EX
+tac -s ',' fields
+.EE
+.SH SEE ALSO
+rev(1), cat(1)

@@ -1,0 +1,32 @@
+.TH JOIN 1 "December 2026" Breenix "User Commands"
+.SH NAME
+join \- pair sorted records with equal fields
+.SH SYNOPSIS
+.B join [OPTION]... FILE1 FILE2
+.SH DESCRIPTION
+Sort both files on their join fields first. The default key is field one.
+When a key occurs several times on both sides, write every matching pair.
+.SH OPTIONS
+.TP
+.B \-1 N, \-2 N, \-j N
+Select the key for the first file, second file or both.
+.TP
+.B \-t CHAR, \-i, \-z
+Choose a field separator, fold key case or use NUL records.
+.TP
+.B \-a SIDE, \-v SIDE
+Include unmatched rows from side 1 or 2, or show just the unmatched rows.
+.TP
+.B \-o LIST, \-e TEXT
+Select the key with 0 and fields with 1.N or 2.N. Use auto for fixed
+columns and -e to fill absent values.
+.TP
+.B \-\-header, \-\-check\-order, \-\-nocheck\-order
+Join the first rows as headings, require sorted input or disable order
+checks.
+.SH EXAMPLE
+.EX
+join -t, -1 2 -2 1 people cities
+.EE
+.SH SEE ALSO
+sort(1), paste(1), comm(1)

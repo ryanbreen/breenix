@@ -1,0 +1,30 @@
+.TH UNIQ 1 "December 2026" Breenix "User Commands"
+.SH NAME
+uniq \- collapse or select adjacent equal records
+.SH SYNOPSIS
+.B uniq [OPTION]... [INPUT [OUTPUT]]
+.SH DESCRIPTION
+By default keep the first record in each run. Equal lines separated by
+other text belong to different runs. Omit the paths for standard input and
+output.
+.SH OPTIONS
+.TP
+.B \-c, \-d, \-u, \-D
+Prefix the count, keep repeated runs, keep singletons or show every member
+of repeated runs.
+.TP
+.B \-\-all\-repeated[=METHOD], \-\-group[=METHOD]
+Delimit repeated runs or all runs. Use separate between groups or prepend
+before each. The all-runs form also accepts append and both.
+.TP
+.B \-f N, \-s N, \-w N, \-i
+Skip fields, then skip bytes, limit comparison to N bytes or fold case.
+.TP
+.B \-z
+Use zero bytes as record boundaries.
+.SH EXAMPLE
+.EX
+sort names | uniq -c
+.EE
+.SH SEE ALSO
+sort(1)

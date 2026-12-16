@@ -1,0 +1,29 @@
+.TH TSET 1 "December 2026" Breenix "User Commands"
+.SH NAME
+tset \- select a terminal type and initialize its settings
+.SH SYNOPSIS
+.B tset [OPTION]... [TERM]
+.SH DESCRIPTION
+Set terminal modes and window size for the selected terminal. Supply TERM
+explicitly to choose the type.
+.SH OPTIONS
+.TP
+.B \-q, \-, \-r, \-s
+Query without setup using -q or a lone dash. Use -r for a report on
+standard error or -s to print a TERM assignment.
+.TP
+.B \-c, \-w, \-I, \-Q
+Select mode or size setup. Skip display initialization with -I or omit
+control key reports with -Q.
+.TP
+.B \-e KEY, \-i KEY, \-k KEY
+Choose erase, interrupt and line kill characters.
+.TP
+.B \-m MAP
+Map a terminal type with [TYPE:]TERM. Serial speed tests are unavailable.
+.SH EXAMPLE
+.EX
+tset -q
+.EE
+.SH SEE ALSO
+reset(1), stty(1), tput(1)

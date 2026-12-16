@@ -1,0 +1,30 @@
+.TH CHRT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+chrt \- query scheduling policy or run under a chosen policy
+.SH SYNOPSIS
+.B chrt [OPTION]... PRIORITY COMMAND [ARG]...
+.SH DESCRIPTION
+Start a program with the chosen policy and priority. Round robin is the
+default. Use -m to see the permitted priority interval for each policy.
+.SH OPTIONS
+.TP
+.B \-f, \-r, \-o, \-b, \-i
+Choose FIFO, round robin, normal, batch or idle. Selecting more than one
+policy fails.
+.TP
+.B \-p, \-a
+Use -p PID to query or -p PRIORITY PID to set a running process. Include
+all its threads with -a.
+.TP
+.B \-R, \-v
+Request a reset on fork or report the scheduling settings.
+.SH LIMITS
+Deadline (-d), extended scheduling (-e), runtime (-T), deadline (-D),
+period (-P), utilization clamps (-U and -X), reclaim (-G) and overrun (-O)
+are refused because they require sched_setattr.
+.SH EXAMPLE
+.EX
+chrt -m
+.EE
+.SH SEE ALSO
+taskset(1), nice(1)

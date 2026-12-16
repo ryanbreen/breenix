@@ -1,0 +1,29 @@
+.TH IONICE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+ionice \- read or assign I/O priority
+.SH SYNOPSIS
+.B ionice [OPTION]... [COMMAND [ARG]...]
+.SH DESCRIPTION
+With no options show the current I/O priority. Select existing tasks to
+query or change them, or give a command to launch with the selected
+settings.
+.SH OPTIONS
+.TP
+.B \-c CLASS, \-n LEVEL
+Choose 0 for none, 1 for realtime, 2 for best effort or 3 for idle. Levels
+run from 0 (highest) through 7. The default level is 4.
+.TP
+.B \-p PID, \-P GROUP, \-u UID
+Choose processes, process groups or numeric user IDs.
+.TP
+.B \-t, \-\-ignore
+Continue when setting the priority fails.
+.SH LIMITS
+Breenix records the setting without changing how block requests are
+weighted.
+.SH EXAMPLE
+.EX
+ionice -p 1
+.EE
+.SH SEE ALSO
+nice(1), renice(1)
