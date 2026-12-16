@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "b2sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
 name = "base32"
 version = "0.1.0"
 dependencies = [
@@ -242,8 +249,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "cksum"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-hash",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "clear"
 version = "0.1.0"
+
+[[package]]
+name = "cmp"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
 
 [[package]]
 name = "column"
@@ -336,6 +367,22 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "diff"
+version = "0.1.0"
+dependencies = [
+ "bu-color",
+ "bu-diag",
+ "bu-diff",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
 ]
 
 [[package]]
@@ -635,6 +682,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "md5sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
 name = "mkdir"
 version = "0.1.0"
 dependencies = [
@@ -719,6 +773,19 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "patch"
+version = "0.1.0"
+dependencies = [
+ "bu-copy",
+ "bu-diag",
+ "bu-diff",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -834,6 +901,41 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "sha1sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha224sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha256sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha384sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
+]
+
+[[package]]
+name = "sha512sum"
+version = "0.1.0"
+dependencies = [
+ "cksum",
 ]
 
 [[package]]

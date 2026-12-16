@@ -1,0 +1,2 @@
+{prog}: --base64 and --raw are mutually exclusive
+Try '{prog} --help' for more information.

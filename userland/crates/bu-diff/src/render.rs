@@ -105,7 +105,7 @@ impl Diff<'_> {
             color,
         };
         match format {
-            Format::SideBySide(width) => self.side(&mut out, width),
+            Format::SideBySide(width) => self.side(&mut out, width, false, false),
             Format::Ed => self.ed(&mut out.buf)?,
             Format::Normal => {
                 for c in self.changes.iter().filter(|c| !c.ignored) {
@@ -220,11 +220,27 @@ impl Diff<'_> {
         Ok(())
     }
 
-    fn side(&self, out: &mut Output, width: usize) {
+    pub fn columns(&self, width: usize, left: bool, suppress: bool, color: bool) -> Vec<u8> {
+        let mut out = Output {
+            buf: Vec::new(),
+            color,
+        };
+        self.side(&mut out, width, left, suppress);
+        out.buf
+    }
+    fn side(&self, out: &mut Output, width: usize, left_only: bool, suppress: bool) {
         let right = (width.saturating_add(11) / 16) * 8;
         let half = width.saturating_sub(right).min(right.saturating_sub(3));
         let gutter = if half == 0 { 0 } else { (half + right - 1) / 2 };
         let mut row = |left: Option<&[u8]>, right_line: Option<&[u8]>, mark: u8| {
+            if mark == b' ' && suppress {
+                return;
+            }
+            let (mark, right_line) = if mark == b' ' && left_only {
+                (b'(', None)
+            } else {
+                (mark, right_line)
+            };
             let code = match mark {
                 b'<' => 31,
                 b'>' => 32,
