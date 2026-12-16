@@ -36,7 +36,7 @@ impl Backup {
         })
     }
 
-    pub(crate) fn name(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+    pub fn name(&self, path: &Path) -> io::Result<Option<PathBuf>> {
         let Some(name) = path.file_name() else {
             return Err(io::ErrorKind::InvalidInput.into());
         };

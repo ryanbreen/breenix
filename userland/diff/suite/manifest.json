@@ -1,0 +1,175 @@
+{
+  "program": "diff",
+  "binary": "diff",
+  "format": 1,
+  "cases": [
+    {
+      "id": "normal",
+      "argv": [
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "unified",
+      "argv": [
+        "-u",
+        "-L",
+        "a",
+        "-L",
+        "b",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "context",
+      "argv": [
+        "-C1",
+        "-L",
+        "a",
+        "-L",
+        "b",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "ed",
+      "argv": [
+        "-e",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "rcs",
+      "argv": [
+        "-n",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "side",
+      "argv": [
+        "-y",
+        "-W40",
+        "--left-column",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "brief",
+      "argv": [
+        "-q",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "--changed-group-format=%<%>",
+        "--unchanged-group-format=",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "color",
+      "argv": [
+        "--color=always",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "equal",
+      "argv": [
+        "-s",
+        "left",
+        "left"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "left",
+        "missing"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-ruN",
+        "-x",
+        "*.bak",
+        "-L",
+        "A",
+        "-L",
+        "B",
+        "a",
+        "b"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    },
+    {
+      "id": "ignore",
+      "argv": [
+        "-iEZB",
+        "--strip-trailing-cr",
+        "-I",
+        "^#",
+        "a/f",
+        "b/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "--line-format=%dn:%L",
+        "a/f",
+        "b/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    },
+    {
+      "id": "tabs",
+      "argv": [
+        "-Tt",
+        "a/f",
+        "b/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    }
+  ]
+}

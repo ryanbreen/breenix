@@ -1,0 +1,98 @@
+{
+  "program": "cmp",
+  "binary": "cmp",
+  "format": 1,
+  "cases": [
+    {
+      "id": "first",
+      "argv": [
+        "-b",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-lb",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-i",
+        "4:4",
+        "-n1",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-s",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-n4",
+        "left",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "left",
+        "missing"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "eof",
+      "argv": [
+        "left",
+        "short"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "print",
+      "argv": [
+        "-b",
+        "a/f",
+        "b/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "-i",
+        "1K:2K",
+        "a/f",
+        "b/f"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    }
+  ]
+}
