@@ -92,6 +92,11 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     if id.is_some() && tags.len() != 1 {
         return Err("select one resource with -i".into());
     }
+    let zone = if mode == "time" {
+        bu_time::Zone::load(std::env::var("TZ").ok().as_deref()).map_err(|_| "invalid time zone")?
+    } else {
+        bu_time::Zone::utc()
+    };
     for tag in ["msg", "shm", "sem"] {
         if !tags.is_empty() && !tags.contains(&tag) {
             continue;
@@ -193,6 +198,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                 continue;
             }
             if mode == "time" {
+                let date = |sec| date(&zone, sec, tag == "sem");
                 match tag {
                     "msg" => out.line(format_args!(
                         "{:<20} {:<20} {:<20}",
@@ -207,7 +213,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                         date(r[9])
                     )),
                     _ => out.line(format_args!(
-                        "{:<26} {:<26}",
+                        " {:<26} {:<26}",
                         date(r[6]),
                         date(r[if cfg!(target_arch = "x86_64") { 8 } else { 7 }])
                     )),
@@ -351,12 +357,12 @@ fn info(
     Ok(())
 }
 
-fn date(sec: u64) -> String {
+fn date(zone: &bu_time::Zone, sec: u64, full: bool) -> String {
     if sec == 0 {
         return "Not set".into();
     }
     bu_time::Timestamp::new(sec as i64, 0)
-        .and_then(|t| bu_time::Zone::utc().format(t, "%a %b %e %T"))
+        .and_then(|t| zone.format(t, if full { "%a %b %e %T %Y" } else { "%b %e %T" }))
         .unwrap_or_else(|_| sec.to_string())
 }
 
