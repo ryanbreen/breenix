@@ -59,6 +59,13 @@ class Grep(unittest.TestCase):
         self.check(["-I", "cat"], data, out)
         self.check(["-B1", "two"], data, b"cat two\n", err=err)
 
+    def test_record_boundaries(self):
+        for pat, data in [(r"^ dog", b"\xe9 dog"), ("^$", b"\xe9"), ("a$", b"a\xe9b")]:
+            with self.subTest(pattern=pat):
+                self.check(["-c", pat], data, b"0\n", 1)
+        self.check(["-xc", "cat "], b"cat \xe9\n", b"0\n", 1)
+        self.check(["-Ec", "^cat|dog$"], b"cat\xe9\n\xe9dog\n", b"2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

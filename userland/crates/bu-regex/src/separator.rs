@@ -71,7 +71,7 @@ impl Separator {
                     Inst::Jmp(a) => self.stack.push(a),
                     Inst::Clear(..) | Inst::Save(_) => self.stack.push(i + 1),
                     Inst::Assert(a) => {
-                        if cx.holds(a, true) {
+                        if cx.holds(a, true, (true, true)) {
                             self.stack.push(i + 1);
                         }
                     }

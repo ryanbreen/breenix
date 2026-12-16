@@ -24,11 +24,16 @@ fn diagnostic(e: bu_regex::Error) -> String {
 }
 
 impl Pattern {
-    fn find(&self, s: &str, from: usize) -> Result<Option<Range<usize>>, String> {
+    fn find(
+        &self,
+        s: &str,
+        from: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, String> {
         match self {
             Self::Literal(p) => Ok(s[from..].find(p).map(|at| from + at..from + at + p.len())),
-            Self::Posix(re) => re.find_at(s, from).map_err(diagnostic),
-            Self::Perl(re) => re.find_at(s, from).map_err(|e| e.to_string()),
+            Self::Posix(re) => re.find_in_chunk(s, from, edges).map_err(diagnostic),
+            Self::Perl(re) => re.find_in_chunk(s, from, edges).map_err(|e| e.to_string()),
         }
     }
 }
@@ -99,11 +104,16 @@ impl Search {
         })
     }
 
-    fn next(&self, s: &str, mut pos: usize) -> Result<Option<Range<usize>>, String> {
+    fn next(
+        &self,
+        s: &str,
+        mut pos: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, String> {
         loop {
             let mut best: Option<Range<usize>> = None;
             for p in &self.patterns {
-                if let Some(mut r) = p.find(s, pos)? {
+                if let Some(mut r) = p.find(s, pos, edges)? {
                     if self.exact && (r.start != 0 || r.end != s.len()) {
                         continue;
                     }
@@ -112,7 +122,7 @@ impl Search {
                         for (end, c) in s[r.clone()].char_indices().rev() {
                             if !word(c) {
                                 let end = r.start + end;
-                                if let Some(short) = p.find(&s[..end], r.start)? {
+                                if let Some(short) = p.find(&s[..end], r.start, (edges.0, false))? {
                                     if short == (r.start..end) {
                                         r = short;
                                         break;
@@ -148,12 +158,15 @@ impl Search {
     // None means no selection candidate. An empty vector can still mean a
     // successful zero-width match, which counts but never emits an -o row.
     pub fn spans(&self, bytes: &[u8], all: bool) -> Result<Option<Vec<Range<usize>>>, String> {
+        if self.exact && std::str::from_utf8(bytes).is_err() {
+            return Ok(None);
+        }
         let mut spans = None;
         let mut base = 0;
         for chunk in bytes.utf8_chunks() {
             let s = chunk.valid();
             let mut pos = 0;
-            while let Some(r) = self.next(s, pos)? {
+            while let Some(r) = self.next(s, pos, (base == 0, base + s.len() == bytes.len()))? {
                 let hits = spans.get_or_insert_with(Vec::new);
                 if !all {
                     return Ok(spans);
@@ -169,7 +182,7 @@ impl Search {
             }
             base += s.len() + chunk.invalid().len();
         }
-        if bytes.is_empty() && self.next("", 0)?.is_some() {
+        if bytes.is_empty() && self.next("", 0, (true, true))?.is_some() {
             return Ok(Some(Vec::new()));
         }
         Ok(spans)
