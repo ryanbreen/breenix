@@ -6,7 +6,7 @@ use std::{ffi::OsString, io::Write};
 use std::{
     fs::File,
     os::fd::AsFd,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 fn main() -> std::process::ExitCode {
     let mut out = bu_diag::Reports::default();
@@ -74,9 +74,24 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         msg.push(format!(": {e}"));
         msg
     })?;
-    let now = SystemTime::now()
+    // RTC_SET_TIME carries whole seconds only. Resample after sleeping
+    // so crossing a minute or waking late cannot write a stale calendar.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
+    if action == Some("systohc") {
+        loop {
+            std::thread::sleep(Duration::from_nanos(1_000_000_000 - u64::from(now.subsec_nanos())));
+            now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?;
+            if now.subsec_millis() < 10 {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("missed system clock tick".into());
+            }
+        }
+    }
     let stamp = Timestamp::new(now.as_secs() as i64, now.subsec_nanos())
         .map_err(|_| "system time out of range")?;
     let utc = Zone::utc();
@@ -86,7 +101,24 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             rtc_set(file.as_fd(), &t).map_err(|e| e.to_string())?
         }
     } else {
-        let t = rtc_read(file.as_fd()).map_err(|e| e.to_string())?;
+        let read = || rtc_read(file.as_fd()).map_err(|e| e.to_string());
+        let mut t = read()?;
+        if action == Some("hctosys") {
+            // RTC_RD_TIME is the only read interface. Bound the wait for
+            // a tick and discard a sample spanning a scheduling delay.
+            loop {
+                let start = Instant::now();
+                if start >= deadline {
+                    return Err("hardware clock tick timed out".into());
+                }
+                let previous = t[0];
+                std::thread::sleep(Duration::from_millis(1));
+                t = read()?;
+                if t[0] != previous && start.elapsed() < Duration::from_millis(10) {
+                    break;
+                }
+            }
+        }
         let date = format!(
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
             i64::from(t[5]) + 1900,
