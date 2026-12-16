@@ -118,6 +118,10 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    if let Err(e) = bu_sys::default_sigpipe() {
+        eprintln!("top: {e}");
+        return ExitCode::FAILURE;
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let words = args
         .iter()
