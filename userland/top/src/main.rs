@@ -5,7 +5,7 @@ use bu_sys::{
     signals::{signame, SIGHUP, SIGSYS, SIGTERM},
 };
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -61,6 +61,9 @@ fn batch(p: &Proc, o: &Options) -> io::Result<()> {
 }
 
 fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(io::Error::other("failed tty get"));
+    }
     let mut tty = Terminal::open()?;
     o.monitor_pid = std::process::id().try_into().ok();
     let mut screen = Screen::new(io::stdout().lock(), false)?;
