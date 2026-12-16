@@ -57,7 +57,8 @@ impl Range {
         };
         let n = input.line;
         let numeric = matches!(start, Address::Line(_, 0));
-        if self.active.is_none() {
+        let continuing = self.active.is_some();
+        if !continuing {
             let begins = match start {
                 Address::Line(first, 0) => !self.finished && n >= *first,
                 _ => patterns.matches(start, input, text)?,
@@ -84,6 +85,12 @@ impl Range {
         if stop {
             self.active = None;
             self.finished = numeric;
+            // A fresh range includes its start even for 3,1. After n/N
+            // we may have skipped the end, or even both numeric addresses.
+            let skipped_start = matches!(start, Address::Line(line, 0) if n > *line);
+            if (continuing || skipped_start) && matches!(end, Address::Line(line, 0) if n > *line) {
+                return Ok(cmd.invert);
+            }
         }
         Ok(!cmd.invert)
     }
