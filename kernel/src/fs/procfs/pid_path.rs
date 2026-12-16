@@ -21,7 +21,7 @@ pub(super) enum Entry {
     TaskFile(u64, TaskFile),
 }
 
-/// proc_pid_task(5). Slots zero and one belong to the directory and kernel_output.
+/// proc_pid_task(5). The directory and kernel_output use slots 0 and 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskFile {
     Stat = 2,

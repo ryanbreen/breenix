@@ -3274,18 +3274,13 @@ fn sched_yield() -> CaseResult {
         &format!("a ring of {n} processes passed its token {yielding} times in 300 ms with sched_yield and {spinning} times spinning without it"))
 }
 
-/// One reading of the kernel's tick: the global tick and the idle ticks of all processors
-/// together, from /proc/breenix/stat and converted to ms at its ms_per_tick (1 on aarch64, 5 on
-/// x86_64), and the CPU time charged to the calling thread in ms. The
-/// kernel charges CPU time from that same global tick, so between two readings elapsed
-/// ticks less charged time is the time the thread spent off its processor, and a pause of
-/// the whole machine shortens both alike.
+/// Elapsed and summed idle milliseconds from /proc/breenix/stat, scaled
+/// with ms_per_tick, alongside the calling thread's CPU milliseconds.
 #[derive(Clone, Copy)]
 struct TickSample { tick: i64, idle: i64, charged: i64 }
 
-/// The reading allocates nothing: an allocation is an mmap and its release a munmap,
-/// and the dozens a line-by-line parse made fell between the tick this reading takes,
-/// when /proc/breenix/stat is opened, and the caller's next clock reading.
+/// Use a stack buffer so mmap and munmap calls during parsing don't
+/// delay the clock reading that follows the /proc/breenix/stat sample.
 fn tick_sample() -> Result<TickSample, String> {
     use std::io::Read;
     let mut buf = [0u8; 4096];

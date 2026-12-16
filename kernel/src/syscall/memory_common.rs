@@ -131,16 +131,12 @@ pub use mmap_placement::{place_below_hint, placement_pending, release_placement}
 /// Pages mapped per mapping-lock section by `map_prepared_frames`.
 const MAP_CHUNK_PAGES: usize = 64;
 
-/// Allocate and zero `count` frames with no lock held, for
-/// `map_prepared_frames`. On failure every frame already allocated is freed.
-pub fn allocate_zeroed_frames(count: usize) -> Option<alloc::vec::Vec<PhysFrame<Size4KiB>>> {
-    allocate_zeroed_frames_at_caller(count)
-}
-
-/// Keep the shmem allocation site in the frame census, including pages
-/// which have no current PTE. Other callers retain the common site above.
+/// Allocate `count` cleared frames for `map_prepared_frames` outside the lock.
+/// Release the partial allocation on failure.
+/// Attribute the frame to the caller so proc_meminfo(5) can distinguish
+/// shared object pages from heap and anonymous mappings.
 #[track_caller]
-pub(crate) fn allocate_zeroed_frames_at_caller(count: usize) -> Option<alloc::vec::Vec<PhysFrame<Size4KiB>>> {
+pub fn allocate_zeroed_frames(count: usize) -> Option<alloc::vec::Vec<PhysFrame<Size4KiB>>> {
     let mut frames = alloc::vec::Vec::new();
     if frames.try_reserve_exact(count).is_err() {
         return None;

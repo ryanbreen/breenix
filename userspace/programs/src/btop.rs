@@ -634,9 +634,7 @@ fn main() {
         let free_kb = parse_value(meminfo, b"MemFree:");
         let used_kb = total_kb.saturating_sub(free_kb);
 
-        // Process list. Read per-process ticks before /proc/breenix/stat so the
-        // aggregate CPU capacity snapshot below is at least as new as every
-        // process sample in this frame.
+        // Sample processes before reading aggregate capacity from /proc/breenix/stat.
         let pids = get_pids();
         let mut procs: Vec<ProcInfo> = Vec::new();
         for &pid in &pids {
