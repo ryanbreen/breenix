@@ -82,13 +82,14 @@ enum Table {
 
 impl Table {
     fn entry<'a>(&self, line: &'a [u8]) -> Option<(u32, &'a [u8])> {
-        use super::accounts::parse::{absolute, id};
+        use super::accounts::parse::id;
         if line.iter().any(u8::is_ascii_control) {
             return None;
         }
         let mut fields = line.split(|&b| b == b':');
         let name = fields.next()?;
-        if name.is_empty() || fields.next()? != b"x" {
+        fields.next()?; // Password data is irrelevant to display names.
+        if name.is_empty() {
             return None;
         }
         let number = id(fields.next()?)?;
@@ -96,9 +97,8 @@ impl Table {
             Self::Users => {
                 id(fields.next()?)?;
                 fields.next()?;
-                if !absolute(fields.next()?) || !absolute(fields.next()?) {
-                    return None;
-                }
+                fields.next()?;
+                fields.next()?;
             }
             Self::Groups => {
                 fields.next()?;
@@ -176,4 +176,13 @@ fn account_bytes_do_not_discard_the_table() {
     fs::remove_file(path).unwrap();
     assert_eq!(names[&42].as_bytes(), b"a\xff");
     assert_eq!(names[&43].as_bytes(), b"b");
+}
+
+#[test]
+fn display_names_do_not_require_login_credentials() {
+    assert_eq!(
+        Table::Users.entry(b"n\xff:*:12:5::relative:"),
+        Some((12, &b"n\xff"[..]))
+    );
+    assert_eq!(Table::Groups.entry(b"g\xe9::5:"), Some((5, &b"g\xe9"[..])));
 }

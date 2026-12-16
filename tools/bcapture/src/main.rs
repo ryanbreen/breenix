@@ -284,16 +284,20 @@ fn drain(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
 
 fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     if oracle.name() == "gfind"
-        && case
-            .argv
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+        && case.argv.iter().any(|arg| {
+            matches!(
+                arg.to_str().unwrap_or_default(),
+                "-exec" | "-execdir" | "-ok" | "-okdir"
+            )
+        })
     {
         return Err("find actions requiring subprocesses need --debian".into());
     }
     if case.argv.iter().any(|arg| {
-        matches!(arg.as_str(), "--help" | "--hel" | "--he" | "--h" | "-help")
-            || (oracle.name() == "gawk" && arg == "-h")
+        matches!(
+            arg.to_str().unwrap_or_default(),
+            "--help" | "--hel" | "--he" | "--h" | "-help"
+        ) || (oracle.name() == "gawk" && arg == "-h")
     }) {
         return Err("write help cases manually".into());
     }

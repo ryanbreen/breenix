@@ -2,3 +2,11 @@ ref	Homebrew gchown	chown (GNU coreutils) 9.12
 filter	Homebrew gchown	chown (GNU coreutils) 9.12
 invalid	Homebrew gchown	chown (GNU coreutils) 9.12
 missing	Homebrew gchown	chown (GNU coreutils) 9.12
+byte-ff	Homebrew gchown	chown (GNU coreutils) 9.12
+byte-latin	Homebrew gchown	chown (GNU coreutils) 9.12
+empty-owner	Homebrew gchown	chown (GNU coreutils) 9.12
+numeric-colon	Homebrew gchown	chown (GNU coreutils) 9.12
+argument-ff	Homebrew gchown	chown (GNU coreutils) 9.12
+input-ff	Homebrew gchown	chown (GNU coreutils) 9.12
+argument-latin	Homebrew gchown	chown (GNU coreutils) 9.12
+input-latin	Homebrew gchown	chown (GNU coreutils) 9.12

@@ -25,9 +25,9 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
 
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for opt in &parsed.options {
         match opt.name {
@@ -50,9 +50,9 @@ fn main() -> ExitCode {
             "parents" => parents = true,
             "verbose" => verbose = true,
             "mode" => {
-                let s = o.value.unwrap().to_string_lossy();
-                let Some(m) = permissions(&s, mask) else {
-                    return diag.error(format!("invalid mode {}", Style::Locale.quote(&s)), 1);
+                let s = o.value.unwrap();
+                let Some(m) = s.to_str().and_then(|v| permissions(v, mask)) else {
+                    return diag.error(format!("invalid mode {}", bu_quote::locale(s)), 1);
                 };
                 mode = m
             }
@@ -65,6 +65,7 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
+    let mut reports = bu_diag::Reports::default();
     let mut status = ExitCode::SUCCESS;
     for file in files {
         let path = Path::new(file);
@@ -82,17 +83,17 @@ fn main() -> ExitCode {
             } else {
                 (0o777 & !mask) | 0o300
             };
-            let set_ids = bits & 0o6000 != 0;
+            let special = bits & 0o7000 != 0;
             // Adding them needs the directory open for reading.
-            let first = if set_ids { bits | 0o400 } else { bits };
+            let first = if special { bits | 0o400 } else { bits };
             match fs::DirBuilder::new().mode(first).create(p) {
                 Ok(()) => {
-                    if set_ids {
-                        if let Err(e) = set_id(p, bits) {
+                    if special {
+                        if let Err(e) = set_special(p, bits) {
                             status = diag.error(
                                 format!(
                                     "cannot set permissions of {}: {}",
-                                    Style::Locale.quote(&p.to_string_lossy()),
+                                    bu_quote::locale(p),
                                     bu_diag::file_error(&e)
                                 ),
                                 1,
@@ -100,19 +101,24 @@ fn main() -> ExitCode {
                         }
                     }
                     if verbose {
-                        println!(
+                        reports.line(format_args!(
                             "mkdir: created directory {}",
-                            Style::ShellAlways.quote(&p.to_string_lossy())
-                        )
+                            bu_quote::diagnostic(p)
+                        ))
                     }
                 }
                 Err(e)
                     if parents && e.kind() == std::io::ErrorKind::AlreadyExists && p.is_dir() => {}
                 Err(e) => {
+                    let e = if parents && p != path && e.kind() == io::ErrorKind::AlreadyExists {
+                        io::Error::from_raw_os_error(20)
+                    } else {
+                        e
+                    };
                     status = diag.error(
                         format!(
                             "cannot create directory {}: {}",
-                            Style::Locale.quote(&p.to_string_lossy()),
+                            bu_quote::locale(p),
                             bu_diag::file_error(&e)
                         ),
                         1,
@@ -122,20 +128,22 @@ fn main() -> ExitCode {
             }
         }
     }
-    status
+    reports.finish(&diag, status)
 }
-use bu_quote::Style;
 use std::{fs, io, os::unix::fs::*, path::Path};
 
-/// mkdir(2) ignores the set-ID bits. Add them through a descriptor, so that a
+/// Directory creation can discard special bits. Add them through a descriptor, so that a
 /// link put in the directory's place is not followed, and keep an inherited
 /// set-group-ID bit.
-fn set_id(path: &Path, mode: u32) -> io::Result<()> {
-    let entry = bu_sys::Entry {
-        parent: None,
-        name: path,
-    };
-    let made = entry.open_directory()?;
+fn set_special(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    const FLAGS: i32 = 0x100000 | 0x100; // O_DIRECTORY | O_NOFOLLOW
+    #[cfg(not(target_os = "macos"))]
+    const FLAGS: i32 = (bu_sys::O_DIRECTORY | bu_sys::O_NOFOLLOW) as i32;
+    let made = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FLAGS)
+        .open(path)?;
     let inherited = made.metadata()?.mode() & 0o2000;
     made.set_permissions(fs::Permissions::from_mode(mode | inherited))
 }
@@ -144,7 +152,8 @@ fn permissions(text: &str, mask: u32) -> Option<u32> {
     if let Ok(m) = u32::from_str_radix(text.strip_prefix('=').unwrap_or(text), 8) {
         return (m <= 0o7777).then_some(m);
     }
-    let mut mode = 0o777;
+    // Symbolic changes start from a=rwx. A lone +t keeps the default access bits.
+    let mut mode = if text == "+t" { 0o777 & !mask } else { 0o777 };
     for clause in text.split(',') {
         let mut chars = clause.chars().peekable();
         let mut who = 0;

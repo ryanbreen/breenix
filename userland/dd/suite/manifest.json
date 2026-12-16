@@ -87,6 +87,19 @@
       "env": {
         "LC_ALL": "C"
       }
-    }
+    },
+    {"id": "byte-ff", "argv": [{"hex": "69663d6d697373696e672f66ff"}, "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "byte-latin", "argv": [{"hex": "69663d6d697373696e672f66e9"}, "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "binary", "argv": ["status=none"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "separator", "argv": ["--", "bs=+4", "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "read-directory", "argv": ["if=dir", "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "conversion-size", "argv": ["cbs=4", "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "past-end", "argv": ["if=a", "skip=8", "status=noxfer"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "noerror", "argv": ["conv=noerror", "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "append", "argv": ["of=x", "oflag=append", "status=none"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "argument-ff", "argv": [{"hex": "62733dff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-ff", "argv": ["status=none"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "argument-latin", "argv": [{"hex": "62733de9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-latin", "argv": ["status=none"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"}
   ]
 }
