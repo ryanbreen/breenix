@@ -1,0 +1,20 @@
+.TH SHOWKEY 1 "December 2026" Breenix "User Commands"
+.SH NAME
+showkey \- display keyboard events or character codes
+.SH SYNOPSIS
+.B showkey [\-k | \-s | \-a]
+.SH DESCRIPTION
+Press and release a key to inspect the input reaching the terminal.
+Choose the stage of translation that you want to examine.
+.TP
+.B \-s
+Display scan codes. Use this when the keyboard sends an unfamiliar key.
+.TP
+.B \-k
+Display key codes and distinguish presses from releases. Compare the
+numbers with the assignments from dumpkeys.
+.TP
+.B \-a
+Display numeric values for the characters typed after translation.
+.SH SEE ALSO
+.BR dumpkeys (1), " " setkeycodes (8)

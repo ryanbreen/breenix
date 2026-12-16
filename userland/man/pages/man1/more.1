@@ -1,0 +1,27 @@
+.TH MORE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+more \- read text one screen at a time
+.SH SYNOPSIS
+.B more [\-ds] [\-n LINES] [+N | +/PATTERN] [FILE ...]
+.SH DESCRIPTION
+With no file, read standard input. Press Space to advance a page,
+Return for one line or q to stop.
+.TP
+.B +N
+Start at line N. For example, +10 skips the first nine lines.
+.TP
+.B +/PATTERN
+Search for PATTERN before showing the first screen.
+.TP
+.B \-n LINES
+Use LINES per page.
+.TP
+.B \-s
+Collapse runs of empty lines to a single empty line.
+.TP
+.B \-d
+Show key hints at the prompt.
+.SH EXAMPLE
+.EX
+more -n 12 +5 /etc/passwd
+.EE

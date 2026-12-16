@@ -1,0 +1,26 @@
+.TH VI 1 "December 2026" Breenix "User Commands"
+.SH NAME
+vi \- edit text on a terminal screen
+.SH SYNOPSIS
+.B vi [\-R] [FILE]
+.SH DESCRIPTION
+Start in command mode. Move with h, j, k and l. A count repeats a
+movement or edit. Press i to insert before the cursor, a to append or
+o to open a line below. Escape returns to command mode.
+.SS Changes
+Delete a line with dd. Copy one with yy and put the copy below the
+cursor with p. Select characters with v or lines with V. Use u to undo,
+Ctrl-R to redo and a period to repeat a change.
+.SS Searches
+Type / followed by a pattern and Return. Use n for the next match.
+Type :set nu to display line numbers.
+.SS Saving
+Use :w to write, :q to leave and :wq to do both. The -R option starts
+the editor in read-only mode.
+.SH EXAMPLE
+Replace a word on all lines and inspect the result before writing.
+.EX
+:%s/red/blue/g
+/blue
+:wq
+.EE

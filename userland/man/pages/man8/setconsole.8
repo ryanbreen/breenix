@@ -1,0 +1,14 @@
+.TH SETCONSOLE 8 "December 2026" Breenix "Administration"
+.SH NAME
+setconsole \- direct console output to a terminal device
+.SH SYNOPSIS
+.B setconsole DEVICE
+.SH DESCRIPTION
+An administrator can send writes to the system console to a terminal
+such as /dev/tty2. Select /dev/console to end the redirection. A second
+redirection can fail while the first one is active.
+.PP
+This changes where console text appears. It leaves keyboard focus alone
+and the serial log continues to receive a copy.
+.SH SEE ALSO
+.BR chvt (1), " " setlogcons (8)
