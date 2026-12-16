@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "program": "bu-pcre",
+  "binary": "bu-pcre",
+  "provenance": "Capture with bcapture on a copy using binary grep.",
+  "cases": [
+    {
+      "id": "order",
+      "argv": [
+        "-Po",
+        "ab|abc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lazy",
+      "argv": [
+        "-Po",
+        "<.*?>"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "greedy",
+      "argv": [
+        "-Po",
+        "<.*>"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "commit",
+      "argv": [
+        "-Po",
+        "^(?:(?>a|ab)c|b++b)$"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "repeat",
+      "argv": [
+        "-Po",
+        "^(?:a|ab)c|b{2,4}b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "named",
+      "argv": [
+        "-Po",
+        "(?i)\\b(?<id>\\w+)\\h+\\k<id>\\b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "classes",
+      "argv": [
+        "-Po",
+        "[a-c\\D]\\d+\\s\\W\\S\\H"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ahead",
+      "argv": [
+        "-Po",
+        "(?=(\\w+):)\\1:(?!bad)\\w+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "behind",
+      "argv": [
+        "-Po",
+        "(?<!x)(?<=π|ab)\\d{1,3}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quote",
+      "argv": [
+        "-Po",
+        "(?x) \\Q[a].\\E \\K [^!]+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "-zPo",
+        "(?ms)^a.+?\\Rb$"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "unicode",
+      "argv": [
+        "-Po",
+        "\\b\\w+\\b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "digits",
+      "argv": [
+        "-Po",
+        "\\d+"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
