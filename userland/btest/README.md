@@ -247,6 +247,11 @@ Standard error still has its own golden. For example, a case can use
 ```
 
 Coordinates start at one. Wait for stable text before sending input.
+For a prompt with a variable prefix use `"any_col":true` instead of
+`col` to require the text on a particular row. A leading resize sets
+the launch geometry before exec. A leading signal waits for the first
+byte of PTY output, including after initial resizes. A silent child
+times out. Use a text wait when the program prints before it is ready.
 Use `{"signal":15}` or `{"signal":1}` for termination or hangup.
 Finish with exit. A missed wait reports the current display. The case
 deadline covers the entire script. libvt answers terminal queries on the
@@ -257,4 +262,16 @@ launch, at each matched wait, and after exit. Screen steps record text,
 cursor position and visibility, with optional color and attribute runs.
 An undecodable byte has a separate hex record at its cell. Exit also
 records the final screen. Capture an alternate screen before quitting.
+For changing process data, `{"exit":true,"terminal_only":true}` compares
+the exit status, stderr and terminal records without the final display.
+
+The signal numbers follow signal(7) and the key bytes follow termios(3).
+After sending Ctrl-Z use `{"stopped":true}` to require a waitpid(2) stop
+and record the job's settings, then `{"signal":18}` to continue the group.
+For a key that terminates by signal, require its number with
+`{"exit":true,"expect_signal":3}` (SIGQUIT). Both forms run the program
+as a foreground job with a parent in its session. As in an interactive
+shell the parent reclaims the terminal on signal death and restores its
+settings. The stop and normal-exit records measure the program's own
+cleanup, including the SIGTERM cases in watch and top.
 See tools/bcapture for generating these records with the Linux driver.

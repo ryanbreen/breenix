@@ -3,7 +3,7 @@ mod display;
 mod options;
 #[cfg(test)]
 mod tests;
-use bu_screen::{Event, Screen, Terminal};
+use bu_screen::{Event, InputMode, Screen, Terminal};
 use display::Display;
 use options::Options;
 use std::{
@@ -139,12 +139,12 @@ fn title(command: &OsStr, interval: Duration, cols: usize) -> Vec<u8> {
 
 fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
     let shell = words.join(OsStr::new(" "));
-    let mut terminal = Terminal::open()?;
+    let mut terminal = Terminal::open_in(InputMode::Cbreak)?;
     let mut screen = Screen::new(io::stdout().lock(), !opts.no_color)?;
     let mut display = Display::default();
     let mut stable = 0;
     let mut baseline = false;
-    loop {
+    let signal = 'running: loop {
         let (rows, cols) = terminal.size();
         let start = Instant::now();
         let (data, failed) = execute(
@@ -155,8 +155,8 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
             opts.exec,
             (rows, cols),
         )?;
-        if terminal.stopping() {
-            return Ok(0);
+        if let Some(sig) = terminal.take_signal() {
+            break sig;
         }
         let deadline = if opts.precise { start } else { Instant::now() } + opts.interval;
         let header = if opts.no_title { 0 } else { 2.min(rows) };
@@ -194,7 +194,7 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
                 deadline.saturating_duration_since(Instant::now())
             };
             match terminal.wait(remaining)? {
-                Event::Signal(_) => return Ok(0),
+                Event::Signal(sig) => break 'running sig,
                 Event::Key(_) | Event::Eof if prompt => return Ok(8),
                 Event::Key(b'q' | 3) => return Ok(0),
                 Event::Key(b' ') | Event::Timeout => break,
@@ -216,7 +216,15 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
                 _ => {}
             }
         }
+    };
+    // The reference exits successfully for INT and TERM, but the shell
+    // sees SIGQUIT for the quit key. Release both guards before re-raising.
+    if signal == bu_sys::signals::SIGQUIT {
+        drop(screen);
+        drop(terminal);
+        bu_sys::process::kill(std::process::id() as i32, signal)?;
     }
+    Ok(0)
 }
 
 fn main() -> ExitCode {

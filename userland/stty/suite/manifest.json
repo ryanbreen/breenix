@@ -3,6 +3,15 @@
   "program": "stty",
   "binary": "stty",
   "cases": [
+    {
+      "id": "initial-size",
+      "argv": ["size"],
+      "source": "gnu",
+      "steps": [
+        {"resize":true,"rows":30,"cols":100},
+        {"exit":true}
+      ]
+    },
     {"id":"all","argv":["-a"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"save","argv":["--save"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"default","argv":[],"source":"gnu","steps":[{"exit":true}]},

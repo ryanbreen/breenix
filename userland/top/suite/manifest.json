@@ -4,6 +4,61 @@
   "binary": "top",
   "cases": [
     {
+      "id": "key-interrupt",
+      "argv": ["-d","30"],
+      "source": "gnu",
+      "env": {"TERM":"linux"},
+      "steps": [
+        {"wait":"Tasks:","row":2,"col":1},
+        {"send":"k"},
+        {"wait":"PID","row":6,"any_col":true},
+        {"send":{"hex":"03"}},
+        {"exit":true,"terminal_only":true}
+      ]
+    },
+    {
+      "id": "key-quit",
+      "argv": ["-d","30"],
+      "source": "gnu",
+      "env": {"TERM":"linux"},
+      "steps": [
+        {"wait":"Tasks:","row":2,"col":1},
+        {"send":"k"},
+        {"wait":"PID","row":6,"any_col":true},
+        {"send":{"hex":"1c"}},
+        {"exit":true,"terminal_only":true}
+      ]
+    },
+    {
+      "id": "key-suspend",
+      "argv": ["-d","30"],
+      "source": "gnu",
+      "env": {"TERM":"linux"},
+      "steps": [
+        {"wait":"Tasks:","row":2,"col":1},
+        {"send":"k"},
+        {"wait":"PID","row":6,"any_col":true},
+        {"send":{"hex":"1a"}},
+        {"stopped":true},
+        {"signal":18},
+        {"signal":15},
+        {"exit":true,"terminal_only":true}
+      ]
+    },
+    {
+      "id": "key-terminate",
+      "argv": ["-d","30"],
+      "source": "gnu",
+      "env": {"TERM":"linux"},
+      "steps": [
+        {"wait":"Tasks:","row":2,"col":1},
+        {"send":"k"},
+        {"wait":"PID","row":6,"any_col":true},
+        {"signal":15},
+        {"exit":true,"terminal_only":true}
+      ]
+    },
+    {
       "id": "dirty",
       "argv": [
         "-onDRT",

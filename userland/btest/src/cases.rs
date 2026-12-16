@@ -173,7 +173,8 @@ fn run_case(
         }
         _ => Stdio::piped(),
     };
-    let mut command = Command::new(binary);
+    let mut command = crate::terminal::command(binary.as_os_str(), case.script.as_ref())
+        .map_err(|e| e.to_string())?;
     command
         .current_dir(scratch)
         .env_clear()

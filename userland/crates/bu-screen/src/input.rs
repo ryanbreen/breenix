@@ -102,14 +102,28 @@ pub enum Event {
     Eof,
 }
 
+#[derive(Clone, Copy)]
+pub enum InputMode {
+    /// Deliver even the terminal's interrupt, quit and suspend bytes.
+    Raw,
+    /// Single keys, with signal generation and literal CR and LF.
+    Cbreak,
+    /// Single keys, with signal generation and normal line endings.
+    Prompt,
+}
+
 pub struct Terminal {
     input: Option<File>,
+    mode: InputMode,
     saved: Termios,
     actions: Vec<(i32, Sigaction)>,
     eof: bool,
 }
 impl Terminal {
     pub fn open() -> io::Result<Self> {
+        Self::open_in(InputMode::Raw)
+    }
+    pub fn open_in(mode: InputMode) -> io::Result<Self> {
         if std::env::var_os("TERM").is_some_and(|term| {
             term.to_str()
                 .and_then(super::entry)
@@ -129,6 +143,7 @@ impl Terminal {
         }
         let mut tty = Self {
             input,
+            mode,
             saved: Termios::default(),
             actions: Vec::new(),
             eof: false,
@@ -172,14 +187,33 @@ impl Terminal {
     }
     fn raw(&self) -> io::Result<()> {
         let mut attrs = self.saved;
-        // cfmakeraw(3), including parity, break and character-size flags
-        // not covered by libbreenix's convenience wrapper. Bit assignments
-        // follow the TCGETS ABI (libc crate, Linux termios constants).
-        cfmakeraw(&mut attrs);
-        const IGNBRK_BRKINT_PARMRK: u32 = 1 | 2 | 8;
-        const CSIZE_PARENB: u32 = 0x30 | 0x100;
-        attrs.c_iflag &= !(IGNBRK_BRKINT_PARMRK | iflag::ISTRIP | iflag::INLCR | iflag::IGNCR);
-        attrs.c_cflag = (attrs.c_cflag & !CSIZE_PARENB) | 0x30;
+        // termios(3), TCGETS bits as in stty/src/modes.rs. The two
+        // noncanonical profiles follow the watch and top key captures.
+        match self.mode {
+            InputMode::Raw => {
+                cfmakeraw(&mut attrs);
+                const IGNBRK_BRKINT_PARMRK: u32 = 1 | 2 | 8;
+                const CSIZE_PARENB: u32 = 0x30 | 0x100;
+                attrs.c_iflag &=
+                    !(IGNBRK_BRKINT_PARMRK | iflag::ISTRIP | iflag::INLCR | iflag::IGNCR);
+                attrs.c_cflag = (attrs.c_cflag & !CSIZE_PARENB) | 0x30;
+            }
+            InputMode::Cbreak | InputMode::Prompt => {
+                attrs.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::ECHONL);
+                attrs.c_lflag |= lflag::ISIG;
+                attrs.c_cc[cc::VMIN] = 1;
+                attrs.c_cc[cc::VTIME] = 0;
+                if matches!(self.mode, InputMode::Cbreak) {
+                    attrs.c_iflag &= !iflag::ICRNL;
+                    attrs.c_oflag &= !oflag::ONLCR;
+                } else {
+                    const BRKINT: u32 = 2;
+                    const ECHOCTL: u32 = 512;
+                    attrs.c_iflag |= BRKINT;
+                    attrs.c_lflag &= !(lflag::ECHOE | ECHOCTL);
+                }
+            }
+        }
         // A stop between the last check and TCSETS must not re-arm raw
         // mode behind the handler's back.
         let mut mask = 0;
@@ -226,6 +260,11 @@ impl Terminal {
     pub fn stopping(&self) -> bool {
         STOP.load(Ordering::Relaxed) != 0
     }
+    /// Consume the termination request while servicing a command's pipe.
+    pub fn take_signal(&self) -> Option<i32> {
+        let sig = STOP.swap(0, Ordering::Relaxed);
+        (sig != 0).then_some(sig)
+    }
     /// Keep signal handling responsive even when a child holds a silent pipe.
     pub fn readable(&self, pipe: &io::PipeReader) -> io::Result<bool> {
         use std::os::fd::AsRawFd;
@@ -243,8 +282,7 @@ impl Terminal {
         }
         let start = Instant::now();
         loop {
-            let sig = STOP.swap(0, Ordering::Relaxed);
-            if sig != 0 {
+            if let Some(sig) = self.take_signal() {
                 return Ok(Event::Signal(sig));
             }
             if self.suspend_requested() {

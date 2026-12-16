@@ -6,7 +6,8 @@ use libbreenix::{
         poll_events::{POLLIN, POLLOUT},
         poll_ns, PollFd,
     },
-    signal::kill,
+    process::{getsid, waitpid, wifstopped, WNOHANG, WUNTRACED},
+    signal::{kill, sigprocmask, SIGCHLD, SIGCONT, SIG_BLOCK, SIG_SETMASK},
     termios::*,
     Errno, Fd,
 };
@@ -15,6 +16,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsFd, AsRawFd},
+    os::unix::process::ExitStatusExt,
     process::{Child, Command, ExitStatus, Stdio},
     time::Instant,
 };
@@ -108,9 +110,116 @@ fn screen(vt: &TermEmu, colors: bool) -> String {
     result
 }
 
-struct Session(Child);
+// setpgid(2): a session leader's group is orphaned. For a job-control
+// script keep a parent in the session, just as an interactive shell does.
+fn needs_job(script: &Script) -> bool {
+    script.steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::Stopped
+                | Step::Exit {
+                    expect_signal: Some(_),
+                    ..
+                }
+        )
+    })
+}
+
+pub fn command(program: &std::ffi::OsStr, script: Option<&Script>) -> io::Result<Command> {
+    if script.is_some_and(needs_job) {
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.arg("__pty-job").arg(program);
+        Ok(cmd)
+    } else {
+        Ok(Command::new(program))
+    }
+}
+
+pub fn job() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(2);
+    let mut cmd = Command::new(args.next().ok_or(io::ErrorKind::InvalidInput)?);
+    cmd.args(args);
+    let mut saved = Termios::default();
+    tcgetattr(Fd::STDOUT, &mut saved).map_err(os)?;
+    let restore = bu_sys::launch::monitor(&mut cmd, 0, false)?;
+    let child = Session(cmd.spawn()?, None);
+    let pid = child.0.id() as i32;
+    loop {
+        let mut status = 0;
+        waitpid(pid, &mut status, WUNTRACED).map_err(os)?;
+        if !wifstopped(status) {
+            restore();
+            drop(child);
+            let status = ExitStatus::from_raw(status);
+            if let Some(signal) = status.signal() {
+                // Like a shell, take back the tty on abnormal termination.
+                // Normal exit and suspension must expose the job's own settings.
+                tcsetattr(Fd::STDOUT, TCSANOW, &saved).map_err(os)?;
+                kill(std::process::id() as i32, signal).map_err(os)?;
+            }
+            std::process::exit(status.code().unwrap_or(125));
+        }
+        // Mirror the stop without touching the job's terminal settings.
+        kill(std::process::id() as i32, libbreenix::signal::SIGSTOP).map_err(os)?;
+        kill(-pid, SIGCONT).map_err(os)?;
+    }
+}
+
+// Keep the separate foreground job in the cleanup set on a missed step.
+struct Session(Child, Option<u32>);
+
+fn resize(master: &File, vt: &mut TermEmu, rows: u16, cols: u16) -> io::Result<()> {
+    set_winsize(
+        fd(master),
+        &Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ..Winsize::default()
+        },
+    )
+    .map_err(os)?;
+    vt.resize(cols.into(), rows.into());
+    Ok(())
+}
+
+// waitpid(2) reports a job-control stop without consuming a later exit.
+// Block SIGCHLD across the check and sigtimedwait(2) to avoid lost wakeups.
+fn wait_stopped(pid: i32, deadline: Instant) -> io::Result<()> {
+    let mask = 1u64 << (SIGCHLD - 1);
+    let mut old = 0;
+    sigprocmask(SIG_BLOCK, Some(&mask), Some(&mut old)).map_err(os)?;
+    let result = (|| loop {
+        let mut status = 0;
+        if waitpid(pid, &mut status, WUNTRACED | WNOHANG)
+            .map_err(os)?
+            .raw()
+            != 0
+        {
+            return if wifstopped(status) {
+                Ok(())
+            } else {
+                Err(io::Error::other("child exited before stopping"))
+            };
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || bu_sys::launch::wait_signal(mask, Some(left))?.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "child did not stop",
+            ));
+        }
+    })();
+    sigprocmask(SIG_SETMASK, Some(&old), None).map_err(os)?;
+    result
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(job) = self.1 {
+            if getsid(job as i32).is_ok_and(|sid| sid.raw() == u64::from(self.0.id())) {
+                let _ = bu_sys::kill_process_group(job);
+            }
+        }
         let _ = bu_sys::kill_process_group(self.0.id());
         let _ = self.0.wait();
     }
@@ -125,6 +234,15 @@ pub fn run(
     let (mut master, slave) = bu_sys::process::terminal_pair()?;
     bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &initial()).map_err(os)?;
     bu_sys::nonblocking(master.as_fd())?;
+    // The slave is open. Set its geometry before even a one-shot size
+    // query can run, then record the actual launch state via TIOCGWINSZ.
+    let mut vt = TermEmu::new_wide(80, 24);
+    let mut index = 0;
+    while let Step::Resize { rows, cols } = script.steps[index] {
+        resize(&master, &mut vt, rows, cols)?;
+        index += 1;
+    }
+    let launch = index;
     let mut out = Vec::new();
     settings(&master, &mut out, "before")?;
     let mut pipe = if let Some(bytes) = input {
@@ -138,13 +256,12 @@ pub fn run(
     };
     command.stdout(slave).stderr(Stdio::piped());
     bu_sys::launch::controlling_stdout(command);
-    let mut child = Session(command.spawn()?);
+    let mut child = Session(command.spawn()?, None);
+    let job_control = needs_job(script);
     command.stdin(Stdio::null()).stdout(Stdio::null());
     let mut stderr = child.0.stderr.take().unwrap();
     bu_sys::nonblocking(stderr.as_fd())?;
     let mut err = Vec::new();
-    let mut vt = TermEmu::new_wide(80, 24);
-    let mut index = 0;
     let mut count = 0;
     let mut buffer = [0; 8192];
     let mut closed = false;
@@ -162,6 +279,14 @@ pub fn run(
             match master.read(&mut buffer) {
                 Ok(0) => closed = true,
                 Ok(n) => {
+                    if job_control && count == 0 {
+                        let group = tcgetpgrp(fd(&master)).map_err(os)?;
+                        if group <= 1 || getsid(group).map_err(os)?.raw() != u64::from(child.0.id())
+                        {
+                            return Err(io::Error::other("missing foreground job"));
+                        }
+                        child.1 = Some(group as u32);
+                    }
                     count += n;
                     vt.feed(&buffer[..n]);
                 }
@@ -213,18 +338,34 @@ pub fn run(
         }
         if vt.replies.is_empty() {
             match step {
-                Step::Wait { row, col, text } if matches_text(&vt, *row, *col, text) => {
+                Step::Wait { row, col, text }
+                    if match col {
+                        Some(col) => matches_text(&vt, *row, *col, text),
+                        None => (0..vt.size().0).any(|x| matches_text(&vt, *row, x, text)),
+                    } =>
+                {
                     settings(&master, &mut out, "during")?;
                     index += 1;
                     continue;
                 }
-                Step::Exit if done => {
+                Step::Exit {
+                    terminal_only,
+                    expect_signal,
+                } if done => {
+                    let status = status.unwrap();
+                    if expect_signal.is_some() && *expect_signal != status.signal() {
+                        return Err(io::Error::other(format!(
+                            "expected signal {expect_signal:?}, got {status}"
+                        )));
+                    }
                     settings(&master, &mut out, "after")?;
-                    out.extend_from_slice(screen(&vt, false).as_bytes());
+                    if !terminal_only {
+                        out.extend_from_slice(screen(&vt, false).as_bytes());
+                    }
                     if out.len() > MAX_OUTPUT {
                         return Err(io::Error::other("screen too large"));
                     }
-                    return Ok((status.unwrap(), out, err));
+                    return Ok((status, out, err));
                 }
                 Step::Wait { .. } if done => {
                     return Err(io::Error::other(format!(
@@ -232,23 +373,30 @@ pub fn run(
                         screen(&vt, false)
                     )))
                 }
-                Step::Wait { .. } | Step::Exit => (),
+                Step::Wait { .. } | Step::Exit { .. } => (),
+                // exec alone doesn't mean the application installed handlers.
+                Step::Signal(_) if index == launch && count == 0 && !closed => (),
+                Step::Signal(_) if status.is_some() || closed => {
+                    return Err(io::Error::other("child closed terminal before signal"));
+                }
                 action => {
                     match action {
                         Step::Send(keys) => vt.replies.extend(keys),
                         Step::Resize { rows, cols } => {
-                            set_winsize(
-                                fd(&master),
-                                &Winsize {
-                                    ws_row: *rows,
-                                    ws_col: *cols,
-                                    ..Winsize::default()
-                                },
-                            )
-                            .map_err(os)?;
-                            vt.resize(*cols as usize, *rows as usize);
+                            resize(&master, &mut vt, *rows, *cols)?;
                         }
-                        Step::Signal(n) => kill(child.0.id() as i32, *n).map_err(os)?,
+                        Step::Stopped => {
+                            wait_stopped(child.0.id() as i32, deadline)?;
+                            settings(&master, &mut out, "stopped")?;
+                        }
+                        Step::Signal(n) => {
+                            let pid = if *n == SIGCONT {
+                                child.0.id()
+                            } else {
+                                child.1.unwrap_or(child.0.id())
+                            };
+                            kill(pid as i32, *n).map_err(os)?;
+                        }
                         Step::Screen { colors } => {
                             out.extend_from_slice(screen(&vt, *colors).as_bytes())
                         }

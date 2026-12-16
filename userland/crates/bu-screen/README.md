@@ -9,6 +9,13 @@ is also restored at normal process exit and on catchable termination and
 job-control stops. Return normally to let the display guard leave the
 alternate screen. SIGKILL and SIGSTOP cannot run cleanup.
 
+Use `Terminal::open_in(InputMode::Cbreak)` for single keys with the
+terminal's interrupt, quit and suspend characters active. This is the
+mode for watch and the built-in dmesg pager. `InputMode::Prompt` keeps
+line-ending translation for top. Both modes keep ISIG on across resume.
+Use full raw input only when the program interprets the control bytes
+itself. The profiles follow termios(3) and the watch and top PTY captures.
+
 The built-in descriptions live in `entry`. Full-screen sessions reject
 `TERM=dumb` and use the usual xterm sequences for unlisted terminals.
 This fallback is local to the screen. tput can also use its installed

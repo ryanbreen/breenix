@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 
 #[path = "../src/terminal.rs"]
-mod terminal;
+pub mod terminal;
 
 use bu_case::{json::Json, Script};
 use bu_screen::{Event, Terminal};
@@ -11,6 +11,59 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
+
+#[test]
+fn signal_at_launch() {
+    use std::os::unix::process::ExitStatusExt;
+    // The btest worker writes '+' before blocking for input.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_btest"));
+    cmd.arg("__fixture");
+    bu_sys::prepare_case_child(&mut cmd, &[]);
+    let script = Script::parse(Json::parse(r#"[{"signal":15},{"exit":true}]"#).unwrap()).unwrap();
+    let (status, out, _) = terminal::run(
+        &mut cmd,
+        &script,
+        Instant::now() + Duration::from_secs(3),
+        None,
+    )
+    .unwrap();
+    assert_eq!(status.signal(), Some(libbreenix::signal::SIGTERM));
+    assert!(std::str::from_utf8(&out).unwrap().contains("1|+\n"));
+}
+
+#[test]
+fn resize_at_launch() {
+    if std::env::var_os("PTY_SIZE").is_some() {
+        let size = libbreenix::termios::get_winsize(libbreenix::Fd::STDOUT).unwrap();
+        println!("child saw {}x{}", size.ws_row, size.ws_col);
+        return;
+    }
+    let script = Script::parse(
+        Json::parse(r#"[{"resize":true,"rows":30,"cols":100},{"exit":true}]"#).unwrap(),
+    )
+    .unwrap();
+    let mut correct = 0;
+    for _ in 0..20 {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.env("PTY_SIZE", "1")
+            .args(["--exact", "resize_at_launch", "--nocapture"]);
+        bu_sys::prepare_case_child(&mut cmd, &[]);
+        let (status, out, err) = terminal::run(
+            &mut cmd,
+            &script,
+            Instant::now() + Duration::from_secs(3),
+            None,
+        )
+        .unwrap();
+        assert!(status.success(), "{err:?}");
+        let record = std::str::from_utf8(&out).unwrap();
+        // Check both sides of exec: the launch geometry and the child's first ioctl.
+        if record.starts_with("before 30x100 ") && record.contains("child saw 30x100") {
+            correct += 1;
+        }
+    }
+    assert_eq!(correct, 20);
+}
 
 #[test]
 fn terminal_names() {

@@ -22,6 +22,9 @@ const STATE: &str = "/var/lib/btest";
 const CURRENT: &str = "/opt/breenix/rust/CURRENT";
 
 fn main() -> ExitCode {
+    if env::args_os().nth(1).is_some_and(|arg| arg == "__pty-job") {
+        return ExitCode::from(u8::from(terminal::job().is_err()));
+    }
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [action] if action == "__fixture" => ExitCode::from(u8::from(fixture::worker().is_err())),
