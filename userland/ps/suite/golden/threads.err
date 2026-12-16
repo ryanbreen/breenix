@@ -1,1 +1,1 @@
-ps: thread data unavailable (/proc/PID/task)
+{prog}: thread data unavailable (/proc/PID/task)
