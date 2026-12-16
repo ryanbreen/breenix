@@ -249,22 +249,24 @@ impl<'a> Parser<'a> {
             "-mtime" | "-mmin" | "-atime" | "-amin" | "-ctime" | "-cmin" => {
                 let minute = op.ends_with("min");
                 let unit = if minute { 60 } else { 86400 } * 1_000_000_000i128;
+                let n = number(self.take(op)?)?;
                 let mut base = nanos(self.plan.now);
                 if self.plan.daystart {
                     let z = &self.plan.zone;
                     let midnight = z
                         .parse("00:00", self.plan.now)
                         .map_err(|_| "invalid day start")?;
-                    base = nanos(midnight) + unit - 1;
-                } else if minute {
-                    base += unit - 1
+                    base = nanos(midnight) + 86_400_000_000_000;
+                    if !minute {
+                        base -= 1;
+                    }
                 }
-                return Ok(Age(
-                    op.as_bytes()[1] as char,
-                    number(self.take(op)?)?,
-                    base,
-                    unit,
-                ));
+                // -N compares elapsed time directly. Exact and +N count
+                // the minute in progress as minute one.
+                if minute && n.0 != '-' {
+                    base += unit - 1;
+                }
+                return Ok(Age(op.as_bytes()[1] as char, n, base, unit));
             }
             "-newer" | "-anewer" | "-cnewer" => {
                 let m = self.reference(op)?;
@@ -467,4 +469,34 @@ pub(super) fn parse(mut args: &[String]) -> Result<std::result::Result<(Plan, Ex
         p.plan.roots.push(".".into())
     }
     Ok(Ok((p.plan, expr)))
+}
+
+#[test]
+fn minute_windows() {
+    for (args, age, expected) in [
+        ("-mmin -1", 30, true),
+        ("-amin -60", 3570, true),
+        ("-cmin -1", 61, false),
+        ("-mmin 1", 30, true),
+        ("-mmin +1", 30, false),
+        ("-daystart -mmin -1", 43200, false),
+        ("-daystart -mmin +1", 43200, true),
+    ] {
+        let words: Vec<_> = args.split_whitespace().map(String::from).collect();
+        let (plan, expr) = parse(&words).unwrap().unwrap();
+        let term = match &expr {
+            And(terms) => terms.last().unwrap(),
+            other => other,
+        };
+        let Age(_, n, base, unit) = term else {
+            panic!("{args}")
+        };
+        let end = if plan.daystart {
+            nanos(plan.zone.parse("00:00", plan.now).unwrap()) + 86_400_000_000_000
+        } else {
+            nanos(plan.now)
+        };
+        let stamp = end - age * 1_000_000_000i128;
+        assert_eq!(n.test((base - stamp).div_euclid(*unit)), expected, "{args}");
+    }
 }
