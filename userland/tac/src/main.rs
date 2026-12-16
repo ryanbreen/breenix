@@ -42,12 +42,12 @@ fn main() -> ExitCode {
 
     let mut before = false;
     let mut regex = false;
-    let mut sep = "\n";
+    let mut sep = b"\n".as_slice();
     for o in parsed.options {
         match o.name {
             "before" => before = true,
             "regex" => regex = true,
-            "separator" => sep = o.value.unwrap().to_str().unwrap_or_default(),
+            "separator" => sep = o.value.unwrap().as_encoded_bytes(),
             _ => {}
         }
     }
@@ -65,10 +65,10 @@ fn main() -> ExitCode {
     let delimiter = if sep.is_empty() {
         b"\0".as_slice()
     } else {
-        sep.as_bytes()
+        sep
     };
     let mut failed = false;
-    let result = bu_io::stdout(|out| {
+    let result = bu_diag::stdout(|out| {
         for file in files {
             let open_error = |e: &std::io::Error| {
                 failed = true;
@@ -85,11 +85,11 @@ fn main() -> ExitCode {
                 let Ok(input) = regex::open(file).inspect_err(open_error) else {
                     continue;
                 };
-                diag.input_result(
-                    file,
-                    regex::run(input, file == "-", pattern, before, out),
-                    &mut failed,
-                );
+                let result = regex::run(input, file == "-", pattern, before, out);
+                if result.as_ref().is_err_and(bu_diag::is_write_error) {
+                    return result;
+                }
+                diag.input_result(file, result, &mut failed);
                 continue;
             }
             let Ok(mut input) = bu_io::input(file).inspect_err(open_error) else {

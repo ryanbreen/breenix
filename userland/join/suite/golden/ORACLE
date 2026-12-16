@@ -3,3 +3,13 @@ exclude	Homebrew gjoin	join (GNU coreutils) 9.12
 strict	Homebrew gjoin	join (GNU coreutils) 9.12
 unchecked	Homebrew gjoin	join (GNU coreutils) 9.12
 unsorted	Homebrew gjoin	join (GNU coreutils) 9.12
+raw-argument	Homebrew gjoin	join (GNU coreutils) 9.12
+raw-name	Homebrew gjoin	join (GNU coreutils) 9.12
+raw-input	Homebrew gjoin	join (GNU coreutils) 9.12
+end-order	Homebrew gjoin	join (GNU coreutils) 9.12
+list-words	Homebrew gjoin	join (GNU coreutils) 9.12
+one-file	Homebrew gjoin	join (GNU coreutils) 9.12
+extra-file	Homebrew gjoin	join (GNU coreutils) 9.12
+conflict-field	Homebrew gjoin	join (GNU coreutils) 9.12
+conflict-tab	Homebrew gjoin	join (GNU coreutils) 9.12
+latin-argument	Homebrew gjoin	join (GNU coreutils) 9.12

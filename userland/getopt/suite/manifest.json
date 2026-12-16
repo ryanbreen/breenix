@@ -50,6 +50,11 @@
         "-z"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-o", "a:", "--", "-a", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": ["-o", "", "--", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": ["-o", "", "--"], "source": "gnu"},
+    {"id": "raw-short", "argv": ["-o", {"hex": "ff3a"}, "--", {"hex": "2dff"}, {"hex": "e9"}], "source": "gnu"},
+    {"id": "raw-long", "argv": ["-l", {"hex": "61ff3a"}, "-o", "", "--", {"hex": "2d2d61ff3de9"}], "source": "gnu"}
   ]
 }

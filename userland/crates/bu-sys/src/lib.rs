@@ -102,11 +102,33 @@ extern "C" {
     fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
 }
 
+/// Poll for a tail follow interval, with no descriptors.
+pub fn wait_interval(ns: u64) -> io::Result<()> {
+    libbreenix::io::poll_ns(&mut [], Some(ns))
+        .map(|_| ())
+        .map_err(os_error)
+}
+pub fn process_gone(pid: i32) -> bool {
+    matches!(
+        signals::kill(pid, 0),
+        Err(Error::Os(libbreenix::Errno::ESRCH))
+    )
+}
+
 /// Use the default SIGPIPE action so an output pipeline can stop its producer.
 pub fn default_sigpipe() -> io::Result<()> {
     // SAFETY: SIGPIPE and SIG_DFL are valid for the supported Unix ABIs,
     // which pass the disposition and return value as pointer-sized values.
     if unsafe { signal(SIGPIPE, SIG_DFL) } == SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Let a filter parent handle EPIPE while its children retain normal SIGPIPE.
+pub fn ignore_sigpipe() -> io::Result<()> {
+    // SAFETY: signal takes a process-wide disposition, with no borrowed data.
+    if unsafe { signal(SIGPIPE, signals::SIG_IGN as usize) } == SIG_ERR {
         return Err(io::Error::last_os_error());
     }
     Ok(())

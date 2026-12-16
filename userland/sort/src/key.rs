@@ -53,7 +53,7 @@ impl Flags {
 }
 
 fn blank(b: u8) -> bool {
-    matches!(b, b' ' | b'\t')
+    matches!(b, b' ' | b'\t' | b'\n')
 }
 fn skip(s: &[u8], mut pos: usize) -> usize {
     while pos < s.len() && blank(s[pos]) {
@@ -76,7 +76,10 @@ impl Pos {
             .split_once('.')
             .unwrap_or((digits, if start { "1" } else { "0" }));
         let bad = || io::Error::other(format!("invalid field specification ‘{s}’"));
-        let field = f.parse::<usize>().map_err(|_| bad())?;
+        if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        let field = f.parse::<usize>().unwrap_or(usize::MAX);
         let column = c.parse::<usize>().map_err(|_| bad())?;
         if field == 0 {
             return Err(io::Error::other(format!("field number is zero: ‘{s}’")));
@@ -86,6 +89,12 @@ impl Pos {
         }
         *local |= !opts.is_empty();
         for opt in opts.chars().filter(|&c| c != 'b') {
+            if !"dfighMnRrV".contains(opt) {
+                return Err(io::Error::other(format!(
+                    "stray character in field spec: {}",
+                    bad()
+                )));
+            }
             flags.set(opt)?
         }
         Ok(Self {
@@ -137,9 +146,9 @@ impl Key {
         let (a, b) = s.split_once(',').map_or((s, None), |(a, b)| (a, Some(b)));
         let mut flags = Flags::default();
         let mut local = false;
-        let start = Pos::parse(a, true, &mut flags, &mut local)?;
+        let start = Pos::parse(a.trim_start(), true, &mut flags, &mut local)?;
         let end = b
-            .map(|s| Pos::parse(s, false, &mut flags, &mut local))
+            .map(|s| Pos::parse(s.trim_start(), false, &mut flags, &mut local))
             .transpose()?;
         Ok(Self {
             start,
@@ -197,7 +206,112 @@ fn numeric(a: &[u8], b: &[u8]) -> Ordering {
         }
     })
 }
+// Conversion grammars stop at the first malformed byte. Tie-breaking
+// still compares the original, complete records.
+fn prefix(bytes: &[u8]) -> &str {
+    bytes.utf8_chunks().next().map_or("", |part| part.valid())
+}
+
+fn token(bytes: &[u8], mode: char) -> usize {
+    if mode == 'M' {
+        return if bu_collate::month(prefix(bytes)).is_some() {
+            3
+        } else {
+            0
+        };
+    }
+    let mut i =
+        usize::from(bytes.first() == Some(&b'-') || mode == 'g' && bytes.first() == Some(&b'+'));
+    if mode == 'g' {
+        for literal in [b"infinity".as_slice(), b"inf", b"nan"] {
+            if bytes[i..]
+                .get(..literal.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(literal))
+            {
+                return i + literal.len();
+            }
+        }
+    }
+    let start = i;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+    }
+    if i == start || &bytes[start..i] == b"." {
+        return 0;
+    }
+    if mode == 'h' && bytes.get(i).is_some_and(|b| b"kKMGTPEZYRQ".contains(b)) {
+        i += 1;
+    }
+    if mode == 'g' && matches!(bytes.get(i), Some(b'e' | b'E')) {
+        let mut j = i + 1;
+        if matches!(bytes.get(j), Some(b'+' | b'-')) {
+            j += 1;
+        }
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+            i = j;
+        }
+    }
+    i
+}
 impl Order {
+    pub fn validate(&self) -> io::Result<()> {
+        for f in std::iter::once(self.flags).chain(self.keys.iter().filter_map(|k| k.flags)) {
+            if let Some(mode @ ('n' | 'g' | 'h')) = f.mode {
+                if f.dict || f.print {
+                    let flag = if f.dict { 'd' } else { 'i' };
+                    return Err(io::Error::other(format!(
+                        "options '-{flag}{mode}' are incompatible"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn explain(&self) {
+        let locale = ["LC_ALL", "LC_COLLATE", "LANG"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .find(|s| !s.is_empty());
+        match locale.as_deref().and_then(std::ffi::OsStr::to_str) {
+            Some(s) if s != "C" && s != "POSIX" => {
+                eprintln!("sort: text ordering performed using ‘{s}’ sorting rules")
+            }
+            _ => eprintln!("sort: text ordering performed using simple byte comparison"),
+        }
+        let mut numeric = self.keys.is_empty() && matches!(self.flags.mode, Some('n' | 'g' | 'h'));
+        for (i, k) in self.keys.iter().enumerate() {
+            let f = k.flags.unwrap_or(self.flags);
+            if matches!(f.mode, Some('n' | 'g' | 'h')) {
+                numeric = true;
+                if k.end.as_ref().is_none_or(|e| e.field > k.start.field) {
+                    eprintln!("sort: key {} is numeric and spans multiple fields", i + 1);
+                }
+            } else if self.sep.is_none() && !k.start.trim && !f.blank && k.start.column > 0 {
+                eprintln!(
+                    "sort: leading blanks are significant in key {}; consider also specifying 'b'",
+                    i + 1
+                );
+            }
+        }
+        if !self.keys.is_empty() && self.keys.iter().all(|k| k.flags.is_some()) {
+            if let Some(m) = self.flags.mode {
+                if self.keys.iter().all(|k| k.flags.unwrap().mode != Some(m)) {
+                    eprintln!("sort: option '-{m}' is ignored");
+                }
+            }
+        }
+        if numeric {
+            eprintln!("sort: numbers use ‘.’ as a decimal point in this locale");
+        }
+    }
+
     pub fn emit(&self, w: &mut dyn io::Write, line: &[u8], end: u8) -> io::Result<()> {
         if !self.debug {
             w.write_all(line)?;
@@ -216,10 +330,25 @@ impl Order {
             }
             w.write_all(&[end])
         };
+        let mut annotate = |mut span: std::ops::Range<usize>, flags: Flags| {
+            if let Some(mode @ ('n' | 'g' | 'h' | 'M')) = flags.mode {
+                span.start = skip(&line[..span.end], span.start);
+                span.end = span.start + token(&line[span.clone()], mode);
+            }
+            mark(span)
+        };
         for key in &self.keys {
-            mark(key.range(line, self.sep, key.flags.unwrap_or(self.flags)))?
+            let f = key.flags.unwrap_or(self.flags);
+            annotate(key.range(line, self.sep, f), f)?
         }
-        if self.keys.is_empty() || !(self.stable || self.unique) {
+        let implicit = self.keys.is_empty() && (self.flags.mode.is_some() || self.flags.blank);
+        if implicit {
+            annotate(
+                (if self.flags.blank { skip(line, 0) } else { 0 })..line.len(),
+                self.flags,
+            )?;
+        }
+        if self.keys.is_empty() && !implicit || !(self.stable || self.unique) {
             mark(0..line.len())?
         }
         Ok(())
@@ -247,11 +376,11 @@ impl Order {
             }
             Some('V') => bu_collate::version_bytes(&a, &b),
             Some(mode) => {
-                let (x, y) = (String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+                let (x, y) = (prefix(&a), prefix(&b));
                 match mode {
-                    'h' => bu_collate::human_numeric(&x, &y),
-                    'g' => bu_collate::general_numeric(&x, &y),
-                    'M' => bu_collate::month(&x).cmp(&bu_collate::month(&y)),
+                    'h' => bu_collate::human_numeric(x, y),
+                    'g' => bu_collate::general_numeric(x, y),
+                    'M' => bu_collate::month(x).cmp(&bu_collate::month(y)),
                     _ => unreachable!(),
                 }
             }

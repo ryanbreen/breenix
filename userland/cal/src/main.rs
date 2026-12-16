@@ -133,16 +133,31 @@ fn number(v: &str, max: i32) -> io::Result<i32> {
 
 fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
     let now = Timestamp::new(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs() as i64,
+        (SystemTime::now()
+            + std::time::Duration::from_secs(
+                if parsed.operands.as_slice() == [std::ffi::OsStr::new("tomorrow")] {
+                    86400
+                } else {
+                    0
+                },
+            ))
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_secs() as i64,
         0,
     )
     .map_err(|_| io::Error::other("clock out of range"))?;
-    let date = Zone::load(std::env::var("TZ").ok().as_deref())
-        .and_then(|z| z.format(now, "%Y %m"))
-        .map_err(|_| io::Error::other("invalid local time"))?;
+    let date = Zone::load(
+        std::env::var_os("TZ")
+            .as_deref()
+            .map(|v| {
+                v.to_str()
+                    .ok_or_else(|| io::Error::other("invalid time zone"))
+            })
+            .transpose()?,
+    )
+    .and_then(|z| z.format(now, "%Y %m"))
+    .map_err(|_| io::Error::other("invalid local time"))?;
     let (year, month) = date.split_once(' ').unwrap();
     let (mut y, mut m) = (number(year, 9999)?, number(month, 12)?);
     let mut g = Grid {
@@ -155,7 +170,11 @@ fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
     let mut span = false;
     let mut columns = None;
     for o in parsed.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o
+            .value
+            .unwrap_or_default()
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid option value"))?;
         match o.name {
             "year" => g.year = true,
             "one" => count = Some(1),
@@ -163,17 +182,18 @@ fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
                 count = Some(3);
                 span = true
             }
-            "months" => count = Some(number(&v, 119988)?),
+            "months" => count = Some(number(v, 119988)?),
             "twelve" => count = Some(12),
             "span" => span = true,
             "sunday" => g.first = 0,
             "monday" => g.first = 1,
             "saturday" => g.first = 6,
             "julian" => g.ordinal = true,
-            "columns" => columns = Some(number(&v, 119988)?),
+            "columns" if v == "auto" => columns = None,
+            "columns" => columns = Some(number(v, 119988)?),
             "iso" => g.reform = 0,
             "reform" => {
-                g.reform = match v.as_ref() {
+                g.reform = match v {
                     "gregorian" | "iso" => 0,
                     "julian" => 10000,
                     "1752" => 1752,
@@ -186,16 +206,32 @@ fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
     let args = parsed
         .operands
         .iter()
-        .map(|s| s.to_string_lossy())
+        .map(|s| s.to_str().expect("validated operand"))
         .collect::<Vec<_>>();
     if args.len() > 3 {
         return Err(io::Error::other("too many arguments"));
     }
-    if let Some(last) = args.last() {
-        y = number(last, 9999)?;
-        if args.len() == 1 && count.is_none() {
-            g.year = true
+    if let [word] = args.as_slice() {
+        if let Some(i) = MONTHS
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(word) || n[..3].eq_ignore_ascii_case(word))
+        {
+            m = i as i32 + 1;
+        } else if *word != "tomorrow" {
+            if let [year, month, day] = word.split('-').collect::<Vec<_>>().as_slice() {
+                y = number(year, 9999)?;
+                m = number(month, 12)?;
+                number(day, 31)?;
+            } else {
+                y = number(word, 9999)?;
+                if count.is_none() || count == Some(12) {
+                    g.year = true;
+                    count = None;
+                }
+            }
         }
+    } else if let Some(last) = args.last() {
+        y = number(last, 9999)?;
         if args.len() >= 2 {
             let field = &args[args.len() - 2];
             m = match MONTHS
@@ -206,7 +242,7 @@ fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
                 None => number(field, 12)?,
             };
             if args.len() == 3 {
-                number(&args[0], 31)?;
+                number(args[0], 31)?;
             }
         }
     }
@@ -222,7 +258,7 @@ fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
     let cols = columns
         .unwrap_or(if g.ordinal && n > 3 { 2 } else { 3 })
         .min(n);
-    let gap = if g.ordinal { "  " } else { "   " };
+    let gap = if g.ordinal || !g.year { "  " } else { "   " };
     if g.year {
         let width = cols as usize * (if g.ordinal { 27 } else { 20 } + gap.len()) - gap.len();
         writeln!(out, "{}\n", centered(&y.to_string(), width))?
@@ -259,6 +295,18 @@ fn main() -> ExitCode {
             "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
             _ => (),
         }
+    }
+    if let Some(arg) = p.operands.iter().find(|s| s.to_str().is_none()) {
+        let mut err = io::stderr().lock();
+        let reason = if p.operands.len() == 1 {
+            "failed to parse timestamp or unknown month name"
+        } else {
+            "unknown month name"
+        };
+        let _ = write!(err, "cal: {reason}: ")
+            .and_then(|()| err.write_all(arg.as_encoded_bytes()))
+            .and_then(|()| writeln!(err));
+        return ExitCode::FAILURE;
     }
     d.finish(
         bu_sys::default_sigpipe().and_then(|()| bu_io::stdout(|out| display(p, out))),

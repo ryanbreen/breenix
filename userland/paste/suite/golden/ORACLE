@@ -1,3 +1,7 @@
 parallel	Homebrew gpaste	paste (GNU coreutils) 9.12
 serial	Homebrew gpaste	paste (GNU coreutils) 9.12
 stdin	Homebrew gpaste	paste (GNU coreutils) 9.12
+raw-argument	Homebrew gpaste	paste (GNU coreutils) 9.12
+raw-name	Homebrew gpaste	paste (GNU coreutils) 9.12
+raw-input	Homebrew gpaste	paste (GNU coreutils) 9.12
+raw-delimiters	Homebrew gpaste	paste (GNU coreutils) 9.12

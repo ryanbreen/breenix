@@ -3,3 +3,12 @@ all	Homebrew guniq	uniq (GNU coreutils) 9.12
 group	Homebrew guniq	uniq (GNU coreutils) 9.12
 single	Homebrew guniq	uniq (GNU coreutils) 9.12
 dups	Homebrew guniq	uniq (GNU coreutils) 9.12
+raw-argument	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+raw-name	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+raw-input	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+groups-0	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+groups-1	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+groups-2	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+groups-3	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+groups-4	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1
+raw-option-value	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e uniq	uniq (GNU coreutils) 9.1

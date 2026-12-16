@@ -23,7 +23,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("zero-terminated", Some('z'), Arg::Flag),
     Spec::new("follow", None, Arg::Optional),
     Spec::new("", Some('f'), Arg::Flag),
-    Spec::new("rotation", Some('F'), Arg::Flag),
+    Spec::short("rotation", 'F', Arg::Flag),
     Spec::new("retry", None, Arg::Flag),
     Spec::new("pid", None, Arg::Required),
     Spec::new("sleep-interval", Some('s'), Arg::Required),
@@ -39,13 +39,16 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut args = args;
-    if let Some(first) = args.first_mut() {
-        if let Some(num) = first
-            .to_str()
-            .and_then(|s| s.strip_prefix('-'))
-            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-        {
-            *first = format!("-n{num}").into()
+    if let Some(word) = args.first().and_then(|w| w.to_str()) {
+        if let Some(body) = word.strip_prefix('-').or_else(|| word.strip_prefix('+')) {
+            let n = body.bytes().take_while(u8::is_ascii_digit).count();
+            let (digits, flags) = body.split_at(n);
+            if n > 0 && flags.chars().all(|f| "clfqv".contains(f)) {
+                let unit = if flags.contains('c') { 'c' } else { 'n' };
+                let extra = flags.replace(['c', 'l'], "");
+                let sign = if word.starts_with('+') { "+" } else { "" };
+                args[0] = format!("-{extra}{unit}{sign}{digits}").into();
+            }
         }
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
@@ -85,22 +88,33 @@ fn main() -> ExitCode {
             "zero-terminated" => delimiter = 0,
             "bytes" | "lines" => {
                 bytes = o.name == "bytes";
-                let s = o.value.unwrap().to_string_lossy();
+                let Some(s) = o.value.unwrap().to_str() else {
+                    return diag.error(
+                        format!("invalid count: {}", bu_quote::diagnostic(o.value.unwrap())),
+                        1,
+                    );
+                };
                 special = s.starts_with('+');
-                let digits = s.strip_prefix(['-', '+']).unwrap_or(&s);
-                count =
-                    match digits.parse::<usize>().ok().or_else(|| {
-                        match bu_fmt::BlockSize::parse(digits) {
-                            Some(bu_fmt::BlockSize::Fixed(n, _)) => n.get().try_into().ok(),
-                            _ => None,
+                let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+                count = match digits.parse::<usize>().ok().or_else(|| {
+                    if let Some(suffix) = digits.strip_prefix('0') {
+                        if bu_fmt::BlockSize::parse(&format!("1{suffix}")).is_some()
+                            && !suffix.starts_with(|c: char| c.is_ascii_digit())
+                        {
+                            return Some(0);
                         }
-                    }) {
-                        Some(n) => n,
-                        None => {
-                            let unit = if bytes { "bytes" } else { "lines" };
-                            return diag.error(format!("invalid number of {unit}: ‘{s}’"), 1);
-                        }
-                    };
+                    }
+                    match bu_fmt::BlockSize::parse(digits) {
+                        Some(bu_fmt::BlockSize::Fixed(n, _)) => n.get().try_into().ok(),
+                        _ => None,
+                    }
+                }) {
+                    Some(n) => n,
+                    None => {
+                        let unit = if bytes { "bytes" } else { "lines" };
+                        return diag.error(format!("invalid number of {unit}: ‘{s}’"), 1);
+                    }
+                };
             }
 
             "follow" | "" | "rotation" => {
@@ -109,6 +123,15 @@ fn main() -> ExitCode {
                     "rotation" => {
                         retry = true;
                         true
+                    }
+                    _ if o.value.is_some_and(|v| v.to_str().is_none()) => {
+                        return diag.usage(
+                            format!(
+                                "invalid argument {} for ‘--follow’",
+                                bu_quote::diagnostic(o.value.unwrap())
+                            ),
+                            1,
+                        )
                     }
                     _ => match o.value.and_then(|v| v.to_str()) {
                         None | Some("descriptor") => false,
@@ -120,23 +143,65 @@ fn main() -> ExitCode {
                 }
             }
             "retry" => retry = true,
-            "pid" => match o.value.unwrap().to_string_lossy().parse::<i32>() {
+            "pid" => match o.value.unwrap().to_str().unwrap_or_default().parse::<i32>() {
                 Ok(n) if n > 0 => pids.push(n),
-                _ => return diag.error("invalid PID", 1),
+                _ => {
+                    return diag.error(
+                        format!(
+                            "invalid PID: ‘{}’",
+                            o.value
+                                .unwrap()
+                                .to_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| bu_quote::diagnostic(o.value.unwrap()))
+                        ),
+                        1,
+                    )
+                }
             },
-            "sleep-interval" => match o.value.unwrap().to_string_lossy().parse::<f64>() {
-                Ok(n) if n.is_finite() && n >= 0. => interval = ((n * 1e9) as u64).max(1_000_000),
-                _ => return diag.error("invalid number of seconds", 1),
-            },
-            "max-unchanged-stats" => match o.value.unwrap().to_string_lossy().parse::<u64>() {
-                Ok(n) => limit = n,
-                _ => return diag.error("invalid number of unchanged stats", 1),
-            },
+            "sleep-interval" => {
+                match o.value.unwrap().to_str().unwrap_or_default().parse::<f64>() {
+                    Ok(n) if n.is_finite() && n >= 0. => {
+                        interval = ((n * 1e9) as u64).max(1_000_000)
+                    }
+                    _ => {
+                        return diag.error(
+                            format!(
+                                "invalid number of seconds: ‘{}’",
+                                o.value
+                                    .unwrap()
+                                    .to_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| bu_quote::diagnostic(o.value.unwrap()))
+                            ),
+                            1,
+                        )
+                    }
+                }
+            }
+            "max-unchanged-stats" => {
+                match o.value.unwrap().to_str().unwrap_or_default().parse::<u64>() {
+                    Ok(n) => limit = n,
+                    _ => {
+                        return diag.error(
+                            format!(
+                                "invalid number of unchanged stats: ‘{}’",
+                                o.value
+                                    .unwrap()
+                                    .to_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| bu_quote::diagnostic(o.value.unwrap()))
+                            ),
+                            1,
+                        )
+                    }
+                }
+            }
             _ => {}
         }
     }
     let mut failed = false;
-    let result = bu_io::stdout(|out| {
+    let result = bu_diag::stdout(|out| {
         let mut watches = Vec::new();
         let mut last = None;
         'operands: for (index, path) in files.into_iter().enumerate() {
@@ -145,7 +210,7 @@ fn main() -> ExitCode {
                 return Err(io::Error::other("cannot follow '-' by name"));
             }
             let mut file = if stdin {
-                if follow {
+                if follow || !special {
                     use std::os::fd::AsFd;
                     let f = File::from(io::stdin().as_fd().try_clone_to_owned()?);
                     f.metadata()?.is_file().then_some(f)
@@ -158,12 +223,13 @@ fn main() -> ExitCode {
                     Err(e) => {
                         diag.error(
                             format!(
-                                "cannot open '{}' for reading: {}",
-                                path.to_string_lossy(),
+                                "cannot open {} for reading: {}",
+                                bu_quote::diagnostic(path),
                                 bu_diag::file_error(&e)
                             ),
                             1,
                         );
+                        failed = true;
                         if follow && retry {
                             watches.push(Watch {
                                 path,
@@ -171,8 +237,6 @@ fn main() -> ExitCode {
                                 index,
                                 unchanged: 0,
                             })
-                        } else {
-                            failed = true
                         }
                         continue;
                     }
@@ -181,6 +245,14 @@ fn main() -> ExitCode {
             if headers {
                 header(out, path, last.is_some())?;
                 last = Some(index)
+            }
+            if !special {
+                if let Some(f) = file.as_mut() {
+                    let meta = f.metadata()?;
+                    if meta.is_file() && meta.len() != 0 {
+                        seek_suffix(f, meta.len(), count, bytes, delimiter)?;
+                    }
+                }
             }
             let input: &mut dyn Read = match &mut file {
                 Some(f) => f,
@@ -197,7 +269,7 @@ fn main() -> ExitCode {
                         Err(e) => {
                             diag.error(
                                 format!(
-                                    "error reading '{}': {}",
+                                    "error reading {}: {}",
                                     label(path),
                                     bu_diag::file_error(&e)
                                 ),
@@ -229,7 +301,7 @@ fn main() -> ExitCode {
                         Err(e) => {
                             diag.error(
                                 format!(
-                                    "error reading '{}': {}",
+                                    "error reading {}: {}",
                                     label(path),
                                     bu_diag::file_error(&e)
                                 ),
@@ -269,14 +341,11 @@ fn main() -> ExitCode {
             }
         }
         out.flush()?;
+        if follow && failed && watches.is_empty() {
+            diag.error("no files remaining", 1);
+        }
         while !watches.is_empty() {
-            let done = !pids.is_empty()
-                && pids.iter().all(|&pid| {
-                    matches!(
-                        bu_sys::signals::kill(pid, 0),
-                        Err(libbreenix::error::Error::Os(libbreenix::Errno::ESRCH))
-                    )
-                });
+            let done = !pids.is_empty() && pids.iter().all(|&pid| bu_sys::process_gone(pid));
             for watch in &mut watches {
                 let path = watch.path;
                 if watch.file.is_none() || by_name && watch.unchanged >= limit {
@@ -285,11 +354,16 @@ fn main() -> ExitCode {
                         Ok(new) => {
                             let m = new.metadata()?;
                             let old = watch.file.as_ref().map(File::metadata).transpose()?;
+                            let change = if old.is_some() {
+                                "been replaced"
+                            } else {
+                                "appeared"
+                            };
                             if old.is_none_or(|o| (o.dev(), o.ino()) != (m.dev(), m.ino())) {
                                 diag.error(
                                     format!(
-                                        "'{}' has appeared or been replaced; following new file",
-                                        path.to_string_lossy()
+                                        "{} has {change};  following new file",
+                                        bu_quote::diagnostic(path)
                                     ),
                                     0,
                                 );
@@ -301,7 +375,7 @@ fn main() -> ExitCode {
                                 diag.error(
                                     format!(
                                         "{}: {}",
-                                        path.to_string_lossy(),
+                                        bu_quote::diagnostic(path),
                                         bu_diag::file_error(&e)
                                     ),
                                     1,
@@ -315,8 +389,8 @@ fn main() -> ExitCode {
                     }
                 }
                 let Some(f) = &mut watch.file else { continue };
-                if f.metadata()?.len() < f.stream_position()? {
-                    diag.error(format!("{}: file truncated", path.to_string_lossy()), 0);
+                if f.metadata()?.is_file() && f.metadata()?.len() < f.stream_position()? {
+                    diag.error(format!("{}: file truncated", bu_quote::diagnostic(path)), 0);
                     f.rewind()?;
                 }
                 let mut buf = [0; 32768];
@@ -340,37 +414,78 @@ fn main() -> ExitCode {
             if done || watches.is_empty() {
                 break;
             }
-            libbreenix::io::poll_ns(&mut [], Some(interval))
-                .map_err(|e| io::Error::other(e.to_string()))?;
+            bu_sys::wait_interval(interval)?;
         }
         Ok(())
     });
     diag.finish(result, failed.into())
 }
 use std::{
-    borrow::Cow,
     collections::VecDeque,
     ffi::OsStr,
     fs::File,
     io::{self, Read, Seek, Write},
     os::unix::fs::MetadataExt,
 };
+// Scan backwards from the last byte, ignoring a final record terminator.
+// Never seek before the caller's starting position on redirected input.
+fn seek_suffix(
+    f: &mut File,
+    end: u64,
+    mut count: usize,
+    bytes: bool,
+    delimiter: u8,
+) -> io::Result<()> {
+    use io::SeekFrom::Start;
+    let floor = f.stream_position()?;
+    if bytes || count == 0 {
+        f.seek(Start(floor.max(end.saturating_sub(count as u64))))?;
+        return Ok(());
+    }
+    let mut right = end;
+    let mut buf = [0; 32768];
+    while right > floor {
+        let left = floor.max(right.saturating_sub(buf.len() as u64));
+        f.seek(Start(left))?;
+        let block = &mut buf[..(right - left) as usize];
+        f.read_exact(block)?;
+        for (i, &b) in block.iter().enumerate().rev() {
+            let after = left + i as u64 + 1;
+            if b == delimiter && after != end {
+                count -= 1;
+                if count == 0 {
+                    f.seek(Start(after))?;
+                    return Ok(());
+                }
+            }
+        }
+        right = left;
+    }
+    f.seek(Start(floor))?;
+    Ok(())
+}
 struct Watch<'a> {
     path: &'a OsStr,
     file: Option<File>,
     index: usize,
     unchanged: u64,
 }
-fn label(path: &OsStr) -> Cow<'_, str> {
+fn label(path: &OsStr) -> String {
     if path == "-" {
         "standard input".into()
     } else {
-        path.to_string_lossy()
+        bu_quote::diagnostic(path)
     }
 }
 fn header(out: &mut impl Write, path: &OsStr, separator: bool) -> io::Result<()> {
     if separator {
         writeln!(out)?
     }
-    writeln!(out, "==> {} <==", label(path))
+    out.write_all(b"==> ")?;
+    out.write_all(if path == "-" {
+        b"'standard input'"
+    } else {
+        path.as_encoded_bytes()
+    })?;
+    out.write_all(b" <==\n")
 }

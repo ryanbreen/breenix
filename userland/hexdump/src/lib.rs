@@ -92,17 +92,19 @@ fn dump(
     let mut verbose = false;
     let mut end = 0;
     for o in p.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o.value.unwrap_or_default().to_str().unwrap_or_default();
         match o.name {
-            "length" => length = number(&v)?,
-            "skip" => skip = number(&v)?,
+            "length" => length = number(v)?,
+            "skip" => skip = number(v)?,
             "no-squeezing" => verbose = true,
-            "format" => views.push(View::Custom(Format::parse(&v)?)),
+            "format" => views.push(View::Custom(Format::parse(
+                o.value.unwrap().as_encoded_bytes(),
+            )?)),
             "format-file" => {
-                for line in fs::read_to_string(o.value.unwrap())?
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                for line in fs::read(o.value.unwrap())?
+                    .split(|&b| b == b'\n')
+                    .map(<[u8]>::trim_ascii)
+                    .filter(|s| !s.is_empty() && !s.starts_with(b"#"))
                 {
                     views.push(View::Custom(Format::parse(line)?))
                 }
@@ -121,7 +123,7 @@ fn dump(
                     "two-bytes-octal" => r#"8/2 " %06o ""#,
                     _ => r#"8/2 "   %04x ""#,
                 };
-                views.push(View::Custom(Format::parse(&format!(
+                views.push(View::Custom(Format::parse(format!(
                     r#""%07_ax " {units} "\n""#
                 ))?))
             }
@@ -158,14 +160,25 @@ fn dump(
     if paths.is_empty() {
         paths.push(std::ffi::OsStr::new("-"))
     }
-    let diag = Diagnostics(name);
+    let mut opened = false;
     let mut files = paths.into_iter().peekable();
     while let Some(path) = files.next() {
         let mut input: Box<dyn Read + '_> = if path == "-" {
             Box::new(io::stdin().lock())
         } else {
-            Box::new(diag.input(path, status))
+            match fs::File::open(path) {
+                Ok(f) => Box::new(f),
+                Err(e) => {
+                    let mut err = io::stderr().lock();
+                    write!(err, "{name}: ")?;
+                    err.write_all(path.as_encoded_bytes())?;
+                    writeln!(err, ": {}", bu_diag::file_error(&e))?;
+                    status.set(1);
+                    continue;
+                }
+            }
         };
+        opened = true;
         let skipped = io::copy(&mut input.by_ref().take(skip), &mut io::sink())?;
         offset += skipped;
         skip -= skipped;
@@ -213,6 +226,9 @@ fn dump(
         if length == 0 {
             break;
         }
+    }
+    if !opened {
+        return Err(io::Error::other("all input file arguments failed"));
     }
     if offset > 0 {
         if end != 0 {

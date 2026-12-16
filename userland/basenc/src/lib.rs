@@ -88,7 +88,7 @@ impl Codec<'_> {
                     continue;
                 }
                 if b == b'=' && matches!(alphabet.len(), 32 | 64) {
-                    if padding == 0 && (bits >= step || bits == 0) {
+                    if padding == 0 && (bits >= step || bits == 0 || acc != 0) {
                         return Err(invalid());
                     }
                     padding += 1;
@@ -241,9 +241,15 @@ pub fn run(name: &str) -> ExitCode {
             "decode" => c.decode = true,
             "ignore-garbage" => c.ignore = true,
             "wrap" => {
-                let w = o.value.unwrap().to_string_lossy();
+                let w = o.value.unwrap().to_str().unwrap_or_default();
                 let Ok(n) = w.parse() else {
-                    return diag.error(format!("invalid wrap size: ‘{w}’"), 1);
+                    return diag.error(
+                        format!(
+                            "invalid wrap size: ‘{}’",
+                            bu_diag::option_value(o.value.unwrap())
+                        ),
+                        1,
+                    );
                 };
                 c.wrap = n
             }
@@ -255,7 +261,10 @@ pub fn run(name: &str) -> ExitCode {
     }
     if parsed.operands.len() > 1 {
         return diag.usage(
-            format!("extra operand ‘{}’", parsed.operands[1].to_string_lossy()),
+            format!(
+                "extra operand ‘{}’",
+                bu_quote::diagnostic(parsed.operands[1])
+            ),
             1,
         );
     }
@@ -267,7 +276,7 @@ pub fn run(name: &str) -> ExitCode {
                         File::open(f).map_err(|e| {
                             io::Error::other(format!(
                                 "{}: {}",
-                                f.to_string_lossy(),
+                                bu_quote::diagnostic(f),
                                 bu_diag::file_error(&e)
                             ))
                         })?,

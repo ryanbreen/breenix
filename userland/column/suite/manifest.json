@@ -37,6 +37,16 @@
         "-x"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-t", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "ragged", "argv": ["-t", "-s,", "-o|"], "source": "gnu"},
+    {"id": "right-all", "argv": ["-t", "-R", "0"], "source": "gnu"},
+    {"id": "empty-heading", "argv": ["-t", "-Nx"], "source": "gnu"},
+    {"id": "no-table", "argv": ["-Nx"], "source": "gnu"},
+    {"id": "hide-range", "argv": ["-t", "-H9"], "source": "gnu"},
+    {"id": "keep", "argv": ["-e"], "source": "gnu"},
+    {"id": "unnamed", "argv": ["-tJ", "-Nx"], "source": "gnu"}
   ]
 }

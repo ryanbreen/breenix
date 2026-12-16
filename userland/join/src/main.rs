@@ -49,7 +49,7 @@ struct Source<'a> {
     lines: Split<Box<dyn BufRead>>,
     name: String,
     key: usize,
-    sep: Option<&'a str>,
+    sep: Option<&'a [u8]>,
     insensitive: bool,
     line: usize,
     warned: bool,
@@ -66,11 +66,11 @@ impl Source<'_> {
         };
         self.line += 1;
         let fields: Vec<Vec<u8>> = match self.sep {
-            Some("") => vec![bytes.clone()],
+            Some([]) => vec![bytes.clone()],
             Some(s) => {
                 let mut rest = bytes.as_slice();
                 let mut fields = Vec::new();
-                while let Some(i) = rest.windows(s.len()).position(|w| w == s.as_bytes()) {
+                while let Some(i) = rest.windows(s.len()).position(|w| w == s) {
                     fields.push(rest[..i].to_vec());
                     rest = &rest[i + s.len()..];
                 }
@@ -108,7 +108,9 @@ impl Source<'_> {
                     "{}:{}: is not sorted: {}",
                     self.name,
                     self.line,
-                    String::from_utf8_lossy(&next.raw)
+                    bu_quote::diagnostic(
+                        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&next.raw)
+                    )
                 );
                 if check == Some(true) {
                     return Err(io::Error::other(msg));
@@ -126,8 +128,8 @@ struct Output<'a> {
     auto: bool,
     widths: [usize; 2],
     keys: [usize; 2],
-    sep: Option<&'a str>,
-    empty: &'a str,
+    sep: Option<&'a [u8]>,
+    empty: &'a [u8],
     term: u8,
 }
 impl Output<'_> {
@@ -137,14 +139,14 @@ impl Output<'_> {
                 .and_then(|r| r.fields.get(k))
                 .map(Vec::as_slice)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(self.empty.as_bytes())
+                .unwrap_or(self.empty)
         };
         let side = usize::from(rows[0].is_none());
         let key = field(side, self.keys[side]);
         let mut first = true;
         let mut put = |s: &[u8]| -> io::Result<()> {
             if !first {
-                out.write_all(self.sep.unwrap_or(" ").as_bytes())?
+                out.write_all(self.sep.unwrap_or(b" "))?
             }
             first = false;
             out.write_all(s)
@@ -189,18 +191,39 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
+    let mut parsed = parsed;
+    if parsed.options.iter().any(|o| o.name == "output") {
+        while parsed.operands.len() > 2
+            && parsed.operands[0]
+                .to_str()
+                .is_some_and(|s| s == "0" || s.starts_with("1.") || s.starts_with("2."))
+        {
+            let value = Some(parsed.operands.remove(0));
+            parsed.options.push(bu_opt::OptionValue {
+                name: "output",
+                value,
+            });
+        }
+    }
     let [left, right] = parsed.operands.as_slice() else {
         return diag.usage(
-            if parsed.operands.len() < 2 {
-                "missing operand"
-            } else {
-                "extra operand"
+            match parsed.operands.as_slice() {
+                [] => "missing operand".to_owned(),
+                [a] => format!(
+                    "missing operand after ‘{}’",
+                    a.to_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| bu_quote::diagnostic(a))
+                ),
+                [_, _, extra, ..] => format!("extra operand {}", bu_quote::diagnostic(extra)),
+                _ => unreachable!(),
             },
             1,
         );
     };
 
     let mut keys = [0; 2];
+    let mut assigned = [false; 2];
     let mut unmatched = [false; 2];
     let (mut paired, mut header, mut insensitive, mut term, mut check) =
         (true, false, false, b'\n', None);
@@ -212,11 +235,15 @@ fn main() -> ExitCode {
                 let Some(k) = index(s) else {
                     return diag.error(format!("invalid field number: ‘{s}’"), 1);
                 };
-                if o.name != "second" {
-                    keys[0] = k
-                }
-                if o.name != "first" {
-                    keys[1] = k
+                for i in 0..2 {
+                    if o.name == ["second", "first"][i] {
+                        continue;
+                    }
+                    if assigned[i] && keys[i] != k {
+                        return diag.error(format!("incompatible join fields {k}, {}", keys[i]), 1);
+                    }
+                    keys[i] = k;
+                    assigned[i] = true;
                 }
             }
             "also" | "only" => {
@@ -226,7 +253,7 @@ fn main() -> ExitCode {
                 unmatched[i] = true;
                 paired &= o.name != "only"
             }
-            "empty" => cfg.empty = s,
+            "empty" => cfg.empty = o.value.unwrap().as_encoded_bytes(),
             "output" => {
                 if s == "auto" {
                     cfg.auto = true
@@ -251,7 +278,15 @@ fn main() -> ExitCode {
                 if s.chars().count() > 1 && s != "\\0" {
                     return diag.error(format!("multi-character tab ‘{s}’"), 1);
                 }
-                cfg.sep = Some(if s == "\\0" { "\0" } else { s })
+                let sep = if s == "\\0" {
+                    b"\0".as_slice()
+                } else {
+                    o.value.unwrap().as_encoded_bytes()
+                };
+                if cfg.sep.is_some_and(|old| old != sep) {
+                    return diag.error("incompatible tabs", 1);
+                }
+                cfg.sep = Some(sep)
             }
             "ignore-case" => insensitive = true,
             "header" => header = true,
@@ -271,14 +306,14 @@ fn main() -> ExitCode {
             Ok(r) => r,
             Err(e) => {
                 return diag.error(
-                    format!("{}: {}", f.to_string_lossy(), bu_diag::file_error(&e)),
+                    format!("{}: {}", bu_diag::input_name(f), bu_diag::file_error(&e)),
                     1,
                 )
             }
         };
         sources.push(Source {
             lines: input.split(term),
-            name: f.to_string_lossy().into_owned(),
+            name: bu_diag::input_name(f),
             key: keys[i],
             sep: cfg.sep,
             insensitive,
@@ -337,7 +372,7 @@ fn main() -> ExitCode {
                 cfg.emit(out, pair)?
             }
             sources[side].take(check, unpaired)?;
-            unpaired = true;
+            unpaired |= sources[1 - side].current.is_some();
         }
         if sources.iter().any(|s| s.warned) {
             return Err(io::Error::other("input is not in sorted order"));

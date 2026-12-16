@@ -3,3 +3,9 @@ strict	Homebrew gcomm	comm (GNU coreutils) 9.12
 unchecked	Homebrew gcomm	comm (GNU coreutils) 9.12
 unsorted	Homebrew gcomm	comm (GNU coreutils) 9.12
 nul	Homebrew gcomm	comm (GNU coreutils) 9.12
+raw-argument	Homebrew gcomm	comm (GNU coreutils) 9.12
+raw-name	Homebrew gcomm	comm (GNU coreutils) 9.12
+raw-input	Homebrew gcomm	comm (GNU coreutils) 9.12
+last-order	Homebrew gcomm	comm (GNU coreutils) 9.12
+one-file	Homebrew gcomm	comm (GNU coreutils) 9.12
+extra-file	Homebrew gcomm	comm (GNU coreutils) 9.12

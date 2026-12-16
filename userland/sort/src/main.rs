@@ -78,7 +78,7 @@ fn main() -> ExitCode {
 
 mod key;
 mod runs;
-use bu_quote::Style;
+
 use key::{Key, Order};
 use runs::Storage;
 use std::ffi::{OsStr, OsString};
@@ -86,6 +86,16 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::ffi::OsStringExt;
 
+fn failure(action: &str, path: &OsStr, e: io::Error) -> io::Error {
+    let name = path
+        .to_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| bu_quote::diagnostic(path));
+    io::Error::other(format!(
+        "{action} failed: {name}: {}",
+        bu_diag::file_error(&e)
+    ))
+}
 fn input(name: &OsStr) -> io::Result<Box<dyn BufRead>> {
     if name == "-" {
         Ok(Box::new(io::stdin().lock()))
@@ -93,7 +103,7 @@ fn input(name: &OsStr) -> io::Result<Box<dyn BufRead>> {
         let f = File::open(name).map_err(|e| {
             io::Error::other(format!(
                 "cannot read: {}: {}",
-                Style::ShellAlways.quote(&name.to_string_lossy()),
+                bu_quote::diagnostic(name),
                 bu_diag::file_error(&e)
             ))
         })?;
@@ -140,7 +150,7 @@ fn check(file: &OsStr, order: &Order, end: u8, quiet: bool) -> io::Result<u8> {
                     write!(
                         err,
                         "sort: {}:{}: disorder: ",
-                        file.to_string_lossy(),
+                        bu_diag::input_name(file),
                         i + 1
                     )?;
                     err.write_all(&line)?;
@@ -165,6 +175,33 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let mut source = None;
     for o in p.options {
         let s = o.value.and_then(OsStr::to_str).unwrap_or("");
+        let s = if matches!(o.name, "sort" | "check") && o.value.is_some() {
+            let (choices, help): (&[&str], _) = if o.name == "check" {
+                (
+                    &["quiet", "silent", "diagnose-first"],
+                    "  - ‘quiet’, ‘silent’\n  - ‘diagnose-first’",
+                )
+            } else {
+                (&["general-numeric","human-numeric","month","numeric","random","version"],"  - ‘general-numeric’\n  - ‘human-numeric’\n  - ‘month’\n  - ‘numeric’\n  - ‘random’\n  - ‘version’")
+            };
+            let mut found = choices.iter().filter(|word| word.starts_with(s));
+            match (found.next(), found.next()) {
+                (Some(word), None) => *word,
+                _ => {
+                    Diagnostics("sort").usage(
+                        format!(
+                            "invalid argument ‘{}’ for ‘--{}’\nValid arguments are:\n{help}",
+                            bu_diag::option_value(o.value.unwrap()),
+                            o.name
+                        ),
+                        1,
+                    );
+                    return Ok(1);
+                }
+            }
+        } else {
+            s
+        };
         let number = || {
             s.parse::<usize>()
                 .ok()
@@ -177,21 +214,36 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             "merge" => merge = true,
             "key" => order.keys.push(Key::parse(s)?),
             "field-separator" => {
-                order.sep = Some(match s.as_bytes() {
+                let sep = match o.value.unwrap().as_encoded_bytes() {
                     b"\\0" => 0,
                     [c] => *c,
                     _ => return Err(io::Error::other(format!("multi-character tab ‘{s}’"))),
-                })
+                };
+                if order.sep.replace(sep).is_some_and(|old| old != sep) {
+                    return Err(io::Error::other("incompatible tabs"));
+                }
             }
             "check" | "" => {
-                quiet = Some(match s {
+                let q = match s {
                     "" | "diagnose-first" => false,
                     "quiet" | "silent" => true,
-                    _ => return Err(io::Error::other("invalid argument for ‘--check’")),
-                })
+                    _ => unreachable!(),
+                };
+                if quiet.replace(q).is_some_and(|old| old != q) {
+                    return Err(io::Error::other("options '-cC' are incompatible"));
+                }
             }
-            "quiet-check" => quiet = Some(true),
-            "output" => output = o.value,
+            "quiet-check" => {
+                if quiet.replace(true) == Some(false) {
+                    return Err(io::Error::other("options '-cC' are incompatible"));
+                }
+            }
+            "output" => {
+                if output.is_some() && output != o.value {
+                    return Err(io::Error::other("multiple output files specified"));
+                }
+                output = o.value
+            }
             "files0-from" => list = o.value,
             "zero-terminated" => store.end = 0,
             "temporary-directory" => store.dirs.push(o.value.unwrap().into()),
@@ -205,7 +257,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                     return Err(io::Error::other("minimum --batch-size argument is ‘2’"));
                 }
             }
-            "compress-program" => store.compressor = Some(s.into()),
+            "compress-program" => store.compressor = o.value.map(OsString::from),
             "random-source" => source = o.value,
             "debug" => order.debug = true,
             "sort" => order.flags.set(match s {
@@ -233,10 +285,13 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             })?,
         }
     }
+    order.validate()?;
     if order.random() {
         order.seed.resize(16, 0);
         if let Some(path) = source {
-            File::open(path)?.read_exact(&mut order.seed)?
+            File::open(path)
+                .map_err(|e| failure("open", path, e))?
+                .read_exact(&mut order.seed)?
         } else if !matches!(
             libbreenix::crypto::rand::getrandom_bytes(&mut order.seed),
             Ok(16)
@@ -266,7 +321,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         files.push("-".into())
     }
     if let Some(q) = quiet {
-        if files.len() != 1 || merge || output.is_some() || order.debug {
+        if files.len() != 1 || output.is_some() || order.debug {
             return Err(io::Error::other("incompatible options with --check"));
         }
         return check(&files[0], &order, store.end, q);
@@ -275,7 +330,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         if output.is_some() {
             return Err(io::Error::other("options '-o --debug' are incompatible"));
         }
-        eprintln!("sort: text ordering performed using simple byte comparison");
+        order.explain();
     }
     let mut rows = Vec::new();
     let mut used = 0usize;
@@ -283,7 +338,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let many = files.len() > 1;
     for file in files {
         for line in input(&file)?.split(end) {
-            let line = line?;
+            let line = line.map_err(|e| failure("read", &file, e))?;
             used = used.saturating_add(line.capacity() + std::mem::size_of::<Vec<u8>>());
             rows.push(line);
             if used >= max {
@@ -310,7 +365,10 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         }
     };
     if let Some(path) = output {
-        bu_io::buffered(File::create(path)?, |w| send(w))?
+        bu_io::buffered(
+            File::create(path).map_err(|e| failure("open", path, e))?,
+            |w| send(w),
+        )?
     } else {
         bu_io::stdout(|w| send(w))?
     }

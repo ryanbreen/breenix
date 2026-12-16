@@ -23,6 +23,12 @@
         "-w4"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": [{"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "old-width", "argv": ["-s", "-5"], "source": "gnu"},
+    {"id": "cluster-width", "argv": ["-b5"], "source": "gnu"},
+    {"id": "raw-option-value", "argv": [{"hex": "2d77ffe9"}], "source": "gnu"}
   ]
 }

@@ -32,6 +32,13 @@
       ],
       "source": "gnu",
       "fixture": "safe"
-    }
+    },
+    {"id": "raw-argument", "argv": [{"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "binary-status", "argv": ["file"], "source": "gnu", "fixture": "binary-status"},
+    {"id": "quiet-missing", "argv": ["-q", "missing"], "source": "gnu"},
+    {"id": "wide-input", "argv": [], "source": "gnu"},
+    {"id": "pair-report", "argv": ["-n", "f", "out"], "source": "gnu", "fixture": "pair-report"}
   ]
 }

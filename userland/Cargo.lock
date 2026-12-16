@@ -55,6 +55,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -135,8 +136,10 @@ dependencies = [
 name = "bu-diag"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-io",
  "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
@@ -243,7 +246,6 @@ name = "cat"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
- "bu-io",
  "bu-opt",
  "bu-sys",
 ]
@@ -322,6 +324,7 @@ dependencies = [
  "bu-io",
  "bu-locale",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -637,8 +640,8 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-fmt",
- "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -682,6 +685,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -800,6 +804,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-regex",
  "bu-sys",
 ]
 
@@ -1006,6 +1011,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
  "libbreenix",
 ]
@@ -1086,6 +1092,7 @@ dependencies = [
 name = "tac"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-io",
  "bu-opt",
@@ -1100,10 +1107,9 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-fmt",
- "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -1152,6 +1158,7 @@ dependencies = [
 name = "tr"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-io",
  "bu-locale",
@@ -1239,6 +1246,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
@@ -1271,9 +1279,9 @@ name = "wc"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
- "bu-io",
  "bu-locale",
  "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 

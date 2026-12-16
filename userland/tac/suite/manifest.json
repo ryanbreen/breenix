@@ -65,6 +65,15 @@
       "id": "empty",
       "argv": ["-r", "-s", ""],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-s", {"hex": "ff"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "dot-invalid", "argv": ["-r", "-s", "."], "source": "gnu"},
+    {"id": "empty-regex", "argv": ["-r", "-s", ""], "source": "gnu"},
+    {"id": "class-bracket", "argv": ["-r", "-s", "[[:digit:]]+"], "source": "gnu"},
+    {"id": "reverse-range", "argv": ["-r", "-s", "[c-a]"], "source": "gnu"},
+    {"id": "literal-invalid", "argv": ["-r", "-s", {"hex": "ff"}], "source": "gnu"},
+    {"id": "latin-argument", "argv": ["-s", {"hex": "e9"}], "source": "gnu"}
   ]
 }

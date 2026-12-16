@@ -14,11 +14,27 @@ pub struct Spec {
     name: &'static str,
     short: Option<char>,
     arg: Arg,
+    short_only: bool,
 }
 
 impl Spec {
     pub const fn new(name: &'static str, short: Option<char>, arg: Arg) -> Self {
-        Self { name, short, arg }
+        Self {
+            name,
+            short,
+            arg,
+            short_only: false,
+        }
+    }
+
+    /// The dispatch name is private and cannot be abbreviated on the command line.
+    pub const fn short(name: &'static str, letter: char, arg: Arg) -> Self {
+        Self {
+            name,
+            short: Some(letter),
+            arg,
+            short_only: true,
+        }
     }
 }
 
@@ -39,12 +55,15 @@ fn long(table: &[Spec], word: &[u8]) -> Result<usize, String> {
     let word = word.diagnostic();
     if let Some(index) = table
         .iter()
-        .position(|s| s.name.is_ascii() && s.name.as_bytes() == prefix)
+        .position(|s| !s.short_only && s.name.is_ascii() && s.name.as_bytes() == prefix)
     {
         return Ok(index);
     }
     let mut matches = table.iter().enumerate().filter(|(_, s)| {
-        !prefix.is_empty() && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
+        !prefix.is_empty()
+            && !s.short_only
+            && s.name.is_ascii()
+            && s.name.as_bytes().starts_with(prefix)
     });
     let Some((index, first)) = matches.next() else {
         return Err(format!("unrecognized option '--{word}'"));

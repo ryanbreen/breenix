@@ -31,7 +31,7 @@ fn count(text: &str) -> io::Result<usize> {
 }
 
 impl Unit {
-    fn parse(head: &str, text: &str) -> io::Result<Self> {
+    fn parse(head: &str, text: &[u8]) -> io::Result<Self> {
         let (times, size) = head
             .split_once('/')
             .map_or((head, None), |(r, n)| (r, Some(n)));
@@ -45,15 +45,21 @@ impl Unit {
         let mut src = text;
         let mut literal = Vec::new();
         let mut final_only = false;
-        while let Some((prefix, tail)) = src.split_once('%') {
-            expand(&mut literal, prefix.as_bytes(), Mode::Format)?;
-            if let Some(rest) = tail.strip_prefix('%') {
+        while let Some(split) = src.iter().position(|&b| b == b'%') {
+            let prefix = &src[..split];
+            let tail = &src[split + 1..];
+            expand(&mut literal, prefix, Mode::Format)?;
+            if let Some(rest) = tail.strip_prefix(b"%") {
                 literal.push(b'%');
                 src = rest;
                 continue;
             }
-            let rest = tail.trim_start_matches(|c: char| c.is_ascii_digit() || "#- +.".contains(c));
-            let layout = &tail[..tail.len() - rest.len()];
+            let n = tail
+                .iter()
+                .take_while(|b| b.is_ascii_digit() || b"#- +.".contains(b))
+                .count();
+            let rest = &tail[n..];
+            let layout = std::str::from_utf8(&tail[..n]).map_err(|_| bad())?;
             let width = layout
                 .trim_start_matches(['#', '-', '+', ' '])
                 .split('.')
@@ -68,14 +74,14 @@ impl Unit {
                     .filter(|&n| n <= 1048576)
                     .ok_or_else(bad)?
             };
-            let len = if rest.starts_with("_a") || rest.starts_with("_A") {
+            let len = if rest.starts_with(b"_a") || rest.starts_with(b"_A") {
                 3
-            } else if rest.starts_with('_') {
+            } else if rest.starts_with(b"_") {
                 2
             } else {
                 1
             };
-            let code = rest.get(..len).ok_or_else(bad)?;
+            let code = std::str::from_utf8(rest.get(..len).ok_or_else(bad)?).map_err(|_| bad())?;
             src = &rest[len..];
             let bytes = match code {
                 "_ax" | "_ad" | "_ao" => 0,
@@ -102,7 +108,7 @@ impl Unit {
                 width,
             })
         }
-        expand(&mut literal, src.as_bytes(), Mode::Format)?;
+        expand(&mut literal, src, Mode::Format)?;
         if !literal.is_empty() {
             fields.push(Field {
                 literal,
@@ -126,13 +132,17 @@ impl Unit {
 }
 
 impl Format {
-    pub fn parse(mut text: &str) -> io::Result<Self> {
+    pub fn parse(text: impl AsRef<[u8]>) -> io::Result<Self> {
+        let mut text = text.as_ref();
         let mut units = Vec::new();
-        while !text.trim().is_empty() {
-            let (head, rest) = text.split_once('"').ok_or_else(bad)?;
+        while !text.trim_ascii().is_empty() {
+            let quote = text.iter().position(|&b| b == b'"').ok_or_else(bad)?;
+            let head = std::str::from_utf8(&text[..quote]).map_err(|_| bad())?;
+            let rest = &text[quote + 1..];
             let mut escaped = false;
             let end = rest
-                .bytes()
+                .iter()
+                .copied()
                 .position(|b| {
                     let done = b == b'"' && !escaped;
                     escaped = b == b'\\' && !escaped;
@@ -262,7 +272,7 @@ impl Field {
                         (((n << shift) as i64) >> shift).to_string()
                     }
                     "g" | "G" | "e" | "E" | "f" => match self.bytes {
-                        4 => f32::from_bits(n as u32).to_string(),
+                        4 => f64::from(f32::from_bits(n as u32)).to_string(),
                         8 => f64::from_bits(n).to_string(),
                         _ => return Err(bad()),
                     },

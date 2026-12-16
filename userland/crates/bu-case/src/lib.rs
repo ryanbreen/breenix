@@ -20,7 +20,7 @@ pub struct Suite {
 pub struct Case {
     pub id: String,
     pub source: String,
-    pub argv: Vec<String>,
+    pub argv: Vec<std::ffi::OsString>,
     pub fixture: Option<String>,
     pub env: BTreeMap<String, String>,
     pub timeout: Duration,
@@ -89,7 +89,20 @@ impl Case {
         let argv = fields
             .array("argv")?
             .into_iter()
-            .map(|value| as_string("argv entry", value))
+            .map(|value| {
+                use std::os::unix::ffi::OsStringExt;
+                if let Json::Object(_) = value {
+                    let mut arg = Fields::new(value)?;
+                    let bytes = fixture::decode_hex(&arg.required_string("hex")?)?;
+                    arg.finish()?;
+                    if bytes.contains(&0) {
+                        return Err(String::from("NUL in argv"));
+                    }
+                    Ok(std::ffi::OsString::from_vec(bytes))
+                } else {
+                    as_string("argv entry", value).map(Into::into)
+                }
+            })
             .collect::<Result<_, _>>()?;
         let fixture = fields.string("fixture")?;
         if let Some(name) = &fixture {

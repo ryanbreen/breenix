@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             "total" => {
                 total = o.value.unwrap().to_str().unwrap_or("");
                 if !matches!(total, "auto" | "always" | "only" | "never") {
-                    return diag.usage(format!("invalid argument ‘{total}’ for ‘--total’"), 1);
+                    return diag.usage(format!("invalid argument ‘{}’ for ‘--total’\nValid arguments are:\n  - ‘auto’\n  - ‘always’\n  - ‘only’\n  - ‘never’",bu_diag::option_value(o.value.unwrap())), 1);
                 }
             }
             _ => {}
@@ -86,7 +86,16 @@ fn main() -> ExitCode {
         };
         let data = match read {
             Ok(d) => d,
-            Err(e) => return diag.error(bu_diag::file_error(&e), 1),
+            Err(e) => {
+                return diag.error(
+                    format!(
+                        "cannot open {} for reading: {}",
+                        bu_quote::diagnostic(path),
+                        bu_diag::file_error(&e)
+                    ),
+                    1,
+                )
+            }
         };
         for field in data.split_inclusive(|&b| b == 0) {
             let field = field.strip_suffix(&[0]).unwrap_or(field);
@@ -110,19 +119,26 @@ fn main() -> ExitCode {
         let mut size = 0u128;
         let mut minimum = 1;
         for n in &names {
-            if n == "-" {
-                continue;
-            }
-            match fs::metadata(n) {
+            use std::os::fd::AsFd;
+            let metadata = if n == "-" {
+                io::stdin()
+                    .as_fd()
+                    .try_clone_to_owned()
+                    .and_then(|fd| fs::File::from(fd).metadata())
+            } else {
+                fs::metadata(n)
+            };
+            match metadata {
                 Ok(m) if m.is_file() => size += u128::from(m.len()),
-                _ => minimum = 7,
+                Ok(_) => minimum = 7,
+                Err(_) => (),
             }
         }
         minimum.max(size.to_string().len())
     };
     let mut sums = [0u128; 5];
     let mut failed = false;
-    let result = bu_io::stdout(|out| {
+    let result = bu_diag::stdout(|out| {
         let mut print = |counts: [u128; 5], label: Option<&OsStr>| -> io::Result<()> {
             let mut sep = "";
             for (i, value) in counts.iter().enumerate() {
@@ -141,7 +157,15 @@ fn main() -> ExitCode {
             let result = if name == "-" {
                 count(io::stdin().lock())
             } else {
-                fs::File::open(name).and_then(|f| count(io::BufReader::new(f)))
+                fs::File::open(name).and_then(|f| {
+                    if show == [false, false, false, true, false] {
+                        let m = f.metadata()?;
+                        if m.is_file() && m.len() != 0 {
+                            return Ok([0, 0, 0, m.len() as u128, 0]);
+                        }
+                    }
+                    count(io::BufReader::new(f))
+                })
             };
             match result {
                 Ok(values) => {
@@ -154,8 +178,11 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(e) => {
+                    if e.kind() == io::ErrorKind::IsADirectory && total != "only" {
+                        print([0; 5], Some(name))?;
+                    }
                     diag.error(
-                        format!("{}: {}", name.to_string_lossy(), bu_diag::file_error(&e)),
+                        format!("{}: {}", bu_diag::input_name(name), bu_diag::file_error(&e)),
                         1,
                     );
                     failed = true

@@ -60,6 +60,16 @@
       ],
       "source": "gnu",
       "fixture": "unsorted"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-t", {"hex": "ff"}, "-", "f"], "source": "gnu", "fixture": "raw-argument"},
+    {"id": "raw-name", "argv": [{"hex": "78ff2de9"}, "f"], "source": "gnu", "fixture": "raw-name"},
+    {"id": "raw-input", "argv": ["-", "f"], "source": "gnu", "fixture": "raw-input"},
+    {"id": "end-order", "argv": ["a", "b"], "source": "gnu", "fixture": "end-order"},
+    {"id": "list-words", "argv": ["-o", "1.1", "2.2", "-", "f"], "source": "gnu", "fixture": "list-words"},
+    {"id": "one-file", "argv": ["a"], "source": "gnu"},
+    {"id": "extra-file", "argv": ["a", "b", "c"], "source": "gnu"},
+    {"id": "conflict-field", "argv": ["-j1", "-2", "2", "x", "y"], "source": "gnu"},
+    {"id": "conflict-tab", "argv": ["-t ", "-t:", "x", "y"], "source": "gnu"},
+    {"id": "latin-argument", "argv": ["-t", {"hex": "e9"}, "-", "f"], "source": "gnu", "fixture": "latin-argument"}
   ]
 }

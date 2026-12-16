@@ -41,27 +41,26 @@ fn main() -> ExitCode {
 
     let mut serial = false;
     let mut term = b'\n';
-    let mut separators = vec![Some('\t')];
+    let mut separators = vec![Some(b'\t')];
     for opt in parsed.options {
         match opt.name {
             "serial" => serial = true,
             "zero-terminated" => term = 0,
             "delimiters" => {
                 separators.clear();
-                let s = opt.value.unwrap().to_string_lossy();
-                let mut chars = s.chars();
+                let mut chars = opt.value.unwrap().as_encoded_bytes().iter().copied();
                 while let Some(ch) = chars.next() {
-                    separators.push(if ch != '\\' {
+                    separators.push(if ch != b'\\' {
                         Some(ch)
                     } else {
                         match chars.next() {
-                            Some('0') => None,
-                            Some('t') => Some('\t'),
-                            Some('n') => Some('\n'),
-                            Some('b') => Some('\x08'),
-                            Some('r') => Some('\r'),
-                            Some('f') => Some('\x0c'),
-                            Some('v') => Some('\x0b'),
+                            Some(b'0') => None,
+                            Some(b't') => Some(b'\t'),
+                            Some(b'n') => Some(b'\n'),
+                            Some(b'b') => Some(b'\x08'),
+                            Some(b'r') => Some(b'\r'),
+                            Some(b'f') => Some(b'\x0c'),
+                            Some(b'v') => Some(b'\x0b'),
                             Some(c) => Some(c),
                             None => {
                                 return diag
@@ -97,7 +96,7 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 return diag.error(
-                    format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
+                    format!("{}: {}", bu_diag::input_name(file), bu_diag::file_error(&e)),
                     1,
                 )
             }
@@ -108,7 +107,7 @@ fn main() -> ExitCode {
         let mut row = Vec::new();
         let sep = |row: &mut Vec<u8>, i: usize| {
             if let Some(ch) = separators[i % separators.len()] {
-                row.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes())
+                row.push(ch)
             }
         };
         if serial {
