@@ -192,8 +192,13 @@ impl Options {
                 }
                 continue;
             }
-            let unix = word.starts_with(b"-");
             let flags = word.strip_prefix(b"-").unwrap_or(word);
+            // A standalone -au lacks the Unix user operand. Keep -u USER
+            // and -au USER as selectors when an operand follows.
+            let dashed_bsd = flags.starts_with(b"ax")
+                || flags == b"aux"
+                || (flags == b"au" && words.as_slice().first().is_none_or(|v| v.starts_with(b"-")));
+            let unix = word.starts_with(b"-") && !dashed_bsd;
             if flags.is_empty() {
                 return Err(Error::other("missing option"));
             }
