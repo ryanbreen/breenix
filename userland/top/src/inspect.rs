@@ -98,11 +98,27 @@ fn read_entry(
         if restricted || replay {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let out = Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .arg("-c")
             .arg(OsStr::from_bytes(&bytes))
-            .stdin(Stdio::null())
-            .output()?;
+            .stdin(Stdio::null());
+        // top(1) §6b: Ctrl-C ends the pipe, leaving its output in Inspect.
+        // A caught action resets on exec, whereas SIG_IGN would also
+        // disable Ctrl-C in the shell. Restore the terminal handler on error too.
+        #[cfg(target_os = "breenix")]
+        let out = {
+            use bu_sys::signals::{sigaction, Sigaction, SIGINT};
+            extern "C" fn interrupted(_: i32) {}
+            let mut saved = Sigaction::default();
+            sigaction(SIGINT, Some(&Sigaction::new(interrupted)), Some(&mut saved))
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            let result = command.output();
+            sigaction(SIGINT, Some(&saved), None).map_err(|e| io::Error::other(e.to_string()))?;
+            result?
+        };
+        #[cfg(not(target_os = "breenix"))]
+        let out = command.output()?;
         return Ok([out.stdout, out.stderr].concat());
     }
     if let Some(name) = bytes.strip_prefix(b"/proc/") {

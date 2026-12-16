@@ -13,5 +13,6 @@ bu-time = { path = "../crates/bu-time" }
 bu-screen = { path = "../crates/bu-screen" }
 bu-sys = { path = "../crates/bu-sys" }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
