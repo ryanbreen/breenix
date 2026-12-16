@@ -1,0 +1,210 @@
+mod execute;
+mod replace;
+mod script;
+mod streams;
+
+use bu_diag::Diagnostics;
+use bu_opt::{Arg, Spec};
+use std::{
+    env,
+    io::{self, Read, Write},
+    process::ExitCode,
+};
+use streams::{Input, Output, SideFiles};
+
+const HELP: &str = "Usage: sed [OPTION]... SCRIPT [FILE]...
+Apply editing commands to successive records. Read standard input for - or no FILE.
+  -n, --quiet, --silent      print only when requested by the script
+  -e, --expression=SCRIPT    append commands (omit the positional SCRIPT)
+  -f, --file=PATH            append commands read from PATH
+  -E, -r, --regexp-extended  use extended regular expressions
+  -i[SUFFIX], --in-place[=SUFFIX]  replace each file and optionally save a backup
+                             (* in SUFFIX expands to the file name)
+      --follow-symlinks      edit the target of a symbolic link
+  -s, --separate             restart numbering and ranges at each file
+  -z, --null-data            split at NUL instead of newline
+  -u, --unbuffered           minimize read-ahead and flush each output
+  -l, --line-length=N        wrap l output at N columns (0 disables)
+  -b, --binary               use native byte streams
+      --posix                restrict the script to standard commands
+      --sandbox              reject script file access and shell commands
+      --debug                show commands and pattern space while editing
+      --help                 display this summary
+      --version              display the program version
+";
+const OPTIONS: &[Spec] = &[
+    Spec::new("quiet", Some('n'), Arg::Flag),
+    Spec::new("silent", None, Arg::Flag),
+    Spec::new("expression", Some('e'), Arg::Required),
+    Spec::new("file", Some('f'), Arg::Required),
+    Spec::new("regexp-extended", Some('E'), Arg::Flag),
+    Spec::new("", Some('r'), Arg::Flag),
+    Spec::new("in-place", Some('i'), Arg::Optional),
+    Spec::new("follow-symlinks", None, Arg::Flag),
+    Spec::new("separate", Some('s'), Arg::Flag),
+    Spec::new("null-data", Some('z'), Arg::Flag),
+    Spec::new("unbuffered", Some('u'), Arg::Flag),
+    Spec::new("line-length", Some('l'), Arg::Required),
+    Spec::new("binary", Some('b'), Arg::Flag),
+    Spec::new("posix", None, Arg::Flag),
+    Spec::new("sandbox", None, Arg::Flag),
+    Spec::new("debug", None, Arg::Flag),
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("version", Some('V'), Arg::Flag),
+];
+#[derive(Default)]
+struct Config {
+    quiet: bool,
+    extended: bool,
+    edit: Option<String>,
+    follow: bool,
+    separate: bool,
+    sep: u8,
+    unbuffered: bool,
+    width: usize,
+    posix: bool,
+    sandbox: bool,
+    debug: bool,
+}
+fn process(config: &Config, program: &script::Program, files: &[String]) -> io::Result<u8> {
+    let mut side = SideFiles::prepare(program, config)?;
+    let mut status = 0;
+    bu_io::stdout(|stdout| {
+        if config.debug {
+            writeln!(stdout, "SED PROGRAM:")?;
+            for cmd in &program.code {
+                writeln!(stdout, "  {}", cmd.display)?
+            }
+        }
+        let mut out = Output::new(stdout, config);
+        let mut failed = false;
+        for (index, group) in files
+            .chunks(if config.separate { 1 } else { files.len() })
+            .enumerate()
+        {
+            let mut input = Input::new(group, config);
+            let mut quit = None;
+            if let Some(suffix) = &config.edit {
+                if input.last()? && input.failed {
+                    failed = true;
+                    continue;
+                }
+                let path = streams::target(&group[0], config.follow)?;
+                streams::edit(&path, suffix, index, |file| {
+                    quit = execute::run(
+                        config,
+                        program,
+                        &mut input,
+                        &mut Output::new(file, config),
+                        &mut side,
+                    )?;
+                    Ok(())
+                })?;
+            } else {
+                quit = execute::run(config, program, &mut input, &mut out, &mut side)?;
+            }
+            failed |= input.failed;
+            if let Some(code) = quit {
+                status = code;
+                break;
+            }
+        }
+        if failed {
+            status = 2
+        }
+        Ok(())
+    })?;
+    Ok(status)
+}
+
+fn main() -> ExitCode {
+    let diag = Diagnostics("sed");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 4);
+    }
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg.to_str().is_none()) {
+        return diag.error("invalid UTF-8 argument", 1);
+    }
+    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => return diag.usage(e, 1),
+    };
+    let mut config = Config {
+        sep: b'\n',
+        width: 70,
+        ..Default::default()
+    };
+    let mut scripts = Vec::new();
+    for option in parsed.options {
+        let value = option.value.unwrap_or_default().to_string_lossy();
+        match option.name {
+            "help" => return diag.help(HELP, 0),
+            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "quiet" | "silent" => config.quiet = true,
+            "expression" => scripts.push(value.into_owned()),
+            "file" => {
+                let mut script = String::new();
+                let path = if value == "/dev/stdin" { "-" } else { &value };
+                if let Err(e) =
+                    bu_io::input(path.as_ref()).and_then(|mut f| f.read_to_string(&mut script))
+                {
+                    return diag.error(
+                        format_args!("couldn't open file {value}: {}", bu_diag::file_error(&e)),
+                        4,
+                    );
+                }
+                scripts.push(script)
+            }
+            "regexp-extended" | "" => config.extended = true,
+            "in-place" => {
+                config.edit = Some(value.into_owned());
+                config.separate = true
+            }
+            "follow-symlinks" => config.follow = true,
+            "separate" => config.separate = true,
+            "null-data" => config.sep = 0,
+            "unbuffered" => config.unbuffered = true,
+            "line-length" => config.width = value.parse().unwrap_or(0),
+            "posix" => config.posix = true,
+            "sandbox" => config.sandbox = true,
+            "debug" => config.debug = true,
+            "binary" => {}
+            _ => unreachable!(),
+        }
+    }
+    let mut files: Vec<_> = parsed
+        .operands
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    if scripts.is_empty() {
+        if files.is_empty() {
+            return diag.usage("missing script", 1);
+        }
+        scripts.push(files.remove(0));
+    }
+    let source = scripts.join("\n");
+    config.quiet |= source.starts_with("#n");
+    let program = match script::compile(&source, &config) {
+        Ok(p) => p,
+        Err(e) => return diag.error(e, 1),
+    };
+    if files.is_empty() {
+        if config.edit.is_some() {
+            return diag.error("no input files", 4);
+        }
+        files.push("-".into());
+    }
+    match process(&config, &program, &files) {
+        Ok(code) => code.into(),
+        Err(e) => diag.error(
+            &e,
+            if e.kind() == io::ErrorKind::InvalidInput {
+                1
+            } else {
+                4
+            },
+        ),
+    }
+}

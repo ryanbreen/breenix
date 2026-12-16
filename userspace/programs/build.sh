@@ -622,7 +622,7 @@ USERLAND_BINS=(hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal 
 # until install-layout unlinks the public names from the shared inode.
 USERLAND_REPLACEMENTS=(od hexdump which basename dirname echo env printf sleep test
     cut paste comm expand unexpand fold nl tac rev
-    sort uniq tr shuf split
+    sed sort uniq tr shuf split
     mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath
     cp mv install dd chmod chown chgrp
     date df dir dircolors du ls stat touch tree vdir
