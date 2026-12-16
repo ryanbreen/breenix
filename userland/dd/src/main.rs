@@ -536,7 +536,12 @@ fn run(j: Job) -> Result<(), String> {
         File::from(io::stdout().as_fd().try_clone_to_owned().map_err(reason)?)
     };
     if j.seek != 0 {
-        file.seek(SeekFrom::Start(j.seek)).map_err(reason)?;
+        let offset = if j.output.is_some() {
+            SeekFrom::Start(j.seek)
+        } else {
+            SeekFrom::Current(i64::try_from(j.seek).map_err(|_| "seek offset too large")?)
+        };
+        file.seek(offset).map_err(reason)?;
         if j.output.is_some() && !j.notrunc && file.metadata().map_err(reason)?.is_file() {
             file.set_len(j.seek).map_err(reason)?
         }

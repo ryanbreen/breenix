@@ -29,6 +29,14 @@ class Files(unittest.TestCase):
                 self.command("chmod", *args, "f", umask=0o022)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_dd_redirected_seek(self):
+        path = self.root / "out"
+        with path.open("wb", buffering=0) as out:
+            out.write(b"HEADERHEADER")
+            subprocess.run([BIN / "dd", "bs=4", "seek=1", "status=none"],
+                           input=b"q\n", stdout=out, check=True, timeout=10)
+        self.assertEqual(path.read_bytes(), b"HEADERHEADER\0\0\0\0q\n")
+
     def test_ln_symbolic_alias(self):
         src = self.root / "conf"
         src.write_bytes(b"precious")
