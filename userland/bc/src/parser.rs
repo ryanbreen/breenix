@@ -107,6 +107,21 @@ impl Lexer {
             self.tokens.push(";".into());
             return false;
         }
+        // A completed header still needs a statement. An ordinary call
+        // ending in ')' must execute immediately, even on an interactive pipe.
+        if self.tokens.last().is_some_and(|s| s == ")") {
+            if let Some(i) = opening_paren(&self.tokens, self.tokens.len() - 1) {
+                let before = &self.tokens[..i];
+                if matches!(
+                    before.last().map(String::as_str),
+                    Some("if" | "while" | "for")
+                ) || matches!(before, [.., keyword, _] if keyword == "define")
+                    || matches!(before, [.., keyword, modifier, _] if keyword == "define" && modifier == "void")
+                {
+                    return false;
+                }
+            }
+        }
         self.depth = 0;
         true
     }
@@ -145,16 +160,19 @@ fn condition(words: &[String]) -> bool {
     start.is_some_and(|(_, is_for)| !seen && (!is_for || clause == 1))
 }
 fn in_for(words: &[String], index: usize) -> bool {
+    opening_paren(words, index).is_some_and(|i| i > 0 && words[i - 1] == "for")
+}
+fn opening_paren(words: &[String], index: usize) -> Option<usize> {
     let mut nested = 0;
     for i in (0..index).rev() {
         match words[i].as_str() {
             ")" => nested += 1,
-            "(" if nested == 0 => return i > 0 && words[i - 1] == "for",
+            "(" if nested == 0 => return Some(i),
             "(" => nested -= 1,
             _ => (),
         }
     }
-    false
+    None
 }
 pub fn extension(words: &[String], index: usize) -> Option<String> {
     let word = words[index].as_str();
