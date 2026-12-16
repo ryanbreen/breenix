@@ -888,6 +888,7 @@ version = "0.1.0"
 dependencies = [
  "bu-holds",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1051,6 +1052,7 @@ name = "pmap"
 version = "0.1.0"
 dependencies = [
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1107,6 +1109,7 @@ name = "pwdx"
 version = "0.1.0"
 dependencies = [
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]

@@ -295,6 +295,10 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
     Ok(status)
 }
 fn main() -> std::process::ExitCode {
+    if let Err(e) = bu_sys::default_sigpipe() {
+        eprintln!("pmap: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let args = args
         .iter()
