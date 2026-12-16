@@ -72,7 +72,7 @@ impl Mode {
         let nl: &[u8] = if self.dos { b"\r\n" } else { b"\n" };
         for byte in start.into_iter().map(Ok).chain(bytes) {
             let b = byte?;
-            if file && !self.force && matches!(b,0..=6|14..=26|28..=31) {
+            if file && !self.force && matches!(b, 0..=8 | 11 | 14..=31) {
                 return Ok(Some(Binary { byte: b, line }));
             }
             if b == b'\n' {

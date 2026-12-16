@@ -59,6 +59,16 @@ class Commands(unittest.TestCase):
         self.check_files("unix2dos", "safe", {"first.bin": b"\0\1B\r\nC\r\n",
                                               "photo.bin": b"\0\1B\r\nC\n"})
 
+    def test_binary_controls(self):
+        job = Path("job.pcl")
+        for program, ending in [("dos2unix", b"\r\n"), ("unix2dos", b"\n")]:
+            for control in (b"\a", b"\b", b"\v", b"\x1b"):
+                with self.subTest(program=program, control=control):
+                    original = b"Invoice" + ending + control + b"E"
+                    job.write_bytes(original)
+                    self.invoke(program + " job.pcl")
+                    self.assertEqual(job.read_bytes(), original)
+
     def test_bom(self):
         self.check_files("dos2unix", "bom", {"a": b"\xef\xbb\xbfa\n", "b": b"b\n"})
 
