@@ -77,6 +77,13 @@ pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<imp
     };
     let mut old = 0;
     sigprocmask(SIG_BLOCK, Some(&blocked), Some(&mut old)).map_err(os_error)?;
+    // An ignored disposition survives exec. Reset monitored signals while
+    // blocked so the supervisor can wait for them and COMMAND receives them.
+    for signal in 1..=64 {
+        if mask & (1 << (signal - 1)) != 0 {
+            sigaction(signal, Some(&Sigaction::default()), None).map_err(os_error)?;
+        }
+    }
     // SAFETY: only process, terminal and signal syscalls before exec.
     unsafe {
         cmd.pre_exec(move || {
