@@ -6,12 +6,52 @@ import select
 import subprocess as sp
 import sys
 import tempfile
+import time
 import unittest
 
 GREP = Path(sys.argv.pop(1)).resolve()
 
 
 class Grep(unittest.TestCase):
+    def timed_list(self, flags, pattern):
+        data = (b"ordinary text " * 4 + b"without a hit\n") * 5000
+        self.assertEqual(len(data), 350000)
+        (self.root / "patterns").write_text("".join(
+            pattern.format(i) + "\n" for i in range(500)))
+        start = time.monotonic()
+        self.check([flags, "-cf", "patterns"], data, b"0\n", 1)
+        elapsed = time.monotonic() - start
+        print(flags, f"{elapsed:.4f}s")
+        self.assertLess(elapsed, 0.100)  # Release binary, including launch.
+
+    def test_no_prefix(self):
+        self.timed_list("-E", "[XYZ]needle{:03}")
+
+    def test_pattern_list(self):
+        for flags, suffix in [("-G", ""), ("-F", ""), ("-Ei", "[0-9]+"),
+                              ("-Gw", ".*"), ("-Fx", "")]:
+            with self.subTest(flags=flags):
+                self.timed_list(flags, "needle{:03}" + suffix)
+
+    def test_partial_utf8_literal(self):
+        data = "plain\nit’s\ncafé\ncopy ©\n".encode()
+        self.check(["-n", b"\xe2\x80"], data, "2:it’s\n".encode())
+        self.check(["-nF", b"\xa9"], data, "3:café\n4:copy ©\n".encode())
+        self.check(["-Ebo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
+                   b"0:\xc3\n2:x\n")
+
+    def test_mixed_backref_budget(self):
+        data = b"aaa\n" + b"abcd " * 400000 + b"aaa\nbbb\n"
+        self.check(["-Ec", "-e", r"(\w)\1\1", "-e", "[0-9]+ms", "-e", "err.*"],
+                   data, b"3\n")
+
+    def test_union(self):
+        self.check(["-Ewo", "-e", "cat\ncat-d", "-e", "(a)\\1", "-e", "(b)\\1"],
+                   b"cat-dog aa bb ab\n", b"cat\naa\nbb\n")
+        self.check(["-Eo", "-e", "he\nshe", "-e", "she[rl]+", "-e", "[0-9]+"],
+                   b"usher 42\n", b"sher\n42\n")
+        self.check(["-aFibo", "-e", b"\xffK\nabc"], b"x\xff\xe2\x84\xaa\n", b"1:\xff\xe2\x84\xaa\n")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=".")
         self.addCleanup(tmp.cleanup)

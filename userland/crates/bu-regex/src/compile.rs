@@ -17,6 +17,8 @@ pub(crate) enum Assert {
     WordEnd,
     TextStart,
     TextEnd,
+    AfterNonWord,
+    BeforeNonWord,
 }
 
 #[derive(Clone, Copy)]
@@ -113,7 +115,7 @@ fn ere_braces_require_a_complete_interval() {
     }
 }
 
-fn targets(inst: &mut Inst, f: impl Fn(u32) -> u32) {
+pub(super) fn targets(inst: &mut Inst, f: impl Fn(u32) -> u32) {
     match inst {
         Inst::Split(a, b) => {
             *a = f(*a);

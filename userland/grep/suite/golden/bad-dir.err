@@ -1,2 +1,7 @@
-{prog}: unknown directories method
+{prog}: invalid argument ‘invalid’ for ‘--directories’
+Valid arguments are:
+  - ‘read’
+  - ‘recurse’
+  - ‘skip’
+Usage: grep [OPTION]... PATTERNS [FILE]...
 Try '{prog} --help' for more information.

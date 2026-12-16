@@ -1,3 +1,4 @@
+mod literals;
 mod options;
 mod output;
 mod search;
@@ -337,7 +338,24 @@ pub fn run(name: &str) -> ExitCode {
     }
     let o = match Options::parse(name, &options::arguments()) {
         Ok(o) => o,
-        Err(e) => return diag.error(e, TROUBLE),
+        Err(options::ParseError::Trouble(e)) => return diag.error(e, TROUBLE),
+        Err(options::ParseError::Directory(value)) => {
+            use std::os::unix::ffi::OsStrExt;
+            let mut err = io::stderr().lock();
+            let _ = write!(err, "grep: invalid argument ‘");
+            let _ = err.write_all(value.as_bytes());
+            let _ = writeln!(
+                err,
+                "’ for ‘--directories’
+Valid arguments are:
+  - ‘read’
+  - ‘recurse’
+  - ‘skip’
+Usage: grep [OPTION]... PATTERNS [FILE]...
+Try 'grep --help' for more information."
+            );
+            return ExitCode::FAILURE;
+        }
     };
     match o.mode {
         '?' => return diag.help(options::HELP, 0),
