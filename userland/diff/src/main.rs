@@ -41,6 +41,7 @@ const HELP: &str = "Usage: diff [OPTION]... FILES
 Compare two files or directory trees. A dash reads standard input.
   -u -U N -c -C N    unified or context output with N surrounding lines
   -e -n -y -W N      ed, RCS or parallel columns of total width N
+  -f, --forward-ed   list edits in input order with the command first
   --left-column --suppress-common-lines    reduce common rows
   -q -s -r -N        brief, report equality, recurse, assume empty files
   -x GLOB -X LIST -S NAME    filter or start directory comparisons
@@ -121,14 +122,24 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
                 Some(Format::Context(if v.is_empty() { 3 } else { num()? }))
             }
             "ed" => Some(Format::Ed),
+            "forward-ed" => Some(Format::ForwardEd),
             "side-by-side" => Some(Format::SideBySide(0)),
             "normal" => Some(Format::Normal),
             _ => None,
         };
         if let Some(f) = kind {
             let k = std::mem::discriminant(&f);
-            if style.replace(k).is_some_and(|s| s != k) {
-                return Err("conflicting output style options".into());
+            if style.replace(k).is_some_and(|s| s != k)
+                || matches!(f, Format::ForwardEd)
+                    && job.p.options.iter().any(|opt| {
+                        matches!(opt.name, "rcs" | "ifdef") || opt.name.ends_with("-format")
+                    })
+            {
+                return Err(concat!(
+                    "conflicting output style options\n",
+                    "diff: Try 'diff --help' for more information."
+                )
+                .into());
             }
             job.format = f;
         }
@@ -368,6 +379,7 @@ impl Job<'_> {
                     | "ignore-trailing-space"
             )
         });
+        let forward = matches!(self.format, Format::ForwardEd) && !brief;
         let common_output = !brief
             && (matches!(self.format, Format::SideBySide(_))
                 || self.has("ifdef")
@@ -404,6 +416,7 @@ impl Job<'_> {
             }
             // Only regular files can be read again if a long common prefix ends.
             if !common_output
+                && !forward
                 && x == y
                 && left != Path::new("-")
                 && right != Path::new("-")
@@ -427,7 +440,25 @@ impl Job<'_> {
             }
             y.clone_from(&x);
         }
-        if !common_output && x == y {
+        // Forward scripts compare complete lines, but report each missing newline.
+        let mut incomplete = false;
+        if forward {
+            for (path, data) in [(left, &mut x), (right, &mut y)] {
+                if !data.is_empty() && !data.ends_with(b"\n") {
+                    let mut stderr = io::stderr().lock();
+                    stderr.write_all(b"diff: ").map_err(err)?;
+                    stderr
+                        .write_all(path.as_os_str().as_encoded_bytes())
+                        .map_err(err)?;
+                    stderr
+                        .write_all(b": No newline at end of file\n\n")
+                        .map_err(err)?;
+                    data.push(b'\n');
+                    incomplete = true;
+                }
+            }
+        }
+        if !common_output && x == y && !incomplete {
             return report(out, false);
         }
         let ignored = |s: &[u8]| {
@@ -481,7 +512,7 @@ impl Job<'_> {
         if !different && self.has("report-identical-files") {
             emit(out, format!("Files {a} and {b} are identical\n"))?
         }
-        Ok(different.into())
+        Ok(if incomplete { 2 } else { different.into() })
     }
     fn tree(&mut self, a: &Path, b: &Path, root: bool, out: &mut impl Write) -> Result<u8> {
         let mut entries = BTreeMap::<OsString, [Option<OsString>; 2]>::new();
