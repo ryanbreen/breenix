@@ -1,10 +1,7 @@
 //! pmap(1) formats and exit statuses. Addresses and offsets are hexadecimal
 //! per proc_pid_maps(5). Memory figures use proc_pid_smaps(5) KiB units.
 use bu_proc::{Mapping, Proc};
-use std::{
-    collections::BTreeSet,
-    io::{self, Write},
-};
+use std::io::{self, Write};
 
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Mode {
@@ -62,9 +59,11 @@ impl Options {
         }
     }
     fn display(&self, p: &Proc, pid: u32, out: &mut dyn Write) -> io::Result<()> {
+        let mut columns = Vec::new();
         let mut maps = match self.mode {
             Mode::Basic | Mode::Device => p.maps(pid)?,
-            _ => p.smaps(pid)?,
+            Mode::Extended => p.smaps(pid)?,
+            _ => p.smaps_columns(pid, &mut columns)?,
         };
         maps.retain(|m| m.end > self.low && self.high.is_none_or(|h| m.start <= h));
         let cmd = p.cmdline(pid).unwrap_or_default().join(&b' ');
@@ -77,26 +76,8 @@ impl Options {
             out.write_all(&printable(&cmd))?
         }
         writeln!(out)?;
-        let detail = matches!(self.mode, Mode::Detail | Mode::All);
-        let mut columns = BTreeSet::new();
-        if detail {
-            for m in &maps {
-                for key in m.details.keys() {
-                    if self.mode == Mode::All
-                        || !matches!(
-                            key.as_slice(),
-                            b"VmFlags"
-                                | b"KernelPageSize"
-                                | b"MMUPageSize"
-                                | b"Locked"
-                                | b"Referenced"
-                                | b"Anonymous"
-                        )
-                    {
-                        columns.insert(key.as_slice());
-                    }
-                }
-            }
+        if matches!(self.mode, Mode::Detail | Mode::All) {
+            return self.detail(&maps, columns, out);
         }
         if !self.quiet {
             match self.mode {
@@ -108,20 +89,11 @@ impl Options {
                     out,
                     "Address           Kbytes Mode  Offset           Device    Mapping"
                 )?,
-                Mode::Detail | Mode::All => {
-                    write!(out, "         Address Perm   Offset Device Inode")?;
-                    for k in &columns {
-                        write!(out, " ")?;
-                        out.write_all(k)?
-                    }
-                    writeln!(out, " Mapping")?
-                }
                 _ => (),
             }
         }
         let (mut size, mut rss, mut dirty, mut writable, mut shared) =
             (0u128, 0u128, 0u128, 0u128, 0u128);
-        let mut totals = vec![0u128; columns.len()];
         for m in &maps {
             let kb = u128::from(m.end.saturating_sub(m.start)) / 1024;
             size += kb;
@@ -155,26 +127,7 @@ impl Options {
                     dirty += d;
                     write!(out, "{kb:7} {r:7} {d:7} {mode} ")?
                 }
-                Mode::Detail | Mode::All => {
-                    out.write_all(&m.permissions)?;
-                    write!(
-                        out,
-                        " {:08x} {major:02x}:{minor:02x} {:5} ",
-                        m.offset, m.inode
-                    )?;
-                    for (i, &key) in columns.iter().enumerate() {
-                        if let Some(value) = m.details.get(key) {
-                            let val = value.strip_suffix(b" kB").unwrap_or(value);
-                            out.write_all(val)?;
-                            if val.len() != value.len() {
-                                totals[i] += metric(m, key)
-                            }
-                        } else {
-                            write!(out, "-")?
-                        }
-                        write!(out, " ")?
-                    }
-                }
+                Mode::Detail | Mode::All => unreachable!(),
             }
             out.write_all(&printable(self.name(m)))?;
             writeln!(out)?;
@@ -190,22 +143,115 @@ impl Options {
                     writeln!(out, "---------------- ------- ------- -------")?;
                     writeln!(out, "total kB         {size:7} {rss:7} {dirty:7}")?
                 }
-                _ => {
-                    write!(out, "total kB")?;
-                    for (key, total) in columns.iter().zip(totals) {
-                        if maps
-                            .iter()
-                            .any(|m| m.details.get(*key).is_some_and(|v| v.ends_with(b" kB")))
-                            && !key.ends_with(b"PageSize")
-                        {
-                            write!(out, " ")?;
-                            out.write_all(key)?;
-                            write!(out, "={total}")?
-                        }
-                    }
-                    writeln!(out)?
-                }
+                _ => unreachable!(),
             }
+        }
+        Ok(())
+    }
+
+    fn detail(
+        &self,
+        maps: &[Mapping],
+        mut keys: Vec<Vec<u8>>,
+        out: &mut dyn Write,
+    ) -> io::Result<()> {
+        if self.mode == Mode::Detail {
+            keys.retain(|k| {
+                matches!(
+                    k.as_slice(),
+                    b"Size"
+                        | b"Rss"
+                        | b"Pss"
+                        | b"Pss_Dirty"
+                        | b"Referenced"
+                        | b"Anonymous"
+                        | b"KSM"
+                        | b"LazyFree"
+                        | b"Swap"
+                        | b"SwapPss"
+                        | b"Locked"
+                )
+            });
+        }
+        let mut header = vec!["Address", "Perm", "Offset", "Device", "Inode"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut totals = vec![String::new(); header.len()];
+        for key in &keys {
+            header.push(String::from_utf8_lossy(key).into_owned());
+            let sum = !key.ends_with(b"PageSize")
+                && maps
+                    .iter()
+                    .any(|m| m.details.get(key).is_some_and(|v| v.ends_with(b" kB")));
+            totals.push(if sum {
+                maps.iter()
+                    .map(|m| metric(m, key))
+                    .sum::<u128>()
+                    .to_string()
+            } else {
+                String::new()
+            });
+        }
+        let mut widths: Vec<_> = header
+            .iter()
+            .zip(&totals)
+            .map(|(h, t)| h.len().max(t.len()))
+            .collect();
+        let mut rows = Vec::new();
+        for m in maps {
+            let mut row = vec![
+                format!("{:016x}", m.start),
+                String::from_utf8_lossy(&m.permissions).into_owned(),
+                format!("{:08x}", m.offset),
+                format!("{:02x}:{:02x}", m.device.0, m.device.1),
+                m.inode.to_string(),
+            ];
+            for key in &keys {
+                let v = m
+                    .details
+                    .get(key)
+                    .map(Vec::as_slice)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(b"-");
+                row.push(String::from_utf8_lossy(v.strip_suffix(b" kB").unwrap_or(v)).into_owned());
+            }
+            for (w, v) in widths.iter_mut().zip(&row) {
+                *w = (*w).max(v.len());
+            }
+            rows.push(row);
+        }
+        let print = |out: &mut dyn Write, row: &[String]| -> io::Result<()> {
+            for (v, &w) in row.iter().zip(&widths) {
+                write!(out, "{v:>w$} ")?;
+            }
+            Ok(())
+        };
+        if !self.quiet {
+            print(out, &header)?;
+            writeln!(out, "Mapping")?;
+        }
+        for (m, row) in maps.iter().zip(rows) {
+            print(out, &row)?;
+            out.write_all(&printable(self.name(m)))?;
+            writeln!(out)?;
+        }
+        if !self.quiet {
+            let rule: Vec<_> = widths
+                .iter()
+                .zip(&totals)
+                .map(|(&w, t)| {
+                    if t.is_empty() {
+                        String::new()
+                    } else {
+                        "=".repeat(w)
+                    }
+                })
+                .collect();
+            print(out, &rule)?;
+            writeln!(out)?;
+            print(out, &totals)?;
+            writeln!(out, "KB")?;
         }
         Ok(())
     }
