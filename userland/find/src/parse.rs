@@ -485,8 +485,11 @@ fn emacs(pattern: &[u8]) -> Vec<u8> {
                 continue;
             }
         }
-        if bracket && c == b'[' && chars.clone().next() == Some(b':') {
-            out.push(b'\\');
+        if bracket && c == b'[' && matches!(chars.clone().next(), Some(b':' | b'.' | b'=')) {
+            // Inside a BRE set a backslash is itself a member. Spell the
+            // literal opening bracket as a single collating element.
+            out.extend_from_slice(b"[.[.]");
+            continue;
         }
         if c == b'[' {
             bracket = true
