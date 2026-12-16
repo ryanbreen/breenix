@@ -244,7 +244,6 @@ pub fn trace_exec_exit(pid: u32) {
 pub fn trace_cow_fault(pid: u16, page_idx: u16) {
     // Always increment the counter (single atomic add, ~3 cycles)
     COW_FAULT_TOTAL.increment();
-    crate::task::usage::fault(false);
 
     // Only record trace event if tracing is enabled
     if PROCESS_PROVIDER.is_enabled() && crate::tracing::is_enabled() {

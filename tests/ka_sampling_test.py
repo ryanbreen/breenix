@@ -52,6 +52,52 @@ fn main() {
 }
 """)
 
+    def test_arm_cow_faults(self):
+        arm = (ROOT / "arch_impl/aarch64/exception.rs").read_text()
+        handler = function(arm, "fn handle_cow_fault_arm64(")
+        tables = (ROOT / "memory/process_memory.rs").read_text()
+        provider = (ROOT / "tracing/providers/process.rs").read_text()
+        trace = function(provider, "pub fn trace_cow_fault(")
+        decision = handler[handler.index("if resolved {"):handler.index("\n    });", handler.index("if resolved {"))]
+        entry, confirmed = [next(line for line in source.splitlines() if "::trace_cow_fault(" in line)
+                            for source in (handler, tables)]
+        run_probe("""
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+static MINOR: AtomicU64 = AtomicU64::new(0);
+mod task { pub mod usage {
+    pub fn fault(major: bool) {
+        assert!(!major);
+        crate::MINOR.fetch_add(1, crate::Relaxed);
+    }
+} }
+mod tracing {
+    pub fn is_enabled() -> bool { false }
+    pub fn record_event_2(_: (), _: u16, _: u16) {}
+    pub mod providers { pub mod process {
+        struct Counter;
+        impl Counter {
+            fn increment(&self) {}
+            fn is_enabled(&self) -> bool { false }
+        }
+        const COW_FAULT_TOTAL: Counter = Counter;
+        const PROCESS_PROVIDER: Counter = Counter;
+        const COW_FAULT: () = ();
+""" + trace + """
+    } }
+}
+enum Lookup { Resolved, Unhandled }
+fn permission_fault(far: u64, resolved: bool) -> Lookup {
+    let pid = 17u64;
+""" + entry + "\nif resolved {\n" + confirmed + "\n}\n" + decision + """
+}
+fn main() {
+    for page in 0..64 { permission_fault(page << 12, true); }
+    assert_eq!(MINOR.load(Relaxed), 64);
+    permission_fault(0, false);
+    assert_eq!(MINOR.load(Relaxed), 64);
+}
+""")
+
 
 if __name__ == "__main__":
     unittest.main()
