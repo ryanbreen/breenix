@@ -1,0 +1,17 @@
+Usage: top [-AbcHhiOSsV1] [-d seconds] [-n frames] [-w[columns]]
+           [-E kmgtpe] [-e kmgtp] [-o [+|-]field] [-p PID,... | -u user | -U user]
+  -A   use built-in defaults alone     -b   print snapshots
+  -c   show arguments                  -H   list threads
+  -i   hide idle tasks                 -1   split CPU totals by core
+  -E   set summary memory units        -e   set task memory units
+  -O   list fields                     -o   sort by field
+  -S   include reaped child time       -s   block signal, nice and delay changes
+  -u   match effective user            -U   match any user ID (! excludes)
+  -V   print version                   -h   show help
+Keys: P CPU, M memory, N PID, T time, R reverse, < > change sort, q quit
+  1 c H i S E e toggle corresponding options, I divide CPU by core count
+  l t m change summaries, n limit tasks, = reset filters, u U filter
+  k signal, r nice, d/s delay, space refresh, h help
+  f fields, x sort highlight, J/j alignment, 0 hide zeros, y/b/z row styles
+  V tree, v fold, o/O filters, L locate, & next, arrows scroll, C position
+Nice values are recorded without changing scheduling weights.

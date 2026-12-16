@@ -1,0 +1,5 @@
+# Preserve measured padding and the terminal's final carriage return.
+batch.out binary
+geometry.out binary
+keys.out binary
+once.out binary

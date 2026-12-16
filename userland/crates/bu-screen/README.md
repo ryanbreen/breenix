@@ -5,6 +5,8 @@ Use one terminal owner per process. Open `Terminal::open()?` before
 Both guards restore state on return, including error returns. Avoid
 `process::exit` while they are live.
 
+* `Terminal::window()` reports physical rows and columns with the same
+  fallback geometry, ignoring environment overrides.
 * `Terminal::size()` returns (rows, columns) from the output window.
   Positive LINES and COLUMNS override the corresponding dimension.
   Missing dimensions default to the btest geometry of 24 by 80.
@@ -21,6 +23,10 @@ Both guards restore state on return, including error returns. Avoid
 * `Screen::new(writer, color)` selects the xterm alternate screen. Color
   enables palette setup and a frame reset. `bell()` requests BEL on the
   next draw.
+* `Screen::primary(writer, color)` draws on the normal screen. On suspend
+  and drop it advances below the last displayed row, scrolling if needed.
+  Resume repaints on the same screen. `top` uses this mode so the final
+  frame stays visible. `watch` uses `new` to restore the prior contents.
 * `draw(rows, columns, &lines, prompt)` takes positive dimensions and
   pre-clipped byte rows without newlines. Sanitize untrusted controls
   first. SGR styling must be self-contained within a row. The first draw

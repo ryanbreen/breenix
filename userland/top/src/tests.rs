@@ -234,3 +234,178 @@ fn sort_by_proc_fields_and_distinguish_unavailable_data() {
     );
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+#[test]
+fn wave_options_and_keys() {
+    let p = fixture("wave");
+    let mut o = options(&[b"-bc1Si".as_slice(), b"-Eg", b"-em", b"-U12", b"-w120"]);
+    let mut h = History::start(&p, &o, |_| {
+        sample(&p, 1, 1);
+        Ok(())
+    })
+    .unwrap();
+    let mut f = h.read(&p, &o).unwrap();
+    let lines = f.lines(&o, 120);
+    assert_eq!(lines.len(), 9);
+    assert!(lines[4].starts_with(b"GiB Mem"));
+    assert!(lines[8].windows(4).any(|s| s == b"1.0m") && lines[8].contains(&255));
+    for key in b"ic1NR" {
+        o.key(*key);
+    }
+    assert!(f.lines(&o, 120)[7].ends_with(b"worker 7"));
+    for user in [b"-u12".as_slice(), b"-U!12", b"-u!34"] {
+        let o = options(&[user]);
+        assert_eq!(
+            History::default()
+                .read(&p, &o)
+                .unwrap()
+                .lines(&o, 120)
+                .len(),
+            7
+        );
+    }
+    let mut secure = options(&[b"-s".as_slice()]);
+    for key in b"krds" {
+        secure.key(*key);
+        assert!(secure.prompt().is_none());
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn reference_diagnostics() {
+    for (id, args) in [
+        ("short", &[b"-Z".as_slice()][..]),
+        ("long", &[b"--foo".as_slice()][..]),
+        ("operand", &[b"-b".as_slice(), b"x"][..]),
+        ("missing", &[b"-b".as_slice(), b"-n"][..]),
+        ("negative", &[b"-d".as_slice(), b"-1"][..]),
+        ("empty", &[b"-p".as_slice(), b""][..]),
+        ("lower", &[b"-opid".as_slice()][..]),
+        ("secure", &[b"-bsd0".as_slice()][..]),
+        ("conflict", &[b"-p1".as_slice(), b"-u0"][..]),
+    ] {
+        let e = parse(args).err().unwrap();
+        assert_eq!(
+            [b"{prog}: ".as_slice(), &e, b"\n"].concat(),
+            fs::read(format!("suite/golden/{id}.err")).unwrap(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn interactive_task_navigation() {
+    let p = fixture("keys");
+    fs::write(
+        p.process(9).join("stat"),
+        "9 (child) S 7 1 1 0 0 0 0 0 0 0 20 0 150 0 20 0 1 0 1 1048576 100\n",
+    )
+    .unwrap();
+    let mut o = options(&[b"-o%CUU", b"-S"]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    assert!(f.interactive_lines(&mut o, 120)[7]
+        .windows(7)
+        .any(|s| s == b"0:01.70"));
+    o.key(b'V');
+    let lines = f.interactive_lines(&mut o, 120);
+    assert!(lines[7].ends_with(b"worker 7") && lines[8].ends_with(b"  `- child"));
+    o.key(b'V');
+    for b in b"Lworker\n" {
+        o.key(*b);
+    }
+    assert_eq!(f.interactive_lines(&mut o, 120).len(), 8);
+    assert_eq!(f.first(), Some(7));
+    for b in b"\x1b[HoPID=9\n" {
+        o.key(*b);
+    }
+    assert_eq!(f.interactive_lines(&mut o, 120).len(), 8);
+    assert_eq!(f.first(), Some(9));
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn field_selection_and_width() {
+    let p = fixture("columns");
+    let mut o = options(&[]);
+    let mut frame = History::default().read(&p, &o).unwrap();
+    assert!(frame.lines(&o, 60)[6].ends_with(b"%CPU"));
+    // top(1) section 3b: space and d both toggle the selected field.
+    for b in b"f dq" {
+        o.key(*b);
+    }
+    assert!(frame.lines(&o, 150)[6].starts_with(b"    PID USER"));
+    for b in b"fdq" {
+        o.key(*b);
+    }
+    let lines = frame.lines(&o, 150);
+    assert!(lines[6].starts_with(b"USER"));
+    assert!(lines[7].starts_with(b"34"));
+    assert_eq!(options(&[b"-w120"]).dimensions(30, 90), (30, 90));
+    assert_eq!(options(&[b"-b"]).dimensions(30, 150).1, 150);
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn changed_selection_restarts_sampling() {
+    let p = fixture("selection");
+    for (args, keys) in [
+        (b"-p7".as_slice(), b"=".as_slice()),
+        (b"-u12", b"u34\n"),
+        (b"-b", b"H"),
+    ] {
+        let mut o = options(&[args]);
+        sample(&p, 0, 1);
+        let mut h = History::default();
+        h.read(&p, &o).unwrap();
+        let action = keys.iter().find_map(|&key| o.key(key));
+        assert_eq!(action, Some(Action::Resample));
+        h.resample(&p, &o, |_| {
+            sample(&p, 1, 1);
+            Ok(())
+        })
+        .unwrap();
+        let lines = h.read(&p, &o).unwrap().lines(&o, 120);
+        assert_eq!(lines[7][49..54].trim_ascii(), b"40.0");
+        assert_eq!(lines[8][49..54].trim_ascii(), b"0.0");
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn ordered_filters_compare_displayed_numbers() {
+    for (query, field, expected) in [
+        ("PID>9", "10", true),
+        ("RES>5000", "13356", true),
+        ("VIRT<9000", "63084", false),
+        ("%CPU>3.0", "100.0", true),
+        ("!NI<-2", "-10", false),
+        ("RES>9000", "12.0m", true),
+        ("TIME+>9:00.00", "10:00.00", true),
+        ("PID=1", "10", true),
+    ] {
+        for exact in [false, true] {
+            let p = Predicate::parse(query.as_bytes(), exact).unwrap();
+            assert_eq!(p.accepts(field.as_bytes()), expected, "{query}");
+        }
+    }
+}
+
+#[test]
+fn missed_locate_keeps_view() {
+    let p = fixture("miss");
+    let mut o = options(&[b"-oPID"]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    for keys in [b"Lmissing\n".as_slice(), b"Lworker 7\n&"] {
+        for &key in &keys[..keys.len() - 1] {
+            o.key(key);
+        }
+        let before = f.interactive_lines(&mut o, 120);
+        o.key(*keys.last().unwrap());
+        let after = f.interactive_lines(&mut o, 120);
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[7..], before[7..]);
+        assert!(after[5].ends_with(b"not found"));
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}

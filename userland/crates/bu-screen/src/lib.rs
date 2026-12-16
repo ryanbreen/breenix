@@ -16,23 +16,40 @@ pub struct Screen<W: Write> {
     previous: Vec<Vec<u8>>,
     color: bool,
     ring: bool,
+    alternate: bool,
 }
 impl<W: Write> Screen<W> {
     pub fn new(mut out: W, color: bool) -> io::Result<Self> {
         out.write_all(ENTER)?;
-        Ok(Self {
+        let mut screen = Self::primary(out, color);
+        screen.alternate = true;
+        Ok(screen)
+    }
+    /// Draw on the primary terminal and retain the frame on exit.
+    pub fn primary(out: W, color: bool) -> Self {
+        Self {
+            alternate: false,
             out,
             size: (0, 0),
             previous: Vec::new(),
             color,
             ring: false,
-        })
+        }
     }
     /// A resize can discard terminal cells even if the size changes back.
     pub fn invalidate(&mut self) {
         self.size = (0, 0);
     }
     fn leave(&mut self) -> io::Result<()> {
+        if !self.alternate {
+            // LINES may have restricted scrolling to part of the terminal.
+            // Reset margins before positioning the cursor since DECSTBM homes it.
+            self.out.write_all(b"\x1b[r")?;
+            if !self.previous.is_empty() {
+                write!(self.out, "\x1b[{};1H\r\n", self.previous.len())?;
+            }
+            return self.out.flush();
+        }
         write!(self.out, "\x1b[{};1H", self.size.0.max(1))?;
         self.out.write_all(LEAVE)?;
         self.out.flush()
@@ -40,7 +57,9 @@ impl<W: Write> Screen<W> {
     pub fn suspend(&mut self, terminal: &Terminal, prompt: bool) -> io::Result<()> {
         self.leave()?;
         terminal.suspend()?;
-        self.out.write_all(ENTER)?;
+        if self.alternate {
+            self.out.write_all(ENTER)?;
+        }
         let (rows, cols) = self.size;
         self.invalidate();
         if rows > 0 {
@@ -158,6 +177,17 @@ impl<W: Write> Drop for Screen<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retain_last_frame() {
+        let mut out = Vec::new();
+        {
+            let mut screen = Screen::primary(&mut out, false);
+            screen.draw(10, 80, &[b"frame".to_vec()], false).unwrap();
+        }
+        assert!(!out.windows(4).any(|s| s == b"1049"));
+        assert!(out.ends_with(b"\x1b[r\x1b[1;1H\r\n"));
+        assert!(out.ends_with(b"\x1b[1;1H\r\n"));
+    }
     #[test]
     fn edit_and_delete_skip_unchanged_rows() {
         let mut out = Vec::new();
