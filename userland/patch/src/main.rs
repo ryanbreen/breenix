@@ -353,7 +353,14 @@ fn publish(path: &Path, bytes: &[u8], original: Option<&Path>) -> io::Result<()>
     let result = (|| {
         f.write_all(bytes)?;
         if let Some(old) = original.or_else(|| path.is_file().then_some(path)) {
-            f.set_permissions(fs::metadata(old)?.permissions())?
+            use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+            let src = fs::metadata(old)?;
+            let staged = f.metadata()?;
+            if (src.uid(), src.gid()) != (staged.uid(), staged.gid()) {
+                fchown(&f, Some(src.uid()), Some(src.gid()))?;
+            }
+            // Never reinstate set-id bits on edited contents.
+            f.set_permissions(fs::Permissions::from_mode(src.mode() & 0o777))?
         }
         drop(f);
         fs::rename(&tmp, path)
