@@ -23,6 +23,38 @@ pub fn ignore_hangup() -> io::Result<()> {
     )
     .map_err(os_error)
 }
+
+/// Keep the reader alive until its pager has restored the terminal.
+/// Catch before spawn to cover even a pager that runs before spawn returns.
+/// POSIX exec resets caught signals and preserves inherited ignores.
+pub fn with_pager_signals(run: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    extern "C" fn catch(_: i32) {}
+
+    fn protect(sig: i32, run: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        // SAFETY: catch is a static C signal handler and does no work.
+        let old = unsafe { super::signal(sig, catch as *const () as usize) };
+        if old == super::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+        let restore = || {
+            // SAFETY: restore this signal's previous disposition.
+            if unsafe { super::signal(sig, old) } == super::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        if old == SIG_IGN as usize {
+            restore()?;
+            return run();
+        }
+        let result = run();
+        restore()?;
+        result
+    }
+
+    protect(SIGINT, || protect(SIGQUIT, run))
+}
+
 pub fn group_leader() -> io::Result<bool> {
     Ok(libbreenix::process::getpgrp().map_err(os_error)?.raw() == u64::from(std::process::id()))
 }

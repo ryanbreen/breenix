@@ -1,9 +1,13 @@
 """Host integration of the image builder, NAME catalog and reader."""
+import fcntl
 import os
 from pathlib import Path
+import pty
+import select
 import subprocess
 import sys
 import tempfile
+import termios
 import unittest
 
 HERE = Path(__file__).resolve().parents[1]
@@ -19,6 +23,51 @@ class Image(unittest.TestCase):
 
     def read(self, *args):
         return subprocess.check_output([MAN, *args], env=self.env)
+
+    def test_interrupt_at_pager(self):
+        def foreground():
+            os.setsid()
+            fcntl.ioctl(1, termios.TIOCSCTTY, 0)
+
+        (self.root / "man1").mkdir()
+        (self.root / "man1/test.1").write_bytes(b".SH NAME\ntest\n")
+        # Wait for a key on the terminal, independently of the page pipe.
+        self.env["MANPAGER"] = """sh -ec 'trap "" INT QUIT
+            saved=$(stty -g </dev/tty)
+            stty -icanon -echo min 1 </dev/tty
+            printf R
+            dd bs=1 count=1 </dev/tty >/dev/null 2>/dev/null
+            stty "$saved" </dev/tty'"""
+        # The session leader must compare the settings before the PTY closes.
+        caller = """trap : INT QUIT
+            saved=$(stty -g) || exit 1
+            "$1" test || exit $?
+            printf D
+            read -r line && test "$line" = ok || exit 1
+            current=$(stty -g) || exit 1
+            test "$current" = "$saved" || exit 2"""
+        master, slave = pty.openpty()
+        shell = subprocess.Popen(["sh", "-c", caller, "sh", MAN], stdin=slave,
+                                 stdout=slave, env=self.env, preexec_fn=foreground)
+        self.addCleanup(shell.wait, timeout=5)
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+
+        def expect(data):
+            for byte in data:
+                self.assertTrue(select.select([master], [], [], 5)[0])
+                self.assertEqual(os.read(master, 1), bytes([byte]))
+
+        expect(b"R")
+        flags = termios.ICANON | termios.ECHO
+        self.assertEqual(termios.tcgetattr(slave)[3] & flags, 0)
+        os.write(master, b"\x03q")
+        expect(b"D")
+        self.assertEqual(termios.tcgetattr(slave)[3] & flags, flags)
+        # Let the shell consume a line and clear pending input (PENDIN).
+        os.write(master, b"ok\r")
+        expect(b"ok\r\n")
+        self.assertEqual(shell.wait(timeout=5), 0)
 
     def test_image(self):
         subprocess.run([sys.executable, HERE / "install.py", self.root], check=True)

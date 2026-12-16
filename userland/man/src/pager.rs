@@ -51,9 +51,13 @@ pub fn display(data: &[u8]) -> io::Result<()> {
         .iter()
         .filter_map(env::var_os)
         .find(|s| !s.is_empty());
-    let mut cmd = command(pager.as_deref().unwrap_or(OsStr::new("less")))?;
+    let cmd = command(pager.as_deref().unwrap_or(OsStr::new("less")))?;
+    bu_sys::launch::with_pager_signals(|| run(cmd, pager.is_none(), data))
+}
+
+fn run(mut cmd: Command, default_pager: bool, data: &[u8]) -> io::Result<()> {
     let mut child = match cmd.stdin(Stdio::piped()).spawn() {
-        Err(e) if pager.is_none() && e.kind() == io::ErrorKind::NotFound => {
+        Err(e) if default_pager && e.kind() == io::ErrorKind::NotFound => {
             return io::stdout().write_all(data)
         }
         result => result?,
