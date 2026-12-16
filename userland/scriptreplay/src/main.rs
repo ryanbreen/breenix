@@ -86,7 +86,7 @@ impl Playback {
         self.tty = None;
         bu_sys::process::kill(std::process::id() as i32, sig)?;
         // Continue after SIGCONT or an ignored signal.
-        self.tty = Some(Terminal::open_in(InputMode::Cbreak)?);
+        self.tty = Some(Terminal::open_input(InputMode::Cbreak)?);
         Ok(())
     }
 
@@ -348,7 +348,7 @@ fn run() -> Result<(), OsString> {
         )
     };
     let tty = if !summary && io::stdin().is_terminal() {
-        Some(Terminal::open_in(InputMode::Cbreak).map_err(|e| OsString::from(e.to_string()))?)
+        Some(Terminal::open_input(InputMode::Cbreak).map_err(|e| OsString::from(e.to_string()))?)
     } else {
         None
     };

@@ -7,15 +7,15 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-fn replay_key(key: u8) -> Output {
-    let dir = std::env::temp_dir().join(format!("key-{key}-{}", std::process::id()));
+fn replay_key(term: &str, key: &[u8]) -> Output {
+    let dir = std::env::temp_dir().join(format!("key-{}-{}", key[0], std::process::id()));
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("times"), b"0.000000 1\n1.000000 1\n").unwrap();
     fs::write(dir.join("log"), b"head\nAB").unwrap();
     let (mut master, slave) = bu_sys::process::terminal_pair().unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_scriptreplay"));
     cmd.current_dir(&dir)
-        .env("TERM", "xterm")
+        .env("TERM", term)
         .args(["times", "log"])
         .stdin(slave)
         .stdout(Stdio::piped())
@@ -30,7 +30,7 @@ fn replay_key(key: u8) -> Output {
         .read_exact(&mut first)
         .unwrap();
     assert_eq!(&first, b"A");
-    master.write_all(&[key]).unwrap();
+    master.write_all(key).unwrap();
     let result = child.wait_with_output().unwrap();
     fs::remove_dir_all(dir).unwrap();
     result
@@ -38,7 +38,7 @@ fn replay_key(key: u8) -> Output {
 
 #[test]
 fn interrupt_ends_replay_by_signal() {
-    let result = replay_key(3);
+    let result = replay_key("xterm", &[3]);
     assert_eq!(
         result.status.signal(),
         Some(bu_sys::signals::SIGINT),
@@ -49,7 +49,15 @@ fn interrupt_ends_replay_by_signal() {
 
 #[test]
 fn suspend_in_an_orphaned_group_resumes_replay() {
-    let result = replay_key(26);
+    let result = replay_key("xterm", &[26]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"B\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn replay_on_dumb_terminal_needs_no_cursor_addressing() {
+    let result = replay_key("dumb", b"\x1b[C");
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, b"B\n");
     assert!(result.stderr.is_empty());
