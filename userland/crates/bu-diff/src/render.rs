@@ -7,6 +7,7 @@ pub enum Format {
     Unified(usize),
     Context(usize),
     Ed,
+    ForwardEd,
     SideBySide(usize),
 }
 /// An ed script cannot represent an incomplete line.
@@ -107,6 +108,23 @@ impl Diff<'_> {
         match format {
             Format::SideBySide(width) => self.side(&mut out, width, false, false),
             Format::Ed => self.ed(&mut out.buf)?,
+            Format::ForwardEd => {
+                for c in self.changes.iter().filter(|c| !c.ignored) {
+                    let first = c.old.start + usize::from(!c.old.is_empty());
+                    write!(out.buf, "{}{first}", operation(c)).unwrap();
+                    if c.old.len() > 1 {
+                        write!(out.buf, " {}", c.old.end).unwrap();
+                    }
+                    out.buf.push(b'\n');
+                    if !c.new.is_empty() {
+                        // Forward scripts leave even a single dot verbatim.
+                        for line in &self.b[c.new.clone()] {
+                            out.buf.extend_from_slice(line);
+                        }
+                        out.buf.extend(b".\n");
+                    }
+                }
+            }
             Format::Normal => {
                 for c in self.changes.iter().filter(|c| !c.ignored) {
                     let cmd = operation(c);
