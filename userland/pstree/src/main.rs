@@ -187,10 +187,22 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
                 .map_err(|_| io::Error::other("invalid PID"))?]
         }
         Some(name) => {
-            let ids: Vec<_> = users
-                .iter()
-                .filter_map(|(&pid, u)| (username(u) == name).then_some(pid))
+            // A matching ancestor already prints its whole subtree, including
+            // descendants reached through processes owned by another user.
+            let mut ids = Vec::new();
+            let mut stack: Vec<_> = nodes
+                .values()
+                .filter(|s| !nodes.contains_key(&s.ppid))
+                .map(|s| s.pid)
                 .collect();
+            while let Some(pid) = stack.pop() {
+                if users.get(&pid).is_some_and(|u| username(u) == name) {
+                    ids.push(pid);
+                } else if let Some(kids) = children.get(&pid) {
+                    stack.extend(kids);
+                }
+            }
+            ids.sort_unstable();
             if ids.is_empty() {
                 return Err(io::Error::other("no matching processes"));
             }
