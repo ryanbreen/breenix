@@ -15,6 +15,7 @@ use std::{
 };
 
 fn execute(
+    terminal: &Terminal,
     words: &[&OsStr],
     shell: &OsStr,
     direct: bool,
@@ -44,16 +45,30 @@ fn execute(
     // tail. Closing the pipe early would change the command's exit status.
     let limit = (rows * cols * 32).max(65536);
     let mut chunk = [0; 8192];
+    let mut eof = false;
     loop {
+        if terminal.stopping() {
+            let _ = child.kill();
+            child.wait()?;
+            return Ok((data, false));
+        }
+        if eof {
+            if let Some(status) = child.try_wait()? {
+                return Ok((data, !status.success()));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        if !terminal.readable(&reader)? {
+            continue;
+        }
         match reader.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => eof = true,
             Ok(n) => data.extend_from_slice(&chunk[..n.min(limit - data.len())]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
     }
-    let status = child.wait()?;
-    Ok((data, !status.success()))
 }
 
 fn title(command: &OsStr, interval: Duration, cols: usize) -> Vec<u8> {
@@ -128,7 +143,10 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
     loop {
         let (rows, cols) = terminal.size();
         let start = Instant::now();
-        let (data, failed) = execute(words, &shell, opts.exec, (rows, cols))?;
+        let (data, failed) = execute(&terminal, words, &shell, opts.exec, (rows, cols))?;
+        if terminal.stopping() {
+            return Ok(0);
+        }
         let deadline = if opts.precise { start } else { Instant::now() } + opts.interval;
         let header = if opts.no_title { 0 } else { 2.min(rows) };
         let (mut lines, changed) = display.update(&data, rows - header, cols, &opts);

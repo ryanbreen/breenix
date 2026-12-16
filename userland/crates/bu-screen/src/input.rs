@@ -79,6 +79,19 @@ impl Terminal {
             dimension("COLUMNS", w.ws_col, 80),
         )
     }
+    pub fn stopping(&self) -> bool {
+        STOP.load(Ordering::Relaxed) != 0
+    }
+    /// Keep signal handling responsive even when a child holds a silent pipe.
+    pub fn readable(&self, pipe: &io::PipeReader) -> io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        let fd = Fd::from_raw(pipe.as_raw_fd() as u64);
+        match poll_ns(&mut [PollFd::new(fd, POLLIN)], Some(100_000_000)) {
+            Ok(n) => Ok(n != 0),
+            Err(Error::Os(Errno::EINTR)) => Ok(false),
+            Err(e) => Err(error(e)),
+        }
+    }
     pub fn wait(&mut self, timeout: Duration) -> io::Result<Event> {
         // A prompt cannot receive a key once the input stream has ended.
         if self.eof && timeout == Duration::MAX {
