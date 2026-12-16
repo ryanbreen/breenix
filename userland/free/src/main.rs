@@ -204,6 +204,10 @@ use std::{
     process::ExitCode,
 };
 fn main() -> ExitCode {
+    if let Err(e) = bu_sys::default_sigpipe() {
+        eprintln!("free: {e}");
+        return ExitCode::FAILURE;
+    }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let specs = &[
         Spec::new("bytes", Some('b'), Arg::Flag),

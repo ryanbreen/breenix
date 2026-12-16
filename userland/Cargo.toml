@@ -158,3 +158,9 @@ rustflags = ["-Zon-broken-pipe=inherit"]
 
 [profile.release.package.lscpu]
 rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.dev.package.time]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.time]
+rustflags = ["-Zon-broken-pipe=inherit"]

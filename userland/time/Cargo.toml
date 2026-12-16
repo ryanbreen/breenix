@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-sys = { path = "../crates/bu-sys" }
 time-wait = { path = "wait" }
 bu-opt = { path = "../crates/bu-opt" }
 

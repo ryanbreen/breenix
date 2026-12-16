@@ -629,6 +629,7 @@ version = "0.1.0"
 dependencies = [
  "bu-opt",
  "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1355,6 +1356,7 @@ name = "time"
 version = "0.1.0"
 dependencies = [
  "bu-opt",
+ "bu-sys",
  "time-wait",
 ]
 
@@ -1512,6 +1514,7 @@ version = "0.1.0"
 dependencies = [
  "bu-opt",
  "bu-proc",
+ "bu-sys",
  "bu-time",
 ]
 
@@ -1528,6 +1531,7 @@ version = "0.1.0"
 dependencies = [
  "bu-opt",
  "bu-proc",
+ "bu-sys",
  "bu-time",
 ]
 

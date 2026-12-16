@@ -188,6 +188,7 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     };
     let (status, usage) = reap(child)?;
     let elapsed = start.elapsed();
+    bu_sys::default_sigpipe()?;
     let signal = status.signal();
     let code = status.code().unwrap_or(0);
     if !quiet {
@@ -236,6 +237,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Keep inherited SIGPIPE through spawn. Help and version never spawn.
+    if parsed
+        .options
+        .iter()
+        .any(|o| matches!(o.name, "help" | "version"))
+    {
+        if let Err(e) = bu_sys::default_sigpipe() {
+            eprintln!("time: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     for o in &parsed.options {
         match o.name {
             "help" => {
