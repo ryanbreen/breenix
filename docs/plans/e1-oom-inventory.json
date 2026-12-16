@@ -27,6 +27,18 @@
    "reason": "Only procfs used the old CPU feature string; its Display implementation writes directly into the fallible procfs buffer."
   },
   {
+   "file": "kernel/src/arch_impl/aarch64/elf.rs",
+   "owner": "E1-13",
+   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published",
+   "functions": [
+    "load_elf_into_page_table",
+    "load_elf_kernel_space"
+   ],
+   "status": "converted",
+   "reason": "Each segment push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/arch_impl/aarch64/mem_routines.rs",
    "owner": "E1-4",
    "error": "skip the boot self-measurement and report refusal",
@@ -648,6 +660,18 @@
    "reason": "The proc-facing pointer report writes directly into the fallible procfs buffer."
   },
   {
+   "file": "kernel/src/elf.rs",
+   "owner": "E1-13",
+   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published",
+   "functions": [
+    "load_elf_at_base",
+    "load_elf_into_page_table"
+   ],
+   "status": "converted",
+   "reason": "Each segment push follows a try_reserve of one entry."
+  },
+  {
    "file": "kernel/src/exec_elf.rs",
    "owner": "E1-13",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
@@ -659,6 +683,7 @@
     "Headers::read",
     "KernelImage::map_file",
     "KernelImage::zero",
+    "MappedElf::load",
     "MappedElf::with_interpreter",
     "map_interpreted_arm_page",
     "read_interpreter_path",
@@ -1877,6 +1902,29 @@
    ]
   },
   {
+   "file": "kernel/src/fs/procfs/holds.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a read; logging does not allocate",
+   "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
+   "functions": [
+    "HeldName::shown",
+    "list_fds"
+   ],
+   "status": "converted",
+   "reason": "Reports render through text::render; each append follows a try_reserve of its length."
+  },
+  {
+   "file": "kernel/src/fs/procfs/maps.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a read; logging does not allocate",
+   "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
+   "functions": [
+    "report"
+   ],
+   "status": "converted",
+   "reason": "The rows are reserved whole before the mapping lock's walk, and the report renders through Text."
+  },
+  {
    "file": "kernel/src/fs/procfs/mod.rs",
    "owner": "E1-20",
    "error": "ENOMEM when cache report allocation fails",
@@ -2109,6 +2157,19 @@
    "functions": [
     "OpenFile::dirents"
    ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/held_names.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "HeldName::new",
+    "HeldName::text",
+    "replace_prefix"
+   ],
+   "status": "converted",
+   "reason": "Each copy follows a try_reserve of its length; a rename without memory keeps the old text."
   },
   {
    "file": "kernel/src/fs/vfs/mod.rs",

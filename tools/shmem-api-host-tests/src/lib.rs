@@ -31,6 +31,11 @@ pub mod window {
 pub mod fs {
     pub use crate::attrs;
     pub mod vfs {
+        pub mod held_names {
+            /// These cases map no file.
+            #[derive(Debug)]
+            pub struct HeldName;
+        }
         pub mod mount {
             pub fn find_mount(path: &str) -> Option<usize> {
                 assert_eq!(path, "/dev");
