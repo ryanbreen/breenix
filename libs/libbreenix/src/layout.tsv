@@ -50,6 +50,8 @@ bin nice bin 0755 0
 bin kill bin 0755 0
 bin pidof bin 0755 0
 bin renice bin 0755 0
+bin ionice usr/bin 0755 0
+bin sysctl usr/bin 0755 0
 bin taskset bin 0755 0
 bin chrt bin 0755 0
 bin ipcs bin 0755 0

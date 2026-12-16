@@ -784,6 +784,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ionice"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "ipcrm"
 version = "0.1.0"
 dependencies = [
@@ -1348,6 +1357,15 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "sysctl"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
 ]
 
 [[package]]

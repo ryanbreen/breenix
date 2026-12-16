@@ -1,0 +1,1 @@
+{prog}: can handle only one of pid, pgid or uid at once
