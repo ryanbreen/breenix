@@ -248,7 +248,9 @@ impl Editor {
                         .map_err(|_| "Cannot open output pipe")?;
                     let sent = child.stdin.take().ok_or(WRITE)?.write_all(&bytes);
                     let status = child.wait().map_err(|_| WRITE)?;
-                    if !status.success() || sent.is_err() {
+                    // ed reports pipe I/O failures. A filter such as diff
+                    // can consume all input and still return a nonzero status.
+                    if sent.is_err() || self.options.ex && !status.success() {
                         return Err(WRITE);
                     }
                     self.bang(out)?;

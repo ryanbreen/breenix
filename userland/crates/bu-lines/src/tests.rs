@@ -141,3 +141,12 @@ fn stream_write_follows_a_device_link() {
     fs::remove_file(path).unwrap();
     result.unwrap();
 }
+
+#[test]
+fn ed_pipe_status_is_not_a_write_failure() {
+    let mut e = Editor::new(Options::default());
+    e.buffer.load(b"one\n", false);
+    e.run(&mut &b"w !read line; exit 1\n1p\nq\n"[..], &mut io::sink())
+        .unwrap();
+    assert!(e.quit);
+}
