@@ -93,3 +93,14 @@ fn recolor_without_marks() {
     assert!(rows[0].starts_with(b"\x1b[32mX"));
     assert_eq!(rows[1], b"row2");
 }
+
+#[test]
+fn closed_spans_cost_linear_space() {
+    let opts = Options {
+        color: true,
+        ..Options::default()
+    };
+    let bytes = b"\x1b[31m*\x1b[39m ".repeat(100);
+    let (rows, _) = Display::default().update(&bytes, 2, 100, &opts);
+    assert!(rows.concat().len() <= bytes.len() * 2);
+}
