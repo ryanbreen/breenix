@@ -1,0 +1,23 @@
+before 6x64 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 6x64 500:1805:bf:8a01:0:3:1c:7f:15:4:0:1:0:0:0:1a:0:12:0:17:0:0:0:0
+screen 6x64 cursor 6 40 visible true
+5|dash
+6|-file (file 1 of 2) (END) - Next: pages
+during 6x64 500:1805:bf:8a01:0:3:1c:7f:15:4:0:1:0:0:0:1a:0:12:0:17:0:0:0:0
+screen 6x64 cursor 6 24 visible true
+1|alpha
+2|red
+3|THREE
+4|four
+5|five
+6|pages (file 2 of 2) 18%
+during 6x64 500:1805:bf:8a01:0:3:1c:7f:15:4:0:1:0:0:0:1a:0:12:0:17:0:0:0:0
+screen 6x64 cursor 6 40 visible true
+1|dash
+2|~
+3|~
+4|~
+5|~
+6|-file (file 1 of 2) (END) - Next: pages
+after 6x64 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 6x64 cursor 1 1 visible true

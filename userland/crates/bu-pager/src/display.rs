@@ -12,12 +12,33 @@ use std::{
     os::fd::AsFd,
 };
 
+// bu-screen's xterm leave sequence ends with DECCKM reset and DECKPNM.
+// Keep both transitions out of --no-keypad sessions.
+struct Output {
+    keypad: bool,
+}
+impl Write for Output {
+    fn write(&mut self, s: &[u8]) -> io::Result<usize> {
+        let bytes = if self.keypad {
+            s
+        } else {
+            s.strip_suffix(b"\x1b[?1l\x1b>").unwrap_or(s)
+        };
+        io::stdout().write_all(bytes)?;
+        Ok(s.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        io::stdout().flush()
+    }
+}
+
 pub(crate) struct Display {
     pub tty: Terminal,
     attrs: Termios,
-    screen: Option<Screen<io::Stdout>>,
+    screen: Option<Screen<Output>>,
     more: bool,
     drawn: bool,
+    redraw: Vec<Vec<u8>>,
 }
 
 fn os(libbreenix::error::Error::Os(e): libbreenix::error::Error) -> io::Error {
@@ -51,6 +72,7 @@ impl Display {
             screen: None,
             more,
             drawn: false,
+            redraw: Vec::new(),
         };
         display.resume()?;
         Ok(display)
@@ -70,6 +92,28 @@ impl Display {
         self.resume()
     }
 
+    pub fn repaint(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.invalidate()
+        }
+    }
+
+    pub fn bell(&mut self, opt: &Options, boundary: bool) -> io::Result<()> {
+        if opt.more {
+            return Ok(());
+        }
+        let mut out = io::stdout().lock();
+        if opt.silent || boundary && opt.quiet {
+            // XTerm Control Sequences, DECSCNM visual bell.
+            if !opt.no_vbell {
+                out.write_all(b"\x1b[?5h\x1b[?5l")?
+            }
+        } else {
+            out.write_all(b"\x07")?
+        }
+        out.flush()
+    }
+
     pub fn show(
         &mut self,
         opt: &Options,
@@ -80,7 +124,15 @@ impl Display {
     ) -> io::Result<()> {
         let (rows, cols) = self.tty.size();
         if !opt.primary && self.screen.is_none() {
-            self.screen = Some(Screen::new(io::stdout(), true)?);
+            self.screen = Some(Screen::new(
+                Output {
+                    keypad: !opt.no_keypad,
+                },
+                true,
+            )?);
+            if !opt.no_keypad {
+                io::stdout().write_all(b"\x1b[?1h\x1b=")?
+            }
         }
         if self.more {
             let mut out = io::stdout().lock();
@@ -117,17 +169,25 @@ impl Display {
             return out.flush();
         }
         let mut lines = page.rows.clone();
-        lines.resize(rows.saturating_sub(1), b"~".to_vec());
+        lines.resize(
+            rows.saturating_sub(1),
+            if opt.blank { Vec::new() } else { b"~".to_vec() },
+        );
+        if opt.redraw && !opt.primary {
+            self.redraw.clone_from(&lines)
+        }
         let mut label = printable(prompt);
         let column = bu_screen::columns(&label).saturating_add(1).min(cols);
-        if !edit && label != b":" {
-            label.splice(..0, b"\x1b[7m".iter().copied());
+        if !edit && (label != b":" || opt.use_color) {
+            label.splice(..0, opt.style(b'P').iter().copied());
             label.extend_from_slice(b"\x1b[m");
         }
         lines.push(label);
         if let Some(screen) = &mut self.screen {
-            screen.draw(rows, cols, &lines, true)?;
-            screen.cursor(rows, column)?;
+            if opt.clear {
+                screen.invalidate()
+            }
+            screen.draw_at(rows, cols, &lines, rows, column)?;
         } else {
             let mut out = io::stdout().lock();
             if self.drawn {
@@ -159,7 +219,15 @@ impl Display {
 }
 impl Drop for Display {
     fn drop(&mut self) {
-        if self.drawn && self.screen.is_none() {
+        if !self.redraw.is_empty() {
+            drop(self.screen.take());
+            let mut out = io::stdout().lock();
+            for line in &self.redraw {
+                let _ = out.write_all(line);
+                let _ = out.write_all(b"\r\n");
+            }
+            let _ = out.flush();
+        } else if self.drawn && self.screen.is_none() {
             let _ = self.prompt(b"");
         }
     }

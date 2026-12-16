@@ -1,18 +1,24 @@
 //! Shared less(1) and more(1) pager. Positions pair byte offsets with wrapped rows.
 //! Keys, options and prompts follow the manuals and the adjacent captures.
 mod display;
+mod files;
 mod input;
+mod keys;
 mod layout;
 mod options;
+mod prompt;
+mod search;
+mod style;
 
-use bu_bytes::ByteSlice;
-use bu_regex::Regex;
 use bu_screen::{Decoder, Input, Key, Prompt};
 use bu_sys::signals::{SIGHUP, SIGINT};
 use display::Display;
 use input::{InputFile, Source};
 use layout::{Layout, Position};
 use options::Options;
+use prompt::PromptInfo;
+use search::Search;
+use std::collections::BTreeMap;
 use std::{
     io::{self, Write},
     os::{fd::AsFd, unix::ffi::OsStrExt},
@@ -34,74 +40,30 @@ impl Mode {
     }
 }
 
-struct Search {
-    re: Regex,
-    backwards: bool,
-    more: bool,
-}
-impl Search {
-    fn new(pattern: &[u8], backwards: bool, opt: &Options) -> io::Result<Self> {
-        let icase = opt.smart
-            && !pattern
-                .units()
-                .any(|u| u.scalar().is_some_and(char::is_uppercase));
-        let re = Regex::new_bytes(
-            pattern,
-            bu_regex::Options {
-                icase,
-                extended: !opt.more,
-                ..Default::default()
-            },
-        )
-        .map_err(io::Error::other)?;
-        Ok(Self {
-            re,
-            backwards,
-            more: opt.more,
-        })
-    }
-    fn find(
-        &self,
-        src: &mut Source,
-        mut at: usize,
-        reverse: bool,
-        display: &Display,
-    ) -> io::Result<Option<usize>> {
-        let backwards = self.backwards ^ reverse;
-        while !display.tty.stopping() && if backwards { at > 0 } else { at < src.len } {
-            let (start, end) = if backwards {
-                (src.prev(at, false)?, at)
-            } else {
-                (at, src.next(at, false)?)
-            };
-            if self
-                .re
-                .is_match_bytes(&src.text(start, end)?)
-                .map_err(io::Error::other)?
-            {
-                // more shows two preceding lines (pattern capture).
-                let mut pos = start;
-                if self.more {
-                    for _ in 0..2 {
-                        pos = src.prev(pos, false)?;
-                    }
-                }
-                return Ok(Some(pos));
-            }
-            at = if backwards { start } else { end };
-        }
-        Ok(None)
-    }
-}
-
 enum Action {
     Quit,
     Next,
     Previous,
     Signal(i32),
+    Status(u8),
+    Examine(Vec<u8>),
+    Tag(Vec<u8>),
+    Found(usize, usize, Search),
 }
 
-fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action> {
+#[derive(Default)]
+struct Visit {
+    later: bool,
+    found: Option<(usize, Search)>,
+}
+
+fn page_file(
+    opt: &Options,
+    index: usize,
+    mut src: Source,
+    visit: &mut Visit,
+    tag: Option<&files::Address>,
+) -> io::Result<Action> {
     let name = &opt.files[index];
     let mut display = Display::new(opt.more)?;
     let mut decoder = Decoder::default();
@@ -109,34 +71,96 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
     let mut editing = None;
     let mut search = None;
     let mut first = true;
-    let mut following = opt.follow;
+    let startup = !visit.later || opt.all_files || opt.more;
+    let mut following = startup && opt.follow;
     let mut shift = 0usize;
     let mut top = Position::default();
-    let mut skip = opt.start;
-    let mut initial_pattern = opt.pattern.as_deref();
-    let mut message = None;
+    let mut skip = if startup { opt.start } else { 0 };
+    let mut initial_pattern = opt.pattern.as_deref().filter(|_| startup);
+    let mut message: Option<Vec<u8>> = None;
     let mut prefix = false;
-    let mut waiting_end = opt.end;
+    let mut waiting_end = startup && opt.end;
     let mut advance = 0;
     let mut changed = true;
     let mut page_size = opt.lines;
     let mut once = None;
     let mut count = 0usize;
+    let mut pending_keys = keys::Pending::default();
+    if startup {
+        decoder.push(&opt.initial)
+    }
+    let mut header_start = 0;
+    let mut body = 0;
+    let mut tabs = opt.tabs.clone();
+    let mut unread = None;
+    let mut marks = BTreeMap::new();
+    let mut mark_command = None;
+    let mut search_origin = top;
+    let mut history = Vec::<Vec<u8>>::new();
+    let mut hist_index = 0usize;
+    let mut status = false;
+    let mut filename = true;
+    let mut setup = false;
+    let mut initial_target = None;
+    let mut bottom_align = false;
+    let mut window = opt.window;
+    let mut help = false;
     loop {
         let (rows, width) = display.tty.size();
-        let height = once
+        let full = once
             .or(page_size)
             .unwrap_or_else(|| rows.saturating_sub(1))
             .max(1);
-        // Keep stdin responsive while monitoring a live writer. Yield to
-        // key handling between blocks even on a continuously busy pipe.
+        let header_rows = opt.header.min(full.saturating_sub(1));
+        let height = full - header_rows;
+        let step = window.size(rows, height).max(1);
+        if following && opt.follow_name && src.rotated(name) {
+            src = Source::new(InputFile::open(name, opt)?, opt)?;
+            // A new descriptor already has its current size. An equal-length
+            // rotation needs a redraw even when update sees no growth.
+            changed = true;
+            setup = false;
+            waiting_end = true;
+            top = Position::default();
+        }
         let arrived = if src.pipe || following {
             src.update()?
         } else {
             false
         };
         if arrived && (following || waiting_end || !opt.more || first || advance > 0) {
-            changed = true;
+            changed = true
+        }
+        if following && opt.close && src.pipe && src.eof {
+            following = false;
+            changed = true
+        }
+        if !setup && (src.len != 0 || src.eof) {
+            if opt.header != 0 {
+                header_start = src.line(0, opt.header_start)?;
+                body = src.line(header_start, opt.header.min(full.saturating_sub(1)))?;
+                top = Position::at(body);
+            }
+            let mut at = 0;
+            for _ in 0..opt.modelines {
+                if at >= src.len {
+                    break;
+                }
+                let end = src.next(at, false)?;
+                if let Some(stops) = files::modeline(&src.text(at, end)?) {
+                    tabs = stops;
+                    break;
+                }
+                at = end;
+            }
+            if let Some(address) = tag {
+                initial_target = Some(address.locate(&mut src)?)
+            }
+            if let Some((pos, q)) = visit.found.take() {
+                initial_target = Some(pos);
+                search = Some(q)
+            }
+            setup = true;
         }
         if first && (src.len != 0 || src.eof) {
             while skip > 0 && top.byte < src.len {
@@ -146,11 +170,17 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                 }
                 top = Position::at(end);
                 skip -= 1;
+                if skip == 0 {
+                    initial_target = Some(end)
+                }
             }
             if let Some(pattern) = initial_pattern {
-                let query = Search::new(pattern, false, opt)?;
-                if let Some(found) = query.find(&mut src, top.byte, false, &display)? {
-                    top = Position::at(found);
+                let mut query = Search::new(pattern, false, opt)?;
+                if let Some(found) = query.find(&mut src, top.byte, false, &display, opt)? {
+                    if !query.keep {
+                        initial_target = Some(found)
+                    }
+                    query.hit = Some(found);
                     search = Some(query);
                     initial_pattern = None;
                 } else if src.eof {
@@ -158,16 +188,28 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                 }
             }
         }
+        if let (Some(pos), Some(query)) = (initial_target, search.as_ref()) {
+            shift = query.visible_shift(&mut src, pos, opt, width, shift)?;
+        }
+        if opt.file_size && src.eof {
+            src.count_lines()?
+        }
         let layout = Layout {
             opt,
             width,
             height,
             shift,
-            highlight: search
-                .as_ref()
-                .filter(|_| !opt.more)
-                .map(|s: &Search| &s.re),
+            tabs: &tabs,
+            header_start,
+            header_rows,
+            body,
+            unread,
+            marks: &marks,
+            highlight: search.as_ref().filter(|_| !opt.more),
         };
+        if let Some(at) = initial_target.take() {
+            top = layout.place(&mut src, at)?
+        }
         if waiting_end || (following && arrived) {
             top = layout.last(&mut src)?;
             waiting_end = !src.eof;
@@ -176,19 +218,20 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
             let next = layout.page(&mut src, top, advance)?.next;
             if next.byte < src.len || src.eof {
                 if next.byte < src.len || opt.more {
-                    top = next;
+                    top = next
                 } else {
-                    top = layout.last(&mut src)?;
+                    top = layout.last(&mut src)?
                 }
                 advance = 0;
                 changed = true;
             }
         }
-        let mut page = layout.page(&mut src, top, height)?;
+        let mut page = layout.frame(&mut src, top)?;
         let pending = (!src.eof
             && (src.len == 0
                 || skip > 0
                 || initial_pattern.is_some()
+                || opt.file_size
                 || (opt.more && page.rows.len() < height && !page.pause)
                 || (!opt.more && opt.quit && first && page.next.byte == src.len)))
             || advance > 0;
@@ -202,27 +245,67 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                 out.flush()?;
                 return Ok(Action::Next);
             }
-            let mut label = Vec::new();
-            if let Some(mark) = editing {
-                label.push(mark);
-                label.extend_from_slice(editor.line());
-            } else if let Some(msg) = message {
-                label.extend_from_slice(msg);
+            if !following && page.end && opt.quit_eof {
+                return Ok(Action::Next);
+            }
+            if first {
+                // The first short input scrolls up from the bottom. A jump,
+                // a header or a subsequent file paints from row one.
+                bottom_align = !visit.later
+                    && !opt.more
+                    && page.end
+                    && top.byte == 0
+                    && search.is_none()
+                    && opt.header == 0
+                    && opt.columns == 0
+                    && !opt.clear;
+            }
+            let info = PromptInfo {
+                opt,
+                page: &page,
+                index,
+                first: filename,
+                shift,
+                height: full,
+            };
+            let mut label = if let Some(mark) = editing {
+                let mut v = vec![mark];
+                v.extend_from_slice(editor.line());
+                v
+            } else if let Some(msg) = &message {
+                msg.clone()
+            } else if help {
+                opt.prompts
+                    .get(&b'h')
+                    .cloned()
+                    .unwrap_or_else(|| b"Help (q to return)".to_vec())
+            } else if status {
+                let mut v = info.label(&mut src, b'=')?;
+                v.extend_from_slice(b"  (press RETURN)");
+                v
             } else if following {
-                label.extend_from_slice(b"Waiting for data... (^X or interrupt to abort)");
+                info.label(&mut src, b'w')?
             } else {
-                if first && name != "-" {
-                    label.extend_from_slice(name.as_bytes());
-                }
-                if page.end {
-                    if !label.is_empty() {
-                        label.push(b' ');
-                    }
-                    label.extend_from_slice(b"(END)");
-                }
-                if label.is_empty() {
-                    label.push(b':');
-                }
+                info.label(&mut src, opt.style)?
+            };
+            if label.is_empty() {
+                label.push(b':')
+            }
+            if !following {
+                filename = false
+            }
+            if bottom_align && page.rows.len() < full {
+                page.rows.splice(
+                    0..0,
+                    std::iter::repeat_n(Vec::new(), full - page.rows.len()),
+                );
+            }
+            if help {
+                page.rows = options::LESS
+                    .lines()
+                    .take(full)
+                    .map(|s| s.as_bytes().to_vec())
+                    .collect()
             }
             display.show(opt, &src, &page, &label, editing.is_some())?;
             if opt.more && opt.quit && page.end && !page.pause {
@@ -240,19 +323,30 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
         } else {
             Duration::MAX
         };
-        let input = decoder.read(&mut display.tty, timeout)?;
+        let queued = pending_keys.queue.pop_front();
+        let mapped = queued.is_some();
+        let input = if let Some(key) = queued {
+            Input::Key(key)
+        } else {
+            decoder.read(&mut display.tty, timeout)?
+        };
         // The file can be truncated while we wait for a command. Refresh
         // both ends of the displayed page before using its offsets again.
         if !src.pipe && !following && src.update()? {
             if top.byte >= src.len {
                 top = layout.last(&mut src)?;
             }
-            page = layout.page(&mut src, top, height)?;
+            page = layout.frame(&mut src, top)?;
             changed = true;
         }
+        let layout = Layout {
+            highlight: None,
+            ..layout
+        };
         let key = match input {
             Input::Key(key) => key,
             Input::Eof => return Ok(Action::Quit),
+            Input::Signal(SIGINT) if opt.quit_intr => return Ok(Action::Status(2)),
             Input::Signal(SIGINT) if !opt.more => {
                 following = false;
                 waiting_end = false;
@@ -271,20 +365,57 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                 continue;
             }
             Input::Resize => {
+                if opt.header > 0 {
+                    body = src.line(
+                        header_start,
+                        opt.header.min(display.tty.size().0.saturating_sub(2)),
+                    )?;
+                    if top.byte < body {
+                        top = Position::at(body)
+                    }
+                }
                 changed = true;
                 continue;
             }
         };
+
         if following {
-            // less(1) F: ^X also interrupts following.
-            if key == Key::Byte(24) {
+            if key == keys::byte(opt.intr) {
                 following = false;
                 waiting_end = false;
                 changed = true;
             }
             continue;
         }
-        if message.take().is_some() && key == Key::Enter {
+        let key = if mapped {
+            key
+        } else {
+            let Some(k) = opt
+                .keys
+                .translate(editing.is_some(), &mut pending_keys, key)
+            else {
+                continue;
+            };
+            k
+        };
+        if help {
+            help = false;
+            changed = true;
+            continue;
+        }
+        if (message.take().is_some() || std::mem::take(&mut status)) && key == Key::Enter {
+            changed = true;
+            continue;
+        }
+        if let Some(cmd) = mark_command.take() {
+            if let Key::Byte(id @ (b'a'..=b'z' | b'A'..=b'Z')) = key {
+                if cmd == b'm' {
+                    marks.retain(|_, at| *at != top.byte);
+                    marks.insert(id, top.byte);
+                } else if let Some(at) = marks.get(&id) {
+                    top = Position::at(*at)
+                }
+            }
             changed = true;
             continue;
         }
@@ -296,13 +427,18 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                 Key::Byte(b'n') => return Ok(Action::Next),
                 Key::Byte(b'p') => return Ok(Action::Previous),
                 Key::Byte(b'q') => return Ok(Action::Quit),
+                Key::Byte(cmd @ (b'e' | b't')) if !opt.secure => {
+                    editing = Some(cmd);
+                    display.prompt(if cmd == b'e' { b"Examine: " } else { b"Tag: " })?;
+                    continue;
+                }
                 _ => continue,
             };
-            message = Some(notice);
+            message = Some(notice.to_vec());
             if opt.more {
-                display.prompt(notice)?;
+                display.prompt(notice)?
             } else {
-                changed = true;
+                changed = true
             }
             continue;
         }
@@ -310,18 +446,48 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
         let mut repeat = None;
         if let Some(mark) = editing {
             if key == Key::Escape || (key == Key::Backspace && editor.line().is_empty()) {
+                if opt.incremental && matches!(mark, b'/' | b'?') {
+                    top = search_origin;
+                    search = None
+                }
                 editing = None;
                 editor = Prompt::default();
                 changed = true;
                 continue;
             }
+            if opt.no_duplicates && matches!(key, Key::Up | Key::Down) {
+                hist_index = if key == Key::Up {
+                    hist_index.saturating_sub(1)
+                } else {
+                    (hist_index + 1).min(history.len())
+                };
+                editor = Prompt::default();
+                if let Some(line) = history.get(hist_index) {
+                    editor.edit(Key::Paste(line.clone()));
+                }
+                display.prompt(&[&[mark][..], editor.line()].concat())?;
+                continue;
+            }
             if let Some(pattern) = editor.edit(key) {
                 editing = None;
+                if mark == b'e' {
+                    return Ok(Action::Examine(pattern));
+                }
+                if mark == b't' {
+                    return Ok(Action::Tag(pattern));
+                }
+                if opt.incremental {
+                    top = search_origin
+                }
                 if pattern.is_empty() {
                     if let Some(query) = &mut search {
-                        query.backwards = mark == b'?';
+                        query.backwards = mark == b'?'
                     }
                 } else {
+                    if opt.no_duplicates {
+                        history.retain(|s| *s != pattern);
+                        history.push(pattern.clone());
+                    }
                     match Search::new(&pattern, mark == b'?', opt) {
                         Ok(query) => search = Some(query),
                         Err(_) => {
@@ -331,6 +497,16 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                     }
                 }
                 repeat = Some(false);
+            } else if opt.incremental && matches!(mark, b'/' | b'?') {
+                top = search_origin;
+                search = if editor.line().is_empty() {
+                    None
+                } else {
+                    Search::new(editor.line(), mark == b'?', opt).ok()
+                };
+                if search.is_some() {
+                    repeat = Some(false)
+                }
             } else {
                 display.prompt(&[&[mark][..], editor.line()].concat())?;
                 continue;
@@ -342,56 +518,89 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
             }
             let n = std::mem::take(&mut count);
             let default = |v| if n == 0 { v } else { n };
-            // less(1): with a count, G addresses the same line as g.
             let key = if !opt.more && n != 0 && key == Key::Byte(b'G') {
                 Key::Byte(b'g')
             } else {
                 key
             };
             match key {
-                Key::Byte(b'q' | b'Q') => return Ok(Action::Quit),
+                Key::Byte(b'q' | b'Q') => {
+                    return Ok(if pending_keys.status == 0 {
+                        Action::Quit
+                    } else {
+                        Action::Status(pending_keys.status)
+                    })
+                }
                 Key::Byte(b':') => {
                     prefix = true;
                     continue;
                 }
+                Key::Byte(b'h') if !opt.more => help = true,
+                Key::Byte(b'=') if !opt.more => status = true,
+                Key::Byte(cmd @ (b'm' | b'\'')) if !opt.more => {
+                    mark_command = Some(cmd);
+                    continue;
+                }
                 Key::Byte(mark @ (b'/' | b'?')) => {
                     editing = Some(mark);
+                    hist_index = history.len();
+                    search_origin = top;
                     display.prompt(&[mark])?;
                     continue;
                 }
                 Key::Byte(b'n' | b'N') => repeat = Some(key == Key::Byte(b'N')),
                 Key::Byte(b'g') | Key::Home => {
-                    top = Position::default();
-                    for _ in 1..n {
-                        if top.byte >= src.len {
-                            break;
-                        }
-                        top = Position::at(src.next(top.byte, false)?);
-                    }
+                    let at = src.line(0, n.saturating_sub(1))?;
+                    top = layout.place(&mut src, at)?;
+                    unread = opt.unread.then_some(at);
                     waiting_end = false;
                 }
                 Key::Byte(b'G' | b'F') | Key::End => {
                     waiting_end = true;
                     following = key == Key::Byte(b'F');
+                    unread = None;
                 }
-                Key::Right => shift = shift.saturating_add(default(width.div_ceil(2))),
-                Key::Left => shift = shift.saturating_sub(default(width.div_ceil(2))),
-                Key::Byte(b'k' | b'y') | Key::Up => top = layout.back(&mut src, top, default(1))?,
-                Key::Byte(b'u' | 21) => {
-                    top = layout.back(&mut src, top, default(height.div_ceil(2)))?
+                Key::Right | Key::Left => {
+                    let amount = default(opt.shift.size(width, width.div_ceil(2)));
+                    shift = if key == Key::Right {
+                        shift.saturating_add(amount)
+                    } else {
+                        shift.saturating_sub(amount)
+                    };
                 }
-                Key::Byte(b'b' | 2) | Key::PageUp | Key::Backspace => {
-                    top = layout.back(&mut src, top, default(height))?
+                Key::Byte(b'k' | b'y' | b'u' | 21 | b'b' | 2)
+                | Key::PageUp
+                | Key::Backspace
+                | Key::Up => {
+                    let delta = default(match key {
+                        Key::Byte(b'k' | b'y') | Key::Up => 1,
+                        Key::Byte(b'u' | 21) => height.div_ceil(2),
+                        _ => step,
+                    });
+                    if opt.back_limit.is_some_and(|n| delta > n) {
+                        display.repaint()
+                    }
+                    let before = layout.back(&mut src, top, delta)?;
+                    if before == top {
+                        display.bell(opt, true)?;
+                        continue;
+                    }
+                    top = before;
+                    unread = None;
                 }
                 Key::Byte(b' ' | b'z' | b'f' | b'd' | b'j' | b'e' | b's' | 4 | 6)
                 | Key::Down
                 | Key::Enter
                 | Key::PageDown => {
-                    if page.end && opt.more {
+                    if page.end && (opt.more || opt.quit_again) {
                         return Ok(Action::Next);
                     }
                     if key == Key::Byte(b'z') && n != 0 {
-                        page_size = Some(n);
+                        if opt.more {
+                            page_size = Some(n)
+                        } else {
+                            window = options::Amount::Fixed(n.min(isize::MAX as usize) as isize)
+                        }
                     }
                     let lines = match key {
                         Key::Byte(b'j' | b'e') | Key::Down | Key::Enter => default(1),
@@ -400,64 +609,79 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
                         Key::Byte(b'f') if opt.more => {
                             height.saturating_mul(default(1).saturating_add(1))
                         }
-                        _ => default(height),
+                        _ => default(step),
                     };
                     if opt.more && !matches!(key, Key::Byte(b's' | b'f')) {
                         top = page.next;
-                        once = Some(lines);
+                        once = Some(lines)
                     } else if !page.end {
                         advance = lines;
+                        unread = (opt.unread && (lines >= height || opt.any_unread && lines > 1))
+                            .then_some(page.next.byte);
+                        if opt.forward_limit.is_some_and(|n| lines > n) {
+                            display.repaint()
+                        }
                     } else {
+                        display.bell(opt, true)?;
                         continue;
                     }
                 }
-                Key::Byte(12) => (),
+                Key::Byte(12) => display.repaint(),
+                Key::Byte(b'U') if !opt.more => search = None,
                 _ if opt.hint => {
                     display.prompt(b"[Press 'h' for instructions.]")?;
                     continue;
                 }
-                _ => continue,
+                _ => {
+                    display.bell(opt, false)?;
+                    continue;
+                }
             }
         }
         if let Some(reverse) = repeat {
-            if let Some(query) = &search {
-                // less(1): / and ? include the visible lines. Only n and N
-                // skip the target line. A wrapped bottom line is still visible.
-                let start = if new_search && !opt.more {
-                    if !query.backwards {
-                        top.byte
-                    } else if page.next.row == 0 {
-                        page.next.byte
-                    } else {
-                        src.next(page.next.byte, false)?
-                    }
-                } else if query.backwards ^ reverse {
-                    top.byte
-                } else if opt.more {
-                    page.next.byte
-                } else {
-                    src.next(top.byte, false)?
+            if let Some(mut query) = search.take() {
+                let view = search::View {
+                    index,
+                    top: top.byte,
+                    page: &page,
+                    layout: &layout,
+                    display: &display,
                 };
-                if let Some(pos) = query.find(&mut src, start, reverse, &display)? {
-                    top = Position::at(pos);
-                } else {
-                    message = Some(&b"Pattern not found"[..]);
+                if let Some((file, pos)) = query.navigate(&mut src, view, new_search, reverse)? {
+                    query.hit = Some(pos);
+                    if file != index {
+                        return Ok(Action::Found(file, pos, query));
+                    }
+                    if !query.keep {
+                        top = layout.place(&mut src, pos)?;
+                        shift = query.visible_shift(&mut src, pos, opt, width, shift)?;
+                    }
+                } else if editing.is_none() {
+                    message = Some(b"Pattern not found  (press RETURN)".to_vec())
                 }
+                search = Some(query);
             } else {
-                message = Some(&b"No previous regular expression"[..]);
+                message = Some(b"No previous regular expression  (press RETURN)".to_vec())
             }
         }
+        bottom_align = false;
         changed = true;
     }
 }
 
 fn execute(mode: Mode) -> io::Result<u8> {
-    let Some(opt) = Options::parse(mode)? else {
+    let Some(mut opt) = Options::parse(mode)? else {
         return Ok(0);
     };
+    let mut addresses = if let Some(tag) = opt.tag.clone() {
+        opt.tags(&tag)?
+    } else {
+        Vec::new()
+    };
+    let mut visit = Visit::default();
     let interactive = bu_sys::isatty(io::stdout().as_fd());
     if interactive {
-        if let Some(term) = std::env::var_os("TERM") {
+        if let Some(term) = std::env::var_os("TERM").filter(|_| !opt.dumb) {
             if term
                 .to_str()
                 .and_then(bu_screen::entry)
@@ -477,7 +701,7 @@ fn execute(mode: Mode) -> io::Result<u8> {
     let mut i = 0usize;
     let mut status = 0;
     while let Some(name) = opt.files.get(i) {
-        let mut input = match InputFile::open(name, opt.more) {
+        let mut input = match InputFile::open(name, &opt) {
             Ok(file) => file,
             Err(e) => {
                 let mut err = io::stderr().lock();
@@ -506,7 +730,37 @@ fn execute(mode: Mode) -> io::Result<u8> {
             i += 1;
             continue;
         }
-        match page_file(&opt, i, Source::new(input)?)? {
+        if !opt.more && !opt.force && name != "-" && input.special()? {
+            return Err(io::Error::other("non-regular file (use -f to open)"));
+        }
+        let action = page_file(
+            &opt,
+            i,
+            Source::new(input, &opt)?,
+            &mut visit,
+            addresses.get(i),
+        )?;
+        visit.later = true;
+        match action {
+            Action::Status(code) => return Ok(code),
+            Action::Examine(line) => {
+                let files = opt.examine(&line);
+                if !files.is_empty() {
+                    i += 1;
+                    opt.files.splice(i..i, files);
+                    addresses.clear();
+                    opt.tag = None
+                }
+            }
+            Action::Tag(tag) => {
+                addresses = opt.tags(&tag)?;
+                i = 0
+            }
+            Action::Found(index, at, q) => {
+                visit.found = Some((at, q));
+                i = index
+            }
+
             Action::Quit => break,
             Action::Next => i += 1,
             Action::Previous => i -= 1,

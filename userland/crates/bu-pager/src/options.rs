@@ -1,11 +1,45 @@
-//! Interfaces from less(1) OPTIONS and more(1) OPTIONS and ENVIRONMENT.
-use super::Mode;
+//! less(1) 668 OPTIONS. Keep path, prompt and search arguments as bytes.
+use super::{keys::Bindings, Mode};
 use std::{
+    collections::BTreeMap,
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
     os::unix::ffi::{OsStrExt, OsStringExt},
 };
+
+#[derive(Default, Clone, Copy)]
+pub(crate) enum Amount {
+    #[default]
+    Default,
+    Fixed(isize),
+    Fraction(f64),
+}
+impl Amount {
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let s = std::str::from_utf8(bytes).map_err(|_| bad())?;
+        if bytes.starts_with(b".") && bytes[1..].iter().all(u8::is_ascii_digit) {
+            Ok(Self::Fraction(s.parse().map_err(|_| bad())?))
+        } else {
+            Ok(Self::Fixed(s.parse().map_err(|_| bad())?))
+        }
+    }
+    pub fn size(self, span: usize, default: usize) -> usize {
+        match self {
+            Self::Default | Self::Fixed(0) => default,
+            Self::Fixed(n) if n < 0 => span.saturating_sub(n.unsigned_abs()),
+            Self::Fixed(n) => n as usize,
+            Self::Fraction(f) => (span as f64 * f) as usize,
+        }
+    }
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Processing {
+    #[default]
+    Normal,
+    Raw,
+    Control,
+}
 
 #[derive(Default)]
 pub(crate) struct Options {
@@ -28,15 +62,90 @@ pub(crate) struct Options {
     pub start: usize,
     pub pattern: Option<Vec<u8>>,
     pub files: Vec<OsString>,
+    pub all_files: bool,
+    pub initial: Vec<u8>,
+    pub skip_screen: bool,
+    pub skip_target: bool,
+    pub ignore: bool,
+    pub jump: Amount,
+    pub window: Amount,
+    pub shift: Amount,
+    pub match_shift: Amount,
+    pub one_match: bool,
+    pub no_highlight: bool,
+    pub incremental: bool,
+    pub modifiers: Vec<u8>,
+    pub no_duplicates: bool,
+    pub no_open: bool,
+    pub force: bool,
+    pub dumb: bool,
+    pub quit_eof: bool,
+    pub quit_again: bool,
+    pub quit_intr: bool,
+    pub intr: u8,
+    pub follow_name: bool,
+    pub close: bool,
+    pub buffers: usize,
+    pub bounded: bool,
+    pub quiet: bool,
+    pub silent: bool,
+    pub no_vbell: bool,
+    pub no_keypad: bool,
+    pub back_limit: Option<usize>,
+    pub forward_limit: Option<usize>,
+    pub redraw: bool,
+    pub style: u8,
+    pub prompts: BTreeMap<u8, Vec<u8>>,
+    pub no_lines: bool,
+    pub file_size: bool,
+    pub status: bool,
+    pub status_width: usize,
+    pub number_width: usize,
+    pub status_line: bool,
+    pub unread: bool,
+    pub any_unread: bool,
+    pub use_color: bool,
+    pub colors: BTreeMap<u8, Vec<u8>>,
+    pub blank: bool,
+    pub raw: bool,
+    pub special: Processing,
+    pub bs: Option<Processing>,
+    pub cr: Option<Processing>,
+    pub tab: Option<Processing>,
+    pub tabs: Vec<usize>,
+    pub modelines: usize,
+    pub marker: Vec<u8>,
+    pub wrap: bool,
+    pub header: usize,
+    pub columns: usize,
+    pub header_start: usize,
+    pub unnumbered: bool,
+    pub skip_lines: bool,
+    pub skip_columns: bool,
+    pub tag: Option<Vec<u8>>,
+    pub tags: OsString,
+    pub quotes: (u8, u8),
+    pub keys: Bindings,
+    pub secure: bool,
+    backslash: bool,
 }
 
-const LESS: &str = "Usage: less [OPTIONS] [+G|+F] [FILE ...]
-Read pages from files or standard input. Space advances, b goes back.
-Use g and G for the ends, / and ? to search, n and N to repeat, q to quit.
-  -R  display ANSI colors   -S  clip long lines    -N  number lines
-  -F  quit if one page fits -X  stay on this screen
-  -i  ignore case for lowercase patterns
-  +G  start at the end      +F  watch incoming text";
+pub const LESS: &str = "Usage: less [OPTIONS] [+COMMAND] [FILE ...]
+Space moves forward, b moves back, g and G jump to the ends, q quits.
+Search with / or ?, repeat with n or N, switch files with :n and :p.
+  -m -M -P FORM   show progress or choose a prompt
+  -N -J -s -~     numbers, status, squeeze blank lines, hide tildes
+  -S -# N -x N    clip, shift by N cells, choose tab stops
+  -R -r -u -U     show colors, raw bytes, overstrikes or controls
+  -F -X -e -E -K  leave on short input, skip init, quit at EOF or interrupt
+  -i -I -a -A     smart or full case folding, skip page or target
+  -g -G -p RE -j N  first or no highlight, initial search, target row
+  -t TAG -T PATH  jump to a tag or select its index
+  +G +F +N        start at end, follow input, or go to line N
+  --lesskey-src=PATH    load text key bindings
+  --header=L,C,N        pin L rows and C columns starting on line N
+  --wordwrap            prefer breaks between words
+  --incsearch           show matches as you type";
 const MORE: &str = "Usage: more [OPTIONS] [+LINE|+/PATTERN] [FILE ...]
 Read a page at a time. Press Space for a page, Enter for a line or q to quit.
   -n N, -N  set page length   -s  collapse blank lines
@@ -53,132 +162,461 @@ fn positive(value: &[u8]) -> io::Result<usize> {
         .ok_or_else(|| io::Error::other("expected a positive line count"))
 }
 
+fn bad() -> io::Error {
+    io::Error::other("invalid option argument")
+}
+fn number(b: &[u8]) -> io::Result<usize> {
+    std::str::from_utf8(b)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(bad)
+}
+pub fn tabs(b: &[u8]) -> io::Result<Vec<usize>> {
+    let mut stops = Vec::new();
+    for part in b.split(|&c| c == b',') {
+        let n = number(part)?;
+        if n <= stops.last().copied().unwrap_or(0) {
+            return Err(bad());
+        }
+        stops.push(n)
+    }
+    Ok(stops)
+}
+
+fn short(name: &[u8]) -> Option<u8> {
+    Some(match name {
+        b"search-skip-screen" => b'a',
+        b"SEARCH-SKIP-SCREEN" => b'A',
+        b"buffers" => b'b',
+        b"auto-buffers" => b'B',
+        b"clear-screen" => b'c',
+        b"CLEAR-SCREEN" => b'C',
+        b"dumb" => b'd',
+        b"color" => b'D',
+        b"quit-at-eof" => b'e',
+        b"QUIT-AT-EOF" => b'E',
+        b"force" => b'f',
+        b"quit-if-one-screen" => b'F',
+        b"hilite-search" => b'g',
+        b"HILITE-SEARCH" => b'G',
+        b"max-back-scroll" => b'h',
+        b"ignore-case" => b'i',
+        b"IGNORE-CASE" => b'I',
+        b"jump-target" => b'j',
+        b"status-column" => b'J',
+        b"lesskey-file" | b"lesskey" => b'k',
+        b"quit-on-intr" => b'K',
+        b"no-lessopen" => b'L',
+        b"long-prompt" => b'm',
+        b"LONG-PROMPT" => b'M',
+        b"line-numbers" => b'n',
+        b"LINE-NUMBERS" => b'N',
+        b"pattern" => b'p',
+        b"prompt" => b'P',
+        b"quiet" | b"silent" => b'q',
+        b"QUIET" | b"SILENT" => b'Q',
+        b"raw-control-chars" => b'r',
+        b"RAW-CONTROL-CHARS" => b'R',
+        b"squeeze-blank-lines" => b's',
+        b"chop-long-lines" => b'S',
+        b"tag" => b't',
+        b"tag-file" => b'T',
+        b"underline-special" => b'u',
+        b"UNDERLINE-SPECIAL" => b'U',
+        b"hilite-unread" => b'w',
+        b"HILITE-UNREAD" => b'W',
+        b"tabs" => b'x',
+        b"no-init" => b'X',
+        b"max-forw-scroll" => b'y',
+        b"window" => b'z',
+        b"quotes" => b'"',
+        b"tilde" => b'~',
+        b"shift" => b'#',
+        _ => return None,
+    })
+}
+
 impl Options {
     pub fn parse(mode: Mode) -> io::Result<Option<Self>> {
         let more = mode == Mode::More;
+        // Defaults from less(1) -b, -x, -P, -T, --intr, --rscroll and field widths.
         let mut opt = Self {
             more,
             primary: more,
             quit: more && env::var_os("POSIXLY_CORRECT").is_none(),
+            buffers: 64 * 1024,
+            intr: 24,
+            number_width: 7,
+            status_width: 2,
+            tabs: vec![8],
+            style: b's',
+            tags: "tags".into(),
+            quotes: (b'"', b'"'),
+            marker: vec![b'>'],
+            secure: env::var_os("LESSSECURE").is_some_and(|s| !s.is_empty()),
             ..Self::default()
         };
         let defaults = env::var_os(if more { "MORE" } else { "LESS" }).unwrap_or_default();
         let mut args = defaults
             .as_bytes()
             .split(u8::is_ascii_whitespace)
-            .filter(|a| !a.is_empty())
-            .map(|a| {
-                // LESS accepts bare option groups such as FRX. Keep argv
-                // operands and explicit + commands unchanged.
-                if !more && !matches!(a[0], b'-' | b'+') {
-                    OsString::from_vec([&b"-"[..], a].concat())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if !more && !matches!(s[0], b'-' | b'+') {
+                    OsString::from_vec([b"-".as_slice(), s].concat())
                 } else {
-                    OsString::from_vec(a.to_vec())
+                    OsString::from_vec(s.to_vec())
                 }
             })
             .chain(env::args_os().skip(1));
         while let Some(arg) = args.next() {
-            let bytes = arg.as_bytes();
-            match bytes {
+            match arg.as_bytes() {
                 b"--" => {
                     opt.files.extend(args);
                     break;
                 }
-                b"--help" | b"-h" => {
-                    println!("{}", if more { MORE } else { LESS });
+                b"--help" | b"-?" if !more => {
+                    println!("{LESS}");
+                    return Ok(None);
+                }
+                b"--help" | b"-h" if more => {
+                    println!("{MORE}");
                     return Ok(None);
                 }
                 b"--version" | b"-V" => {
                     println!("{} (Breenix) {}", mode.name(), env!("CARGO_PKG_VERSION"));
                     return Ok(None);
                 }
-                b"+F" if !more => {
-                    opt.follow = true;
-                    opt.end = true;
-                }
-                b"+G" if !more => {
-                    opt.follow = false;
-                    opt.end = true;
-                }
-                [b'+', b'/', pattern @ ..] if more => opt.pattern = Some(pattern.to_vec()),
-                [b'+', n @ ..] if more => opt.start = positive(n)? - 1,
-                [b'-', b'0'..=b'9', ..] if more => opt.lines = Some(positive(&bytes[1..])?),
-                b"-" => opt.files.push(arg),
-                [b'-', flags @ ..] => {
-                    let flags: &[u8] = match (more, flags) {
-                        (false, b"-RAW-CONTROL-CHARS") => b"R",
-                        (false, b"-chop-long-lines") => b"S",
-                        (false, b"-LINE-NUMBERS") => b"N",
-                        (false, b"-quit-if-one-screen") => b"F",
-                        (false, b"-no-init") => b"X",
-                        (false, b"-ignore-case") => b"i",
-                        (false, b"-lesskey-file" | b"-lesskey-src") => b"k",
-                        (false, [b'-', ..])
-                            if flags.windows(5).any(|w| w.eq_ignore_ascii_case(b"mouse"))
-                                || flags.starts_with(b"-wheel-lines") =>
-                        {
-                            let option = std::str::from_utf8(
-                                bytes.split(|&c| c == b'=').next().unwrap_or_default(),
-                            )
-                            .unwrap_or("mouse");
-                            return Err(io::Error::other(format!(
-                                "{option}: terminal mouse reports are unavailable"
-                            )));
-                        }
-                        (true, b"-silent") => b"d",
-                        (true, b"-no-pause") => b"l",
-                        (true, b"-exit-on-eof") => b"e",
-                        (true, b"-logical") => b"f",
-                        (true, b"-clean-print") => b"p",
-                        (true, b"-print-over") => b"c",
-                        (true, b"-squeeze") => b"s",
-                        (true, b"-plain") => b"u",
-                        (true, b"-lines") => b"n",
-                        (true, s) if s.starts_with(b"-lines=") => {
-                            opt.lines = Some(positive(&s[b"-lines=".len()..])?);
-                            continue;
-                        }
-                        _ => flags,
+                [b'+', cmd @ ..] if !more => {
+                    let cmd = if let Some(c) = cmd.strip_prefix(b"+") {
+                        opt.all_files = true;
+                        c
+                    } else {
+                        cmd
                     };
-                    for (i, &flag) in flags.iter().enumerate() {
-                        match (more, flag) {
-                            (false, b'R') => opt.color = true,
-                            (false, b'S') => opt.chop = true,
-                            (false, b'N') => opt.number = true,
-                            (false, b'F') => opt.quit = true,
-                            (false, b'X') => opt.primary = true,
-                            (false, b'i') => opt.smart = true,
-                            (false, b'k') => {
-                                return Err(io::Error::other(
-                                    "-k: compiled lesskey format is undocumented",
-                                ))
-                            }
-                            (true, b'd') => opt.hint = true,
-                            (true, b'l') => opt.no_pause = true,
-                            (true, b'e') => opt.quit = true,
-                            (true, b'f') => opt.logical = true,
-                            (true, b'p') => opt.clear = true,
-                            (true, b'c') => opt.over = true,
-                            (true, b's') => opt.squeeze = true,
-                            (true, b'u') => (),
-                            (true, b'n') => {
-                                opt.lines = Some(if i + 1 < flags.len() {
-                                    positive(&flags[i + 1..])?
-                                } else {
-                                    positive(args.next().unwrap_or_default().as_bytes())?
-                                });
-                                break;
-                            }
-                            _ => return Err(io::Error::other("unknown option")),
+                    match cmd {
+                        b"G" | b"F" => {
+                            opt.end = true;
+                            opt.follow = cmd == b"F"
                         }
+                        [b'/', p @ ..] => opt.pattern = Some(p.to_vec()),
+                        [b'0'..=b'9', ..] if cmd.iter().all(u8::is_ascii_digit) => {
+                            opt.start = positive(cmd)? - 1
+                        }
+                        _ => opt.initial = cmd.to_vec(),
                     }
                 }
+                [b'+', b'/', pattern @ ..] => opt.pattern = Some(pattern.to_vec()),
+                [b'+', n @ ..] => opt.start = positive(n)? - 1,
+                b"-" => opt.files.push(arg),
+                [b'-', flags @ ..] if !more => opt.less(flags, &mut args)?,
+                [b'-', b'0'..=b'9', ..] => opt.lines = Some(positive(&arg.as_bytes()[1..])?),
+                [b'-', flags @ ..] => opt.more_options(flags, &mut args)?,
                 _ => opt.files.push(arg),
             }
         }
+        if opt.tag.is_some() && !opt.files.is_empty() {
+            return Err(io::Error::other("tag and file names cannot be combined"));
+        }
         if opt.files.is_empty() {
-            opt.files.push("-".into());
+            opt.files.push("-".into())
         }
         Ok(Some(opt))
+    }
+
+    fn less(&mut self, flags: &[u8], args: &mut impl Iterator<Item = OsString>) -> io::Result<()> {
+        let alias;
+        let mut flags = flags;
+        let mut value = None;
+        if let Some(long) = flags.strip_prefix(b"-") {
+            let mut parts = long.splitn(2, |&c| c == b'=');
+            let name = parts.next().unwrap_or_default();
+            value = parts.next();
+            if let Some(c) = short(name) {
+                alias = [c];
+                flags = &alias
+            } else {
+                match name {
+                    b"mouse" | b"MOUSE" | b"wheel-lines" => {
+                        return Err(io::Error::other(format!(
+                            "--{}: terminal mouse reports are unavailable",
+                            std::str::from_utf8(name).map_err(|_| bad())?
+                        )))
+                    }
+                    b"exit-follow-on-close" => self.close = true,
+                    b"file-size" => self.file_size = true,
+                    b"follow-name" => self.follow_name = true,
+                    b"incsearch" => self.incremental = true,
+                    b"no-keypad" => self.no_keypad = true,
+                    b"no-histdups" => self.no_duplicates = true,
+                    b"no-number-headers" => self.unnumbered = true,
+                    b"no-search-header-lines" => self.skip_lines = true,
+                    b"no-search-header-columns" => self.skip_columns = true,
+                    b"no-search-headers" => {
+                        self.skip_columns = true;
+                        self.skip_lines = true
+                    }
+                    b"no-vbell" => self.no_vbell = true,
+                    b"proc-backspace" => self.bs = Some(Processing::Normal),
+                    b"PROC-BACKSPACE" => self.bs = Some(Processing::Control),
+                    b"proc-return" => self.cr = Some(Processing::Normal),
+                    b"PROC-RETURN" => self.cr = Some(Processing::Control),
+                    b"proc-tab" => self.tab = Some(Processing::Normal),
+                    b"PROC-TAB" => self.tab = Some(Processing::Control),
+                    b"redraw-on-quit" => self.redraw = true,
+                    b"status-line" => self.status_line = true,
+                    b"use-backslash" => self.backslash = true,
+                    b"use-color" => self.use_color = true,
+                    b"wordwrap" => self.wrap = true,
+                    _ => {
+                        let v = value
+                            .map(|v| OsStr::from_bytes(v).to_owned())
+                            .or_else(|| args.next())
+                            .unwrap_or_default();
+                        return self.argument(name, v.as_bytes());
+                    }
+                }
+                return if value.is_some() { Err(bad()) } else { Ok(()) };
+            }
+        }
+        while let Some((&flag, rest)) = flags.split_first() {
+            flags = rest;
+            match flag {
+                b'a' => {
+                    self.skip_screen = true;
+                    self.skip_target = false
+                }
+                b'A' => {
+                    self.skip_screen = false;
+                    self.skip_target = true
+                }
+                b'B' => self.bounded = true,
+                b'c' | b'C' => self.clear = true,
+                b'd' => self.dumb = true,
+                b'e' | b'E' => {
+                    self.quit_eof = flag == b'E';
+                    self.quit_again = flag == b'e'
+                }
+                b'f' => self.force = true,
+                b'F' => self.quit = true,
+                b'g' | b'G' => {
+                    self.one_match = flag == b'g';
+                    self.no_highlight = flag == b'G'
+                }
+                b'i' | b'I' => {
+                    self.smart = flag == b'i';
+                    self.ignore = flag == b'I'
+                }
+                b'J' => self.status = true,
+                b'k' => {
+                    return Err(io::Error::other(
+                        "-k: compiled lesskey format is undocumented",
+                    ))
+                }
+                b'K' => self.quit_intr = true,
+                b'L' => self.no_open = true,
+                b'm' | b'M' => self.style = flag,
+                b'n' | b'N' => {
+                    self.no_lines = flag == b'n';
+                    self.number = flag == b'N'
+                }
+                b'q' | b'Q' => {
+                    self.quiet = true;
+                    self.silent = flag == b'Q'
+                }
+                b'r' | b'R' => {
+                    self.raw = flag == b'r';
+                    self.color = flag == b'R'
+                }
+                b's' => self.squeeze = true,
+                b'S' => self.chop = true,
+                b'u' => self.special = Processing::Raw,
+                b'U' => self.special = Processing::Control,
+                b'w' | b'W' => {
+                    self.unread = true;
+                    self.any_unread = flag == b'W'
+                }
+                b'X' => self.primary = true,
+                b'~' => self.blank = true,
+                b'0'..=b'9' => {
+                    self.window = Amount::parse(&[&[flag][..], flags].concat())?;
+                    return Ok(());
+                }
+                b'b' | b'D' | b'h' | b'j' | b'p' | b'P' | b't' | b'T' | b'x' | b'y' | b'z'
+                | b'"' | b'#' => {
+                    let s = if let Some(v) = value.take() {
+                        v
+                    } else if flags.is_empty() {
+                        return self.argument(&[flag], args.next().ok_or_else(bad)?.as_bytes());
+                    } else {
+                        flags
+                    };
+                    let mut arg = Vec::new();
+                    let mut iter = s.iter();
+                    flags = &[];
+                    while let Some(&c) = iter.next() {
+                        if c == b'$' {
+                            flags = iter.as_slice();
+                            break;
+                        }
+                        if c == b'\\' && self.backslash {
+                            arg.push(*iter.next().ok_or_else(bad)?)
+                        } else {
+                            arg.push(c)
+                        }
+                    }
+                    self.argument(&[flag], &arg)?;
+                }
+                _ => return Err(io::Error::other("unknown option")),
+            }
+        }
+        if value.is_some() {
+            return Err(bad());
+        }
+        Ok(())
+    }
+
+    fn argument(&mut self, name: &[u8], v: &[u8]) -> io::Result<()> {
+        match name {
+            b"b" => {
+                self.buffers = if v == b"-1" {
+                    usize::MAX
+                } else {
+                    positive(v)?.checked_mul(1024).ok_or_else(bad)?
+                }
+            }
+            b"D" => {
+                let (&kind, color) = v.split_first().ok_or_else(bad)?;
+                self.colors.insert(kind, super::style::color(color)?);
+            }
+            b"h" => self.back_limit = Some(number(v)?),
+            b"j" => self.jump = Amount::parse(v)?,
+            b"p" => self.pattern = Some(v.to_vec()),
+            b"P" => {
+                let (kind, p) = match v {
+                    [c @ (b's' | b'm' | b'M' | b'=' | b'w' | b'h'), rest @ ..] => (*c, rest),
+                    _ => (b's', v),
+                };
+                self.prompts.insert(kind, p.to_vec());
+            }
+            b"t" => self.tag = Some(v.to_vec()),
+            b"T" => self.tags = OsString::from_vec(v.to_vec()),
+            b"x" => self.tabs = tabs(v)?,
+            b"y" => self.forward_limit = Some(number(v)?),
+            b"z" => self.window = Amount::parse(v)?,
+            b"\"" => {
+                self.quotes = match v {
+                    [a] => (*a, *a),
+                    [a, b] => (*a, *b),
+                    _ => return Err(bad()),
+                }
+            }
+            b"#" => self.shift = Amount::parse(v)?,
+            b"lesskey-src" | b"lesskey-content" => {
+                if self.secure {
+                    return Err(io::Error::other("lesskey disabled in secure mode"));
+                }
+                if name == b"lesskey-src" {
+                    self.keys
+                        .load(&std::fs::read(OsStr::from_bytes(v))?, false)?
+                } else {
+                    self.keys.load(v, true)?
+                }
+            }
+            b"header" => {
+                let mut nums = [0; 3];
+                if v != b"-" {
+                    nums = [self.header, self.columns, 1];
+                    for (i, s) in v.split(|&c| c == b',').enumerate() {
+                        if !s.is_empty() {
+                            *nums.get_mut(i).ok_or_else(bad)? = number(s)?
+                        }
+                    }
+                }
+                self.header = nums[0];
+                self.columns = nums[1];
+                self.header_start = nums[2].saturating_sub(1);
+                self.chop = self.header != 0 || self.columns != 0 || self.chop;
+            }
+            b"intr" => {
+                self.intr = match v {
+                    [c @ 1..=127] => *c,
+                    [b'^', b'?'] => 127,
+                    [b'^', c] if c & 31 != 0 => c & 31,
+                    _ => return Err(bad()),
+                }
+            }
+            b"line-num-width" => self.number_width = number(v)?,
+            b"match-shift" => self.match_shift = Amount::parse(v)?,
+            b"modelines" => self.modelines = number(v)?,
+            b"rscroll" => self.marker = if v == b"-" { Vec::new() } else { v.to_vec() },
+            b"search-options" => {
+                if v == b"-" {
+                    self.modifiers.clear()
+                } else if v.iter().all(|c| b"EFKNRW12345".contains(c)) {
+                    self.modifiers = v.to_vec()
+                } else {
+                    return Err(bad());
+                }
+            }
+            b"status-col-width" => self.status_width = positive(v)?,
+            _ => return Err(io::Error::other("unknown option")),
+        }
+        Ok(())
+    }
+    pub fn target(&self, height: usize) -> usize {
+        match self.jump {
+            Amount::Fixed(n) if n < 0 => height.saturating_sub(n.unsigned_abs()),
+            _ => self
+                .jump
+                .size(height.saturating_add(1), 1)
+                .saturating_sub(1),
+        }
+        .max(self.header)
+        .min(height.saturating_sub(1))
+    }
+    fn more_options(
+        &mut self,
+        flags: &[u8],
+        args: &mut impl Iterator<Item = OsString>,
+    ) -> io::Result<()> {
+        let flags: &[u8] = match flags {
+            b"-silent" => b"d",
+            b"-no-pause" => b"l",
+            b"-exit-on-eof" => b"e",
+            b"-logical" => b"f",
+            b"-clean-print" => b"p",
+            b"-print-over" => b"c",
+            b"-squeeze" => b"s",
+            b"-plain" => b"u",
+            b"-lines" => b"n",
+            s if s.starts_with(b"-lines=") => {
+                self.lines = Some(positive(&s[b"-lines=".len()..])?);
+                return Ok(());
+            }
+            _ => flags,
+        };
+        for (i, &flag) in flags.iter().enumerate() {
+            match flag {
+                b'd' => self.hint = true,
+                b'l' => self.no_pause = true,
+                b'e' => self.quit = true,
+                b'f' => self.logical = true,
+                b'p' => self.clear = true,
+                b'c' => self.over = true,
+                b's' => self.squeeze = true,
+                b'u' => (),
+                b'n' => {
+                    self.lines = Some(if i + 1 < flags.len() {
+                        positive(&flags[i + 1..])?
+                    } else {
+                        positive(args.next().unwrap_or_default().as_bytes())?
+                    });
+                    break;
+                }
+                _ => return Err(io::Error::other("unknown option")),
+            }
+        }
+        Ok(())
     }
 }

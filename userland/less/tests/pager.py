@@ -172,6 +172,32 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_follow_name_replaced(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "active"
+            replacement = Path(root) / "replacement"
+            path.write_bytes(b"first\n")
+            replacement.write_bytes(b"other\n")
+            self.launch("--follow-name", "+F", path)
+            self.until(b"Waiting")
+            # Equal lengths force detection by identity, without another write.
+            replacement.replace(path)
+            self.until(b"other")
+            os.write(self.master, b"\x18q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_option_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.fsencode(root) + b"/log\xff"
+            with open(path, "wb") as stream:
+                stream.write(b"before\nhit\xfe\nthree\nfour\nfive\nsix\nseven\n")
+            self.launch(b"-p\xfe", b"-Ps%f \xfd", path)
+            frame = self.until(b"log\xff \xfd")
+            self.assertIn(b"hit\x1b[7m\xfe\x1b[27m", frame)
+            self.assertNotIn(b"before", frame)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"
