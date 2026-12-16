@@ -447,7 +447,7 @@ impl Editor {
                     self.toggle = true;
                 }
             }
-            b's' | b'&' => print = self.substitute(lo, hi, s)?,
+            b's' | b'&' => print = self.substitute(lo, hi, s, input)?,
             b'g' | b'v' | b'G' | b'V' => {
                 self.global(range.unwrap_or((1, len)), cmd, s, input, out)?
             }

@@ -3,7 +3,7 @@
 use super::{
     address::{field, number, take},
     buffer::Text,
-    Editor, Result,
+    read_line, Editor, Result,
 };
 use bu_bytes::ByteSlice;
 use bu_regex::{Captures, Regex};
@@ -83,8 +83,16 @@ impl Substitution {
     }
 }
 impl Editor {
-    pub(crate) fn substitute(&mut self, lo: usize, hi: usize, mut s: &[u8]) -> Result<Option<u8>> {
+    pub(crate) fn substitute(
+        &mut self,
+        lo: usize,
+        hi: usize,
+        args: &[u8],
+        input: &mut dyn std::io::BufRead,
+    ) -> Result<Option<u8>> {
         self.buffer.check(lo, hi)?;
+        let mut s = args;
+        let mut continuation;
         let mut sub = if s.is_empty() || s.first().is_some_and(u8::is_ascii_alphanumeric) {
             self.last_sub.clone().ok_or("No previous substitution")?
         } else {
@@ -93,7 +101,18 @@ impl Editor {
             if !closed {
                 return Err("Missing pattern delimiter");
             }
-            let (mut replacement, closed) = field(&mut s, delim, false)?;
+            let (mut replacement, mut closed) = field(&mut s, delim, false)?;
+            // The outer global list already removed the continuation
+            // backslash. Inside an open replacement its newline is text.
+            while self.in_global && !closed {
+                let Some(line) = read_line(input)? else { break };
+                continuation = line;
+                s = &continuation;
+                let (part, end) = field(&mut s, delim, false)?;
+                replacement.push(b'\n');
+                replacement.extend(part);
+                closed = end;
+            }
             if replacement == b"%" && !self.options.traditional {
                 replacement = self
                     .last_sub

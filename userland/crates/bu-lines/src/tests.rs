@@ -180,3 +180,16 @@ fn bracket_delimiters_are_data_only_in_patterns() {
         .unwrap();
     assert_eq!(e.buffer.bytes(), b"aXb\n");
 }
+
+#[test]
+fn global_split_keeps_newlines_in_replacements_only() {
+    let mut e = Editor::new(Options::default());
+    e.buffer.load(b"one\ntwo\none more\n", false);
+    let mut out = Vec::new();
+    e.run(&mut &b"g/one/s/one/a\\\nb/\\\np\nQ\n"[..], &mut out)
+        .unwrap();
+    assert_eq!(out, b"b\nb more\n");
+    assert_eq!(e.buffer.bytes(), b"a\nb\ntwo\na\nb more\n");
+    e.buffer.undo().unwrap();
+    assert_eq!(e.buffer.bytes(), b"one\ntwo\none more\n");
+}
