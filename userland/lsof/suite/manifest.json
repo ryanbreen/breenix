@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "program": "lsof",
+  "binary": "lsof",
+  "cases": [
+    {
+      "id": "missing",
+      "argv": [
+        "-nPt",
+        "-p",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "internet",
+      "argv": [
+        "-i",
+        ":80"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "pid",
+      "argv": [
+        "-nPt",
+        "-p",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    }
+  ]
+}

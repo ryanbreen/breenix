@@ -1,0 +1,12 @@
+[package]
+name = "lsof"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-proc = { path = "../crates/bu-proc" }
+bu-holds = { path = "../crates/bu-holds" }
+
+[lints]
+workspace = true

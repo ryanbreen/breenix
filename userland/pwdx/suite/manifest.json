@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "pwdx",
+  "binary": "pwdx",
+  "cases": [
+    {
+      "id": "cwd",
+      "argv": ["{pid}"],
+      "source": "manual",
+      "env": {"BTEST_PROCESS": "alive"}
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "bogus"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

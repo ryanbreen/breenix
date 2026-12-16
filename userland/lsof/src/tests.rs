@@ -1,0 +1,43 @@
+use super::run;
+#[path = "../../crates/bu-holds/fixture.rs"]
+mod fixture;
+use fixture::Fixture;
+use std::os::unix::ffi::OsStrExt;
+fn check(p: &bu_proc::Proc, args: &[&[u8]]) -> (u8, Vec<u8>, Vec<u8>) {
+    let (mut out, mut err) = (vec![], vec![]);
+    let status = run(p, args, &mut out, &mut err).unwrap();
+    (status, out, err)
+}
+#[test]
+fn descriptors_and_selection() {
+    let f = Fixture::new("list");
+    let (s, out, _) = check(&f.0, &[b"-nP", b"-u", b"runner"]);
+    assert_eq!(s, 0);
+    for field in [
+        b"3u".as_slice(),
+        b"socket:[96]",
+        b"/a b/c\xff",
+        b"tree/sub/file",
+    ] {
+        assert!(out.windows(field.len()).any(|w| w == field));
+    }
+    let tree = f.1.join("tree");
+    assert_eq!(
+        check(&f.0, &[b"-t", b"+D", tree.as_os_str().as_bytes()]).1,
+        b"27\n"
+    );
+    assert_eq!(check(&f.0, &[b"-tp27", b"-u^13"]).0, 1);
+}
+#[test]
+fn internet_refusal() {
+    let f = Fixture::new("internet");
+    assert_eq!(
+        check(&f.0, &[b"-i", b":80"]),
+        (
+            1,
+            vec![],
+            b"lsof: missing /proc/net/tcp and /proc/net/udp socket tables with inode numbers\n"
+                .to_vec()
+        )
+    );
+}
