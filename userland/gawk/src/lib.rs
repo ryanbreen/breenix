@@ -74,7 +74,10 @@ impl Value {
     }
     fn numeric(&self) -> bool {
         match self {
-            Input(s) => s.trim().parse::<f64>().is_ok(),
+            Input(s) => {
+                let s = s.trim();
+                s.contains(|c: char| c.is_ascii_digit()) && s.parse::<f64>().is_ok()
+            }
             Num(_) | Big(_) | Unset => true,
             _ => false,
         }

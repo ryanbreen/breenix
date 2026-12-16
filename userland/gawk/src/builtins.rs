@@ -9,7 +9,7 @@ use Value::{Arr, Big, Input, Num, Str, Unset};
 fn kind(v: &Value) -> &'static str {
     match v {
         Num(_) | Big(_) => "number",
-        Input(s) if s.trim().parse::<f64>().is_ok() => "strnum",
+        Input(_) if v.numeric() => "strnum",
         Input(_) | Str(_) => "string",
         Unset => "unassigned",
         Arr(_) => "array",
@@ -704,9 +704,7 @@ impl Vm {
                 }
                 'c' | 's' => {
                     let text = if kind == 'c' {
-                        let c = if matches!(value, Num(_) | Big(_))
-                            || matches!(value,Input(s) if s.trim().parse::<f64>().is_ok())
-                        {
+                        let c = if value.numeric() {
                             let n = value.num() as i64 as u32;
                             char::from_u32(if self.cfg.bytes { n & 255 } else { n })
                         } else {
