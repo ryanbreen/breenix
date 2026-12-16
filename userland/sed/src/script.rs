@@ -192,8 +192,16 @@ impl Parser<'_> {
         Err("unterminated expression".into())
     }
     fn field(&mut self, delimiter: u8, regex: bool, replacement: bool) -> Result<ByteString> {
-        if !delimiter.is_ascii() {
-            return Err("delimiter character is not a single-byte character".into());
+        // A UTF-8 lead byte starts a multibyte delimiter even if the
+        // following script bytes do not complete it. FF cannot start one.
+        if matches!(delimiter, 0xc2..=0xf4) {
+            let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .find(|v| !v.is_empty());
+            if locale.is_some_and(|v| v != "C" && v != "POSIX") {
+                return Err("delimiter character is not a single-byte character".into());
+            }
         }
         let mut value = ByteString::default();
         while let Some(c) = self.peek() {
