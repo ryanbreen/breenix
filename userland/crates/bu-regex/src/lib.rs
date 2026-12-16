@@ -1,6 +1,7 @@
 //! Regular expressions for Breenix's UTF-8 locale. Pass one record at a
 //! time. NUL is an ordinary scalar, including in the pattern. All spans
 //! are byte offsets in the original string, even after case folding.
+mod candidates;
 mod capture;
 mod compile;
 mod dfa;
@@ -19,6 +20,8 @@ pub struct Options {
     /// REG_NEWLINE: line anchors also see internal line breaks, and
     /// dot and negated brackets exclude them. Text anchors never move.
     pub newline: bool,
+    /// Reject malformed ERE intervals as GNU sed does. Default to grep.
+    pub sed: bool,
 }
 
 impl Default for Options {
@@ -27,6 +30,7 @@ impl Default for Options {
             extended: true,
             icase: false,
             newline: false,
+            sed: false,
         }
     }
 }

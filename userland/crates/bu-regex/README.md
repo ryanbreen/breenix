@@ -6,6 +6,9 @@ successive matches. After an empty match advance one scalar or stop at
 end of input. Split records at the caller's delimiter. For example, grep
 with -z passes the bytes between NULs as a string with embedded newlines.
 Set `newline` for line anchors and the REG_NEWLINE exclusions.
+Set `sed: true` to reject malformed ERE intervals such as `a{1,x}`.
+The default grep policy treats these as literal text. Both policies
+parse `*?`, `+?` and `??` as stacked quantifiers with longest-match semantics.
 
 `captures_at` ranks equal whole matches by group length in opening order.
 `gnu_captures_at` uses branch order for sed substitutions. The alternatives
@@ -22,8 +25,15 @@ Without references the search builds DFA transitions on demand. For a
 fixed pattern the number of transitions computed is at most linear in
 the record length, even when the cache fills. Capture requests and XBD
 minimal repetitions replay the selected region with tagged states.
-Back-references require a separate bounded search. A resource limit
-returns `Error::Limit`, even after a partial success.
+For back-references without unbounded repetition, the undo stack tries
+starts in order and stops at the first successful start. With unbounded
+repetition, a reverse automaton first allows each reference to
+consume any string. It records possible starts and viable exits from
+unrestricted dot-star loops. The undo stack verifies candidates in
+leftmost order. Dense candidates can still require quadratic work.
+Each filtered search scans the remaining record, even for an early match.
+Reverse visits, verification instructions and individual reference
+comparisons share the step budget. Exhaustion returns `Error::Limit`.
 
 ## Suite
 

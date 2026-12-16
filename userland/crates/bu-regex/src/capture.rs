@@ -14,6 +14,29 @@ fn blank(p: &Prog) -> Slots {
 }
 
 #[test]
+fn successive_backrefs() {
+    let re = crate::Regex::new(r"(.)\1", crate::Options::default()).unwrap();
+    let text = "a".repeat(65_536);
+    let start = std::time::Instant::now();
+    let mut from = 0;
+    let mut count = 0;
+    while let Some(span) = re.find_at(&text, from).unwrap() {
+        assert_eq!(span, from..from + 2);
+        from = span.end;
+        count += 1;
+        assert!(start.elapsed().as_secs() < 5, "{count} matches in 5 s");
+    }
+    assert_eq!(count, 32_768);
+}
+
+#[test]
+fn early_backref_in_large_record() {
+    let re = crate::Regex::new(r"(.)\1", crate::Options::default()).unwrap();
+    let text = format!("aa{}", "xy".repeat(4 << 20));
+    assert_eq!(re.find(&text), Ok(Some(0..2)));
+}
+
+#[test]
 fn backref_with_long_greedy_tail() {
     let re = crate::Regex::new(r"(.)\1.*", crate::Options::default()).unwrap();
     let text = format!("aa{}", "xy".repeat(150_000));
@@ -39,7 +62,7 @@ fn subset_and_tags_agree_with_exhaustive_paths() {
             let text: String = (0..bits.ilog2())
                 .map(|i| if bits & (1 << i) == 0 { 'a' } else { 'b' })
                 .collect();
-            let expected = backtrack(&p, &text, 0, false).unwrap();
+            let expected = backtrack(&p, &text, 0, false, false).unwrap();
             assert_eq!(
                 dfa::find(&p, &text, 0),
                 expected.as_ref().and_then(|caps| caps[0].clone()),
@@ -48,6 +71,20 @@ fn subset_and_tags_agree_with_exhaustive_paths() {
             assert_eq!(
                 search(&p, &text, 0, false).unwrap(),
                 expected,
+                "{pattern} {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn relaxed_search_agrees_with_exhaustive_paths() {
+    for pattern in [r"(.+);\1;", r"(.*)\1$", r"^(a?)\1|b", r"(.)\1.*a"] {
+        let p = crate::compile::compile(pattern, crate::Options::default()).unwrap();
+        for text in ["", "aa", "aba", "x;é;é;", "aabbba", "éé\nba", "ba;ba;a;"] {
+            assert_eq!(
+                search(&p, text, 0, false).unwrap(),
+                backtrack(&p, text, 0, false, false).unwrap(),
                 "{pattern} {text:?}"
             );
         }
@@ -120,7 +157,7 @@ pub(super) fn search(
         return Err(Error::Offset);
     }
     if p.backrefs {
-        return backtrack(p, text, from, gnu);
+        return backtrack(p, text, from, gnu, true);
     }
     let Some(span) = dfa::find(p, text, from) else {
         return Ok(None);
@@ -208,40 +245,96 @@ pub(super) fn search(
     Ok(Some(public(p, best.ok_or(Error::Pattern)?)))
 }
 
-fn reference(p: &Prog, text: &str, pos: usize, slots: &[usize], n: usize) -> Option<usize> {
+pub(super) fn charge(steps: &mut usize) -> Result<(), Error> {
+    *steps += 1;
+    if *steps > 50_000_000 {
+        return Err(Error::Limit);
+    }
+    Ok(())
+}
+
+#[test]
+fn reference_charges_matching_and_mismatching_scalars() {
+    let p = crate::compile::compile(r"(..)\1", crate::Options::default()).unwrap();
+    let mut steps = 49_999_999;
+    assert_eq!(
+        reference(&p, "éaéb", 3, &[0, NONE, 0, 3], 1, &mut steps),
+        Err(Error::Limit)
+    );
+}
+
+fn reference(
+    p: &Prog,
+    text: &str,
+    pos: usize,
+    slots: &[usize],
+    n: usize,
+    steps: &mut usize,
+) -> Result<Option<usize>, Error> {
     let (a, b) = (slots[2 * n], slots[2 * n + 1]);
-    if b == NONE {
-        return None;
+    if b == NONE || (!p.icase && b - a > text.len() - pos) {
+        return Ok(None);
     }
     let mut right = pos;
     for x in text[a..b].chars() {
-        let y = text[right..].chars().next()?;
+        let Some(y) = text[right..].chars().next() else {
+            return Ok(None);
+        };
+        charge(steps)?;
         if !p.same(x, y) {
-            return None;
+            return Ok(None);
         }
         right += y.len_utf8();
     }
-    Some(right)
+    Ok(Some(right))
 }
 
 enum Step {
     Try(u32, usize),
+    Exit(u32, usize, usize),
     RestoreLoop(u32, usize),
     RestoreSlot(usize, usize),
 }
 
 // Iterative undo stack, with a progress guard for potentially empty loops.
 // Exhaustion is an error even if a shorter match was already found.
-fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Captures>, Error> {
+fn backtrack(
+    p: &Prog,
+    text: &str,
+    from: usize,
+    gnu: bool,
+    filter: bool,
+) -> Result<Option<Captures>, Error> {
     let mut work = blank(p);
     let mut last = vec![NONE; p.insts.len()];
     let mut stack = Vec::new();
     let mut steps = 0;
-    for start in text[from..]
+    // Without a loop, each path has a pattern-bounded reach. Try starts
+    // lazily so an early match never pays for the rest of the record.
+    // Only unbounded repeats emit backward jumps.
+    let filter = filter
+        && p.insts
+            .iter()
+            .enumerate()
+            .any(|(pc, inst)| matches!(inst, Inst::Jmp(to) if *to as usize <= pc));
+    let candidates = if filter {
+        super::candidates::search(p, text, from, &mut steps)?
+    } else {
+        super::candidates::Candidates {
+            starts: Vec::new(),
+            exits: vec![None; p.insts.len()],
+        }
+    };
+    let mut starts = candidates.starts.into_iter().rev();
+    let mut boundaries = text[from..]
         .char_indices()
-        .map(|(i, _)| i + from)
-        .chain([text.len()])
-    {
+        .map(|(i, _)| from + i)
+        .chain(std::iter::once(text.len()));
+    while let Some(start) = if filter {
+        starts.next()
+    } else {
+        boundaries.next()
+    } {
         let mut best: Option<Slots> = None;
         stack.push(Step::Try(0, start));
         while let Some(step) = stack.pop() {
@@ -255,10 +348,17 @@ fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Capt
                     continue;
                 }
                 Step::Try(pc, pos) => (pc, pos),
+                Step::Exit(pc, index, min) => {
+                    let exits = candidates.exits[pc as usize].as_ref().unwrap();
+                    if exits.get(index + 1).is_some_and(|&pos| pos >= min) {
+                        stack.push(Step::Exit(pc, index + 1, min));
+                    }
+                    (pc, exits[index])
+                }
             };
             loop {
-                steps += 1;
-                if steps > 50_000_000 || stack.len() > 1 << 19 {
+                charge(&mut steps)?;
+                if stack.len() > 1 << 19 {
                     return Err(Error::Limit);
                 }
                 let inst = p.insts[pc as usize];
@@ -297,6 +397,15 @@ fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Capt
                         continue;
                     }
                     Inst::Split(a, b) => {
+                        if let Some(exits) = candidates.exits[b as usize]
+                            .as_ref()
+                            .filter(|_| b == pc + 3)
+                        {
+                            if exits.first().is_some_and(|&end| end >= pos) {
+                                stack.push(Step::Exit(b, 0, pos));
+                            }
+                            break;
+                        }
                         stack.push(Step::Try(b, pos));
                         pc = a;
                         continue;
@@ -322,7 +431,8 @@ fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Capt
                         }
                     }
                     Inst::Backref(n) => {
-                        let Some(end) = reference(p, text, pos, &work, n as usize) else {
+                        let Some(end) = reference(p, text, pos, &work, n as usize, &mut steps)?
+                        else {
                             break;
                         };
                         pos = end;
