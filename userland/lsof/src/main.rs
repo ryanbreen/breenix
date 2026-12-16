@@ -1,5 +1,10 @@
 //! lsof(8). Positive selectors form a union. Exclusions take priority.
-use bu_holds::{escaped, files, uid, user, Id};
+mod network;
+use bu_holds::{
+    escaped, files,
+    net::{Names, Protocol, Socket, Sockets},
+    uid, user, Id,
+};
 use bu_proc::Proc;
 use std::{
     collections::{HashMap, HashSet},
@@ -21,6 +26,8 @@ struct Selection {
     devices: HashMap<(u64, u64), Vec<usize>>,
     operands: usize,
     terse: bool,
+    internet: Vec<network::Filter>,
+    display: network::Display,
 }
 fn warn(err: &mut dyn Write, path: &Path, error: io::Error) -> io::Result<()> {
     write!(err, "lsof: WARNING: ")?;
@@ -107,6 +114,20 @@ impl Selection {
         Ok(())
     }
     fn list(&self, p: &Proc, out: &mut dyn Write) -> io::Result<u8> {
+        let mut sockets = Sockets::default();
+        // An ordinary listing can still show the raw descriptor link if
+        // its table is unavailable. An explicit selection needs that table.
+        for proto in [Protocol::Tcp, Protocol::Udp] {
+            if let Err(e) = sockets.load_inet(p, proto) {
+                if self.internet.iter().any(|filter| filter.accepts(proto)) {
+                    return Err(e);
+                }
+            }
+        }
+        if !self.terse {
+            let _ = sockets.load_unix(p);
+        }
+        let mut addresses = vec![false; self.internet.len()];
         let mut found = false;
         let header = [
             "COMMAND", "PID", "USER", "FD", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME",
@@ -125,8 +146,10 @@ impl Selection {
             .iter()
             .filter_map(|&(n, exclude)| (!exclude).then_some(n))
             .collect();
-        let all =
-            self.operands == 0 && self.users.iter().all(|v| v.1) && self.pids.iter().all(|v| v.1);
+        let all = self.internet.is_empty()
+            && self.operands == 0
+            && self.users.iter().all(|v| v.1)
+            && self.pids.iter().all(|v| v.1);
         for s in p.select(|_| true)? {
             let id = uid(p, s.pid);
             let login = user(p, id);
@@ -142,12 +165,25 @@ impl Selection {
             let selected = all
                 || self.pids.contains(&(s.pid, false))
                 || self.users.iter().any(|&(v, _)| Some(v) == id);
-            if !selected && self.objects.is_empty() && self.devices.is_empty() {
+            if !selected
+                && self.internet.is_empty()
+                && self.objects.is_empty()
+                && self.devices.is_empty()
+            {
                 continue;
             }
             let mut printed = false;
             for f in files(p, s.pid) {
                 let mut include = selected;
+                let socket = sockets.lookup(&f);
+                if let Some(Socket::Inet(s)) = socket {
+                    for (filter, hit) in self.internet.iter().zip(&mut addresses) {
+                        if filter.matches(s) {
+                            *hit = true;
+                            include = true;
+                        }
+                    }
+                }
                 if let Some(key) = f.id {
                     for &index in self
                         .objects
@@ -175,33 +211,45 @@ impl Selection {
                     }
                     continue;
                 }
-                let device = f.rdev.or_else(|| f.id.map(|key| key.device));
-                // A mapped pathname can now refer to a replacement file.
-                let size = if f.fd == "mem" {
-                    fs::metadata(&f.path)
-                        .ok()
-                        .filter(|m| Some(Id::of(m)) == f.id)
-                        .map(|m| m.len())
-                } else {
-                    f.size
-                };
+                let [kind, device, size, node, name] =
+                    if let (Some(socket), Some(ino)) = (socket, f.inode) {
+                        self.display.columns(socket, ino)
+                    } else {
+                        let device = f.rdev.or_else(|| f.id.map(|key| key.device));
+                        // A mapped pathname can now refer to a replacement file.
+                        let size = if f.fd == "mem" {
+                            fs::metadata(&f.path)
+                                .ok()
+                                .filter(|m| Some(Id::of(m)) == f.id)
+                                .map(|m| m.len())
+                        } else {
+                            f.size
+                        };
+                        [
+                            f.kind.as_bytes().to_vec(),
+                            device
+                                .map_or_else(|| "-".into(), |(a, b)| format!("{a},{b}"))
+                                .into_bytes(),
+                            size.map(|n| n.to_string())
+                                .or_else(|| f.pos.map(|pos| format!("0t{pos}")))
+                                .unwrap_or_else(|| "-".into())
+                                .into_bytes(),
+                            f.inode
+                                .map_or_else(|| "-".into(), |n| n.to_string())
+                                .into_bytes(),
+                            escaped(f.path.as_os_str().as_bytes()),
+                        ]
+                    };
                 let row = [
                     escaped(&s.comm),
                     s.pid.to_string().into_bytes(),
                     escaped(&login),
                     f.fd.into_bytes(),
-                    f.kind.as_bytes().to_vec(),
-                    device
-                        .map_or_else(|| "-".into(), |(a, b)| format!("{a},{b}"))
-                        .into_bytes(),
-                    size.map(|n| n.to_string())
-                        .or_else(|| f.pos.map(|pos| format!("0t{pos}")))
-                        .unwrap_or_else(|| "-".into())
-                        .into_bytes(),
-                    f.inode
-                        .map_or_else(|| "-".into(), |n| n.to_string())
-                        .into_bytes(),
-                    escaped(f.path.as_os_str().as_bytes()),
+                    kind,
+                    device,
+                    size,
+                    node,
+                    name,
                 ];
                 for (width, value) in widths.iter_mut().zip(&row) {
                     *width = (*width).max(value.len());
@@ -230,6 +278,7 @@ impl Selection {
         }
         Ok(u8::from(
             !found
+                || addresses.contains(&false)
                 || matched.contains(&false)
                 || !remaining_pids.is_empty()
                 || !remaining_users.is_empty(),
@@ -238,7 +287,8 @@ impl Selection {
 }
 fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {
     let mut select = Selection::default();
-    let mut words = args.iter().copied();
+    select.display.names = Names::read(p);
+    let mut words = args.iter().copied().peekable();
     let mut literal = false;
     while let Some(arg) = words.next() {
         if literal || !matches!(arg.first(), Some(b'-' | b'+')) {
@@ -251,7 +301,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                 continue;
             }
             b"-h" | b"-?" | b"--help" => {
-                writeln!(out,"Usage: lsof [-nPt] [-p PID,...] [-u USER,...] [+D DIR] [FILE...]\n-t list process IDs once   +D search a directory tree\n-p select processes   -u select logins or numeric IDs   ^ excludes a list entry\n-n keep numeric addresses   -P keep numeric ports")?;
+                writeln!(out,"Usage: lsof [-nPt] [-i [ADDRESS]] [-p PID,...] [-u USER,...] [+D DIR] [FILE...]\n-i select Internet sockets, optionally by [4][TCP|UDP][@HOST][:PORT,...]\n-t list process IDs once   +D search a directory tree\n-p select processes   -u select logins or numeric IDs   ^ excludes a list entry\n-n keep numeric addresses   -P keep numeric ports")?;
                 return Ok(0);
             }
             b"-v" | b"--version" => {
@@ -263,11 +313,26 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
         for (i, &flag) in arg.iter().enumerate().skip(1) {
             match (arg[0], flag) {
                 (b'-', b't') => select.terse = true,
-                // Socket links have inode numbers only until proc_pid_net(5) is available.
-                (b'-', b'n' | b'P') => (),
+                (b'-', b'n') => select.display.numeric_hosts = true,
+                (b'-', b'P') => select.display.numeric_ports = true,
                 (b'-', b'i') => {
-                    writeln!(err,"lsof: missing /proc/net/tcp and /proc/net/udp socket tables with inode numbers")?;
-                    return Ok(1);
+                    let value = if i + 1 < arg.len() {
+                        &arg[i + 1..]
+                    } else {
+                        words
+                            .next_if(|v| !matches!(v.first(), Some(b'-' | b'+')))
+                            .unwrap_or_default()
+                    };
+                    match network::Filter::parse(value, &select.display.names) {
+                        Ok(filter) => select.internet.push(filter),
+                        Err(reason) => {
+                            write!(err, "lsof: {reason} in: -i ")?;
+                            err.write_all(&escaped(value))?;
+                            writeln!(err)?;
+                            return Ok(1);
+                        }
+                    }
+                    break;
                 }
                 (b'+', b'D') | (b'-', b'p' | b'u') => {
                     let value = if i + 1 < arg.len() {

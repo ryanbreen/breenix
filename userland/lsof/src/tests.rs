@@ -28,18 +28,63 @@ fn descriptors_and_selection() {
     );
     assert_eq!(check(&f.0, &[b"-tp27", b"-u^13"]).0, 1);
 }
+#[path = "../../crates/bu-holds/socket_fixture.rs"]
+mod socket_fixture;
+
 #[test]
-fn internet_refusal() {
-    let f = Fixture::new("internet");
+fn socket_internet_rows() {
+    let f = socket_fixture::sockets("internet");
+    let (s, out, err) = check(&f.0, &[b"-nP", b"-i"]);
+    assert_eq!((s, err), (0, vec![]));
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    let out = String::from_utf8(out).unwrap();
+    let rows = out
+        .lines()
+        .skip(1)
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>();
     assert_eq!(
-        check(&f.0, &[b"-i", b":80"]),
-        (
-            1,
-            vec![],
-            b"lsof: missing /proc/net/tcp and /proc/net/udp socket tables with inode numbers\n"
-                .to_vec()
-        )
+        rows,
+        [
+            format!("worker 27 runner 5u IPv4 96 0t0 TCP {ip}:80 (LISTEN)"),
+            "worker 27 runner 6u IPv4 97 0t0 UDP *:53".into(),
+            format!("worker 27 runner 8u IPv4 99 0t0 TCP {ip}:43981->{ip}:443 (ESTABLISHED)")
+        ]
     );
+    let (_, out, _) = check(&f.0, &[b"-i", b":80"]);
+    assert!(out.ends_with(b"fixture:web (LISTEN)\n"));
+    assert_eq!(out.iter().filter(|&&c| c == b'\n').count(), 2);
+}
+
+#[test]
+fn socket_selectors() {
+    let f = socket_fixture::sockets("selectors");
+    assert_eq!(
+        check(&f.0, &[b"-ti4tCp@alias:1-10,secure", b"-i", b"udp:53"]),
+        (0, b"27\n".to_vec(), vec![])
+    );
+    assert_eq!(
+        check(&f.0, &[b"-ti:443", b"-iUDP:80"]),
+        (1, b"27\n".to_vec(), vec![])
+    );
+    assert_eq!(check(&f.0, &[b"-ti:80", b"-u^13"]), (1, vec![], vec![]));
+    assert_eq!(check(&f.0, &[b"-ti:81"]), (1, vec![], vec![]));
+    assert_eq!(
+        check(&f.0, &[b"-ti:81", b"-p27"]),
+        (1, b"27\n".to_vec(), vec![])
+    );
+}
+
+#[test]
+fn socket_unix_preserves_bytes() {
+    let f = socket_fixture::sockets("unix");
+    let (_, out, _) = check(&f.0, &[b"-p27"]);
+    let row = out
+        .split(|&v| v == b'\n')
+        .find(|line| line.ends_with(b"@a b\xff type=STREAM (LISTEN)"))
+        .unwrap();
+    assert!(row.windows(4).any(|s| s == b"unix"));
+    assert_eq!(check(&f.0, &[b"-nPti4UDP:80"]), (1, vec![], vec![]));
 }
 
 #[test]

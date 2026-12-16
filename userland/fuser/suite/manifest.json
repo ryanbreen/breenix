@@ -18,7 +18,17 @@
         "tcp",
         "80"
       ],
-      "source": "manual"
+      "source": "gnu"
+    },
+    {
+      "id": "udp",
+      "argv": ["-n", "udp", "80"],
+      "source": "gnu"
+    },
+    {
+      "id": "service",
+      "argv": ["-n", "tcp", "unassigned-fixture-service"],
+      "source": "gnu"
     },
     {
       "id": "executable",
