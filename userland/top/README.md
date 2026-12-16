@@ -42,6 +42,6 @@ spelling. `no-tty` supplies TERM without a terminal to reach the tty check.
 
 `broken-pipe` reads the first five bytes of `top -b -d0 -p0 -o nMin`,
 then closes the pipe. The prefix and empty stderr come from the same
-Linux image as `no-tty`, with -n1 added for capture. The case uses
-btest's signal:13 status because bcapture --linux cannot close the
-reader after a prefix.
+Linux image as `no-tty`, with -n1 added for capture. A direct pipe
+comparison on #3887 established the reference status of 0. The case
+is manual because bcapture --linux cannot close the reader after a prefix.

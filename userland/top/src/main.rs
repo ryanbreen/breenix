@@ -164,7 +164,8 @@ Keys: P CPU, M memory, N PID, T time, R reverse, < > change sort, q quit
 Nice values are recorded without changing scheduling weights.";
 
 fn main() -> ExitCode {
-    if let Err(e) = bu_sys::default_sigpipe() {
+    // A reader such as head closing the pipe ends top successfully.
+    if let Err(e) = bu_sys::ignore_sigpipe() {
         eprintln!("top: {e}");
         return ExitCode::FAILURE;
     }
@@ -176,7 +177,7 @@ fn main() -> ExitCode {
     let result = top::parse(&words).and_then(|mut o| {
         let snapshots = std::env::var_os("BREENIX_TOP_SNAPSHOTS").map(std::path::PathBuf::from);
         let p = Proc::new(snapshots.as_deref().unwrap_or(std::path::Path::new("/")));
-        if o.help {
+        let output = if o.help {
             writeln!(io::stdout(), "{HELP}")
         } else if o.list {
             writeln!(io::stdout(), "{}", top::FIELDS.replace(' ', "\n"))
@@ -191,8 +192,11 @@ fn main() -> ExitCode {
             } else {
                 interactive(&p, o)
             }
+        };
+        match output {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result.map_err(|e| e.to_string().into_bytes()),
         }
-        .map_err(|e| e.to_string().into_bytes())
     });
     if let Err(e) = result {
         let _ = io::stderr().write_all(&[b"top: ".as_slice(), &e, b"\n"].concat());
