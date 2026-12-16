@@ -1,0 +1,48 @@
+//! Use a fresh PTY so the line discipline delivers the actual signal.
+#![cfg(target_os = "linux")]
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::process::ExitStatusExt,
+    process::{Command, Output, Stdio},
+};
+
+fn replay_key(key: u8) -> Output {
+    let dir = std::env::temp_dir().join(format!("key-{key}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("times"), b"0.000000 1\n1.000000 1\n").unwrap();
+    fs::write(dir.join("log"), b"head\nAB").unwrap();
+    let (mut master, slave) = bu_sys::process::terminal_pair().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scriptreplay"));
+    cmd.current_dir(&dir)
+        .env("TERM", "xterm")
+        .args(["times", "log"])
+        .stdin(slave)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    bu_sys::launch::new_session(&mut cmd, true);
+    let mut child = cmd.spawn().unwrap();
+    let mut first = [0];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    assert_eq!(&first, b"A");
+    master.write_all(&[key]).unwrap();
+    let result = child.wait_with_output().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    result
+}
+
+#[test]
+fn interrupt_ends_replay_by_signal() {
+    let result = replay_key(3);
+    assert_eq!(
+        result.status.signal(),
+        Some(bu_sys::signals::SIGINT),
+        "{result:?}"
+    );
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+}

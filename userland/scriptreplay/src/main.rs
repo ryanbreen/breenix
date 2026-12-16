@@ -117,7 +117,13 @@ impl Playback {
                 Input::Key(Key::Right) | Input::Timeout => return Ok(()),
                 Input::Key(Key::Up) => self.speed += 0.1,
                 Input::Key(Key::Down) => self.speed = (self.speed - 0.1).max(0.1),
-                Input::Signal(_) | Input::Suspend => {
+                Input::Signal(sig) => {
+                    // Drop restores both termios and the inherited signal action.
+                    self.tty = None;
+                    bu_sys::process::kill(std::process::id() as i32, sig)?;
+                    self.tty = Some(Terminal::open_in(InputMode::Cbreak)?);
+                }
+                Input::Suspend => {
                     return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"))
                 }
                 Input::Eof => {
