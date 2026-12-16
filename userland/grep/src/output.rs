@@ -1,4 +1,4 @@
-use crate::options::Options;
+use crate::options::{Binary, Options};
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -72,6 +72,7 @@ pub struct Output<'a, W> {
     pub name: &'a str,
     pub show: bool,
     pub width: usize,
+    pub suppressed: bool,
     pub previous: usize,
     pub printed: &'a mut bool,
 }
@@ -138,6 +139,11 @@ impl<W: Write> Output<'_, W> {
     pub fn row(&mut self, row: &Row, selected: bool) -> io::Result<()> {
         let o = self.opts;
         if o.only && (!selected || o.invert || row.hits.is_empty()) {
+            return Ok(());
+        }
+        if o.binary != Binary::Text && std::str::from_utf8(&row.bytes).is_err() {
+            self.suppressed = true;
+            self.previous = row.line;
             return Ok(());
         }
         if o.context && *self.printed && (self.previous == 0 || self.previous + 1 < row.line) {

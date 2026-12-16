@@ -198,6 +198,7 @@ impl<W: Write> Run<'_, W> {
                 0
             },
             previous: 0,
+            suppressed: false,
             printed: &mut self.printed,
         };
         let mut history = VecDeque::new();
@@ -279,11 +280,7 @@ impl<W: Write> Run<'_, W> {
                     continue;
                 }
                 if binary {
-                    Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
-                    break;
-                }
-                if o.binary == Binary::Detect && std::str::from_utf8(&row.bytes).is_err() {
-                    Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
+                    printer.suppressed = true;
                     break;
                 }
                 for prior in history.drain(..) {
@@ -305,6 +302,9 @@ impl<W: Write> Run<'_, W> {
         }
         if let (Some(start), Some(end)) = (start, resume) {
             input.seek(SeekFrom::Start(start + end))?;
+        }
+        if printer.suppressed && o.binary == Binary::Detect {
+            Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
         }
         printer.summary(count)?;
         if let Some(e) = read_error {

@@ -51,6 +51,14 @@ class Grep(unittest.TestCase):
             self.assertTrue(select.select([master], [], [], 2)[0])
             self.assertEqual(os.read(master, 128).strip(), b"hit one")
 
+    def test_bad_encoding(self):
+        data = b"\xe9\ncat two\ncat \xe9\ncat three\n"
+        out = b"cat two\ncat three\n"
+        err = b"grep: (standard input): binary file matches\n"
+        self.check(["-C1", "cat"], data, out, err=err)
+        self.check(["-I", "cat"], data, out)
+        self.check(["-B1", "two"], data, b"cat two\n", err=err)
+
 
 if __name__ == "__main__":
     unittest.main()
