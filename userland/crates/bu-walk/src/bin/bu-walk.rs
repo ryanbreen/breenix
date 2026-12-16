@@ -36,6 +36,9 @@ fn main() {
         assert!(bu_walk::matches(r"*.[a-z]?\*", "file.rs*"));
         assert!(!bu_walk::matches("[!a-z]*", "file"));
         assert!(bu_walk::matches("*a*b", "αabxab"));
+        assert!(bu_walk::matches("[[:digit:]]*", "1report"));
+        assert!(!bu_walk::matches("[![:digit:]]*", "2report"));
+        assert!(bu_walk::matches("[a[:upper:]][[:space:][:digit:]]", "B "));
         let opts = Options {
             follow: Follow::Logical,
             one_file_system: true,

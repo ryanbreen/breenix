@@ -1,0 +1,513 @@
+{
+  "format": 1,
+  "program": "grep",
+  "binary": "grep",
+  "cases": [
+    {
+      "id": "words",
+      "argv": [
+        "-iw",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "exact",
+      "argv": [
+        "-xy",
+        "--no-ignore-case",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "patterns",
+      "argv": [
+        "-n",
+        "-f",
+        "patterns",
+        "-e",
+        "fox",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "bre",
+      "argv": [
+        "-G",
+        "^\\(a.\\)\\1$"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "perl",
+      "argv": [
+        "-Po",
+        "ID=\\K\\d+(?=;)"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pieces",
+      "argv": [
+        "-bon",
+        "-e",
+        "a",
+        "-e",
+        "ab"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "context",
+      "argv": [
+        "-n",
+        "-B1",
+        "-A1",
+        "--group-separator=gap",
+        "hit"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-m1",
+        "-C2",
+        "--no-group-separator",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "groups",
+      "argv": [
+        "-1",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "inverse",
+      "argv": [
+        "-vc",
+        "hit"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "label",
+      "argv": [
+        "--label=log",
+        "-HnbTZ",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tabs",
+      "argv": [
+        "-HnbT",
+        "cat",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-zU",
+        "-n",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "binary",
+      "argv": [
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "text",
+      "argv": [
+        "-a",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "without",
+      "argv": [
+        "--binary-files=without-match",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "colour",
+      "argv": [
+        "--color=always",
+        "-n",
+        "cat"
+      ],
+      "source": "gnu",
+      "env": {
+        "GREP_COLORS": "mt=35:ln=32:se=33:ne"
+      }
+    },
+    {
+      "id": "color-default",
+      "argv": [
+        "--color",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nomatch",
+      "argv": [
+        "-L",
+        "bad",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-lZ",
+        "cat",
+        "data",
+        "patterns"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-rn",
+        "--include=*.txt",
+        "--exclude-dir=sub",
+        "cat",
+        "tree"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "logical",
+      "argv": [
+        "-Rl",
+        "--exclude=*.txt",
+        "--exclude-from=skip",
+        "cat",
+        "tree"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "skip",
+      "argv": [
+        "-dskip",
+        "-Dskip",
+        "-h",
+        "cat",
+        "tree",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-sq",
+        "cat",
+        "missing",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "cat",
+        "missing"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-EF",
+        "a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "[abc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "negative",
+      "argv": [
+        "-m",
+        "bad",
+        "a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-o",
+        "a*"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-e0",
+      "argv": [
+        "-Eno",
+        "ca.1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-e1",
+      "argv": [
+        "-Eno",
+        "c(ab|c)a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-e2",
+      "argv": [
+        "-Eno",
+        "c[ab]1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-e3",
+      "argv": [
+        "-Eno",
+        "b[0-9]a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-f0",
+      "argv": [
+        "-Fno",
+        "c[a]"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-f1",
+      "argv": [
+        "-Fno",
+        "++a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-f2",
+      "argv": [
+        "-Fno",
+        "ab1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-f3",
+      "argv": [
+        "-Fno",
+        "b.a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-g0",
+      "argv": [
+        "-Gno",
+        "b."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-g1",
+      "argv": [
+        "-Gno",
+        "c\\(b\\|c\\)1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-g2",
+      "argv": [
+        "-Gno",
+        "ca\\+a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-g3",
+      "argv": [
+        "-Gno",
+        "b[ac]1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-p0",
+      "argv": [
+        "-Pno",
+        "b[ac]+?a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-p1",
+      "argv": [
+        "-Pno",
+        "c\\d1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-p2",
+      "argv": [
+        "-Pno",
+        "a(?=b)"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz-416-p3",
+      "argv": [
+        "-Pno",
+        "cb\\w"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "word-alternatives",
+      "argv": [
+        "-Fwo",
+        "-e",
+        "a",
+        "-e",
+        "a-b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fold-fixed",
+      "argv": [
+        "-Fix",
+        "[A]."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "context-zero",
+      "argv": [
+        "-z",
+        "-C1",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "forced",
+      "argv": [
+        "--color=always",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "binary-count",
+      "argv": [
+        "-c",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zero-limit",
+      "argv": [
+        "-m0",
+        "-c",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty-line",
+      "argv": [
+        "-x",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-devices",
+      "argv": [
+        "-Dinvalid",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-binary",
+      "argv": [
+        "--binary-files=invalid",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "multi-perl",
+      "argv": [
+        "-P",
+        "-e",
+        "a",
+        "-e",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-context",
+      "argv": [
+        "-Cbad",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-dir",
+      "argv": [
+        "-dinvalid",
+        "x"
+      ],
+      "source": "manual"
+    }
+  ]
+}

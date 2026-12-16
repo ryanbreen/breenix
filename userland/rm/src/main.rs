@@ -233,13 +233,6 @@ fn entry<'a>(parent: Option<&'a File>, path: &'a Path) -> Entry<'a> {
 fn id(status: &Stat) -> (u64, u64) {
     (status.st_dev, status.st_ino)
 }
-fn check(dir: &File, expected: (u64, u64)) -> io::Result<()> {
-    let found = dir.metadata()?;
-    if (found.dev(), found.ino()) == expected {
-        return Ok(());
-    }
-    Err(io::Error::other("directory moved during removal"))
-}
 fn failure(path: &Path, e: &io::Error) -> String {
     format!("cannot remove {}: {}", quote(path), bu_diag::file_error(e))
 }
@@ -285,9 +278,9 @@ impl Remover<'_> {
                         parent: open.as_ref(),
                         name: Path::new(".."),
                     };
-                    let reached = up
-                        .open_directory()
-                        .and_then(|dir| check(&dir, id(&parent.status)).map(|()| dir));
+                    let reached = up.open_directory().and_then(|dir| {
+                        bu_walk::verify_directory(&dir, id(&parent.status)).map(|()| dir)
+                    });
                     match reached {
                         Ok(dir) => open = Some(dir),
                         Err(e) => return self.report(failure(&done.path, &e)),
@@ -341,7 +334,7 @@ impl Remover<'_> {
             }
             if self.recursive {
                 let dir = at.open_directory().map_err(error)?;
-                check(&dir, id(&status)).map_err(error)?;
+                bu_walk::verify_directory(&dir, id(&status)).map_err(error)?;
                 let names = directory_names(&dir).map_err(error)?;
                 contents = (!names.is_empty()).then_some((dir, names));
             }

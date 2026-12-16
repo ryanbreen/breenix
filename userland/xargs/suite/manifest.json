@@ -1,0 +1,126 @@
+{
+  "format": 1,
+  "program": "xargs",
+  "binary": "xargs",
+  "cases": [
+    {
+      "id": "quoted",
+      "argv": [
+        "-n2",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nul",
+      "argv": [
+        "-0",
+        "-n",
+        "1",
+        "echo",
+        "item"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delim",
+      "argv": [
+        "-d",
+        "\\x3a",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "-L1",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "insert",
+      "argv": [
+        "-I{}",
+        "echo",
+        "[{}]{}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-r",
+        "echo",
+        "no"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stop",
+      "argv": [
+        "-E",
+        "END",
+        "-t",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "size",
+      "argv": [
+        "-s",
+        "10",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "parallel",
+      "argv": [
+        "-P2",
+        "-n1",
+        "false"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "file",
+      "argv": [
+        "-a",
+        "args",
+        "echo"
+      ],
+      "source": "gnu",
+      "fixture": "tree"
+    },
+    {
+      "id": "abort",
+      "source": "manual",
+      "argv": [
+        "-n1",
+        "/bin/sh",
+        "-c",
+        "exit 255"
+      ],
+      "fixture": "tree"
+    },
+    {
+      "id": "not-executable",
+      "source": "manual",
+      "argv": [
+        "./args"
+      ],
+      "fixture": "tree"
+    },
+    {
+      "id": "not-found",
+      "source": "manual",
+      "argv": [
+        "./absent"
+      ],
+      "fixture": "tree"
+    }
+  ]
+}

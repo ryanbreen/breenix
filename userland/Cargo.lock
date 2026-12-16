@@ -207,6 +207,9 @@ version = "0.1.0"
 [[package]]
 name = "bu-walk"
 version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
 
 [[package]]
 name = "cal"
@@ -457,6 +460,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "egrep"
+version = "0.1.0"
+dependencies = [
+ "grep",
+]
+
+[[package]]
 name = "env"
 version = "0.1.0"
 dependencies = [
@@ -499,6 +509,29 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "fgrep"
+version = "0.1.0"
+dependencies = [
+ "grep",
+]
+
+[[package]]
+name = "find"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
+ "chown",
 ]
 
 [[package]]
@@ -549,6 +582,21 @@ dependencies = [
 [[package]]
 name = "gpu-abi"
 version = "0.1.0"
+
+[[package]]
+name = "grep"
+version = "0.1.0"
+dependencies = [
+ "bu-color",
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-pcre",
+ "bu-regex",
+ "bu-sys",
+ "bu-walk",
+]
 
 [[package]]
 name = "groups"
@@ -859,6 +907,7 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]
@@ -1221,6 +1270,18 @@ name = "whoami"
 version = "0.1.0"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "xargs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
 ]
 
 [[package]]
