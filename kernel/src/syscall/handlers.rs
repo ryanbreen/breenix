@@ -481,6 +481,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         },
         Device {
             device_type: crate::fs::devfs::DeviceType,
+            description: alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>,
             is_nonblocking: bool,
         },
         PtyMaster {
@@ -552,6 +553,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 FdKind::Directory(_) => WriteOperation::Eisdir,
                 FdKind::Device(device_type) => WriteOperation::Device {
                     device_type: device_type.clone(),
+                    description: fd_entry.open_description(),
                     is_nonblocking: fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
                 },
                 FdKind::DevfsDirectory { .. } => WriteOperation::Eisdir,
@@ -699,7 +701,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
             socket,
             is_nonblocking,
         } => super::socket::socket_write(&socket, &buffer, is_nonblocking),
-        WriteOperation::Device { device_type, is_nonblocking } => {
+        WriteOperation::Device { device_type, description: _description, is_nonblocking } => {
             use crate::fs::devfs::DeviceType;
             if let Some(tty) = device_type.terminal().and_then(crate::tty::driver::vt) {
                 use crate::tty::{ctty::TtyRef, jobctl::{check, JobOp}};
@@ -1471,6 +1473,10 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let is_nonblocking =
                 (fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK) != 0;
             let opened = fd_entry.opened();
+            // Contract 4.1. Hold the description through a concurrent close.
+            // Resolve tty0 once for the queue and subsequent revocation checks.
+            let _description = fd_entry.open_description();
+            let terminal = device_type.terminal();
             drop(manager_guard);
             if device_type == crate::fs::devfs::DeviceType::Null {
                 return SyscallResult::Ok(0);
@@ -1478,9 +1484,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             // A revoked terminal reads as end of file, also once a blocked
             // read is woken by the revocation (`tty::revoke`).
             let live = || {
-                !device_type
-                    .terminal()
-                    .is_some_and(|number| crate::tty::revoke::vt_revoked_since(number, opened))
+                !terminal.is_some_and(|number| crate::tty::revoke::vt_revoked_since(number, opened))
             };
             if !live() {
                 return SyscallResult::Ok(0);
@@ -1495,7 +1499,9 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 // A virtual terminal reads its own input queue; /dev/tty0 the
                 // foreground terminal's at the time of the read.
                 crate::fs::devfs::DeviceType::Tty0 | crate::fs::devfs::DeviceType::Vt(_) => {
-                    super::blocking_io::read_terminal(device_type, &mut user_buf, is_nonblocking, &live).map_err(|e| -e)
+                    let Some(n) = terminal else { return SyscallResult::Err(super::errno::ENXIO as u64) };
+                    super::blocking_io::read_terminal(crate::fs::devfs::DeviceType::Vt(n as u8),
+                        &mut user_buf, is_nonblocking, &live).map_err(|e| -e)
                 }
                 _ => crate::fs::devfs::device_read(device_type, &mut user_buf),
             };

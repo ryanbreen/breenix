@@ -71,6 +71,9 @@ fn run(log: &mut Option<std::fs::File>) -> Result<(), String> {
         | termios::lflag::ECHO | termios::lflag::ECHOE | termios::lflag::ECHOK;
     t.c_cc[0] = 3; t.c_cc[1] = 28; t.c_cc[2] = 127; t.c_cc[3] = 21;
     t.c_cc[4] = 4; t.c_cc[10] = 26;
+    // Login defaults for a subsequent noncanonical read (console contract 1.1).
+    t.c_cc[termios::cc::VMIN] = 1;
+    t.c_cc[termios::cc::VTIME] = 0;
     check(termios::tcsetattr(Fd::STDIN, termios::TCSAFLUSH, &t))?;
     if console { check(termios::console_input_proof(Fd::STDIN, 0))?; }
     // The acquisition marker is for the service log only; the terminal gets

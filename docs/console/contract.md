@@ -9,7 +9,7 @@ make records it here in the same pull request as its code.
 **Sources.** The contract is written from published specifications and documentation only: the UEFI Graphics
 Output Protocol, the Intel SDM (PAT), the virtio specification (GPU 2D, input), POSIX.1-2024 (terminals),
 `console_ioctl(2)`, `vcs(4)`, `chvt(1)`, `keymaps(5)`, and the device numbers in the published `devices.txt`.
-For request numbers see `ioctl_list(2)`, for layouts and subcodes see `ioctl_console(2)` and
+Request numbers come from [ioctl_list(2) in Debian buster](https://manpages.debian.org/buster/manpages-dev/ioctl_list.2.en.html). Layouts follow `ioctl_console(2)` and
 `ioctl_tty(2)`. Section 9 defines the keyboard contract. Where those documents are silent, this contract chooses
 and says so; it does not claim to behave as another system does. Lanes do not read Linux, BSD or vendor
 source, and they do not open `kernel/src/drivers/usb/` (#1743). The legacy VMware
@@ -53,7 +53,9 @@ Screen reads and switch requests leave allocation unchanged. See `VT_DISALLOCATE
 
 **Terminal I/O** follows `termios(3)` and `ioctl_tty(2)`. Breenix `TCGETS` and `TCSETS` use four
 32-bit flag words (input, output, control, local), a discipline byte and 19 control bytes
-(`VTIME` at index 5 and `VMIN` at 6). A canonical read stops at one line, including during a paste.
+(`VTIME` at index 5 and `VMIN` at 6). Getty resets TIME to 0 and MIN to 1.
+A canonical read stops at one line, including during a paste. The 4,096-byte line limit
+includes the delimiter. At capacity the discipline still processes editing and signal keys.
 With `ICANON` clear, the same rule applies to a VT and a pseudo-terminal slave. MIN = TIME = 0
 poll immediately. MIN alone waits for that many bytes or a full request. TIME alone limits the
 wait for the first byte. With both set, the timer starts on the first byte and restarts on each
@@ -86,8 +88,10 @@ selects its slave. A second route fails with EBUSY. Issuing the request on eithe
 resets the route. It ends on last close of the installing open file description. Direct writes
 to numbered terminals, `/dev/tty` and the kernel's initial tty1 standard streams stay private.
 The initial streams count as open tty1 descriptors for `VT_GETSTATE` and `VT_OPENQRY`.
-`TIOCCONS` on those streams returns ENOTTY. For a PTY, serial gets the accepted prefix when
-the write returns, so output flow control can delay it. Getty binds its session to the
+`TIOCCONS` on those streams returns ENOTTY. Serial gets each attempted write before
+the screen or PTY can block. The target determines the write result, including a short
+count, EAGAIN on a nonblocking write, or interruption. A caller retrying a suffix
+sends that suffix to serial again. Getty binds its session to the
 numbered terminal so a shell inherits that terminal directly. A revoked target or hung-up
 PTY falls back to normal output. Reset or last close releases the reservation. This request leaves reads,
 settings and the kernel-message destination alone.
@@ -149,7 +153,7 @@ the VT's own size succeeds without effect; with any other size it fails with EIN
   their history when their screens are initialized, before keyboard input can reach them; allocation
   runs in thread context. If allocation fails, the VT runs without scrollback and the kernel
   logs `[console] ttyN scrollback unavailable` once.
-- Once tty2 to tty8 have their screens and scrollback, the kernel logs what they took from the heap,
+- Once tty2 to tty6 have their screens and scrollback, the kernel logs what they took from the heap,
   measured, beside the size they add up to, and the heap's high-water mark (plan Q10): `[console]
   terminals: tty2 to tty6 took <n> KiB of the kernel heap, measured (calculated: ...); heap high-water <n>
   KiB of <heap size> KiB`. `/proc/meminfo`'s `KernelHeapPeak` gives the high-water mark at any later time.
@@ -264,7 +268,11 @@ check.
 
 ### 4.1 The requests
 
-Numbers follow `ioctl_list(2)` and layouts follow `ioctl_console(2)` unless specified here. They work on a descriptor for
+TIOCLINUX subcodes 11 (set the message terminal), 12 (get the foreground terminal)
+and 17 (get the message terminal) are Breenix-defined values for our `setlogcons`.
+The names and operations follow `ioctl_console(2)`. The subcode numbers are our own.
+
+Request numbers follow Debian buster `ioctl_list(2)` and layouts follow `ioctl_console(2)` unless specified here. They work on a descriptor for
 `/dev/tty1` .. `/dev/tty8`, `/dev/tty0`, `/dev/console`, or `/dev/tty` when the controlling terminal is a VT.
 On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor's VT" means VT *n* for
 `/dev/ttyN`, tty1 for `/dev/console`, and the foreground VT at the time of the call for `/dev/tty0`.
@@ -291,11 +299,22 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   `relsig` and `acqsig` are valid from 1 to 64.
 - **`VT_GETSTATE`:** `v_active` is the foreground VT (during a pending switch, the VT still in the
   foreground); `v_signal` is 0; bit *n* of `v_state` is set while VT *n* is open, and bit 0 is clear. A VT is
-  open while a process holds a descriptor for `/dev/ttyN`, for `/dev/console` (tty1, as are the console
+  open while an open file description exists for `/dev/ttyN`, for `/dev/console` (tty1, as are the console
   standard streams the kernel gives a process it creates), or for `/dev/tty` resolved to it. Descriptors
-  for `/dev/tty0` and the `vcs` devices do not count.
+  for `/dev/tty0` and the `vcs` devices do not count. A blocked read or a queued
+  SCM_RIGHTS message keeps the description open through the last reference.
+  `VT_OPENQRY` uses the same counts.
 - **`VT_DISALLOCATE`** leaves open, foreground, session-owned and switching terminals alone.
-  Naming a busy terminal fails with EBUSY. Releasing the selected spare returns kernel messages to tty1.
+  The selected log terminal is also busy, including when the argument is 0. Naming a busy
+  terminal fails with EBUSY. Freeing a spare revokes it before reuse and wakes its
+  readers. A blocked `/dev/tty0` read stays bound to the original terminal and
+  returns EOF on revocation, even after the foreground changes.
+- **Rights fixture.** The Breenix `text/spare-revoke` case queues one descriptor
+  over a local stream socket. Its native message has a null address and
+  address length 0 (u32), a pointer to one byte vector (base and native length)
+  and a native count of one, a control pointer and native length, and flags set to 0
+  (i32). The control record uses a native length of 20, socket level 1 and
+  SCM_RIGHTS type 1 (i32), one i32 descriptor and four padding bytes, 24 bytes total.
 - **`VT_SCROLLVIEW`** is a Breenix request. Its
   argument is the line count as a signed `long`. A view on the alternate screen does not move.
 - **Permission.** The requests that change state (`VT_SETMODE`, `VT_ACTIVATE`, `KDSETMODE`, `VT_DISALLOCATE`, `VT_SCROLLVIEW`) need root, or a

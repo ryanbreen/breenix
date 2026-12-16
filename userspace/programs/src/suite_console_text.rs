@@ -3,7 +3,7 @@
 use super::*;
 use libbreenix::input::{key, kind, Batch, Capability, Injector};
 
-// ioctl_list(2), ioctl_console(2), TIOCCONS(2const).
+// Debian buster ioctl_list(2), TIOCCONS(2const), Breenix subcodes in console contract 4.1.
 const TIOCCONS: u64 = 0x541d;
 const TIOCLINUX: u64 = 0x541c;
 pub(super) const VT_DISALLOCATE: u64 = 0x5608;
@@ -220,6 +220,87 @@ pub fn log_console() -> CaseResult {
         switch_to(3)?;
         let marker = audit("KA-log-active")?;
         require(vcs_has(3, &marker)? && !vcs_has(4, &marker)?, "kernel log did not follow foreground")
+    })
+}
+
+// Contract 4.1, rights fixture. Keep both endpoints until after the busy
+// checks. Closing the receiver discards its undelivered description.
+fn queue_spare(fd: Fd) -> Verdict<[libbreenix::types::OwnedFd; 2]> {
+    use libbreenix::{socket, types::OwnedFd};
+    #[repr(C)]
+    struct Vector { base: *const u8, len: usize }
+    #[repr(C)]
+    struct Rights { len: usize, level: i32, kind: i32, fd: i32, pad: i32 }
+    #[repr(C)]
+    struct Message {
+        name: *const u8, name_len: u32, vector: *const Vector, count: usize,
+        control: *const Rights, control_len: usize, flags: i32,
+    }
+    let (tx, rx) = socket::socketpair(socket::AF_UNIX, socket::SOCK_STREAM, 0)
+        .map_err(|e| format!("socketpair: {e}"))?;
+    let sockets = [OwnedFd::new(tx), OwnedFd::new(rx)];
+    let vector = Vector { base: b"F".as_ptr(), len: 1 };
+    let rights = Rights { len: 20, level: 1, kind: 1, fd: fd.raw() as i32, pad: 0 };
+    let msg = Message {
+        name: core::ptr::null(), name_len: 0, vector: &vector, count: 1,
+        control: &rights, control_len: size_of::<Rights>(), flags: 0,
+    };
+    // SAFETY: the message, its payload and control data live through sendmsg.
+    let sent = unsafe { raw::syscall3(nr::SENDMSG, tx.raw(), &msg as *const Message as u64, 0) } as i64;
+    require(sent == 1, &format!("SCM_RIGHTS send returned {sent}"))?;
+    Ok(sockets)
+}
+
+pub fn spare_revoke() -> CaseResult {
+    measured(|| {
+        let saved = Restore::save()?;
+        let control = &saved.control;
+        let _login = (1..=6).map(Term::vt).collect::<Verdict<Vec<_>>>()?;
+        let spare = Term::vt(7)?;
+        spare.raw_mode()?;
+        let rights = queue_spare(spare.fd)?;
+        drop(spare);
+        let mut free = 0i32;
+        control.ok("query queued spare", VT_OPENQRY, &mut free as *mut i32 as u64)?;
+        require(free == 8 && control.state()?[2] & (1 << 7) != 0, "queued tty7 offered for reuse")?;
+        control.fails("queued rights", VT_DISALLOCATE, 7, EBUSY)?;
+        drop(rights);
+        log_request(control, 11, 7)?;
+        control.fails("log destination", VT_DISALLOCATE, 7, EBUSY)?;
+        control.ok("release unused", VT_DISALLOCATE, 0)?;
+        require(log_request(control, 17, 0)? == 7, "release-all reset log destination")?;
+        log_request(control, 11, saved.log)?;
+
+        // tty0 does not keep tty7 open. A sleeping read must end at free,
+        // before any input or allocation can wake it on the next session.
+        switch_to(7)?;
+        let alias = tty0()?;
+        let started = Gate::new()?;
+        let mut reader = Child::spawn(|| {
+            started.open();
+            let n = io::read(alias.fd, &mut [0]).map_err(|e| e.to_string())?;
+            require(n == 0, "old tty0 reader received input")
+        })?;
+        started.wait(1000, "tty0 reader")?;
+        sleep(50);
+        require(reader.running(), "tty0 read returned before release")?;
+        switch_to(saved.foreground)?;
+        control.ok("retire tty7", VT_DISALLOCATE, 7)?;
+        reader.finish(1500)?;
+
+        let next = Term::vt(7)?;
+        next.raw_mode()?;
+        switch_to(7)?;
+        let keys = Keyboard::new()?;
+        keys.type_bytes(b"b")?;
+        pending(&next, 1)?;
+        let mut byte = [0];
+        require(io::read(alias.fd, &mut byte).map_err(|e| e.to_string())? == 0, "stale reader consumed new key")?;
+        require(io::read(next.fd, &mut byte).map_err(|e| e.to_string())? == 1 && byte == *b"b",
+            "new tty7 did not receive its key")?;
+        switch_to(saved.foreground)?;
+        drop(next);
+        control.ok("release new tty7", VT_DISALLOCATE, 7).map(drop)
     })
 }
 

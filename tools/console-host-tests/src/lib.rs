@@ -1057,6 +1057,18 @@ fn ka_text_read_deadlines() {
     assert!(read.ready(&attrs, 2, 2, true, 500_000_000));
 }
 
+
+#[test]
+fn keyboard_sees_only_installed_spares() {
+    assert!(!vt::allocated(8));
+    vt::install(8, grid::Grid::allocated(80, 25).unwrap()).unwrap();
+    assert!(vt::allocated(8));
+    assert_eq!(vt::disallocate(8, true), Err(16));
+    assert!(vt::allocated(8));
+    vt::disallocate(8, false).unwrap();
+    assert!(!vt::allocated(8));
+}
+
 #[test]
 fn ka_spare_lifetime() {
     let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];

@@ -35,6 +35,16 @@ pub fn vt_revoked_since(number: usize, opened: u64) -> bool {
         .is_some_and(|at| at.load(Ordering::SeqCst) > opened)
 }
 
+/// Contract 4.1. The process manager still excludes the next open here.
+/// Defer scheduler work while holding that lock.
+pub(super) fn retire_and_wake(number: usize) {
+    let at = CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
+    VT_REVOKED[number - 1].fetch_max(at, Ordering::SeqCst);
+    if let Some(input) = crate::ipc::stdin::vt_input(number - 1) {
+        input.readers.wake_up_deferred();
+    }
+}
+
 /// Revoke `terminal` from the descriptions open on it now, then wake its
 /// blocked readers and writers so they see it. Callers hold no lock.
 pub fn revoke(terminal: &TtyRef) {
@@ -50,6 +60,7 @@ pub fn revoke(terminal: &TtyRef) {
             if let Some(stamp) = VT_REVOKED.get(number - 1) {
                 stamp.fetch_max(at, Ordering::SeqCst);
             }
+            tty.screen_writers.wake_up();
             match crate::ipc::stdin::vt_input(number - 1) {
                 Some(input) => input.readers.wake_up(),
                 None => crate::ipc::stdin::INPUT_READERS.wake_up(),

@@ -265,6 +265,29 @@ pub fn start_foreground_signal_thread() {
 /// Stack buffer for ONLCR expansion; serial assembles these fragments into lines.
 const SERIAL_ATOMIC_OUTPUT_BYTES: usize = 256;
 
+fn expand_line(line: &[u8], do_onlcr: bool, mut emit: impl FnMut(&[u8])) {
+    let mut expanded = [0u8; SERIAL_ATOMIC_OUTPUT_BYTES];
+    let mut expanded_len = 0usize;
+
+    for &c in line {
+        let output_len = if do_onlcr && c == b'\n' { 2 } else { 1 };
+        if expanded_len + output_len > expanded.len() {
+            emit(&expanded[..expanded_len]);
+            expanded_len = 0;
+        }
+        if output_len == 2 {
+            expanded[expanded_len] = b'\r';
+            expanded_len += 1;
+        }
+        expanded[expanded_len] = c;
+        expanded_len += 1;
+    }
+
+    if expanded_len != 0 {
+        emit(&expanded[..expanded_len]);
+    }
+}
+
 fn for_each_line_segment(buf: &[u8], mut visit: impl FnMut(&[u8])) {
     for segment in buf.split_inclusive(|byte| *byte == b'\n') {
         visit(segment);
@@ -342,6 +365,8 @@ pub struct TtyDevice {
     /// runs in interrupt context.
     adopt_pending: AtomicBool,
 
+    // Interruptible flow-control wait for a routed screen (contract 1.2).
+    pub(super) screen_writers: crate::task::waitqueue::WaitQueueHead,
     output_stopped: AtomicBool,
     input_flow_stopped: AtomicBool,
     pending_echo: super::echo_ring::EchoRing,
@@ -381,6 +406,7 @@ impl TtyDevice {
             foreground_pgrp: Mutex::new(None),
             session: Mutex::new(None),
             adopt_pending: AtomicBool::new(false),
+            screen_writers: crate::task::waitqueue::WaitQueueHead::new(),
             output_stopped: AtomicBool::new(false),
             input_flow_stopped: AtomicBool::new(false),
             pending_echo: super::echo_ring::EchoRing::new(),
@@ -433,6 +459,12 @@ impl TtyDevice {
         }
     }
 
+    fn input_flow(&self, stopped: bool) {
+        let was_stopped = self.input_flow_stopped.swap(stopped, Ordering::AcqRel);
+        if was_stopped && !stopped { self.screen_writers.wake_up_deferred(); }
+        self.publish_serial_flow();
+    }
+
     /// Publish this terminal's transmit flow state to serial (the console only).
     fn publish_serial_flow(&self) {
         if self.is_console() {
@@ -466,8 +498,7 @@ impl TtyDevice {
             let signal = ldisc.input_char(c, &mut |echo_c| {
                 self.echo_char(echo_c, &attrs);
             });
-            self.input_flow_stopped.store(ldisc.flow_stopped(), Ordering::Release);
-            self.publish_serial_flow();
+            self.input_flow(ldisc.flow_stopped());
             (signal, self.transfer_input(&mut ldisc))
         });
 
@@ -543,7 +574,8 @@ impl TtyDevice {
             None => return false,
         };
 
-        if !ldisc.can_receive(c) { return false; }
+        // termios(3): discard overflow in the discipline. Stalling the
+        // pending queue here also strands signal and editing keys behind it.
         self.input_sources.record(source);
 
         // Process the character through line discipline (echo, signals, line editing)
@@ -551,8 +583,7 @@ impl TtyDevice {
         let signal = ldisc.input_char(c, &mut |echo_c| {
             self.echo_char(echo_c, &attrs);
         });
-        self.input_flow_stopped.store(ldisc.flow_stopped(), Ordering::Release);
-        self.publish_serial_flow();
+        self.input_flow(ldisc.flow_stopped());
 
         // Transfer data from line discipline to stdin buffer when available
         // This bridges the TTY layer (which handles line editing, echo, signals)
@@ -629,8 +660,7 @@ impl TtyDevice {
     pub fn set_termios(&self, termios: &Termios) {
         let mut d = self.ldisc.lock();
         d.set_termios(*termios);
-        self.input_flow_stopped.store(d.flow_stopped(), Ordering::Release);
-        self.publish_serial_flow();
+        self.input_flow(d.flow_stopped());
         if self.is_console() { self.transfer_input(&mut d); }
         drop(d);
         match crate::ipc::stdin::vt_input(self.num as usize) {
@@ -880,7 +910,10 @@ impl TtyDevice {
     pub fn set_output_stopped(&self, stopped: bool) {
         self.output_stopped.store(stopped, Ordering::Release);
         self.publish_serial_flow();
-        if !stopped { self.drain_echo(); }
+        if !stopped {
+            self.screen_writers.wake_up();
+            self.drain_echo();
+        }
     }
 
     /// TCXONC's STOP and START characters go to the far end of the line:
@@ -967,6 +1000,31 @@ impl TtyDevice {
         self.to_echo_sinks(unit);
     }
 
+    /// D5 sends serial first. Only the screen waits for TCXONC/IXON.
+    pub(super) fn write_redirected(&self, bytes: &[u8], nonblocking: bool, opened: u64) -> Result<(), i32> {
+        use crate::syscall::errno::{EAGAIN, EIO};
+        let revoked = || super::revoke::vt_revoked_since(self.vt(), opened);
+        while self.transmission_stopped() {
+            if revoked() { return Err(EIO); }
+            if nonblocking { return Err(EAGAIN); }
+            let outcome = self.screen_writers.prepare_to_wait_checked(
+                crate::task::thread::ThreadState::BlockedOnIO, None,
+                || self.transmission_stopped() && !revoked(),
+            );
+            crate::syscall::blocking_io::wait_prepared(&self.screen_writers, outcome)?;
+        }
+        if revoked() { return Err(EIO); }
+        self.drain_echo();
+        let attrs = *self.ldisc.lock().termios();
+        for_each_line_segment(bytes, |line| {
+            expand_line(line, attrs.is_opost() && attrs.is_onlcr(), |unit| {
+                crate::console::write_vt(self.vt(), unit);
+            });
+        });
+        crate::console::deliver_queued_replies();
+        Ok(())
+    }
+
     /// Write a buffer of bytes to the terminal output
     ///
     /// This is the optimized path for bulk output - it acquires the termios
@@ -993,28 +1051,10 @@ impl TtyDevice {
         // the kernel console's prompt and echo stay out of its screen chunks.
         crate::serial_writer::exclusive(|| {
             for_each_line_segment(buf, |line| {
-                let mut expanded = [0u8; SERIAL_ATOMIC_OUTPUT_BYTES];
-                let mut expanded_len = 0usize;
-
-                for &c in line {
-                    let output_len = if do_onlcr && c == b'\n' { 2 } else { 1 };
-                    if expanded_len + output_len > expanded.len() {
-                        while self.transmission_stopped() { crate::arch_halt(); }
-                        self.to_sinks(&expanded[..expanded_len]);
-                        expanded_len = 0;
-                    }
-                    if output_len == 2 {
-                        expanded[expanded_len] = b'\r';
-                        expanded_len += 1;
-                    }
-                    expanded[expanded_len] = c;
-                    expanded_len += 1;
-                }
-
-                if expanded_len != 0 {
+                expand_line(line, do_onlcr, |unit| {
                     while self.transmission_stopped() { crate::arch_halt(); }
-                    self.to_sinks(&expanded[..expanded_len]);
-                }
+                    self.to_sinks(unit);
+                });
             });
         });
         // A report the output asked for is input now, behind the keys
@@ -1372,6 +1412,9 @@ pub fn push_char_nonblock_from(c: u8, source: super::InputSource) -> bool {
                 let accepted = keys.push(c, source);
                 let tty = if foreground == 1 {
                     CONSOLE_TTY.try_lock().and_then(|guard| guard.clone())
+                } else if foreground > crate::console::vt::LOGIN_COUNT {
+                    // One attempt. The deferred drain keeps the original destination.
+                    SPARES.try_lock().and_then(|slots| slots[foreground - crate::console::vt::LOGIN_COUNT - 1].clone())
                 } else {
                     vt(foreground)
                 };

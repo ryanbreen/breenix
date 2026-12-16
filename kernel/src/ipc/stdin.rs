@@ -356,16 +356,24 @@ pub(crate) fn admit(num: usize, discipline: &mut crate::tty::LineDiscipline) -> 
         return Some(true);
     }
     let mut buffer = STDIN_BUFFER.try_lock()?;
+    // A canonical record moves only if it fits in full. termios(3)
+    // reserves a final byte for the delimiter of a maximum line.
     let mut moved = false;
     let mut chunk = [0; 256];
-    while buffer.room() != 0 && discipline.has_data() {
+    while discipline.has_data() {
         let record = discipline.record_len();
-        let room = buffer.room().min(chunk.len());
+        let room = if record.is_some_and(|n| n > 0) { buffer.record_room() } else { buffer.room() };
+        if room == 0 || record.is_some_and(|n| n > room) { break; }
+        let room = room.min(chunk.len());
         match discipline.read(&mut chunk[..room]) {
             Ok(0) => break,
             Ok(n) => {
                 for &byte in &chunk[..n] {
-                    let pushed = buffer.push_byte(byte);
+                    let pushed = if buffer.is_full() {
+                        buffer.push_record_byte(byte)
+                    } else {
+                        buffer.push_byte(byte)
+                    };
                     debug_assert!(pushed);
                 }
                 if record == Some(n) { buffer.end_record(); }
@@ -566,7 +574,12 @@ pub(crate) fn read_or_prepare(
     // A process reading the console ends the boot splash.
     crate::console::splash::reader();
     let tty = crate::tty::console();
-    let discipline = tty.as_ref().map(|tty| tty.ldisc.lock());
+    let discipline = tty.as_ref().map(|tty| {
+        let mut d = tty.ldisc.lock();
+        // A previous short read may have made room for a pending record.
+        if d.has_data() { crate::arch_without_interrupts(|| admit(0, &mut d)); }
+        d
+    });
     let read = state.get_or_insert_with(ReadState::default);
     crate::arch_without_interrupts(|| {
         let mut buffer = STDIN_BUFFER.lock();
@@ -574,10 +587,13 @@ pub(crate) fn read_or_prepare(
         if !live() {
             return Ok(0);
         }
+        let canonical = discipline.as_ref().is_none_or(|d| d.termios().is_canonical());
+        if !canonical { buffer.discard_eof(); }
         let ready = discipline.as_ref().map_or(!buffer.is_empty() || buf.is_empty(), |d| {
             read.ready(d.termios(), buf.len(), buffer.available(), !buffer.is_empty(), now_ns())
         });
-        if ready || buffer.eof_ready() || (is_nonblocking && !buffer.is_empty()) {
+        if ready || (canonical && buffer.eof_ready()) || (is_nonblocking && buffer.available() != 0) {
+            if !canonical { return Ok(buffer.read_mode(buf, false)); }
             return Ok(buffer.read_bytes(buf));
         }
         if is_nonblocking {

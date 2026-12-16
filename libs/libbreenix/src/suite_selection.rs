@@ -2,7 +2,16 @@
 /// Like the named case allowances, this only selects from the suite's
 /// declared table. The runner keeps the original order, deadlines and verdicts.
 pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'static str]> {
-    if suite != "console" || only != Some("text-acceptance") { return None; }
+    if suite != "console" { return None; }
+    if only == Some("text-recovery") {
+        return Some(&[
+            "text/raw-min", "text/vtime", "text/paste", "text/redirect-root",
+            "text/spares", "text/spare-revoke", "vt-switch/openqry", "vt-switch/getstate",
+            "getty/prompt-each-vt", "getty/login-on-vt", "keys/foreground-owns-input",
+            "keys/alt-left-right-wrap", "keys/alt-f7-ignored", "vt-devices/tty0-is-foreground",
+        ]);
+    }
+    if only != Some("text-acceptance") { return None; }
     Some(&[
         "vt-devices/eight-terminals", "vt-devices/tty1-is-console",
         "vt-devices/tty0-is-foreground", "emulation/cursor-report",

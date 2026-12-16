@@ -1,4 +1,4 @@
-//! Six virtual terminals on the screen console (`docs/console/contract.md`,
+//! Eight virtual terminals on the screen console (`docs/console/contract.md`,
 //! sections 1, 3 and 4).
 //!
 //! A terminal has its own grid, scrollback, KD mode and VT mode, kept under
@@ -20,6 +20,10 @@ pub const VT_COUNT: usize = 8;
 /// Permanent terminals with login prompts (contract 1.1).
 pub const LOGIN_COUNT: usize = 6;
 
+
+/// Published with grid installation/removal for keyboard chords (contract 4.1).
+static SPARE_GRIDS: AtomicUsize = AtomicUsize::new(0);
+
 /// TIOCCONS(2const), with lifetime tied to the installing open description,
 /// including dup/fork (contract 4.1). A weak reference tracks last close.
 pub(crate) struct Redirect<D, T>(Option<(alloc::sync::Weak<D>, T)>);
@@ -36,6 +40,12 @@ impl<D, T: Clone> Redirect<D, T> {
         if target.is_some() && self.target().is_some() { return Err(EBUSY); }
         self.0 = target.map(|(fd, to)| (alloc::sync::Arc::downgrade(fd), to));
         Ok(())
+    }
+
+    /// Pin the installing description before releasing the route lock.
+    pub(crate) fn acquire(&self) -> Option<(alloc::sync::Arc<D>, T)> {
+        let (owner, target) = self.0.as_ref()?;
+        Some((owner.upgrade()?, target.clone()))
     }
 
     pub(crate) fn target(&self) -> Option<T> {
@@ -758,19 +768,26 @@ fn with_terminals<R>(f: impl FnOnce(&mut Terminals<'_>, &mut Effects) -> R) -> R
 
 /// Storage is allocated and dropped outside the interrupt-masked lock.
 pub(crate) fn install(number: usize, grid: Grid) -> Result<(), i32> {
-    super::with_grid(|c| c.vts[number - 1].grid = grid).ok_or(EBUSY)
+    super::with_grid(|c| {
+        c.vts[number - 1].grid = grid;
+        SPARE_GRIDS.fetch_or(1 << number, Ordering::Release);
+    }).ok_or(EBUSY)
 }
 
 pub(crate) fn disallocate(number: usize, open: bool) -> Result<(), i32> {
     let retired = super::with_grid(|c| {
-        Terminals { vts: &mut c.vts, sw: &mut c.sw }.release(number - 1, open)
+        let retired = Terminals { vts: &mut c.vts, sw: &mut c.sw }.release(number - 1, open)?;
+        if retired.is_some() {
+            SPARE_GRIDS.fetch_and(!(1 << number), Ordering::Release);
+        }
+        Ok::<_, i32>(retired)
     }).ok_or(EBUSY)??;
     drop(retired);
     Ok(())
 }
 
 pub(crate) fn allocated(number: usize) -> bool {
-    number <= LOGIN_COUNT || (number <= VT_COUNT && size(number).0 != 0)
+    number <= LOGIN_COUNT || (number <= VT_COUNT && SPARE_GRIDS.load(Ordering::Acquire) & (1 << number) != 0)
 }
 
 /// The foreground terminal (1-based).

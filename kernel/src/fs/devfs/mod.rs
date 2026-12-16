@@ -417,13 +417,23 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
 /// log. Diagnostics and harness receipts that serial readers need, and a person
 /// at the console does not, are written here (ruling DEV-235).
 pub fn console_serial_write(buf: &[u8]) -> Result<usize, i32> {
-    let mut unit = [0u8; 128];
-    let mut used = 0;
-    let flush = |unit: &[u8]| {
+    serial_units(buf, |unit| {
         crate::serial_writer::terminal(unit, |line| {
             crate::serial::write_bytes_atomic(crate::serial::Writer::Tty, line)
         })
-    };
+    });
+    Ok(buf.len())
+}
+
+/// D5 (contract 1.2). Do not hold partial lines behind a blocked route,
+/// or enqueue the copy on a stopped tty1.
+pub(crate) fn redirect_serial_write(buf: &[u8]) {
+    serial_units(buf, crate::serial::write_redirected);
+}
+
+fn serial_units(buf: &[u8], flush: impl Fn(&[u8])) {
+    let mut unit = [0u8; 128];
+    let mut used = 0;
     for &byte in buf {
         if used + 2 > unit.len() {
             flush(&unit[..used]);
@@ -437,7 +447,6 @@ pub fn console_serial_write(buf: &[u8]) -> Result<usize, i32> {
         used += 1;
     }
     flush(&unit[..used]);
-    Ok(buf.len())
 }
 
 include!("screen_evidence.rs");

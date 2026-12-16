@@ -75,6 +75,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("redirect-user", "An inherited terminal gives a user no redirect authority", redirect_user),
         case("log-console", "Kernel records follow the selected screen and respect its session", log_console),
         case("spares", "Open, switch, release and query spare terminals", spare_lifetime),
+        case("spare-revoke", "Queued rights hold a spare and release ends old reads before reuse", spare_revoke),
     ]),
     category("vt-switch", "Switching & display ownership", &[
         case("activate", "VT_ACTIVATE switches the foreground terminal", vt_switch_activate),
@@ -1366,7 +1367,7 @@ fn prepare() -> Result<(), String> {
     }
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
-    if selected.is_none_or(|case| case == "getty" || case == "text-acceptance" || case.starts_with("getty/")) {
+    if selected.is_none_or(|case| case == "getty" || matches!(case, "text-acceptance" | "text-recovery") || case.starts_with("getty/")) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }
     Ok(())

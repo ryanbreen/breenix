@@ -14,7 +14,7 @@ use crate::syscall::userptr::{copy_from_user, copy_to_user};
 use alloc::sync::Arc;
 
 // =============================================================================
-// ioctl Request Codes (matching Linux/libbreenix values)
+// Terminal request codes (Debian buster ioctl_list(2), console contract 4.1)
 // =============================================================================
 
 /// Breenix console source window: begin (0), authentication refused (1), accepted (2).
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn test_ioctl_request_codes_match_linux() {
-        // These values must match Linux/libbreenix to ensure compatibility
+        // Check the ioctl_list(2) request numbers shared with libbreenix.
         assert_eq!(TCGETS, 0x5401);
         assert_eq!(TCSETS, 0x5402);
         assert_eq!(TCSETSW, 0x5403);

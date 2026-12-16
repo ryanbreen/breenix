@@ -220,6 +220,10 @@
         {
           "id": "spares",
           "title": "Open, switch, release and query spare terminals"
+        },
+        {
+          "id": "spare-revoke",
+          "title": "Queued rights hold a spare and release ends old reads before reuse"
         }
       ]
     },
