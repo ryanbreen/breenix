@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "typescript",
+      "kind": "symlink",
+      "target": "out"
+    },
+    {
+      "path": "out",
+      "kind": "file",
+      "text": "prior\n"
+    }
+  ]
+}

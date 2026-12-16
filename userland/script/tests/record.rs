@@ -1,0 +1,82 @@
+//! Exercise artifacts the screen comparison cannot observe.
+// The host PTY backend in bu-sys uses the Linux openpty(3) ABI.
+#![cfg(target_os = "linux")]
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+};
+
+#[test]
+fn append_keeps_old_bytes_and_times_only_new_data() {
+    let dir = std::env::temp_dir().join(format!("record-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("log"), b"previous\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_script"))
+        .current_dir(&dir)
+        .env("SHELL", "/bin/sh")
+        .args(["-qa", "-T", "times", "-c", "echo abc", "log"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"abc\r\n");
+    let log = fs::read(dir.join("log")).unwrap();
+    assert!(log.starts_with(b"previous\nScript started on "));
+    assert!(log
+        .windows(result.stdout.len())
+        .any(|bytes| bytes == result.stdout));
+    let times = fs::read_to_string(dir.join("times")).unwrap();
+    let count: usize = times
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(count, 5);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn hidden_input_and_output_share_one_timeline() {
+    let dir = std::env::temp_dir().join(format!("streams-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_script"))
+        .current_dir(&dir)
+        .env("SHELL", "/bin/sh")
+        .args([
+            "-q",
+            "-B",
+            "both",
+            "-T",
+            "times",
+            "-E",
+            "never",
+            "-c",
+            "read line; echo ok",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"x\xff\n").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"ok\r\n");
+    let log = fs::read(dir.join("both")).unwrap();
+    let mut body = log.splitn(2, |b| *b == b'\n').nth(1).unwrap();
+    let mut input = Vec::new();
+    let mut output = Vec::new();
+    for line in fs::read_to_string(dir.join("times")).unwrap().lines() {
+        let mut words = line.split_whitespace();
+        let dest = match words.next() {
+            Some("I") => &mut input,
+            Some("O") => &mut output,
+            _ => continue,
+        };
+        let n = words.nth(1).unwrap().parse::<usize>().unwrap();
+        dest.extend_from_slice(&body[..n]);
+        body = &body[n..];
+    }
+    assert_eq!(input, b"x\xff\n");
+    assert_eq!(output, b"ok\r\n");
+    assert!(body.starts_with(b"\nScript done on "));
+    fs::remove_dir_all(&dir).unwrap();
+}

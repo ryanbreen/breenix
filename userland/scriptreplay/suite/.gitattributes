@@ -1,0 +1,2 @@
+# Recorded carriage returns and the final replay newline are payload.
+golden/*.out binary
