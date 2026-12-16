@@ -3,7 +3,7 @@ escapes	Homebrew gstat	stat (GNU coreutils) 9.12
 filesystem	Homebrew gstat	stat (GNU coreutils) 9.12
 invalid	Homebrew gstat	stat (GNU coreutils) 9.12
 precision	Homebrew gstat	stat (GNU coreutils) 9.12
-raw-bytes	Homebrew gstat	stat (GNU coreutils) 9.12
+raw-bytes	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 stat	coreutils 9.7-3
 invalid-directive	Homebrew gstat	stat (GNU coreutils) 9.12
 padded-percent	Homebrew gstat	stat (GNU coreutils) 9.12
 incomplete-directive	Homebrew gstat	stat (GNU coreutils) 9.12

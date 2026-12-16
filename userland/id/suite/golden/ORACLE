@@ -3,8 +3,8 @@ name	Homebrew gid	id (GNU coreutils) 9.12
 conflict	Homebrew gid	id (GNU coreutils) 9.12
 zero	Homebrew gid	id (GNU coreutils) 9.12
 context	Homebrew gid	id (GNU coreutils) 9.12
-missing	Homebrew gid	id (GNU coreutils) 9.12
-raw-bytes	Homebrew gid	id (GNU coreutils) 9.12
+missing	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 id	coreutils 9.7-3
+raw-bytes	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 id	coreutils 9.7-3
 names-without-mode	Homebrew gid	id (GNU coreutils) 9.12
-unknown-account	Homebrew gid	id (GNU coreutils) 9.12
+unknown-account	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 id	coreutils 9.7-3
 empty-option	Homebrew gid	id (GNU coreutils) 9.12

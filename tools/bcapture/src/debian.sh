@@ -4,10 +4,17 @@ decode=no
 for word do
     shift
     if [ "$decode" = no ]; then
-        if [ "$word" = --bcapture-args ]; then
+        if [ "$word" = --bcapture-env ]; then
+            decode=env
+            continue
+        elif [ "$word" = --bcapture-args ]; then
             decode=moves
             continue
         fi
+    elif [ "$decode" = env ]; then
+        value=$(printf '%b.' "${word#*=}") || exit 125
+        word="${word%%=*}=${value%.}"
+        decode=no
     elif [ "$decode" = moves ]; then
         case $word in
             a) decode=yes ;;

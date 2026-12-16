@@ -18,7 +18,7 @@ empty-constant	Homebrew gprintf	printf (GNU coreutils) 9.12
 bad-grouping	Homebrew gprintf	printf (GNU coreutils) 9.12
 vertical-tab	Homebrew gprintf	printf (GNU coreutils) 9.12
 zero-index	Homebrew gprintf	printf (GNU coreutils) 9.12
-float-range	Homebrew gprintf	printf (GNU coreutils) 9.12
+float-range	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 printf	coreutils 9.7-3
 universal-escapes	Homebrew gprintf	printf (GNU coreutils) 9.12
 short-escape	Homebrew gprintf	printf (GNU coreutils) 9.12
 raw-constant	Homebrew gprintf	printf (GNU coreutils) 9.12

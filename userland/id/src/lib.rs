@@ -156,14 +156,9 @@ pub fn run(name: &str) -> ExitCode {
                     by_name.get_key_value(users.get(&number)?)
                 });
                 let Some((&login, &(uid, gid))) = account else {
-                    let reason = if name == "groups" {
-                        "no such user"
-                    } else {
-                        "no such user: Invalid argument"
-                    };
                     diag.error(
                         format!(
-                            "{}: {reason}",
+                            "{}: no such user",
                             String::from_utf8(Style::Locale.quote_bytes(key))
                                 .expect("locale quoting escapes invalid bytes")
                         ),

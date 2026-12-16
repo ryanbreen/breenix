@@ -514,7 +514,7 @@ fn main() -> ExitCode {
                     let action = if volume {
                         "read file system information for"
                     } else {
-                        "stat"
+                        "statx"
                     };
                     DIAG.error(
                         format!(

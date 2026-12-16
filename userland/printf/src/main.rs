@@ -97,13 +97,12 @@ impl<'a> Arguments<'a> {
         };
         let reason = if n == 0 {
             "expected a numeric value"
-        } else if value.is_empty() {
-            "Numerical result out of range"
-        } else if "aAeEfFgG".contains(kind)
-            && value.parse::<f64>().is_ok_and(f64::is_infinite)
-            && value.bytes().any(|b| b.is_ascii_digit())
+        } else if value.is_empty()
+            || ("aAeEfFgG".contains(kind)
+                && value.parse::<f64>().is_ok_and(f64::is_infinite)
+                && value.bytes().any(|b| b.is_ascii_digit()))
         {
-            "Result too large"
+            "Numerical result out of range"
         } else if n != text.len() || arg.len() != bytes.len() {
             "value not completely converted"
         } else {

@@ -1,1 +1,1 @@
-{prog}: ‘1e400’: Result too large
+{prog}: ‘1e999999’: Numerical result out of range
