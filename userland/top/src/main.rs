@@ -78,13 +78,12 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
         loop {
             let (rows, columns) = tty.window();
             let (height, width) = o.dimensions(rows, columns);
-            let mut lines = frame.interactive_lines(&mut o, width);
+            let mut lines = frame.screen(&mut o, width, height);
             o.first = frame.first();
-            if o.field_cursor.is_some() {
-                lines = o.field_menu().iter().map(|l| top::clip(l, width)).collect();
-            } else if o.help_page {
+            if o.help_page {
                 lines = HELP
                     .lines()
+                    .chain(INTERACTIVE.lines())
                     .map(|s| top::clip(s.as_bytes(), width))
                     .collect();
                 if o.secure || o.readonly {
@@ -98,7 +97,11 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
                     .position(Vec::is_empty)
                     .unwrap_or(lines.len() - 1)
                     .min(height - 1);
-                lines[index] = top::clip(text, width);
+                lines[index] = if prompt.is_some() {
+                    top::clip(text, width)
+                } else {
+                    text.clone()
+                };
             }
             // Cursor moves alone don't separate rows for a pipe or file.
             if redirected {
@@ -110,7 +113,11 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
             if o.frames.map(u64::from) == Some(count) {
                 return Ok(());
             }
-            let timeout = if prompt.is_some() || o.help_page || o.field_cursor.is_some() {
+            // The escape byte also introduces cursor-key sequences. Poll for
+            // a queued continuation before treating it as menu cancellation.
+            let timeout = if o.pending_escape() {
+                Duration::ZERO
+            } else if o.paused() {
                 Duration::MAX
             } else {
                 o.delay.saturating_sub(start.elapsed())
@@ -119,16 +126,21 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
                 Event::Signal(_) | Event::Eof => return Ok(()),
                 Event::Suspend => screen.suspend(&tty, prompt.is_some())?,
                 Event::Resize => screen.invalidate(),
-                Event::Timeout | Event::Key(b' ' | b'\n' | b'\r')
-                    if prompt.is_none() && !o.help_page && o.field_cursor.is_none() =>
-                {
-                    break
-                }
+                Event::Timeout if o.pending_escape() => o.cancel_menu(),
+                Event::Timeout | Event::Key(b' ' | b'\n' | b'\r') if !o.paused() => break,
                 Event::Timeout => continue,
                 Event::Key(key) => {
                     message = None;
                     let result = match o.key(key) {
                         None => continue,
+                        Some(Action::Save) => {
+                            let info = match o.save() {
+                                Ok(()) => b"Settings saved".to_vec(),
+                                Err(e) => e.to_string().into_bytes(),
+                            };
+                            message = Some(o.message(info, width));
+                            continue;
+                        }
                         Some(Action::Quit) => return Ok(()),
                         Some(Action::Refresh) => break,
                         Some(Action::Resample) => {
@@ -144,13 +156,18 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
                     };
                     match result {
                         Ok(()) => break,
-                        Err(e) => message = Some(e.to_string().into_bytes()),
+                        Err(e) => message = Some(o.message(e.to_string().into_bytes(), width)),
                     }
                 }
             }
         }
     }
 }
+
+const INTERACTIVE: &str = "A split, a/w cycle, g select, G rename, -/_ visibility, + reset all
+  W save, Z palette, X width, B bold, Y inspect, F focus tree
+  Ctrl-K command, Ctrl-N environment, Ctrl-U groups, Ctrl-L log, Ctrl-O filters
+  4 adjacent, ! combine, ^ cores, 5 hybrid, Ctrl-E time, Tab panel item";
 
 const HELP: &str = "Usage: top [-AbcHhiOSsV1] [-d seconds] [-n frames] [-w[columns]]
            [-E kmgtpe] [-e kmgtp] [-o [+|-]field] [-p PID,... | -u user | -U user]
@@ -170,6 +187,17 @@ Keys: P CPU, M memory, N PID, T time, R reverse, < > change sort, q quit
   V tree, v fold, o/O filters, L locate, & next, arrows scroll, C position
 Nice values are recorded without changing scheduling weights.";
 
+// Breenix generate_cpuinfo on x86 reports the logical index as core id.
+// As in lscpu, decode the SMT shift from CPUID (Intel SDM 2A, leaf 0BH).
+#[cfg(target_arch = "x86_64")]
+fn apic_shift() -> Option<u32> {
+    if bu_sys::cpuid(0, 0).eax < 0x0b {
+        return None;
+    }
+    let r = bu_sys::cpuid(0x0b, 0);
+    ((r.ecx >> 8) & 0xff == 1 && r.ebx & 0xffff != 0).then_some(r.eax & 31)
+}
+
 fn main() -> ExitCode {
     // A reader such as head closing the pipe ends top successfully.
     if let Err(e) = bu_sys::ignore_sigpipe() {
@@ -181,7 +209,7 @@ fn main() -> ExitCode {
         .iter()
         .map(|s| s.as_encoded_bytes())
         .collect::<Vec<_>>();
-    let result = top::parse(&words).and_then(|mut o| {
+    let result = top::Options::startup(&words, bu_sys::user_ids().1 == 0).and_then(|mut o| {
         let snapshots = std::env::var_os("BREENIX_TOP_SNAPSHOTS").map(std::path::PathBuf::from);
         let p = Proc::new(snapshots.as_deref().unwrap_or(std::path::Path::new("/")));
         let output = if o.help {
@@ -193,6 +221,10 @@ fn main() -> ExitCode {
         } else {
             if let Some(root) = snapshots {
                 o.replay(&root).map_err(|e| e.to_string().into_bytes())?;
+            }
+            #[cfg(target_arch = "x86_64")]
+            if !o.readonly {
+                o.smt_shift = apic_shift();
             }
             if o.batch {
                 batch(&p, &o)
