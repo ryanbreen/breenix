@@ -341,47 +341,68 @@ impl Options {
 
 // Translate the historical -NUM spelling only in option position.
 pub fn arguments() -> Vec<OsString> {
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args = Vec::new();
+    let mut words = std::env::args_os().skip(1);
     let mut value = false;
-    for arg in &mut args {
+    while let Some(arg) = words.next() {
+        let bytes = arg.as_bytes();
         if value {
             value = false;
-            continue;
-        }
-        let s = arg.to_string_lossy();
-        if s == "--" {
+        } else if arg == "--"
+            || (!bytes.starts_with(b"-") || arg == "-")
+                && std::env::var_os("POSIXLY_CORRECT").is_some()
+        {
+            args.push(arg);
+            args.extend(words);
             break;
-        }
-        if let Some(long) = s.strip_prefix("--") {
+        } else if let Some(long) = bytes.strip_prefix(b"--") {
             value = matches!(
                 long,
-                "regexp"
-                    | "file"
-                    | "label"
-                    | "include"
-                    | "exclude"
-                    | "exclude-dir"
-                    | "exclude-from"
-                    | "group-separator"
-                    | "devices"
-                    | "directories"
-                    | "binary-files"
-                    | "max-count"
-                    | "after-context"
-                    | "before-context"
-                    | "context"
+                b"regexp"
+                    | b"file"
+                    | b"label"
+                    | b"include"
+                    | b"exclude"
+                    | b"exclude-dir"
+                    | b"exclude-from"
+                    | b"group-separator"
+                    | b"devices"
+                    | b"directories"
+                    | b"binary-files"
+                    | b"max-count"
+                    | b"after-context"
+                    | b"before-context"
+                    | b"context"
             );
-        } else if let Some(short) = s.strip_prefix('-') {
-            if !short.is_empty() && short.bytes().all(|b| b.is_ascii_digit()) {
-                *arg = format!("-C{short}").into()
-            } else {
-                value = short
-                    .find(['e', 'f', 'm', 'A', 'B', 'C', 'D', 'd'])
-                    .is_some_and(|i| i + 1 == short.len())
+        } else if let Some(short) = bytes.strip_prefix(b"-") {
+            // A value-taking option owns the entire remainder, including digits.
+            let mut flags = OsString::from("-");
+            let mut i = 0;
+            while i < short.len() {
+                if b"efmABCDd".contains(&short[i]) {
+                    value = i + 1 == short.len();
+                    flags.push(OsStr::from_bytes(&short[i..]));
+                    break;
+                }
+                if short[i].is_ascii_digit() {
+                    let start = i;
+                    while i < short.len() && short[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    let mut context = OsString::from("-C");
+                    context.push(OsStr::from_bytes(&short[start..i]));
+                    args.push(context);
+                } else {
+                    flags.push(OsStr::from_bytes(&short[i..i + 1]));
+                    i += 1;
+                }
             }
-        } else if std::env::var_os("POSIXLY_CORRECT").is_some() {
-            break;
+            if flags != "-" || short.is_empty() {
+                args.push(flags);
+            }
+            continue;
         }
+        args.push(arg);
     }
     args
 }

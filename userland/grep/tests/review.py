@@ -83,6 +83,12 @@ class Grep(unittest.TestCase):
         self.check(args, b"", b"src/x:cat\n")
         self.check([*args, "."], b"", b"", 1)
 
+    def test_context_cluster(self):
+        for flag in ["-n1", "-1n", "-in3"]:
+            with self.subTest(flag=flag):
+                self.check([flag, "hit"], b"a\nhit\nb\n", b"1-a\n2:hit\n3-b\n")
+        self.check(["-n1e2"], b"a\n2\nb\n", b"1-a\n2:2\n3-b\n")
+
 
 if __name__ == "__main__":
     unittest.main()
