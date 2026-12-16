@@ -1,5 +1,8 @@
 use bu_opt::{Arg, Spec};
 pub const OPTIONS: &[Spec] = &[
+    Spec::new("forward-ed", Some('f'), Arg::Flag),
+    Spec::new("paginate", Some('l'), Arg::Flag),
+    Spec::new("palette", None, Arg::Required),
     Spec::new("normal", None, Arg::Flag),
     Spec::new("brief", Some('q'), Arg::Flag),
     Spec::new("report-identical-files", Some('s'), Arg::Flag),
@@ -24,7 +27,7 @@ pub const OPTIONS: &[Spec] = &[
     Spec::new("suppress-blank-empty", None, Arg::Flag),
     Spec::new("recursive", Some('r'), Arg::Flag),
     Spec::new("new-file", Some('N'), Arg::Flag),
-    Spec::new("unidirectional-new-file", None, Arg::Flag),
+    Spec::new("unidirectional-new-file", Some('P'), Arg::Flag),
     Spec::new("exclude", Some('x'), Arg::Required),
     Spec::new("exclude-from", Some('X'), Arg::Required),
     Spec::new("starting-file", Some('S'), Arg::Required),
@@ -51,7 +54,7 @@ pub const OPTIONS: &[Spec] = &[
     Spec::new("unchanged-line-format", None, Arg::Required),
     Spec::new("minimal", Some('d'), Arg::Flag),
     Spec::new("horizon-lines", None, Arg::Required),
-    Spec::new("speed-large-files", None, Arg::Flag),
+    Spec::new("speed-large-files", Some('H'), Arg::Flag),
     Spec::new("color", None, Arg::Optional),
     Spec::new("no-dereference", None, Arg::Flag),
     Spec::new("ignore-file-name-case", None, Arg::Flag),

@@ -1,5 +1,6 @@
 mod options;
 use bu_diag::Diagnostics;
+use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::{
     io::{self, Read, Write},
     process::ExitCode,
@@ -40,6 +41,7 @@ Apply text edits from a file or standard input.
   -F N -l                limit fuzz or relax horizontal spacing
   -b -B PREFIX -V METHOD -z SUFFIX    configure backup names
   -o FILE -r FILE -E     output, rejects and removal of empty files
+  --merge                mark conflicting unified edits in the output
   --dry-run -s           check without writing or suppress progress
   --help                 display usage    -v, --version  show release
 ";
@@ -56,14 +58,44 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             .find(|o| o.name == key)
             .and_then(|o| o.value)
     };
-    let value = |key: &str| raw(key).and_then(|v| v.to_str());
     let number = |key: &str| {
-        value(key)
+        raw(key)
             .map(|v| {
-                v.parse::<usize>()
-                    .map_err(|_| invalid(format!("invalid {key} '{v}'")))
+                v.to_str()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or_else(|| invalid(format!("invalid {key}")))
             })
             .transpose()
+    };
+    let control = std::env::var_os("VERSION_CONTROL");
+    let suffix = std::env::var_os("SIMPLE_BACKUP_SUFFIX");
+    let backup = match bu_copy::Backup::from_env(
+        raw("version-control"),
+        Some(
+            raw("suffix")
+                .or(suffix.as_deref())
+                .unwrap_or_else(|| std::ffi::OsStr::new(".orig")),
+        ),
+    ) {
+        Ok(value) => value,
+        Err(_) => {
+            let (v, option) = if let Some(v) = raw("version-control") {
+                (v, "--version-control or -V option")
+            } else {
+                (control.as_deref().unwrap_or_default(), "$VERSION_CONTROL")
+            };
+            let mut err = io::stderr().lock();
+            write!(err, "patch: invalid argument '")?;
+            for &c in v.as_bytes() {
+                if c.is_ascii_graphic() && !matches!(c, b'\\' | b'\'') {
+                    err.write_all(&[c])?;
+                } else {
+                    write!(err, "\\{c:03o}")?;
+                }
+            }
+            writeln!(err,"' for '{option}'\nValid arguments are:\n  - 'none', 'off'\n  - 'simple', 'never'\n  - 'existing', 'nil'\n  - 'numbered', 't'")?;
+            return Ok(2);
+        }
     };
     if p.operands.len() > 2 || p.operands.len() == 2 && has("input") {
         return Err(invalid("extra operand"));
@@ -83,16 +115,17 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let dry = has("dry-run");
     let output = raw("output");
     let quiet = has("quiet") || has("silent");
-    let message = |s: String| -> io::Result<()> {
-        if quiet {
-            return Ok(());
-        }
+    let say = |parts: &[&[u8]]| -> io::Result<()> {
+        let mut line = parts.concat();
+        line.push(b'\n');
         if output.is_some_and(|o| o == "-") {
-            writeln!(io::stderr(), "{s}")
+            io::stderr().write_all(&line)
         } else {
-            writeln!(io::stdout(), "{s}")
+            io::stdout().write_all(&line)
         }
     };
+    let progress = |parts: &[&[u8]]| if quiet { Ok(()) } else { say(parts) };
+    let message = |s: String| progress(&[s.as_bytes()]);
     let strip = number("strip")?;
     let mut status = 0;
     let mut combined = vec![];
@@ -102,10 +135,67 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     } else {
         sections(&data)?
     };
-    if file.is_some() && chunks.len() > 1 {
-        return Err(invalid("multiple patches for one explicit target"));
-    }
-    for delta in chunks {
+    for chunk in chunks {
+        let mut delta = chunk;
+        let mut mode = None;
+        let mut git_target = None;
+        if chunk.starts_with(b"diff --git ") {
+            let mut prefix = 0;
+            for row in chunk.split_inclusive(|&c| c == b'\n') {
+                if row.starts_with(b"--- ") {
+                    break;
+                }
+                if let Some(names) = row.strip_prefix(b"diff --git ") {
+                    let name = names
+                        .trim_ascii_end()
+                        .split(|&c| c == b' ')
+                        .next()
+                        .unwrap_or_default();
+                    git_target = relative(Path::new(std::ffi::OsStr::from_bytes(name)), strip);
+                }
+                for (tag, reverse) in [
+                    (b"old mode ".as_slice(), true),
+                    (b"new mode ", false),
+                    (b"new file mode ", false),
+                    (b"deleted file mode ", true),
+                ] {
+                    if let Some(bits) = row.strip_prefix(tag) {
+                        let bits = match bits.trim_ascii_end() {
+                            b"100644" => 0o644,
+                            b"100755" => 0o755,
+                            _ => return Err(invalid("unsupported Git file type or mode")),
+                        };
+                        if reverse == has("reverse") {
+                            mode = Some(bits);
+                        }
+                    }
+                }
+                prefix += row.len();
+            }
+            delta = &chunk[prefix..];
+            if delta.is_empty() {
+                let target = file
+                    .as_ref()
+                    .or(git_target.as_ref())
+                    .ok_or_else(|| invalid(GARBAGE))?;
+                let bits = mode.ok_or_else(|| invalid(GARBAGE))?;
+                if !fs::symlink_metadata(target)?.is_file() {
+                    return Err(invalid("not a regular file"));
+                }
+                progress(&[
+                    if dry {
+                        b"checking file "
+                    } else {
+                        b"patching file "
+                    },
+                    target.as_os_str().as_bytes(),
+                ])?;
+                if !dry && output.is_none() {
+                    fs::set_permissions(target, fs::Permissions::from_mode(bits))?;
+                }
+                continue;
+            }
+        }
         let mut lines = delta.split_inclusive(|&c| c == b'\n');
         let first = lines.next().unwrap_or_default();
         let second = lines.next().unwrap_or_default();
@@ -115,8 +205,16 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             reverse: has("reverse"),
             fuzz: number("fuzz")?.unwrap_or(2),
         };
+        let index = first.strip_prefix(b"Index: ");
         let mut names = if context || unified {
             [Some(header(first)?), Some(header(second)?)]
+        } else if let Some(path) = index {
+            [
+                Some(PathBuf::from(std::ffi::OsStr::from_bytes(
+                    path.trim_ascii_end(),
+                ))),
+                None,
+            ]
         } else {
             [None, None]
         };
@@ -159,6 +257,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 .filter(|n| n != Path::new("/dev/null"))
                 .filter_map(|s| relative(&s, strip))
                 .collect::<Vec<_>>();
+            if candidates.is_empty() && (context || unified || index.is_some()) {
+                message("Skipping patch with no usable file name.".into())?;
+                status = 1;
+                continue;
+            }
             candidates
                 .iter()
                 .filter(|f| f.exists())
@@ -173,9 +276,9 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 .cloned()
                 .ok_or_else(|| invalid(GARBAGE))?
         };
-        let name = target.display();
+        let name = target.as_os_str().as_bytes();
         if fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file()) {
-            message(format!("Skipping non-regular file {name}."))?;
+            progress(&[b"Skipping non-regular file ", name, b"."])?;
             status = 1;
             continue;
         }
@@ -187,13 +290,19 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 vec![]
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                message(format!("Skipping missing file {name}."))?;
+                progress(&[b"Skipping missing file ", name, b"."])?;
                 status = 1;
                 continue;
             }
             Err(e) => return Err(e),
         };
-        let ed = has("ed");
+        let ed = has("ed")
+            || file.is_some()
+                && first
+                    .trim_ascii_end()
+                    .last()
+                    .is_some_and(|b| b"acd".contains(b))
+                && first.first().is_some_and(u8::is_ascii_digit);
         let offsets = hunks(delta);
         if !ed && offsets.is_empty() {
             return Err(invalid(GARBAGE));
@@ -207,10 +316,18 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 return Err(invalid(GARBAGE));
             }
             let verb = if dry { "checking" } else { "patching" };
-            message(match output {
-                Some(o) => format!("{verb} file {} (read from {name})", Path::new(o).display()),
-                None => format!("{verb} file {name}"),
-            })?;
+            if let Some(o) = output {
+                progress(&[
+                    verb.as_bytes(),
+                    b" file ",
+                    o.as_bytes(),
+                    b" (read from ",
+                    name,
+                    b")",
+                ])?;
+            } else {
+                progress(&[verb.as_bytes(), b" file ", name])?;
+            }
         }
         let mut mismatch = false;
         let mut failed = false;
@@ -228,8 +345,12 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             let mut result = apply(opt)?;
             // A creation's empty old range matches any file. Never treat it
             // as permission to insert another copy into an existing target.
-            if creating && exists && !has("force") {
-                message(format!("The next patch would create the file {name}, which already exists!  Skipping patch."))?;
+            if creating && exists && !source.is_empty() && !has("force") {
+                progress(&[
+                    b"The next patch would create the file ",
+                    name,
+                    b", which already exists!  Skipping patch.",
+                ])?;
                 skipped = true;
                 result.rejected = (1..=result.ranges.len()).collect();
                 result.applied.bytes = source.clone();
@@ -252,83 +373,136 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                         message(
                             "Reversed (or previously applied) patch detected!  Assuming -R.".into(),
                         )?;
+                        mismatch = true;
                         result = other;
                         dest_null = creating;
+                    } else if !has("merge") {
+                        if ask(
+                            "Reversed (or previously applied) patch detected!  Assume -R? [n] ",
+                            output,
+                        )? {
+                            result = other;
+                            dest_null = creating;
+                            mismatch = true;
+                        } else if !ask("Apply anyway? [n] ", output)? {
+                            message("Skipping patch.".into())?;
+                            skipped = true;
+                            result.rejected = (1..=result.ranges.len()).collect();
+                            result.applied.bytes = source.clone();
+                        }
                     }
                 }
             }
-            let total = result.ranges.len();
-            let mut placements = result.applied.hunks.iter();
-            let mut rejects = vec![];
-            for (i, range) in result.ranges.iter().enumerate() {
-                let n = i + 1;
-                if result.rejected.binary_search(&n).is_ok() {
-                    failed = true;
-                    if !skipped {
-                        message(format!("Hunk #{n} FAILED at {}.", range.start + 1))?;
-                    }
-                    let start = *offsets.get(i).ok_or_else(|| invalid(GARBAGE))?;
-                    let end = offsets.get(n).copied().unwrap_or(delta.len());
-                    let block = &delta[start..end];
-                    if block[0].is_ascii_digit() {
-                        normal_reject(block, &mut rejects)?
-                    } else {
-                        rejects.extend_from_slice(block)
-                    }
-                } else {
-                    let placement = placements.next().ok_or_else(|| invalid(GARBAGE))?;
-                    if placement.fuzz > 0 || placement.offset != 0 {
-                        mismatch = true;
-                        let mut info = format!("Hunk #{n} succeeded at {}", placement.start + 1);
-                        if placement.fuzz > 0 {
-                            info.push_str(&format!(" with fuzz {}", placement.fuzz))
-                        }
-                        if placement.offset != 0 {
-                            info.push_str(&format!(
-                                " (offset {} line{})",
-                                placement.offset,
-                                if placement.offset.unsigned_abs() == 1 {
-                                    ""
-                                } else {
-                                    "s"
-                                }
-                            ))
-                        }
-                        message(format!("{info}."))?;
+            if has("merge") && !skipped && !result.rejected.is_empty() {
+                if result.ranges.len() != 1 || !delta[offsets[0]..].starts_with(b"@@ ") {
+                    return Err(invalid("merging requires one conflicting unified hunk"));
+                }
+                let row = result.ranges[0].start;
+                let mut marked = Vec::new();
+                let mut src = source.split_inclusive(|&c| c == b'\n');
+                for line in src.by_ref().take(row) {
+                    marked.extend_from_slice(line);
+                }
+                let begin = marked.iter().filter(|&&c| c == b'\n').count() + 1;
+                marked.extend(b"<<<<<<<\n=======\n");
+                let sign = if opt.reverse { b'-' } else { b'+' };
+                for line in delta[offsets[0]..].split_inclusive(|&c| c == b'\n').skip(1) {
+                    if line[0] == sign {
+                        marked.extend_from_slice(&line[1..]);
                     }
                 }
-            }
-            if failed {
+                marked.extend(b">>>>>>>\n");
+                let end = marked.iter().filter(|&&c| c == b'\n').count();
+                for line in src {
+                    marked.extend_from_slice(line);
+                }
+                say(&[format!("Hunk #1 NOT MERGED at {begin}-{end}.").as_bytes()])?;
                 status = 1;
-                let path = raw("reject-file").map(PathBuf::from).unwrap_or_else(|| {
-                    let mut path = target.clone().into_os_string();
-                    path.push(".rej");
-                    path.into()
-                });
-                let mut text = format!(
-                    "{} out of {total} hunk{} {}",
-                    result.rejected.len(),
-                    if total == 1 { "" } else { "s" },
-                    if skipped { "ignored" } else { "FAILED" }
-                );
-                if !dry && path != Path::new("-") {
-                    if path == target {
-                        return Err(invalid("reject file is the input file"));
-                    }
-                    let mut content = if context || delta[offsets[0]].is_ascii_digit() {
-                        format!("*** {name}\n--- {name}\n")
+                mismatch = true;
+                marked
+            } else {
+                let total = result.ranges.len();
+                let mut placements = result.applied.hunks.iter();
+                let mut rejects = vec![];
+                for (i, range) in result.ranges.iter().enumerate() {
+                    let n = i + 1;
+                    if result.rejected.binary_search(&n).is_ok() {
+                        failed = true;
+                        if !skipped {
+                            message(format!("Hunk #{n} FAILED at {}.", range.start + 1))?;
+                        }
+                        let start = *offsets.get(i).ok_or_else(|| invalid(GARBAGE))?;
+                        let end = offsets.get(n).copied().unwrap_or(delta.len());
+                        let block = &delta[start..end];
+                        if block[0].is_ascii_digit() {
+                            normal_reject(block, &mut rejects)?
+                        } else {
+                            rejects.extend_from_slice(block)
+                        }
                     } else {
-                        format!("--- {name}\n+++ {name}\n")
+                        let placement = placements.next().ok_or_else(|| invalid(GARBAGE))?;
+                        if placement.fuzz > 0 || placement.offset != 0 {
+                            mismatch = true;
+                            let mut info =
+                                format!("Hunk #{n} succeeded at {}", placement.start + 1);
+                            if placement.fuzz > 0 {
+                                info.push_str(&format!(" with fuzz {}", placement.fuzz))
+                            }
+                            if placement.offset != 0 {
+                                info.push_str(&format!(
+                                    " (offset {} line{})",
+                                    placement.offset,
+                                    if placement.offset == 1 { "" } else { "s" }
+                                ))
+                            }
+                            message(format!("{info}."))?;
+                        }
                     }
-                    .into_bytes();
-                    content.extend(rejects);
-                    pending_rejects.push((path.clone(), content));
-                    text.push_str(&format!(" -- saving rejects to file {}", path.display()));
                 }
-                message(text)?;
+                if failed {
+                    status = 1;
+                    let path = raw("reject-file").map(PathBuf::from).unwrap_or_else(|| {
+                        let mut path = target.clone().into_os_string();
+                        path.push(".rej");
+                        path.into()
+                    });
+                    let text = format!(
+                        "{} out of {total} hunk{} {}",
+                        result.rejected.len(),
+                        if total == 1 { "" } else { "s" },
+                        if skipped { "ignored" } else { "FAILED" }
+                    );
+                    if !dry && path != Path::new("-") {
+                        if path == target {
+                            return Err(invalid("reject file is the input file"));
+                        }
+                        let mut content = if context || delta[offsets[0]].is_ascii_digit() {
+                            [b"*** ".as_slice(), name, b"\n--- ", name, b"\n"].concat()
+                        } else {
+                            [b"--- ".as_slice(), name, b"\n+++ ", name, b"\n"].concat()
+                        };
+                        content.extend(rejects);
+                        say(&[
+                            text.as_bytes(),
+                            b" -- saving rejects to file ",
+                            path.as_os_str().as_bytes(),
+                        ])?;
+                        pending_rejects.push((path, content));
+                    } else {
+                        say(&[text.as_bytes()])?;
+                    }
+                }
+                result.applied.bytes
             }
-            result.applied.bytes
         };
+        if dest_null && !bytes.is_empty() && !failed {
+            say(&[
+                b"Not deleting file ",
+                name,
+                b" as content differs from patch",
+            ])?;
+            status = 1;
+        }
         if dry {
             continue;
         }
@@ -336,31 +510,27 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             combined.extend(bytes);
             continue;
         }
-        if exists
+        if (exists || creating && !failed)
             && (has("backup")
+                || has("basename-prefix")
                 || has("prefix")
                 || has("suffix")
                 || (mismatch || failed && !skipped)
                     && (has("backup-if-mismatch")
                         || !has("no-backup-if-mismatch")
+                            && !has("posix")
                             && std::env::var_os("POSIXLY_CORRECT").is_none()))
         {
             let backup = if let Some(prefix) = raw("prefix") {
                 let mut path = prefix.to_owned();
                 path.push(&target);
                 Some(path.into())
+            } else if let Some(prefix) = raw("basename-prefix") {
+                let mut name = prefix.to_owned();
+                name.push(target.file_name().ok_or_else(|| invalid(GARBAGE))?);
+                Some(target.with_file_name(name))
             } else {
-                let method = raw("version-control");
-                let suffix = std::env::var_os("SIMPLE_BACKUP_SUFFIX");
-                bu_copy::Backup::from_env(
-                    method,
-                    Some(
-                        raw("suffix")
-                            .or(suffix.as_deref())
-                            .unwrap_or_else(|| std::ffi::OsStr::new(".orig")),
-                    ),
-                )?
-                .name(&target)?
+                backup.name(&target)?
             };
             if let Some(path) = backup {
                 if path == target {
@@ -371,12 +541,12 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                         fs::create_dir_all(dir)?;
                     }
                 }
-                publish(&path, &source, Some(&target))?;
+                publish(&path, &source, exists.then_some(&target))?;
             }
         }
         if bytes.is_empty() && (has("remove-empty-files") || dest_null) && !failed {
             if exists {
-                fs::remove_file(target)?;
+                fs::remove_file(&target)?;
             }
         } else if bytes != source || !exists && !failed {
             if !exists {
@@ -385,6 +555,9 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 }
             }
             publish(&target, &bytes, exists.then_some(&target))?;
+        }
+        if let Some(bits) = mode.filter(|_| !failed && !dest_null) {
+            fs::set_permissions(&target, fs::Permissions::from_mode(bits))?;
         }
     }
     if !dry {
@@ -404,6 +577,24 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     Ok(status)
 }
 // Explicit output streams must keep their directory entries.
+fn ask(prompt: &str, output: Option<&std::ffi::OsStr>) -> io::Result<bool> {
+    use std::io::BufRead;
+    let mut dest: Box<dyn Write> = if output.is_some_and(|o| o == "-") {
+        Box::new(io::stderr())
+    } else {
+        Box::new(io::stdout())
+    };
+    dest.write_all(prompt.as_bytes())?;
+    dest.flush()?;
+    let mut answer = Vec::new();
+    if let Ok(tty) = fs::File::open("/dev/tty") {
+        io::BufReader::new(tty).read_until(b'\n', &mut answer)?;
+    }
+    if answer.is_empty() {
+        dest.write_all(b"\n")?;
+    }
+    Ok(matches!(answer.first(), Some(b'y' | b'Y')))
+}
 fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
         return fs::OpenOptions::new()
@@ -417,7 +608,7 @@ fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
 // Write beside the destination. A short write must leave the old file intact.
 fn publish(path: &Path, bytes: &[u8], original: Option<&Path>) -> io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
-        return Err(invalid(format!("not a regular file: {}", path.display())));
+        return Err(invalid("not a regular file"));
     }
     let tmp = path.with_file_name(format!(".patch-{}", std::process::id()));
     use std::os::unix::fs::OpenOptionsExt;
@@ -486,8 +677,9 @@ fn epoch_header(row: &[u8]) -> bool {
         return false;
     };
     let epoch = bu_time::Timestamp::new(0, 0).unwrap();
-    (stamp.starts_with("1970-01-01 ") || stamp.starts_with("1969-12-31 "))
-        && bu_time::Zone::utc().parse(stamp, epoch) == Ok(epoch)
+    stamp.trim_end() == "Thu Jan  1 00:00:00 1970"
+        || (stamp.starts_with("1970-01-01 ") || stamp.starts_with("1969-12-31 "))
+            && bu_time::Zone::utc().parse(stamp, epoch) == Ok(epoch)
 }
 fn header(row: &[u8]) -> io::Result<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
@@ -496,6 +688,17 @@ fn header(row: &[u8]) -> io::Result<PathBuf> {
         .next()
         .unwrap_or_default();
     if !name.starts_with(b"\"") {
+        let name = if row.contains(&b'\t') {
+            name
+        } else {
+            let end = name
+                .windows(6)
+                .position(|w| {
+                    w[0] == b' ' && w[1..5].iter().all(u8::is_ascii_digit) && w[5] == b'-'
+                })
+                .unwrap_or(name.len());
+            name[..end].trim_ascii_end()
+        };
         return Ok(std::ffi::OsStr::from_bytes(name).into());
     }
     let mut bytes = name[1..]
@@ -609,16 +812,15 @@ fn sections(data: &[u8]) -> io::Result<Vec<&[u8]>> {
             if let Some(begin) = start.take() {
                 parts.push(&data[begin..pos]);
             }
+            if git_header || line.starts_with(b"Index: ") {
+                start = Some(pos);
+            }
         } else if git_header
             && [
                 "rename from ",
                 "rename to ",
                 "copy from ",
                 "copy to ",
-                "old mode ",
-                "new mode ",
-                "new file mode ",
-                "deleted file mode ",
                 "GIT binary patch",
                 "Binary files ",
             ]
@@ -630,10 +832,14 @@ fn sections(data: &[u8]) -> io::Result<Vec<&[u8]>> {
             line.starts_with(b"--- ") && next.starts_with(b"+++ ")
                 || !after_separator && line.starts_with(b"*** ") && next.starts_with(b"--- ")
         }) {
-            git_header = false;
             unified = false;
-            if let Some(begin) = start.replace(pos) {
-                parts.push(&data[begin..pos]);
+            if git_header {
+                git_header = false;
+            } else if let Some(begin) = start.replace(pos) {
+                if !data[begin..pos].starts_with(b"Index: ") || !hunks(&data[begin..pos]).is_empty()
+                {
+                    parts.push(&data[begin..pos]);
+                }
             }
         }
         after_separator = line.starts_with(b"***************");

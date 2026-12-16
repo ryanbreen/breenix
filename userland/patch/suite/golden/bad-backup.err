@@ -1,0 +1,6 @@
+{prog}: invalid argument '\377-\351' for '--version-control or -V option'
+Valid arguments are:
+  - 'none', 'off'
+  - 'simple', 'never'
+  - 'existing', 'nil'
+  - 'numbered', 't'

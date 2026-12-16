@@ -77,7 +77,10 @@ impl Evaluator<'_> {
                     Err(Flow::NextFile) => continue,
                     r => r?,
                 }
-                self.input.reader = Some(reader?);
+                self.input.reader = Some(reader.map_err(|e| match e {
+                    Flow::Error(why) => Flow::Open(path, why),
+                    other => other,
+                })?);
             }
             let mut reader = self.input.reader.take().unwrap();
             let next = reader.next(self);

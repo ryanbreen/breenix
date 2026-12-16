@@ -27,6 +27,7 @@ pub enum Action {
     Simple(char),
     Jump(char, usize),
     Text(char, ByteString),
+    Before(ByteString),
     Number(char, Option<usize>),
     Replace(Substitute),
     Map(HashMap<Unit, Unit>),
@@ -52,6 +53,7 @@ struct Parser<'a> {
     blocks: Vec<usize>,
     labels: HashMap<ByteString, usize>,
     branches: Vec<(usize, ByteString)>,
+    raw_error: Option<Vec<u8>>,
 }
 impl Parser<'_> {
     fn peek(&self) -> Option<u8> {
@@ -107,7 +109,9 @@ impl Parser<'_> {
         while self.peek().is_some() && !self.eat(b'\n') {
             let ch = self.take()?;
             if text && ch == b'\\' {
-                value.push(self.escape(false, false)?)
+                if self.peek().is_some() {
+                    value.push(self.escape(false, false)?)
+                }
             } else {
                 value.push(ch)
             }
@@ -124,6 +128,7 @@ impl Parser<'_> {
             b'f' => b'\x0c',
             b'v' => b'\x0b',
             b'\n' => b'\n',
+            b'c' => self.take()?.to_ascii_uppercase() ^ 64,
             b'x' | b'o' | b'd' => {
                 let base = match c {
                     b'x' => 16,
@@ -187,6 +192,9 @@ impl Parser<'_> {
         Err("unterminated expression".into())
     }
     fn field(&mut self, delimiter: u8, regex: bool, replacement: bool) -> Result<ByteString> {
+        if !delimiter.is_ascii() {
+            return Err("delimiter character is not a single-byte character".into());
+        }
         let mut value = ByteString::default();
         while let Some(c) = self.peek() {
             self.pos += 1;
@@ -205,6 +213,9 @@ impl Parser<'_> {
                 } else {
                     let before = self.pos;
                     let escaped = self.escape(regex, replacement)?;
+                    if replacement && self.pos != before && matches!(escaped, b'&' | b'\\') {
+                        value.push(b'\\');
+                    }
                     value.push(escaped);
                     if self.pos == before {
                         value.push(self.take()?)
@@ -224,6 +235,9 @@ impl Parser<'_> {
                 return Err("cannot specify modifiers on empty regexp".into());
             }
             return Ok(None);
+        }
+        if self.config.extended && matches!(source.first(), Some(b'*' | b'+' | b'?')) {
+            return Err("Invalid preceding regular expression".into());
         }
         let regex = Regex::new_bytes(
             &source,
@@ -355,13 +369,20 @@ impl Parser<'_> {
     }
     fn instruction(&mut self) -> Result<()> {
         let begin = self.pos;
-        let start = self.address(false)?;
+        let mut start = self.address(false)?;
         self.space();
         let end = if start.is_some() && self.eat(b',') {
             Some(self.address(true)?.ok_or("unexpected `, '")?)
         } else {
             None
         };
+        let before_first = !self.config.posix
+            && end.is_none()
+            && self.peek() == Some(b'r')
+            && matches!(start, Some(Address::Line(0, 0)));
+        if before_first {
+            start = Some(Address::Line(1, 0));
+        }
         if matches!(start, Some(Address::Line(0, 0)))
             && (self.config.posix || !matches!(end, Some(Address::Pattern(_))))
         {
@@ -373,7 +394,8 @@ impl Parser<'_> {
         let command_start = self.pos;
         let byte = self.take()?;
         if !byte.is_ascii() {
-            return Err(format!("unknown command: `{}'", [byte].diagnostic()));
+            self.raw_error = Some([b"unknown command: \x60".as_slice(), &[byte], b"'"].concat());
+            return Err("unknown command".into());
         }
         let c = byte as char;
         let depth = self.blocks.len().saturating_sub(usize::from(c == '}'));
@@ -385,7 +407,11 @@ impl Parser<'_> {
         if end.is_some() && "qQ".contains(c) {
             return Err("command only uses one address".into());
         }
+        if c == ':' && start.is_some() {
+            return Err(": doesn't want any addresses".into());
+        }
         let action = match c {
+            'r' if before_first => Action::Before(self.filename()?),
             '{' => {
                 self.blocks.push(index);
                 Action::Jump(c, 0)
@@ -437,6 +463,9 @@ impl Parser<'_> {
                     self.external()?
                 }
                 self.space();
+                if c != 'e' && matches!(self.peek(), None | Some(b'\n')) {
+                    return Err("expected \\ after \x60a', \x60c' or \x60i'".into());
+                }
                 if c == 'a' && self.src[self.pos..] == [b'\\'] {
                     self.pos += 1;
                     Action::Simple('a')
@@ -501,10 +530,17 @@ impl Parser<'_> {
             let target = if name.is_empty() {
                 self.program.code.len()
             } else {
-                *self
-                    .labels
-                    .get(name)
-                    .ok_or_else(|| format!("can't find label for jump to `{name}'"))?
+                *self.labels.get(name).ok_or_else(|| {
+                    self.raw_error = Some(
+                        [
+                            b"can't find label for jump to \x60".as_slice(),
+                            name.as_slice(),
+                            b"'",
+                        ]
+                        .concat(),
+                    );
+                    "missing jump target".to_owned()
+                })?
             };
             if let Action::Jump(_, dest) = &mut self.program.code[*index].action {
                 *dest = target
@@ -513,7 +549,11 @@ impl Parser<'_> {
         Ok(())
     }
 }
-pub fn compile(script: &[u8], config: &Config) -> Result<Program> {
+pub fn compile(
+    script: &[u8],
+    config: &Config,
+    sources: &[(usize, Option<ByteString>)],
+) -> std::result::Result<Program, (u8, Vec<u8>)> {
     let mut parser = Parser {
         src: script,
         pos: 0,
@@ -522,9 +562,40 @@ pub fn compile(script: &[u8], config: &Config) -> Result<Program> {
         blocks: vec![],
         labels: HashMap::new(),
         branches: vec![],
+        raw_error: None,
     };
-    parser
-        .parse()
-        .map_err(|e| format!("-e expression #1, char {}: {e}", parser.pos))?;
+    if let Err(reason) = parser.parse() {
+        let detail = parser.raw_error.unwrap_or_else(|| reason.into_bytes());
+        if detail.starts_with(b"can't find label") {
+            return Err((4, detail));
+        }
+        let mut start = 0;
+        let mut expression = 0;
+        for (len, path) in sources {
+            if path.is_none() {
+                expression += 1;
+            }
+            if parser.pos <= start + len {
+                let prefix = if let Some(path) = path {
+                    let line = 1 + script[start..parser.pos]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count();
+                    [
+                        b"file ".as_slice(),
+                        path.as_slice(),
+                        format!(" line {line}: ").as_bytes(),
+                    ]
+                    .concat()
+                } else {
+                    format!("-e expression #{expression}, char {}: ", parser.pos - start)
+                        .into_bytes()
+                };
+                return Err((1, [prefix, detail].concat()));
+            }
+            start += len + 1;
+        }
+        return Err((1, detail));
+    }
     Ok(parser.program)
 }

@@ -11,7 +11,7 @@ fn kind(v: &Value) -> &'static str {
         Num(_) | Big(_) => "number",
         Input(_) if v.numeric() => "strnum",
         Input(_) | Str(_) => "string",
-        Unset => "unassigned",
+        Unset => "untyped",
         Arr(_) => "array",
     }
 }
@@ -377,7 +377,7 @@ impl Evaluator<'_> {
                 Str(out)
             });
         }
-        if count > 0 {
+        if count > 0 || matches!(&place, Some(Place::Field(i)) if *i > self.fields.len()) {
             match place {
                 Some(p) => self.store(p, Str(out))?,
                 None => self.record(out)?,
@@ -458,7 +458,7 @@ impl Evaluator<'_> {
                         .then_with(|| compare(&v.text(), &w.text())),
                     "@val_type" => {
                         let rank = |v: &Value| match kind(v) {
-                            "unassigned" => 0,
+                            "untyped" => 0,
                             "number" | "strnum" => 1,
                             "array" => 3,
                             _ => 2,
@@ -524,6 +524,7 @@ impl Evaluator<'_> {
                 "length" | "srand" => (0, 1),
                 "strftime" => (0, 3),
                 "mktime" => (1, 2),
+                "dcgettext" => (1, 3),
                 "sprintf" => (1, usize::MAX),
                 "and" | "or" | "xor" => (2, usize::MAX),
                 "asort" | "asorti" => (1, 3),
@@ -602,11 +603,22 @@ impl Evaluator<'_> {
                         Num(n.trunc())
                     }
                 }
-                "sqrt" => Num(n.sqrt()),
+                "mkbool" => x.truth().into(),
+                "dcgettext" => Str(self.as_string(&x)?),
+                "sqrt" | "log" => {
+                    if n < 0. {
+                        eprintln!(
+                            "{}: cmd. line:{}: warning: {name}: received negative argument {n}",
+                            self.cfg.args[0].diagnostic(),
+                            self.line
+                        );
+                    }
+                    Num(if name == "sqrt" { n.sqrt() } else { n.ln() })
+                }
                 "sin" => Num(n.sin()),
                 "cos" => Num(n.cos()),
                 "exp" => Num(n.exp()),
-                "log" => Num(n.ln()),
+
                 "atan2" => Num(n.atan2(second())),
                 "strtonum" => {
                     let text = syntax(&x.text());
@@ -625,7 +637,7 @@ impl Evaluator<'_> {
                         && !digits.contains(['8', '9'])
                     {
                         Num(sign * radix_number(digits, 8))
-                    } else if radix == 16 {
+                    } else if radix == 16 && digits == s {
                         Num(sign * radix_number(&digits[2..], 16))
                     } else {
                         Num(n)
@@ -638,7 +650,7 @@ impl Evaluator<'_> {
                     } else {
                         n as u64
                     };
-                    self.rng = self.seed;
+                    self.rng = self.seed.wrapping_add(1).wrapping_mul(6364136223846793005);
                     Num(old as f64)
                 }
                 "rand" => {
@@ -786,7 +798,8 @@ impl Vm {
                         if self.cfg.bytes {
                             vec![n as u8]
                         } else {
-                            char::from_u32(n).unwrap_or('\0').to_string().into_bytes()
+                            char::from_u32(n)
+                                .map_or_else(|| vec![n as u8], |c| c.to_string().into_bytes())
                         }
                     } else {
                         let s = stringify(value)?;

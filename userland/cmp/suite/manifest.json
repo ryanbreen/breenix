@@ -93,6 +93,76 @@
       ],
       "fixture": "tree",
       "source": "gnu"
+    },
+    {
+      "id": "byte-arg",
+      "argv": [
+        "-n",
+        {
+          "hex": "ff2de9"
+        },
+        "a",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-name",
+      "argv": [
+        {
+          "hex": "66696c652dff2de9"
+        },
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [
+        "-b",
+        "a",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "byte-input"
+    },
+    {
+      "id": "partial",
+      "argv": [
+        "a",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "partial"
+    },
+    {
+      "id": "bad-count",
+      "argv": [
+        "-n",
+        "1b",
+        "a",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-ls",
+        "a",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "chars",
+      "argv": [
+        "-c",
+        "a",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "chars"
     }
   ]
 }

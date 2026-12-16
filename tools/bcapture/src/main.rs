@@ -165,7 +165,7 @@ impl Oracle {
                     self.image(),
                     "/bin/sh",
                     "-c",
-                    r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#,
+                    include_str!("debian.sh"),
                     "bcapture",
                 ])
                 .args(env);
@@ -284,16 +284,20 @@ fn drain(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
 
 fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     if oracle.name() == "gfind"
-        && case
-            .argv
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+        && case.argv.iter().any(|arg| {
+            matches!(
+                arg.to_str().unwrap_or_default(),
+                "-exec" | "-execdir" | "-ok" | "-okdir"
+            )
+        })
     {
         return Err("find actions requiring subprocesses need --debian".into());
     }
     if case.argv.iter().any(|arg| {
-        matches!(arg.as_str(), "--help" | "--hel" | "--he" | "--h" | "-help")
-            || (oracle.name() == "gawk" && arg == "-h")
+        matches!(
+            arg.to_str().unwrap_or_default(),
+            "--help" | "--hel" | "--he" | "--h" | "-help"
+        ) || (oracle.name() == "gawk" && arg == "-h")
     }) {
         return Err("write help cases manually".into());
     }
@@ -314,7 +318,19 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     };
     let mut child = oracle
         .command(&root, Some(case))?
-        .args(&case.argv)
+        .args(case.argv.iter().map(|arg| {
+            if matches!(oracle, Oracle::Debian(_))
+                && (arg.to_str().is_none() || arg.as_encoded_bytes().starts_with(b"@octal:"))
+            {
+                let mut encoded = String::from("@octal:");
+                for byte in arg.as_encoded_bytes() {
+                    encoded.push_str(&format!("\\0{byte:03o}"));
+                }
+                encoded.into()
+            } else {
+                arg.clone()
+            }
+        }))
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped())
@@ -370,6 +386,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     Ok(Goldens { out, err, status })
 }
 
+mod revisions;
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (debian, dir) = match args.as_slice() {
@@ -400,9 +417,21 @@ fn run() -> Result<()> {
         Ok(())
     };
     let mut records = String::new();
+    let mut batch = if debian
+        && suite.binary == "diff"
+        && std::env::var_os("BCAPTURE_DIFF_HISTORY").is_some()
+    {
+        Some(revisions::capture(dir, &cases)?.into_iter())
+    } else {
+        None
+    };
     for case in cases {
         let id = &case.id;
-        let result = capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?;
+        let result = if let Some(results) = &mut batch {
+            results.next().ok_or("missing revision")?
+        } else {
+            capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?
+        };
         stage(format!("{id}.out"), &result.out)?;
         stage(format!("{id}.err"), &result.err)?;
         stage(

@@ -5,6 +5,11 @@ Install with `cargo install --locked --path tools/bcapture`. Run
 Use a reviewed suite with deterministic inputs. Keep help, host-specific
 diagnostics and other hand-written expectations marked `"source":"manual"`.
 
+An `argv` entry may be a string or a byte sequence such as
+`{"hex":"ff2de9"}`. The latter supplies one argument with three bytes.
+NUL is invalid. Build both bcapture and the guest btest runner from
+this tree before using byte arguments.
+
 For `clear`, bcapture uses Homebrew ncurses and verifies its version with
 `-V`. Set `TERM` in each case to pin the terminal capabilities.
 For `bc` and `dc`, use the Homebrew `bc` formula. Both binaries are
