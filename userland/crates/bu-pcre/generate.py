@@ -1,11 +1,31 @@
-"""Generate Unicode category runs for PCRE2 word and decimal classes."""
+"""Generate Unicode category runs and simple case equivalents."""
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
 data = here.parents[2] / "vendor/unicode/UnicodeData.txt"
+# Unicode 17 CaseFolding.txt (C and S). Simple upper/lower pairs
+# connect each fold class except these three pairs without a case mapping.
+folds = {}
+
+
+def link(a, b):
+    group = folds.get(a, {a}) | folds.get(b, {b})
+    for member in group:
+        folds[member] = group
+
+
+link(0x1FD3, 0x0390)
+link(0x1FE3, 0x03B0)
+link(0xFB05, 0xFB06)
 runs = []
 for line in data.read_text().splitlines():
-    code, name, category, *_ = line.split(";")
+    fields = line.split(";")
+    code, name, category = fields[:3]
+    # Default simple folding excludes Turkic dotted and dotless I.
+    if code not in ("0130", "0131"):
+        for mapping in fields[12:14]:
+            if mapping:
+                link(int(code, 16), int(mapping, 16))
     if category[0] not in "LN" and category not in {"Mn", "Pc"}:
         continue
     end = int(code, 16)
@@ -24,4 +44,12 @@ with (here / "src/categories.rs").open("w") as out:
     print("pub(super) const RUNS: &[(u32, u32, super::Category)] = &[", file=out)
     for a, b, kind in runs:
         print(f"    (0x{a:x}, 0x{b:x}, {kind}),", file=out)
+    print("];", file=out)
+
+    # Each equivalence class forms a cycle, including all range variants.
+    print("pub(super) const FOLDS: &[(u32, u32)] = &[", file=out)
+    for c, group in sorted(folds.items()):
+        members = sorted(group)
+        successor = members[(members.index(c) + 1) % len(members)]
+        print(f"    (0x{c:x}, 0x{successor:x}),", file=out)
     print("];", file=out)

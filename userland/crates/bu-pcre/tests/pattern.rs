@@ -55,3 +55,25 @@ fn captures_and_assertions_restore_state() {
         assert_eq!(Regex::new(p).unwrap().find(text), Ok(want), "{p}");
     }
 }
+
+#[test]
+fn caseless_matches_use_simple_fold_equivalence() {
+    for (pattern, text, matches) in [
+        ("(?i)^[A-Z]+$", "Straße", false),
+        ("(?i)[A-Z]", "ﬁ", false),
+        ("(?i)[a-z]", "İ", false),
+        ("(?i)i", "ı", false),
+        ("(?i)[A-Z]", "K", true),
+        ("(?i)[a-z]", "ſ", true),
+        ("(?i)ϑ", "ϴ", true),
+        (r"(?i)(ß)\1", "ßẞ", true),
+        ("(?i)ﬅ", "ﬆ", true),
+    ] {
+        let want = matches.then_some(0..text.len());
+        assert_eq!(
+            Regex::new(pattern).unwrap().find(text),
+            Ok(want),
+            "{pattern} {text}"
+        );
+    }
+}

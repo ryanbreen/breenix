@@ -1,4 +1,7 @@
-use super::{categories::RUNS, Category};
+use super::{
+    categories::{FOLDS, RUNS},
+    Category,
+};
 
 fn category(c: char) -> Option<Category> {
     let n = c as u32;
@@ -18,8 +21,23 @@ fn horizontal(c: char) -> bool {
 }
 
 pub fn equal(a: char, b: char, fold: bool) -> bool {
-    a == b
-        || fold && (a.to_lowercase().eq(b.to_lowercase()) || a.to_uppercase().eq(b.to_uppercase()))
+    a == b || fold && folded_in(b, a, a)
+}
+
+// Follow the simple-fold cycle so a range can contain any equivalent,
+// even when neither endpoint is the canonical folded character.
+fn folded_in(c: char, lo: char, hi: char) -> bool {
+    let mut n = c as u32;
+    while let Ok(i) = FOLDS.binary_search_by_key(&n, |pair| pair.0) {
+        n = FOLDS[i].1;
+        if n == c as u32 {
+            break;
+        }
+        if (lo as u32..=hi as u32).contains(&n) {
+            return true;
+        }
+    }
+    false
 }
 
 pub struct Set {
@@ -38,12 +56,7 @@ impl Set {
         self.inverted
             != self.parts.iter().any(|part| match *part {
                 Part::Literal(a) => equal(a, c, self.fold),
-                Part::Range(a, b) => {
-                    let within = |x| (a..=b).contains(&x);
-                    within(c)
-                        || self.fold
-                            && (c.to_lowercase().any(within) || c.to_uppercase().any(within))
-                }
+                Part::Range(a, b) => (a..=b).contains(&c) || self.fold && folded_in(c, a, b),
                 Part::Kind(k) => {
                     k.is_ascii_uppercase()
                         != match k.to_ascii_lowercase() {
