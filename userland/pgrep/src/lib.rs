@@ -2,6 +2,8 @@
 //! stay in the byte domain, including arguments read from proc_pid_cmdline(5).
 mod killall;
 mod select;
+#[cfg(test)]
+mod tests;
 mod wait;
 
 use bu_opt::{
@@ -81,6 +83,10 @@ fn still_selected(proc: &Proc, row: &Stat) -> bool {
         .is_ok_and(|s| s.pid == row.pid && s.comm == row.comm && start(&s) == start(row))
 }
 
+fn wait_tick() {
+    std::thread::park_timeout(Duration::from_secs(1)) // killall(1), --wait
+}
+
 fn wait_for(proc: &Proc, targets: Vec<(i32, i128)>, pidwait: bool) -> io::Result<()> {
     wait::wait(
         targets,
@@ -97,7 +103,7 @@ fn wait_for(proc: &Proc, targets: Vec<(i32, i128)>, pidwait: bool) -> io::Result
                 Err(e) => Err(e),
             }
         },
-        || std::thread::park_timeout(Duration::from_secs(1)),
+        wait_tick,
     ) // killall(1), --wait
 }
 
@@ -167,6 +173,10 @@ pub fn run(name: &str) -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
+        Err(e) if e.get_ref().is_some_and(|e| e.is::<select::Unlocked>()) => {
+            eprintln!("{name}: pidfile not valid\nTry `{name} --help' for more information.");
+            ExitCode::FAILURE
+        }
         Err(e) => {
             eprintln!("{name}: {e}");
             ExitCode::from(if all {
@@ -264,19 +274,18 @@ fn signal_position_respects_values_and_terminator() {
     }
 }
 
-fn printable(bytes: &[u8], command_line: bool) -> String {
-    let mut text = String::with_capacity(bytes.len());
+fn printable(bytes: &[u8], command_line: bool) -> Vec<u8> {
+    let mut text = Vec::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
         for ch in chunk.valid().chars() {
-            text.push(match ch {
+            let c = match ch {
                 '\n' if command_line => ' ',
                 c if c.is_control() => '?',
                 c => c,
-            });
+            };
+            text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
         }
-        if !chunk.invalid().is_empty() {
-            text.push('?');
-        }
+        text.extend_from_slice(chunk.invalid());
     }
     text
 }

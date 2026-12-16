@@ -137,6 +137,65 @@ pub fn kill(pid: i32, signal: i32) -> Result<()> {
     // SAFETY: kill(2) takes a signed process selector and signal by value.
     super::signals::kill(pid, signal).map_err(super::os_error)
 }
+
+/// sigqueue(3), rt_sigqueueinfo(2). Same ABI as suite_signals::sigqueue.
+pub fn sigqueue(pid: i32, signal: i32, value: i32) -> Result<()> {
+    // Breenix syscall::mod native rt_sigqueueinfo numbers.
+    #[cfg(target_arch = "aarch64")]
+    const RT_SIGQUEUEINFO: u64 = 138;
+    #[cfg(target_arch = "x86_64")]
+    const RT_SIGQUEUEINFO: u64 = 129;
+    // Breenix LinuxSigInfo: signo/errno, code/pad, pid/uid, sigval.
+    const SI_QUEUE: i32 = -1; // suite_signals, sigaction(2)
+    let mut info = [0u64; 16];
+    info[0] = signal as u32 as u64;
+    info[1] = SI_QUEUE as u32 as u64;
+    info[2] = u64::from(std::process::id()) | (u64::from(super::user_ids().0) << 32);
+    info[3] = value as u32 as u64;
+    // SAFETY: the initialized siginfo buffer lives through the synchronous copy.
+    result(unsafe {
+        syscall3(
+            RT_SIGQUEUEINFO,
+            pid as u64,
+            signal as u64,
+            info.as_ptr() as u64,
+        )
+    })?;
+    Ok(())
+}
+
+/// Probe a regular file for a conflicting POSIX record lock (fcntl_locking(2)).
+pub fn record_locked(fd: BorrowedFd<'_>) -> Result<bool> {
+    // Breenix handlers::Flock, fcntl_cmd::F_GETLK, fs::locks and SEEK_SET.
+    #[repr(C)]
+    struct Lock {
+        kind: i16,
+        whence: i16,
+        start: i64,
+        len: i64,
+        pid: i32,
+    }
+    const GETLK: u64 = 5;
+    const WRLCK: i16 = 1;
+    const UNLCK: i16 = 2;
+    let mut lock = Lock {
+        kind: WRLCK,
+        whence: 0,
+        start: 0,
+        len: 0,
+        pid: 0,
+    };
+    // SAFETY: borrowed descriptor, writable struct flock for the entire call.
+    result(unsafe {
+        syscall3(
+            nr::FCNTL,
+            fd.as_raw_fd() as u64,
+            GETLK,
+            &mut lock as *mut _ as u64,
+        )
+    })?;
+    Ok(lock.kind != UNLCK)
+}
 pub fn chroot(path: &CStr) -> Result<()> {
     // SAFETY: NUL-terminated string lives through chroot(2).
     result(unsafe { syscall1(CHROOT, path.as_ptr() as u64) })?;
