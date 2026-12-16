@@ -47,3 +47,6 @@ class Commands(unittest.TestCase):
                          b"             1.5           1e-10         3.4e+38               2\n")
         data = struct.pack("<2d", -1e300, float("nan"))
         self.assertEqual(self.invoke("od -An -F", data).split(), [b"-1e+300", b"nan"])
+
+    def test_high_bytes(self):
+        self.assertEqual(self.invoke("od -An -w2 -tcz", b"\xc3\xa9"), b" 303 251  >..<\n")

@@ -133,7 +133,7 @@ fn fields(mut s: &str, formats: &mut Vec<Field>) -> io::Result<()> {
 }
 
 fn printable(b: u8) -> bool {
-    bu_locale::Class::Print.matches(char::from(b))
+    (b' '..=b'~').contains(&b)
 }
 
 // Use the shortest round-trippable digits with %g's fixed-point range.
