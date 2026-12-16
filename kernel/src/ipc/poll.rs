@@ -154,7 +154,7 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
             use crate::fs::devfs::DeviceType;
             match device_type {
                 DeviceType::Kmsg => {
-                    if fd_entry.readable() && crate::fs::devfs::kmsg::ready(&fd_entry.open_description().kmsg_cursor) {
+                    if fd_entry.readable() && crate::fs::devfs::kmsg::ready(&fd_entry.open_description().stream_cursor) {
                         revents |= events & events::POLLIN;
                     }
                     if fd_entry.writable() {

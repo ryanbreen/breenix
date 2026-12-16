@@ -414,7 +414,7 @@ fn install_descriptor(
     // Both devfs opens and permission-checked /proc/pid/fd reopens install
     // fresh descriptions here. Descriptor copies share the cursor.
     if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Kmsg)) {
-        crate::fs::devfs::kmsg::open(&entry.open_description().kmsg_cursor);
+        crate::fs::devfs::kmsg::open(&entry.open_description().stream_cursor);
     }
     match reserved {
         Some(slot) => slot.install(table, entry),
@@ -890,7 +890,7 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
         FdKind::Device(crate::fs::devfs::DeviceType::Kmsg) => {
             let description = entry.open_description();
             drop(manager_guard);
-            match crate::fs::devfs::kmsg::seek(&description.kmsg_cursor, offset, whence) {
+            match crate::fs::devfs::kmsg::seek(&description.stream_cursor, offset, whence) {
                 Ok(pos) => SyscallResult::Ok(pos),
                 Err(error) => SyscallResult::Err(error as u64),
             }

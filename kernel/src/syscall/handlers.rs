@@ -456,7 +456,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // to other processes while we're doing serial writes.
     enum WriteOperation {
         StdIo,
-        Sysctl(crate::fs::procfs::sysctl::Sys),
+        Sysctl(crate::fs::procfs::sysctl::Sys, alloc::sync::Arc<crate::ipc::fd::OpenFileDescription>),
         Ipc {
             file: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>,
             append: bool,
@@ -571,7 +571,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 },
                 FdKind::ProcfsFile {
                     source: crate::fs::procfs::ProcEntryType::Sysctl(node), ..
-                } if fd_entry.writable() && node.writable() => WriteOperation::Sysctl(*node),
+                } if fd_entry.writable() && node.writable() => {
+                    WriteOperation::Sysctl(*node, fd_entry.open_description())
+                }
                 FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
@@ -657,7 +659,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
 
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
-        WriteOperation::Sysctl(node) => match node.write(&buffer) {
+        WriteOperation::Sysctl(node, description) => match node.write(&description.stream_cursor, &buffer) {
             Ok(()) => SyscallResult::Ok(count),
             Err(e) => SyscallResult::Err(e),
         },
@@ -1138,7 +1140,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let Ok(mut dst) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
                 return SyscallResult::Err(super::errno::ENOMEM as u64);
             };
-            let cursor = &description.kmsg_cursor;
+            let cursor = &description.stream_cursor;
             match kmsg::read_with_status(cursor, &mut dst, nonblocking, || {
                 wait.park(u64::MAX, || kmsg::ready(cursor))
             }) {

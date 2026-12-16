@@ -4,6 +4,7 @@
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{EINVAL, EROFS};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 macro_rules! catalog {
     ($($key:ident => $path:literal),+ $(,)?) => {
@@ -135,14 +136,32 @@ impl Sys {
     }
 
     // Recheck the current caller even for an inherited descriptor.
-    pub fn write(self, bytes: &[u8]) -> Result<(), u64> {
+    pub fn write(self, cursor: &AtomicU64, bytes: &[u8]) -> Result<(), u64> {
         match self {
             Self::Hostname | Self::Domainname => {
                 require(Operation::SetHostName)?;
-                self.set_name(bytes.strip_suffix(b"\n").unwrap_or(bytes))
+                // sysctl_writes_strict: serialize the offset with the value.
+                // Consume the whole write even when the field is full.
+                let mut value = self.storage().lock();
+                let pos = cursor.load(Ordering::Relaxed) as usize;
+                if pos < NAME_MAX && !value[..pos].contains(&0) {
+                    let end = bytes
+                        .iter()
+                        .take(NAME_MAX - pos)
+                        .position(|&b| b == 0 || b == b'\n')
+                        .unwrap_or(bytes.len().min(NAME_MAX - pos));
+                    value[pos..pos + end].copy_from_slice(&bytes[..end]);
+                    value[pos + end..].fill(0);
+                }
+                cursor.store(pos.saturating_add(bytes.len()) as u64, Ordering::Relaxed);
+                Ok(())
             }
             Self::Printk => {
                 require(Operation::KernelLog)?;
+                // A formatter can send the line terminator separately.
+                if bytes == b"\n" && cursor.load(Ordering::Acquire) != 0 {
+                    return Ok(());
+                }
                 // syslog(2): console, default message, minimum console,
                 // default console. Breenix accepts a prefix, with thresholds
                 // 0..=8 and message severities 0..=7. Publish only on success.
@@ -163,6 +182,7 @@ impl Sys {
                     }
                 }
                 crate::log_buffer::set_printk(levels);
+                cursor.fetch_add(bytes.len() as u64, Ordering::Release);
                 Ok(())
             }
             _ => Err(EROFS as u64),
