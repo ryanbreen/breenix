@@ -117,7 +117,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
         let pid = stat.pid;
         let process_name = stat.comm.clone();
         let cmdline = proc.cmdline(pid).unwrap_or_default().join(&b' ');
-        let tids = if opt.threads {
+        let mut tids = if opt.threads {
             match proc.tasks(pid) {
                 Ok(v) => v,
                 Err(e)
@@ -133,9 +133,15 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
         } else {
             vec![pid]
         };
+        // procfs omits terminated tasks. Keep the zombie visible under
+        // its PID when there is no longer an LWP to read.
+        let read_tasks = opt.threads && !tids.is_empty();
+        if tids.is_empty() && stat.state == b'Z' {
+            tids.push(pid);
+        }
         let mut leader = Some(stat);
         for (index, tid) in tids.into_iter().enumerate() {
-            let mut stat = if opt.threads {
+            let mut stat = if read_tasks {
                 match proc.task_stat(pid, tid) {
                     Ok(v) => v,
                     Err(e)
@@ -156,7 +162,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             // Breenix allocates TIDs monotonically and bu-proc sorts them.
             // The leader's scheduler name can predate exec. Use the process
             // command for it, keeping the task's own accounting and LWP.
-            if opt.threads && index == 0 {
+            if read_tasks && index == 0 {
                 stat.comm.clone_from(&process_name);
             }
             // Selection and PID refer to the thread group, even on a task row.
