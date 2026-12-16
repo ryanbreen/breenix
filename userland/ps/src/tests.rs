@@ -79,6 +79,24 @@ fn snapshot() {
         run(&["-p2", "-o", "comm=", "--width=3", "-ww"]),
         b"parent\n"
     );
+    fs::write(
+        proc.process(2).join("status"),
+        "Uid: 2 2 2 2\nGid: 1 1 1 1\nSigCgt: 0000000000000006\n",
+    )
+    .unwrap();
+    let signals = run(&["s", "-p2", "--width=80", "--no-headers"]);
+    assert!(
+        signals.ends_with(b"00000006 S    ?          0:02 progr\n"),
+        "{signals:?}"
+    );
+    for (layout, width) in [("X", "80"), ("-lF", "80"), ("-F", "60")] {
+        let output = run(&[layout, "-p2", "--width", width]);
+        assert!(
+            output.ends_with(b"00:00:02 program ..\xff\n")
+                || output.ends_with(b"0:02 program ..\xff\n"),
+            "{layout}"
+        );
+    }
     for flags in ["aux", "ax", "axu", "au"] {
         assert_eq!(run(&[&format!("-{flags}")]), run(&[flags]));
     }

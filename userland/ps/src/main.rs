@@ -363,13 +363,18 @@ fn line(out: &mut dyn Write, opt: &Options, row: Option<&Row>, prefix: &[u8]) ->
         if !col.left && opt.delimiter.is_none() {
             buf.resize(buf.len() + pad, b' ')
         }
+        // Fixed fields may exceed the terminal. Only clip trailing text
+        // when there is space left for it.
+        if row.is_some() && col.left && i + 1 == opt.columns.len() {
+            if let Some(width) = opt.width.filter(|&w| w > buf.len()) {
+                buf.extend(v.into_iter().take(width - buf.len()));
+                continue;
+            }
+        }
         buf.extend(v);
         if col.left && i + 1 < opt.columns.len() && opt.delimiter.is_none() {
             buf.resize(buf.len() + pad, b' ')
         }
-    }
-    if let Some(n) = opt.width {
-        buf.truncate(n)
     }
     out.write_all(&buf)?;
     out.write_all(b"\n")

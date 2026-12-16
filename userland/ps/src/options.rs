@@ -524,6 +524,19 @@ impl Options {
             }
             opt.columns = Column::list(fields.join(",").as_bytes())?;
         }
+        // Keep the fixed fields and the last heading visible on narrow terminals.
+        let required = opt.columns.iter().map(|c| c.width + 1).sum::<usize>();
+        let narrow = opt.columns.last().is_some_and(|last| {
+            opt.width
+                .is_some_and(|w| required - last.width - 1 + last.header.len() > w)
+        });
+        if narrow && !opt.signames {
+            for c in &mut opt.columns {
+                if c.signal().is_some() && c.width == 16 {
+                    c.width = 9.max(c.header.len());
+                }
+            }
+        }
         if opt.signames {
             for c in &mut opt.columns {
                 if c.signal().is_some() {

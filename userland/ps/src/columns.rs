@@ -414,6 +414,10 @@ impl Column {
             };
             let Some(bits) = mask else { return vec![b'-'] };
             if !opt.signames {
+                if self.width == 9 {
+                    let high = if bits > u32::MAX.into() { "+" } else { "" };
+                    return format!("{high}{:08x}", bits as u32).into_bytes();
+                }
                 return format!("{bits:016x}").into_bytes();
             }
             if bits == 0 {
