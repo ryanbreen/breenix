@@ -30,6 +30,12 @@ rustflags = ["-Zon-broken-pipe=inherit"]
 [profile.release.package.env]
 rustflags = ["-Zon-broken-pipe=inherit"]
 
+[profile.dev.package.nice]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.nice]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
 # The crypto and SSH transport live in libbreenix. Their per-byte loops
 # (ciphers, MACs, hashes, packet framing) are built for speed, not size.
 [profile.release.package.libbreenix]
