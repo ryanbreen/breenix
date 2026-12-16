@@ -130,6 +130,7 @@ pub mod fs {
         pub mod file {
             pub struct OpenFile;
         }
+        #[derive(Debug)]
         pub struct VNode {
             pub mount: usize,
             pub ino: u64,
@@ -962,6 +963,9 @@ fn anonymous_pipe_inode_is_stable_for_all_references_and_distinct_per_pipe() {
     let pipe = std::sync::Arc::new(spin::Mutex::new(pipe::PipeBuffer::try_new().expect("fixture pipe buffer")));
     let sent = pipe.clone();
     let received = sent.clone();
+    let (reader, writer) = pipe::create_pipe().unwrap();
+    reader.lock().owner = (42, 7);
+    assert_eq!(writer.lock().owner, (42, 7));
     let inode = pipe.lock().inode();
     assert_ne!(inode, 0);
     assert_eq!(pipe.lock().inode(), inode);

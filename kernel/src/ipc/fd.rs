@@ -88,36 +88,6 @@ pub(crate) struct OpenName {
     pub leaf: Vec<u8>,
     pub ino: u64,
 }
-impl OpenName {
-    pub(crate) fn path(&self) -> Result<Vec<u8>, u64> {
-        use crate::fs::namei::{working_dir_path_bytes, Mount, WorkingDir};
-        let mut path = working_dir_path_bytes(&WorkingDir::Fs {
-            mount: Mount(self.mount),
-            dir: self.parent.clone(),
-        })?;
-        let fs = &self.parent.filesystem;
-        let mut deleted = false;
-        let renamed;
-        let leaf = if fs.lookup(self.parent.ino, &self.leaf).ok() == Some(self.ino) {
-            &self.leaf
-        } else if fs.getattr(self.ino)?.nlink == 0 {
-            deleted = true;
-            &self.leaf
-        } else {
-            renamed = crate::fs::vfs::names::child_name(&self.parent, self.ino)?;
-            &renamed
-        };
-        path.try_reserve(leaf.len() + 11).map_err(|_| 12u64)?;
-        if !path.ends_with(b"/") {
-            path.push(b'/');
-        }
-        path.extend_from_slice(leaf);
-        if deleted {
-            path.extend_from_slice(b" (deleted)");
-        }
-        Ok(path)
-    }
-}
 
 /// Directory file descriptor (for getdents)
 pub struct DirectoryFile {

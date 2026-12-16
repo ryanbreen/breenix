@@ -109,6 +109,36 @@ fn directory(mount: usize, dir: alloc::sync::Arc<crate::fs::vfs::VNode>) -> Work
     }
 }
 
+impl crate::ipc::fd::OpenName {
+    pub(crate) fn path(&self) -> Result<Vec<u8>, u64> {
+        let mut path = working_dir_path_bytes(&WorkingDir::Fs {
+            mount: Mount(self.mount),
+            dir: self.parent.clone(),
+        })?;
+        let fs = &self.parent.filesystem;
+        let mut deleted = false;
+        let renamed;
+        let leaf = if fs.lookup(self.parent.ino, &self.leaf).ok() == Some(self.ino) {
+            &self.leaf
+        } else if fs.getattr(self.ino)?.nlink == 0 {
+            deleted = true;
+            &self.leaf
+        } else {
+            renamed = crate::fs::vfs::names::child_name(&self.parent, self.ino)?;
+            &renamed
+        };
+        path.try_reserve(leaf.len() + 11).map_err(|_| 12u64)?;
+        if !path.ends_with(b"/") {
+            path.push(b'/');
+        }
+        path.extend_from_slice(leaf);
+        if deleted {
+            path.extend_from_slice(b" (deleted)");
+        }
+        Ok(path)
+    }
+}
+
 // proc_pid_cwd(5), proc_pid_root(5), proc_pid_fd(5). Display only.
 pub(super) fn target(pid: u64, h: Hold) -> Result<Vec<u8>, u64> {
     if matches!(h, Hold::Cwd | Hold::Root) {
