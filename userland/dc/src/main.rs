@@ -135,13 +135,14 @@ impl Machine {
                 '-' => a.sub(b),
                 '*' => a.mul(b, self.scale),
                 '^' => {
-                    if b != &b.rescale(0) {
+                    let exponent = integer(b)?;
+                    if exponent == 0 && !b.is_zero() {
                         return Err("exponent too large in raise".into());
                     }
                     if b.scale() != 0 {
                         eprintln!("Runtime warning: non-zero scale in exponent");
                     }
-                    a.pow(integer(b)?, self.scale).map_err(arithmetic)?
+                    a.pow(exponent, self.scale).map_err(arithmetic)?
                 }
                 '|' => modexp(operands.next().unwrap()?.clone(), a, b, self.scale)?,
                 _ => {
