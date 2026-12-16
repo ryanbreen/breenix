@@ -410,6 +410,18 @@ pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Resul
 ///
 /// Supports stdout/stderr (serial port) and pipe write ends.
 pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    let result = do_write(fd, buf_ptr, count);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[3].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[1].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     write_with_limit(fd, buf_ptr, count, true)
 }
 
@@ -1024,6 +1036,18 @@ pub(super) fn current_fd_table() -> Option<crate::ipc::FdTable> {
 }
 
 pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    let result = do_read(fd, buf_ptr, count);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[2].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[0].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     use crate::ipc::FdKind;
 
     // Use trace level for stdin reads to avoid log spam during interactive shell
@@ -3796,6 +3820,18 @@ pub fn sys_umask(mask: u32) -> SyscallResult {
 
 /// pread64 - Read from file at given offset without changing file position
 pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+    let result = do_pread64(fd, buf_ptr, count, offset);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[2].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[0].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
@@ -3889,6 +3925,18 @@ pub(super) fn read_positional_file(
 
 /// pwrite64 - Write to file at given offset without changing file position
 pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+    let result = do_pwrite64(fd, buf_ptr, count, offset);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[3].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[1].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {

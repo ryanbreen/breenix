@@ -91,6 +91,8 @@ impl MmapFlags {
 #[derive(Debug)]
 #[allow(dead_code)]
 pub struct Vma {
+    pub(crate) file_name: Option<alloc::sync::Arc<crate::ipc::fd::OpenName>>,
+    pub(crate) file_offset: u64,
     /// Start address (page-aligned)
     pub start: VirtAddr,
     /// End address (exclusive, page-aligned)
@@ -123,6 +125,8 @@ impl Vma {
             end,
             prot,
             flags,
+            file_name: None,
+            file_offset: 0,
             backing: None,
             shm: None,
             shm_offset: 0,
@@ -134,6 +138,8 @@ impl Vma {
     /// `[start, end)` of this anonymous VMA, as a split leaves it.
     pub fn piece(&self, start: VirtAddr, end: VirtAddr) -> Self {
         Self {
+            file_name: self.file_name.clone(),
+            file_offset: self.file_offset + start.as_u64() - self.start.as_u64(),
             reservation: self.reservation,
             shm: self.shm.clone(),
             shm_offset: self.shm_offset + start.as_u64() - self.start.as_u64(),
@@ -145,6 +151,8 @@ impl Vma {
     /// Extra pieces of a split continue to use `piece`'s normal open accounting.
     pub fn replacement_piece(&mut self, start: VirtAddr, end: VirtAddr) -> Self {
         Self {
+            file_name: self.file_name.clone(),
+            file_offset: self.file_offset + start.as_u64() - self.start.as_u64(),
             reservation: self.reservation,
             shm: self.shm.as_mut().map(|mapping| mapping.replacement()),
             shm_offset: self.shm_offset + start.as_u64() - self.start.as_u64(),

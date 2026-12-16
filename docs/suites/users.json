@@ -209,6 +209,18 @@
       "title": "/proc, device nodes and privileged ports by owner and mode",
       "cases": [
         {
+          "id": "kb-acceptance",
+          "title": "Process holds acceptance"
+        },
+        {
+          "id": "proc-fd-other",
+          "title": "Refuse descriptor and private process access across users"
+        },
+        {
+          "id": "proc-environ-other",
+          "title": "Refuse another user’s initial environment"
+        },
+        {
           "id": "proc-exe-other-eacces",
           "title": "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own"
         },

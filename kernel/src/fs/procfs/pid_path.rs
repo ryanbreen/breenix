@@ -8,6 +8,7 @@ pub(super) enum Pid {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     Directory,
+    Holds(Hold),
     Status,
     Exe,
     Stat,
@@ -19,6 +20,95 @@ pub(super) enum Entry {
     /// `task/<tid>/kernel_output`: the thread's kernel output bytes.
     KernelOutput(u64),
     TaskFile(u64, TaskFile),
+}
+
+/// proc_pid_fd(5), proc_pid_fdinfo(5) and the corresponding proc_pid_* pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Fd,
+    FdInfo,
+    Link(i32),
+    Info(i32),
+    Cwd,
+    Root,
+    Environ,
+    Comm,
+    Limits,
+    Statm,
+    Io,
+    Maps,
+    Smaps,
+}
+impl Hold {
+    pub const NAMES: [&'static str; 11] = [
+        "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits", "statm", "io", "maps", "smaps",
+    ];
+    pub fn parse(name: &str) -> Option<Self> {
+        use Hold::*;
+        Some(match name {
+            "fd" => Fd,
+            "fdinfo" => FdInfo,
+            "cwd" => Cwd,
+            "root" => Root,
+            "environ" => Environ,
+            "comm" => Comm,
+            "limits" => Limits,
+            "statm" => Statm,
+            "io" => Io,
+            "maps" => Maps,
+            "smaps" => Smaps,
+            _ => {
+                let (dir, n) = name.split_once('/')?;
+                let fd = i32::try_from(number(n)?).ok()?;
+                match dir {
+                    "fd" => Link(fd),
+                    "fdinfo" => Info(fd),
+                    _ => return None,
+                }
+            }
+        })
+    }
+    pub fn private(self) -> bool {
+        !matches!(self, Self::Comm | Self::Limits | Self::Statm)
+    }
+    pub fn link(self) -> bool {
+        matches!(self, Self::Cwd | Self::Root | Self::Link(_))
+    }
+    pub fn slot(self) -> usize {
+        use Hold::*;
+        match self {
+            Fd => 0,
+            FdInfo => 1,
+            Cwd => 2,
+            Root => 3,
+            Environ => 4,
+            Comm => 5,
+            Limits => 6,
+            Statm => 7,
+            Io => 8,
+            Maps => 9,
+            Smaps => 10,
+            Link(n) => 12 + 2 * n as usize,
+            Info(n) => 13 + 2 * n as usize,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn descriptor_and_process_visibility() {
+    assert_eq!(parse("/proc/1/statm"), Some((Pid::Number(1), Entry::Holds(Hold::Statm))));
+    for (i, name) in Hold::NAMES.into_iter().enumerate() {
+        let h = Hold::parse(name).unwrap();
+        assert_eq!(h.slot(), i);
+        assert_eq!(h.private(), !matches!(name, "comm" | "limits" | "statm"));
+        assert_eq!(h.link(), matches!(name, "cwd" | "root"));
+    }
+    assert_eq!(Hold::parse("fd/0"), Some(Hold::Link(0)));
+    assert_eq!(Hold::parse("fdinfo/42"), Some(Hold::Info(42)));
+    for path in ["fd/-1", "fd/01", "fd/2147483648", "fdinfo/1/x"] {
+        assert_eq!(Hold::parse(path), None);
+    }
 }
 
 /// proc_pid_task(5). The directory and kernel_output use slots 0 and 1.
@@ -43,7 +133,10 @@ impl TaskFile {
 
 /// A decimal id: unsigned, without a leading 0, and within u64.
 fn number(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) || (text.len() > 1 && text.starts_with('0')) {
+    if text.is_empty()
+        || !text.bytes().all(|b| b.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
         return None;
     }
     text.parse().ok()
@@ -59,8 +152,10 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
     let pid = if pid == "self" {
         Pid::Caller
     } else {
-        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit())
-            || (pid.len() > 1 && pid.starts_with('0')) {
+        if pid.is_empty()
+            || !pid.bytes().all(|b| b.is_ascii_digit())
+            || (pid.len() > 1 && pid.starts_with('0'))
+        {
             return None;
         }
         Pid::Number(pid.parse().ok()?)
@@ -73,6 +168,9 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
         "cmdline" => Entry::Cmdline,
         "task" => Entry::Tasks,
         _ => {
+            if let Some(h) = Hold::parse(tail) {
+                return Some((pid, Entry::Holds(h)));
+            }
             let rest = tail.strip_prefix("task/")?;
             match rest.split_once('/') {
                 None => Entry::Task(number(rest)?),
@@ -108,22 +206,48 @@ mod tests {
         assert_eq!(parse("/proc/123/stat"), Some((Pid::Number(123), Entry::Stat)));
         assert_eq!(parse("/proc/self/cmdline"), Some((Pid::Caller, Entry::Cmdline)));
         assert_eq!(parse("/proc/123/"), Some((Pid::Number(123), Entry::Directory)));
-        assert_eq!(parse("/proc/18446744073709551615/status"), Some((Pid::Number(u64::MAX), Entry::Status)));
+        assert_eq!(
+            parse("/proc/18446744073709551615/status"),
+            Some((Pid::Number(u64::MAX), Entry::Status))
+        );
         assert_eq!(parse("/proc/12/task"), Some((Pid::Number(12), Entry::Tasks)));
-        assert_eq!(parse("/proc/12/task/40"), Some((Pid::Number(12), Entry::Task(40))));
-        assert_eq!(parse("/proc/self/task/40/kernel_output"), Some((Pid::Caller, Entry::KernelOutput(40))));
-        for bad in ["/proc/12/task/040", "/proc/12/task/x", "/proc/12/task/40/other", "/proc/12/task/40/kernel_output/x"] {
+        assert_eq!(
+            parse("/proc/12/task/40"),
+            Some((Pid::Number(12), Entry::Task(40)))
+        );
+        assert_eq!(
+            parse("/proc/self/task/40/kernel_output"),
+            Some((Pid::Caller, Entry::KernelOutput(40)))
+        );
+        for bad in [
+            "/proc/12/task/040",
+            "/proc/12/task/x",
+            "/proc/12/task/40/other",
+            "/proc/12/task/40/kernel_output/x",
+        ] {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn reject_malformed_process_paths() {
-        for path in ["/proc/", "/proc//exe", "/proc/+1/exe", "/proc/-1/exe",
-            "/proc/01/exe", "/proc/1x/exe", "/proc/18446744073709551616/exe",
-            "/proc/1/exe/child", "/proc/1/unknown", "/proc/selfish/exe",
-            "/proc/self//exe", "proc/1/exe", "/process/1/exe", "/proc/1/stat/x",
-            "/proc/1/statm"] {
+        for path in [
+            "/proc/",
+            "/proc//exe",
+            "/proc/+1/exe",
+            "/proc/-1/exe",
+            "/proc/01/exe",
+            "/proc/1x/exe",
+            "/proc/18446744073709551616/exe",
+            "/proc/1/exe/child",
+            "/proc/1/unknown",
+            "/proc/selfish/exe",
+            "/proc/self//exe",
+            "proc/1/exe",
+            "/process/1/exe",
+            "/proc/1/stat/x",
+            "/proc/1/statm/x",
+        ] {
             assert_eq!(parse(path), None, "{path}");
         }
     }
@@ -132,7 +256,13 @@ mod tests {
     fn command_name_is_a_short_basename() {
         assert_eq!(command_name("/bin/true"), "true");
         assert_eq!(command_name("bsh"), "bsh");
-        assert_eq!(command_name("/usr/local/cbin/a_rather_long_program"), "a_rather_long_p");
-        assert_eq!(command_name("/bin/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"), "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}");
+        assert_eq!(
+            command_name("/usr/local/cbin/a_rather_long_program"),
+            "a_rather_long_p"
+        );
+        assert_eq!(
+            command_name("/bin/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"),
+            "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+        );
     }
 }

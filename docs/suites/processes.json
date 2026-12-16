@@ -577,6 +577,10 @@
           "title": "Measure regular file open and close"
         },
         {
+          "id": "proc-maps",
+          "title": "Check program, heap, stack and mmap rows in maps and smaps"
+        },
+        {
           "id": "accounting",
           "title": "proc stat CPU and activity rows, child resource usage and wait4 agree"
         },

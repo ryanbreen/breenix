@@ -966,7 +966,25 @@ impl MappedElf {
         let cached = unsafe { headers.load_image(read, &mut target, 0)? };
         drop(target);
         arch::finish_image_load();
+        // proc_pid_maps(5). Keep the load ranges even when cached VMAs
+        // supply the pages, so their split pieces retain the image name.
+        let mut segments = Vec::new();
+        let bias = headers.program_bias.unwrap_or(0);
+        for ph in headers.table.chunks_exact(PHDR).map(ProgramHeader::parse) {
+            if ph.kind != PT_LOAD || ph.memsz == 0 {
+                continue;
+            }
+            segments.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+            let start = (ph.address + bias) & !4095;
+            segments.push(crate::memory::address_space::Segment {
+                start,
+                bytes: (ph.address + bias + ph.memsz).next_multiple_of(4096) - start,
+                flags: ph.flags,
+                offset: ph.offset & !4095,
+            });
+        }
         let elf = arch::LoadedElf {
+            segments: alloc::sync::Arc::try_new(segments).map_err(|_| Errno(ENOMEM))?,
             #[cfg(target_arch = "x86_64")]
             entry_point: x86_64::VirtAddr::new(plan.initial_pc()),
             #[cfg(target_arch = "aarch64")]

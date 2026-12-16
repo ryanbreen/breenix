@@ -19,6 +19,8 @@ impl Resident {
 /// getrusage(2). Block counts are operations. Only the largest RSS (KiB) survives a merge.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct Usage {
+    /// proc_pid_io(5), in report order excluding unsupported cancellation.
+    pub io: [u64; 6],
     pub maxrss: u64,
     pub minor: u64,
     pub major: u64,
@@ -29,6 +31,9 @@ pub struct Usage {
 }
 impl Usage {
     pub fn merge(&mut self, other: Self) {
+        for (dst, n) in self.io.iter_mut().zip(other.io) {
+            *dst += n;
+        }
         self.maxrss = self.maxrss.max(other.maxrss);
         self.minor += other.minor;
         self.major += other.major;

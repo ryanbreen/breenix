@@ -70,6 +70,7 @@ pub mod fcntl_cmd {
 /// The open node and mount metadata are immutable. The cursor serializes
 /// implicit transfers and seeks independently of descriptor-table access.
 pub struct RegularFile {
+    pub(crate) name: Option<Arc<OpenName>>,
     pub open: crate::fs::vfs::file::OpenFile,
     pub inode_num: u64,
     pub mount_id: usize,
@@ -77,6 +78,33 @@ pub struct RegularFile {
     /// The description's readahead state and its `posix_fadvise` hint
     /// (docs/plans/e3-page-cache.md 8.1), which its mmap populations use.
     pub(crate) readahead: crate::sync::SpinLock<crate::memory::readahead::Readahead>,
+}
+
+/// proc_pid_fd(5). Keep the entry identity independent of the cursor.
+#[derive(Debug)]
+pub(crate) struct OpenName {
+    pub parent: Arc<crate::fs::vfs::VNode>,
+    pub mount: usize,
+    pub leaf: Vec<u8>,
+    pub ino: u64,
+}
+impl OpenName {
+    pub(crate) fn path(&self) -> Result<Vec<u8>, u64> {
+        use crate::fs::namei::{working_dir_path_bytes, Mount, WorkingDir};
+        let mut path = working_dir_path_bytes(&WorkingDir::Fs {
+            mount: Mount(self.mount),
+            dir: self.parent.clone(),
+        })?;
+        path.try_reserve(self.leaf.len() + 11).map_err(|_| 12u64)?;
+        if !path.ends_with(b"/") {
+            path.push(b'/');
+        }
+        path.extend_from_slice(&self.leaf);
+        if self.parent.filesystem.lookup(self.parent.ino, &self.leaf).ok() != Some(self.ino) {
+            path.extend_from_slice(b" (deleted)");
+        }
+        Ok(path)
+    }
 }
 
 /// Directory file descriptor (for getdents)
@@ -1483,6 +1511,13 @@ impl FdTableInner {
     }
 
     /// Count the number of open file descriptors
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> + '_ {
+        self.fds
+            .iter()
+            .enumerate()
+            .filter_map(|(n, slot)| slot.as_ref().map(|_| n))
+    }
+
     pub fn open_fd_count(&self) -> usize {
         self.fds.iter().filter(|slot| slot.is_some()).count()
     }

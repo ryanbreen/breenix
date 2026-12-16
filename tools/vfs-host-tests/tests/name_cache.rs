@@ -142,6 +142,18 @@ fn fixture() -> (MutexGuard<'static, ()>, Mount) {
 }
 
 #[test]
+fn fd_links_retain_identity_and_propagate_inspection_failure() {
+    let (_registry, _root) = fixture();
+    let cred = Credentials::kernel();
+    let walk = |name: &[u8], follow| {
+        resolve_from(name, follow, Some(WorkingDir::Virtual("/proc/1/fd".into())), &cred)
+    };
+    assert_eq!(walk(b"3", true).unwrap().held.unwrap().0, 73);
+    assert!(walk(b"3", false).unwrap().held.is_none());
+    assert_eq!(walk(b"4", true).unwrap_err(), 13);
+}
+
+#[test]
 fn virtual_dirfd_walks_children_without_native_inodes() {
     use crate::open_directory::{self, DirectoryOpen, O_NOFOLLOW};
     let (_registry, _root) = fixture();

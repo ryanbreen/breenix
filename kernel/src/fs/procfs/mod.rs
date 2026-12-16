@@ -45,6 +45,10 @@ mod net;
 mod pid_stat;
 pub mod report;
 mod pid_path;
+mod holds;
+pub(crate) use holds::{authorize, follow_fd, list_fds, HeldFd};
+mod maps;
+pub use pid_path::Hold;
 mod system;
 pub use pid_path::TaskFile;
 mod receive_counters;
@@ -212,6 +216,7 @@ pub enum ProcEntryType {
     PidStatus(u64),
     /// /proc/[pid]/exe - executable pathname symlink
     PidExe(u64),
+    Holds(u64, Hold),
     /// /proc/[pid]/stat - per-process status in Linux's field layout
     PidStat(u64),
     /// /proc/[pid]/cmdline - the arguments of the program's exec
@@ -321,6 +326,7 @@ impl ProcEntryType {
             ProcEntryType::FbconCheck => "check",
             ProcEntryType::PidDir(_) => "pid",
             ProcEntryType::PidStatus(_) => "status",
+            ProcEntryType::Holds(_, h) => Hold::NAMES.get(h.slot()).copied().unwrap_or("descriptor"),
             ProcEntryType::PidExe(_) => "exe",
             ProcEntryType::PidStat(_) => "stat",
             ProcEntryType::PidCmdline(_) => "cmdline",
@@ -430,6 +436,7 @@ impl ProcEntryType {
             // Dynamic entries don't have static paths
             ProcEntryType::PidDir(_) => "/proc/<pid>",
             ProcEntryType::PidStatus(_) => "/proc/<pid>/status",
+            ProcEntryType::Holds(_, _) => "/proc/<pid>/<entry>",
             ProcEntryType::PidExe(_) => "/proc/<pid>/exe",
             ProcEntryType::PidStat(_) => "/proc/<pid>/stat",
             ProcEntryType::PidCmdline(_) => "/proc/<pid>/cmdline",
@@ -538,6 +545,7 @@ impl ProcEntryType {
             ProcEntryType::ConsoleCheck => 503,
             ProcEntryType::PidDir(pid) => pid_inode(*pid, 0),
             ProcEntryType::PidStatus(pid) => pid_inode(*pid, 1),
+            ProcEntryType::Holds(pid, h) => (1 << 63) | (*pid << 32) | h.slot() as u64,
             ProcEntryType::PidExe(pid) => pid_inode(*pid, 2),
             ProcEntryType::PidStat(pid) => pid_inode(*pid, 4),
             ProcEntryType::PidCmdline(pid) => pid_inode(*pid, 5),
@@ -551,7 +559,8 @@ impl ProcEntryType {
 
     /// Check if this is a symbolic link
     pub fn is_link(&self) -> bool {
-        matches!(self, ProcEntryType::SelfLink | ProcEntryType::PidExe(_))
+        matches!(self, ProcEntryType::Holds(_, h) if h.link())
+            || matches!(self, ProcEntryType::SelfLink | ProcEntryType::PidExe(_))
     }
 
     /// Check if this is a directory
@@ -570,6 +579,7 @@ impl ProcEntryType {
                 | ProcEntryType::XhciDir
                 | ProcEntryType::BlockDir
                 | ProcEntryType::NetDir
+                | ProcEntryType::Holds(_, Hold::Fd | Hold::FdInfo)
                 | ProcEntryType::PidDir(_)
                 | ProcEntryType::PidTasks(_)
                 | ProcEntryType::PidTask(_, _)
@@ -590,7 +600,10 @@ pub fn task_inode(tid: u64, slot: u64) -> u64 {
 }
 
 /// The names in a process directory, in listing order.
-pub const PID_DIR_ENTRIES: [&str; 5] = ["status", "stat", "cmdline", "exe", "task"];
+pub const PID_DIR_ENTRIES: [&str; 16] = [
+    "status", "stat", "cmdline", "exe", "task", "fd", "fdinfo", "cwd", "root", "environ", "comm", "limits",
+    "statm", "io", "maps", "smaps",
+];
 
 /// A procfs entry node
 #[derive(Debug, Clone)]
@@ -883,6 +896,16 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
 /// Per-process entries are not checked against the process table: a listing
 /// names only what it found there.
 pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
+    if let Some((pid_path::Pid::Number(pid), pid_path::Entry::Holds(h))) = pid_path::parse(dir) {
+        return Some(ProcEntryType::Holds(
+            pid,
+            match h {
+                Hold::Fd => Hold::Link(name.parse().ok()?),
+                Hold::FdInfo => Hold::Info(name.parse().ok()?),
+                _ => return None,
+            },
+        ));
+    }
     if dir == "/proc" && !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
         return name.parse().ok().map(ProcEntryType::PidDir);
     }
@@ -893,7 +916,7 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
             "cmdline" => Some(ProcEntryType::PidCmdline(pid)),
             "exe" => Some(ProcEntryType::PidExe(pid)),
             "task" => Some(ProcEntryType::PidTasks(pid)),
-            _ => None,
+            _ => Hold::parse(name).map(|h| ProcEntryType::Holds(pid, h)),
         };
     }
     if let Some((pid, rest)) = dir
@@ -1386,6 +1409,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             text(render(format_args!("{}\n", thread_kernel_output(pid, tid).ok_or(-2)?)))
         }
         // Opening a link without following it (O_NOFOLLOW), as on Linux.
+        ProcEntryType::Holds(pid, h) => holds::read(pid, h).map_err(|e| -(e as i32)),
         ProcEntryType::PidExe(_) | ProcEntryType::SelfLink => Err(-40),
     }
 }
@@ -2016,6 +2040,7 @@ fn resolve_pid_entry((pid, entry): (pid_path::Pid, pid_path::Entry)) -> Option<P
         pid_path::Entry::KernelOutput(tid) => ProcEntryType::PidTaskKernelOutput(pid, tid),
         pid_path::Entry::Directory => ProcEntryType::PidDir(pid),
         pid_path::Entry::Status => ProcEntryType::PidStatus(pid),
+        pid_path::Entry::Holds(h) => ProcEntryType::Holds(pid, h),
         pid_path::Entry::Exe => ProcEntryType::PidExe(pid),
         pid_path::Entry::Stat => ProcEntryType::PidStat(pid),
         pid_path::Entry::Cmdline => ProcEntryType::PidCmdline(pid),
@@ -2441,9 +2466,9 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         return Ok(Vec::new());
     };
     let mut content = Vec::new();
-    let len = area.map_or(copy.len() as u64, |(_, len)| len);
+    let len = area.map_or(copy.len() as u64, |(_, len, _)| len);
     content.try_reserve_exact(len as usize).map_err(|_| ENOMEM)?;
-    let read = area.is_some_and(|(addr, len)| {
+    let read = area.is_some_and(|(addr, len, env)| {
         let guard = crate::process::manager();
         let Some(manager) = guard.as_ref() else {
             return false;
@@ -2451,7 +2476,7 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         let Some(process) = manager.get_process(id) else {
             return false;
         };
-        if process.cmdline_area != Some((addr, len)) {
+        if process.cmdline_area != Some((addr, len, env)) {
             return false;
         }
         // The address space the row runs on, through its page-table lock,
@@ -2555,6 +2580,13 @@ pub fn link_target(path: &str) -> Option<Result<Vec<u8>, u64>> {
         return Some(self_target());
     }
     match pid_path::parse(path)? {
+        (pid, pid_path::Entry::Holds(h)) if h.link() => {
+            let pid = match pid {
+                pid_path::Pid::Caller => current_pid()?,
+                pid_path::Pid::Number(n) => n,
+            };
+            Some(holds::target(pid, h))
+        }
         (pid, pid_path::Entry::Exe) => {
             let pid = match pid {
                 pid_path::Pid::Caller => current_pid(),
@@ -2581,6 +2613,7 @@ pub fn link_owner(path: &str) -> Option<(u64, u32, u32)> {
     let entry = lookup_by_path(path)?;
     let pid = match entry.entry_type {
         ProcEntryType::SelfLink => current_pid()?,
+        ProcEntryType::Holds(pid, h) if h.link() => pid,
         ProcEntryType::PidExe(pid) => pid,
         _ => return None,
     };

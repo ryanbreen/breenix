@@ -126,6 +126,7 @@ pub struct Resolved<P = String> {
     /// For a rename, the directory holding the final entry, held so the
     /// entry is looked up again in the directory the walk found.
     entry_dir: Option<Arc<VNode>>,
+    pub(crate) held: Option<crate::fs::procfs::HeldFd>,
 }
 
 impl Resolved {
@@ -566,7 +567,7 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
         && (!matches!(mode, Mode::Lookup { .. }) || matches!(raw.target, Target::Absent { .. }));
     Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, last: raw.last,
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
-        terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir })
+        terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir, held:raw.held })
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -821,7 +822,7 @@ fn walk_in(
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
                             last, trailing_slash, virtual_absent: false, terminal_attrs: None,
-                            pin: None, entry_dir: None }));
+                            pin: None, entry_dir: None, held:None }));
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -838,6 +839,25 @@ fn walk_in(
                 let joined = join(&stack)?;
                 let link = match core::str::from_utf8(&joined) {
                     Ok(path) if !is_final || follow_final => {
+                        // A magic link carries its checked snapshot across the
+                        // walk/open boundary. The display bytes are for readlink only.
+                        if let Some(fd) = crate::fs::procfs::follow_fd(path) {
+                            let held = fd?;
+                            if !is_final || trailing_slash {
+                                return Err(ENOTDIR as u64);
+                            }
+                            return Ok(Some(Resolved {
+                                path: joined,
+                                target: Target::Virtual,
+                                last,
+                                trailing_slash,
+                                virtual_absent: false,
+                                terminal_attrs: None,
+                                pin: None,
+                                entry_dir: None,
+                                held: Some(held),
+                            }));
+                        }
                         crate::fs::procfs::link_target(path)
                     }
                     _ => None,
@@ -948,6 +968,7 @@ fn walk_in(
                         terminal_attrs: None,
                         pin,
                         entry_dir,
+                        held: None,
                     }));
                 };
                 let ino = inode.ino;
@@ -992,7 +1013,7 @@ fn walk_in(
                 if terminal {
                     let device = node.as_ref().map_or(parent_node.mount, |node| node.mount);
                     terminal_attrs = Some((device, inode));
-                    if mode == Mode::Entry {
+                    if mode == Mode::Entry || inode.kind == NodeKind::Regular {
                         terminal_parent = Some(parent_node);
                     }
                 }
@@ -1026,8 +1047,10 @@ fn walk_in(
             // filesystem unless the name is a filesystem root.
             let below = stack.len().checked_sub(2).map_or_else(|| namespace_root(view), |i| stack[i].node);
             let entry_dir = match (mode, last, below) {
-                (Mode::Rename | Mode::Entry, Last::Name, Node::Fs(dir_mount, dir))
-                    if dir_mount == mount =>
+                (_, Last::Name, Node::Fs(dir_mount, dir))
+                    if dir_mount == mount
+                        && (matches!(mode, Mode::Rename | Mode::Entry)
+                            || inode.kind == NodeKind::Regular) =>
                 {
                     Some(match terminal_parent.or_else(|| stack.len().checked_sub(2).and_then(|i| stack[i].pin.clone())) {
                         Some(parent) => parent,
@@ -1064,6 +1087,7 @@ fn walk_in(
         terminal_attrs,
         pin,
         entry_dir,
+        held: None,
     }))
 }
 
@@ -1161,7 +1185,14 @@ fn walk_cached_prefix(
             let target = Target::Inode { mount: Mount(mount), ino: attrs.ino, file_type: attrs.kind };
             (target, node.filter(|_| !mode.uses_terminal_attrs()), Some((device, attrs)))
         }
-        Ok(None) => (Target::Absent { mount: Mount(mount), parent: parent.ino }, Some(parent), None),
+        Ok(None) => (
+            Target::Absent {
+                mount: Mount(mount),
+                parent: parent.ino,
+            },
+            Some(parent.clone()),
+            None,
+        ),
         Err(error) => return Some(Err(error.into())),
     };
     Some(copy_bytes(path).map(|path| Resolved {
@@ -1172,7 +1203,8 @@ fn walk_cached_prefix(
         virtual_absent: false,
         terminal_attrs,
         pin,
-        entry_dir: None,
+        entry_dir: Some(parent),
+        held: None,
     }))
 }
 
@@ -1323,6 +1355,12 @@ impl SharedWorkingDir {
             Some(shared) => core::mem::replace(&mut shared.lock().umask, mask),
             None => DEFAULT_UMASK,
         }
+    }
+
+    pub fn root_dir(&self) -> WorkingDir {
+        self.0
+            .as_ref()
+            .map_or(WorkingDir::Root, |dirs| dirs.lock().root.clone())
     }
 
     pub fn get(&self) -> WorkingDir {

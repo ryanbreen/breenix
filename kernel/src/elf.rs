@@ -56,6 +56,7 @@ pub struct LoadedElf {
     /// End of loaded segments, page-aligned up (start of heap)
     pub segments_end: u64,
     pub image_size: u64,
+    pub segments: alloc::sync::Arc<alloc::vec::Vec<crate::memory::address_space::Segment>>,
     pub data_size: u64,
     /// Virtual address of program headers in their mapped PT_LOAD segment
     pub phdr_vaddr: u64,
@@ -177,6 +178,7 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
 
     // Track the maximum end of all loaded segments for heap start calculation
     let mut image_size = 0u64;
+    let mut segments = alloc::vec::Vec::new();
     let mut data_size = 0u64;
     let mut max_segment_end = 0u64;
     // Track PT_PHDR for auxv
@@ -197,6 +199,13 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
                 .and_then(|n| n.checked_add(4095))
                 .ok_or("Segment size overflow")?
                 & !4095;
+            segments.try_reserve(1).map_err(|_| "segment allocation")?;
+            segments.push(crate::memory::address_space::Segment {
+                start: biased_address(ph.p_vaddr, base_offset)?.as_u64() & !4095,
+                bytes,
+                flags: ph.p_flags,
+                offset: ph.p_offset & !4095,
+            });
             image_size = image_size.checked_add(bytes).ok_or("Image size overflow")?;
             if ph.p_flags & 2 != 0 {
                 data_size = data_size.checked_add(bytes).ok_or("Data size overflow")?;
@@ -232,6 +241,7 @@ pub fn load_elf_at_base(data: &[u8], base_offset: VirtAddr) -> Result<LoadedElf,
         stack_top: VirtAddr::zero(), // Stack will be allocated by spawn function
         segments_end: heap_start,
         image_size,
+        segments: alloc::sync::Arc::try_new(segments).map_err(|_| "segment allocation")?,
         data_size,
         phdr_vaddr,
         phnum: header.phnum,
@@ -405,6 +415,7 @@ pub fn load_elf_into_page_table(
 
     // Track the maximum end of all loaded segments for heap start calculation
     let mut image_size = 0u64;
+    let mut segments = alloc::vec::Vec::new();
     let mut data_size = 0u64;
     let mut max_segment_end = 0u64;
     // Track PT_PHDR for auxv
@@ -426,6 +437,13 @@ pub fn load_elf_into_page_table(
                 .and_then(|n| n.checked_add(4095))
                 .ok_or("Segment size overflow")?
                 & !4095;
+            segments.try_reserve(1).map_err(|_| "segment allocation")?;
+            segments.push(crate::memory::address_space::Segment {
+                start: ph.p_vaddr & !4095,
+                bytes,
+                flags: ph.p_flags,
+                offset: ph.p_offset & !4095,
+            });
             image_size = image_size.checked_add(bytes).ok_or("Image size overflow")?;
             if ph.p_flags & 2 != 0 {
                 data_size = data_size.checked_add(bytes).ok_or("Data size overflow")?;
@@ -465,6 +483,7 @@ pub fn load_elf_into_page_table(
         stack_top: VirtAddr::zero(), // Stack will be allocated by spawn function
         segments_end: heap_start,
         image_size,
+        segments: alloc::sync::Arc::try_new(segments).map_err(|_| "segment allocation")?,
         data_size,
         phdr_vaddr,
         phnum: header.phnum,

@@ -79,6 +79,9 @@ static SUITE: Suite = suite(
             case("renice-other-eperm", "A user cannot change another user's priority (EPERM)", renice_other),
         ]),
         category("proc-dev", "/proc, device nodes and privileged ports by owner and mode", &[
+            case("kb-acceptance", "Process holds acceptance", kb_acceptance),
+            case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
+            case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
             case("kernel-output-other-eacces", "A user cannot read another user's thread kernel_output (EACCES) and may read their own", kernel_output_other),
             case("kmsg-user-eacces", "/proc/kmsg is root's alone (EACCES)", kmsg_user),
@@ -1394,6 +1397,76 @@ fn renice_other() -> CaseResult {
 
 // ---------------------------------------------------------------------------
 // proc-dev
+
+#[path = "proc_maps_case.rs"]
+mod proc_maps_case;
+use libbreenix::time;
+fn open_cost() -> CaseResult {
+    let start = time::now_monotonic()?.as_nanos();
+    for _ in 0..10000 {
+        drop(std::fs::File::open("/etc/passwd").map_err(|e| e.to_string())?);
+    }
+    println!("KB_OPEN ns/pair {}", (time::now_monotonic()?.as_nanos() - start) / 10000);
+    Ok(())
+}
+
+
+fn kb_acceptance() -> CaseResult {
+    open_cost()?;
+    proc_fd_other()?;
+    println!("KB fd PASS");
+    proc_environ_other()?;
+    println!("KB environ PASS");
+    proc_maps_case::run()?;
+    println!("KB maps PASS");
+    Ok(())
+}
+
+fn proc_fd_other() -> CaseResult {
+    // proc_pid_fd(5). A replacement at the same name must not be opened.
+    let dir = Dir::new("proc-fd", 0o700, 0, 0)?;
+    let path = dir.file("held", 0, 0, 0o600, b"original")?;
+    let held = ok("open held file", open(&path, O_RDONLY, 0))?;
+    ok("unlink held file", unlink(&path))?;
+    make_file(&path, b"replacement")?;
+    let link = format!("/proc/self/fd/{held}");
+    check(readlink(&link).ok() == Some(format!("{path} (deleted)")), "deleted fd link")?;
+    let bytes = std::fs::read(&link).map_err(|e| e.to_string())?;
+    check(bytes == b"original", "reopened a replacement")?;
+    close(held);
+    let socket = ok("create socket", sc(nr::SOCKET, &[2, 1, 0]))?;
+    refused("reopen socket", try_open(&format!("/proc/self/fd/{socket}"), O_RDONLY), 6)?;
+    close(socket);
+    let (target, fd) = Holder::start_with(B, || {
+        ok("hold a readable file", open("/etc/passwd", O_RDONLY, 0)).map(|n| n.to_string())
+    })?;
+    as_user(A, || {
+        for leaf in ["fd", "fdinfo", &format!("fd/{fd}"), &format!("fdinfo/{fd}"), "cwd", "root", "maps", "smaps", "io"] {
+            let path = format!("/proc/{}/{leaf}", target.pid);
+            refused(&path, try_open(&path, O_RDONLY), EACCES)?;
+            if leaf.starts_with("fd/") || matches!(leaf, "cwd" | "root") {
+                match readlink(&path) {
+                    Err(e) => refused(&path, e, EACCES)?,
+                    Ok(_) => return Err(format!("readlink disclosed {path}")),
+                }
+            }
+        }
+        for leaf in ["comm", "limits", "statm"] {
+            let path = format!("/proc/{}/{leaf}", target.pid);
+            ok(&path, try_open(&path, O_RDONLY))?;
+        }
+        Ok(())
+    })
+}
+
+fn proc_environ_other() -> CaseResult {
+    let target = Holder::start(B)?;
+    as_user(A, || {
+        let path = format!("/proc/{}/environ", target.pid);
+        refused(&path, try_open(&path, O_RDONLY), EACCES)?;
+        ok("own initial environment", try_open("/proc/self/environ", O_RDONLY)).map(|_| ())
+    })
+}
 
 fn proc_exe_other() -> CaseResult {
     let target = Holder::start(B)?;
