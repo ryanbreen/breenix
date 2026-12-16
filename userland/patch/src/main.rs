@@ -139,6 +139,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         let mut delta = chunk;
         let mut mode = None;
         let mut git_target = None;
+        let mut file_change = None;
         if chunk.starts_with(b"diff --git ") {
             let mut prefix = 0;
             for row in chunk.split_inclusive(|&c| c == b'\n') {
@@ -153,27 +154,19 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                         .unwrap_or_default();
                     git_target = relative(Path::new(std::ffi::OsStr::from_bytes(name)), strip);
                 }
-                for (tag, reverse) in [
-                    (b"old mode ".as_slice(), true),
-                    (b"new mode ", false),
-                    (b"new file mode ", false),
-                    (b"deleted file mode ", true),
-                ] {
-                    if let Some(bits) = row.strip_prefix(tag) {
-                        let bits = match bits.trim_ascii_end() {
-                            b"100644" => 0o644,
-                            b"100755" => 0o755,
-                            _ => return Err(invalid("unsupported Git file type or mode")),
-                        };
-                        if reverse == has("reverse") {
-                            mode = Some(bits);
-                        }
+                if let Some((bits, reverse)) = git_mode(row)? {
+                    if reverse == has("reverse") {
+                        mode = Some(bits);
+                    }
+                    if row.starts_with(b"new file mode ") || row.starts_with(b"deleted file mode ")
+                    {
+                        file_change = Some(reverse);
                     }
                 }
                 prefix += row.len();
             }
             delta = &chunk[prefix..];
-            if delta.is_empty() {
+            if delta.is_empty() && file_change.is_none() {
                 let target = file
                     .as_ref()
                     .or(git_target.as_ref())
@@ -196,6 +189,9 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 continue;
             }
         }
+        // An empty Git creation or deletion has no file headers or hunks.
+        // Use the ordinary target checks, backup and publication path.
+        let empty_change = delta.is_empty() && file_change.is_some();
         let mut lines = delta.split_inclusive(|&c| c == b'\n');
         let first = lines.next().unwrap_or_default();
         let second = lines.next().unwrap_or_default();
@@ -245,10 +241,16 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             absent.swap(0, 1);
             names.swap(0, 1)
         }
+        if empty_change {
+            let deleting = file_change == Some(!opt.reverse);
+            absent = [!deleting, deleting];
+        }
         let mut dest_null = absent[1] || names[1].as_deref() == Some(Path::new("/dev/null"));
         let creating = absent[0] || names[0].as_deref() == Some(Path::new("/dev/null"));
         let target = if let Some(f) = &file {
             f.clone()
+        } else if empty_change {
+            git_target.ok_or_else(|| invalid(GARBAGE))?
         } else {
             let candidates = names
                 .into_iter()
@@ -304,14 +306,14 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                     .is_some_and(|b| b"acd".contains(b))
                 && first.first().is_some_and(u8::is_ascii_digit);
         let offsets = hunks(delta);
-        if !ed && offsets.is_empty() {
+        if !ed && !empty_change && offsets.is_empty() {
             return Err(invalid(GARBAGE));
         }
         if !ed {
-            let start = &delta[offsets[0]..];
-            if has("unified") && !start.starts_with(b"@@ ")
+            let start = &delta[offsets.first().copied().unwrap_or(0)..];
+            if !empty_change && has("unified") && !start.starts_with(b"@@ ")
                 || has("context") && !start.starts_with(b"***************")
-                || has("normal") && !start[0].is_ascii_digit()
+                || has("normal") && !start.first().is_some_and(u8::is_ascii_digit)
             {
                 return Err(invalid(GARBAGE));
             }
@@ -332,7 +334,14 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         let mut mismatch = false;
         let mut failed = false;
         let mut skipped = false;
-        let bytes = if ed {
+        let bytes = if empty_change {
+            if creating && exists {
+                progress(&[b"Skipping existing file ", name, b"."])?;
+                status = 1;
+                continue;
+            }
+            source.clone()
+        } else if ed {
             if opt.reverse {
                 return Err(invalid("cannot reverse an ed script"));
             }
@@ -770,6 +779,25 @@ fn hunks(data: &[u8]) -> Vec<usize> {
     }
     offsets
 }
+fn git_mode(row: &[u8]) -> io::Result<Option<(u32, bool)>> {
+    for (tag, reverse) in [
+        (b"old mode ".as_slice(), true),
+        (b"new mode ", false),
+        (b"new file mode ", false),
+        (b"deleted file mode ", true),
+    ] {
+        if let Some(bits) = row.strip_prefix(tag) {
+            let bits = match bits.trim_ascii_end() {
+                b"100644" => 0o644,
+                b"100755" => 0o755,
+                _ => return Err(invalid("unsupported Git file type or mode")),
+            };
+            return Ok(Some((bits, reverse)));
+        }
+    }
+    Ok(None)
+}
+
 // A removed line beginning "-- " followed by an insertion beginning "++ "
 // resembles file headers. Only recognize headers outside counted hunks.
 fn sections(data: &[u8]) -> io::Result<Vec<&[u8]>> {
@@ -781,6 +809,10 @@ fn sections(data: &[u8]) -> io::Result<Vec<&[u8]>> {
     let mut after_separator = false;
     let mut unified = false;
     while let Some(line) = rows.next() {
+        if git_header {
+            // Validate all modes before any section writes a file.
+            git_mode(line)?;
+        }
         if old > 0 || new > 0 {
             if line[0] != b'+' && line[0] != b'\\' {
                 old = old.saturating_sub(1)

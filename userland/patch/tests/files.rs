@@ -46,3 +46,48 @@ fn partial_git_patch_and_backup() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn git_metadata_between_edits() {
+    let root = std::env::temp_dir().join(format!("patch-meta-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let edit = |f: &str| {
+        format!("diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-old\n+new\n")
+    };
+    for mode in [
+        "new file mode 120000",
+        "new file mode 100644",
+        "deleted file mode 100644",
+    ] {
+        for f in ["f", "z"] {
+            fs::write(root.join(f), "old\n").unwrap();
+        }
+        fs::write(
+            root.join("delta"),
+            format!(
+                "{}diff --git a/pkg/empty b/pkg/empty\n{mode}\n{}",
+                edit("f"),
+                edit("z")
+            ),
+        )
+        .unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_patch"))
+            .current_dir(&root)
+            .args(["-p1", "-i", "delta"])
+            .output()
+            .unwrap();
+        let unsupported = mode.ends_with("120000");
+        for f in ["f", "z"] {
+            assert_eq!(
+                fs::read_to_string(root.join(f)).unwrap(),
+                if unsupported { "old\n" } else { "new\n" }
+            );
+        }
+        assert_eq!(r.status.code(), Some(if unsupported { 2 } else { 0 }));
+        assert_eq!(
+            root.join("pkg/empty").exists(),
+            mode == "new file mode 100644"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
