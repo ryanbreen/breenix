@@ -29,9 +29,15 @@ impl Pattern {
         text: Option<&str>,
         from: usize,
     ) -> Result<Option<Range<usize>>, String> {
-        let find = |s: &str, pos, edges| match self {
-            Self::Posix(re) => re.find_in_chunk(s, pos, edges).map_err(diagnostic),
-            Self::Perl(re) => re.find_in_chunk(s, pos, edges).map_err(|e| e.to_string()),
+        let find = |s: &str, mut pos, edges| {
+            // A preceding byte literal can end inside a scalar.
+            while !s.is_char_boundary(pos) {
+                pos += 1;
+            }
+            match self {
+                Self::Posix(re) => re.find_in_chunk(s, pos, edges).map_err(diagnostic),
+                Self::Perl(re) => re.find_in_chunk(s, pos, edges).map_err(|e| e.to_string()),
+            }
         };
         if let Some(s) = text {
             return find(s, from, (true, true));

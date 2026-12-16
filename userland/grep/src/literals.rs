@@ -25,15 +25,13 @@ pub struct Trie {
     shift: [usize; 128],
 }
 
-fn symbols(bytes: &[u8], fold: bool) -> impl Iterator<Item = (u32, usize)> + '_ {
-    bu_locale::units(bytes).map(move |(c, raw)| {
+fn folded(bytes: &[u8]) -> impl Iterator<Item = (u32, usize)> + '_ {
+    bu_locale::units(bytes).map(|(c, raw)| {
         // Disjoint from Unicode scalars, including a real U+FFFD.
         let key = if raw.len() == 1 && !raw[0].is_ascii() {
             0x110000 + u32::from(raw[0])
-        } else if fold {
-            bu_regex::fold(c) as u32
         } else {
-            c as u32
+            bu_regex::fold(c) as u32
         };
         (key, raw.len())
     })
@@ -53,7 +51,14 @@ impl Trie {
 
     pub fn insert(&mut self, bytes: &[u8], prefix: bool) {
         let mut at = 0;
-        for (key, _) in symbols(bytes, self.fold) {
+        // Case-sensitive literals may start or end inside a UTF-8 scalar.
+        let (raw, unicode) = bytes.split_at(if self.fold { 0 } else { bytes.len() });
+        for key in raw
+            .iter()
+            .copied()
+            .map(u32::from)
+            .chain(folded(unicode).map(|(k, _)| k))
+        {
             let next = self.nodes.len();
             let depth = self.nodes[at].depth + 1;
             at = *self.nodes[at].edges.entry(key).or_insert(next);
@@ -126,8 +131,9 @@ impl Trie {
         // A folded scalar may change byte width. Retain only the boundaries
         // that a key ending here can reach.
         let mut offsets = VecDeque::new();
-        let mut units = symbols(&bytes[from..], self.fold);
-        if !ascii {
+        let mut units = folded(&bytes[from..]);
+        let variable_width = self.fold && !ascii;
+        if variable_width {
             offsets.push_back(from);
         }
         let mut at = 0;
@@ -136,7 +142,7 @@ impl Trie {
         let mut prefix: Option<usize> = None;
         let mut stop = usize::MAX;
         loop {
-            let end = if ascii {
+            let end = if !variable_width {
                 from + i
             } else {
                 offsets[offsets.len() - 1]
@@ -148,7 +154,7 @@ impl Trie {
                 if !node.literal && !node.prefix {
                     continue;
                 }
-                let start = if ascii {
+                let start = if !variable_width {
                     end - node.depth
                 } else {
                     offsets[offsets.len() - 1 - node.depth]
@@ -174,7 +180,7 @@ impl Trie {
             if end == bytes.len() || i >= stop {
                 break;
             }
-            let key = if ascii {
+            let key = if !variable_width {
                 let key = |j: usize| {
                     if self.fold {
                         bytes[j].to_ascii_lowercase()
@@ -182,7 +188,7 @@ impl Trie {
                         bytes[j]
                     }
                 };
-                if at == 0 && self.width > 1 {
+                if ascii && at == 0 && self.width > 1 {
                     if bytes.len() - end < self.width {
                         break;
                     }

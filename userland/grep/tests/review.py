@@ -33,6 +33,13 @@ class Grep(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.timed_list(flags, "needle{:03}" + suffix)
 
+    def test_partial_utf8_literal(self):
+        data = "plain\nit’s\ncafé\ncopy ©\n".encode()
+        self.check(["-n", b"\xe2\x80"], data, "2:it’s\n".encode())
+        self.check(["-nF", b"\xa9"], data, "3:café\n4:copy ©\n".encode())
+        self.check(["-Ebo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
+                   b"0:\xc3\n2:x\n")
+
     def test_union(self):
         self.check(["-Ewo", "-e", "cat\ncat-d", "-e", "(a)\\1", "-e", "(b)\\1"],
                    b"cat-dog aa bb ab\n", b"cat\naa\nbb\n")
