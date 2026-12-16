@@ -3,7 +3,7 @@
 use super::*;
 use std::{
     fs::OpenOptions,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Write},
     process::{Child, Command, Stdio},
 };
 
@@ -150,6 +150,7 @@ fn csv_end(text: &str) -> Option<usize> {
 #[derive(Default)]
 pub(super) struct Streams {
     open: Vec<Channel>,
+    stdout: Option<Box<dyn Write>>,
 }
 struct Channel {
     kind: &'static str,
@@ -240,6 +241,9 @@ impl Streams {
         {
             return Ok(&mut self.open[i]);
         }
+        if kind.starts_with('|') {
+            self.flush("/dev/stdout")?;
+        }
         self.open.push(Channel::open(kind, path, append)?);
         Ok(self.open.last_mut().unwrap())
     }
@@ -279,7 +283,17 @@ impl Streams {
                 .ok_or("output end already closed")?
                 .write_all(data)?;
         } else {
-            io::stdout().write_all(data)?
+            // Keep terminal line buffering, but let redirected output wait
+            // until open pipes have drained at exit.
+            self.stdout
+                .get_or_insert_with(|| {
+                    if io::stdout().is_terminal() {
+                        Box::new(io::stdout())
+                    } else {
+                        Box::new(io::BufWriter::new(bu_sys::Stdout))
+                    }
+                })
+                .write_all(data)?
         }
         Ok(())
     }
@@ -305,7 +319,9 @@ impl Streams {
     pub(super) fn flush(&mut self, path: &str) -> Res<i32> {
         let mut found = path.is_empty() || path == "/dev/stdout" || path == "/dev/stderr";
         if found {
-            io::stdout().flush()?;
+            if let Some(out) = &mut self.stdout {
+                out.flush()?
+            }
             io::stderr().flush()?
         }
         for c in &mut self.open {
@@ -326,10 +342,10 @@ impl Streams {
         Ok(shell(cmd).status()?.code().unwrap_or(-1))
     }
     pub(super) fn finish(&mut self) -> Res<()> {
-        let mut result = io::stdout().flush().map_err(Flow::from);
+        let mut result = Ok(());
         for mut c in self.open.drain(..) {
             result = result.and(c.close("").map(|_| ()));
         }
-        result
+        result.and(self.flush("").map(|_| ()))
     }
 }
