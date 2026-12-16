@@ -6,7 +6,10 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, BufRead, BufReader, Write},
-    os::fd::AsFd,
+    os::{
+        fd::AsFd,
+        unix::fs::{fchown, MetadataExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -240,7 +243,13 @@ pub fn edit(
     bu_io::buffered(file, |out| {
         run(out)?;
         out.flush()?;
-        fs::set_permissions(guard.path(), metadata.permissions())
+        let file = out.get_ref();
+        let staged = file.metadata()?;
+        if (staged.uid(), staged.gid()) != (metadata.uid(), metadata.gid()) {
+            // Changing ownership can clear the set-ID bits. Restore mode last.
+            fchown(file, Some(metadata.uid()), Some(metadata.gid()))?;
+        }
+        file.set_permissions(metadata.permissions())
     })?;
     let backup = if suffix.is_empty() || suffix == "*" {
         None
