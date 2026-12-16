@@ -239,6 +239,10 @@ pub mod ipc {
         }
         pub struct FdTableInner(pub FileDescriptor);
         impl FdTableInner {
+            pub fn get_io(&self, fd: i32) -> Option<&FileDescriptor> {
+                // Fixture descriptors have no O_PATH flag.
+                self.get(fd)
+            }
             pub fn get(&self, fd: i32) -> Option<&FileDescriptor> {
                 (fd == 3).then_some(&self.0)
             }
@@ -301,6 +305,11 @@ pub mod ipc {
             pub const POLLRDHUP: i16 = 0x2000;
         }
     }
+}
+
+// Host fixture threads have no kernel preemption depth.
+pub mod sync {
+    pub use spin::Mutex as SpinLock;
 }
 
 pub mod socket;

@@ -2861,53 +2861,68 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
     })
 }
 
-/// `/proc/net/tcp`: the first four columns of Linux's format, one line per listener and
-/// per connection: its slot, the local and remote address as hexadecimal IP:port (the IP
-/// as Linux prints its network-order word on a little-endian machine) and the state as
-/// Linux numbers it. Expired connections are reaped first so a connection whose
-/// TIME_WAIT has run out is not listed.
+/// proc_pid_net(5). Snapshot weak references under TCP_CONNECTIONS, then
+/// upgrade outside it. Dropping the last socket can reenter the TCP tables.
 pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
-    use core::fmt::Write;
-    with_tcp(|tables| {
-        tables.conns.reap(now_ms());
-        let rows = tables.listeners.len() + tables.conns.len();
-        let mut text = alloc::string::String::new();
-        // Leave room for every row, including a full-width decimal slot.
-        let size = rows.checked_mul(64).and_then(|n| n.checked_add(48)).ok_or(ENOMEM)?;
-        text.try_reserve_exact(size).map_err(|_| ENOMEM)?;
-        text.push_str("  sl  local_address rem_address   st\n");
-        let hex = |ip: [u8; 4]| u32::from_le_bytes(ip);
-        let listening = tables.listeners.values().map(|l| (l.id.addr, l.id.port, [0; 4], 0, 0x0a));
-        let connected = tables.conns.values().filter_map(|conn| {
-            let state = match conn.state {
-                TcpState::Closed => return None,
-                TcpState::Established => 0x01,
-                TcpState::SynSent => 0x02,
-                TcpState::SynReceived => 0x03,
-                TcpState::FinWait1 => 0x04,
-                TcpState::FinWait2 => 0x05,
-                TcpState::TimeWait => 0x06,
-                TcpState::CloseWait => 0x08,
-                TcpState::LastAck => 0x09,
-                TcpState::Listen => 0x0a,
-                TcpState::Closing => 0x0b,
-            };
-            Some((conn.id.local_ip, conn.id.local_port, conn.id.remote_ip, conn.id.remote_port, state))
-        });
-        for (slot, (local_ip, local_port, remote_ip, remote_port, state)) in listening.chain(connected).enumerate() {
-            let _ = writeln!(
-                text,
-                "{:4}: {:08X}:{:04X} {:08X}:{:04X} {:02X}",
-                slot,
-                hex(local_ip),
-                local_port,
-                hex(remote_ip),
-                remote_port,
-                state
-            );
+    use super::socket_rows::{Inet, INET};
+    let rows = with_tcp(|tables| {
+        let now = now_ms();
+        tables.conns.reap(now);
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(tables.listeners.len() + tables.conns.len()).map_err(|_| ENOMEM)?;
+        for listener in tables.listeners.values() {
+            rows.push((Inet {
+                local: (listener.id.addr, listener.id.port),
+                state: 0x0a,
+                ..Inet::default()
+            }, listener.owner.clone()));
         }
-        Ok(text)
-    })
+        for conn in tables.conns.values() {
+            // Preserve the existing Breenix TCP state codes and first four columns.
+            let state = match conn.state {
+                TcpState::Closed => continue,
+                TcpState::Established => 1,
+                TcpState::SynSent => 2,
+                TcpState::SynReceived => 3,
+                TcpState::FinWait1 => 4,
+                TcpState::FinWait2 => 5,
+                TcpState::TimeWait => 6,
+                TcpState::CloseWait => 8,
+                TcpState::LastAck => 9,
+                TcpState::Listen => 10,
+                TcpState::Closing => 11,
+            };
+            // kdoc networking/proc_net_tcp timer_active. Convert milliseconds
+            // to the exported USER_HZ (100, as in procfs pid_stat).
+            let deadline = conn.next_deadline();
+            let timer = match deadline {
+                _ if conn.state == TcpState::TimeWait => 3,
+                None => 0,
+                Some(d) if d == conn.rtx_deadline_ms => {
+                    if conn.send_window == 0 && conn.tx_buffer.len() > conn.tx_sent { 4 } else { 1 }
+                }
+                Some(_) => 2,
+            };
+            rows.push((Inet {
+                local: (conn.id.local_ip, conn.id.local_port),
+                peer: (conn.id.remote_ip, conn.id.remote_port),
+                state, tx: conn.tx_buffer.len(), rx: conn.rx_buffer.len(), timer,
+                ticks: deadline.unwrap_or(0).saturating_sub(now) / 10,
+                retries: conn.retries, probes: conn.probes,
+            }, conn.owner.clone()));
+        }
+        Ok::<_, i32>(rows)
+    })?;
+    let mut text = alloc::string::String::new();
+    text.try_reserve(INET.len()).map_err(|_| ENOMEM)?;
+    text.push_str(INET);
+    for (slot, (row, owner)) in rows.into_iter().enumerate() {
+        // Half-open children and orphaned TIME_WAIT records have no fd inode.
+        let (uid, ino) = owner.and_then(|w| w.upgrade())
+            .map_or((0, 0), |s| (s.common.uid, s.common.ino()));
+        row.append(&mut text, slot, uid, ino)?;
+    }
+    Ok(text)
 }
 
 /// Take `addr`:`port` for a socket that binds it: EADDRINUSE when another

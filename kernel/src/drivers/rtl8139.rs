@@ -221,6 +221,7 @@ pub fn init() -> Result<(), &'static str> {
         })
     });
     INITIALIZED.store(true, Ordering::Release);
+    pci_dev.claim("rtl8139");
 
     log::info!(
         "RTL8139: MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, IRQ {}",

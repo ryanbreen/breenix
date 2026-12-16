@@ -1,0 +1,38 @@
+DEV-436(2) black-box probe, 2026-12-16. bcapture --linux image
+tools/bcapture/linux.Dockerfile Debian stable-slim, docker image inspect breenix-bcapture-linux.
+
+```
+rustc --target aarch64-unknown-linux-musl -C linker=rust-lld probe.rs -o probe
+docker run --rm --network none --user 54821:54821 -v $PWD/probe:/probe:ro sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 /probe
+use std::{net::*,os::unix::net::*,fs};
+fn main(){
+ let l=TcpListener::bind("127.0.0.1:0").unwrap();
+ let c=TcpStream::connect(l.local_addr().unwrap()).unwrap();
+ let _s=l.accept().unwrap();
+ let u=UdpSocket::bind("127.0.0.1:0").unwrap();
+ let v=UdpSocket::bind("127.0.0.1:0").unwrap();
+ v.connect(u.local_addr().unwrap()).unwrap();
+ let _x=UnixListener::bind("/tmp/listener").unwrap();
+ let _p=UnixStream::pair().unwrap();
+ println!("{l:?} {c:?} {u:?} {v:?}");
+ for name in ["tcp","udp","unix"] { println!("{name}\n{}",fs::read_to_string(format!("/proc/net/{name}")).unwrap()); }
+}
+
+TcpListener { addr: 127.0.0.1:46123, fd: 3 } TcpStream { addr: 127.0.0.1:45256, peer: 127.0.0.1:46123, fd: 4 } UdpSocket { addr: 127.0.0.1:48620, fd: 6 } UdpSocket { addr: 127.0.0.1:44925, fd: 7 }
+tcp
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:B42B 00000000:0000 0A 00000000:00000000 00:00000000 00000000 54821        0 304 1 000000004c440117 100 0 0 10 0
+   1: 0100007F:B42B 0100007F:B0C8 01 00000000:00000000 00:00000000 00000000 54821        0 306 1 00000000c439dc1b 20 0 0 10 -1
+   2: 0100007F:B0C8 0100007F:B42B 01 00000000:00000000 00:00000000 00000000 54821        0 305 2 0000000086bd2e4a 20 0 0 10 -1
+
+udp
+   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+ 1418: 0100007F:BDEC 00000000:0000 07 00000000:00000000 00:00000000 00000000 54821        0 307 2 000000007381cbe4 0
+ 1819: 0100007F:AF7D 0100007F:BDEC 01 00000000:00000000 00:00000000 00000000 54821        0 308 2 00000000cebe6bcb 0
+
+unix
+Num       RefCount Protocol Flags    Type St Inode Path
+00000000f359ea76: 00000003 00000000 00000000 0001 03   311
+00000000b0039838: 00000002 00000000 00010000 0001 01   309 /tmp/listener
+0000000016abb599: 00000003 00000000 00000000 0001 03   310
+```

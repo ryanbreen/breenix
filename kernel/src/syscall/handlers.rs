@@ -1530,7 +1530,13 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             position,
             ..
         } => {
-            // Read from procfs virtual file
+            // A root-opened configuration fd can survive a UID drop or
+            // cross a Unix socket. Recheck the PCI header boundary on read.
+            let count = if process.cred.euid != 0 && matches!(fd_entry.kind,
+                FdKind::ProcfsFile { source: crate::fs::procfs::ProcEntryType::Bus(
+                    crate::fs::procfs::bus::Node::Config(..)), .. }) {
+                count.min(64usize.saturating_sub(*position) as u64)
+            } else { count };
             let content = content.clone();
             let pos = *position;
             drop(manager_guard);

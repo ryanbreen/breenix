@@ -970,3 +970,10 @@ fn copy_name(name: &UnixName) -> Result<UnixName, i32> {
         UnixName::Abstract(owned)
     })
 }
+
+impl UnixSock {
+    pub fn proc_state(&self) -> Result<(UnixName, bool, bool), i32> {
+        let s = self.inner.lock();
+        Ok((copy_name(&s.name)?, s.listening, s.connected))
+    }
+}

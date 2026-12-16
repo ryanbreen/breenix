@@ -27,6 +27,7 @@ mod rx_poll;
 
 // TCP and UDP protocol implementations - architecture-independent
 // The socket syscall layer handles arch-specific details
+pub(crate) mod socket_rows;
 pub mod tcp;
 mod tcp_ident;
 pub mod udp;

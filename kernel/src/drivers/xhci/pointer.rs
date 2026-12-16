@@ -64,6 +64,7 @@ pub(super) fn detached(port: u8) {
 }
 
 pub(super) struct Pipe {
+    pub(super) interface: Option<u8>,
     pub dci: u8,
     endpoint: u8,
     ring: Ring,
@@ -93,6 +94,9 @@ impl Controller {
                 )? != 1
                 {
                     return Err("pointer SET_CONFIGURATION refused");
+                }
+                if let Some(info) = &mut self.devices[index].inventory {
+                    info.active = interface.configuration;
                 }
             }
         }
@@ -184,6 +188,7 @@ impl Controller {
                 // device until teardown disables the slot before freeing DMA.
                 self.devices[index].pointers.push(Pipe {
                     dci,
+                    interface: None,
                     endpoint: hid.endpoint,
                     ring,
                     buffer,
@@ -199,6 +204,7 @@ impl Controller {
             }
         }
         self.devices[index].pointers.push(Pipe {
+            interface: None,
             dci,
             endpoint: hid.endpoint,
             ring,
@@ -238,6 +244,7 @@ impl Controller {
                 keyboard: None,
             },
         )?);
+        pipe.interface = Some(hid.interface);
         super::keyboard::register_pointer_replay();
         // Stay in Report protocol, including wheel/absolute axes and report IDs.
         // Boot mouse protocol's fixed three bytes cannot describe a tablet.

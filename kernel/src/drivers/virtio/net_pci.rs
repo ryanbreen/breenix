@@ -776,6 +776,7 @@ pub fn init() -> Result<(), &'static str> {
     log_rx_queue_activation_readback("after_rx_notify", bar0_virt);
 
     DEVICE_INITIALIZED.store(true, Ordering::Release);
+    pci_dev.claim("virtio-net");
     crate::serial_println!("[virtio-net-pci] Network device initialized successfully");
     Ok(())
 }

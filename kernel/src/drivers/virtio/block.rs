@@ -1117,6 +1117,7 @@ pub fn init() -> Result<(), &'static str> {
                 // The private slot was initialized above.
                 let block_dev = unsafe { slot.assume_init() };
                 initialized_devices.push(block_dev.clone());
+                pci_dev.claim("virtio-blk");
 
                 // Keep first device as primary for backward compatibility
                 if idx == 0 {

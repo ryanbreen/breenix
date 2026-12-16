@@ -48,6 +48,7 @@ pub(crate) fn init() {
             realtime_nanos: AtomicU64::new(0),
             slew_start: AtomicU64::new(0),
             slew_delta: AtomicI64::new(0),
+            rate: AtomicI64::new(0),
         });
         &*page
     };
@@ -110,7 +111,7 @@ pub(crate) fn tables_beside(page: u64) -> u64 {
 }
 
 /// Called by the serialized kernel wall-clock writer.
-pub(super) fn publish_wall(offset_seconds: i64, nanos: u64, slew_start: u64, slew_delta: i64) {
+pub(super) fn publish_wall(offset_seconds: i64, nanos: u64, slew_start: u64, slew_delta: i64, rate: i64) {
     let Some((_, page)) = SHARED.get() else { return };
     let seq = page.sequence.load(Ordering::Relaxed);
     page.sequence.store(seq.wrapping_add(1), Ordering::Relaxed);
@@ -122,5 +123,6 @@ pub(super) fn publish_wall(offset_seconds: i64, nanos: u64, slew_start: u64, sle
     page.realtime_nanos.store(nanos, Ordering::Relaxed);
     page.slew_start.store(slew_start, Ordering::Relaxed);
     page.slew_delta.store(slew_delta, Ordering::Relaxed);
+    page.rate.store(rate, Ordering::Relaxed);
     page.sequence.store(seq.wrapping_add(2), Ordering::Release);
 }

@@ -3588,6 +3588,12 @@ fn sched_exec() -> CaseResult {
     state_is(&state, "nice", "6", "the nice value")
 }
 
+mod bus_socket_cases;
+
+fn in_child(f: impl FnOnce() -> Checked) -> CaseResult {
+    task(f)?.finish()
+}
+
 static SUITE: Suite = suite(
     "processes", "Processes", &[
         category("fork", "fork & copy-on-write", &[
@@ -3734,6 +3740,8 @@ static SUITE: Suite = suite(
             case("prlimit-child", "prlimit sets and reads another process's limit", limits_prlimit_child),
             case("prlimit-swap", "prlimit returns the old limit while installing a new one", limits_prlimit_swap),
             case("prlimit-errors", "prlimit fails with ESRCH for a missing process and EPERM for another user's", limits_prlimit_errors),
+            case("bus-files", "PCI configuration and USB descriptors agree with driver and topology reports", bus_socket_cases::buses),
+            case("socket-tables", "TCP, UDP and Unix socket table inodes agree with fstat", bus_socket_cases::sockets),
             case("host-name", "Runtime host and domain names agree with uname and reject unprivileged changes", system_cases::names),
             case("proc-sys", "Read nr_open and reject writes to the fixed limit", system_cases::sysctl),
             case("dev-kmsg", "Read a kernel log record after seek and poll and check log permissions", system_cases::kmsg),

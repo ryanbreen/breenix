@@ -326,7 +326,10 @@ pub fn directory_entries() -> Result<Vec<entries::DirectoryEntry>, u64> {
     )?;
     drop(devfs);
     let disks = disks::nodes();
-    entries.try_reserve_exact(disks.len()).map_err(|_| 12u64)?;
+    entries.try_reserve_exact(disks.len() + 1).map_err(|_| 12u64)?;
+    entries.push(entries::DirectoryEntry {
+        name: "bus", ino: crate::fs::procfs::bus::Node::DevBus.inode(), kind: 4,
+    });
     entries.extend(disks.map(|node| entries::DirectoryEntry {
         name: node.device_type.name(),
         ino: node.device_type.inode(),

@@ -219,6 +219,7 @@ pub fn init() -> Result<(), &'static str> {
     IRQ_LINE.store(pci_dev.interrupt_line, Ordering::Relaxed);
     x86_64::instructions::interrupts::without_interrupts(|| *DEVICE.lock() = Some(net));
     INITIALIZED.store(true, Ordering::Release);
+    pci_dev.claim("virtio-net");
 
     log::info!(
         "VirtIO net: MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, IRQ {}, {} receive buffers",

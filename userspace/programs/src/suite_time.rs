@@ -2763,6 +2763,8 @@ fn it_exec_cpu() -> CaseResult {
     Ok(())
 }
 
+mod clock_adjust_cases;
+
 static SUITE: Suite = suite(
     "time", "Time & timers", &[
         category("clocks", "clocks & resolution", &[
@@ -2771,6 +2773,8 @@ static SUITE: Suite = suite(
             case("monotonic-steady", "CLOCK_MONOTONIC never goes backwards over 100000 reads in one thread", clk_monotonic_steady),
             case("monotonic-cpus", "CLOCK_MONOTONIC never goes backwards between threads running on two processors", clk_monotonic_cpus),
             case("monotonic-fine", "Linux policy: CLOCK_MONOTONIC advances between consecutive reads rather than once per tick", clk_monotonic_fine),
+            case("adj-frequency", "adjtimex clamps frequency, adjusts realtime and protects changes", clock_adjust_cases::frequency),
+            case("adj-tick", "adjtimex validates tick duration and scales realtime", clock_adjust_cases::tick),
             case("rate-realtime", "CLOCK_REALTIME and CLOCK_MONOTONIC advance at the same rate over 2 seconds", clk_rate_realtime),
             case("rate-counter", "CLOCK_MONOTONIC advances at the rate of the processor's counter over at least 2 seconds (ARM64 CNTVCT_EL0 at CNTFRQ_EL0; x86-64 the TSC at a frequency measured against the RTC's seconds through /dev/rtc0)", clk_rate_counter),
             case("counter-cpus", "Linux ABI: user mode reads the processor's counter (ARM64 CNTVCT_EL0, x86-64 the TSC) on every online processor, from a thread pinned there by sched_setaffinity and found there by getcpu", clk_counter_cpus),

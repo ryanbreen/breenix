@@ -11,7 +11,7 @@
 //! descriptor, never into a protocol call), the protocol registries, the
 //! per-socket protocol state, `SocketCommon.opts` (a leaf), `wq`, the scheduler.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
@@ -67,6 +67,20 @@ fn with_release_queue<R>(f: impl FnOnce(&mut Vec<Socket>) -> R) -> R {
     crate::arch_without_interrupts(|| f(&mut SOCKET_RELEASE_QUEUE.lock()))
 }
 
+// The Unix namespace alone misses unnamed sockets, pairs and accepted
+// endpoints. Weak entries let closed sockets expire. Reclaim expired
+// entries before growing and upgrade outside the registry lock.
+static UNIX_SOCKETS: crate::sync::SpinLock<Vec<Weak<Socket>>> = crate::sync::SpinLock::new(Vec::new());
+
+pub(crate) fn unix_sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    let mut sockets = UNIX_SOCKETS.lock();
+    sockets.retain(|weak| weak.strong_count() != 0);
+    let mut result = Vec::new();
+    result.try_reserve_exact(sockets.len()).map_err(|_| ENOMEM)?;
+    result.extend(sockets.iter().cloned());
+    Ok(result)
+}
+
 impl Socket {
     /// The socket accept makes from the listener `parent`: as on Linux, it
     /// starts with the listener's options (buffer sizes, timeouts, linger,
@@ -106,7 +120,16 @@ impl Socket {
                 proto,
             });
         // SAFETY: the value was written just above.
-        Ok(unsafe { slot.assume_init() })
+        let socket = unsafe { slot.assume_init() };
+        if matches!(socket.proto, SocketProto::Unix(_)) {
+            let mut sockets = UNIX_SOCKETS.lock();
+            if sockets.len() == sockets.capacity() {
+                sockets.retain(|weak| weak.strong_count() != 0);
+                sockets.try_reserve(1).map_err(|_| ENOMEM)?;
+            }
+            sockets.push(Arc::downgrade(&socket));
+        }
+        Ok(socket)
     }
 
     /// The protocol's operations.
@@ -445,6 +468,7 @@ pub struct SocketCommon {
     rx_seq: AtomicU64,
     tx_seq: AtomicU64,
     ino: u64,
+    pub(crate) uid: u32,
     released: AtomicBool,
     stash: spin::Mutex<Stash>,
     pub wq: WaitQueueHead,
@@ -454,6 +478,7 @@ impl SocketCommon {
     fn new() -> Self {
         SocketCommon {
             ino: NEXT_SOCKET_INO.fetch_add(1, Ordering::Relaxed),
+            uid: caller_ucred().uid,
             ..SocketCommon::inert()
         }
     }
@@ -468,6 +493,7 @@ impl SocketCommon {
             rx_seq: AtomicU64::new(0),
             tx_seq: AtomicU64::new(0),
             ino: 0,
+            uid: 0,
             released: AtomicBool::new(false),
             stash: spin::Mutex::new(Stash {
                 data: Vec::new(),

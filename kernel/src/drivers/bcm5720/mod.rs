@@ -1146,6 +1146,7 @@ pub fn init() -> usize {
         match Port::attach(function, attached) {
             Ok(port) => {
                 crate::arch_without_interrupts(|| ATTACHED.lock().push(port));
+                pci::claim(bdf.0, bdf.1, bdf.2, "bcm5720");
                 attached += 1;
                 ATTACHMENT_PRESENT.store(true, Ordering::Release);
             }

@@ -21,6 +21,7 @@ pub mod hid_boot;
 #[cfg(target_arch = "x86_64")]
 pub mod nvme;
 pub mod pci;
+pub(crate) mod usb_inventory;
 pub mod xhci;
 #[cfg(target_arch = "x86_64")]
 pub mod rtl8139;
