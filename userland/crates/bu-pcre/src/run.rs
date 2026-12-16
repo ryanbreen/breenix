@@ -1,4 +1,6 @@
+use super::Captures;
 use super::{class, Atom, Error, Piece, Regex, Result};
+use bu_bytes::{ByteSlice, Unit};
 use std::{collections::HashSet, ops::Range};
 
 // The pending work is a linked stack in an arena. A choice keeps a pointer
@@ -48,7 +50,7 @@ impl<'a> Stack<'a> {
     }
 }
 struct State<'t> {
-    text: &'t str,
+    text: &'t [u8],
     origin: usize,
     steps: usize,
     seen: HashSet<(usize, usize)>,
@@ -56,7 +58,7 @@ struct State<'t> {
     slots: Vec<Option<Range<usize>>>,
     undo: Vec<(usize, Option<Range<usize>>)>,
 }
-pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Option<Range<usize>>> {
+pub fn search(re: &Regex, text: &[u8], offset: usize, steps: usize) -> Result<Option<Captures>> {
     let mut state = State {
         text,
         origin: offset,
@@ -68,15 +70,15 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
     let mut stack = Stack::default();
     let mut earliest = offset;
     if let Some((literal, fold, bound)) = re.required {
-        let mut chars = text[offset..].char_indices();
+        let mut chars = text[offset..].unit_indices();
         loop {
             let Some((i, c)) = chars.next() else {
                 return Ok(None);
             };
             state.tick()?;
-            if class::equal(literal, c, fold) {
+            if c.scalar().is_some_and(|c| class::equal(literal, c, fold)) {
                 earliest += i.saturating_sub(bound);
-                while !text.is_char_boundary(earliest) {
+                while !text.is_boundary(earliest) {
                     earliest += 1;
                 }
                 break;
@@ -109,23 +111,24 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
         }
     }
     for start in text[earliest..]
-        .char_indices()
+        .unit_indices()
         .map(|(i, _)| earliest + i)
         .chain([text.len()])
     {
-        // A leading .* already tried the suffix at each reachable
-        // position. Without dotall, resume just after each newline.
-        if start != offset && dot_star.is_some() {
-            if dot_star == Some('.') {
-                break;
-            }
-            state.tick()?;
-            if text.as_bytes()[start - 1] != b'\n' {
-                continue;
+        // A leading .* tried every exit up to the next malformed
+        // byte (or LF without dotall). Resume on the far side.
+        if let Some(kind) = dot_star {
+            if start != offset {
+                state.tick()?;
+                if let Some(Unit::Scalar(prev)) = text[..start].units().next_back() {
+                    if kind == '.' || prev != '\n' {
+                        continue;
+                    }
+                }
             }
         }
         if let Some(set) = first {
-            let Some(c) = text[start..].chars().next() else {
+            let Some(c) = text[start..].units().next() else {
                 break;
             };
             if !state.matches(set, c)? {
@@ -134,15 +137,18 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
         }
         for branch in &re.branches {
             if let Some(end) = state.run(branch, start, &mut stack)? {
-                return Ok(Some(
-                    state.slots[0].as_ref().map_or(start, |r| r.start)..end,
-                ));
+                return Ok(Some(state.finish(start, end)));
             }
         }
     }
     Ok(None)
 }
 impl State<'_> {
+    fn finish(&mut self, start: usize, end: usize) -> Captures {
+        let start = self.slots[0].as_ref().map_or(start, |r| r.start);
+        self.slots[0] = Some(start..end);
+        std::mem::take(&mut self.slots)
+    }
     // For the first start in a run, try exits in quantifier order. Once
     // the window is full, shifting it one scalar exposes just one new exit.
     // A leading character set cannot capture or reset the match start,
@@ -155,24 +161,24 @@ impl State<'_> {
         max: usize,
         lazy: bool,
         tail: &[Piece],
-    ) -> Result<Option<Range<usize>>> {
+    ) -> Result<Option<Captures>> {
         let mut stack = Stack::default();
         let mut start = self.origin;
         let mut count = 0;
         let mut pos = start;
         loop {
             self.tick()?;
-            let next = self.text[pos..].chars().next();
+            let next = self.text[pos..].units().next();
             let matched = match next {
                 Some(c) if self.matches(set, c)? => {
-                    pos += c.len_utf8();
+                    pos += c.width();
                     count += 1;
                     true
                 }
                 _ => false,
             };
             if matched && count > max {
-                start += self.text[start..].chars().next().unwrap().len_utf8();
+                start += self.text[start..].units().next().unwrap().width();
             }
             let try_exit = if matched {
                 count >= max || (lazy && count >= min)
@@ -191,28 +197,28 @@ impl State<'_> {
                 };
                 for i in 0..=retries {
                     if let Some(end) = self.run(tail, exit, &mut stack)? {
-                        return Ok(Some(self.slots[0].as_ref().map_or(start, |r| r.start)..end));
+                        return Ok(Some(self.finish(start, end)));
                     }
                     if i < retries {
-                        exit -= self.text[..exit].chars().next_back().unwrap().len_utf8();
+                        exit -= self.text[..exit].units().next_back().unwrap().width();
                     }
                 }
             }
             if !matched {
                 let Some(c) = next else { return Ok(None) };
-                pos += c.len_utf8();
+                pos += c.width();
                 start = pos;
                 count = 0;
             }
         }
     }
 
-    fn matches(&mut self, set: &class::Set, c: char) -> Result<bool> {
+    fn matches(&mut self, set: &class::Set, c: Unit) -> Result<bool> {
         self.steps = self
             .steps
             .checked_sub(set.parts.len())
             .ok_or(Error::Limit)?;
-        Ok(set.matches(c))
+        Ok(c.scalar().is_some_and(|c| set.matches(c)))
     }
     fn tick(&mut self) -> Result<()> {
         self.steps = self.steps.checked_sub(1).ok_or(Error::Limit)?;
@@ -334,31 +340,38 @@ impl State<'_> {
 
     fn consume(&mut self, atom: &Atom, pos: usize) -> Result<Option<usize>> {
         let rest = &self.text[pos..];
-        let next = rest.chars().next();
-        let prev = || self.text[..pos].chars().next_back();
+        let next = rest.units().next();
+        let prev = || self.text[..pos].units().next_back();
         let mut end = pos;
         let ok = match atom {
             Atom::Char(set) => {
                 let Some(c) = next else { return Ok(None) };
-                end += c.len_utf8();
+                end += c.width();
                 self.matches(set, c)?
             }
+            Atom::Invalid(b) => {
+                end += 1;
+                next == Some(Unit::Invalid(*b))
+            }
             Atom::Newline => next.is_some_and(|c| {
-                end += if rest.starts_with("\r\n") {
+                end += if rest.starts_with(b"\r\n") {
                     2
                 } else {
-                    c.len_utf8()
+                    c.width()
                 };
-                class::vertical(c)
+                c.scalar().is_some_and(class::vertical)
             }),
             Atom::Anchor(k, m) => match k {
                 'A' => pos == 0,
                 'G' => pos == self.origin,
                 'z' => rest.is_empty(),
-                '^' => pos == 0 || *m && !rest.is_empty() && prev() == Some('\n'),
-                '$' | 'Z' => rest.is_empty() || rest == "\n" || *m && next == Some('\n'),
+                '^' => pos == 0 || *m && !rest.is_empty() && prev() == Some(Unit::Scalar('\n')),
+                '$' | 'Z' => {
+                    rest.is_empty() || rest == b"\n" || *m && next == Some(Unit::Scalar('\n'))
+                }
                 'b' | 'B' => {
-                    (prev().is_some_and(class::word) != next.is_some_and(class::word))
+                    (prev().and_then(Unit::scalar).is_some_and(class::word)
+                        != next.and_then(Unit::scalar).is_some_and(class::word))
                         == (*k == 'b')
                 }
                 _ => unreachable!(),
@@ -371,16 +384,16 @@ impl State<'_> {
                 let Some(span) = self.slots[*id].clone() else {
                     return Ok(None);
                 };
-                let mut input = rest.chars();
-                for c in self.text[span].chars() {
+                let mut input = rest.units();
+                for c in self.text[span].units() {
                     self.tick()?;
                     let Some(d) = input.next() else {
                         return Ok(None);
                     };
-                    if !class::equal(c, d, *fold) {
+                    if !c.equal(d, |a, b| class::equal(a, b, *fold)) {
                         return Ok(None);
                     }
-                    end += d.len_utf8();
+                    end += d.width();
                 }
                 true
             }
@@ -404,10 +417,10 @@ impl State<'_> {
                     if let Some(widths) = behind {
                         for _ in 0..widths[i] {
                             self.tick()?;
-                            let Some(c) = self.text[..start].chars().next_back() else {
+                            let Some(c) = self.text[..start].units().next_back() else {
                                 continue 'branch;
                             };
-                            start -= c.len_utf8();
+                            start -= c.width();
                         }
                     }
                     if self.run(branch, start, &mut Stack::default())?.is_some() {

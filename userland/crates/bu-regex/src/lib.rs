@@ -8,6 +8,7 @@ mod dfa;
 mod separator;
 pub use separator::Separator;
 
+use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
 use compile::{Assert, Inst, Item, Prog};
 use std::ops::Range;
@@ -80,7 +81,10 @@ pub struct Regex(Prog);
 
 impl Regex {
     pub fn new(pattern: &str, options: Options) -> Result<Self, Error> {
-        compile::compile(pattern, options).map(Self)
+        Self::new_bytes(pattern.as_bytes(), options)
+    }
+    pub fn new_bytes(pattern: &[u8], options: Options) -> Result<Self, Error> {
+        compile::parse(pattern, options, false).map(Self)
     }
 
     pub fn group_count(&self) -> usize {
@@ -88,36 +92,60 @@ impl Regex {
     }
 
     pub fn is_match(&self, text: &str) -> Result<bool, Error> {
-        Ok(self.find(text)?.is_some())
+        self.is_match_bytes(text.as_bytes())
+    }
+    pub fn is_match_bytes(&self, text: &[u8]) -> Result<bool, Error> {
+        Ok(self.find_bytes(text)?.is_some())
     }
 
     pub fn find(&self, text: &str) -> Result<Option<Range<usize>>, Error> {
-        self.find_at(text, 0)
+        self.find_bytes(text.as_bytes())
+    }
+    pub fn find_bytes(&self, text: &[u8]) -> Result<Option<Range<usize>>, Error> {
+        self.find_at_bytes(text, 0)
     }
 
     /// Skip earlier starts without creating a new anchor or word boundary.
     pub fn find_at(&self, text: &str, from: usize) -> Result<Option<Range<usize>>, Error> {
-        if !text.is_char_boundary(from) {
+        self.find_at_bytes(text.as_bytes(), from)
+    }
+    pub fn find_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Range<usize>>, Error> {
+        if !text.is_boundary(from) {
             return Err(Error::Offset);
         }
         if !self.0.backrefs && self.0.minimal == 0 {
             return Ok(dfa::find(&self.0, text, from));
         }
-        Ok(self.captures_at(text, from)?.and_then(|mut v| v[0].take()))
+        Ok(self
+            .captures_at_bytes(text, from)?
+            .and_then(|mut v| v[0].take()))
     }
 
     pub fn captures(&self, text: &str) -> Result<Option<Captures>, Error> {
-        self.captures_at(text, 0)
+        self.captures_bytes(text.as_bytes())
+    }
+    pub fn captures_bytes(&self, text: &[u8]) -> Result<Option<Captures>, Error> {
+        self.captures_at_bytes(text, 0)
     }
 
     /// Break equal whole-match ties by subexpression length in group order.
     pub fn captures_at(&self, text: &str, from: usize) -> Result<Option<Captures>, Error> {
+        self.captures_at_bytes(text.as_bytes(), from)
+    }
+    pub fn captures_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Captures>, Error> {
         capture::search(&self.0, text, from, false)
     }
 
     /// For sed replacements, prefer the first successful alternative on
     /// a whole-match tie, as observed with GNU sed.
     pub fn gnu_captures_at(&self, text: &str, from: usize) -> Result<Option<Captures>, Error> {
+        self.gnu_captures_at_bytes(text.as_bytes(), from)
+    }
+    pub fn gnu_captures_at_bytes(
+        &self,
+        text: &[u8],
+        from: usize,
+    ) -> Result<Option<Captures>, Error> {
         capture::search(&self.0, text, from, true)
     }
 }
@@ -131,25 +159,27 @@ struct Context {
     start: bool,
     after_lf: bool,
     after_word: bool,
-    next: Option<char>,
+    next: Option<Unit>,
 }
 
 impl Context {
-    fn at(text: &str, pos: usize) -> Self {
-        let prev = text[..pos].chars().next_back();
+    fn at(text: &[u8], pos: usize) -> Self {
+        let prev = text[..pos].units().next_back();
         Self {
             start: pos == 0,
-            after_lf: prev == Some('\n'),
-            after_word: prev.is_some_and(word),
-            next: text[pos..].chars().next(),
+            after_lf: prev == Some(Unit::Scalar('\n')),
+            after_word: prev.and_then(Unit::scalar).is_some_and(word),
+            next: text[pos..].units().next(),
         }
     }
 
     fn holds(self, a: Assert, newline: bool) -> bool {
-        let right = self.next.is_some_and(word);
+        let right = self.next.and_then(Unit::scalar).is_some_and(word);
         match a {
             Assert::LineStart => self.start || newline && self.after_lf,
-            Assert::LineEnd => self.next.is_none() || newline && self.next == Some('\n'),
+            Assert::LineEnd => {
+                self.next.is_none() || newline && self.next == Some(Unit::Scalar('\n'))
+            }
             Assert::WordBoundary => self.after_word != right,
             Assert::NotWordBoundary => self.after_word == right,
             Assert::WordStart => !self.after_word && right,
@@ -185,9 +215,12 @@ impl Prog {
         a == b || self.icase && fold(a) == fold(b)
     }
 
-    fn takes(&self, inst: Inst, c: char) -> bool {
+    fn takes(&self, inst: Inst, unit: Unit) -> bool {
+        let Unit::Scalar(c) = unit else {
+            return matches!(inst, Inst::Rune(r) if r == unit);
+        };
         match inst {
-            Inst::Rune(r) => self.same(r, c),
+            Inst::Rune(r) => r.scalar().is_some_and(|a| self.same(a, c)),
             Inst::Word(negate) => word(c) != negate,
             Inst::Space(negate) => Class::Space.matches(c) != negate,
             Inst::Any => true,

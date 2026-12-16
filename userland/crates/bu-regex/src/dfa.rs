@@ -52,7 +52,7 @@ fn transition(p: &Prog, state: &[u32], cx: Context, seen: &mut [usize], stamp: u
     }
 }
 
-pub(super) fn find(p: &Prog, text: &str, from: usize) -> Option<Range<usize>> {
+pub(super) fn find(p: &Prog, text: &[u8], from: usize) -> Option<Range<usize>> {
     let mut cache = HashMap::new();
     let mut weight = 0;
     let mut state: Rc<[u32]> = Rc::from([]);
@@ -89,7 +89,7 @@ pub(super) fn find(p: &Prog, text: &str, from: usize) -> Option<Range<usize>> {
         next_starts.extend(edge.origins.iter().map(|&i| starts[i]));
         std::mem::swap(&mut starts, &mut next_starts);
         state = edge.next.clone();
-        pos += c.len_utf8();
+        pos += c.width();
     }
     best
 }

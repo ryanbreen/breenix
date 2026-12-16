@@ -2,6 +2,7 @@
 //! including empty and newlines. A reachable PC at a byte boundary means
 //! its suffix could match there, independent of earlier capture choices.
 use super::{Context, Error, Inst, Prog};
+use bu_bytes::ByteSlice;
 
 pub(super) struct Candidates {
     pub starts: Vec<usize>,
@@ -11,10 +12,13 @@ pub(super) struct Candidates {
 
 pub(super) fn search(
     p: &Prog,
-    text: &str,
+    text: &[u8],
     from: usize,
     steps: &mut usize,
 ) -> Result<Candidates, Error> {
+    // Jumping directly to an exit of .* is sound only when no
+    // malformed byte can stop the loop before that exit.
+    let unrestricted = std::str::from_utf8(text).is_ok();
     let n = p.insts.len();
     let mut incoming = vec![Vec::new(); n];
     let mut exits = vec![None; n];
@@ -26,7 +30,8 @@ pub(super) fn search(
                 // Every later boundary is reachable through this loop.
                 // Index just the viable exits so verification can jump
                 // across a long run without expanding it at every start.
-                if a as usize == pc + 1
+                if unrestricted
+                    && a as usize == pc + 1
                     && b as usize == pc + 3
                     && matches!(p.insts[pc + 1], Inst::Any)
                     && matches!(p.insts[pc + 2], Inst::Jmp(j) if j as usize == pc)
@@ -47,7 +52,7 @@ pub(super) fn search(
     let mut next = Vec::new();
     let mut pos = text.len();
     loop {
-        let prev = text[from..pos].chars().next_back();
+        let prev = text[from..pos].units().next_back();
         current.push(n - 1); // Seed Match at every possible end.
         while let Some(pc) = current.pop() {
             if seen[pc] == pos {
@@ -93,7 +98,7 @@ pub(super) fn search(
             }
         }
         let Some(c) = prev else { break };
-        pos -= c.len_utf8();
+        pos -= c.width();
         std::mem::swap(&mut current, &mut next);
     }
     Ok(Candidates { starts, exits })

@@ -2,6 +2,7 @@
 //! occupies a contiguous Thompson program fragment. Inserting a branch
 //! relocates local jumps, so bounded repeats can copy the whole fragment.
 use super::{Error, Options};
+use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -20,7 +21,7 @@ pub(crate) enum Assert {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Inst {
-    Rune(char),
+    Rune(Unit),
     Bracket(u32),
     Word(bool),
     Space(bool),
@@ -93,7 +94,7 @@ fn ere_braces_require_a_complete_interval() {
     }
     for pattern in ["a{2,1}", "a{32768}"] {
         assert!(matches!(
-            compile(pattern, Options::default()),
+            parse(pattern.as_bytes(), Options::default(), false),
             Err(Error::Bounds)
         ));
     }
@@ -112,7 +113,6 @@ fn targets(inst: &mut Inst, f: impl Fn(u32) -> u32) {
 
 struct Parser<'a> {
     p: &'a [u8],
-    pattern: &'a str,
     i: usize,
     ere: bool,
     sed: bool,
@@ -165,19 +165,21 @@ impl Parser<'_> {
     }
 
     fn scalar(&self, at: usize) -> Result<char> {
-        self.pattern[at..].chars().next().ok_or(Error::Pattern)
+        self.p[at..]
+            .units()
+            .next()
+            .and_then(Unit::scalar)
+            .ok_or(Error::Bracket)
     }
-
     fn literal(&mut self, c: u8) -> Result<()> {
-        let scalar = if c.is_ascii() {
-            char::from(c)
+        let u = if c.is_ascii() {
+            Unit::Scalar(c as char)
         } else {
-            self.scalar(self.i - 1)?
+            self.p[self.i - 1..].units().next().ok_or(Error::Pattern)?
         };
-        self.i += scalar.len_utf8() - 1;
-        self.emit(Inst::Rune(scalar))
+        self.i += u.width() - 1;
+        self.emit(Inst::Rune(u))
     }
-
     /// Is the parser at an alternation operator?
     fn at_alt(&self) -> bool {
         if self.ere {
@@ -281,14 +283,17 @@ impl Parser<'_> {
     // GNU grep treats an incomplete ERE interval as literal text. Check
     // syntax before converting numbers so only complete forms can overflow.
     fn ere_interval(&self) -> bool {
-        let input = &self.pattern[self.i + 1..];
-        let digit = |c: char| c.is_ascii_digit();
-        let rest = input.trim_start_matches(digit);
-        if let Some(upper) = rest.strip_prefix(',') {
-            upper.trim_start_matches(digit).starts_with('}')
-        } else {
-            rest.len() < input.len() && rest.starts_with('}')
+        let mut bytes = self.p[self.i + 1..].iter().copied().peekable();
+        let mut lower = false;
+        while bytes.next_if(u8::is_ascii_digit).is_some() {
+            lower = true
         }
+        if bytes.next_if_eq(&b',').is_some() {
+            while bytes.next_if(u8::is_ascii_digit).is_some() {}
+        } else if !lower {
+            return false;
+        }
+        bytes.next() == Some(b'}')
     }
 
     /// `{m}`, `{m,}`, `{m,n}` (or `\{...\}`), after the opening brace.
@@ -601,14 +606,9 @@ impl Parser<'_> {
     }
 }
 
-pub(crate) fn compile(pattern: &str, options: Options) -> Result<Prog> {
-    parse(pattern, options, false)
-}
-
-pub(super) fn parse(pattern: &str, options: Options, separator: bool) -> Result<Prog> {
+pub(super) fn parse(pattern: &[u8], options: Options, separator: bool) -> Result<Prog> {
     let mut parser = Parser {
-        p: pattern.as_bytes(),
-        pattern,
+        p: pattern,
         i: 0,
         ere: options.extended,
         sed: options.sed,
