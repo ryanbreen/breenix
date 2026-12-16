@@ -1,0 +1,2 @@
+{prog}: option '--=x' is ambiguous; possibilities: '--context' '--group' '--groups' '--name' '--real' '--user' '--zero' '--help' '--version'
+Try '{prog} --help' for more information.

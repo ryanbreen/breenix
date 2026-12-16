@@ -64,7 +64,7 @@ fn long(table: &[Spec], word: &[u8]) -> Result<usize, OsString> {
         return Ok(index);
     }
     let mut matches = table.iter().enumerate().filter(|(_, s)| {
-        !prefix.is_empty() && s.long && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
+        s.long && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
     });
     let Some((index, first)) = matches.next() else {
         return Err(quoted("unrecognized option '--", word, "'"));

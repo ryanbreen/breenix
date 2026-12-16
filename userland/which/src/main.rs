@@ -48,11 +48,13 @@ fn main() -> ExitCode {
         Err(e) => return diag.usage(e, 1),
     };
     let mut flags = Vec::new();
+    let mut terminal_only = false;
     for opt in parsed.options {
         match opt.name {
             "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
-            "tty-only" if !bu_sys::isatty_fd(1) => break,
+            "tty-only" if !bu_sys::isatty_fd(1) => terminal_only = true,
+            name if terminal_only && name != "all" => continue,
             name => flags.push(name),
         }
     }
@@ -80,12 +82,15 @@ fn main() -> ExitCode {
             let mut found = false;
             let dirs = if direct {
                 vec![PathBuf::new()]
+            } else if path.is_empty() {
+                vec![]
             } else {
                 env::split_paths(&path).collect()
             };
             for dir in dirs {
                 let candidate = dir.join(arg);
-                let dot = candidate.as_os_str().as_bytes().starts_with(b".")
+                let dot = (direct && candidate.is_relative() && !candidate.starts_with("~"))
+                    || candidate.as_os_str().as_bytes().starts_with(b".")
                     || (!direct && dir.as_os_str().is_empty());
                 if dot && has("skip-dot") {
                     continue;
@@ -109,6 +114,17 @@ fn main() -> ExitCode {
                 } else {
                     env::current_dir()?.join(&expanded)
                 };
+                let mut normalized = PathBuf::new();
+                for component in absolute.components() {
+                    match component {
+                        std::path::Component::ParentDir => {
+                            normalized.pop();
+                        }
+                        std::path::Component::CurDir => {}
+                        c => normalized.push(c),
+                    }
+                }
+                let absolute = normalized;
                 let under_home = home.as_ref().and_then(|h| absolute.strip_prefix(h).ok());
                 if has("skip-tilde") && under_home.is_some() {
                     continue;
@@ -131,11 +147,14 @@ fn main() -> ExitCode {
             }
             if !found {
                 failures = failures.saturating_add(1);
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "which: no {} in ({})",
-                    arg.to_string_lossy(),
-                    path.to_string_lossy()
+                let (missing, search) = if direct {
+                    let pos = arg.as_bytes().iter().rposition(|&b| b == b'/').unwrap();
+                    (&arg.as_bytes()[pos + 1..], &arg.as_bytes()[..pos.max(1)])
+                } else {
+                    (arg.as_bytes(), path.as_bytes())
+                };
+                let _ = io::stderr().lock().write_all(
+                    &[b"which: no ".as_slice(), missing, b" in (", search, b")\n"].concat(),
                 );
             }
         }

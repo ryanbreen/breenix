@@ -35,6 +35,8 @@
         "-x"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["X", {"hex": "61ff62e9"}], "source": "gnu", "env": {"X": {"hex": "61ff62e9"}}},
+    {"id": "operand-order", "argv": ["TZ", "-0"], "source": "gnu", "env": {}}
   ]
 }

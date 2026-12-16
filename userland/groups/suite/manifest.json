@@ -21,6 +21,8 @@
       "id": "current",
       "argv": [],
       "source": "manual"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"},
+    {"id": "numeric-name", "argv": ["4294967294"], "source": "gnu"}
   ]
 }

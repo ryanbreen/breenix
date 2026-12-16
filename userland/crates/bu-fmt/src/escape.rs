@@ -60,28 +60,20 @@ pub fn one(out: &mut impl Write, input: &mut &[u8], mode: Mode) -> io::Result<bo
         },
         b'u' | b'U' if mode != Mode::Echo => {
             let len = if code == b'u' { 4 } else { 8 };
+            let original = *input;
             let (value, count) = digits(input, 16, len);
             if count != len {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!(
-                        "missing hexadecimal number in escape '\\{}'",
-                        char::from(code)
-                    ),
+                    "missing hexadecimal number in escape",
                 ));
             }
-            let ch = char::from_u32(value)
-                .filter(|_| value >= 0xa0 || matches!(value, 0x24 | 0x40 | 0x60))
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "invalid universal character name \\{}{value:0len$x}",
-                            char::from(code)
-                        ),
-                    )
-                })?;
-            write!(out, "{ch}")?;
+            if let Some(ch) = char::from_u32(value) {
+                write!(out, "{ch}")?;
+            } else {
+                out.write_all(&[b'\\', code])?;
+                out.write_all(&original[..len])?;
+            }
             return Ok(true);
         }
         _ => {

@@ -59,29 +59,26 @@ struct Settings {
     signals: signals::Signals,
 }
 
-type Environment = Vec<(OsString, OsString)>;
+type Environment = Vec<(OsString, Option<OsString>)>;
 
-fn assign(vars: &mut Environment, record: &[u8]) -> Result<(), String> {
-    let Some(eq) = record.iter().position(|&b| b == b'=') else {
-        return Err(format!(
-            "invalid assignment: {}",
-            String::from_utf8_lossy(record)
-        ));
-    };
-    if eq == 0 {
-        return Err(format!(
-            "{}: Invalid argument",
-            String::from_utf8_lossy(record)
-        ));
-    }
-    let key = &record[..eq];
-    let value = OsString::from_vec(record[eq + 1..].to_vec());
+fn assign(vars: &mut Environment, record: &[u8]) {
+    let mut parts = record.splitn(2, |&b| b == b'=');
+    let key = parts.next().unwrap_or_default();
+    let value = parts.next().map(|s| OsString::from_vec(s.to_vec()));
     if let Some(pair) = vars.iter_mut().find(|(k, _)| k.as_bytes() == key) {
         pair.1 = value;
     } else {
         vars.push((OsString::from_vec(key.to_vec()), value));
     }
-    Ok(())
+}
+fn trace(prefix: &str, word: &std::ffi::OsStr) {
+    let _ = io::stderr()
+        .lock()
+        .write_all(&[prefix.as_bytes(), word.as_bytes(), b"\n"].concat());
+}
+fn locale(word: &std::ffi::OsStr) -> String {
+    String::from_utf8(Style::Locale.quote_bytes(word.as_bytes()))
+        .expect("locale quoting escapes invalid bytes")
 }
 
 fn read_file(name: &std::ffi::OsStr) -> io::Result<Vec<u8>> {
@@ -102,31 +99,37 @@ impl Settings {
                 eprintln!("cleaning environ");
             }
         } else {
-            vars.extend(env::vars_os());
+            vars.extend(env::vars_os().map(|(k, v)| (k, Some(v))));
         }
-        for file in &self.files {
-            let bytes = read_file(file).map_err(|e| format!("{}: {e}", file.to_string_lossy()))?;
+        if let Some(file) = self.files.last() {
+            let bytes = read_file(file).map_err(|e| {
+                format!(
+                    "cannot read {}: {}",
+                    bu_quote::diagnostic(file),
+                    bu_diag::file_error(&e)
+                )
+            })?;
+            if !bytes.is_empty() && !bytes.ends_with(&[0]) {
+                return Err("file must end with a NUL byte".into());
+            }
             for record in bytes.split(|&b| b == 0).filter(|r| !r.is_empty()) {
-                assign(&mut vars, record)?;
+                assign(&mut vars, record);
             }
         }
         for name in &self.unset {
             if name.as_bytes().contains(&b'=') || name.is_empty() {
-                return Err(format!(
-                    "cannot unset '{}': Invalid argument",
-                    name.to_string_lossy()
-                ));
+                return Err(format!("cannot unset {}: Invalid argument", locale(name)));
             }
             if self.debug {
-                eprintln!("unset:    {}", name.to_string_lossy());
+                trace("unset:    ", name);
             }
             vars.retain(|(key, _)| key != name);
         }
         for record in assignments {
             if self.debug {
-                eprintln!("setenv:   {}", record.to_string_lossy());
+                trace("setenv:   ", record);
             }
-            assign(&mut vars, record.as_bytes())?;
+            assign(&mut vars, record.as_bytes());
         }
         Ok(vars)
     }
@@ -151,8 +154,10 @@ impl Settings {
             let result = bu_io::stdout(|out| {
                 for (name, value) in vars {
                     out.write_all(name.as_bytes())?;
-                    out.write_all(b"=")?;
-                    out.write_all(value.as_bytes())?;
+                    if let Some(value) = value {
+                        out.write_all(b"=")?;
+                        out.write_all(value.as_bytes())?;
+                    }
                     out.write_all(&[if self.null { 0 } else { b'\n' }])?;
                 }
                 Ok(())
@@ -167,27 +172,20 @@ impl Settings {
         }
         if let Some(dir) = &self.directory {
             if self.debug {
-                eprintln!("chdir:    {}", dir.to_string_lossy());
+                trace("chdir:    ", dir);
             }
             if let Err(e) = env::set_current_dir(dir) {
                 return DIAG.error(
-                    format!(
-                        "cannot change directory to {}: {}",
-                        Style::ShellAlways.quote(&dir.to_string_lossy()),
-                        reason(e)
-                    ),
+                    format!("cannot change directory to {}: {}", locale(dir), reason(e)),
                     INTERNAL_ERROR,
                 );
             }
         }
         let arg0 = self.argv0.as_ref().unwrap_or(program);
         if self.debug {
-            eprintln!("executing: {}", program.to_string_lossy());
+            trace("executing: ", program);
             for (i, arg) in std::iter::once(arg0).chain(rest).enumerate() {
-                eprintln!(
-                    "   arg[{i}]= {}",
-                    Style::ShellAlways.quote(&arg.to_string_lossy())
-                );
+                eprintln!("   arg[{i}]= {}", locale(arg));
             }
         }
         if let Err(e) = self.signals.apply() {
@@ -197,21 +195,14 @@ impl Settings {
             .arg0(arg0)
             .args(rest)
             .env_clear()
-            .envs(vars)
+            .envs(vars.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))))
             .exec();
         let status = if error.kind() == io::ErrorKind::NotFound {
             NOT_FOUND
         } else {
             CANNOT_EXECUTE
         };
-        DIAG.error(
-            format!(
-                "{}: {}",
-                Style::ShellAlways.quote(&program.to_string_lossy()),
-                reason(error)
-            ),
-            status,
-        )
+        DIAG.error(format!("{}: {}", locale(program), reason(error)), status)
     }
 }
 
@@ -275,24 +266,22 @@ fn main() -> ExitCode {
                         Err(e) => return DIAG.error(e, INTERNAL_ERROR),
                     };
                     if settings.debug {
-                        eprintln!(
-                            "split -S: {}",
-                            Style::ShellAlways.quote(&arg.to_string_lossy())
-                        );
+                        eprintln!("split -S: {}", locale(arg));
                         for (i, word) in words.iter().enumerate() {
                             let prefix = if i == 0 { " into:    " } else { "     &    " };
-                            eprintln!(
-                                "{prefix}{}",
-                                Style::ShellAlways.quote(&word.to_string_lossy())
-                            );
+                            eprintln!("{prefix}{}", locale(word));
                         }
                     }
                     args.splice(pos..pos, words);
                 }
                 name => {
+                    if arg.to_str().is_none() {
+                        return DIAG
+                            .usage(format!("{}: invalid signal", locale(arg)), INTERNAL_ERROR);
+                    }
                     if let Err(e) = settings
                         .signals
-                        .change(name, value.map(|v| v.to_string_lossy()).as_deref())
+                        .change(name, value.and_then(std::ffi::OsStr::to_str))
                     {
                         return DIAG.usage(e, INTERNAL_ERROR);
                     }

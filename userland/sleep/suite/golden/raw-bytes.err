@@ -1,0 +1,2 @@
+{prog}: invalid time interval ‘a\377b\351’
+Try '{prog} --help' for more information.

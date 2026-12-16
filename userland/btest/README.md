@@ -67,7 +67,15 @@ the candidate if the binary rename committed, otherwise discard it.
 Remove any abandoned `.<name>.btest-new`, `prev/<name>-<sha8>.new` and
 `installed.tmp` staging files only after confirming the publisher stopped.
 Each install adds a history entry, even when the bytes are identical.
-Rollback undoes one entry at a time.
+Rollback undoes one entry at a time. It checks the SHA-256 at the last
+entry's recorded path. If the file is missing or differs, rollback leaves
+the files and history unchanged.
+
+If a package moved from `/usr/bin` to `/bin`, rollback restores or removes
+the copy in `/usr/bin` and leaves the image copy in `/bin` alone. The recorded
+path must still name that package in a binary directory in the compiled
+layout. For a move, rollback appends the entry to `.retired` as a one-entry
+`history` with the install's own `commit`. Earlier entries stay active.
 
 When a paired image replaces a package with different bytes, the trial
 readback leaves shared history untouched. After the host commits the pair,
@@ -144,8 +152,11 @@ mv "$HOME/bin/.btest-new" "$HOME/bin/btest"
 A suite lives at `userland/<prog>/suite/manifest.json`. Supply `program`,
 `binary`, `format: 1` and a nonempty `cases` array. Both names match the
 Cargo package. Each case supplies a
-unique kebab-case `id`, `argv` (strings or {"hex":"ff"} for raw bytes without NUL), and `source` (`manual` or `gnu`).
-Optional fields are `fixture` (a name under `fixtures/`), `env` (strings),
+unique kebab-case `id`, `argv`, and `source` (`manual` or `gnu`).
+For an argument, environment value, fixture path or symlink target, use
+a JSON string or an object such as `{"hex":"61ff62e9"}` for literal bytes.
+NUL is invalid in these fields. The fixture path checks apply after decoding.
+Optional fields are `fixture` (a name under `fixtures/`), `env` (native values),
 and `timeout_ms` (default 5,000). The supervisor uses a 60-second case
 execution budget per suite. It kills the case process group on timeout.
 

@@ -8,6 +8,9 @@
     {"id":"relative","argv":["--show-dot","./tool"],"env":{},"fixture":"tools","source":"gnu"},
     {"id":"home","argv":["--show-tilde","tool"],"env":{"PATH":"."},"source":"manual","fixture":"tools"},
     {"id":"skip","argv":["--skip-dot","--show-tilde","sh"],"env":{"PATH":".:/bin"},"source":"manual","fixture":"tools"},
-    {"id":"aliases","argv":["--read-alias","sh"],"env":{},"source":"manual"}
+    {"id":"aliases","argv":["--read-alias","sh"],"env":{},"source":"manual"},
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"},
+    {"id": "relative-subdir", "argv": ["--show-dot", "./sub/tool"], "source": "gnu", "env": {}, "fixture": "relative-subdir"},
+    {"id": "missing-direct", "argv": ["./sub/missing"], "source": "gnu", "env": {}, "fixture": "missing-direct"}
   ]
 }

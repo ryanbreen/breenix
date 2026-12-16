@@ -12,3 +12,13 @@ invalid	Homebrew gprintf	printf (GNU coreutils) 9.12
 extra	Homebrew gprintf	printf (GNU coreutils) 9.12
 char	Homebrew gprintf	printf (GNU coreutils) 9.12
 hex-float	Homebrew gprintf	printf (GNU coreutils) 9.12
+raw-bytes	Homebrew gprintf	printf (GNU coreutils) 9.12
+missing-quote	Homebrew gprintf	printf (GNU coreutils) 9.12
+empty-constant	Homebrew gprintf	printf (GNU coreutils) 9.12
+bad-grouping	Homebrew gprintf	printf (GNU coreutils) 9.12
+vertical-tab	Homebrew gprintf	printf (GNU coreutils) 9.12
+zero-index	Homebrew gprintf	printf (GNU coreutils) 9.12
+float-range	Homebrew gprintf	printf (GNU coreutils) 9.12
+universal-escapes	Homebrew gprintf	printf (GNU coreutils) 9.12
+short-escape	Homebrew gprintf	printf (GNU coreutils) 9.12
+raw-constant	Homebrew gprintf	printf (GNU coreutils) 9.12

@@ -9,3 +9,10 @@ unknown	Homebrew tput	ncurses 6.6.20251230
 init	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tput	ncurses 6.4.20221231
 reset	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tput	ncurses 6.4.20221231
 database	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tput	ncurses 6.4.20221231
+raw-bytes	Homebrew tput	ncurses 6.6.20251230
+absent-colors	Homebrew tput	ncurses 6.6.20251230
+missing-column	Homebrew tput	ncurses 6.6.20251230
+radix-parameters	Homebrew tput	ncurses 6.6.20251230
+vt-clear	Homebrew tput	ncurses 6.6.20251230
+raw-capability	Homebrew tput	ncurses 6.6.20251230
+screen-attributes	Homebrew tput	ncurses 6.6.20251230

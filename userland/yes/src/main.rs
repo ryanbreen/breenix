@@ -14,7 +14,7 @@ Repeat the STRINGs as one line. With no STRING, repeat y.
 ";
 const VERSION: &str = concat!("yes (Breenix) ", env!("CARGO_PKG_VERSION"), "\n");
 
-fn write_output(mut stdout: impl Write) -> io::Result<()> {
+fn write_output(mut stdout: impl Write) -> io::Result<bool> {
     let stop_at_operand = env::var_os("POSIXLY_CORRECT").is_some();
     let mut options = true;
     let mut have_operand = false;
@@ -28,16 +28,21 @@ fn write_output(mut stdout: impl Write) -> io::Result<()> {
                     continue;
                 }
                 prefix if b"--help".starts_with(prefix) => {
-                    return stdout.write_all(HELP.as_bytes());
+                    return stdout.write_all(HELP.as_bytes()).map(|()| true);
                 }
                 prefix if b"--version".starts_with(prefix) => {
-                    return stdout.write_all(VERSION.as_bytes());
+                    return stdout.write_all(VERSION.as_bytes()).map(|()| true);
                 }
                 _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("invalid option {argument:?}. Try 'yes --help'."),
-                    ));
+                    let (reason, word) = if bytes.starts_with(b"--") {
+                        (b"yes: unrecognized option '".as_slice(), bytes)
+                    } else {
+                        (b"yes: invalid option -- '".as_slice(), &bytes[1..2])
+                    };
+                    let _ = io::stderr().lock().write_all(
+                        &[reason, word, b"'\nTry 'yes --help' for more information.\n"].concat(),
+                    );
+                    return Ok(false);
                 }
             }
         }
@@ -64,8 +69,9 @@ fn write_output(mut stdout: impl Write) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    bu_sys::finish(
-        "yes",
-        bu_sys::default_sigpipe().and_then(|()| write_output(bu_sys::Stdout)),
-    )
+    match bu_sys::default_sigpipe().and_then(|()| write_output(bu_sys::Stdout)) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => bu_sys::finish("yes", Err(e)),
+    }
 }

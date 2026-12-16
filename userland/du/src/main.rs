@@ -91,7 +91,7 @@ struct Settings {
     threshold: Option<(bool, u128)>,
     unit: Option<BlockSize>,
     time: Option<&'static str>,
-    format: String,
+    format: Vec<u8>,
     zone: Option<Zone>,
 }
 
@@ -138,10 +138,14 @@ impl Settings {
         };
         write!(out, "{size}\t")?;
         if let (Some(zone), Some(time)) = (&self.zone, usage.latest) {
-            let stamp = zone
-                .format(time, &self.format)
-                .map_err(|_| io::Error::other("time out of range"))?;
-            write!(out, "{stamp}\t")?;
+            for chunk in self.format.utf8_chunks() {
+                let stamp = zone
+                    .format(time, chunk.valid())
+                    .map_err(|_| io::Error::other("time out of range"))?;
+                out.write_all(stamp.as_bytes())?;
+                out.write_all(chunk.invalid())?;
+            }
+            out.write_all(b"\t")?;
         }
         out.write_all(path.as_os_str().as_bytes())?;
         out.write_all(if self.null { b"\0" } else { b"\n" })
@@ -211,9 +215,14 @@ fn walk(
             }
             let (usage, is_dir) = match event {
                 Err(err) => {
-                    let name = Style::Locale.quote(&path.to_string_lossy());
+                    let name = bu_quote::diagnostic(path);
+                    let action = if path.is_dir() {
+                        "read directory"
+                    } else {
+                        "access"
+                    };
                     DIAG.error(
-                        format!("cannot access {name}: {}", bu_diag::file_error(&err)),
+                        format!("cannot {action} {name}: {}", bu_diag::file_error(&err)),
                         1,
                     );
                     *status = 1;
@@ -288,10 +297,30 @@ fn main() -> ExitCode {
     let mut settings = Settings::default();
     let mut summary = false;
     let mut files = None;
-    let mut style = env::var("TIME_STYLE").ok();
+    let mut style = None;
     for opt in parsed.options {
         let raw = opt.value.unwrap_or_default();
-        let value = raw.to_string_lossy();
+        let value = match raw.to_str() {
+            Some(v) => v,
+            None if matches!(
+                opt.name,
+                "exclude" | "exclude-from" | "files0-from" | "time-style"
+            ) =>
+            {
+                ""
+            }
+            None => {
+                return DIAG.usage(
+                    format!(
+                        "invalid argument {} for '--{}'",
+                        String::from_utf8(Style::Locale.quote_bytes(raw.as_bytes()))
+                            .expect("locale quoting escapes invalid bytes"),
+                        opt.name
+                    ),
+                    1,
+                )
+            }
+        };
         match opt.name {
             "help" => return DIAG.help(HELP, 0),
             "version" => return DIAG.version(env!("CARGO_PKG_VERSION"), 0),
@@ -304,7 +333,11 @@ fn main() -> ExitCode {
                 Ok(depth) => settings.depth = Some(depth),
                 Err(_) => {
                     return DIAG.usage(
-                        format!("invalid maximum depth {}", Style::Locale.quote(&value)),
+                        format!(
+                            "invalid maximum depth {}",
+                            String::from_utf8(Style::Locale.quote_bytes(raw.as_bytes()))
+                                .expect("locale quoting escapes invalid bytes")
+                        ),
                         1,
                     )
                 }
@@ -324,24 +357,32 @@ fn main() -> ExitCode {
             "-m" => settings.unit = bu_human::parse("1048576"),
             "si" => settings.unit = Some(BlockSize::Human(Scale::Si)),
             "human-readable" => settings.unit = Some(BlockSize::Human(Scale::Iec)),
-            "block-size" => match bu_human::parse(&value) {
+            "block-size" => match bu_human::parse(value) {
                 Some(unit) => settings.unit = Some(unit),
                 None => {
                     return DIAG.error(
-                        format!("invalid -B argument {}", Style::Locale.quote(&value)),
+                        format!(
+                            "invalid -B argument {}",
+                            String::from_utf8(Style::Locale.quote_bytes(raw.as_bytes()))
+                                .expect("locale quoting escapes invalid bytes")
+                        ),
                         1,
                     )
                 }
             },
             "threshold" => {
-                let mag = value.strip_prefix('-').unwrap_or(&value);
+                let mag = value.strip_prefix('-').unwrap_or(value);
                 let amount = if mag == "0" && value == "0" {
                     0
                 } else if let Some(BlockSize::Fixed(n, _)) = bu_human::parse(mag) {
                     n.get()
                 } else {
                     return DIAG.error(
-                        format!("invalid threshold {}", Style::Locale.quote(&value)),
+                        format!(
+                            "invalid -t argument {}",
+                            String::from_utf8(Style::Locale.quote_bytes(raw.as_bytes()))
+                                .expect("locale quoting escapes invalid bytes")
+                        ),
                         1,
                     );
                 };
@@ -349,31 +390,34 @@ fn main() -> ExitCode {
             }
             "exclude" => settings.patterns.push(raw.to_owned()),
             "exclude-from" => {
-                match input(raw).and_then(|f| f.lines().collect::<io::Result<Vec<_>>>()) {
-                    Ok(patterns) => settings
-                        .patterns
-                        .extend(patterns.into_iter().map(OsString::from)),
+                match input(raw).and_then(|f| f.split(b'\n').collect::<io::Result<Vec<_>>>()) {
+                    Ok(patterns) => settings.patterns.extend(
+                        patterns
+                            .into_iter()
+                            .map(std::os::unix::ffi::OsStringExt::from_vec),
+                    ),
                     Err(e) => return DIAG.operand(raw, bu_diag::file_error(&e)),
                 }
             }
             "files0-from" => files = Some(raw),
             "time" => {
-                settings.time = Some(match &*value {
+                settings.time = Some(match value {
                     "" | "mtime" | "modification" => "mtime",
-                    "atime" | "access" | "use" => "atime",
+                    "atime" | "ac" | "acc" | "acce" | "acces" | "access" | "use" => "atime",
                     "ctime" | "status" => "ctime",
                     _ => {
                         return DIAG.usage(
                             format!(
                                 "invalid argument {} for '--time'",
-                                Style::Locale.quote(&value)
+                                String::from_utf8(Style::Locale.quote_bytes(raw.as_bytes()))
+                                    .expect("locale quoting escapes invalid bytes")
                             ),
                             1,
                         )
                     }
                 })
             }
-            "time-style" => style = Some(value.into_owned()),
+            "time-style" => style = Some(raw.to_owned()),
             _ => unreachable!(),
         }
     }
@@ -400,12 +444,44 @@ fn main() -> ExitCode {
     if settings.time.is_some() {
         settings.zone =
             Some(Zone::load(env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc()));
-        settings.format = match style.as_deref().unwrap_or("long-iso") {
-            "full-iso" => "%F %T.%N %z",
-            "long-iso" | "locale" => "%F %R",
-            "iso" => "%F",
-            s if s.starts_with('+') => &s[1..],
-            s => return DIAG.usage(format!("invalid time style {}", Style::Locale.quote(s)), 1),
+        let env_style = env::var_os("TIME_STYLE");
+        let style = match style.as_deref() {
+            Some(option) => option.as_bytes(),
+            None => {
+                // Only the shared environment variable accepts ls conventions.
+                let mut value = env_style
+                    .as_deref()
+                    .unwrap_or(OsStr::new("locale"))
+                    .as_bytes();
+                if value == b"locale" {
+                    value = b"long-iso";
+                }
+                while let Some(rest) = value.strip_prefix(b"posix-") {
+                    value = rest;
+                }
+                value
+            }
+        };
+        settings.format = match style {
+            b"full-iso" => b"%F %T.%N %z".as_slice(),
+            b"long-iso" => b"%F %R",
+            b"iso" => b"%F",
+            [b'+', fmt @ ..] => fmt,
+            s => {
+                return DIAG.usage(
+                    format!(
+                        "invalid argument {} for ‘time style’
+Valid arguments are:
+  - full-iso
+  - long-iso
+  - iso
+  - +FORMAT (e.g., +%H:%M) for a 'date'-style format",
+                        String::from_utf8(Style::Locale.quote_bytes(s))
+                            .expect("locale quoting escapes invalid bytes")
+                    ),
+                    1,
+                )
+            }
         }
         .to_owned();
     }
@@ -416,14 +492,23 @@ fn main() -> ExitCode {
             return DIAG.usage(
                 format!(
                     "extra operand {}\nfile operands cannot be combined with --files0-from",
-                    Style::Locale.quote(&paths[0].to_string_lossy())
+                    bu_quote::diagnostic(&paths[0])
                 ),
                 1,
             );
         }
         let reader = match input(file) {
             Ok(f) => f,
-            Err(e) => return DIAG.operand(file, bu_diag::file_error(&e)),
+            Err(e) => {
+                return DIAG.error(
+                    format!(
+                        "cannot open {} for reading: {}",
+                        bu_quote::diagnostic(file),
+                        bu_diag::file_error(&e)
+                    ),
+                    1,
+                )
+            }
         };
         for (index, entry) in reader.split(0).enumerate() {
             match entry {
@@ -431,7 +516,7 @@ fn main() -> ExitCode {
                     DIAG.error(
                         format!(
                             "{}:{}: invalid zero-length file name",
-                            file.to_string_lossy(),
+                            bu_quote::diagnostic(file),
                             index + 1
                         ),
                         1,

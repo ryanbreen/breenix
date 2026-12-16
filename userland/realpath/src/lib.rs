@@ -157,7 +157,11 @@ pub fn run(name: &str) -> ExitCode {
                         diag.error(
                             format!(
                                 "{}: {}",
-                                bu_quote::Style::Shell.quote(&file.to_string_lossy()),
+                                String::from_utf8(
+                                    bu_quote::Style::ShellEscape
+                                        .quote_bytes(file.as_encoded_bytes())
+                                )
+                                .expect("shell escapes invalid bytes"),
                                 bu_diag::file_error(&e)
                             ),
                             1,

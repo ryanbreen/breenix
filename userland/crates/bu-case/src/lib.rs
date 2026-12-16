@@ -9,6 +9,8 @@ pub use golden::{first_difference, normalize_stderr, Goldens, MAX_OUTPUT};
 
 use json::Json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
 
 pub struct Suite {
@@ -20,9 +22,9 @@ pub struct Suite {
 pub struct Case {
     pub id: String,
     pub source: String,
-    pub argv: Vec<std::ffi::OsString>,
+    pub argv: Vec<OsString>,
     pub fixture: Option<String>,
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, OsString>,
     pub timeout: Duration,
     pub stdout: Stdout,
 }
@@ -89,20 +91,7 @@ impl Case {
         let argv = fields
             .array("argv")?
             .into_iter()
-            .map(|value| {
-                use std::os::unix::ffi::OsStringExt;
-                if let Json::Object(_) = value {
-                    let mut entry = Fields::new(value)?;
-                    let bytes = fixture::decode_hex(&entry.required_string("hex")?)?;
-                    entry.finish()?;
-                    if bytes.contains(&0) {
-                        return Err("NUL in argv entry".to_owned());
-                    }
-                    Ok(std::ffi::OsString::from_vec(bytes))
-                } else {
-                    as_string("argv entry", value).map(Into::into)
-                }
-            })
+            .map(|value| native("argv entry", value))
             .collect::<Result<_, _>>()?;
         let fixture = fields.string("fixture")?;
         if let Some(name) = &fixture {
@@ -129,7 +118,7 @@ impl Case {
                 if name.is_empty() || name.contains(['=', '\0']) {
                     return Err(format!("{id}: invalid environment variable {name:?}"));
                 }
-                env.insert(name, as_string("environment value", value)?);
+                env.insert(name, native("environment value", value)?);
             }
         }
         fields.finish()?;
@@ -145,6 +134,21 @@ impl Case {
     }
 }
 
+// JSON strings remain literal. A single hex field represents native bytes.
+fn native(key: &str, value: Json) -> Result<OsString, String> {
+    if let Json::Object(map) = value {
+        let mut fields = Fields(map);
+        let bytes = fixture::decode_hex(&fields.required_string("hex")?)?;
+        fields.finish()?;
+        if bytes.contains(&0) {
+            return Err(format!("{key} contains NUL"));
+        }
+        Ok(OsString::from_vec(bytes))
+    } else {
+        as_string(key, value).map(Into::into)
+    }
+}
+
 fn as_string(key: &str, value: Json) -> Result<String, String> {
     match value {
         Json::String(value) if !value.contains('\0') => Ok(value),
@@ -155,6 +159,12 @@ fn as_string(key: &str, value: Json) -> Result<String, String> {
 struct Fields(BTreeMap<String, Json>);
 
 impl Fields {
+    fn native(&mut self, key: &str) -> Result<OsString, String> {
+        native(
+            key,
+            self.0.remove(key).ok_or_else(|| format!("missing {key}"))?,
+        )
+    }
     fn new(value: Json) -> Result<Self, String> {
         match value {
             Json::Object(fields) => Ok(Self(fields)),

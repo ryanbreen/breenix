@@ -11,12 +11,12 @@ impl<'a> TimeStyle<'a> {
         Self::parse(option.or(env).unwrap_or("locale"))
     }
     pub fn parse(s: &'a str) -> Result<Self> {
+        let s = s.strip_prefix("posix-").unwrap_or(s);
         let (old, recent) = match s {
             "full-iso" => ("%F %T.%N %z", "%F %T.%N %z"),
             "long-iso" => ("%F %R", "%F %R"),
             "iso" => ("%F ", "%m-%d %R"),
             "locale" => ("%b %e  %Y", "%b %e %R"),
-            _ if s.starts_with("posix-") => return Self::parse("locale"),
             _ => {
                 let fmt = s.strip_prefix('+').ok_or(Error::Style)?;
                 let pair = fmt.split_once('\n').unwrap_or((fmt, fmt));
@@ -146,7 +146,10 @@ impl Zone {
                     let n = if width == 0 { 9 } else { width };
                     let mut v = format!("{:09}", t.nano);
                     v.truncate(n);
-                    if matches!(pad, Some('_' | '-')) {
+                    if pad == Some('-') && width == 0 {
+                        // Bare %-N uses the capture reference's microsecond resolution.
+                        v.truncate(6);
+                    } else if matches!(pad, Some('_' | '-')) {
                         v.truncate(v.trim_end_matches('0').len().max(1));
                     }
                     if pad != Some('-') {
@@ -221,4 +224,21 @@ impl Zone {
         }
         Ok(out)
     }
+}
+#[test]
+fn nanosecond_padding() {
+    let zone = Zone::utc();
+    let render = |ns| {
+        zone.format(
+            Timestamp::new(1, ns).unwrap(),
+            "%s%-N|%_N|%-3N|%_3N|%-9N|%N",
+        )
+        .unwrap()
+    };
+    assert_eq!(render(0), "1000000|0        |0|0  |0|000000000");
+    assert_eq!(render(120_000_000), "1120000|12       |12|12 |12|120000000");
+    assert_eq!(
+        render(123_456_789),
+        "1123456|123456789|123|123|123456789|123456789"
+    );
 }

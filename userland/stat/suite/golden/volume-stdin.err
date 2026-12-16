@@ -1,0 +1,1 @@
+{prog}: using '-' to denote standard input does not work in file system mode

@@ -25,6 +25,9 @@
         "-bc"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["-b", "-"], "source": "gnu"},
+    {"id": "csh-hash", "argv": ["--c", "-"], "source": "gnu"},
+    {"id": "native-name", "argv": ["-b", {"hex": "61ff62e9"}], "source": "gnu", "env": {}, "fixture": "native-name"}
   ]
 }

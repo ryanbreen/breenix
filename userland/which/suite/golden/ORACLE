@@ -1,3 +1,6 @@
 absolute	Homebrew gwhich	GNU which v2.26, Copyright (C) 1999 - 2026 Carlo Wood.
 all	Homebrew gwhich	GNU which v2.26, Copyright (C) 1999 - 2026 Carlo Wood.
 relative	Homebrew gwhich	GNU which v2.26, Copyright (C) 1999 - 2026 Carlo Wood.
+raw-bytes	Homebrew gwhich	GNU which v2.26, Copyright (C) 1999 - 2026 Carlo Wood.
+relative-subdir	Homebrew gwhich	GNU which v2.26, Copyright (C) 1999 - 2026 Carlo Wood.
+missing-direct	Homebrew gwhich	GNU which v2.26, Copyright (C) 1999 - 2026 Carlo Wood.

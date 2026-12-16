@@ -4,3 +4,7 @@ conflict	Homebrew gid	id (GNU coreutils) 9.12
 zero	Homebrew gid	id (GNU coreutils) 9.12
 context	Homebrew gid	id (GNU coreutils) 9.12
 missing	Homebrew gid	id (GNU coreutils) 9.12
+raw-bytes	Homebrew gid	id (GNU coreutils) 9.12
+names-without-mode	Homebrew gid	id (GNU coreutils) 9.12
+unknown-account	Homebrew gid	id (GNU coreutils) 9.12
+empty-option	Homebrew gid	id (GNU coreutils) 9.12

@@ -105,7 +105,8 @@ impl Tree {
     fn draw(&mut self, out: &mut impl Write, root: &Path) -> io::Result<()> {
         let Ok(meta) = fs::metadata(root) else {
             self.errors += 1;
-            return writeln!(out, "{}  [error opening dir]", root.display());
+            out.write_all(root.as_os_str().as_encoded_bytes())?;
+            return writeln!(out, "  [error opening dir]");
         };
         let mut stack = vec![Entry {
             path: root.to_owned(),
@@ -128,7 +129,7 @@ impl Tree {
             lengths.truncate(depth + 1);
             if depth != 0 {
                 write!(out, "{prefix}{} ", if last { "└──" } else { "├──" })?;
-                prefix.push_str(if last { "    " } else { "│   " });
+                prefix.push_str(if last { "    " } else { "│\u{a0}\u{a0} " });
             }
             if self.sizes {
                 write!(
@@ -142,7 +143,7 @@ impl Tree {
             } else {
                 path.file_name().unwrap_or_default()
             };
-            write!(out, "{}", name.to_string_lossy())?;
+            out.write_all(name.as_encoded_bytes())?;
             if directory {
                 self.dirs += 1;
             } else {
@@ -171,7 +172,8 @@ impl Tree {
                 }
                 if meta.is_symlink() {
                     if let Ok(target) = fs::read_link(&path) {
-                        write!(out, " -> {}", target.display())?;
+                        out.write_all(b" -> ")?;
+                        out.write_all(target.as_os_str().as_encoded_bytes())?;
                     }
                 }
             }
@@ -196,14 +198,6 @@ impl Tree {
                 ", {} file{}",
                 self.files,
                 if self.files == 1 { "" } else { "s" }
-            )?;
-        }
-        if self.errors > 0 {
-            write!(
-                out,
-                ", {} error{}",
-                self.errors,
-                if self.errors == 1 { "" } else { "s" }
             )?;
         }
         writeln!(out)
@@ -273,7 +267,10 @@ fn main() -> ExitCode {
                     .map(|p| OsStr::from_bytes(p).to_owned()),
             ),
             "level" => {
-                tree.level = raw.to_string_lossy().parse().ok().filter(|n| *n != 0);
+                tree.level = raw
+                    .to_str()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| *n != 0);
                 if tree.level.is_none() {
                     return diag.error("Invalid level, must be greater than 0.", 1);
                 }
@@ -290,5 +287,5 @@ fn main() -> ExitCode {
         }
         tree.summary(out)
     });
-    diag.finish(result, u8::from(tree.errors != 0))
+    diag.finish(result, if tree.errors == 0 { 0 } else { 2 })
 }

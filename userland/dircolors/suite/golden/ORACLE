@@ -1,3 +1,6 @@
 sh	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
 csh	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
 conflict	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
+raw-bytes	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
+csh-hash	Homebrew gdircolors	dircolors (GNU coreutils) 9.12
+native-name	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e dircolors	dircolors (GNU coreutils) 9.1
