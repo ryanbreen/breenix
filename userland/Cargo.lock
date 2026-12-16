@@ -620,9 +620,7 @@ dependencies = [
 name = "ex"
 version = "0.1.0"
 dependencies = [
- "bu-diag",
- "bu-lines",
- "bu-opt",
+ "vi",
 ]
 
 [[package]]
@@ -1755,6 +1753,26 @@ name = "vdir"
 version = "0.1.0"
 dependencies = [
  "ls",
+]
+
+[[package]]
+name = "vi"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-lines",
+ "bu-locale",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+]
+
+[[package]]
+name = "view"
+version = "0.1.0"
+dependencies = [
+ "vi",
 ]
 
 [[package]]

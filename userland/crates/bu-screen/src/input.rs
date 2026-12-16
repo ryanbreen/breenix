@@ -106,6 +106,8 @@ pub enum Event {
 pub enum InputMode {
     /// Deliver even the terminal's interrupt, quit and suspend bytes.
     Raw,
+    /// Raw keystrokes with output processing but no newline expansion.
+    Editor,
     /// Single keys, with signal generation and literal CR and LF.
     Cbreak,
     /// Single keys, with signal generation and normal line endings.
@@ -190,13 +192,24 @@ impl Terminal {
             .as_ref()
             .map_or(Fd::STDIN, |f| Fd::from_raw(f.as_raw_fd() as u64))
     }
-    fn raw(&self) -> io::Result<()> {
+    /// Give a foreground command the original settings, keeping the signal guards.
+    pub fn restore(&self) -> io::Result<()> {
+        tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)
+    }
+    /// Reapply the selected input settings after restoring the tty.
+    pub fn raw(&self) -> io::Result<()> {
         let mut attrs = self.saved;
         // termios(3), TCGETS bits as in stty/src/modes.rs. The two
         // noncanonical profiles follow the watch and top key captures.
         match self.mode {
-            InputMode::Raw => {
+            InputMode::Raw | InputMode::Editor => {
                 cfmakeraw(&mut attrs);
+                // termios(3), vi/suite Linux PTY captures. The editor
+                // addresses the cursor itself and reads the signal keys.
+                if matches!(self.mode, InputMode::Editor) {
+                    attrs.c_lflag &= !lflag::ECHOE;
+                    attrs.c_oflag = (self.saved.c_oflag | oflag::OPOST) & !oflag::ONLCR;
+                }
                 const IGNBRK_BRKINT_PARMRK: u32 = 1 | 2 | 8;
                 const CSIZE_PARENB: u32 = 0x30 | 0x100;
                 attrs.c_iflag &=
@@ -234,7 +247,7 @@ impl Terminal {
     pub fn suspend_requested(&self) -> bool {
         SUSPEND.swap(false, Ordering::Relaxed)
     }
-    pub(super) fn suspend(&self) -> io::Result<()> {
+    pub fn suspend(&self) -> io::Result<()> {
         // notify already restored the foreground terminal before requesting suspension.
         // SIGCONT resumes execution here, outside the signal handler.
         kill(std::process::id() as i32, SIGSTOP).map_err(error)?;

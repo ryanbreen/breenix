@@ -161,7 +161,7 @@ impl Editor {
             self.name = name.to_vec()
         }
     }
-    pub(crate) fn open(&mut self, name: &[u8], out: &mut dyn Write) -> Result<()> {
+    pub fn open(&mut self, name: &[u8], out: &mut dyn Write) -> Result<()> {
         let data = self.read(name, true, !self.options.ex && name.starts_with(b"!"), out)?;
         self.load(name, &data);
         Ok(())
@@ -224,7 +224,13 @@ impl Editor {
                 writeln!(out).map_err(|_| WRITE)?;
             }
             b'e' | b'E' => {
-                if cmd == b'e' && !force && self.buffer.modified() && !self.warned {
+                // POSIX ex Edit requires ! even after a previous warning.
+                // Only ed accepts a repeated command as confirmation.
+                if cmd == b'e'
+                    && !force
+                    && self.buffer.modified()
+                    && (self.options.ex || !self.warned)
+                {
                     return Err(MODIFIED);
                 }
                 let data = self.read(&name, self.options.ex, pipe && !self.options.ex, out)?;
@@ -291,6 +297,9 @@ impl Editor {
                         file::replace(path, |f| f.write_all(&bytes))
                     };
                     result.map_err(|e| {
+                        if self.options.ex && e.kind() == io::ErrorKind::StorageFull {
+                            return "No space left on device";
+                        }
                         self.io_error(&name, e);
                         "Cannot open output file"
                     })?;

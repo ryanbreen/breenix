@@ -28,6 +28,7 @@ pub struct Buffer {
     pub(crate) lines: Vec<Line>,
     pub(crate) dot: usize,
     pub(crate) registers: BTreeMap<u8, Vec<Text>>,
+    characterwise: bool,
     pub(crate) marks: BTreeMap<u8, u64>,
     clock: u64,
     version: u64,
@@ -73,6 +74,7 @@ impl Buffer {
     pub(crate) fn load(&mut self, data: &[u8], partial: bool) {
         *self = Self {
             registers: std::mem::take(&mut self.registers),
+            characterwise: self.characterwise,
             ..Self::default()
         };
         self.lines = self.fresh(split(data));
@@ -102,6 +104,7 @@ impl Buffer {
         }
     }
     pub(crate) fn yank(&mut self, lo: usize, hi: usize, reg: u8) {
+        self.characterwise = false;
         let text: Vec<_> = self.lines[lo - 1..hi]
             .iter()
             .map(|l| l.text.clone())
@@ -145,7 +148,39 @@ impl Buffer {
             at + count
         };
     }
-    pub(crate) fn finish(&mut self) -> bool {
+    /// Screen edits use zero-based splice offsets just like Vec::splice.
+    /// Consecutive replacements of the line being typed need only its
+    /// original version for undo, even for a long insertion.
+    pub fn edit(&mut self, at: usize, remove: usize, lines: Vec<Rc<[u8]>>) -> Result<()> {
+        if at > self.len() || remove > self.len() - at {
+            return Err(ADDRESS);
+        }
+        if remove == 1
+            && lines.len() == 1
+            && self
+                .pending
+                .edits
+                .last()
+                .is_some_and(|e| e.at == at && e.remove == 1)
+        {
+            self.lines[at].text = lines[0].clone();
+            self.dot = at + 1;
+        } else {
+            self.replace(at, remove, lines);
+        }
+        Ok(())
+    }
+    pub fn focus(&mut self, line: usize) {
+        self.dot = line.max(1).min(self.len());
+    }
+    pub fn copy_selection(&mut self, lines: Vec<Rc<[u8]>>, characterwise: bool) {
+        self.registers.insert(b'"', lines);
+        self.characterwise = characterwise;
+    }
+    pub fn selection(&self) -> Option<(&[Rc<[u8]>], bool)> {
+        Some((self.registers.get(&b'"')?, self.characterwise))
+    }
+    pub fn finish(&mut self) -> bool {
         if self.pending.edits.is_empty() {
             return false;
         }

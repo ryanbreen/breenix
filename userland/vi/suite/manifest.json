@@ -1,0 +1,107 @@
+{
+  "format": 1,
+  "program": "vi",
+  "binary": "vi",
+  "cases": [
+    {
+      "id": "edit",
+      "argv": [
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": "iHi \u001bA!\u001boextra\u001bu\u0012:%s/one/ONE/g\r:w\r:e!\r:set nu\r:q"},
+        {"wait": ":q", "row": 24, "col": 1},
+        {"screen": true},
+        {"send": "\r"},
+        {"exit": true}
+      ]
+    },
+    {
+      "id": "operators",
+      "argv": [
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": "2yyGpgg2dd0wcetext\u001bj0.:w\r:set nu"},
+        {"wait": ":set nu", "row": 24, "col": 1},
+        {"screen": true},
+        {"send": "\r:q\r"},
+        {"exit": true}
+      ]
+    },
+    {
+      "id": "find",
+      "argv": [
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": "/one\rnveclast\u001bVjdGpoend\u001b:w\r:set nu"},
+        {"wait": ":set nu", "row": 24, "col": 1},
+        {"screen": true},
+        {"send": "\r:q\r"},
+        {"exit": true}
+      ]
+    },
+    {
+      "id": "term",
+      "argv": [
+        "doc"
+      ],
+      "source": "manual",
+      "fixture": "lines",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": ":set nu"},
+        {"wait": ":set nu", "row": 24, "col": 1},
+        {"screen": true},
+        {"signal": 15},
+        {"exit": true, "terminal_only": true}
+      ]
+    },
+    {
+      "id": "hangup",
+      "argv": [
+        "doc"
+      ],
+      "source": "manual",
+      "fixture": "lines",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": ":set nu"},
+        {"wait": ":set nu", "row": 24, "col": 1},
+        {"screen": true},
+        {"signal": 1},
+        {"exit": true, "terminal_only": true}
+      ]
+    }
+  ]
+}
