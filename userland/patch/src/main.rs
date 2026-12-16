@@ -49,13 +49,14 @@ fn invalid(s: impl Into<String>) -> io::Error {
 }
 fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let has = |key: &str| p.options.iter().any(|o| o.name == key);
-    let value = |key: &str| {
+    let raw = |key: &str| {
         p.options
             .iter()
             .rev()
             .find(|o| o.name == key)
-            .and_then(|o| o.value?.to_str())
+            .and_then(|o| o.value)
     };
+    let value = |key: &str| raw(key).and_then(|v| v.to_str());
     let number = |key: &str| {
         value(key)
             .map(|v| {
@@ -67,12 +68,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     if p.operands.len() > 2 || p.operands.len() == 2 && has("input") {
         return Err(invalid("extra operand"));
     }
-    if let Some(dir) = value("directory") {
+    if let Some(dir) = raw("directory") {
         std::env::set_current_dir(dir)?;
     }
     let file = p.operands.first().map(PathBuf::from);
-    let input = value("input")
-        .map(std::ffi::OsStr::new)
+    let input = raw("input")
         .or_else(|| p.operands.get(1).copied())
         .unwrap_or_else(|| "-".as_ref());
     let mut data = vec![];
@@ -81,13 +81,13 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         return Ok(0);
     }
     let dry = has("dry-run");
-    let output = value("output");
+    let output = raw("output");
     let quiet = has("quiet") || has("silent");
     let message = |s: String| -> io::Result<()> {
         if quiet {
             return Ok(());
         }
-        if output == Some("-") {
+        if output.is_some_and(|o| o == "-") {
             writeln!(io::stderr(), "{s}")
         } else {
             writeln!(io::stdout(), "{s}")
@@ -171,7 +171,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             }
             let verb = if dry { "checking" } else { "patching" };
             message(match output {
-                Some(o) => format!("{verb} file {o} (read from {name})"),
+                Some(o) => format!("{verb} file {} (read from {name})", Path::new(o).display()),
                 None => format!("{verb} file {name}"),
             })?;
         }
@@ -263,9 +263,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             }
             if failed {
                 status = 1;
-                let path = value("reject-file")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from(format!("{name}.rej")));
+                let path = raw("reject-file").map(PathBuf::from).unwrap_or_else(|| {
+                    let mut path = target.clone().into_os_string();
+                    path.push(".rej");
+                    path.into()
+                });
                 let mut text = format!(
                     "{} out of {total} hunk{} {}",
                     result.rejected.len(),
@@ -306,8 +308,10 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                         || !has("no-backup-if-mismatch")
                             && std::env::var_os("POSIXLY_CORRECT").is_none()))
         {
-            let backup = if let Some(prefix) = value("prefix") {
-                Some(PathBuf::from(format!("{prefix}{name}")))
+            let backup = if let Some(prefix) = raw("prefix") {
+                let mut path = prefix.to_owned();
+                path.push(&target);
+                Some(path.into())
             } else {
                 let method = value("version-control");
                 let suffix = std::env::var("SIMPLE_BACKUP_SUFFIX").ok();
@@ -339,12 +343,16 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     }
     if !dry {
         match output {
-            Some("-") => bu_io::stdout(|out| out.write_all(&combined))?,
+            Some(path) if path == "-" => bu_io::stdout(|out| out.write_all(&combined))?,
             Some(path) => write_output(Path::new(path), &combined)?,
             None => {}
         }
         for (path, content) in pending_rejects {
-            write_output(&path, &content)?;
+            if has("reject-file") {
+                write_output(&path, &content)?;
+            } else {
+                publish(&path, &content, None)?;
+            }
         }
     }
     Ok(status)
