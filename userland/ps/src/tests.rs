@@ -28,8 +28,13 @@ fn snapshot() {
         .unwrap();
         fs::write(dir.join("cmdline"), b"program\0\x1b\n\xff\0").unwrap();
     }
-    for (tid, name, ticks) in [(3, "leaf", 100), (9, "worker", 200)] {
-        let dir = proc.process(3).join(format!("task/{tid}"));
+    // Breenix allocates thread IDs independently of process IDs.
+    for (pid, tid, name, ticks) in [
+        (2, 7, "launcher_main", 200),
+        (3, 3, "launcher_main", 100),
+        (3, 9, "worker", 200),
+    ] {
+        let dir = proc.process(pid).join(format!("task/{tid}"));
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("stat"),
@@ -121,5 +126,6 @@ fn snapshot() {
         run(&["-Lp3", "-o", "pid=,lwp=,times=,comm="]),
         b"      3       3       1 leaf\n      3       9       2 worker\n"
     );
+    assert_eq!(run(&["-Lp2", "-o", "comm="]), b"parent\n");
     fs::remove_dir_all(root).unwrap();
 }

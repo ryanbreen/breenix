@@ -134,7 +134,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             vec![pid]
         };
         let mut leader = Some(stat);
-        for tid in tids {
+        for (index, tid) in tids.into_iter().enumerate() {
             let mut stat = if opt.threads {
                 match proc.task_stat(pid, tid) {
                     Ok(v) => v,
@@ -153,6 +153,12 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             } else {
                 leader.take().unwrap()
             };
+            // Breenix allocates TIDs monotonically and bu-proc sorts them.
+            // The leader's scheduler name can predate exec. Use the process
+            // command for it, keeping the task's own accounting and LWP.
+            if opt.threads && index == 0 {
+                stat.comm.clone_from(&process_name);
+            }
             // Selection and PID refer to the thread group, even on a task row.
             stat.pid = pid;
             let f = |n| stat.field(n).unwrap_or_default() as i64;
