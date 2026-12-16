@@ -192,6 +192,11 @@
       ],
       "source": "manual",
       "fixture": "quit-eof"
+    },
+    {
+      "id": "illegal-list",
+      "argv": [],
+      "source": "manual"
     }
   ],
   "provenance": "GNU via bcapture. Corpus uses Python Random(4173), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."

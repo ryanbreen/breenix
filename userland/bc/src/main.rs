@@ -481,6 +481,7 @@ BC_STRING_MAX   = 2147483647\n"
             let _ = writeln!(err, " {row}: {msg}");
         };
         let mut lexer = parser::Lexer::default();
+        let mut illegal_list = false;
         let mut line = Vec::new();
         let mut number = 0;
         loop {
@@ -491,12 +492,16 @@ BC_STRING_MAX   = 2147483647\n"
             number += 1;
             let complete = lexer.line(&line, self.strict);
             for b in lexer.illegal.drain(..) {
+                illegal_list = true;
                 report(number, &format!("illegal character: \\{b:03o}"));
             }
             if !complete {
                 continue;
             }
             let tokens = std::mem::take(&mut lexer.tokens);
+            if std::mem::take(&mut illegal_list) {
+                continue;
+            }
             if tokens.iter().any(|s| s == "quit") {
                 return Ok(true);
             }
