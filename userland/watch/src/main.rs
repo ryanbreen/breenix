@@ -55,24 +55,56 @@ fn title(command: &OsStr, interval: Duration, cols: usize) -> Vec<u8> {
     let stamp = bu_time::Timestamp::new(now.as_secs() as i64, 0)
         .and_then(|time| zone.format(time, "%a %b %e %T %Y"))
         .unwrap_or_default();
+    let host = bu_sys::system_fields()
+        .ok()
+        .map(|fields| {
+            fields[1]
+                .to_string_lossy()
+                .chars()
+                .filter(|c| c.is_ascii_graphic())
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let right = if !host.is_empty() && host.len() + 2 + stamp.len() <= cols {
+        format!("{host}: {stamp}")
+    } else {
+        stamp
+    };
+    if right.len() >= cols {
+        return right.as_bytes()[..cols].to_vec();
+    }
+    let available = cols.saturating_sub(right.len() + 2);
     let mut text = format!("Every {:.1}s: ", interval.as_secs_f64()).into_bytes();
     text.extend_from_slice(command.as_bytes());
+    let truncated = bu_locale::units(&text)
+        .filter(|(c, _)| !c.is_control())
+        .map(|(c, _)| bu_locale::wcwidth(c).max(0) as usize)
+        .sum::<usize>()
+        > available;
+    let limit = if truncated {
+        available.saturating_sub(3)
+    } else {
+        available
+    };
     let mut width = 0;
     let mut line = Vec::new();
     for (c, bytes) in bu_locale::units(&text) {
         if c.is_control() {
             continue;
         }
-        width += bu_locale::wcwidth(c).max(0) as usize;
-        if width > cols {
+        let n = bu_locale::wcwidth(c).max(0) as usize;
+        if width + n > limit {
             break;
         }
+        width += n;
         line.extend_from_slice(bytes);
     }
-    if width + stamp.len() < cols {
-        line.extend(std::iter::repeat_n(b' ', cols - width - stamp.len()));
-        line.extend_from_slice(stamp.as_bytes());
+    if truncated && available >= 3 {
+        line.extend_from_slice(b"...");
+        width += 3;
     }
+    line.extend(std::iter::repeat_n(b' ', cols - width - right.len()));
+    line.extend_from_slice(right.as_bytes());
     line
 }
 
