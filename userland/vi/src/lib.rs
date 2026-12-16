@@ -8,7 +8,8 @@ mod tests;
 use bu_diag::Diagnostics;
 use bu_lines::{Editor, Options};
 use bu_opt::{Arg, Spec};
-use bu_screen::{Decoder, Input, InputMode, Screen, Terminal};
+use bu_screen::{Decoder, Input, InputMode, Key, Screen, Terminal};
+use bu_sys::signals::{SIGINT, SIGQUIT};
 use edit::Visual;
 use std::{
     env,
@@ -173,6 +174,16 @@ fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
         screen.draw_at(rows, cols, &lines, row, col)?;
         match decoder.read(&mut tty, Duration::MAX)? {
             Input::Key(key) => vi.key(key),
+            Input::Signal(SIGINT | SIGQUIT) => {
+                // POSIX ex Asynchronous Events. Finish text input like Escape,
+                // otherwise alert and abandon the partially entered command.
+                tty.raw()?;
+                decoder = Decoder::default();
+                if !vi.inserting {
+                    screen.bell();
+                }
+                vi.key(Key::Escape);
+            }
             Input::Signal(sig) => return Ok(Some(sig)),
             Input::Resize => screen.invalidate(),
             Input::Suspend => screen.suspend(&tty, true)?,

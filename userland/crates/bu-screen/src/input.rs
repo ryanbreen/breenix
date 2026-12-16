@@ -187,7 +187,8 @@ impl Terminal {
             .as_ref()
             .map_or(Fd::STDIN, |f| Fd::from_raw(f.as_raw_fd() as u64))
     }
-    fn raw(&self) -> io::Result<()> {
+    /// Reapply the selected input settings after a signal restored the tty.
+    pub fn raw(&self) -> io::Result<()> {
         let mut attrs = self.saved;
         // termios(3), TCGETS bits as in stty/src/modes.rs. The two
         // noncanonical profiles follow the watch and top key captures.
