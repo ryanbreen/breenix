@@ -147,12 +147,50 @@ impl Parser<'_> {
             _ => c,
         })
     }
-    fn field(&mut self, delimiter: char, regex: bool, replacement: bool) -> Result<String> {
-        let mut value = String::new();
-        let mut bracket = false;
+    // A leading ] is a member. The ] in [:class:], [.x.] or [=x=]
+    // closes only the inner item. Delimiters here are ordinary members.
+    fn bracket(&mut self, value: &mut String) -> Result<()> {
+        value.push('[');
+        if self.eat('^') {
+            value.push('^');
+        }
+        if self.eat(']') {
+            value.push(']');
+        }
         while let Some(c) = self.peek() {
             self.pos += 1;
-            if c == delimiter && !bracket {
+            if c == '\\'
+                && matches!(
+                    self.peek(),
+                    Some('n' | 'r' | 't' | 'a' | 'f' | 'v' | 'x' | 'o' | 'd')
+                )
+            {
+                value.push(self.escape(true, false)?);
+                continue;
+            }
+            value.push(c);
+            if c == ']' {
+                return Ok(());
+            }
+            if c == '[' {
+                if let Some(kind @ (':' | '.' | '=')) = self.peek() {
+                    let start = self.pos + 1;
+                    let len = self.src[start..]
+                        .windows(2)
+                        .position(|pair| pair == [kind, ']'])
+                        .ok_or("unterminated expression")?;
+                    value.extend(&self.src[self.pos..start + len + 2]);
+                    self.pos = start + len + 2;
+                }
+            }
+        }
+        Err("unterminated expression".into())
+    }
+    fn field(&mut self, delimiter: char, regex: bool, replacement: bool) -> Result<String> {
+        let mut value = String::new();
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if c == delimiter {
                 return Ok(value);
             }
             if c == '\n' {
@@ -172,13 +210,9 @@ impl Parser<'_> {
                         value.push(self.take()?)
                     }
                 }
+            } else if regex && c == '[' {
+                self.bracket(&mut value)?;
             } else {
-                if regex && c == '[' {
-                    bracket = true
-                }
-                if c == ']' {
-                    bracket = false
-                }
                 value.push(c);
             }
         }
