@@ -105,7 +105,7 @@ pub(super) fn cached(
     let mut best: Option<Range<usize>> = None;
     let mut pos = from;
     loop {
-        let cx = Context::at(text, pos);
+        let cx = Context::at(text, pos, p.word_edges);
         // Bound both the number and total width of cached subsets.
         if *weight >= 65536 || cache.len() >= 2048 {
             cache.clear();

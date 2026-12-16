@@ -58,11 +58,11 @@ pub enum Stmt {
 
 type Parsed<T> = Result<T, String>;
 
-pub fn unescape(s: &[u8]) -> Vec<u8> {
-    escapes(s, false)
+pub fn unescape(s: &[u8], bytes: bool) -> Vec<u8> {
+    escapes(s, false, bytes)
 }
 
-fn escapes(s: &[u8], ere: bool) -> Vec<u8> {
+fn escapes(s: &[u8], ere: bool, bytes: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     let mut chars = s.iter().copied().peekable();
     while let Some(c) = chars.next() {
@@ -98,7 +98,11 @@ fn escapes(s: &[u8], ere: bool) -> Vec<u8> {
                 }
                 if let Some(v) = code {
                     if next == b'u' {
-                        let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                        if bytes {
+                            out.push(u8::try_from(v).unwrap_or(b'?'));
+                            continue;
+                        }
+                        let c = char::from_u32(v).unwrap_or('?');
                         out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
                         continue;
                     }
@@ -121,9 +125,9 @@ fn escapes(s: &[u8], ere: bool) -> Vec<u8> {
 
 // bu-regex uses POSIX bracket syntax. Quote escaped members as
 // single collating elements so even ']' and '-' retain literal meaning.
-pub(super) fn regex_pattern(s: &[u8]) -> Vec<u8> {
+pub(super) fn regex_pattern(s: &[u8], bytes: bool) -> Vec<u8> {
     // Both computed patterns and slash literals get one ERE escape pass.
-    let s = escapes(s, true);
+    let s = escapes(s, true, bytes);
     let mut out = ByteString::default();
     let mut chars = s.units().peekable();
     let mut class = false;
@@ -211,6 +215,7 @@ struct Parser<'a> {
     source_len: usize,
     traditional: bool,
     posix: bool,
+    bytes: bool,
     rest: &'a str,
     tok: &'a str,
     space: bool,
@@ -294,7 +299,7 @@ impl<'a> Parser<'a> {
                 return Ok(if ere {
                     raw(&body[..i])
                 } else {
-                    unescape(&raw(&body[..i]))
+                    unescape(&raw(&body[..i]), self.bytes)
                 });
             }
         }
@@ -843,21 +848,28 @@ fn redirect(s: &str) -> bool {
 }
 
 pub fn parse(source: &str) -> Parsed<Program> {
-    parse_mode(source, &[], false, false)
+    parse_mode(source, &[], false, false, false)
 }
 
 pub fn compile(cfg: &super::cli::Config) -> Parsed<Program> {
     let mut starts = vec![0];
     starts.extend(cfg.source.match_indices('\n').map(|(i, _)| i + 1));
-    parse_mode(&cfg.source, &starts, cfg.traditional, cfg.posix)
+    parse_mode(&cfg.source, &starts, cfg.traditional, cfg.posix, cfg.bytes)
 }
 
-fn parse_mode(source: &str, lines_at: &[usize], traditional: bool, posix: bool) -> Parsed<Program> {
+fn parse_mode(
+    source: &str,
+    lines_at: &[usize],
+    traditional: bool,
+    posix: bool,
+    bytes: bool,
+) -> Parsed<Program> {
     let mut p = Parser {
         lines_at,
         source_len: source.len(),
         traditional,
         posix,
+        bytes,
         rest: "",
         tok: "",
         depth: 0,

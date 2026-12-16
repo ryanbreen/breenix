@@ -95,7 +95,7 @@ pub(super) fn search(
                     | Inst::Mark(_)
                     | Inst::Backref(_) => current.push(src),
                     Inst::Assert(a) => {
-                        if Context::at(text, pos).holds(a, p.newline, edges) {
+                        if Context::at(text, pos, p.word_edges).holds(a, p.newline, edges) {
                             current.push(src);
                         }
                     }

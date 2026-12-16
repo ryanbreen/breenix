@@ -190,7 +190,7 @@ impl Evaluator<'_> {
                     } else {
                         let (a, b) = (self.as_string(&l)?, self.as_string(&r)?);
                         if !self.cfg.traditional && self.get("IGNORECASE").truth() {
-                            case(&a, false, self.cfg.bytes).cmp(&case(&b, false, self.cfg.bytes))
+                            folded(&a, self.cfg.bytes).cmp(folded(&b, self.cfg.bytes))
                         } else {
                             a.cmp(&b)
                         }

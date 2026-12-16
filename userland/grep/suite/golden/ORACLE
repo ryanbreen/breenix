@@ -54,3 +54,7 @@ bad-devices	Homebrew ggrep	ggrep (GNU grep) 3.12
 bad-binary	Homebrew ggrep	ggrep (GNU grep) 3.12
 multi-perl	Homebrew ggrep	ggrep (GNU grep) 3.12
 bad-context	Homebrew ggrep	ggrep (GNU grep) 3.12
+word-edges	Homebrew ggrep	ggrep (GNU grep) 3.12
+word-flag	Homebrew ggrep	ggrep (GNU grep) 3.12
+word-b	Homebrew ggrep	ggrep (GNU grep) 3.12
+word-flag-ere	Homebrew ggrep	ggrep (GNU grep) 3.12

@@ -1,0 +1,31 @@
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
+
+#[test]
+fn latin1_ignorecase_preserves_byte_offsets() {
+    for flags in [vec![], vec!["-b"]] {
+        let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
+            .args(flags)
+            .arg(r#"BEGIN{IGNORECASE=1; print ("\351"=="\311"), index("a\351","\311"), match("a\351",/\311/), RLENGTH}"#)
+            .output().unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        assert_eq!(result.stdout, b"1 2 2 1\n");
+    }
+}
+
+#[test]
+fn malformed_names_are_written_verbatim() {
+    for (flag, name) in [("-v", b"\xff=1".as_slice()), ("-l", b"\xff".as_slice())] {
+        let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
+            .arg(flag)
+            .arg(OsStr::from_bytes(name))
+            .arg("BEGIN{}")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(
+            result.stderr.windows(3).any(|s| s == b"\x60\xff'"),
+            "{:?}",
+            result.stderr
+        );
+    }
+}

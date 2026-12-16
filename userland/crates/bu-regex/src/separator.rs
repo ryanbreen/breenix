@@ -94,6 +94,8 @@ impl Separator {
         let cx = Context {
             start: self.prev.is_none(),
             after_lf: self.prev == Some('\n'),
+            policy: self.prog.word_edges,
+            after_invalid: false,
             after_word: self.prev.is_some_and(word),
             next: ch.map(bu_bytes::Unit::Scalar),
         };

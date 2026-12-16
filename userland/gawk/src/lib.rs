@@ -59,6 +59,15 @@ fn case(s: &[u8], upper: bool, bytes: bool) -> Vec<u8> {
     out.0
 }
 
+// Keep folded bytes distinct from scalars. Re-decoding the result could
+// join neighboring bytes and change the character position returned by index.
+fn folded(s: &[u8], bytes: bool) -> impl Iterator<Item = (char, bool)> + '_ {
+    units(s, bytes).map(|u| match u {
+        Unit::Scalar(c) => (bu_regex::fold(c), false),
+        Unit::Invalid(b) => (bu_regex::fold(char::from(b)), true),
+    })
+}
+
 fn units(s: &[u8], bytes: bool) -> impl Iterator<Item = Unit> + '_ {
     let (raw, text) = s.split_at(if bytes { s.len() } else { 0 });
     raw.iter().copied().map(Unit::Invalid).chain(text.units())
@@ -364,10 +373,16 @@ impl Vm {
     }
     fn regex(&self, s: &[u8]) -> Res<bu_regex::Regex> {
         let options = bu_regex::Options {
+            word_edges: if self.cfg.bytes {
+                bu_regex::WordEdges::GawkBytes
+            } else {
+                bu_regex::WordEdges::Gawk
+            },
+            latin1_icase: true,
             icase: self.get("IGNORECASE").truth() && !self.cfg.traditional,
             ..Default::default()
         };
-        let mut pattern = parser::regex_pattern(s);
+        let mut pattern = parser::regex_pattern(s, self.cfg.bytes);
         if self.cfg.bytes {
             pattern = syntax(&pattern).into_bytes();
         }
@@ -594,7 +609,8 @@ pub fn run() -> ExitCode {
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            use std::io::Write;
+            let _ = std::io::stderr().write_all(&e);
             return 2.into();
         }
     };

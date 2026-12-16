@@ -1,4 +1,5 @@
 use crate::options::Options;
+use bu_bytes::ByteSlice;
 use std::ops::Range;
 
 enum Pattern {
@@ -41,6 +42,13 @@ impl Pattern {
         };
         if let Some(s) = text {
             return find(s, from, (true, true));
+        }
+        if let Self::Posix(re) = self {
+            let mut from = from;
+            while !bytes.is_boundary(from) {
+                from += 1;
+            }
+            return re.find_at_bytes(bytes, from).map_err(diagnostic);
         }
         let mut base = 0;
         // Keep the original chunk start for anchors and lookbehind.
@@ -127,6 +135,7 @@ impl Search {
                 p,
                 bu_regex::Options {
                     extended: o.mode == 'E',
+                    word_edges: bu_regex::WordEdges::Grep,
                     icase: o.fold,
                     ..Default::default()
                 },

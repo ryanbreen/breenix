@@ -508,6 +508,43 @@
         "x"
       ],
       "source": "manual"
+    },
+    {
+      "id": "word-edges",
+      "argv": [
+        "-aoE",
+        "\\<(caf|ERROR|ller)\\>"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "word-flag",
+      "argv": [
+        "-aow",
+        "-e",
+        "caf",
+        "-e",
+        "ERROR",
+        "-e",
+        "ller"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "word-b",
+      "argv": [
+        "-aoE",
+        "\\bcaf\\b|\\Bller"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "word-flag-ere",
+      "argv": [
+        "-aowE",
+        "ca[f]|ERRO[R]|lle[r]"
+      ],
+      "source": "gnu"
     }
   ]
 }

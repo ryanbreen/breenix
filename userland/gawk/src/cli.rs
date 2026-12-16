@@ -150,12 +150,12 @@ fn help(name: &str) -> String {
     s
 }
 
-fn output(s: impl AsRef<[u8]>) -> Result<Option<Config>, String> {
+fn output(s: impl AsRef<[u8]>) -> Result<Option<Config>, Vec<u8>> {
     bu_io::stdout(|out| out.write_all(s.as_ref())).map_err(|e| bu_diag::file_error(&e))?;
     Ok(None)
 }
 
-pub fn assignment(word: &[u8]) -> Option<(String, Vec<u8>)> {
+pub fn assignment(word: &[u8], bytes: bool) -> Option<(String, Vec<u8>)> {
     let sep = word.iter().position(|&b| b == b'=')?;
     let name = std::str::from_utf8(&word[..sep]).ok()?;
     let value = &word[sep + 1..];
@@ -167,7 +167,7 @@ pub fn assignment(word: &[u8]) -> Option<(String, Vec<u8>)> {
     {
         return None;
     }
-    Some((name.into(), unescape(value)))
+    Some((name.into(), unescape(value, bytes)))
 }
 
 #[derive(Default)]
@@ -196,14 +196,17 @@ fn locate(name: &OsStr) -> PathBuf {
     Path::new("/usr/share/awk").join(name)
 }
 
-fn load_error(module: &str) -> String {
-    format!(
-        "fatal: cannot open shared library \x60{module}' for reading: No such file or directory"
-    )
+fn load_error(module: &[u8]) -> Vec<u8> {
+    [
+        b"fatal: cannot open shared library \x60".as_slice(),
+        module,
+        b"' for reading: No such file or directory",
+    ]
+    .concat()
 }
 
 impl Sources {
-    fn file(&mut self, name: &OsStr, once: bool, depth: usize) -> Result<(), String> {
+    fn file(&mut self, name: &OsStr, once: bool, depth: usize) -> Result<(), Vec<u8>> {
         let stdin = name == "-" || name == "/dev/stdin";
         let path = if stdin {
             PathBuf::from("-")
@@ -233,7 +236,7 @@ impl Sources {
         self.append(&syntax(&src), depth)
     }
 
-    fn append(&mut self, src: &str, depth: usize) -> Result<(), String> {
+    fn append(&mut self, src: &str, depth: usize) -> Result<(), Vec<u8>> {
         for line in src.lines() {
             let mut rest = line;
             loop {
@@ -250,10 +253,10 @@ impl Sources {
                     .strip_prefix('"')
                     .and_then(|s| s.split_once('"'))
                 else {
-                    return Err(format!("syntax error in @{prefix}"));
+                    return Err(format!("syntax error in @{prefix}").into_bytes());
                 };
                 if prefix == "load" {
-                    return Err(load_error(file));
+                    return Err(load_error(&raw(file)));
                 }
                 self.file(OsStr::from_bytes(&raw(file)), true, depth + 1)?;
                 rest = tail.trim_ascii_start().trim_start_matches(';');
@@ -285,15 +288,15 @@ fn takes_next(word: &str) -> bool {
     false
 }
 
-pub fn parse() -> Result<Option<Config>, String> {
+pub fn parse() -> Result<Option<Config>, Vec<u8>> {
     let mut argv = env::args_os();
     let path = argv.next().unwrap_or_default();
     let name = Path::new(&path).file_name().unwrap_or(OsStr::new("gawk"));
     parse_options(name, &argv.collect::<Vec<_>>())
-        .map_err(|e| format!("{}: {e}", name.as_bytes().diagnostic()))
+        .map_err(|e| [name.as_bytes(), b": ", &e, b"\n"].concat())
 }
 
-fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config>, String> {
+fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config>, Vec<u8>> {
     let display = program.as_bytes().diagnostic().to_string();
     let name = display.as_str();
     let specs: Vec<_> = OPTIONS
@@ -354,7 +357,9 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
             {
                 break
             }
-            Err(e) => return Err(format!("{e}\nTry '{name} --help' for more information.")),
+            Err(e) => {
+                return Err(format!("{e}\nTry '{name} --help' for more information.").into_bytes())
+            }
         };
         args = &args[count..];
         for opt in options {
@@ -372,16 +377,23 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
                 "copyright" => {
                     return output("Breenix userland, PolyForm Noncommercial License 1.0.0\n")
                 }
-                "assign" => config.vars.push(
-                    assignment(bytes)
-                        .ok_or_else(|| format!("fatal: \x60{s}' is not a legal variable name"))?,
-                ),
+                "assign" => config
+                    .vars
+                    .push(assignment(bytes, config.bytes).ok_or_else(|| {
+                        let var = bytes.split(|&b| b == b'=').next().unwrap_or_default();
+                        [
+                            b"fatal: \x60".as_slice(),
+                            var,
+                            b"' is not a legal variable name",
+                        ]
+                        .concat()
+                    })?),
                 "field-separator" => config.vars.push((
                     "FS".into(),
                     if config.traditional && !config.posix && s == "t" {
                         "\t".into()
                     } else {
-                        unescape(bytes)
+                        unescape(bytes, config.bytes)
                     },
                 )),
                 "file" | "exec" | "include" => {
@@ -401,12 +413,12 @@ fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config
                 "non-decimal-data" => config.non_decimal = true,
                 "csv" => config.csv = true,
                 "characters-as-bytes" => config.bytes = true,
-                "load" => return Err(load_error(&s)),
+                "load" => return Err(load_error(bytes)),
                 "debug" | "profile" | "trace" => {
-                    return Err(format!(
-                        "fatal: --{} is not supported in this build",
-                        opt.name
-                    ))
+                    return Err(
+                        format!("fatal: --{} is not supported in this build", opt.name)
+                            .into_bytes(),
+                    )
                 }
                 "dump-variables" => {
                     config.dump = Some(if value.is_empty() {
@@ -500,7 +512,7 @@ pub(super) fn dump(
         text.push_str(&format!("{name}: {desc}\n"));
     }
     if path == "-" {
-        output(&text)?;
+        bu_io::stdout(|out| out.write_all(text.as_bytes())).map_err(|e| bu_diag::file_error(&e))?;
     } else {
         fs::write(path, text).map_err(|e| {
             format!(
