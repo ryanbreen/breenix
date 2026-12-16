@@ -279,6 +279,40 @@ impl Job<'_> {
             }
             return r;
         }
+        if !root {
+            use std::os::unix::fs::FileTypeExt;
+            let kind = |m: Option<&fs::Metadata>| {
+                let Some(t) = m.map(fs::Metadata::file_type) else {
+                    return "absent";
+                };
+                if t.is_fifo() {
+                    "a fifo"
+                } else if t.is_socket() {
+                    "a socket"
+                } else if t.is_char_device() {
+                    "a character special file"
+                } else if t.is_block_device() {
+                    "a block special file"
+                } else {
+                    "a regular file"
+                }
+            };
+            if [&ma, &mb]
+                .into_iter()
+                .flatten()
+                .any(|m| !m.is_file() && !m.is_symlink())
+            {
+                emit(
+                    out,
+                    format!(
+                        "File {a} is {} while file {b} is {}\n",
+                        kind(ma.as_ref()),
+                        kind(mb.as_ref())
+                    ),
+                )?;
+                return Ok(1);
+            }
+        }
         let read = |name: &str, m: Option<&fs::Metadata>, left: bool| -> Result<Vec<u8>> {
             if m.is_some_and(|m| m.is_symlink()) {
                 return fs::read_link(name)
