@@ -1,0 +1,108 @@
+{
+  "format": 1,
+  "program": "expr",
+  "binary": "expr",
+  "cases": [
+    {
+      "id": "big",
+      "argv": [
+        "9999999999999999999999999999",
+        "*",
+        "123456789",
+        "+",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "capture",
+      "argv": [
+        "match",
+        "abc42",
+        "[a-z]*\\([0-9]*\\)"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "anchor",
+      "argv": [
+        "abc",
+        ":",
+        "b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "strings",
+      "argv": [
+        "length",
+        "substr",
+        "alphabet",
+        "2",
+        "index",
+        "cat",
+        "t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "1",
+        "|",
+        "1",
+        "/",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "error",
+      "argv": [
+        "3",
+        "/",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "syntax",
+      "argv": [
+        "1",
+        "+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "strings-or",
+      "argv": [
+        "00",
+        "|",
+        "xyz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "group",
+      "argv": [
+        "(",
+        "7",
+        "+",
+        "3",
+        ")",
+        "%",
+        "4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "1",
+        "+",
+        "two"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
