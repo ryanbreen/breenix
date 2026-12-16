@@ -87,6 +87,13 @@ class Image(unittest.TestCase):
         (self.root / "man5/passwd.5").unlink()
         self.assertIn(b"passwd (5)", self.read("-k", "^passwd$"))
 
+    def test_whatis_preserves_query_spelling(self):
+        (self.root / "whatis").write_bytes(
+            b"passwd\t1\tinspect an account\npasswd\t5\taccount file format\n")
+        self.assertEqual(self.read("-f", "PASSWD"),
+                         b"PASSWD (1)           - inspect an account\n"
+                         b"PASSWD (5)           - account file format\n")
+
     def test_native_bytes(self):
         # The guest's native fixture also covers malformed path components.
         root = os.fsencode(self.root)

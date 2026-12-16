@@ -80,7 +80,7 @@ fn search(roots: &[PathBuf], queries: &[&OsStr], keyword: bool) -> io::Result<u8
             else {
                 return Err(io::Error::other("invalid whatis index"));
             };
-            let mut show = false;
+            let mut display_name = None;
             for (i, query) in queries.iter().enumerate() {
                 let matches = if keyword {
                     patterns[i].is_match_bytes(name).map_err(io::Error::other)?
@@ -88,12 +88,14 @@ fn search(roots: &[PathBuf], queries: &[&OsStr], keyword: bool) -> io::Result<u8
                             .is_match_bytes(summary)
                             .map_err(io::Error::other)?
                 } else {
-                    query.as_bytes() == name
+                    query.as_bytes().eq_ignore_ascii_case(name)
                 };
-                found[i] |= matches;
-                show |= matches;
+                if matches {
+                    found[i] = true;
+                    display_name.get_or_insert(if keyword { name } else { query.as_bytes() });
+                }
             }
-            if show {
+            if let Some(name) = display_name {
                 let label = [name, b" (", section, b")"].concat();
                 out.write_all(&label)?;
                 // bcapture --linux exact and keyword: separator in column 22.
