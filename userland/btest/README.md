@@ -184,3 +184,30 @@ failing diff. The regular golden matches the runner's usage message.
 
 [yes invocation]: https://www.gnu.org/software/coreutils/manual/html_node/yes-invocation.html
 [common options]: https://www.gnu.org/software/coreutils/manual/html_node/Common-options.html
+
+## Process and terminal cases
+
+These reserved case `env` keys configure the supervisor. It removes them
+before exec. Use `"source":"manual"` for dynamic fixture expectations.
+
+* `"BTEST_PROCESS":"alive"` starts two uniquely named children of the
+  supervisor. Each acknowledges readiness through a pipe. The supervisor
+  checks the name, PID and parent in procfs before launching the program.
+  Use `{pid}`, `{name}`, `{peer_pid}`, `{peer}` and `{parent}` in argv,
+  stdout or stderr. For example, `["-s","{name}"]` expects `{pid}` and
+  a newline. Select only these children for signals or priority changes.
+  Set the value to a terminating signal number such as `"9"` to require
+  that signal as the first child's exit cause. The peer must exit normally.
+* `"BTEST_TERMINAL":"1"` connects stdin and stdout to a raw 80-column,
+  24-row PTY with TERM=xterm. Supply a short key sequence in the case input.
+  Match the terminal bytes including escapes. Stderr remains separate.
+* `"BTEST_TIME":"1"` enables `{time}` in expected stdout and stderr.
+  It consumes unsigned decimal digits with an optional fractional part.
+  For a clock use `{time}:{time}:{time}`. Other bytes compare literally.
+* For a dedicated privileged suite set `"BTEST_ROOT":"1"` in each case,
+  review its program and fixtures, then run
+  `BTEST_ALLOW_ROOT=PACKAGE btest run PACKAGE` on the box. This runs
+  the staged supervisor and program as root with a fresh private directory
+  under the btest state directory. Mixed-privilege manifests are rejected.
+  Use the ordinary account for other suites. Clock cases must save and
+  restore the original time even on failure.
