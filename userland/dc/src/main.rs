@@ -48,7 +48,7 @@ struct Machine {
     width: usize,
     limit: usize,
 }
-fn modexp(mut x: N, exponent: N, m: N, scale: usize) -> Result<N> {
+fn modexp(mut x: N, exponent: &N, m: &N, scale: usize) -> Result<N> {
     if exponent.is_negative() {
         return Err("negative exponent".into());
     }
@@ -62,10 +62,10 @@ fn modexp(mut x: N, exponent: N, m: N, scale: usize) -> Result<N> {
     while !e.is_zero() {
         let (q, r) = e.div_rem(&two, 0).map_err(arithmetic)?;
         if !r.is_zero() {
-            y = y.mul(&x, scale).rem(&m, scale).map_err(arithmetic)?
+            y = y.mul(&x, scale).rem(m, scale).map_err(arithmetic)?
         }
         e = q;
-        x = x.mul(&x, scale).rem(&m, scale).map_err(arithmetic)?;
+        x = x.mul(&x, scale).rem(m, scale).map_err(arithmetic)?;
     }
     Ok(y)
 }
@@ -76,14 +76,44 @@ impl Machine {
     fn pop(&mut self) -> Result<Value> {
         self.stack.pop().ok_or_else(|| "stack empty".into())
     }
-    fn number(&mut self) -> Result<N> {
-        match self.pop()? {
+    // Compute from borrowed operands. Commit the stack change only on success.
+    fn calculate(&mut self, op: char, count: usize) -> Result<()> {
+        let start = self.stack.len() - count;
+        let mut operands = self.stack[start..].iter().rev().map(|v| match v {
             Value::Number(n) => Ok(n),
-            s => {
-                self.stack.push(s);
-                Err("non-numeric value".into())
+            Value::Text(_) => Err("non-numeric value"),
+        });
+        let b = operands.next().unwrap()?;
+        let mut quotient = None;
+        let result = if op == 'v' {
+            b.sqrt(self.scale).map_err(arithmetic)?
+        } else {
+            let a = operands.next().unwrap()?;
+            match op {
+                '+' => a.add(b),
+                '-' => a.sub(b),
+                '*' => a.mul(b, self.scale),
+                '^' => a.pow(integer(b)?, self.scale).map_err(arithmetic)?,
+                '|' => modexp(operands.next().unwrap()?.clone(), a, b, self.scale)?,
+                _ => {
+                    let (q, r) = a.div_rem(b, self.scale).map_err(arithmetic)?;
+                    if op == '/' {
+                        q
+                    } else {
+                        if op == '~' {
+                            quotient = Some(q);
+                        }
+                        r
+                    }
+                }
             }
+        };
+        self.stack.truncate(start);
+        if let Some(q) = quotient {
+            self.push(q);
         }
+        self.push(result);
+        Ok(())
     }
     fn top(&self) -> Result<&Value> {
         self.stack.last().ok_or_else(|| "stack empty".into())
@@ -104,8 +134,7 @@ impl Machine {
             .last_mut()
             .unwrap()
     }
-    fn file(&mut self, path: &str) -> Result<bool> {
-        let mut f = bu_io::input(path.as_ref()).map_err(|e| format!("{path}: {e}"))?;
+    fn file(&mut self, path: &str, mut f: impl BufRead) -> Result<bool> {
         let mut line = Vec::new();
         let terminal = path == "-" && bu_sys::isatty_fd(0);
         let prompt = std::env::var("DC_PROMPT").unwrap_or_default();
@@ -160,13 +189,32 @@ impl Machine {
                     eprintln!("dc: stack empty");
                     continue;
                 }
-                if matches!(c, '/' | '%' | '~' | '|')
-                    && matches!(self.top()?,Value::Number(n) if n.is_zero())
-                {
-                    eprintln!("dc: divide by zero");
-                    continue;
-                }
-                let mut reg = || it.next().ok_or_else(|| "missing register".to_string());
+                let name = if "sSlL:;<>=".contains(c) {
+                    let Some(name) = it.next() else {
+                        eprintln!("dc: missing register");
+                        continue;
+                    };
+                    Some(name)
+                } else {
+                    None
+                };
+                let parameter = if "Riko:;Q".contains(c) {
+                    let Value::Number(n) = self.top()? else {
+                        eprintln!("dc: non-numeric value");
+                        continue;
+                    };
+                    let n = match integer(n) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            eprintln!("dc: {e}");
+                            continue;
+                        }
+                    };
+                    self.stack.pop();
+                    Some(n)
+                } else {
+                    None
+                };
                 match c {
                     c if c.is_ascii_whitespace() => continue,
                     '#' => {
@@ -193,7 +241,10 @@ impl Machine {
                         }) {
                             token.push(x)
                         }
-                        self.push(N::from_bc(&token, self.input).map_err(arithmetic)?)
+                        match N::from_bc(&token, self.input) {
+                            Ok(n) => self.push(n),
+                            Err(e) => eprintln!("dc: {}", arithmetic(e)),
+                        }
                     }
                     '[' => {
                         let mut nesting = 1;
@@ -253,11 +304,7 @@ impl Machine {
                     'c' => self.stack.clear(),
                     'd' => self.stack.push(self.top()?.clone()),
                     'r' | 'R' => {
-                        let n = if c == 'R' {
-                            integer(&self.number()?)?
-                        } else {
-                            2
-                        };
+                        let n = if c == 'R' { parameter.unwrap() } else { 2 };
                         let count = (n.unsigned_abs() as usize).min(self.stack.len());
                         if count > 1 {
                             let start = self.stack.len() - count;
@@ -268,40 +315,18 @@ impl Machine {
                             }
                         }
                     }
-                    '+' | '-' | '*' | '/' | '%' | '~' | '^' | '|' => {
-                        let b = self.number()?;
-                        let a = self.number()?;
-                        let v = match c {
-                            '+' => a.add(&b),
-                            '-' => a.sub(&b),
-                            '*' => a.mul(&b, self.scale),
-                            '^' => a.pow(integer(&b)?, self.scale).map_err(arithmetic)?,
-                            '|' => modexp(self.number()?, a, b, self.scale)?,
-                            _ => {
-                                let (q, r) = a.div_rem(&b, self.scale).map_err(arithmetic)?;
-                                if c == '/' {
-                                    q
-                                } else {
-                                    if c == '~' {
-                                        self.push(q)
-                                    }
-                                    r
-                                }
-                            }
-                        };
-                        self.push(v)
-                    }
-                    'v' => {
-                        let x = self.number()?;
-                        self.push(x.sqrt(self.scale).map_err(arithmetic)?)
+                    '+' | '-' | '*' | '/' | '%' | '~' | '^' | '|' | 'v' => {
+                        if let Err(e) = self.calculate(c, needed) {
+                            eprintln!("dc: {e}");
+                        }
                     }
                     'i' | 'o' | 'k' => {
-                        let n = integer(&self.number()?)?;
+                        let n = parameter.unwrap();
                         match c {
                             'i' if (2..=16).contains(&n) => self.input = n as u32,
                             'o' if (2..=i32::MAX.into()).contains(&n) => self.output = n as u32,
                             'k' if (0..=i32::MAX.into()).contains(&n) => self.scale = n as usize,
-                            _ => return Err("parameter out of range".into()),
+                            _ => eprintln!("dc: parameter out of range"),
                         }
                     }
                     'I' => self.push(num(self.input)),
@@ -332,7 +357,7 @@ impl Machine {
                         self.push(num(n))
                     }
                     's' | 'S' => {
-                        let name = reg()?;
+                        let name = name.unwrap();
                         let value = self.pop()?;
                         if c == 's' {
                             self.reg(name).value = value
@@ -344,15 +369,14 @@ impl Machine {
                         }
                     }
                     'l' | 'L' => {
-                        let name = reg()?;
+                        let name = name.unwrap();
                         let v = if c == 'l' {
                             self.reg(name).value.clone()
                         } else {
-                            let r = self
-                                .regs
-                                .get_mut(&name)
-                                .and_then(Vec::pop)
-                                .ok_or("register empty")?;
+                            let Some(r) = self.regs.get_mut(&name).and_then(Vec::pop) else {
+                                eprintln!("dc: register empty");
+                                continue;
+                            };
                             if self.regs[&name].is_empty() {
                                 self.regs.remove(&name);
                             }
@@ -361,10 +385,11 @@ impl Machine {
                         self.stack.push(v)
                     }
                     ':' | ';' => {
-                        let name = reg()?;
-                        let index = integer(&self.number()?)?;
+                        let name = name.unwrap();
+                        let index = parameter.unwrap();
                         if index < 0 {
-                            return Err("negative array index".into());
+                            eprintln!("dc: negative array index");
+                            continue;
                         }
                         if c == ':' {
                             let v = self.pop()?;
@@ -384,15 +409,18 @@ impl Machine {
                         v => self.stack.push(v),
                     },
                     '<' | '>' | '=' => {
-                        let name = reg()?;
-                        let x = self.number()?;
-                        let y = self.number()?;
-                        if (match c {
+                        let name = name.unwrap();
+                        let [.., Value::Number(y), Value::Number(x)] = &self.stack[..] else {
+                            eprintln!("dc: non-numeric value");
+                            continue;
+                        };
+                        let matched = match c {
                             '<' => x < y,
                             '>' => x > y,
                             _ => x == y,
-                        }) != invert
-                        {
+                        };
+                        self.stack.truncate(self.stack.len() - 2);
+                        if matched != invert {
                             if let Value::Text(s) = &self.reg(name).value {
                                 call = Some(s.clone())
                             }
@@ -413,11 +441,7 @@ impl Machine {
                         call = Some(line.into())
                     }
                     'q' | 'Q' => {
-                        let n = if c == 'q' {
-                            2
-                        } else {
-                            integer(&self.number()?)?
-                        };
+                        let n = if c == 'q' { 2 } else { parameter.unwrap() };
                         if n > 0 {
                             if n as usize > frames.len() {
                                 return Ok(true);
@@ -478,7 +502,13 @@ fn run() -> Result<ExitCode> {
                 let quit = if o.name == "expression" {
                     m.execute(o.value.unwrap_or_default().as_bytes(), false)?
                 } else {
-                    m.file(&v)?
+                    match bu_io::input(o.value.unwrap_or_default()) {
+                        Ok(file) => m.file(&v, file)?,
+                        Err(e) => {
+                            eprintln!("dc: {v}: {e}");
+                            continue;
+                        }
+                    }
                 };
                 if quit {
                     return Ok(ExitCode::SUCCESS);
@@ -487,10 +517,12 @@ fn run() -> Result<ExitCode> {
         }
     }
     if !used && opts.operands.is_empty() {
-        m.file("-")?;
+        m.file("-", io::stdin().lock())?;
     }
     for path in opts.operands {
-        if m.file(&path.to_string_lossy())? {
+        let label = path.to_string_lossy();
+        let input = bu_io::input(path).map_err(|e| format!("{label}: {e}"))?;
+        if m.file(&label, input)? {
             break;
         }
     }
