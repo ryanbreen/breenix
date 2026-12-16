@@ -130,7 +130,7 @@ pub(crate) struct PreparedExecImage {
     exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
     cmdline: alloc::sync::Arc<Vec<u8>>,
     /// Where the argument strings lie on the new stack (`argv_area`).
-    cmdline_area: (u64, u64),
+    cmdline_area: (u64, u64, u64),
     user_stack_size: usize,
     stack_top: VirtAddr,
     stack_bottom: VirtAddr,
@@ -291,6 +291,7 @@ impl ForkCopy {
             mapping.memory_usage.code_size = parent.mapping.memory_usage.code_size;
             mapping.memory_usage.heap_size = parent.mapping.memory_usage.heap_size;
             mapping.memory_usage.stack_size = parent.mapping.memory_usage.stack_size;
+            mapping.segments = parent.mapping.segments.clone();
             mapping.image_size = parent.mapping.image_size;
             mapping.image_data_size = parent.mapping.image_data_size;
             self.child_mapping = Some(mapping);
@@ -1009,6 +1010,7 @@ impl ProcessManager {
 
         // Initialize heap tracking - heap starts at end of loaded segments (page aligned)
         let heap_base = loaded_elf.segments_end;
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -1251,6 +1253,7 @@ impl ProcessManager {
         let process = unpublished.as_mut();
 
         let heap_base = loaded_elf.segments_end;
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -1509,6 +1512,7 @@ impl ProcessManager {
 
         // Initialize heap tracking - heap starts at end of loaded segments (page aligned)
         let heap_base = loaded_elf.segments_end;
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -1762,6 +1766,7 @@ impl ProcessManager {
 
         // Initialize heap tracking
         let heap_base = loaded_elf.segments_end;
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -3343,6 +3348,7 @@ impl ProcessManager {
         mapping.memory_usage.code_size = parent_mapping.memory_usage.code_size;
         mapping.memory_usage.heap_size = parent_mapping.memory_usage.heap_size;
         mapping.memory_usage.stack_size = parent_mapping.memory_usage.stack_size;
+        mapping.segments = parent_mapping.segments.clone();
         mapping.image_size = parent_mapping.image_size;
         mapping.image_data_size = parent_mapping.image_data_size;
         Ok(ForkChildMemory {
@@ -4681,6 +4687,7 @@ impl ProcessManager {
         process.cred.suid = process.cred.euid;
         process.cred.sgid = process.cred.egid;
         process.publish_identity();
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -5176,6 +5183,7 @@ impl ProcessManager {
 
         // Reset heap bounds for the new program
         let heap_base = loaded_elf.segments_end;
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -5636,6 +5644,7 @@ impl ProcessManager {
 
         // Reset heap bounds for the new program
         let heap_base = loaded_elf.segments_end;
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -6001,6 +6010,7 @@ impl ProcessManager {
         process.cred.suid = process.cred.euid;
         process.cred.sgid = process.cred.egid;
         process.publish_identity();
+        space.mapping.segments = Some(loaded_elf.segments.clone());
         space.mapping.image_size = loaded_elf.image_size;
         space.mapping.image_data_size = loaded_elf.data_size;
         space.mapping.heap_start = heap_base;
@@ -6182,12 +6192,16 @@ impl ProcessManager {
     /// Where `setup_argv_on_stack` writes the argument strings, NUL-separated
     /// and contiguous, for a stack whose top is `stack_top`: their start
     /// address and length, which /proc/[pid]/cmdline reads.
-    fn argv_area(stack_top: u64, argv: &[&[u8]], envp: &[&[u8]]) -> (u64, u64) {
+    fn argv_area(stack_top: u64, argv: &[&[u8]], envp: &[&[u8]]) -> (u64, u64, u64) {
         let stored = |s: &&[u8]| if s.last() == Some(&0) { s.len() } else { s.len() + 1 };
         let args: usize = argv.iter().map(stored).sum();
         let total = args + envp.iter().map(stored).sum::<usize>();
         // Below the 16 AT_RANDOM bytes, 8-byte aligned.
-        (((stack_top - 16) - total as u64) & !7, args as u64)
+        (
+            ((stack_top - 16) - total as u64) & !7,
+            args as u64,
+            (total - args) as u64,
+        )
     }
 
     /// Set up argc/argv/envp/auxv on the stack for a new process
@@ -6276,7 +6290,7 @@ impl ProcessManager {
         Self::write_bytes_to_stack(page_table, random_addr, &random_bytes)?;
 
         // The strings go below the random bytes (`argv_area`).
-        let (string_area_start, _) = Self::argv_area(stack_top, argv, envp);
+        let (string_area_start, _, _) = Self::argv_area(stack_top, argv, envp);
 
         // Write argv strings and collect their addresses
         let mut string_addresses: Vec<u64> = Vec::new();

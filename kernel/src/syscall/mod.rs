@@ -59,6 +59,7 @@ pub mod iovec;
 mod iovec_range;
 pub mod metadata;
 pub(crate) mod at_path;
+pub(crate) mod held_open;
 mod open_directory;
 mod multiplex;
 pub mod pipe;

@@ -133,7 +133,16 @@ pub fn sys_mmap(
 
     if !fixed && flags.bits() & 3 == 2 && !crate::memory::file_map::mmap_populates(flags.bits(), false) {
         if let Some(source) = &file {
-            match map_lazy_private(&source.file.open.node, &address_space, addr, length, prot, flags, offset / PAGE_SIZE, source.may_write) {
+            match map_lazy_private(
+                &source.file,
+                &address_space,
+                addr,
+                length,
+                prot,
+                flags,
+                offset / PAGE_SIZE,
+                source.may_write,
+            ) {
                 Ok(Some(start)) => {
                     mark(20);
                     drop(file);
@@ -426,7 +435,7 @@ fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, leng
 /// mapping guard, while the filesystem still excludes changes to the file.
 #[allow(clippy::too_many_arguments)]
 fn map_lazy_private(
-    handle: &Arc<VNode>,
+    file: &crate::ipc::fd::RegularFile,
     address_space: &crate::memory::address_space::AddressSpace,
     addr: u64,
     length: u64,
@@ -438,6 +447,7 @@ fn map_lazy_private(
     use crate::memory::file_map;
     use crate::syscall::errno::{EAGAIN, ENOMEM};
 
+    let handle = &file.open.node;
     let mut placed = None;
     let mut has_future_locks = false;
     let result = handle.filesystem.try_publish_lazy_private(handle, &mut |append_only| {
@@ -477,6 +487,7 @@ fn map_lazy_private(
             return Err(Errno(ENOMEM));
         };
         mark(8);
+        vma.file_name=file.name.clone(); vma.file_offset=pgoff*PAGE_SIZE;
         vma.backing = Some(binding);
         space.push_vma(vma);
         placed = Some(start);
@@ -754,6 +765,8 @@ fn map_file(
                     return Err(abandon(errno));
                 }
                 binding.cover(&vma);
+                vma.file_name = source.file.name.clone();
+                vma.file_offset = pgoff * PAGE_SIZE;
                 vma.backing = Some(binding);
                 process.push_vma(vma);
                 super::memory_advice::record_future(&mut process.tables, start, end);

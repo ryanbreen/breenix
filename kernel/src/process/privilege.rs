@@ -81,7 +81,7 @@ pub fn require(operation: Operation) -> Result<(), u64> {
 /// `environ`, `mem` and ptrace attach) with credentials `target`. Root may.
 /// Otherwise the inspector's real user and group must equal each of the
 /// target's real, effective and saved IDs, and the target must not have
-/// gained an identity at exec: a set-ID program's memory may hold what its
+/// changed effective IDs at or since exec: a set-ID program's memory may hold what its
 /// identity let it read, which its invoker may not.
 pub fn may_inspect(
     inspector: &super::credentials::ProcessCredentials,
@@ -114,6 +114,7 @@ pub fn current_identity() -> Result<super::credentials::ProcessCredentials, u64>
 /// when it does not exist or has exited, EACCES when the caller may not.
 pub fn require_inspect(pid: u64) -> Result<(), u64> {
     use crate::syscall::errno::ENOENT;
+    let own = crate::fs::procfs::current_pid() == Some(pid);
     let inspector = current_identity()?;
     let guard = super::manager();
     let target = guard
@@ -121,7 +122,7 @@ pub fn require_inspect(pid: u64) -> Result<(), u64> {
         .and_then(|manager| manager.get_process(super::ProcessId::new(pid)))
         .filter(|process| !process.is_terminated())
         .ok_or(ENOENT as u64)?;
-    if may_inspect(&inspector, &target.cred) {
+    if own || may_inspect(&inspector, &target.cred) {
         Ok(())
     } else {
         Err(EACCES as u64)

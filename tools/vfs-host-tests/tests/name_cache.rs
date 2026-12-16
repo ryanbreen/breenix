@@ -142,6 +142,50 @@ fn fixture() -> (MutexGuard<'static, ()>, Mount) {
 }
 
 #[test]
+fn fd_links_retain_identity_and_propagate_inspection_failure() {
+    let (_registry, _root) = fixture();
+    let cred = Credentials::kernel();
+    let walk = |name: &[u8], follow| {
+        resolve_from(name, follow, Some(WorkingDir::Virtual("/proc/1/fd".into())), &cred)
+    };
+    assert_eq!(walk(b"3", true).unwrap().held.unwrap().0, 73);
+    assert!(walk(b"3", false).unwrap().held.is_none());
+    assert_eq!(walk(b"4", true).unwrap_err(), 13);
+}
+
+#[test]
+fn fd_directory_walk_uses_held_node() {
+    use crate::fs::procfs::HELD_NODE;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let child = root.file(dir, b"child");
+    *HELD_NODE.lock().unwrap() = Some(root.fs.open(dir).unwrap());
+    let walk = |path: &[u8]| resolve_from(path, true,
+        Some(WorkingDir::Virtual("/proc/1/fd".into())), &Credentials::kernel());
+    let nested = walk(b"5/child");
+    let slash = walk(b"5/");
+    HELD_NODE.lock().unwrap().take();
+    assert_eq!(nested.unwrap().handle().unwrap().ino, child);
+    assert_eq!(slash.unwrap().handle().unwrap().ino, dir);
+}
+
+#[test]
+fn fd_follow_exposes_native_target_and_pin() {
+    use crate::fs::procfs::HELD_NODE;
+    let (_registry, root) = fixture();
+    let ino = root.file(root.root, b"file");
+    *HELD_NODE.lock().unwrap() = Some(root.fs.open(ino).unwrap());
+    let result = resolve_from(b"5", true,
+        Some(WorkingDir::Virtual("/proc/1/fd".into())), &Credentials::kernel());
+    HELD_NODE.lock().unwrap().take();
+    let resolved = result.unwrap();
+    assert!(matches!(resolved.target, Target::Inode { ino: n, .. } if n == ino));
+    assert_eq!(resolved.handle().unwrap().ino, ino);
+    assert_eq!(resolved.terminal_attrs.unwrap().1.ino, ino);
+    assert!(resolved.held.is_some());
+}
+
+#[test]
 fn virtual_dirfd_walks_children_without_native_inodes() {
     use crate::open_directory::{self, DirectoryOpen, O_NOFOLLOW};
     let (_registry, _root) = fixture();

@@ -126,6 +126,7 @@ pub struct Resolved<P = String> {
     /// For a rename, the directory holding the final entry, held so the
     /// entry is looked up again in the directory the walk found.
     entry_dir: Option<Arc<VNode>>,
+    pub(crate) held: Option<crate::fs::procfs::HeldFd>,
 }
 
 impl Resolved {
@@ -566,7 +567,7 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
         && (!matches!(mode, Mode::Lookup { .. }) || matches!(raw.target, Target::Absent { .. }));
     Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, last: raw.last,
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
-        terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir })
+        terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir, held:raw.held })
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -821,7 +822,7 @@ fn walk_in(
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
                             last, trailing_slash, virtual_absent: false, terminal_attrs: None,
-                            pin: None, entry_dir: None }));
+                            pin: None, entry_dir: None, held:None }));
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -838,6 +839,49 @@ fn walk_in(
                 let joined = join(&stack)?;
                 let link = match core::str::from_utf8(&joined) {
                     Ok(path) if !is_final || follow_final => {
+                        // A magic link carries its checked snapshot across the
+                        // walk/open boundary. The display bytes are for readlink only.
+                        if let Some(fd) = crate::fs::procfs::follow_fd(path) {
+                            let held = fd?;
+                            links += 1;
+                            if links > MAX_SYMLINKS {
+                                return Err(ELOOP as u64);
+                            }
+                            if !is_final || trailing_slash {
+                                let (mount, dir) = crate::fs::procfs::held_node(&held)
+                                    .ok_or(ENOTDIR as u64)?;
+                                let start = WorkingDir::Fs { mount: Mount(mount), dir };
+                                stack = frames_with_cache(&start, open_cache)?;
+                                // Reject jumps outside the caller's root before processing '..'.
+                                relative_path(&stack, &root)?;
+                                top_is_dir = true;
+                                last = Last::Dot;
+                                continue;
+                            }
+                            // Stat, access, chdir and exec use this inode. Open also
+                            // needs the descriptor's mount restrictions and open name.
+                            let mut target = Target::Virtual;
+                            let mut pin = None;
+                            if let Some((mount, node)) = crate::fs::procfs::held_node(&held) {
+                                let attrs = node.filesystem.getattr(node.ino)?;
+                                target = Target::Inode {
+                                    mount: Mount(mount), ino: node.ino, file_type: attrs.kind,
+                                };
+                                terminal_attrs = Some((node.mount, attrs));
+                                pin = Some(node);
+                            }
+                            return Ok(Some(Resolved {
+                                path: joined,
+                                target,
+                                last,
+                                trailing_slash,
+                                virtual_absent: false,
+                                terminal_attrs,
+                                pin,
+                                entry_dir: None,
+                                held: Some(held),
+                            }));
+                        }
                         crate::fs::procfs::link_target(path)
                     }
                     _ => None,
@@ -948,6 +992,7 @@ fn walk_in(
                         terminal_attrs: None,
                         pin,
                         entry_dir,
+                        held: None,
                     }));
                 };
                 let ino = inode.ino;
@@ -1064,6 +1109,7 @@ fn walk_in(
         terminal_attrs,
         pin,
         entry_dir,
+        held: None,
     }))
 }
 
@@ -1173,6 +1219,7 @@ fn walk_cached_prefix(
         terminal_attrs,
         pin,
         entry_dir: None,
+        held: None,
     }))
 }
 
@@ -1323,6 +1370,12 @@ impl SharedWorkingDir {
             Some(shared) => core::mem::replace(&mut shared.lock().umask, mask),
             None => DEFAULT_UMASK,
         }
+    }
+
+    pub fn root_dir(&self) -> WorkingDir {
+        self.0
+            .as_ref()
+            .map_or(WorkingDir::Root, |dirs| dirs.lock().root.clone())
     }
 
     pub fn get(&self) -> WorkingDir {
@@ -1497,6 +1550,33 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
     let root = frames(&root)?;
     let stack = frames(dir)?;
     relative_path(&stack, &root)
+}
+
+/// The pathname proc_pid_fd(5) and proc_pid_cwd(5) show for a held directory.
+pub(crate) fn shown_dir(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
+    Ok(shown_path(join(&frames(dir)?)?).0)
+}
+
+/// A physical pathname as the calling process names it from its root
+/// directory, and whether it is below that root. One outside is shown whole,
+/// as a black-box run on Linux after chroot(2) shows.
+pub(crate) fn shown_path(path: Vec<u8>) -> (Vec<u8>, bool) {
+    if !ROOT_CHANGED.load(Ordering::Acquire) {
+        return (path, true);
+    }
+    let root = try_current_dirs().and_then(|(_, root)| join(&frames(&root)?));
+    let Ok(root) = root else { return (path, false) };
+    if root == b"/" {
+        return (path, true);
+    }
+    match path.strip_prefix(root.as_slice()) {
+        Some(b"") => (copy_bytes(b"/").unwrap_or(path), true),
+        Some(rest) if rest.starts_with(b"/") => match copy_bytes(rest) {
+            Ok(rest) => (rest, true),
+            Err(_) => (path, false),
+        },
+        _ => (path, false),
+    }
 }
 
 /// The physical directory stack of a working directory, retaining each ancestor.

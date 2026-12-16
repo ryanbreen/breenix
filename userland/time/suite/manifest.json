@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "time",
+  "binary": "time",
+  "cases": [
+    {
+      "id": "report",
+      "argv": [
+        "-f",
+        "%C %x",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-f",
+        {
+          "hex": "ff2578"
+        },
+        "false"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "append",
+      "argv": [
+        "-ao",
+        "report",
+        "-f",
+        "%x",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "filename",
+      "argv": ["-o", {"hex":"73746174732dff"}, "-f", "%x", "true"],
+      "source": "gnu"
+    },
+    {
+      "id": "usage",
+      "argv": [
+        "-f",
+        "%e %U %S %M %R %F %w %c",
+        "true"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TIME": "1"
+      }
+    }
+  ]
+}

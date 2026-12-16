@@ -30,6 +30,53 @@
       ],
       "source": "manual",
       "fixture": "cpu"
+    },
+    {
+      "id": "hierarchy",
+      "argv": [
+        "--hierarchic=bad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "cache-error",
+      "argv": [
+        "-C=bogus"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "json-parse",
+      "argv": [
+        "-J",
+        "-p=CPU,CORE",
+        "-s",
+        "."
+      ],
+      "source": "manual",
+      "fixture": "cpu"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-J",
+        "-e=cpu,online",
+        "-s",
+        "."
+      ],
+      "source": "manual",
+      "fixture": "cpu"
+    },
+    {
+      "id": "cache",
+      "argv": [
+        "--caches=NAME,ONE-SIZE",
+        "-r",
+        "-s",
+        "."
+      ],
+      "source": "manual",
+      "fixture": "cpu"
     }
   ]
 }

@@ -1,0 +1,9 @@
+top - 10:41:33 up 0 min,  0 users,  load average: 0.16, 0.03, 0.01
+Tasks:   2 total,   1 running,   1 sleeping,   0 stopped,   0 zombie
+%Cpu(s): 25.0 us,  0.0 sy,  0.0 ni, 75.0 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st 
+MiB Mem :   7932.0 total,   7004.7 free,    619.7 used,    459.5 buff/cache     
+MiB Swap:   1024.0 total,   1024.0 free,      0.0 used.   7312.3 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+      9 root      rt   0   12.0g   2.3g   1.0g S   0.0  29.7   0:00.20 big
+      7 root      20   0    7320   4496   2560 R  25.0   0.1   0:00.15 breenix-+

@@ -70,6 +70,7 @@ pub mod fcntl_cmd {
 /// The open node and mount metadata are immutable. The cursor serializes
 /// implicit transfers and seeks independently of descriptor-table access.
 pub struct RegularFile {
+    pub(crate) name: Option<Arc<crate::fs::vfs::held_names::HeldName>>,
     pub open: crate::fs::vfs::file::OpenFile,
     pub inode_num: u64,
     pub mount_id: usize,
@@ -139,6 +140,7 @@ pub enum FdKind {
     /// the frames and kmem reports hold a boot-reserved slot until the last
     /// descriptor on it is closed, `procfs::report`)
     ProcfsFile {
+        source: crate::fs::procfs::ProcEntryType,
         inode: u64,
         mode: u32,
         content: crate::fs::procfs::Content,
@@ -211,7 +213,8 @@ impl FdKind {
             Self::FifoReadWrite(_, buffer, entry) => {
                 Self::FifoReadWrite(path, buffer.clone(), entry.clone())
             }
-            Self::ProcfsFile { inode, mode, content, position, owner } => Self::ProcfsFile {
+            Self::ProcfsFile { source, inode, mode, content, position, owner } => Self::ProcfsFile {
+                source: *source,
                 inode: *inode,
                 mode: *mode,
                 content: content.clone(),
@@ -433,6 +436,13 @@ impl FileDescriptor {
         })
     }
 
+    /// This entry on an open file description of its own, so a path-only
+    /// handle keeps no flock, write-open count or epoll watch alive.
+    pub(crate) fn detached(mut self) -> Result<Self, u64> {
+        self.description = Arc::try_new(OpenFileDescription::new(self.status_flags())).map_err(|_| 12u64)?;
+        Ok(self)
+    }
+
     pub(crate) fn open_description(&self) -> Arc<OpenFileDescription> {
         self.description.clone()
     }
@@ -520,6 +530,16 @@ impl FileDescriptor {
     /// status flags.
     pub fn status_flags(&self) -> u32 {
         self.description.status_flags()
+    }
+
+    /// Whether read(2), or with `write` write(2), may use this entry. A path
+    /// handle allows neither, and a device or the console only what it was
+    /// opened for. The other kinds check their own direction, or have an error
+    /// of their own (EISDIR).
+    pub(crate) fn allows_io(&self, write: bool) -> bool {
+        let opened_for = if write { self.writable() } else { self.readable() };
+        self.status_flags() & super::fd_flags::O_PATH == 0
+            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_)))
     }
 
     /// Whether the open file description was opened for reading.
@@ -1351,6 +1371,16 @@ impl FdTableInner {
         self.get(fd).filter(|entry| entry.status_flags() & super::fd_flags::O_PATH == 0)
     }
 
+    /// The entry read(2) may use (`FileDescriptor::allows_io`), or EBADF.
+    pub fn get_for_read(&self, fd: i32) -> Option<&FileDescriptor> {
+        self.get(fd).filter(|entry| entry.allows_io(false))
+    }
+
+    /// The entry write(2) may use, as `get_for_read`.
+    pub fn get_for_write(&self, fd: i32) -> Option<&FileDescriptor> {
+        self.get(fd).filter(|entry| entry.allows_io(true))
+    }
+
     /// A missing entry gives poll POLLNVAL and select EBADF before parking.
     pub(crate) fn poll_snapshots(
         &self,
@@ -1483,6 +1513,13 @@ impl FdTableInner {
     }
 
     /// Count the number of open file descriptors
+    pub(crate) fn numbers(&self) -> impl Iterator<Item = usize> + '_ {
+        self.fds
+            .iter()
+            .enumerate()
+            .filter_map(|(n, slot)| slot.as_ref().map(|_| n))
+    }
+
     pub fn open_fd_count(&self) -> usize {
         self.fds.iter().filter(|slot| slot.is_some()).count()
     }

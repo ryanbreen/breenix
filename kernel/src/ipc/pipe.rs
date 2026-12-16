@@ -60,6 +60,7 @@ pub const PIPE_BUF_SIZE: usize = 65536;
 pub struct PipeBuffer {
     /// One opaque pipefs identity shared by both ends, dup, fork and SCM_RIGHTS.
     inode: u64,
+    pub(crate) owner: (u32, u32),
     /// The buffer storage
     buffer: Vec<u8>,
     /// Read position in the circular buffer
@@ -104,6 +105,7 @@ impl PipeBuffer {
         buffer.try_reserve_exact(PIPE_BUF_SIZE).map_err(|_| 12)?;
         buffer.resize(PIPE_BUF_SIZE, 0);
         Ok(PipeBuffer {
+            owner: (0, 0),
             inode: NEXT_PIPE_INODE.fetch_add(1, Ordering::Relaxed),
             buffer,
             read_pos: 0,

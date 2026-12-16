@@ -1,0 +1,168 @@
+//! Opening a held pipe, FIFO, terminal, device or proc file through
+//! /proc/<pid>/fd/<n> (proc_pid_fd(5)).
+//!
+//! Being allowed to inspect the holder is not enough: the object's own owner
+//! and mode decide, and an object with no owner to check is refused, O_PATH
+//! included. `fs::reopen_held` opens regular files and directories.
+use crate::fs::attrs::InodeAttrs;
+use crate::fs::devfs::DeviceType;
+use crate::fs::permissions::Credentials;
+use crate::ipc::fd::{add_reference, FdKind, FileDescriptor};
+use crate::ipc::fd_flags::O_PATH;
+use crate::syscall::errno::{EACCES, EIO, ENOMEM, ENXIO, EROFS};
+
+const O_RDONLY: u32 = 0;
+const O_WRONLY: u32 = 1;
+const O_TRUNC: u32 = 0x200;
+
+/// What an O_PATH open of a held object gives. I/O calls cannot reach the
+/// object through it, and opening this handle through /proc/<pid>/fd makes
+/// the object's own permission check again (open(2), O_PATH).
+#[derive(Debug)]
+pub(crate) struct PathOnly(FileDescriptor);
+
+impl PathOnly {
+    /// `fd` is a snapshot, so this counts as no reader, writer or terminal open.
+    fn new(fd: FileDescriptor) -> Result<FdKind, u64> {
+        let file = alloc::sync::Arc::try_new(Self(fd.detached()?)).map_err(|_| ENOMEM as u64)?;
+        Ok(FdKind::Ipc(file))
+    }
+
+    pub(crate) fn held(kind: &FdKind) -> Option<&FileDescriptor> {
+        let FdKind::Ipc(object) = kind else { return None };
+        object.as_any().downcast_ref::<Self>().map(|file| &file.0)
+    }
+}
+
+impl crate::ipc::object::IpcFile for PathOnly {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+    // fstat describes the held object instead (`fs::descriptor_stat`).
+    fn fill_stat(&self, _: &mut crate::syscall::fs::Stat) {}
+}
+
+/// Unlike the by-name check this has no O_PATH exemption: `open` returns a
+/// `PathOnly` for that mode before it gets here.
+fn check(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
+    let mut wanted = match flags & 3 {
+        O_RDONLY => 0o4,
+        O_WRONLY => 0o2,
+        _ => 0o6,
+    };
+    if flags & O_TRUNC != 0 {
+        wanted |= 0o2;
+    }
+    if cred.euid == 0 || cred.may(attrs, wanted) {
+        Ok(())
+    } else {
+        Err(EACCES as u64)
+    }
+}
+
+/// Open the object `fd`, a snapshot, holds. `may_read_terminal` is the
+/// controlling-terminal rule an open of the device by name applies.
+pub(crate) fn open(
+    fd: FileDescriptor,
+    flags: u32,
+    cred: &Credentials,
+    may_read_terminal: &dyn Fn(DeviceType) -> Result<bool, u64>,
+) -> Result<FileDescriptor, u64> {
+    if let Some(held) = PathOnly::held(&fd.kind) {
+        let held = held.try_snapshot().map_err(|e| e as u64)?;
+        return open(held, flags, cred, may_read_terminal);
+    }
+    let path_only = flags & O_PATH != 0;
+    let refused = Err(EACCES as u64);
+    if fd.terminal_revoked() {
+        return refused;
+    }
+    match &fd.kind {
+        FdKind::PipeRead(_)
+        | FdKind::PipeWrite(_)
+        | FdKind::FifoRead(..)
+        | FdKind::FifoWrite(..)
+        | FdKind::FifoReadWrite(..)
+        | FdKind::Device(_)
+        | FdKind::StdIo(_)
+        | FdKind::PtySlave(_)
+        | FdKind::ProcfsFile { .. } => {}
+        FdKind::PtyMaster(_) => return refused,
+        _ => return Err(ENXIO as u64), // Sockets and other objects without an owner.
+    }
+    let node = fd.namespace_node.clone().map(|node| (node, fd.mount_flags));
+    if path_only {
+        return Ok(FileDescriptor::try_opened(PathOnly::new(fd)?, flags)?.with_inode(node));
+    }
+    match &fd.kind {
+        FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => {
+            let (uid, gid) = pipe.lock().owner;
+            check(InodeAttrs::new(0o600, uid, gid), flags, cred)?;
+        }
+        FdKind::FifoRead(_, _, fifo) | FdKind::FifoWrite(_, _, fifo) | FdKind::FifoReadWrite(_, _, fifo) => {
+            // The FIFO's pathname may already name another inode.
+            let held = crate::arch_without_interrupts(|| fifo.lock().handle.clone());
+            let held = held.ok_or(EACCES as u64)?;
+            check(held.filesystem.getattr(held.ino)?.attrs, flags, cred)?;
+        }
+        FdKind::Device(device) => {
+            if !device.is_writable() && flags & 3 != O_RDONLY {
+                return refused;
+            }
+            check(device.attrs(), flags, cred)?;
+            if flags & 3 != O_WRONLY && !may_read_terminal(*device)? {
+                return refused;
+            }
+        }
+        // The kernel's initial descriptors are the console.
+        FdKind::StdIo(_) => check(DeviceType::Console.attrs(), flags, cred)?,
+        FdKind::PtySlave(pair) => {
+            if !pair.is_unlocked() || pair.master_closed() {
+                return Err(EIO as u64);
+            }
+            let (uid, gid, mode) = pair.slave_owner();
+            check(InodeAttrs::new(mode, uid, gid), flags, cred)?;
+        }
+        FdKind::ProcfsFile { mode, owner, .. } => {
+            if flags & (3 | O_TRUNC) != O_RDONLY {
+                return Err(EROFS as u64);
+            }
+            check(InodeAttrs::new(*mode, owner.0, owner.1), flags, cred)?;
+        }
+        _ => return refused,
+    }
+    if let Some((node, _)) = &node {
+        check(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
+    }
+    // The end opened is the one the caller asked and was checked for.
+    let kind = match (fd.kind, flags & 3) {
+        (FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe), O_RDONLY) => FdKind::PipeRead(pipe),
+        (FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe), O_WRONLY) => FdKind::PipeWrite(pipe),
+        // No descriptor kind holds both ends of a pipe.
+        (FdKind::PipeRead(_) | FdKind::PipeWrite(_), _) => return refused,
+        (
+            FdKind::FifoRead(path, buffer, fifo)
+            | FdKind::FifoWrite(path, buffer, fifo)
+            | FdKind::FifoReadWrite(path, buffer, fifo),
+            mode,
+        ) => match mode {
+            O_RDONLY => FdKind::FifoRead(path, buffer, fifo),
+            O_WRONLY => FdKind::FifoWrite(path, buffer, fifo),
+            _ => FdKind::FifoReadWrite(path, buffer, fifo),
+        },
+        // Rendered again for the opener, whose view may hold less than the
+        // holder's.
+        (FdKind::ProcfsFile { source, inode, mode, owner, .. }, _) => FdKind::ProcfsFile {
+            source,
+            inode,
+            mode,
+            owner,
+            content: crate::fs::procfs::open_entry(source).map_err(|e| e.unsigned_abs() as u64)?,
+            position: 0,
+        },
+        (kind, _) => kind,
+    };
+    let entry = FileDescriptor::try_opened(kind, flags)?.on_mount(fd.mount_flags);
+    add_reference(&entry.kind);
+    Ok(entry.with_inode(node))
+}

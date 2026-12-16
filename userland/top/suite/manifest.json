@@ -1,0 +1,227 @@
+{
+  "format": 1,
+  "program": "top",
+  "binary": "top",
+  "cases": [
+    {
+      "id": "iterations",
+      "argv": [
+        "-b",
+        "-n0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delay",
+      "argv": [
+        "-b",
+        "-n1",
+        "-dxyz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pid",
+      "argv": [
+        "-b",
+        "-n1",
+        "-pbad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sort",
+      "argv": [
+        "-b",
+        "-n1",
+        "-oBAD"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-b",
+        "-n1",
+        "-p",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "batch",
+      "argv": [
+        "-bH",
+        "-n2",
+        "-d0",
+        "-p0",
+        "-o",
+        "nTH",
+        "-w100"
+      ],
+      "source": "gnu",
+      "fixture": "capture",
+      "env": {
+        "BREENIX_TOP_SNAPSHOTS": "."
+      }
+    },
+    {
+      "id": "fields",
+      "argv": [
+        "-O"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-b",
+        "-n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-Z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "long",
+      "argv": [
+        "--foo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "operand",
+      "argv": [
+        "-b",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "negative",
+      "argv": [
+        "-d",
+        "-1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-p",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-p1",
+        "-u0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "scale",
+      "argv": [
+        "-Ez"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "task",
+      "argv": [
+        "-ee"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "user",
+      "argv": [
+        "-u",
+        "nobody123xyz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "width",
+      "argv": [
+        "-w513",
+        "-bn1",
+        "-p0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "secure",
+      "argv": [
+        "-bsd0",
+        "-n1",
+        "-p0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lower",
+      "argv": [
+        "-opid",
+        "-bn1",
+        "-p0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "help",
+      "argv": [
+        "-h"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "geometry",
+      "argv": [
+        "--batch-mode",
+        "--iter=1",
+        "-onTH"
+      ],
+      "source": "manual",
+      "fixture": "workers",
+      "env": {
+        "BTEST_TERMINAL": "1",
+        "BREENIX_TOP_SNAPSHOTS": ".",
+        "COLUMNS": "5"
+      }
+    },
+    {
+      "id": "once",
+      "argv": [
+        "-n1"
+      ],
+      "source": "manual",
+      "fixture": "workers",
+      "env": {
+        "BTEST_TERMINAL": "1",
+        "BREENIX_TOP_SNAPSHOTS": ".",
+        "COLUMNS": "5"
+      }
+    },
+    {
+      "id": "keys",
+      "argv": [
+        "-d60"
+      ],
+      "source": "manual",
+      "fixture": "workers",
+      "env": {
+        "BTEST_TERMINAL": "1",
+        "BREENIX_TOP_SNAPSHOTS": ".",
+        "COLUMNS": "5"
+      }
+    }
+  ]
+}

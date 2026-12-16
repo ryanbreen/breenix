@@ -16,10 +16,11 @@ pub static OUTPUT: TraceCounter = TraceCounter::new("output", "block write bytes
 /// Only used at exit/reap and by readers. Live threads update their own
 /// cache-line-aligned row in ThreadSignals.
 #[derive(Debug, Default)]
-pub struct Totals([AtomicU64; 7]);
+pub struct Totals([AtomicU64; 7], [AtomicU64; 6]);
 impl Totals {
     pub fn add(&self, u: Usage) {
         self.peak(u.maxrss);
+        for (dst,n) in self.1.iter().zip(u.io){dst.fetch_add(n,Relaxed);}
         for (dst, n) in
             self.0[1..]
                 .iter()
@@ -35,6 +36,7 @@ impl Totals {
         let [maxrss, minor, major, input, output, voluntary, forced] =
             self.0.each_ref().map(|v| v.load(Relaxed));
         Usage {
+            io: self.1.each_ref().map(|n| n.load(Relaxed)),
             maxrss,
             minor,
             major,
@@ -50,6 +52,7 @@ pub fn thread(s: &crate::signal::ThreadSignals) -> Usage {
     let [minor, major, input, output, voluntary, forced] =
         s.usage.counts.each_ref().map(|n| n.load(Relaxed));
     Usage {
+        io: s.usage.io.each_ref().map(|n| n.load(Relaxed)),
         minor,
         major,
         input,
@@ -90,6 +93,7 @@ pub fn io(write: bool, bytes: usize) {
     }
     if let Some(s) = super::thread::current_thread_signals() {
         s.usage.bump(2 + write as usize);
+        s.usage.io[4 + write as usize].fetch_add(bytes as u64, Relaxed);
     }
 }
 

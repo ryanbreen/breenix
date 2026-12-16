@@ -103,7 +103,10 @@ fn with_image<T>(
     // The same transfer serves exec's reads through the image's cache.
     let transfer = fs.mapping_io(&node)?;
     let _bindings = node.map.block_mapping_bindings().map_err(Errno)?;
-    let flags = super::mount::flags_at(&resolved.path);
+    let flags = resolved.held.as_ref().map_or_else(
+        || super::mount::flags_at(&resolved.path),
+        |fd| fd.mount_flags,
+    );
     let source = crate::exec_elf::Source { node: &node, file: &*transfer };
     let (image, identity) = read_image(fs.as_ref(), &node, flags, cred, killed, require_read,
         |size, read| consume(size, read, Some(source)))?;

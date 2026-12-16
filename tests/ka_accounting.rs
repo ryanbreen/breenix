@@ -62,6 +62,7 @@ fn rss_and_reaped_usage() {
     rss.remove();
     assert_eq!((rss.pages, rss.peak), (1, 2));
     let mut u = Usage {
+        io: [0; 6],
         maxrss: rss.peak * 4,
         minor: 4,
         major: 2,

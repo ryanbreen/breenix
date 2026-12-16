@@ -631,6 +631,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "free"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "fuser"
 version = "0.1.0"
 dependencies = [
@@ -1381,11 +1390,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "time"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "time-wait",
+]
+
+[[package]]
+name = "time-wait"
+version = "0.1.0"
+
+[[package]]
 name = "timeout"
 version = "0.1.0"
 dependencies = [
  "bu-run",
  "bu-sys",
+]
+
+[[package]]
+name = "top"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+ "bu-proc",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -1525,10 +1558,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "uptime"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "vdir"
 version = "0.1.0"
 dependencies = [
  "ls",
+]
+
+[[package]]
+name = "vmstat"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]

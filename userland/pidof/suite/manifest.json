@@ -75,6 +75,31 @@
       "env": {
         "BTEST_PROCESS": "alive"
       }
+    },
+    {
+      "id": "root-omit",
+      "argv": [
+        "-c",
+        "-o",
+        "{pid}",
+        "{name}",
+        "{peer}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "bad-omit",
+      "argv": [
+        "-o",
+        {
+          "hex": "ff"
+        },
+        "absent"
+      ],
+      "source": "manual"
     }
   ]
 }

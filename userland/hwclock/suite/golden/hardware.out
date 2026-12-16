@@ -1,0 +1,7 @@
+hwclock: RTC uses UTC
+hwclock: test mode, no changes will be made
+hwclock: would set RTC to {time}-{time}-{time} {time}:{time}:{time}
+hwclock: would write adjtime
+0.000000 {time} 0.000000
+{time}
+UTC

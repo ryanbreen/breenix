@@ -316,6 +316,7 @@ const KERNEL_OPEN: u64 = 1 << 63;
 #[repr(align(64))]
 pub struct ThreadUsage {
     pub counts: [AtomicU64; 6],
+    pub io: [AtomicU64; 6],
     pub processor: AtomicU64,
     pub niced: AtomicBool,
     pub idle: AtomicBool,

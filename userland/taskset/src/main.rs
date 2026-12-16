@@ -33,7 +33,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                out.line(format_args!("Usage: taskset [-c] MASK COMMAND [ARG...]\n       taskset [-ac] -p [MASK] PID\nUse -c for CPU ranges with optional strides, -a for every thread."));
+                out.line(format_args!("Usage: taskset [-c] MASK COMMAND [ARG...]\n       taskset [-ac] -p [MASK] PID\n--cpu-list (-c) accepts ranges such as 0-6:2,9. Otherwise use a hex mask.\n--pid (-p) queries or changes a running task. --all-tasks (-a) includes each thread.\n-h, --help shows usage. -V, --version reports the version."));
                 return Ok(());
             }
             "version" => {
@@ -61,7 +61,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             let id = if all { tid } else { pid };
             report(out, id, tid, list, "current")?;
             if let Some(m) = mask {
-                sched_setaffinity(tid, &m.to_ne_bytes()).map_err(|e| e.to_string())?;
+                set(tid, m)?;
                 report(out, id, tid, list, "new")?
             }
         }
@@ -71,9 +71,19 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             return Err("expected mask and command".into());
         }
         let m = parse(args[0], list)?;
-        sched_setaffinity(0, &m.to_ne_bytes()).map_err(|e| e.to_string())?;
+        set(0, m)?;
         execute(env!("CARGO_PKG_NAME"), &args[1..])
     }
+}
+fn set(tid: u32, mask: u64) -> Result<(), OsString> {
+    let id = if tid == 0 { std::process::id() } else { tid };
+    let error =
+        |reason: &str| OsString::from(format!("failed to set pid {id}'s affinity: {reason}"));
+    // sched_setaffinity(2) rejects an empty set, including after intersection.
+    if mask == 0 {
+        return Err(error("Invalid argument"));
+    }
+    sched_setaffinity(tid, &mask.to_ne_bytes()).map_err(|e| error(&e.to_string()))
 }
 // sched_setaffinity(2): Breenix exposes one native word.
 fn parse(arg: &OsStr, list: bool) -> Result<u64, OsString> {
@@ -87,6 +97,10 @@ fn parse(arg: &OsStr, list: bool) -> Result<u64, OsString> {
         e
     };
     let s = arg.to_str().ok_or_else(err)?;
+    // from_str_radix accepts a leading plus, unlike taskset(1) masks.
+    if s.contains('+') {
+        return Err(err());
+    }
     if !list {
         let s = s
             .strip_prefix("0x")
@@ -151,4 +165,15 @@ fn report(
         out.line(format_args!("pid {id}'s {when} affinity mask: {mask:x}"))
     }
     Ok(())
+}
+
+#[test]
+fn mask_syntax() {
+    assert!(parse(OsStr::new("+1"), false).is_err());
+    assert_eq!(
+        parse(OsStr::new("0x1,00000001"), false).unwrap(),
+        (1 << 32) | 1
+    );
+    assert_eq!(parse(OsStr::new("0-6:2,9"), true).unwrap(), 0x255);
+    assert!(parse(OsStr::new("+1"), true).is_err());
 }

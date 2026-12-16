@@ -2,15 +2,15 @@
 
 The board assigns 80 slots. Count manual option spellings separately, including
 aliases. A format field, PID operand or combination such as `aux` adds no slot.
-The four working daily groups are `aux`, `-ef`, sorted `-eo`, and selection
-with `-p`, `-u` and `--forest`. The fifth, `-L`, needs per-thread procfs.
+The first four daily groups are `aux`, `-ef`, sorted `-eo`, and selection
+with `-p`, `-u` and `--forest`. The fifth, `-L`, reads each task stat under the process ID.
 
 Implemented spellings in the procps interface
 
 ```
 a -A -a -d --deselect -e -N T r x
 -C -G -g --Group --group p -p --pid --ppid -s --sid t -t --tty U -U -u --User --user
--f --format j -j o -o u
+-L -f --format j -j o -o u
 c --cols --columns --cumulative --delimiter f --forest h n --no-headers --no-heading S --sort --width -H --headers k --lines --rows w -w
 --version -V V
 ```

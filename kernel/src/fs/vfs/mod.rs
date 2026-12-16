@@ -12,6 +12,7 @@ use spin::Mutex;
 pub use crate::fs::attrs::MountFlags;
 pub mod attributes;
 pub mod format;
+pub mod held_names;
 #[cfg(feature = "fs_fault_inject")]
 pub mod fault;
 pub use format::{BootMount, Format, probe_mount};
