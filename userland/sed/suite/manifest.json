@@ -466,6 +466,63 @@
       ],
       "source": "gnu",
       "fixture": "data"
+    },
+    {
+      "id": "bytes-edit",
+      "argv": [
+        "s/x/y/",
+        "latin",
+        "next"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "bytes-second",
+      "argv": [
+        "-n",
+        "2p"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "bytes-inplace",
+      "argv": [
+        "-i.bak",
+        "s/x/y/gw /dev/stdout",
+        "latin",
+        "next"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "bytes-list",
+      "argv": [
+        "-n",
+        "h;s/./_/g;G;l"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "bytes-script",
+      "argv": [
+        "-f",
+        "raw-script"
+      ],
+      "source": "gnu",
+      "fixture": "data"
+    },
+    {
+      "id": "bytes-capture",
+      "argv": [
+        "-E",
+        "s/([^z]+)/<\\1>/g"
+      ],
+      "source": "gnu",
+      "fixture": "data"
     }
   ]
 }

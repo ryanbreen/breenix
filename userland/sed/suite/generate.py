@@ -20,6 +20,9 @@ files = {"a": "alpha 11\nBeta 22\nalpha 3\nlast", "b": "xy\nzz\n",
          "script": "1,2y/ae/AE/\n$p\n", "aux": "X\nY\n"}
 entries = [dict(kind="file", path=k, text=v, mode="0640") for k, v in files.items()]
 entries.append(dict(kind="symlink", path="link", target="a"))
+for name, raw in [("latin", b"\xe9 x\n"), ("next", b"x\xff\nx\xe2\x82"),
+                  ("raw-script", b"s/\xff/\xfe/g;y/x/\xff/\n")]:
+    entries.append(dict(kind="file", path=name, hex=raw.hex()))
 (root / "fixtures/data.json").write_text(json.dumps(dict(entries=entries), indent=2) + "\n")
 case("scripts", "--silent", "--file=script", "-e", "1,+1p", "a")
 case("range", "-sn", r"0,/beta/I{=;p;};3,~2F", "a", "b")
@@ -58,5 +61,11 @@ case("blocked-shell", "--sandbox", "e echo unsafe", "a")
 case("trace", "--debug", "-n", "1{h;s/xy/X/;p;};2x", "b")
 case("mode", "-i.bak", "1e stat -c %a a\nw /dev/stdout", "a", "b")
 case("permissions", "-i", "1s/.*/stat -c %a a/ew /dev/stdout", "a", "b")
+case("bytes-edit", "s/x/y/", "latin", "next")
+case("bytes-second", "-n", "2p", stdin=b"\xe9 x\nsecond\n")
+case("bytes-inplace", "-i.bak", "s/x/y/gw /dev/stdout", "latin", "next")
+case("bytes-list", "-n", "h;s/./_/g;G;l", stdin=b"\xff\n\xe9 x\n\xc3\xa9\xe2\x82")
+case("bytes-script", "-f", "raw-script", stdin=b"x\xff\n")
+case("bytes-capture", "-E", r"s/([^z]+)/<\1>/g", stdin=b"\xe9 x\n\xff\na\xe2\x82")
 (root / "manifest.json").write_text(json.dumps(
     dict(format=1, program="sed", binary="sed", cases=cases), indent=2) + "\n")

@@ -59,13 +59,18 @@ fn transition(
     }
 }
 
-pub(super) fn find(p: &Prog, text: &str, from: usize, edges: (bool, bool)) -> Option<Range<usize>> {
+pub(super) fn find(
+    p: &Prog,
+    text: &[u8],
+    from: usize,
+    edges: (bool, bool),
+) -> Option<Range<usize>> {
     scan(p, text, from, false, edges).0
 }
 
 pub(super) fn scan(
     p: &Prog,
-    text: &str,
+    text: &[u8],
     from: usize,
     nonempty: bool,
     edges: (bool, bool),
@@ -111,7 +116,7 @@ pub(super) fn scan(
         next_starts.extend(edge.origins.iter().map(|&i| starts[i]));
         std::mem::swap(&mut starts, &mut next_starts);
         state = edge.next.clone();
-        pos += c.len_utf8();
+        pos += c.width();
     }
     (best, text.len())
 }

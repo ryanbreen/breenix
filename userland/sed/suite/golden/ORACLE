@@ -44,3 +44,9 @@ blocked-shell	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c
 trace	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
 mode	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
 permissions	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-edit	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-second	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-inplace	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-list	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-script	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+bytes-capture	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9

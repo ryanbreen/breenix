@@ -63,17 +63,31 @@ fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Resul
     let mut installed = INSTALLED.lock().unwrap();
     if !*installed {
         OWNER.store(std::process::id() as i32, Ordering::Relaxed);
-        use super::signals::{sigaction, Sigaction, SIGHUP, SIGINT, SIGTERM, SIG_IGN};
+        use super::signals::{SIGHUP, SIGINT, SIGTERM, SIG_IGN};
         for sig in [SIGHUP, SIGINT, SIGTERM] {
             // Preserve dispositions inherited from nohup or a background shell.
-            let mut old = Sigaction::default();
-            sigaction(sig, None, Some(&mut old)).map_err(|e| io::Error::other(e.to_string()))?;
-            if old.handler == SIG_IGN {
-                continue;
+            #[cfg(target_os = "breenix")]
+            {
+                use super::signals::{sigaction, Sigaction};
+                let mut old = Sigaction::default();
+                sigaction(sig, None, Some(&mut old))
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                if old.handler == SIG_IGN {
+                    continue;
+                }
             }
             // SAFETY: terminate has the C signal handler ABI and static lifetime.
-            if unsafe { signal(sig, terminate as *const () as usize) } == SIG_ERR {
+            let previous = unsafe { signal(sig, terminate as *const () as usize) };
+            if previous == SIG_ERR {
                 return Err(io::Error::last_os_error());
+            }
+            // Native tools cannot query dispositions with a Breenix syscall.
+            #[cfg(not(target_os = "breenix"))]
+            if previous == SIG_IGN as usize {
+                // SAFETY: restore the disposition just returned for this signal.
+                if unsafe { signal(sig, previous) } == SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
             }
         }
         *installed = true;

@@ -2,16 +2,18 @@
 //! including empty and newlines. A reachable PC at a byte boundary means
 //! its suffix could match there, independent of earlier capture choices.
 use super::{Context, Error, Inst, Prog};
+use bu_bytes::{ByteSlice, Unit};
+use std::ops::Range;
 
 pub(super) struct Candidates {
     pub starts: Vec<usize>,
-    // Descending positions for each unrestricted dot-star's exit PC.
-    pub exits: Vec<Option<Vec<usize>>>,
+    // Longest valid span ending at each viable dot-star exit, descending.
+    pub exits: Vec<Option<Vec<Range<usize>>>>,
 }
 
 pub(super) fn search(
     p: &Prog,
-    text: &str,
+    text: &[u8],
     from: usize,
     steps: &mut usize,
     edges: (bool, bool),
@@ -24,7 +26,7 @@ pub(super) fn search(
             Inst::Split(a, b) => {
                 incoming[a as usize].push(pc);
                 incoming[b as usize].push(pc);
-                // Every later boundary is reachable through this loop.
+                // Dot reaches every boundary up to the next malformed byte.
                 // Index just the viable exits so verification can jump
                 // across a long run without expanding it at every start.
                 if a as usize == pc + 1
@@ -43,12 +45,13 @@ pub(super) fn search(
 
     let mut starts = Vec::new();
     let mut indexed = 0;
+    let mut run_start = usize::MAX;
     let mut seen = vec![usize::MAX; n];
     let mut current = Vec::new();
     let mut next = Vec::new();
     let mut pos = text.len();
     loop {
-        let prev = text[from..pos].chars().next_back();
+        let prev = text[from..pos].units().next_back();
         current.push(n - 1); // Seed Match at every possible end.
         while let Some(pc) = current.pop() {
             if seen[pc] == pos {
@@ -66,7 +69,18 @@ pub(super) fn search(
                     exits[pc] = None;
                 } else {
                     indexed += 1;
-                    list.push(pos);
+                    // Exits arrive right to left across all PCs, so each
+                    // valid run is scanned at most once for its left edge.
+                    if pos < run_start {
+                        run_start = pos;
+                        for unit in text[from..pos].units().rev() {
+                            if matches!(unit, Unit::Invalid(_)) {
+                                break;
+                            }
+                            run_start -= unit.width();
+                        }
+                    }
+                    list.push(run_start..pos);
                 }
             }
             if matches!(p.insts[pc], Inst::Backref(_)) && prev.is_some() {
@@ -94,7 +108,7 @@ pub(super) fn search(
             }
         }
         let Some(c) = prev else { break };
-        pos -= c.len_utf8();
+        pos -= c.width();
         std::mem::swap(&mut current, &mut next);
     }
     Ok(Candidates { starts, exits })

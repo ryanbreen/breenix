@@ -104,6 +104,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-bytes"
+version = "0.1.0"
+
+[[package]]
 name = "bu-case"
 version = "0.1.0"
 
@@ -174,10 +178,16 @@ version = "0.1.0"
 [[package]]
 name = "bu-opt"
 version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+]
 
 [[package]]
 name = "bu-pcre"
 version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+]
 
 [[package]]
 name = "bu-quote"
@@ -190,6 +200,7 @@ dependencies = [
 name = "bu-regex"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-locale",
 ]
 
@@ -924,6 +935,7 @@ dependencies = [
 name = "sed"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-io",
  "bu-opt",

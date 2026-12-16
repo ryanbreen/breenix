@@ -19,7 +19,7 @@ impl Separator {
     /// tac syntax uses escaped groups and alternatives but bare + and ?.
     pub fn new(pattern: &str) -> Result<Self, Error> {
         let prog = compile::parse(
-            pattern,
+            pattern.as_bytes(),
             Options {
                 extended: false,
                 ..Options::default()
@@ -95,7 +95,7 @@ impl Separator {
             start: self.prev.is_none(),
             after_lf: self.prev == Some('\n'),
             after_word: self.prev.is_some_and(word),
-            next: ch,
+            next: ch.map(bu_bytes::Unit::Scalar),
         };
         if in_window {
             // Each selected start becomes the next prefix's end. Test
