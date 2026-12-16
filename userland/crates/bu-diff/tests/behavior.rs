@@ -76,3 +76,21 @@ fn asymmetric_context_away_from_start() {
     .unwrap();
     assert_eq!(result.bytes, b"a\nb\nc\nd\nnew\ne\nf\ng\nh\ni\nj\n");
 }
+
+#[test]
+fn unmarked_context() {
+    for delta in [
+        &b"@@ -1,4 +1,4 @@\n a\n\n-c\n+C\n d\n"[..],
+        b"***************\n*** 1,4 ****\n  a\n\n! c\n  d\n--- 1,4 ----\n  a\n\n! C\n  d\n",
+    ] {
+        let result = apply(b"a\n\nc\nd\n", delta, PatchOptions::default()).unwrap();
+        assert_eq!(result.bytes, b"a\n\nC\nd\n");
+    }
+    let delta = b"@@ -1,2 +1,2 @@\n\tindent\n-c\n+C\n";
+    assert_eq!(
+        apply(b"\tindent\nc\n", delta, PatchOptions::default())
+            .unwrap()
+            .bytes,
+        b"\tindent\nC\n"
+    );
+}

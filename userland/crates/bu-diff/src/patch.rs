@@ -136,9 +136,17 @@ fn unified<'a>(input: &mut Input<'a>) -> Result<Hunk<'a>> {
     }
     while old.rows.len() < old.range.len() || new.rows.len() < new.range.len() {
         let tag = *input.peek().and_then(|s| s.first()).ok_or(Malformed)?;
-        let line = data(input, &[tag])?;
+        let bare = matches!(tag, b'\n' | b'\t');
+        let line = data(
+            input,
+            if bare {
+                &[]
+            } else {
+                std::slice::from_ref(&tag)
+            },
+        )?;
         match tag {
-            b' ' => {
+            b' ' | b'\n' | b'\t' => {
                 old.rows.push((true, line));
                 new.rows.push((true, line));
             }
@@ -183,6 +191,10 @@ fn context_side<'a>(input: &mut Input<'a>, old: bool) -> Result<Side<'a>> {
         .ok_or(Malformed)?;
     let mut side = Side::new(inclusive(addr, addr == b"0")?);
     while side.rows.len() < side.range.len() {
+        if matches!(input.peek().and_then(|s| s.first()), Some(b'\n' | b'\t')) {
+            side.rows.push((true, data(input, b"")?));
+            continue;
+        }
         let Some(tag) = input.peek().and_then(|s| s.get(..2)) else {
             break;
         };
