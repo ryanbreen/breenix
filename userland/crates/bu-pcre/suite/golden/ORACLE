@@ -19,3 +19,5 @@ base64-2048	Homebrew ggrep	ggrep (GNU grep) 3.12
 word-65536	Homebrew ggrep	ggrep (GNU grep) 3.12
 foo-65536	Homebrew ggrep	ggrep (GNU grep) 3.12
 retry-65536	Homebrew ggrep	ggrep (GNU grep) 3.12
+email-65536	Homebrew ggrep	ggrep (GNU grep) 3.12
+hex-65536	Homebrew ggrep	ggrep (GNU grep) 3.12

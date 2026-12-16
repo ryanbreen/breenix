@@ -20,15 +20,26 @@ step limit. There is also a ceiling on saved frames, choices and capture
 history. Both limits return the same error. Only atomic groups (including
 possessive repeats) and lookaround need nested matcher calls.
 
-For a single alternative the search can reject a record missing a
-mandatory literal and skip starts outside the leading character set.
+When all alternatives select the same mandatory literal with the same
+case folding, the search rejects records missing it. For ordinary
+backtracking, it skips starts too far from the first occurrence to
+reach it, using the longest possible prefix across alternatives.
+An unknown or unbounded prefix disables this skip. A single alternative
+can also skip starts outside the leading character set.
 A leading `.*` needs one attempt per line, or one per search in dotall
 mode. Without backreferences, the matcher remembers up to 500,000
 outer unbounded repeat states by loop and byte offset once the minimum
 is met. This includes loops inside ordinary groups that run exactly
-once. Bounded repeats and loops inside repeated groups still use
-ordinary backtracking because the remaining counts can differ at the
-same offset.
+once.
+
+For a single alternative starting with a bounded character repeat
+with a positive minimum and maximum above one, the search slides a
+window over each matching run. It tries the first window's exits in
+greedy or lazy order. Each subsequent window adds only one possible
+suffix position. The prefix leaves captures untouched, so a failed
+suffix at the same position stays failed even with backreferences.
+Other bounded repeats and loops inside repeated groups retain ordinary
+backtracking.
 
 The binary adapts suite input to this API. To refresh the GNU fixtures,
 use bcapture on a suite copy with the manifest binary set to `grep`,
