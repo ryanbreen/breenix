@@ -39,12 +39,12 @@ fn long(table: &[Spec], word: &[u8]) -> Result<usize, String> {
     let word = word.diagnostic();
     if let Some(index) = table
         .iter()
-        .position(|s| s.name.is_ascii() && s.name.as_bytes() == prefix)
+        .position(|s| !s.name.is_empty() && s.name.is_ascii() && s.name.as_bytes() == prefix)
     {
         return Ok(index);
     }
     let mut matches = table.iter().enumerate().filter(|(_, s)| {
-        !prefix.is_empty() && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
+        !s.name.is_empty() && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
     });
     let Some((index, first)) = matches.next() else {
         return Err(format!("unrecognized option '--{word}'"));

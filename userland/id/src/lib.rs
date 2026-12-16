@@ -21,13 +21,13 @@ Show process credentials or look up each USER by name or numeric ID.
 ";
 
 const OPTIONS: &[Spec] = &[
-    Spec::new("user", Some('u'), Arg::Flag),
+    Spec::new("context", Some('Z'), Arg::Flag),
     Spec::new("group", Some('g'), Arg::Flag),
     Spec::new("groups", Some('G'), Arg::Flag),
     Spec::new("name", Some('n'), Arg::Flag),
     Spec::new("real", Some('r'), Arg::Flag),
+    Spec::new("user", Some('u'), Arg::Flag),
     Spec::new("zero", Some('z'), Arg::Flag),
-    Spec::new("context", Some('Z'), Arg::Flag),
     Spec::new("", Some('a'), Arg::Flag),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
