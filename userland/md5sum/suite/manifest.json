@@ -152,6 +152,15 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "blank",
+      "argv": [
+        "--strict",
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }

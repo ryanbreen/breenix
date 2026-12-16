@@ -108,7 +108,6 @@ fn decode(s: &[u8], allow_base64: bool) -> Option<Vec<u8>> {
 }
 
 fn parse(line: &[u8], selected: Option<Algorithm>, allow_base64: bool) -> Option<Record> {
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
     let line = line
         .iter()
         .position(|b| !matches!(b, b' ' | b'\t'))
@@ -194,11 +193,12 @@ impl Options {
                     return Ok(false);
                 }
             };
-            if line.starts_with(b"#") {
+            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            if line.is_empty() || line.starts_with(b"#") {
                 continue;
             }
             // A list on stdin already holds the lock that digest("-") would need.
-            let Some(record) = parse(&line, self.algorithm, diag.0 == "cksum")
+            let Some(record) = parse(line, self.algorithm, diag.0 == "cksum")
                 .filter(|record| list != "-" || record.name != b"-")
             else {
                 report.malformed += 1;
