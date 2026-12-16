@@ -195,7 +195,8 @@ impl Channel {
             "<" => channel.input = Some(Reader::open(path)?),
             ">" => {
                 channel.output = Some(match path {
-                    "/dev/stdout" => Box::new(io::stdout()),
+                    // Track close() by path, but share the ordinary stdout writer.
+                    "/dev/stdout" | "/dev/fd/1" => return Ok(channel),
                     "/dev/stderr" => Box::new(io::stderr()),
                     _ => Box::new(io::BufWriter::new(
                         OpenOptions::new()
@@ -296,28 +297,37 @@ impl Streams {
                 _ => ">",
             };
             let c = self.channel(kind, path, op == ">>")?;
-            c.output
-                .as_mut()
-                .ok_or("output end already closed")?
-                .write_all(data)?;
-        } else {
-            // Keep terminal line buffering, but let redirected output wait
-            // until open pipes have drained at exit.
-            self.stdout
-                .get_or_insert_with(|| {
-                    if io::stdout().is_terminal() {
-                        Box::new(io::stdout())
-                    } else {
-                        Box::new(io::BufWriter::new(bu_sys::Stdout))
-                    }
-                })
-                .write_all(data)?
+            if let Some(out) = &mut c.output {
+                out.write_all(data)?;
+                return Ok(());
+            }
+            if kind != ">" {
+                return Err("output end already closed".into());
+            }
         }
+        // Implicit close at exit drains pipes before buffered stdout.
+        self.stdout
+            .get_or_insert_with(|| {
+                if io::stdout().is_terminal() {
+                    Box::new(io::stdout())
+                } else {
+                    Box::new(io::BufWriter::new(bu_sys::Stdout))
+                }
+            })
+            .write_all(data)?;
         Ok(())
     }
     pub(super) fn close(&mut self, path: &str, direction: &str) -> Res<i32> {
         if !matches!(direction, "" | "to" | "from") {
             return Err("close: expected to or from".into());
+        }
+        // Explicit close publishes a heading before a child emits its results.
+        if self
+            .open
+            .iter()
+            .any(|c| c.path == path && (c.child.is_some() || c.kind == ">" && c.output.is_none()))
+        {
+            self.flush("/dev/stdout")?;
         }
         let mut status = -1;
         let mut i = 0;
@@ -335,7 +345,8 @@ impl Streams {
         Ok(status)
     }
     pub(super) fn flush(&mut self, path: &str) -> Res<i32> {
-        let mut found = path.is_empty() || path == "/dev/stdout" || path == "/dev/stderr";
+        let mut found =
+            path.is_empty() || matches!(path, "/dev/stdout" | "/dev/fd/1" | "/dev/stderr");
         if found {
             if let Some(out) = &mut self.stdout {
                 out.flush()?
