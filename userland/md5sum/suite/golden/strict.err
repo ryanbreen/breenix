@@ -1,0 +1,3 @@
+{prog}: 'standard input': 2: improperly formatted MD5 checksum line
+{prog}: WARNING: 1 line is improperly formatted
+{prog}: WARNING: 1 computed checksum did NOT match
