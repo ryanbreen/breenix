@@ -445,7 +445,7 @@ pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
         Err(_) => None,
     })
 }
-pub fn stat_path(path: &str) -> Option<Result<Stat, u64>> {
+pub fn stat_path(path: &str) -> Option<Result<(Stat, Option<ShmFile>), u64>> {
     let name = match component(path)? {
         Ok(name) => name,
         Err(e) => return Some(Err(e)),
@@ -454,6 +454,7 @@ pub fn stat_path(path: &str) -> Option<Result<Stat, u64>> {
         let mut st = Stat::zeroed();
         if name.is_empty() {
             fill_directory(&mut st);
+            Ok((st, None))
         } else {
             let object = SHM_NAMES
                 .lock()
@@ -461,15 +462,15 @@ pub fn stat_path(path: &str) -> Option<Result<Stat, u64>> {
                 .find(|e| e.name == name)
                 .map(|e| e.object.clone())
                 .ok_or(errno::ENOENT as u64)?;
-            ShmFile {
+            let file = ShmFile {
                 object,
                 writable: false,
                 linkable: false,
                 position: IrqSafeMutex::new(0),
-            }
-            .fill_stat(&mut st);
+            };
+            file.fill_stat(&mut st);
+            Ok((st, Some(file)))
         }
-        Ok(st)
     })())
 }
 pub(crate) fn mmap_source(

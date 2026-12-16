@@ -39,11 +39,12 @@ pub mod procfs {
     pub struct Node(u64);
     impl Node {
         pub fn inode(&self) -> u64 { self.0 }
-        pub fn is_directory(&self) -> bool { self.0 == 1 }
+        pub fn is_directory(&self) -> bool { matches!(self.0, 1 | 6) }
     }
     pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
         let ino = match path {
             "/proc/1" => 1,
+            "/proc/trace/teardown" => 6,
             "/proc/1/status" => 5,
             "/proc/kmsg" => 2,
             "/proc/breenix/boot-serial" => 3,
@@ -54,6 +55,7 @@ pub mod procfs {
     }
     pub fn link_target(_: &str) -> Option<Result<Vec<u8>, u64>> { None }
     fn lookup(name: &str) -> Option<ProcEntry> {
+        if name == "teardown" { return lookup_by_path("/proc/trace/teardown"); }
         lookup_by_path(&format!("/proc/breenix/{name}"))
     }
     pub fn owner(_: &str) -> (u32, u32) { (42, 7) }
