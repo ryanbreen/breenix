@@ -92,7 +92,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     if id.is_some() && tags.len() != 1 {
         return Err("select one resource with -i".into());
     }
-    let zone = if mode == "time" {
+    let zone = if mode == "time" || id.is_some() {
         bu_time::Zone::load(std::env::var("TZ").ok().as_deref()).map_err(|_| "invalid time zone")?
     } else {
         bu_time::Zone::utc()
@@ -102,8 +102,14 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             continue;
         }
         if let Some(n) = id {
-            let (_, r) = ipc_ctl(kind(tag), n, Query::ById).map_err(|e| e.to_string())?;
-            detail(out, tag, n, &r);
+            match ipc_ctl(kind(tag), n, Query::ById) {
+                Ok((_, r)) => detail(out, tag, n, &r, &zone).map_err(|e| e.to_string())?,
+                Err(e) if matches!(e.raw_os_error(), Some(22 | 43)) => {
+                    eprintln!("ipcs: id {n} not found");
+                    return Ok(());
+                }
+                Err(e) => return Err(e.to_string().into()),
+            }
             continue;
         }
         if matches!(mode, "limits" | "summary") {
@@ -241,33 +247,81 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
 fn sems(r: &[u64; 16]) -> u64 {
     r[if cfg!(target_arch = "x86_64") { 10 } else { 8 }]
 }
-fn detail(out: &mut bu_diag::Reports, tag: &str, id: i32, r: &[u64; 16]) {
-    out.line(format_args!(
-        "\n{tag}id={id}\nuid={} gid={} cuid={} cgid={}\nmode={:o}",
-        r[0] >> 32,
-        r[1] as u32,
-        r[1] >> 32,
-        r[2] as u32,
-        r[2] >> 32
-    ));
+fn detail(
+    out: &mut bu_diag::Reports,
+    tag: &str,
+    id: i32,
+    r: &[u64; 16],
+    zone: &bu_time::Zone,
+) -> std::io::Result<()> {
+    let uid = r[0] >> 32;
+    let gid = r[1] as u32;
+    let cuid = r[1] >> 32;
+    let cgid = r[2] as u32;
+    let mode = (r[2] >> 32) & 0xffff;
+    let perms = mode & 0o777;
+    let time = |i: usize| date(zone, r[i], true);
     match tag {
-        "msg" => out.line(format_args!(
-            "cbytes={} qbytes={} qnum={} lspid={} lrpid={}",
-            r[9],
-            r[11],
-            r[10],
-            r[12] as u32,
-            r[12] >> 32
-        )),
-        "shm" => out.line(format_args!(
-            "bytes={} lpid={} cpid={} nattch={}",
-            r[6],
-            r[10] >> 32,
-            r[10] as u32,
-            r[11]
-        )),
-        _ => out.line(format_args!("nsems = {}", sems(r))),
+        "msg" => {
+            out.line(format_args!("\nMessage Queue msqid={id}\nuid={uid}\tgid={gid}\tcuid={cuid}\tcgid={cgid}\tmode=0{mode:o}"));
+            out.line(format_args!(
+                "cbytes={}\tqbytes={}\tqnum={}\tlspid={}\tlrpid={}",
+                r[9],
+                r[11],
+                r[10],
+                r[12] as u32,
+                r[12] >> 32
+            ));
+            out.line(format_args!(
+                "send_time={:<26}\nrcv_time={:<26}\nchange_time={:<26}",
+                time(6),
+                time(7),
+                time(8)
+            ));
+        }
+        "shm" => {
+            out.line(format_args!("\nShared memory Segment shmid={id}\nuid={uid}\tgid={gid}\tcuid={cuid}\tcgid={cgid}"));
+            out.line(format_args!("mode=0{mode:o}\taccess_perms=0{perms:o}"));
+            out.line(format_args!(
+                "bytes={}\tlpid={}\tcpid={}\tnattch={}",
+                r[6],
+                r[10] >> 32,
+                r[10] as u32,
+                r[11]
+            ));
+            out.line(format_args!(
+                "att_time={:<26}\ndet_time={:<26}\nchange_time={:<26}",
+                time(7),
+                time(8),
+                time(9)
+            ));
+        }
+        _ => {
+            out.line(format_args!(
+                "\nSemaphore Array semid={id}\nuid={uid}\t gid={gid}\t cuid={cuid}\t cgid={cgid}"
+            ));
+            out.line(format_args!(
+                "mode=0{mode:o}, access_perms=0{perms:o}\nnsems = {}",
+                sems(r)
+            ));
+            out.line(format_args!(
+                "otime = {:<26}\nctime = {:<26}",
+                time(6),
+                time(if cfg!(target_arch = "x86_64") { 8 } else { 7 })
+            ));
+            out.line(format_args!(
+                "semnum     value      ncount     zcount     {:<10}",
+                "pid"
+            ));
+            for index in 0..sems(r) {
+                let [value, ncount, zcount, pid] = bu_sys::process::semaphore_status(id, index)?;
+                out.line(format_args!(
+                    "{index:<10} {value:<10} {ncount:<10} {zcount:<10} {pid:<10}"
+                ));
+            }
+        }
     }
+    Ok(())
 }
 fn info(
     out: &mut bu_diag::Reports,

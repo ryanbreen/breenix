@@ -211,6 +211,15 @@ pub fn ipc_ctl(kind: Ipc, id: i32, query: Query) -> Result<(u64, [u64; 16])> {
     };
     Ok((result(value)?, record))
 }
+/// semctl(2) GETVAL, GETNCNT, GETZCNT and GETPID for one semaphore.
+pub fn semaphore_status(id: i32, index: u64) -> Result<[u64; 4]> {
+    let get = |op| {
+        // SAFETY: these four queries take scalar arguments only.
+        result(unsafe { syscall4(nr::SEMCTL, id as u64, index, op, 0) })
+    };
+    Ok([get(12)?, get(14)?, get(15)?, get(11)?])
+}
+
 /// msgctl(2), shmctl(2), semctl(2). Return identifiers with sequence
 /// numbers so a reused slot cannot redirect a later IPC_RMID.
 pub fn ipc_entries(kind: Ipc) -> Result<Vec<(i32, [u64; 16])>> {
