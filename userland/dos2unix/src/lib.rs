@@ -111,13 +111,18 @@ impl Mode {
             .open(&tmp)?;
         let result = (|| {
             bu_io::buffered(&mut f, |out| self.convert(input, out, true))?;
+            let mut permissions = meta.mode() & 0o777;
             if src == dst {
                 let new = f.metadata()?;
                 if new.uid() != meta.uid() || new.gid() != meta.gid() {
                     return Err(io::Error::other("cannot preserve ownership"));
                 }
-                f.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))?;
+            } else {
+                let mask = bu_sys::replace_umask(0o777);
+                bu_sys::replace_umask(mask);
+                permissions &= !mask;
             }
+            f.set_permissions(fs::Permissions::from_mode(permissions))?;
             if self.keep {
                 bu_sys::set_file_times(
                     &tmp,

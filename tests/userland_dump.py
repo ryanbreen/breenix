@@ -32,3 +32,10 @@ class Commands(unittest.TestCase):
                          [b"a\n", b"b\n", b"c\r\n", b"d\r\n", b"c\n", b"d\n"])
         self.invoke("unix2dos a -n c -o b", status=1)
         self.assertEqual(Path("a").read_bytes(), b"a\n")
+
+    def test_permissions(self):
+        Path("src").write_bytes(b"a\r\n")
+        Path("src").chmod(0o765)
+        Path("dst").touch()
+        self.invoke("dos2unix -n src dst", umask=0o027)
+        self.assertEqual(Path("dst").stat().st_mode & 0o777, 0o740)
