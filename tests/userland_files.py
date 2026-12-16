@@ -20,6 +20,15 @@ class Files(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         return result
 
+    def test_chmod_separator(self):
+        path = self.root / "f"
+        path.touch()
+        for args in [("600", "--"), ("--", "600"), ("--", "-x")]:
+            with self.subTest(args=args):
+                path.chmod(0o711)
+                self.command("chmod", *args, "f", umask=0o022)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_ln_symbolic_alias(self):
         src = self.root / "conf"
         src.write_bytes(b"precious")

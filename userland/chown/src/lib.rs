@@ -269,7 +269,8 @@ pub fn run(name: &str) -> ExitCode {
                 return true;
             }
             if word == "--" {
-                scanning = false
+                scanning = false;
+                return true;
             }
             reference = word == "--reference";
             if let Some(s) = word
