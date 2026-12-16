@@ -120,17 +120,42 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         } else {
             [None, None]
         };
+        // diff -N dates the missing side at the Unix epoch. Require
+        // an empty range too, since real files may have that mtime.
+        let mut absent = [false; 2];
+        if unified || context {
+            let range = lines.find(|l| l.starts_with(b"@@ ") || l.starts_with(b"*** "));
+            if let Some(row) = range {
+                let mut fields = row.split(|&b| b == b' ').skip(1);
+                let empty = if unified {
+                    [
+                        fields.next() == Some(b"-0,0"),
+                        fields.next() == Some(b"+0,0"),
+                    ]
+                } else {
+                    [
+                        row.starts_with(b"*** 0 "),
+                        lines.any(|l| l.starts_with(b"--- 0 ")),
+                    ]
+                };
+                for (i, header) in [first, second].into_iter().enumerate() {
+                    absent[i] = empty[i] && epoch_header(header);
+                }
+            }
+        }
         if opt.reverse {
+            absent.swap(0, 1);
             names.swap(0, 1)
         }
-        let mut dest_null = names[1] == Some("/dev/null");
-        let creating = names[0] == Some("/dev/null");
+        let mut dest_null = absent[1] || names[1] == Some("/dev/null");
+        let creating = absent[0] || names[0] == Some("/dev/null");
         let target = if let Some(f) = &file {
             f.clone()
         } else {
             let candidates = names
                 .into_iter()
-                .flatten()
+                .zip(absent)
+                .filter_map(|(name, missing)| if missing { None } else { name })
                 .filter(|&n| n != "/dev/null")
                 .filter_map(|s| relative(s, strip))
                 .collect::<Vec<_>>();
@@ -447,6 +472,18 @@ fn normal_reject(block: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
     writeln!(out, "--- {} ----", &head[i + 1..])?;
     out.extend(new);
     Ok(())
+}
+fn epoch_header(row: &[u8]) -> bool {
+    let Some(stamp) = row
+        .split(|&b| b == b'\t')
+        .nth(1)
+        .and_then(|s| std::str::from_utf8(s).ok())
+    else {
+        return false;
+    };
+    let epoch = bu_time::Timestamp::new(0, 0).unwrap();
+    (stamp.starts_with("1970-01-01 ") || stamp.starts_with("1969-12-31 "))
+        && bu_time::Zone::utc().parse(stamp, epoch) == Ok(epoch)
 }
 fn header(row: &[u8]) -> Option<&str> {
     let name = std::str::from_utf8(row.get(4..)?).ok()?.trim_end();

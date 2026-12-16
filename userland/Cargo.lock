@@ -694,6 +694,7 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
