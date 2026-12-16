@@ -234,8 +234,12 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
         }
         Ok(())
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(output_error)?;
     Ok(status)
+}
+
+fn output_error(e: io::Error) -> String {
+    format!("standard output: {}", bu_diag::file_error(&e))
 }
 impl Job<'_> {
     fn has(&self, key: &str) -> bool {
@@ -267,7 +271,7 @@ impl Job<'_> {
         let da = ma.as_ref().is_some_and(fs::Metadata::is_dir);
         let db = mb.as_ref().is_some_and(fs::Metadata::is_dir);
         let emit =
-            |out: &mut dyn Write, s: String| out.write_all(s.as_bytes()).map_err(|e| e.to_string());
+            |out: &mut dyn Write, s: String| out.write_all(s.as_bytes()).map_err(output_error);
         if da || db {
             if da && mb.is_some() && !db || db && ma.is_some() && !da {
                 let (d, f) = if da { (&a, &b) } else { (&b, &a) };
@@ -472,7 +476,7 @@ impl Job<'_> {
                 let right = bu_quote::Style::Shell.quote(labels.next().unwrap_or(&b));
                 emit(out, format!("{} {left} {right}\n", self.header))?;
             }
-            out.write_all(&bytes).map_err(|e| e.to_string())?;
+            out.write_all(&bytes).map_err(output_error)?;
         }
         if !different && self.has("report-identical-files") {
             emit(out, format!("Files {a} and {b} are identical\n"))?
@@ -523,7 +527,7 @@ impl Job<'_> {
             {
                 let dir = if l.is_some() { a } else { b };
                 writeln!(out, "Only in {}: {}", dir.display(), name.to_string_lossy())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(output_error)?;
                 status = status.max(1);
                 continue;
             }

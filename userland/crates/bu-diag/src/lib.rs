@@ -23,6 +23,7 @@ pub fn file_error(error: &io::Error) -> String {
         Some(1) => "Operation not permitted",
         Some(2) => "No such file or directory",
         Some(5) => "Input/output error",
+        Some(9) => "Bad file descriptor",
         Some(13) => "Permission denied",
         Some(17) => "File exists",
         Some(18) => "Invalid cross-device link",
@@ -54,7 +55,9 @@ fn input_name(file: &OsStr) -> String {
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {
-        let _ = writeln!(io::stderr().lock(), "{}: {reason}", self.0);
+        if let Ok(mut err) = bu_io::stderr() {
+            let _ = writeln!(err, "{}: {reason}", self.0);
+        }
         status.into()
     }
     /// Report an operand failure without ending a multi-file command.
@@ -131,6 +134,9 @@ impl Diagnostics<'_> {
         match result {
             Ok(()) => status.into(),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+            Err(e) if e.raw_os_error() == Some(9) => {
+                self.error(format_args!("write error: {}", file_error(&e)), FAILURE)
+            }
             Err(e) => self.error(e, FAILURE),
         }
     }
