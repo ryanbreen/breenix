@@ -1,8 +1,8 @@
 //! Private wait4(2) adapter for time. Both Breenix ABIs use LP64.
 use std::{
     io,
-    os::unix::process::ExitStatusExt,
-    process::{Child, ExitStatus},
+    os::unix::process::{CommandExt, ExitStatusExt},
+    process::{Child, Command, ExitStatus},
 };
 
 // getrusage(2), in ABI order. timeval contains seconds and microseconds.
@@ -28,6 +28,32 @@ pub struct Usage {
 }
 extern "C" {
     fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Usage) -> i32;
+    fn signal(number: i32, handler: usize) -> usize;
+}
+
+pub fn spawn(command: &mut Command) -> io::Result<Child> {
+    const SIG_IGN: usize = 1;
+    const SIGINT: i32 = 2;
+    const SIGQUIT: i32 = 3;
+    // Protect time before the child can run. Only the command gets the
+    // original dispositions, including signals ignored by the caller.
+    for sig in [SIGINT, SIGQUIT] {
+        // SAFETY: valid Unix dispositions. The child only calls signal(2)
+        // and reads errno between fork and exec.
+        unsafe {
+            let old = signal(sig, SIG_IGN);
+            if old == usize::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            command.pre_exec(move || {
+                if signal(sig, old) == usize::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command.spawn()
 }
 pub fn reap(child: Child) -> io::Result<(ExitStatus, Usage)> {
     let mut usage = Usage::default();

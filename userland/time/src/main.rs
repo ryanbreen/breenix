@@ -165,7 +165,7 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
         Box::new(io::stderr())
     };
     let start = Instant::now();
-    let child = match Command::new(program).args(&args[1..]).spawn() {
+    let child = match time_wait::spawn(Command::new(program).args(&args[1..])) {
         Ok(c) => c,
         Err(e) => {
             io::stderr().write_all(
