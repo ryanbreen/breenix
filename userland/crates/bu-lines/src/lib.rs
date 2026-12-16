@@ -28,6 +28,7 @@ pub struct Options {
     pub extended: bool,
     pub traditional: bool,
     pub quiet: bool,
+    pub loose: bool,
     pub script: bool,
     pub restricted: bool,
     pub strip_cr: bool,
@@ -137,7 +138,7 @@ impl Editor {
             };
             if let Err(err) = self.command(&line, input, out) {
                 self.diagnose(err, out)?;
-                if !self.options.ex && !io::stdin().is_terminal() {
+                if !self.options.ex && !self.options.loose && !io::stdin().is_terminal() {
                     return Err(err);
                 }
             }
@@ -146,7 +147,7 @@ impl Editor {
     }
     /// Run a command-line editor. GNU ed(1) distinguishes command errors
     /// (1) from an unexpected end of input on a modified buffer (2).
-    pub fn session(&mut self, file: Option<&[u8]>, initial: &[Vec<u8>], loose: bool) -> u8 {
+    pub fn session(&mut self, file: Option<&[u8]>, initial: &[Vec<u8>]) -> u8 {
         let mut input = io::stdin().lock();
         let mut out = io::stdout().lock();
         if let Some(name) = file {
@@ -181,8 +182,8 @@ impl Editor {
                 if self.diagnose(err, &mut out).is_err() {
                     return 1;
                 }
-                if !self.options.ex {
-                    return u8::from(!loose);
+                if !self.options.ex && !self.options.loose {
+                    return 1;
                 }
             }
         }
@@ -193,7 +194,7 @@ impl Editor {
         if result == Err("Unexpected end of file") && !self.options.ex {
             return 2;
         }
-        u8::from(!loose && (self.failed || result.is_err()))
+        u8::from(result.is_err() || self.failed && !self.options.loose)
     }
 }
 

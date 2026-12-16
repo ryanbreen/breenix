@@ -80,6 +80,6 @@ fn main() -> ExitCode {
         );
     }
     Editor::new(opts)
-        .session(files.first().map(|s| s.as_bytes()), &initial, false)
+        .session(files.first().map(|s| s.as_bytes()), &initial)
         .into()
 }

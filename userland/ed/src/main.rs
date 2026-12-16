@@ -47,14 +47,13 @@ fn main() -> ExitCode {
             .and_then(|s| s.to_str()?.parse::<usize>().ok()?.checked_sub(1)),
         ..Default::default()
     };
-    let mut loose = false;
     for opt in parsed.options {
         match opt.name {
             "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
             "extended-regexp" => opts.extended = true,
             "traditional" => opts.traditional = true,
-            "loose-exit-status" => loose = true,
+            "loose-exit-status" => opts.loose = true,
             "prompt" => opts.prompt = opt.value.map(|v| v.as_bytes().to_vec()),
             "quiet" | "silent" => opts.quiet = true,
             "restricted" => opts.restricted = true,
@@ -77,6 +76,6 @@ fn main() -> ExitCode {
         }
     }
     Editor::new(opts)
-        .session(operands.first().map(|s| s.as_bytes()), &[], loose)
+        .session(operands.first().map(|s| s.as_bytes()), &[])
         .into()
 }
