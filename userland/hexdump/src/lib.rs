@@ -161,8 +161,27 @@ fn dump(
         paths.push(std::ffi::OsStr::new("-"))
     }
     let mut opened = false;
-    let mut files = paths.into_iter().peekable();
-    while let Some(path) = files.next() {
+    let mut emit = |data: &[u8], offset: &mut u64| -> io::Result<()> {
+        if !verbose && prev == data {
+            if !repeated {
+                writeln!(out, "*")?
+            }
+            repeated = true
+        } else {
+            for view in &views {
+                match view {
+                    View::Canonical => canonical(out, *offset, data)?,
+                    View::Custom(f) => f.print(out, *offset, data, size, false)?,
+                }
+            }
+            prev.clear();
+            prev.extend_from_slice(data);
+            repeated = false
+        }
+        *offset += data.len() as u64;
+        Ok(())
+    };
+    for path in paths {
         let mut input: Box<dyn Read + '_> = if path == "-" {
             Box::new(io::stdin().lock())
         } else {
@@ -191,34 +210,10 @@ fn dump(
             };
             length -= n as u64;
             filled += n;
-            if filled < size && n > 0 && length > 0 {
-                continue;
+            if filled == size {
+                emit(&block, &mut offset)?;
+                filled = 0;
             }
-            if filled < size && length > 0 && files.peek().is_some() {
-                break;
-            }
-            if filled == 0 {
-                break;
-            }
-            let data = &block[..filled];
-            if !verbose && prev == data {
-                if !repeated {
-                    writeln!(out, "*")?
-                }
-                repeated = true
-            } else {
-                for view in &views {
-                    match view {
-                        View::Canonical => canonical(out, offset, data)?,
-                        View::Custom(f) => f.print(out, offset, data, size, false)?,
-                    }
-                }
-                prev.clear();
-                prev.extend_from_slice(data);
-                repeated = false
-            }
-            offset += filled as u64;
-            filled = 0;
             if n == 0 || length == 0 {
                 break;
             }
@@ -229,6 +224,9 @@ fn dump(
     }
     if !opened {
         return Err(io::Error::other("all input file arguments failed"));
+    }
+    if filled > 0 {
+        emit(&block[..filled], &mut offset)?;
     }
     if offset > 0 {
         if end != 0 {

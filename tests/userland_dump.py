@@ -99,6 +99,16 @@ class Commands(unittest.TestCase):
     def test_high_bytes(self):
         self.assertEqual(self.invoke("od -An -w2 -tcz", b"\xc3\xa9"), b" 303 251  >..<\n")
 
+    def test_trailing_open_error(self):
+        data = b"0123456789abcdef5678\n"
+        Path("a").write_bytes(data)
+        for cmd in ["hexdump -C", "hd"]:
+            with self.subTest(cmd=cmd):
+                expected = self.invoke(cmd, data)
+                self.assertIn(b"|5678.|", expected)
+                self.assertEqual(self.invoke(cmd + " a missing", status=1,
+                                             errors=[b"missing"]), expected)
+
     def test_read_errors(self):
         Path("a").write_bytes(b"hello\n")
         Path("z").write_bytes(b"world\n")
