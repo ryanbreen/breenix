@@ -163,20 +163,31 @@ fn main() -> ExitCode {
                 };
                 if print {
                     let n = number.ok_or_else(|| io::Error::other("line number overflow"))?;
+                    let digits = n.unsigned_abs();
+                    let len =
+                        digits.checked_ilog10().unwrap_or(0) as usize + 1 + usize::from(n < 0);
+                    let pad = width.saturating_sub(len);
                     match format {
-                        "ln" => write!(out, "{n:<width$}"),
-                        "rz" => write!(out, "{n:0width$}"),
-                        _ => write!(out, "{n:width$}"),
-                    }?;
+                        "ln" => {
+                            write!(out, "{n}")?;
+                            bu_io::pad(out, b' ', pad)?;
+                        }
+                        "rz" => {
+                            if n < 0 {
+                                out.write_all(b"-")?;
+                            }
+                            bu_io::pad(out, b'0', pad)?;
+                            write!(out, "{digits}")?;
+                        }
+                        _ => {
+                            bu_io::pad(out, b' ', pad)?;
+                            write!(out, "{n}")?;
+                        }
+                    }
                     out.write_all(sep.as_bytes())?;
                     number = n.checked_add(step)
                 } else {
-                    write!(
-                        out,
-                        "{:padding$}",
-                        "",
-                        padding = width.saturating_add(sep.len())
-                    )?
+                    bu_io::pad(out, b' ', width.saturating_add(sep.len()))?
                 }
                 out.write_all(&line)?;
                 writeln!(out)?

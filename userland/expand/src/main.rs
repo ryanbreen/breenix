@@ -89,7 +89,7 @@ fn main() -> ExitCode {
                     }
                     if c == '\t' {
                         let next = stops.next(col).unwrap_or(col + 1);
-                        write!(out, "{:width$}", "", width = next - col)?;
+                        bu_io::pad(out, b' ', next - col)?;
                         col = next;
                         continue;
                     }

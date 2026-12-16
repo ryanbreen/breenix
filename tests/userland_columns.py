@@ -49,5 +49,13 @@ with tempfile.TemporaryDirectory() as directory:
     check("fold -b -w2", b"a\xc3\xa9b\n", b"a\n\xc3\xa9\nb\n")
     check("fold -c -w10", b"ab\tcdef\tgh\n", b"ab\tcd\nef\tgh\n")
 
+    spaces = b" " * 70000
+    check("expand -t70000", b"\tx\n", spaces + b"x\n")
+    check("unexpand -a -t100000", spaces + b"x\n", spaces + b"x\n")
+    check("nl -w70000", b"a\n\n", spaces[1:] + b"1\ta\n" + spaces + b" \n")
+    cell = b"x" * 70000
+    check("column -t -s,", b"id,body,z\n1," + cell + b",q\n",
+          b"id  body" + spaces[2:] + b"z\n1   " + cell + b"  q\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")

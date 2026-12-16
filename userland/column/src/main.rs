@@ -74,7 +74,7 @@ fn grid(
             if col + 1 < cols && index + (if across { 1 } else { rows }) < lines.len() {
                 let pad = stride - cells(s);
                 if step.is_some() {
-                    write!(out, "{:pad$}", "")?
+                    bu_io::pad(out, b' ', pad)?
                 } else {
                     for _ in 0..pad.div_ceil(8) {
                         write!(out, "\t")?
@@ -292,11 +292,13 @@ fn main() -> ExitCode {
                 let s = row.get(i).copied().unwrap_or("");
                 let pad = widths[i] - cells(s);
                 if align.contains(&i) {
-                    write!(out, "{:pad$}{s}", "")?
+                    bu_io::pad(out, b' ', pad)?;
+                    write!(out, "{s}")?
                 } else if j + 1 == visible {
                     write!(out, "{s}")?
                 } else {
-                    write!(out, "{s}{:pad$}", "")?
+                    write!(out, "{s}")?;
+                    bu_io::pad(out, b' ', pad)?
                 }
             }
             writeln!(out)?

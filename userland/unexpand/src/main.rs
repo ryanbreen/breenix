@@ -123,7 +123,7 @@ fn main() -> ExitCode {
                                 pos = next
                             }
                         }
-                        write!(out, "{:width$}", "", width = col - pos)?;
+                        bu_io::pad(out, b' ', col - pos)?;
                         continue;
                     }
                     if c != ' ' {
