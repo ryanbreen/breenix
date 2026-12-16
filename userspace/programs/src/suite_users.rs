@@ -79,6 +79,7 @@ static SUITE: Suite = suite(
             case("renice-other-eperm", "A user cannot change another user's priority (EPERM)", renice_other),
         ]),
         category("proc-dev", "/proc, device nodes and privileged ports by owner and mode", &[
+            case("kb-acceptance", "Process holds acceptance", kb_acceptance),
             case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
             case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
@@ -1396,6 +1397,18 @@ fn renice_other() -> CaseResult {
 
 // ---------------------------------------------------------------------------
 // proc-dev
+
+#[path = "proc_maps_case.rs"]
+mod proc_maps_case;
+fn kb_acceptance() -> CaseResult {
+    proc_fd_other()?;
+    breenix_suite::suite::value("fd", 1, "case", None);
+    proc_environ_other()?;
+    breenix_suite::suite::value("environ", 1, "case", None);
+    proc_maps_case::run()?;
+    breenix_suite::suite::value("maps", 1, "case", None);
+    Ok(())
+}
 
 fn proc_fd_other() -> CaseResult {
     // proc_pid_fd(5). A replacement at the same name must not be opened.

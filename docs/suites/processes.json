@@ -573,6 +573,10 @@
           "title": "prlimit fails with ESRCH for a missing process and EPERM for another user's"
         },
         {
+          "id": "open-cost",
+          "title": "Measure regular file open and close"
+        },
+        {
           "id": "proc-maps",
           "title": "Check program, heap, stack and mmap rows in maps and smaps"
         },
