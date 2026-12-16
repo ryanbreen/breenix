@@ -91,3 +91,35 @@ fn git_metadata_between_edits() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn merge_with_context() {
+    let root = std::env::temp_dir().join(format!("patch-context-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("delta"),
+        b"--- f\n+++ f\n@@ -1,3 +1,3 @@\n a\n-x\n+y\n c\n",
+    )
+    .unwrap();
+    for (flag, expected) in [
+        ("--merge", "a\n<<<<<<<\nb\n=======\ny\n>>>>>>>\nc\n"),
+        (
+            "--merge=diff3",
+            "a\n<<<<<<<\nb\n|||||||\nx\n=======\ny\n>>>>>>>\nc\n",
+        ),
+        ("--merge=foo", "a\nb\nc\n"),
+    ] {
+        fs::write(root.join("f"), "a\nb\nc\n").unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_patch"))
+            .current_dir(&root)
+            .args([flag, "-i", "delta"])
+            .output()
+            .unwrap();
+        assert_eq!(fs::read_to_string(root.join("f")).unwrap(), expected);
+        assert_eq!(
+            r.status.code(),
+            Some(if flag.ends_with("foo") { 2 } else { 1 })
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

@@ -58,6 +58,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             .find(|o| o.name == key)
             .and_then(|o| o.value)
     };
+    let diff3 = match raw("merge").map(OsStrExt::as_bytes) {
+        None | Some(b"merge") => false,
+        Some(b"diff3") => true,
+        _ => return Err(invalid("invalid merge style")),
+    };
     let number = |key: &str| {
         raw(key)
             .map(|v| {
@@ -406,18 +411,63 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 if result.ranges.len() != 1 || !delta[offsets[0]..].starts_with(b"@@ ") {
                     return Err(invalid("merging requires one conflicting unified hunk"));
                 }
-                let row = result.ranges[0].start;
-                let mut marked = Vec::new();
+                let range = &result.ranges[0];
+                let mut rows = delta[offsets[0]..]
+                    .split_inclusive(|&c| c == b'\n')
+                    .skip(1)
+                    .collect::<Vec<_>>();
+                let leading = rows.iter().take_while(|r| r[0] == b' ').count();
+                let trailing = rows[leading..]
+                    .iter()
+                    .rev()
+                    .take_while(|r| r[0] == b' ')
+                    .count();
                 let mut src = source.split_inclusive(|&c| c == b'\n');
-                for line in src.by_ref().take(row) {
+                let mut marked = Vec::new();
+                for line in src.by_ref().take(range.start) {
                     marked.extend_from_slice(line);
                 }
+                // Only claim local lines bounded by matching context. Without
+                // anchors keep the existing insertion and leave the file intact.
+                let mut local = Vec::new();
+                if leading + trailing > 0 {
+                    for row in &rows[..leading] {
+                        if src.next() != Some(&row[1..]) {
+                            return Err(invalid("merge context mismatch"));
+                        }
+                        marked.extend(&row[1..]);
+                    }
+                    for line in src
+                        .by_ref()
+                        .take(range.len().saturating_sub(leading + trailing))
+                    {
+                        local.extend_from_slice(line);
+                    }
+                    let mut tail = src.clone();
+                    if rows[rows.len() - trailing..]
+                        .iter()
+                        .any(|r| tail.next() != Some(&r[1..]))
+                    {
+                        return Err(invalid("merge context mismatch"));
+                    }
+                    rows.truncate(rows.len() - trailing);
+                }
                 let begin = marked.iter().filter(|&&c| c == b'\n').count() + 1;
-                marked.extend(b"<<<<<<<\n=======\n");
+                marked.extend(b"<<<<<<<\n");
+                marked.extend(local);
                 let sign = if opt.reverse { b'-' } else { b'+' };
-                for line in delta[offsets[0]..].split_inclusive(|&c| c == b'\n').skip(1) {
-                    if line[0] == sign {
-                        marked.extend_from_slice(&line[1..]);
+                if diff3 {
+                    marked.extend(b"|||||||\n");
+                    for row in &rows[leading..] {
+                        if row[0] != sign && row[0] != b'\\' {
+                            marked.extend(&row[1..]);
+                        }
+                    }
+                }
+                marked.extend(b"=======\n");
+                for row in &rows[leading..] {
+                    if row[0] == sign || row[0] == b' ' {
+                        marked.extend(&row[1..]);
                     }
                 }
                 marked.extend(b">>>>>>>\n");
