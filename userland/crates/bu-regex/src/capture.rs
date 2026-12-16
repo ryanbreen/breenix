@@ -14,6 +14,13 @@ fn blank(p: &Prog) -> Slots {
 }
 
 #[test]
+fn backref_with_long_greedy_tail() {
+    let re = crate::Regex::new(r"(.)\1.*", crate::Options::default()).unwrap();
+    let text = format!("aa{}", "xy".repeat(150_000));
+    assert_eq!(re.find(&text), Ok(Some(0..text.len())));
+}
+
+#[test]
 fn subset_and_tags_agree_with_exhaustive_paths() {
     // Force the same small programs through both executors, including
     // nullable cycles, overlapping starts and jumps relocated by repeats.
@@ -223,7 +230,7 @@ enum Step {
     RestoreSlot(usize, usize),
 }
 
-// Iterative undo stack, with a progress guard on every backward jump.
+// Iterative undo stack, with a progress guard for potentially empty loops.
 // Exhaustion is an error even if a shorter match was already found.
 fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Captures>, Error> {
     let mut work = blank(p);
@@ -266,7 +273,19 @@ fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Capt
                         break;
                     }
                     Inst::Jmp(a) => {
-                        if a <= pc {
+                        // A star over one consuming atom must advance on
+                        // every trip. Only its exit needs an undo entry.
+                        let consuming = pc == a + 2
+                            && matches!(
+                                p.insts[a as usize + 1],
+                                Inst::Rune(_)
+                                    | Inst::Bracket(_)
+                                    | Inst::Word(_)
+                                    | Inst::Space(_)
+                                    | Inst::Any
+                                    | Inst::AnyButNewline
+                            );
+                        if a <= pc && !consuming {
                             let prev = &mut last[pc as usize];
                             if *prev == pos {
                                 break;
