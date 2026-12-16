@@ -83,7 +83,8 @@ impl Sample {
     fn values(&self, old: Option<&Self>, secs: f64, active: bool, unit: u8) -> Vec<String> {
         let size = |n| scale(n, unit).to_string();
         let mut cells = vec![
-            self.s("procs_running").to_string(),
+            // The scheduler includes the task reading procfs.
+            self.s("procs_running").saturating_sub(1).to_string(),
             self.s("procs_blocked").to_string(),
             size(self.swapped()),
             size(self.m("MemFree")),
