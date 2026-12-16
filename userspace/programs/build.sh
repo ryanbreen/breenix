@@ -615,18 +615,6 @@ fi
 
 RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}"
 
-# Ordinary seeds and ARM builds use the workspace with the cross-build std.
-# The x86 dev image replaces these seed files with verified Mac twin outputs.
-USERLAND_BINS=(hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal bracket bsshd clear column false getconf join printenv pwd reset tput true tset yes)
-# Keep the applets for the libc fixtures. Stage replacements separately
-# until install-layout unlinks the public names from the shared inode.
-USERLAND_REPLACEMENTS=(od hexdump which basename dirname echo env printf sleep test
-    cut paste comm expand unexpand fold nl tac rev grep egrep fgrep
-    sort uniq tr shuf split
-    mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath
-    cp mv install dd chmod chown chgrp
-    date df dir dircolors du ls stat touch tree vdir
-    arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami)
 build_userland_package() {
     cargo build --manifest-path "$PROJECT_ROOT/userland/Cargo.toml" --locked \
         --target-dir "$SCRIPT_DIR/target" --target "$TARGET_JSON" --profile "$1" -p "$2" --bin "$2"
@@ -667,8 +655,8 @@ build_rust_programs() (
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
         cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" || exit 1
-        for package in "${USERLAND_BINS[@]}" "${USERLAND_REPLACEMENTS[@]}"; do
-            build_userland_package release "$package" || exit 1
+        for entry in "${USERLAND_BINS[@]}"; do
+            build_userland_package release "${entry%%:*}" || exit 1
         done
         # Build the evidence producers in a separate Cargo invocation so feature
         # unification cannot enable libuitest's encoder for ordinary applications.
@@ -819,6 +807,13 @@ for source in "$PROJECT_ROOT/userspace/utilities"/*.c; do
         "$source" -o "$UTILITY_BUILD_DIR/$name.elf"
     UTILITY_NAMES+="$name "
 done
+
+# Ordinary seeds use the applet inventory produced for this architecture.
+USERLAND_LIST="$(python3 "$SCRIPT_DIR/userland-image.py" "$TESTS_DIR/libc-busybox.links")"
+USERLAND_BINS=()
+while IFS= read -r entry; do
+    USERLAND_BINS+=("$entry")
+done <<< "$USERLAND_LIST"
 
 # Step 2: Build all userspace binaries
 echo "[2/3] Building userspace ($ARCH)..."
@@ -1156,9 +1151,6 @@ if missing:
 
 # Each -p build above checks the userland package against its own workspace.
 STD_BINARIES+=("${USERLAND_BINS[@]}")
-for package in "${USERLAND_REPLACEMENTS[@]}"; do
-    STD_BINARIES+=("$package:userland-$package")
-done
 
 # Check producer names before copying outputs into the shared ELF directory.
 SEEN_NAMES="$UTILITY_NAMES libc-busybox "

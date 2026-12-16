@@ -1,0 +1,16 @@
+SED PROGRAM:
+  s/x/X/g
+INPUT:   'b' line 1
+PATTERN: xy
+COMMAND: s/x/X/g
+MATCHED REGEX REGISTERS
+  regex[0] = 0-1 'x'
+PATTERN: Xy
+END-OF-CYCLE:
+Xy
+INPUT:   'b' line 2
+PATTERN: zz
+COMMAND: s/x/X/g
+PATTERN: zz
+END-OF-CYCLE:
+zz

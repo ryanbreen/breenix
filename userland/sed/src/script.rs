@@ -1,0 +1,523 @@
+use crate::Config;
+use bu_regex::{Options, Regex};
+use std::collections::HashMap;
+
+type Result<T> = std::result::Result<T, String>;
+
+pub enum Address {
+    Line(usize, usize),
+    Last,
+    Pattern(Option<usize>),
+    Relative(usize),
+    Multiple(usize),
+}
+#[derive(Default)]
+pub struct Substitute {
+    pub pattern: Option<usize>,
+    pub replacement: String,
+    pub global: bool,
+    pub nth: usize,
+    pub print: bool,
+    pub evaluate: bool,
+    pub after: bool,
+    pub write: Option<String>,
+}
+pub enum Action {
+    Simple(char),
+    Jump(char, usize),
+    Text(char, String),
+    Number(char, Option<usize>),
+    Replace(Substitute),
+    Map(HashMap<char, char>),
+}
+pub struct Instruction {
+    pub start: Option<Address>,
+    pub end: Option<Address>,
+    pub invert: bool,
+    pub action: Action,
+    pub display: String,
+}
+#[derive(Default)]
+pub struct Program {
+    pub code: Vec<Instruction>,
+    pub patterns: Vec<Regex>,
+}
+
+struct Parser<'a> {
+    src: Vec<char>,
+    pos: usize,
+    config: &'a Config,
+    program: Program,
+    blocks: Vec<usize>,
+    labels: HashMap<String, usize>,
+    branches: Vec<(usize, String)>,
+}
+impl Parser<'_> {
+    fn peek(&self) -> Option<char> {
+        self.src.get(self.pos).copied()
+    }
+    fn take(&mut self) -> Result<char> {
+        let ch = self.peek().ok_or("missing command")?;
+        self.pos += 1;
+        Ok(ch)
+    }
+    fn eat(&mut self, c: char) -> bool {
+        if self.peek() == Some(c) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn space(&mut self) {
+        while self.eat(' ') || self.eat('\t') {}
+    }
+    fn number(&mut self) -> Result<Option<usize>> {
+        let start = self.pos;
+        while matches!(self.peek(), Some('0'..='9')) {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Ok(None);
+        }
+        self.src[start..self.pos]
+            .iter()
+            .collect::<String>()
+            .parse()
+            .map(Some)
+            .map_err(|_| "number too large".into())
+    }
+    fn word(&mut self) -> String {
+        self.space();
+        let start = self.pos;
+        while !matches!(
+            self.peek(),
+            None | Some(' ' | '\t' | '\n' | ';' | '}' | '#')
+        ) {
+            self.pos += 1;
+        }
+        self.src[start..self.pos].iter().collect()
+    }
+    fn line(&mut self, text: bool) -> Result<String> {
+        self.space();
+        if text && self.eat('\\') {
+            self.eat('\n');
+        }
+        let mut value = String::new();
+        while self.peek().is_some() && !self.eat('\n') {
+            let ch = self.take()?;
+            if text && ch == '\\' {
+                value.push(self.escape(false, false)?)
+            } else {
+                value.push(ch)
+            }
+        }
+        Ok(value)
+    }
+    fn escape(&mut self, regex: bool, replacement: bool) -> Result<char> {
+        let c = self.take()?;
+        Ok(match c {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'a' => '\x07',
+            'f' => '\x0c',
+            'v' => '\x0b',
+            '\n' => '\n',
+            'x' | 'o' | 'd' => {
+                let base = match c {
+                    'x' => 16,
+                    'o' => 8,
+                    _ => 10,
+                };
+                let mut n = 0;
+                for _ in 0..if base == 16 { 2 } else { 3 } {
+                    let Some(d) = self.peek().and_then(|x| x.to_digit(base)) else {
+                        break;
+                    };
+                    self.pos += 1;
+                    n = n * base + d;
+                }
+                char::from(n as u8)
+            }
+            _ if regex || replacement => {
+                self.pos -= 1;
+                '\\'
+            }
+            _ => c,
+        })
+    }
+    // A leading ] is a member. The ] in [:class:], [.x.] or [=x=]
+    // closes only the inner item. Delimiters here are ordinary members.
+    fn bracket(&mut self, value: &mut String) -> Result<()> {
+        value.push('[');
+        if self.eat('^') {
+            value.push('^');
+        }
+        if self.eat(']') {
+            value.push(']');
+        }
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if c == '\\'
+                && matches!(
+                    self.peek(),
+                    Some('n' | 'r' | 't' | 'a' | 'f' | 'v' | 'x' | 'o' | 'd')
+                )
+            {
+                value.push(self.escape(true, false)?);
+                continue;
+            }
+            value.push(c);
+            if c == ']' {
+                return Ok(());
+            }
+            if c == '[' {
+                if let Some(kind @ (':' | '.' | '=')) = self.peek() {
+                    let start = self.pos + 1;
+                    let len = self.src[start..]
+                        .windows(2)
+                        .position(|pair| pair == [kind, ']'])
+                        .ok_or("unterminated expression")?;
+                    value.extend(&self.src[self.pos..start + len + 2]);
+                    self.pos = start + len + 2;
+                }
+            }
+        }
+        Err("unterminated expression".into())
+    }
+    fn field(&mut self, delimiter: char, regex: bool, replacement: bool) -> Result<String> {
+        let mut value = String::new();
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            if c == delimiter {
+                return Ok(value);
+            }
+            if c == '\n' {
+                break;
+            }
+            if c == '\\' {
+                if self.eat(delimiter) {
+                    if replacement && delimiter == '&' {
+                        value.push('\\')
+                    }
+                    value.push(delimiter);
+                } else {
+                    let before = self.pos;
+                    let escaped = self.escape(regex, replacement)?;
+                    value.push(escaped);
+                    if self.pos == before {
+                        value.push(self.take()?)
+                    }
+                }
+            } else if regex && c == '[' {
+                self.bracket(&mut value)?;
+            } else {
+                value.push(c);
+            }
+        }
+        Err("unterminated expression".into())
+    }
+    fn pattern(&mut self, source: String, icase: bool, newline: bool) -> Result<Option<usize>> {
+        if source.is_empty() {
+            if icase || newline {
+                return Err("cannot specify modifiers on empty regexp".into());
+            }
+            return Ok(None);
+        }
+        let regex = Regex::new(
+            &source,
+            Options {
+                extended: self.config.extended,
+                icase,
+                newline,
+                sed: true,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let index = self.program.patterns.len();
+        self.program.patterns.push(regex);
+        Ok(Some(index))
+    }
+    fn address(&mut self, second: bool) -> Result<Option<Address>> {
+        self.space();
+        if let Some(line) = self.number()? {
+            let step = if !self.config.posix && self.eat('~') {
+                self.number()?.unwrap_or(0)
+            } else {
+                0
+            };
+            return Ok(Some(Address::Line(line, step)));
+        }
+        if self.eat('$') {
+            return Ok(Some(Address::Last));
+        }
+        if second && !self.config.posix && matches!(self.peek(), Some('+' | '~')) {
+            let kind = self.take()?;
+            let n = self.number()?.ok_or("expected number")?;
+            return Ok(Some(if kind == '+' {
+                Address::Relative(n)
+            } else {
+                Address::Multiple(n)
+            }));
+        }
+        let delim = if self.eat('/') {
+            '/'
+        } else if self.eat('\\') {
+            self.take()?
+        } else {
+            return Ok(None);
+        };
+        let source = self.field(delim, true, false)?;
+        let (mut i, mut m) = (false, false);
+        while !self.config.posix {
+            self.space();
+            if self.eat('I') {
+                i = true
+            } else if self.eat('M') {
+                m = true
+            } else {
+                break;
+            }
+        }
+        Ok(Some(Address::Pattern(self.pattern(source, i, m)?)))
+    }
+    fn external(&self) -> Result<()> {
+        if self.config.sandbox {
+            Err("e/r/w commands disabled in sandbox mode".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn filename(&mut self) -> Result<String> {
+        self.external()?;
+        let name = self.line(false)?;
+        if name.is_empty() {
+            return Err("missing filename in r/R/w/W commands".into());
+        }
+        Ok(name)
+    }
+    fn substitute(&mut self) -> Result<Action> {
+        let delim = self.take()?;
+        let source = self.field(delim, true, false)?;
+        let replacement = self.field(delim, false, true)?;
+        let mut sub = Substitute {
+            replacement,
+            ..Default::default()
+        };
+        let (mut i, mut m) = (false, false);
+        loop {
+            self.space();
+            if matches!(self.peek(), None | Some(';' | '}' | '\n' | '#')) {
+                break;
+            }
+            if let Some(n) = self.number()? {
+                if n == 0 || sub.nth != 0 {
+                    return Err("invalid number option to 's' command".into());
+                }
+                sub.nth = n;
+                continue;
+            }
+            match self.take()? {
+                'g' if !sub.global => sub.global = true,
+                'p' if sub.evaluate => sub.after = true,
+                'p' if !sub.print => sub.print = true,
+                'i' | 'I' if !self.config.posix => i = true,
+                'm' | 'M' if !self.config.posix => m = true,
+                'w' => {
+                    sub.write = Some(self.filename()?);
+                    break;
+                }
+                'e' if !self.config.posix => {
+                    self.external()?;
+                    sub.evaluate = true
+                }
+                _ => return Err("unknown option to `s'".into()),
+            }
+        }
+        sub.pattern = self.pattern(source, i, m)?;
+        if let Some(id) = sub.pattern {
+            let mut chars = sub.replacement.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\'
+                    && chars
+                        .next()
+                        .and_then(|d| d.to_digit(10))
+                        .is_some_and(|n| n as usize > self.program.patterns[id].group_count())
+                {
+                    return Err("invalid reference on substitution RHS".into());
+                }
+            }
+        }
+        Ok(Action::Replace(sub))
+    }
+    fn instruction(&mut self) -> Result<()> {
+        let begin = self.pos;
+        let start = self.address(false)?;
+        self.space();
+        let end = if start.is_some() && self.eat(',') {
+            Some(self.address(true)?.ok_or("unexpected `, '")?)
+        } else {
+            None
+        };
+        if matches!(start, Some(Address::Line(0, 0)))
+            && (self.config.posix || !matches!(end, Some(Address::Pattern(_))))
+        {
+            return Err("invalid usage of line address 0".into());
+        }
+        self.space();
+        let invert = self.eat('!');
+        self.space();
+        let command_start = self.pos;
+        let c = self.take()?;
+        let depth = self.blocks.len().saturating_sub(usize::from(c == '}'));
+        let index = self.program.code.len();
+        let unknown = format!("unknown command: `{c}'");
+        if self.config.posix && "eFQRTWvz".contains(c) {
+            return Err(unknown);
+        }
+        if end.is_some() && "qQ".contains(c) {
+            return Err("command only uses one address".into());
+        }
+        let action = match c {
+            '{' => {
+                self.blocks.push(index);
+                Action::Jump(c, 0)
+            }
+            '}' => {
+                let open = self.blocks.pop().ok_or("unexpected `}'")?;
+                self.program.code[open].action = Action::Jump('{', index + 1);
+                Action::Simple(c)
+            }
+            ':' => {
+                let name = self.word();
+                if name.is_empty() {
+                    return Err("missing label".into());
+                }
+                self.labels.entry(name).or_insert(index);
+                Action::Simple(c)
+            }
+            't' | 'T' | 'b' => {
+                let name = self.word();
+                self.branches.push((index, name));
+                Action::Jump(c, 0)
+            }
+            'v' => {
+                let version = self.word();
+                if !version.is_empty()
+                    && version
+                        .split('.')
+                        .map(|s| s.parse::<u32>().unwrap_or(u32::MAX))
+                        .cmp([4, 9, 0])
+                        .is_gt()
+                {
+                    return Err("expected newer version of sed".into());
+                }
+                Action::Simple(c)
+            }
+            's' => self.substitute()?,
+            'y' => {
+                let delim = self.take()?;
+                let from = self.field(delim, false, false)?;
+                let to = self.field(delim, false, false)?;
+                if from.chars().count() != to.chars().count() {
+                    return Err("strings for `y' command are different lengths".into());
+                }
+                Action::Map(from.chars().zip(to.chars()).collect())
+            }
+            'a' | 'i' | 'c' | 'e' => {
+                if c == 'e' {
+                    self.external()?
+                }
+                self.space();
+                if c == 'a' && self.src[self.pos..] == ['\\'] {
+                    self.pos += 1;
+                    Action::Simple('a')
+                } else {
+                    Action::Text(c, self.line(true)?)
+                }
+            }
+            'r' | 'R' | 'w' | 'W' => Action::Text(c, self.filename()?),
+            'l' | 'q' | 'Q' => {
+                self.space();
+                Action::Number(
+                    c,
+                    if self.config.posix {
+                        None
+                    } else {
+                        self.number()?
+                    },
+                )
+            }
+            _ if "dDnNpPhHgGx=Fz".contains(c) => Action::Simple(c),
+            _ => return Err(unknown),
+        };
+        let mut display = String::new();
+        if self.config.debug {
+            display.push_str(&"  ".repeat(depth));
+            if command_start > begin {
+                let prefix = self.src[begin..command_start].iter().collect::<String>();
+                display.push_str(prefix.trim_end());
+                display.push(' ');
+            }
+            let body = self.src[command_start..self.pos].iter().collect::<String>();
+            display.push_str(body.trim_end());
+        }
+        let ended = self.src[self.pos - 1] == '\n';
+        self.space();
+        if !ended && c != '{' && !matches!(self.peek(), None | Some('\n' | ';' | '}' | '#')) {
+            return Err("extra characters after command".into());
+        }
+        self.program.code.push(Instruction {
+            start,
+            end,
+            invert,
+            action,
+            display,
+        });
+        Ok(())
+    }
+    fn parse(&mut self) -> Result<()> {
+        while let Some(c) = self.peek() {
+            match c {
+                '#' => {
+                    self.line(false)?;
+                }
+                ' ' | '\t' | '\n' | ';' => self.pos += 1,
+                _ => self.instruction()?,
+            }
+        }
+        if !self.blocks.is_empty() {
+            return Err("unmatched `{'".into());
+        }
+        for (index, name) in &self.branches {
+            let target = if name.is_empty() {
+                self.program.code.len()
+            } else {
+                *self
+                    .labels
+                    .get(name)
+                    .ok_or_else(|| format!("can't find label for jump to `{name}'"))?
+            };
+            if let Action::Jump(_, dest) = &mut self.program.code[*index].action {
+                *dest = target
+            }
+        }
+        Ok(())
+    }
+}
+pub fn compile(script: &str, config: &Config) -> Result<Program> {
+    let mut parser = Parser {
+        src: script.chars().collect(),
+        pos: 0,
+        config,
+        program: Program::default(),
+        blocks: vec![],
+        labels: HashMap::new(),
+        branches: vec![],
+    };
+    parser
+        .parse()
+        .map_err(|e| format!("-e expression #1, char {}: {e}", parser.pos))?;
+    Ok(parser.program)
+}
