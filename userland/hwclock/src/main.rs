@@ -261,6 +261,12 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             }
             "adjust" => {
                 if adj.correction(raw).abs() < 1. {
+                    if !dry && (has("localtime") || has("utc")) {
+                        if let Some(path) = path {
+                            // A scale declaration does not settle pending drift.
+                            adj.save(path, None)?;
+                        }
+                    }
                     if verbose {
                         out.line(format_args!("hwclock: no adjustment needed"))
                     }
@@ -296,7 +302,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         Timestamp::new(target.seconds() + tick as i64, 0).map_err(|_| "date out of range")?;
     rtc_set(file.as_fd(), &calendar(scale, target)?).map_err(|e| e.to_string())?;
     if let Some(path) = path {
-        adj.save(path, target)?
+        adj.save(path, Some(target))?
     }
     Ok(())
 }

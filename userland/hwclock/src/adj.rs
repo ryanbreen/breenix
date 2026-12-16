@@ -83,12 +83,12 @@ impl Adj {
         self.last = self.calibration;
         Ok(())
     }
-    pub fn save(&self, path: &Path, t: Timestamp) -> Result<(), OsString> {
+    pub fn save(&self, path: &Path, written: Option<Timestamp>) -> Result<(), OsString> {
         let scale = if self.local { "LOCAL" } else { "UTC" };
         let data = format!(
             "{:.6} {} 0.000000\n{}\n{scale}\n",
             self.rate,
-            t.seconds(),
+            written.map_or(self.last, Timestamp::seconds),
             self.calibration
         );
         fs::write(path, data).map_err(|e| format!("--adjfile: {e}").into())
