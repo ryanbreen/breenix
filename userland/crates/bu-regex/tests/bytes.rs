@@ -13,3 +13,16 @@ fn invalid_literals_and_backrefs_stop_at_noncharacters() {
     assert_eq!(re.find_at_bytes(b"\xe2\x82", 1), Ok(Some(1..2)));
     assert!(!re.is_match_bytes(b"\xe2\x82\xac").unwrap());
 }
+
+#[test]
+fn malformed_bracket_members_only_supply_range_endpoints() {
+    let find = |pattern: &[u8]| {
+        Regex::new_bytes(pattern, Options::default())
+            .unwrap()
+            .find_bytes(b"\xe9\xc3\xa9 ")
+            .unwrap()
+    };
+    assert_eq!(find(b"[\x80-\xff]"), Some(1..3));
+    assert_eq!(find(b"[\xe9 ]"), Some(3..4));
+    assert_eq!(find(b"[^\xa0]"), Some(1..3));
+}

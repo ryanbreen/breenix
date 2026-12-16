@@ -285,6 +285,7 @@ impl Prog {
                 }
                 let hit = b.items.iter().any(|item| {
                     let test = |ch| match *item {
+                        Item::Invalid(_) => false,
                         Item::Class(class) => class.matches(ch),
                         Item::Scalar(s) | Item::Equivalent(s) => self.same(s, ch),
                         // bu-locale collation is scalar order.

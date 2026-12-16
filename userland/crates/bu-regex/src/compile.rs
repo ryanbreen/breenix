@@ -54,10 +54,23 @@ pub(crate) struct Bracket {
 }
 
 pub(crate) enum Item {
+    Invalid(u8),
     Scalar(char),
     Range(char, char),
     Class(Class),
     Equivalent(char),
+}
+
+impl Item {
+    // A malformed member has no matching scalar, but its byte value
+    // still supplies a numeric endpoint in a GNU sed range.
+    fn endpoint(self) -> Result<char> {
+        match self {
+            Self::Scalar(c) => Ok(c),
+            Self::Invalid(b) => Ok(char::from(b)),
+            _ => Err(Error::Range),
+        }
+    }
 }
 
 fn class(name: &[u8]) -> Result<Class> {
@@ -565,9 +578,12 @@ impl Parser<'_> {
                 });
             }
         }
-        let c = self.scalar(self.i)?;
-        self.i += c.len_utf8();
-        Ok(Item::Scalar(c))
+        let unit = self.p[self.i..].units().next().ok_or(Error::Bracket)?;
+        self.i += unit.width();
+        Ok(match unit {
+            Unit::Scalar(c) => Item::Scalar(c),
+            Unit::Invalid(b) => Item::Invalid(b),
+        })
     }
 
     fn bracket(&mut self) -> Result<()> {
@@ -588,9 +604,8 @@ impl Parser<'_> {
             let mut item = self.item()?;
             if self.peek() == Some(b'-') && self.peek2().is_some_and(|d| d != b']') {
                 self.i += 1;
-                let (Item::Scalar(lo), Item::Scalar(hi)) = (item, self.item()?) else {
-                    return Err(Error::Range);
-                };
+                let lo = item.endpoint()?;
+                let hi = self.item()?.endpoint()?;
                 if bu_locale::collate(lo.encode_utf8(&mut [0; 4]), hi.encode_utf8(&mut [0; 4]))
                     .is_gt()
                 {
