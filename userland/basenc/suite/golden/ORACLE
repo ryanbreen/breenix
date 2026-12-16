@@ -1,0 +1,10 @@
+base64	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+base64url	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+base16	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+base32	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+base32hex	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+base2msbf	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+base2lsbf	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+z85	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+reverse	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+invalid	Homebrew gbasenc	basenc (GNU coreutils) 9.12

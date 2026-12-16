@@ -3,6 +3,14 @@
   "program": "bu-diff",
   "binary": "bu-diff",
   "cases": [
+    {"id":"dense-10000-default","argv":["dense","10000","disjoint","default"],"source":"manual"},
+    {"id":"dense-10000-fast","argv":["dense","10000","disjoint","fast"],"source":"manual"},
+    {"id":"dense-40000-default","argv":["dense","40000","disjoint","default"],"source":"manual"},
+    {"id":"dense-40000-fast","argv":["dense","40000","disjoint","fast"],"source":"manual"},
+    {"id":"dense-100000-default","argv":["dense","100000","disjoint","default"],"source":"manual"},
+    {"id":"dense-100000-fast","argv":["dense","100000","disjoint","fast"],"source":"manual"},
+    {"id":"dense-50000-default","argv":["dense","50000","shuffle","default"],"source":"manual"},
+    {"id":"dense-50000-fast","argv":["dense","50000","shuffle","fast"],"source":"manual"},
     {
       "id": "normal",
       "argv": [

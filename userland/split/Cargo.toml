@@ -1,0 +1,16 @@
+[package]
+name = "split"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-io = { path = "../crates/bu-io" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-human = { path = "../crates/bu-human" }
+bu-quote = { path = "../crates/bu-quote" }
+
+[lints]
+workspace = true

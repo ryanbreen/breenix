@@ -1,0 +1,102 @@
+{
+  "format": 1,
+  "program": "sort",
+  "binary": "sort",
+  "cases": [
+    {
+      "id": "carry",
+      "argv": ["--batch-size=2", "-S1b", "-T.", "-uk2,2n"],
+      "source": "gnu"
+    },
+    {
+      "id": "check-unique",
+      "argv": ["-cu"],
+      "source": "gnu"
+    },
+    {
+      "id": "spill",
+      "argv": [
+        "-S",
+        "1b",
+        "-T",
+        ".",
+        "--parallel=2",
+        "-s",
+        "-t",
+        ":",
+        "-k2.2,2n",
+        "-k1,1r"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "version",
+      "argv": [
+        "-Vu"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "human",
+      "argv": [
+        "-h"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "month",
+      "argv": [
+        "-M"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "general",
+      "argv": [
+        "-g"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-C"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "check",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "merge",
+      "argv": [
+        "-mu",
+        "left",
+        "right"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "in-place",
+      "argv": [
+        "-o",
+        "left",
+        "left"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-zf"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

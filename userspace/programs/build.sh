@@ -617,11 +617,12 @@ RUST_FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$PROJECT_ROOT/rust-fork/library}
 
 # Ordinary seeds and ARM builds use the workspace with the cross-build std.
 # The x86 dev image replaces these seed files with verified Mac twin outputs.
-USERLAND_BINS=(bracket bsshd clear column false getconf join printenv pwd reset tput true tset yes)
+USERLAND_BINS=(hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal bracket bsshd clear column false getconf join printenv pwd reset tput true tset yes)
 # Keep the applets for the libc fixtures. Stage replacements separately
 # until install-layout unlinks the public names from the shared inode.
-USERLAND_REPLACEMENTS=(which basename dirname echo env printf sleep test
+USERLAND_REPLACEMENTS=(od hexdump which basename dirname echo env printf sleep test
     cut paste comm expand unexpand fold nl tac rev
+    sort uniq tr shuf split
     mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath
     cp mv install dd chmod chown chgrp
     date df dir dircolors du ls stat touch tree vdir

@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "strings",
+  "binary": "strings",
+  "cases": [
+    {
+      "id": "offset",
+      "argv": [
+        "-a",
+        "-n",
+        "8",
+        "-tx"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "wide",
+      "argv": [
+        "-el",
+        "-n3",
+        "-td"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

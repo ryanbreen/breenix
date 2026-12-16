@@ -25,9 +25,9 @@ pub struct Options<'a> {
     /// Suppression requires every changed line on both sides to qualify.
     pub ignore: Option<&'a LinePredicate<'a>>,
     pub strip_trailing_cr: bool,
-    /// Require a shortest script. The default search is also exact.
+    /// Require a shortest script, even in large-file mode.
     pub minimal: bool,
-    /// Intern lines before searching to make repeated scans cheap.
+    /// Use a smaller search budget on difficult comparisons.
     pub speed_large_files: bool,
 }
 
@@ -105,33 +105,7 @@ fn key<'a>(line: &'a [u8], o: &Options) -> Line<'a> {
 pub fn compare<'a>(left: &'a [u8], right: &'a [u8], options: &Options) -> Diff<'a> {
     let a = lines(left, options.strip_trailing_cr);
     let b = lines(right, options.strip_trailing_cr);
-    let mut changes = Vec::new();
-    let keys = a.iter().chain(&b).map(|l| key(l, options));
-    if options.speed_large_files {
-        let mut table = HashMap::new();
-        let ids: Vec<_> = keys
-            .map(|k| {
-                let id = table.len();
-                *table.entry(k).or_insert(id)
-            })
-            .collect();
-        search(
-            &ids[..a.len()],
-            &ids[a.len()..],
-            0..a.len(),
-            0..b.len(),
-            &mut changes,
-        );
-    } else {
-        let v: Vec<_> = keys.collect();
-        search(
-            &v[..a.len()],
-            &v[a.len()..],
-            0..a.len(),
-            0..b.len(),
-            &mut changes,
-        );
-    }
+    let mut changes = edits(&a, &b, options);
     if options.ignore_blank || options.ignore.is_some() {
         for c in &mut changes {
             c.ignored = a[c.old.clone()]
@@ -150,18 +124,242 @@ pub fn compare<'a>(left: &'a [u8], right: &'a [u8], options: &Options) -> Diff<'
     Diff { a, b, changes }
 }
 
+fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
+    let mut table = HashMap::new();
+    let ids: Vec<_> = a
+        .iter()
+        .chain(b)
+        .map(|line| {
+            let next = table.len();
+            *table.entry(key(line, options)).or_insert(next)
+        })
+        .collect();
+    let mut counts = vec![[0usize; 2]; table.len()];
+    drop(table);
+    let (a, b) = ids.split_at(a.len());
+    // Retain a context window for shifting equivalent edit boundaries.
+    let start = a
+        .iter()
+        .zip(b)
+        .take_while(|(x, y)| x == y)
+        .count()
+        .saturating_sub(3);
+    let tail = a[start..]
+        .iter()
+        .rev()
+        .zip(b[start..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+        .saturating_sub(3);
+    let (a, b) = (&a[start..a.len() - tail], &b[start..b.len() - tail]);
+
+    for &id in a {
+        counts[id][0] += 1;
+    }
+    for &id in b {
+        counts[id][1] += 1;
+    }
+    let (x, ix) = candidates(a, &counts, 1, options.minimal);
+    let (y, iy) = candidates(b, &counts, 0, options.minimal);
+    drop(counts);
+    let mut deleted = vec![true; a.len()];
+    let mut inserted = vec![true; b.len()];
+    // Start with every original row changed. Only matched pairs survive.
+    let mut retain = |i: usize, j: usize| {
+        deleted[ix[i]] = false;
+        inserted[iy[j]] = false;
+    };
+    search(&x, &y, options, &mut retain);
+    slide(a, &mut deleted, &inserted);
+    slide(b, &mut inserted, &deleted);
+    let mut changes = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let (u, v) = (i, j);
+        while i < a.len() && deleted[i] {
+            i += 1;
+        }
+        while j < b.len() && inserted[j] {
+            j += 1;
+        }
+        if i != u || j != v {
+            changes.push(Change {
+                old: start + u..start + i,
+                new: start + v..start + j,
+                ignored: false,
+            });
+        }
+        i += 1;
+        j += 1;
+    }
+    changes
+}
+
+// Return the keys that can anchor a match and their original line numbers.
+// Absent keys never match. In heuristic modes, also ignore isolated common
+// rows (e.g. blank lines) inside a mostly unrelated replacement. Scale the
+// frequency threshold by roughly the square root of the number of lines.
+fn candidates(
+    rows: &[usize],
+    counts: &[[usize; 2]],
+    side: usize,
+    minimal: bool,
+) -> (Vec<usize>, Vec<usize>) {
+    let freq = |i: usize| counts[rows[i]][side];
+    let threshold = 5 << ((rows.len() / 64).max(1).ilog2() / 2);
+    let mut keep: Vec<_> = (0..rows.len()).map(|i| freq(i) > 0).collect();
+    if !minimal {
+        let mut i = 0;
+        while i < rows.len() {
+            if keep[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut end = i;
+            while i < rows.len() && (freq(i) == 0 || freq(i) > threshold) {
+                if !keep[i] {
+                    end = i + 1;
+                }
+                i += 1;
+            }
+            // Require at least three absent lines on either side, and
+            // at most one shared row per four lines in the run.
+            if end - start >= 7
+                && keep[start..end].iter().filter(|&&k| k).count() * 4 <= end - start
+            {
+                let solid = |j: &usize| !keep[*j..*j + 3].contains(&true);
+                let mut blocks = (start..=end - 3).filter(solid);
+                if let (Some(left), Some(right)) = (blocks.next(), blocks.next_back()) {
+                    keep[left..right].fill(false);
+                }
+            }
+        }
+    }
+    rows.iter()
+        .enumerate()
+        .filter(|(i, _)| keep[*i])
+        .map(|(i, &id)| (id, i))
+        .unzip::<_, _, Vec<_>, Vec<_>>()
+}
+
+// A depth d explores O(d²) diagonal positions. The square-root budget
+// bounds that work per split while leaving small edits exact.
+fn search(x: &[usize], y: &[usize], options: &Options, retain: &mut impl FnMut(usize, usize)) {
+    let mut pending = vec![(0..x.len(), 0..y.len())];
+    while let Some((mut l, mut r)) = pending.pop() {
+        while !l.is_empty() && !r.is_empty() && x[l.start] == y[r.start] {
+            retain(l.start, r.start);
+            l.start += 1;
+            r.start += 1;
+        }
+        while !l.is_empty() && !r.is_empty() && x[l.end - 1] == y[r.end - 1] {
+            l.end -= 1;
+            r.end -= 1;
+            retain(l.end, r.end);
+        }
+        if !l.is_empty() && !r.is_empty() {
+            let (i, j) = bisect(&x[l.clone()], &y[r.clone()], options);
+            let (i, j) = (l.start + i, r.start + j);
+            pending.push((l.start..i, r.start..j));
+            pending.push((i..l.end, j..r.end));
+        }
+    }
+}
+
+// Index each gap by the number of unchanged rows before it. Prefer to
+// join neighboring runs, then align deletions with insertions in that gap.
+fn slide(rows: &[usize], changed: &mut [bool], other: &[bool]) {
+    let mut gaps = vec![false; other.len() + 1];
+    let mut rank = 0;
+    for &edit in other {
+        if edit {
+            gaps[rank] = true;
+        } else {
+            rank += 1;
+        }
+    }
+    let mut i = 0;
+    rank = 0;
+    while i < rows.len() {
+        if !changed[i] {
+            i += 1;
+            rank += 1;
+            continue;
+        }
+        let mut first = i;
+        while i < rows.len() && changed[i] {
+            i += 1;
+        }
+        loop {
+            let len = i - first;
+            while first > 0 && rows[first - 1] == rows[i - 1] {
+                first -= 1;
+                i -= 1;
+                rank -= 1;
+                changed[first] = true;
+                changed[i] = false;
+                while first > 0 && changed[first - 1] {
+                    first -= 1;
+                }
+            }
+            let mut aligned = None;
+            loop {
+                if gaps[rank] {
+                    aligned = Some(i);
+                }
+                if i == rows.len() || rows[first] != rows[i] {
+                    break;
+                }
+                changed[first] = false;
+                changed[i] = true;
+                first += 1;
+                i += 1;
+                rank += 1;
+                if i < rows.len() && changed[i] {
+                    aligned = None;
+                }
+                while i < rows.len() && changed[i] {
+                    i += 1;
+                }
+            }
+            if len == i - first {
+                if let Some(end) = aligned {
+                    while i > end {
+                        first -= 1;
+                        i -= 1;
+                        rank -= 1;
+                        changed[first] = true;
+                        changed[i] = false;
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
 // Myers, Algorithmica 1 (1986), section 4. Each frontier stores the
 // furthest x reached on diagonal k=x-y. Reverse coordinates count from
 // the opposite corner. The first overlap bisects a shortest edit path.
-fn bisect<T: Eq>(a: &[T], b: &[T]) -> (usize, usize) {
+fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
     let (n, m) = (a.len() as isize, b.len() as isize);
     let delta = n - m;
     let limit = (n + m + 1) / 2;
-    let idx = |k: isize| (limit + 1 + k) as usize;
-    let mut front = vec![-1isize; 2 * limit as usize + 3];
+    let scale = (n + m).isqrt();
+    let depth = if options.minimal {
+        limit
+    } else if options.speed_large_files {
+        limit.min(scale.max(64))
+    } else {
+        limit.min((2 * scale).max(256))
+    };
+    let idx = |k: isize| (depth + 1 + k) as usize;
+    let mut front = vec![-1isize; 2 * depth as usize + 3];
     front[idx(1)] = 0;
     let mut back = front.clone();
-    for d in 0..=limit {
+    let mut best = (0, (0, 0));
+    for d in 0..=depth {
         for reverse in [false, true] {
             let (v, other) = if reverse {
                 (&mut back, &front)
@@ -169,7 +367,8 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> (usize, usize) {
                 (&mut front, &back)
             };
             let previous = if reverse { d } else { d - 1 };
-            for k in (-d..=d).step_by(2) {
+            for offset in (-d..=d).step_by(2) {
+                let k = if reverse { offset } else { -offset };
                 let mut x = if k == -d || (k != d && v[idx(k - 1)] < v[idx(k + 1)]) {
                     v[idx(k + 1)]
                 } else {
@@ -188,6 +387,13 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> (usize, usize) {
                     x += 1;
                     y += 1;
                 }
+                // Each edit consumes one row and each match consumes two.
+                // Keep the earliest path on ties so extra edits cannot
+                // move the split past the last match or outside the grid.
+                let matches = (x + y - d) / 2;
+                if matches > best.0 {
+                    best = (matches, if reverse { (n - x, m - y) } else { (x, y) });
+                }
                 v[idx(k)] = x;
                 let opposite = delta - k;
                 if (delta & 1) == isize::from(!reverse)
@@ -202,59 +408,35 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> (usize, usize) {
             }
         }
     }
-    unreachable!("edit paths must intersect")
-}
-
-fn search<T: Eq>(
-    a: &[T],
-    b: &[T],
-    mut left: Range<usize>,
-    mut right: Range<usize>,
-    out: &mut Vec<Change>,
-) {
-    // As we consume equal lines, prefer the latest equivalent boundary.
-    // Matching the first rows of the edit lets us keep them instead of
-    // the equal rows immediately after it, without changing its cost.
-    let advance = |out: &mut Vec<Change>, until: usize| {
-        if let Some(c) = out.last_mut() {
-            while c.old.end < until && a[c.old.start] == b[c.new.start] {
-                c.old.start += 1;
-                c.old.end += 1;
-                c.new.start += 1;
-                c.new.end += 1;
-            }
+    // A large insertion can displace a whole unchanged block from the
+    // midpoint. Prefer a frontier that matched at least a quarter of the
+    // shorter input, ensuring substantial progress on both sides.
+    if best.0 * 4 >= n.min(m) {
+        let (_, (i, j)) = best;
+        return (i as usize, j as usize);
+    }
+    // Avoid arbitrary matches inside repeated blocks. Use a unique pair
+    // near the center or bisect both ranges if none gives a balanced cut.
+    let mut positions = HashMap::new();
+    for (i, &id) in a.iter().enumerate() {
+        positions
+            .entry(id)
+            .and_modify(|p| *p = None)
+            .or_insert(Some((i, None)));
+    }
+    for (j, id) in b.iter().enumerate() {
+        if let Some(pair) = positions.get_mut(id) {
+            *pair = match *pair {
+                Some((i, None)) => Some((i, Some(j))),
+                _ => None,
+            };
         }
-    };
-    while !left.is_empty() && !right.is_empty() && a[left.start] == b[right.start] {
-        left.start += 1;
-        right.start += 1;
     }
-    advance(out, left.start);
-    let end = left.end;
-    while !left.is_empty() && !right.is_empty() && a[left.end - 1] == b[right.end - 1] {
-        left.end -= 1;
-        right.end -= 1;
-    }
-    if left.is_empty() && right.is_empty() {
-        return;
-    }
-    if !left.is_empty() && !right.is_empty() {
-        let (x, y) = bisect(&a[left.clone()], &b[right.clone()]);
-        let (i, j) = (left.start + x, right.start + y);
-        search(a, b, left.start..i, right.start..j, out);
-        search(a, b, i..left.end, j..right.end, out);
-    } else if let Some(last) = out
-        .last_mut()
-        .filter(|c| c.old.end == left.start && c.new.end == right.start)
-    {
-        last.old.end = left.end;
-        last.new.end = right.end;
-    } else {
-        out.push(Change {
-            old: left,
-            new: right,
-            ignored: false,
-        });
-    }
-    advance(out, end);
+    let mid = (a.len() / 2, b.len() / 2);
+    positions
+        .into_values()
+        .filter_map(|pair| pair.and_then(|(i, j)| Some((i, j?))))
+        .min_by_key(|&(i, j)| (i.abs_diff(mid.0) + j.abs_diff(mid.1), i))
+        .filter(|&(i, j)| i.abs_diff(mid.0) + j.abs_diff(mid.1) <= (a.len() + b.len()) / 4)
+        .unwrap_or(mid)
 }
