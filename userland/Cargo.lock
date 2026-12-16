@@ -1351,6 +1351,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "top"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+ "bu-proc",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "touch"
 version = "0.1.0"
 dependencies = [

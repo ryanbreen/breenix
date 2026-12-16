@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "program": "top",
+  "binary": "top",
+  "cases": [
+    {
+      "id": "iterations",
+      "argv": [
+        "-b",
+        "-n0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delay",
+      "argv": [
+        "-b",
+        "-n1",
+        "-dxyz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pid",
+      "argv": [
+        "-b",
+        "-n1",
+        "-pbad"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sort",
+      "argv": [
+        "-b",
+        "-n1",
+        "-oBAD"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-b",
+        "-n1",
+        "-p",
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "batch",
+      "argv": [
+        "-bH",
+        "-n2",
+        "-d0",
+        "-p99999999",
+        "-o",
+        "%MEM"
+      ],
+      "source": "manual",
+      "env": {
+        "COLUMNS": "5"
+      }
+    },
+    {
+      "id": "keys",
+      "argv": [
+        "-p99999999",
+        "-d60"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TERMINAL": "1",
+        "COLUMNS": "5",
+        "LINES": "3"
+      }
+    }
+  ]
+}
