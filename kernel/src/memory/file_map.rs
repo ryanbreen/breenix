@@ -2805,7 +2805,7 @@ impl MapState {
             }
             (snapshot, writable)
         };
-        // proc_vmstat(5) nr_writeback. Release on every error path, too.
+        // proc_vmstat(5) nr_writeback. Drop balances the charge on early returns.
         struct InFlight(u64);
         impl Drop for InFlight {
             fn drop(&mut self) {

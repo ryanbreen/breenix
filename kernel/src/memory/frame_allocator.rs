@@ -1496,7 +1496,7 @@ pub(crate) fn heap_footprint() -> [usize; 3] {
 }
 
 /// proc_meminfo(5). Count physical pages once even for shared mappings.
-/// Read the existing metadata on demand, never walk process page tables.
+/// Read the frame metadata on demand.
 pub(crate) fn mapped_page_counts() -> (u64, u64, u64) {
     let (mut anon, mut mapped, mut shared) = (0, 0, 0);
     if let Some(meta) = frame_meta() {

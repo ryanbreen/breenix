@@ -116,8 +116,8 @@ static LOAD: spin::Mutex<[u64; 3]> = spin::Mutex::new([0; 3]);
 pub fn loads() -> [u64; 3] {
     crate::arch_without_interrupts(|| *LOAD.lock())
 }
-/// Only called from the reclamation thread. Retain the five-second phase
-/// even when a reclaim pass runs late. Never hold LOAD while sampling.
+/// The reclamation thread keeps the five-second phase across late passes.
+/// Sample the run queues outside the load lock.
 pub fn sample(next: &mut u64) {
     let now = crate::time::get_monotonic_time_ns().0;
     if now < *next {
