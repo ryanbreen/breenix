@@ -9,6 +9,25 @@ use std::{
 };
 
 impl Editor {
+    // POSIX.1-2024 ed, Asynchronous Events. Run after unwinding the
+    // interrupted command, even if the terminal can no longer print.
+    pub(crate) fn hangup(&self, out: &mut dyn Write) -> u8 {
+        if self.buffer.modified() && !self.buffer.is_empty() {
+            let bytes = self.buffer.bytes();
+            let current = Path::new(OsStr::from_bytes(&self.name));
+            let save = |dir: &Path| file::save_recovery(dir, current, &bytes);
+            if save(Path::new(".")).is_err()
+                && std::env::var_os("HOME")
+                    .filter(|home| !home.is_empty())
+                    .is_none_or(|home| save(Path::new(&home)).is_err())
+            {
+                return 1;
+            }
+            let _ = self.count(bytes.len(), out);
+        }
+        // POSIX ex exits unsuccessfully. GNU ed's hangup capture exits 0.
+        u8::from(self.options.ex)
+    }
     fn checked(&self, name: &[u8]) -> Result<()> {
         if name.is_empty() {
             return Err("No current filename");
