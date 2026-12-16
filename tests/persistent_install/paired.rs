@@ -113,6 +113,77 @@ const ID: &str = "20261127T235000Z-metal";
 const OLD: &str = "20261127T230000Z-metal";
 
 #[test]
+fn retires_replaced_btest_history_after_publication() {
+    use bu_case::json::Json;
+
+    let f = Fixture::new();
+    fs::create_dir_all(f.0.join("var/lib/btest")).unwrap();
+    fs::create_dir(f.0.join("usr/bin")).unwrap();
+    let installed = "var/lib/btest/installed.json";
+    let mut records = serde_json::json!({});
+    for name in ["clear", "reset", "local"] {
+        f.write(&format!("usr/bin/{name}"), b"installed", 0o755);
+        records[name] = serde_json::json!([{
+            "name": name, "path": format!("/usr/bin/{name}"), "commit": "a".repeat(40),
+            "sha256": installer::paired::digest(b"installed"), "previousSha256": null,
+            "digest": "c".repeat(64), "timeUnixMs": 123
+        }]);
+    }
+    f.write(installed, records.to_string().as_bytes(), 0o600);
+    let commit = "b".repeat(40);
+    let image = serde_json::json!({
+        "commit": commit, "packages": {"clear": "/usr/bin/clear", "reset": "/usr/bin/reset"}
+    });
+    let inventory = f.inventory(&[
+        (
+            "/usr/lib/breenix/userland.json",
+            "reg",
+            0o644,
+            "-",
+            image.to_string().as_bytes(),
+        ),
+        ("/usr/bin/clear", "reg", 0o755, "-", b"image"),
+        ("/usr/bin/reset", "reg", 0o755, "-", b"installed"),
+    ]);
+    f.apply(ID, OLD, &inventory, &mut || Ok(())).unwrap();
+    assert_eq!(f.read(installed), records.to_string().as_bytes());
+    let token = "d".repeat(32);
+    let manifest = format!(
+        "BREENIX-FLASH 2\n{token}\n{commit}\n10000000\n{}\n{}\ngen-{ID}\n",
+        "e".repeat(64),
+        "f".repeat(64)
+    );
+    fs::create_dir_all(f.0.join("root/.breenix-flash")).unwrap();
+    f.write("root/.breenix-flash/manifest", manifest.as_bytes(), 0o600);
+    let receipt = "root/.breenix-flash/committed";
+    f.write(receipt, format!("{}\n", "a".repeat(32)).as_bytes(), 0o600);
+    installer::paired::verify_fixture(&f.0, &inventory).unwrap();
+    // A verified trial can still roll back to the old root with this same /var.
+    assert!(
+        f.read(installed) == records.to_string().as_bytes(),
+        "trial changed shared history"
+    );
+    f.write(receipt, format!("{token}\n").as_bytes(), 0o600);
+    installer::paired::verify_fixture(&f.0, &inventory).unwrap();
+    assert_eq!(f.read("usr/bin/clear"), b"image");
+    assert_eq!(
+        f.read(&format!(".breenix-carried/{OLD}/usr/bin/clear")),
+        b"installed"
+    );
+    let text = fs::read_to_string(f.0.join(installed)).unwrap();
+    let Json::Object(active) = Json::parse(&text).unwrap() else {
+        panic!("btest expects an object");
+    };
+    assert!(!active.contains_key("clear"));
+    for name in ["reset", "local"] {
+        assert_eq!(active[name].to_string(), records[name].to_string());
+    }
+    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result[".retired"][0]["commit"], commit);
+    assert_eq!(result[".retired"][0]["history"], records["clear"]);
+}
+
+#[test]
 fn btest_carry_requires_latest_bytes_and_image_commit() {
     let f = Fixture::new();
     fs::create_dir_all(f.0.join("var/lib/btest")).unwrap();

@@ -273,6 +273,35 @@ impl Inventory {
         // fields. An unchanged file can keep its on-box mtime.
         Ok(self.sha.clone())
     }
+
+    fn verify_booted(&self, root: &Dir, var: &Dir, flash: &Dir, id: &str) -> Result<String, String> {
+        let sha = self.verify(root)?;
+        // The first readback can still roll back. Only the receipt for this
+        // manifest authorizes changing /var, which both generations share.
+        let receipt = OsStr::new("committed");
+        let manifest = OsStr::new("manifest");
+        if flash.info(receipt).map_err(io_error)?.is_some()
+            && flash.info(manifest).map_err(io_error)?.is_some()
+        {
+            let bytes = flash.read(manifest).map_err(io_error)?;
+            let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+            let fields: Vec<_> = text.lines().collect();
+            let token = match fields.as_slice() {
+                // Version 1 has no root field. Session already checked the booted ID.
+                ["BREENIX-FLASH 1", token, _, _, _, _] => *token,
+                ["BREENIX-FLASH 2", token, _, _, _, _, generation]
+                    if generation.strip_prefix("gen-") == Some(id) => *token,
+                _ => return Ok(sha),
+            };
+            if token.len() == 32
+                && is_hex(token)
+                && flash.read(receipt).map_err(io_error)? == format!("{token}\n").as_bytes()
+            {
+                reconcile_btest(root, var, self, BtestPhase::VerifiedBoot)?;
+            }
+        }
+        Ok(sha)
+    }
 }
 
 impl Row {
@@ -430,12 +459,19 @@ fn checked_retirement(path: &Path) -> bool {
 
 // Only inventory paths can become managed. Neither JSON document supplies a
 // path to open. Read the incoming receipt even when "have" skipped its upload.
-fn btest_baseline(
+enum BtestPhase<'a> {
+    Draft {
+        objects: &'a Dir,
+        old: &'a mut BTreeMap<PathBuf, String>,
+    },
+    VerifiedBoot,
+}
+
+fn reconcile_btest(
     root: &Dir,
     var: &Dir,
-    objects: &Dir,
     inventory: &Inventory,
-    old: &mut BTreeMap<PathBuf, String>,
+    mut phase: BtestPhase<'_>,
 ) -> Result<(), String> {
     let Some(receipt) = inventory
         .rows
@@ -454,14 +490,17 @@ fn btest_baseline(
         return Ok(());
     }
     let installed = state.read(OsStr::new("installed.json")).map_err(io_error)?;
-    let Ok(records) = serde_json::from_slice::<serde_json::Value>(&installed) else {
+    let Ok(serde_json::Value::Object(mut records)) = serde_json::from_slice(&installed) else {
         return Ok(());
     };
-    let bytes = if objects
-        .info(OsStr::new(&receipt.digest))
-        .map_err(io_error)?
-        .is_some()
-    {
+    let uploaded = match &phase {
+        BtestPhase::Draft { objects, .. } => objects
+            .info(OsStr::new(&receipt.digest))
+            .map_err(io_error)?
+            .map(|_| *objects),
+        BtestPhase::VerifiedBoot => None,
+    };
+    let bytes = if let Some(objects) = uploaded {
         let mut bytes = Vec::new();
         object(objects, receipt)
             .map_err(io_error)?
@@ -485,19 +524,38 @@ fn btest_baseline(
     else {
         return Ok(());
     };
+    let mut retired = Vec::new();
     for row in &inventory.rows {
         let Some(name) = row.leaf().to_str() else {
             continue;
         };
-        let Some(record) = records[name].as_array().and_then(|rows| rows.last()) else {
+        let Some(record) = records
+            .get(name)
+            .and_then(|v| v.as_array())
+            .and_then(|rows| rows.last())
+        else {
             continue;
         };
         if row.kind != REG
             || record["name"] != name
-            || record["commit"] != commit
             || record["path"] != display_path(&row.path)
             || image["packages"][name] != record["path"]
         {
+            continue;
+        }
+        let BtestPhase::Draft { old, .. } = &mut phase else {
+            // The verified inventory proves the live bytes. Keep the whole history
+            // together so rollback cannot mistake an older install for a live one.
+            if let Some(hash) = record["sha256"].as_str() {
+                if hash.len() == 64 && is_hex(hash) && hash != row.digest {
+                    retired.push(serde_json::json!({
+                        "commit": commit, "history": records.remove(name).unwrap()
+                    }));
+                }
+            }
+            continue;
+        };
+        if record["commit"] != commit {
             continue;
         }
         if let Some((dir, info)) = root.lookup(&row.path).map_err(io_error)? {
@@ -515,6 +573,25 @@ fn btest_baseline(
                 );
             }
         }
+    }
+    if !retired.is_empty() {
+        if state
+            .info(OsStr::new("installed.next"))
+            .map_err(io_error)?
+            .is_some()
+        {
+            return Err("reconcile interrupted btest publication before retiring installs".into());
+        }
+        records
+            .entry(".retired")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or("invalid btest retirement history")?
+            .extend(retired);
+        let bytes = serde_json::to_vec(&records).map_err(|err| err.to_string())?;
+        state
+            .write(OsStr::new("installed.json"), &bytes, info.mode & 0o777)
+            .map_err(io_error)?;
     }
     Ok(())
 }
@@ -543,7 +620,15 @@ fn apply(
         .dir(OsStr::new("objects"), Some(0o700))
         .map_err(io_error)?;
     if let Some(var) = var {
-        btest_baseline(root, var, &objects, inventory, &mut old)?;
+        reconcile_btest(
+            root,
+            var,
+            inventory,
+            BtestPhase::Draft {
+                objects: &objects,
+                old: &mut old,
+            },
+        )?;
     }
     let work = incoming
         .dir(OsStr::new("work"), Some(0o700))
@@ -878,7 +963,16 @@ pub(crate) fn apply_fixture(
 
 #[cfg(feature = "paired-host-test")]
 pub(crate) fn verify_fixture(path: &Path, bytes: &[u8]) -> Result<String, String> {
-    Inventory::parse(bytes)?.verify(&Dir::open(path).map_err(io_error)?)
+    let inventory = Inventory::parse(bytes)?;
+    let root = Dir::open(path).map_err(io_error)?;
+    if path.join("var").exists() {
+        let var = Dir::open(&path.join("var")).map_err(io_error)?;
+        let flash = Dir::open(&path.join("root/.breenix-flash")).map_err(io_error)?;
+        let id = std::fs::read_to_string(path.join(GENERATION)).map_err(io_error)?;
+        inventory.verify_booted(&root, &var, &flash, id.trim())
+    } else {
+        inventory.verify(&root)
+    }
 }
 
 #[cfg(feature = "paired-host-test")]
