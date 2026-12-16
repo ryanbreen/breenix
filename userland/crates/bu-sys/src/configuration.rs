@@ -35,7 +35,7 @@ pub fn path(key: i32, file: &Path) -> io::Result<Option<i64>> {
     query(-1, || unsafe { pathconf(path.as_ptr().cast(), key) })
 }
 
-pub fn string(key: i32) -> io::Result<Option<String>> {
+pub fn string(key: i32) -> io::Result<Option<bu_bytes::ByteString>> {
     // SAFETY: a zero capacity requests only the required size.
     let Some(len) = query(0, || unsafe { confstr(key, std::ptr::null_mut(), 0) })? else {
         return Ok(None);
@@ -49,7 +49,5 @@ pub fn string(key: i32) -> io::Result<Option<String>> {
         return Err(io::Error::other("configuration string changed"));
     }
     bytes.truncate(actual - 1);
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    Ok(Some(bu_bytes::ByteString(bytes)))
 }

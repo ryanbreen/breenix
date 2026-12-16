@@ -350,11 +350,15 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 path.push(&target);
                 Some(path.into())
             } else {
-                let method = value("version-control");
-                let suffix = std::env::var("SIMPLE_BACKUP_SUFFIX").ok();
+                let method = raw("version-control");
+                let suffix = std::env::var_os("SIMPLE_BACKUP_SUFFIX");
                 bu_copy::Backup::from_env(
                     method,
-                    Some(value("suffix").or(suffix.as_deref()).unwrap_or(".orig")),
+                    Some(
+                        raw("suffix")
+                            .or(suffix.as_deref())
+                            .unwrap_or_else(|| std::ffi::OsStr::new(".orig")),
+                    ),
                 )?
                 .name(&target)?
             };

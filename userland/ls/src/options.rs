@@ -170,10 +170,11 @@ fn terminal_width_precedes_environment() {
 }
 
 impl Options {
-    pub fn visible(&self, name: &str) -> bool {
+    pub fn visible(&self, name: &std::ffi::OsStr) -> bool {
         (self.all
             || self.almost
-            || (!name.starts_with('.') && !self.hide.iter().any(|p| bu_walk::matches(p, name))))
+            || (!name.as_encoded_bytes().starts_with(b".")
+                && !self.hide.iter().any(|p| bu_walk::matches(p, name))))
             && !self.ignore.iter().any(|p| bu_walk::matches(p, name))
     }
     pub fn parse(name: &str, opts: &[OptionValue<'_>]) -> Result<Self, String> {

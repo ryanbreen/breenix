@@ -1,5 +1,8 @@
 pub use libbreenix::fs::Statfs;
-use std::{collections::HashMap, fs, io, os::fd::BorrowedFd, path::Path, sync::OnceLock};
+use std::{
+    collections::HashMap, ffi::OsString, fs, io, os::fd::BorrowedFd, os::unix::ffi::OsStringExt,
+    path::Path, sync::OnceLock,
+};
 
 pub fn statfs(path: &Path) -> io::Result<Statfs> {
     use std::os::unix::ffi::OsStrExt;
@@ -22,26 +25,40 @@ pub fn fstatfs(fd: BorrowedFd<'_>) -> io::Result<Statfs> {
 }
 
 pub struct Mount {
-    pub source: String,
-    pub target: String,
-    pub kind: String,
+    pub source: OsString,
+    pub target: OsString,
+    pub kind: OsString,
 }
 
-/// Decode the separators escaped in the procfs mount table. Decode backslash
-/// last, so a literal backslash followed by digits stays literal.
-fn mount_field(value: &str) -> String {
-    value
-        .replace("\\040", " ")
-        .replace("\\011", "\t")
-        .replace("\\012", "\n")
-        .replace("\\134", "\\")
+// Decode once so an escaped backslash cannot introduce another escape.
+fn mount_field(mut value: &[u8]) -> OsString {
+    let mut out = Vec::with_capacity(value.len());
+    while let Some((&byte, rest)) = value.split_first() {
+        let decoded = match value.get(..4) {
+            Some(b"\\040") => b' ',
+            Some(b"\\011") => b'\t',
+            Some(b"\\012") => b'\n',
+            Some(b"\\134") => b'\\',
+            _ => {
+                out.push(byte);
+                value = rest;
+                continue;
+            }
+        };
+        out.push(decoded);
+        value = &value[4..];
+    }
+    OsString::from_vec(out)
 }
 
 pub fn mounts() -> io::Result<Vec<Mount>> {
-    fs::read_to_string("/proc/mounts")?
-        .lines()
+    fs::read("/proc/mounts")?
+        .split(|&b| b == b'\n')
+        .filter(|s| !s.is_empty())
         .map(|line| {
-            let mut fields = line.split_ascii_whitespace();
+            let mut fields = line
+                .split(u8::is_ascii_whitespace)
+                .filter(|s| !s.is_empty());
             let mut field = || {
                 fields.next().map(mount_field).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "incomplete mount record")
@@ -56,44 +73,68 @@ pub fn mounts() -> io::Result<Vec<Mount>> {
         .collect()
 }
 
+// Display lookup is not login validation. Keep names as bytes while
+// requiring a complete record and a numeric ID in the expected field.
+enum Table {
+    Users,
+    Groups,
+}
+
+impl Table {
+    fn entry<'a>(&self, line: &'a [u8]) -> Option<(u32, &'a [u8])> {
+        use super::accounts::parse::{absolute, id};
+        if line.iter().any(u8::is_ascii_control) {
+            return None;
+        }
+        let mut fields = line.split(|&b| b == b':');
+        let name = fields.next()?;
+        if name.is_empty() || fields.next()? != b"x" {
+            return None;
+        }
+        let number = id(fields.next()?)?;
+        match self {
+            Self::Users => {
+                id(fields.next()?)?;
+                fields.next()?;
+                if !absolute(fields.next()?) || !absolute(fields.next()?) {
+                    return None;
+                }
+            }
+            Self::Groups => {
+                fields.next()?;
+            }
+        }
+        fields.next().is_none().then_some((number, name))
+    }
+}
+
 // Read each account table once per command even for a long directory listing.
-fn account_names(
-    path: &str,
-    parse: impl Fn(&[u8]) -> Option<(u32, &[u8])>,
-) -> HashMap<u32, String> {
+fn account_names(path: impl AsRef<Path>, table: Table) -> HashMap<u32, OsString> {
     let mut names = HashMap::new();
-    if let Ok(data) = fs::read_to_string(path) {
-        for line in data.lines() {
-            if let Some((id, name)) = parse(line.as_bytes()) {
+    if let Ok(data) = fs::read(path) {
+        for line in data.split(|&b| b == b'\n') {
+            if let Some((id, name)) = table.entry(line.strip_suffix(b"\r").unwrap_or(line)) {
                 names
                     .entry(id)
-                    .or_insert_with(|| String::from_utf8_lossy(name).into_owned());
+                    .or_insert_with(|| OsString::from_vec(name.to_vec()));
             }
         }
     }
     names
 }
 
-pub fn owner_name(uid: u32) -> Option<String> {
-    static USERS: OnceLock<HashMap<u32, String>> = OnceLock::new();
+pub fn owner_name(uid: u32) -> Option<OsString> {
+    static USERS: OnceLock<HashMap<u32, OsString>> = OnceLock::new();
     USERS
-        .get_or_init(|| {
-            account_names("/etc/passwd", |line| {
-                super::accounts::parse::Passwd::parse(line).map(|p| (p.uid, p.fields[0]))
-            })
-        })
+        .get_or_init(|| account_names("/etc/passwd", Table::Users))
         .get(&uid)
         .cloned()
 }
 
-pub fn group_name(gid: u32) -> Option<String> {
-    static GROUPS: OnceLock<HashMap<u32, String>> = OnceLock::new();
+pub fn group_name(gid: u32) -> Option<OsString> {
+    static GROUPS: OnceLock<HashMap<u32, OsString>> = OnceLock::new();
     GROUPS
-        .get_or_init(|| {
-            account_names("/etc/group", |line| {
-                super::accounts::parse::Group::parse(line).map(|g| (g.gid, g.fields[0]))
-            })
-        })
+        .get_or_init(|| account_names("/etc/group", Table::Groups))
         .get(&gid)
         .cloned()
 }
@@ -123,4 +164,16 @@ pub fn mode_string(mode: u32) -> String {
         });
     }
     result
+}
+
+#[test]
+fn account_bytes_do_not_discard_the_table() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::env::temp_dir().join(format!("bu-accounts-{}", std::process::id()));
+    let mut file = fs::File::create_new(&path).unwrap();
+    std::io::Write::write_all(&mut file, b"a\xff:x:42:1::/:/\nb:x:43:1::/:/\n").unwrap();
+    let names = account_names(&path, Table::Users);
+    fs::remove_file(path).unwrap();
+    assert_eq!(names[&42].as_bytes(), b"a\xff");
+    assert_eq!(names[&43].as_bytes(), b"b");
 }

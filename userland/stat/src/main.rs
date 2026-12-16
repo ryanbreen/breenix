@@ -1,3 +1,10 @@
+// Stage 2 removes this boundary when the command's formatter accepts bytes.
+fn legacy_text(value: std::ffi::OsString) -> String {
+    value
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
+}
+
 use bu_diag::Diagnostics;
 use bu_fmt::escape;
 use bu_opt::{Arg, Spec};
@@ -126,7 +133,8 @@ fn mount_name(path: &Path, link: bool) -> Option<String> {
         .into_iter()
         .map(|m| m.target)
         .filter(|target| physical.starts_with(target))
-        .max_by_key(String::len)
+        .max_by_key(|target| target.len())
+        .map(legacy_text)
 }
 
 fn major(dev: u64) -> u64 {
@@ -180,6 +188,25 @@ impl<'a> Field<'a> {
     fn number(&self, n: u64, base: char) -> String {
         bu_fmt::number(&format!("%{}{base}", self.layout), &n.to_string())
             .expect("checked numeric field")
+    }
+    fn write_name(&self, out: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
+        use bu_bytes::ByteSlice;
+        if let Some(limit) = self.precision {
+            let mut end = limit.min(bytes.len());
+            while !bytes.is_boundary(end) {
+                end -= 1;
+            }
+            bytes = &bytes[..end];
+        }
+        let padding = self.width.saturating_sub(bytes.len());
+        if !self.flags.contains('-') {
+            bu_io::pad(out, b' ', padding)?;
+        }
+        out.write_all(bytes)?;
+        if self.flags.contains('-') {
+            bu_io::pad(out, b' ', padding)?;
+        }
+        Ok(())
     }
     fn text(&self, mut value: String) -> String {
         if let Some(mut limit) = self.precision {
@@ -291,7 +318,11 @@ impl<'a> Field<'a> {
             b'F' => return self.text(kind(m).into()),
             b'g' => m.gid().into(),
             b'G' => {
-                return self.text(bu_sys::group_name(m.gid()).unwrap_or_else(|| "UNKNOWN".into()))
+                return self.text(
+                    bu_sys::group_name(m.gid())
+                        .map(crate::legacy_text)
+                        .unwrap_or_else(|| "UNKNOWN".into()),
+                )
             }
             b'h' => m.nlink(),
             b'i' => m.ino(),
@@ -304,7 +335,11 @@ impl<'a> Field<'a> {
             b'T' => return self.number(minor(m.rdev()), 'x'),
             b'u' => m.uid().into(),
             b'U' => {
-                return self.text(bu_sys::owner_name(m.uid()).unwrap_or_else(|| "UNKNOWN".into()))
+                return self.text(
+                    bu_sys::owner_name(m.uid())
+                        .map(crate::legacy_text)
+                        .unwrap_or_else(|| "UNKNOWN".into()),
+                )
             }
             // Breenix has no birth-time field in stat.
             b'w' => return self.text("-".into()),
@@ -332,7 +367,7 @@ impl Format<'_> {
             .custom
             .unwrap_or_else(|| record.layout(self.terse))
             .as_bytes();
-        let name = path.to_string_lossy();
+        let name = path.as_os_str().as_encoded_bytes();
         let mut failed = false;
         while let Some((&byte, tail)) = input.split_first() {
             input = tail;
@@ -361,19 +396,30 @@ impl Format<'_> {
             input = rest;
             let value = match code {
                 b'%' => "%".into(),
-                b'n' if modifier == 0 => field.text(name.to_string()),
+                b'n' if modifier == 0 => {
+                    field.write_name(out, name)?;
+                    continue;
+                }
                 b'n' | b'N' if code == b'n' || matches!(record, Record::File(_)) => {
-                    let mut text = self.quote.quote(&name);
+                    let mut text = self.quote.quote_bytes(name);
                     if code == b'N' && matches!(record,Record::File(m) if m.is_symlink()) {
                         let target = fs::read_link(path)?;
-                        text.push_str(" -> ");
-                        text.push_str(&self.quote.quote(&target.to_string_lossy()));
+                        text.extend_from_slice(b" -> ");
+                        text.extend_from_slice(
+                            &self
+                                .quote
+                                .quote_bytes(target.as_os_str().as_encoded_bytes()),
+                        );
                     }
-                    field.text(text)
+                    field.write_name(out, &text)?;
+                    continue;
                 }
                 b'C' if matches!(record, Record::File(_)) => {
                     DIAG.error(
-                        format!("failed to get security context of '{name}': No data available"),
+                        format!(
+                            "failed to get security context of {}: No data available",
+                            bu_quote::diagnostic(path)
+                        ),
                         1,
                     );
                     failed = true;
@@ -458,8 +504,8 @@ fn main() -> ExitCode {
                     };
                     DIAG.error(
                         format!(
-                            "cannot {action} '{}': {}",
-                            path.display(),
+                            "cannot {action} {}: {}",
+                            bu_quote::diagnostic(path),
                             bu_diag::file_error(&e)
                         ),
                         1,

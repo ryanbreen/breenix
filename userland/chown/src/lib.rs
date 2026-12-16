@@ -1,4 +1,11 @@
 mod mode;
+// Stage 2 removes this boundary when the command's formatter accepts bytes.
+fn legacy_text(value: std::ffi::OsString) -> String {
+    value
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
+}
+
 use bu_diag::{file_error, Diagnostics};
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
@@ -91,11 +98,15 @@ impl Owner {
     fn describe(self, m: &fs::Metadata, group_only: bool) -> String {
         let uid = self.uid.unwrap_or(m.uid());
         let gid = self.gid.unwrap_or(m.gid());
-        let g = bu_sys::group_name(gid).unwrap_or_else(|| gid.to_string());
+        let g = bu_sys::group_name(gid)
+            .map(crate::legacy_text)
+            .unwrap_or_else(|| gid.to_string());
         if group_only {
             return g;
         }
-        let u = bu_sys::owner_name(uid).unwrap_or_else(|| uid.to_string());
+        let u = bu_sys::owner_name(uid)
+            .map(crate::legacy_text)
+            .unwrap_or_else(|| uid.to_string());
         if self.gid.is_some() {
             format!("{u}:{g}")
         } else {

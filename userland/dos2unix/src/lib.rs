@@ -271,7 +271,7 @@ Convert line endings in place, in file pairs (-n) or as a filter.
         }
         if let Err(e) = result {
             if !mode.quiet {
-                status = d.operand(&src.to_string_lossy(), e)
+                status = d.operand(src, e)
             } else {
                 status = ExitCode::FAILURE
             }

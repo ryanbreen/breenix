@@ -136,6 +136,7 @@ name = "bu-diag"
 version = "0.1.0"
 dependencies = [
  "bu-io",
+ "bu-quote",
 ]
 
 [[package]]
@@ -164,6 +165,7 @@ dependencies = [
 name = "bu-io"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-sys",
 ]
 
@@ -193,6 +195,7 @@ dependencies = [
 name = "bu-quote"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-locale",
 ]
 
@@ -208,6 +211,7 @@ dependencies = [
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "libbreenix",
 ]
 
@@ -1047,6 +1051,7 @@ dependencies = [
 name = "stat"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-fmt",
  "bu-io",
@@ -1084,6 +1089,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-quote",
  "bu-regex",
  "bu-sys",
 ]

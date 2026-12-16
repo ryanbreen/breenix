@@ -8,7 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, Metadata},
     io::{self, BufRead, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -79,7 +79,7 @@ const OPTIONS: &[Spec] = &[
 #[derive(Default)]
 struct Settings {
     walk: Options,
-    patterns: Vec<String>,
+    patterns: Vec<OsString>,
     all: bool,
     separate: bool,
     links: bool,
@@ -147,13 +147,9 @@ impl Settings {
         out.write_all(if self.null { b"\0" } else { b"\n" })
     }
     fn excluded(&self, path: &Path) -> bool {
-        self.patterns.iter().any(|pattern| {
-            let text = path.to_string_lossy();
-            bu_walk::matches(pattern, &text)
-                || text
-                    .match_indices('/')
-                    .any(|(i, _)| bu_walk::matches(pattern, &text[i + 1..]))
-        })
+        self.patterns
+            .iter()
+            .any(|pattern| bu_walk::matches_path_suffix(pattern, path))
     }
 }
 
@@ -351,11 +347,13 @@ fn main() -> ExitCode {
                 };
                 settings.threshold = Some((value.starts_with('-'), amount));
             }
-            "exclude" => settings.patterns.push(value.into_owned()),
+            "exclude" => settings.patterns.push(raw.to_owned()),
             "exclude-from" => {
                 match input(raw).and_then(|f| f.lines().collect::<io::Result<Vec<_>>>()) {
-                    Ok(patterns) => settings.patterns.extend(patterns),
-                    Err(e) => return DIAG.operand(&value, bu_diag::file_error(&e)),
+                    Ok(patterns) => settings
+                        .patterns
+                        .extend(patterns.into_iter().map(OsString::from)),
+                    Err(e) => return DIAG.operand(raw, bu_diag::file_error(&e)),
                 }
             }
             "files0-from" => files = Some(raw),
@@ -425,7 +423,7 @@ fn main() -> ExitCode {
         }
         let reader = match input(file) {
             Ok(f) => f,
-            Err(e) => return DIAG.operand(&file.to_string_lossy(), bu_diag::file_error(&e)),
+            Err(e) => return DIAG.operand(file, bu_diag::file_error(&e)),
         };
         for (index, entry) in reader.split(0).enumerate() {
             match entry {

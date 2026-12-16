@@ -1,7 +1,10 @@
 //! btest probes. All paths are relative to the fresh case directory.
 use bu_copy::{Backup, Engine, Follow, Options, Outcome, Overwrite, Preserve, Sparse};
 use std::{
-    env, fs, io,
+    env,
+    ffi::OsStr,
+    fs, io,
+    os::unix::ffi::OsStrExt,
     os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     path::Path,
 };
@@ -352,8 +355,8 @@ fn siblings() -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let arg = env::args().nth(1).unwrap();
-    match arg.as_str() {
+    let arg = env::args_os().nth(1).unwrap();
+    match arg.to_str().unwrap_or_default() {
         "compare" => {
             fs::write("src", "one")?;
             fs::write("dst", "one")?;
@@ -388,17 +391,15 @@ fn main() -> io::Result<()> {
         _ => (),
     }
     let mut opts = Options::default();
-    match arg.as_str() {
+    match arg.to_str().unwrap_or_default() {
         "-vb" => opts.backup = Backup::from_env(None, None)?,
         "-v" => {
             opts.backup = Backup::from_env(
-                Some(
-                    env::args()
-                        .nth(2)
-                        .unwrap()
-                        .strip_prefix("--backup=")
-                        .unwrap(),
-                ),
+                env::args_os()
+                    .nth(2)
+                    .as_deref()
+                    .and_then(|v| v.as_encoded_bytes().strip_prefix(b"--backup="))
+                    .map(OsStr::from_bytes),
                 None,
             )?
         }
@@ -411,7 +412,7 @@ fn main() -> io::Result<()> {
         Outcome::Done { backup: Some(path) } => {
             assert_eq!(fs::read(&path)?, b"old");
             assert_eq!(fs::read("dst")?, b"new");
-            println!("'src' -> 'dst' (backup: '{}')", path.display());
+            println!("'src' -> 'dst' (backup: {})", bu_quote::diagnostic(&path));
         }
         _ => panic!("unexpected replacement"),
     }

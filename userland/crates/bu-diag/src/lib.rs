@@ -1,7 +1,9 @@
 //! GNU command diagnostics. Commands choose their documented failure status.
 use std::{
+    ffi::OsStr,
     fmt::Display,
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     process::ExitCode,
 };
 
@@ -37,6 +39,18 @@ pub fn file_error(error: &io::Error) -> String {
     .to_owned()
 }
 
+fn operand_message(name: &OsStr, reason: impl Display) -> String {
+    format!("{}: {reason}", bu_quote::diagnostic(name))
+}
+
+fn input_name(file: &OsStr) -> String {
+    if file.as_bytes().contains(&b':') {
+        return bu_quote::diagnostic(file);
+    }
+    String::from_utf8(bu_quote::Style::ShellEscape.quote_bytes(file.as_bytes()))
+        .expect("shell-escape encodes every malformed byte")
+}
+
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {
@@ -54,14 +68,14 @@ impl Diagnostics<'_> {
             .map_err(|e| {
                 *failed = true;
                 self.error(
-                    format_args!("{}: {}", file.to_string_lossy(), file_error(&e)),
+                    format_args!("{}: {}", input_name(file), file_error(&e)),
                     FAILURE,
-                )
+                );
             })
             .ok()
     }
-    pub fn operand(&self, operand: &str, reason: impl Display) -> ExitCode {
-        self.error(format_args!("'{operand}': {reason}"), FAILURE)
+    pub fn operand(&self, operand: impl AsRef<OsStr>, reason: impl Display) -> ExitCode {
+        self.error(operand_message(operand.as_ref(), reason), FAILURE)
     }
     /// Treat a failed operand as EOF so buffered output can still be flushed.
     /// The caller returns the recorded status after processing the other files.
@@ -83,8 +97,7 @@ impl Diagnostics<'_> {
                 };
                 match file.read(buf) {
                     Err(e) if e.kind() != io::ErrorKind::Interrupted => {
-                        self.diag
-                            .operand(&self.path.to_string_lossy(), file_error(&e));
+                        self.diag.operand(self.path, file_error(&e));
                         self.status.set(FAILURE);
                         self.file = None;
                         Ok(0)
@@ -95,7 +108,7 @@ impl Diagnostics<'_> {
         }
         let file = std::fs::File::open(path)
             .map_err(|e| {
-                self.operand(&path.to_string_lossy(), file_error(&e));
+                self.operand(path, file_error(&e));
                 status.set(FAILURE);
             })
             .ok();
@@ -130,4 +143,15 @@ impl Diagnostics<'_> {
             status,
         )
     }
+}
+
+// bcapture, GNU rm and stat -c %N, C.UTF-8, coreutils 9.1.
+#[test]
+fn operand_diagnostic_quotes_bad_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"a\xff\xfeb");
+    assert_eq!(
+        operand_message(name, "missing"),
+        r"'a'$'\377\376''b': missing"
+    );
 }

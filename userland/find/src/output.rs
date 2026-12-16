@@ -207,10 +207,14 @@ fn compile(fmt: &str) -> Result<Vec<Field>> {
     Ok(fields)
 }
 fn owner(m: &Metadata) -> String {
-    bu_sys::owner_name(m.uid()).unwrap_or_else(|| m.uid().to_string())
+    bu_sys::owner_name(m.uid())
+        .map(crate::legacy_text)
+        .unwrap_or_else(|| m.uid().to_string())
 }
 fn group(m: &Metadata) -> String {
-    bu_sys::group_name(m.gid()).unwrap_or_else(|| m.gid().to_string())
+    bu_sys::group_name(m.gid())
+        .map(crate::legacy_text)
+        .unwrap_or_else(|| m.gid().to_string())
 }
 fn value(e: &Entry, p: &Plan, k: char, time: Option<char>) -> OsString {
     match k {

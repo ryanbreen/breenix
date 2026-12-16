@@ -1,6 +1,13 @@
 //! The three entry points differ only in their initial format and quoting.
 mod options;
 mod render;
+// Stage 2 removes this boundary when the command's formatter accepts bytes.
+fn legacy_text(value: std::ffi::OsString) -> String {
+    value
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
+}
+
 use bu_diag::Diagnostics;
 use bu_time::{TimeStyle, Timestamp, Zone};
 use bu_walk::Follow;
@@ -136,8 +143,8 @@ impl Listing<'_> {
         self.status = self.status.max(status);
         self.diag.error(
             format_args!(
-                "cannot {what} '{}': {}",
-                path.display(),
+                "cannot {what} {}: {}",
+                bu_quote::diagnostic(path),
                 bu_diag::file_error(error)
             ),
             status,
@@ -164,7 +171,7 @@ impl Listing<'_> {
                     continue;
                 }
             };
-            if !self.o.visible(&name.to_string_lossy()) {
+            if !self.o.visible(&name) {
                 continue;
             }
             let path = dir.join(&name);
@@ -351,7 +358,7 @@ pub fn run(name: &str) -> ExitCode {
         directories: vec![],
         host: if o.hyperlink {
             bu_sys::system_fields()
-                .map(|f| f[1].clone())
+                .map(|[_, node, ..]| legacy_text(node))
                 .unwrap_or_default()
         } else {
             String::new()

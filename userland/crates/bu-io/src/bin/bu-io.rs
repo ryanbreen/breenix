@@ -15,7 +15,11 @@ impl Write for Short {
     }
 }
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|s| s.to_str())
+    {
         Some("short") => {
             let mut sink = Short::default();
             bu_io::buffered(&mut sink, |w| w.write_all(b"abcdef")).unwrap();

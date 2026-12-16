@@ -189,7 +189,7 @@ use std::{
     path::{Path, PathBuf},
 };
 fn quote(p: &Path) -> String {
-    bu_quote::Style::ShellAlways.quote(&p.to_string_lossy())
+    bu_quote::diagnostic(p)
 }
 fn confirm(question: String) -> bool {
     let mut answer = String::new();

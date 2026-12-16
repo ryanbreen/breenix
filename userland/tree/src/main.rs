@@ -2,9 +2,10 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_walk::{Disk, FileSystem};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -40,7 +41,7 @@ struct Tree {
     full: bool,
     sizes: bool,
     dirs_first: bool,
-    ignore: Vec<String>,
+    ignore: Vec<OsString>,
     dirs: usize,
     files: usize,
     errors: usize,
@@ -61,8 +62,8 @@ impl Tree {
     fn entries(&self, children: Vec<PathBuf>, depth: usize) -> Vec<Entry> {
         let mut entries = Vec::new();
         for child in children {
-            let name = child.file_name().unwrap_or_default().to_string_lossy();
-            if !self.all && name.starts_with('.') {
+            let name = child.file_name().unwrap_or_default();
+            if !self.all && name.as_encoded_bytes().starts_with(b".") {
                 continue;
             }
             // A name may disappear between read_dir and lstat.
@@ -76,9 +77,9 @@ impl Tree {
             if self
                 .ignore
                 .iter()
-                .any(|pattern| match pattern.strip_suffix('/') {
-                    Some(p) => directory && bu_walk::matches(p, &name),
-                    None => bu_walk::matches(pattern, &name),
+                .any(|pattern| match pattern.as_bytes().strip_suffix(b"/") {
+                    Some(p) => directory && bu_walk::matches(OsStr::from_bytes(p), name),
+                    None => bu_walk::matches(pattern, name),
                 })
             {
                 continue;
@@ -257,7 +258,7 @@ fn main() -> ExitCode {
     };
     let mut tree = Tree::default();
     for opt in parsed.options {
-        let value = opt.value.unwrap_or_default().to_string_lossy();
+        let raw = opt.value.unwrap_or_default();
         match opt.name {
             "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
@@ -266,9 +267,13 @@ fn main() -> ExitCode {
             "full" => tree.full = true,
             "human-readable" => tree.sizes = true,
             "dirsfirst" => tree.dirs_first = true,
-            "ignore" => tree.ignore.extend(value.split('|').map(str::to_owned)),
+            "ignore" => tree.ignore.extend(
+                raw.as_bytes()
+                    .split(|&b| b == b'|')
+                    .map(|p| OsStr::from_bytes(p).to_owned()),
+            ),
             "level" => {
-                tree.level = value.parse().ok().filter(|n| *n != 0);
+                tree.level = raw.to_string_lossy().parse().ok().filter(|n| *n != 0);
                 if tree.level.is_none() {
                     return diag.error("Invalid level, must be greater than 0.", 1);
                 }

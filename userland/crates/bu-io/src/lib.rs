@@ -4,7 +4,8 @@ use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsFd;
 
 /// Each dash borrows the same buffered stdin, including interleaved paste operands.
-pub fn input(path: &std::ffi::OsStr) -> io::Result<Box<dyn io::BufRead>> {
+pub fn input(path: impl AsRef<std::path::Path>) -> io::Result<Box<dyn io::BufRead>> {
+    let path = path.as_ref().as_os_str();
     if path == "-" {
         Ok(Box::new(io::stdin().lock()))
     } else {
@@ -57,4 +58,17 @@ pub fn copy_stdin(out: &mut impl Write) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+}
+
+#[test]
+fn byte_operand_opens_the_named_file() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let mut name = bu_bytes::ByteString::from(path.as_os_str());
+    let mut data = Vec::new();
+    input(&name).unwrap().read_to_end(&mut data).unwrap();
+    assert_eq!(data, include_bytes!("../Cargo.toml"));
+    name.extend_from_slice(b"\xff");
+    assert!(input(&name).is_err());
+    assert_eq!(name.as_os_str().as_bytes().last(), Some(&0xff));
 }

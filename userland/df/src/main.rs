@@ -1,3 +1,10 @@
+// Stage 2 removes this boundary when the command's formatter accepts bytes.
+fn legacy_text(value: std::ffi::OsString) -> String {
+    value
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
+}
+
 use bu_diag::Diagnostics;
 use bu_human::{BlockSize, Display, Scale};
 use bu_opt::{Arg, Spec};
@@ -68,8 +75,8 @@ struct Settings {
     portable: bool,
     inodes: bool,
     types: bool,
-    include: HashSet<String>,
-    exclude: HashSet<String>,
+    include: HashSet<std::ffi::OsString>,
+    exclude: HashSet<std::ffi::OsString>,
     fields: Vec<&'static str>,
 }
 
@@ -119,7 +126,9 @@ impl Settings {
     fn selected(&self, m: &Mount) -> bool {
         (self.include.is_empty() || self.include.contains(&m.kind))
             && !self.exclude.contains(&m.kind)
-            && !(self.local && (m.source.contains(':') || m.source.starts_with("//")))
+            && !(self.local
+                && (m.source.as_encoded_bytes().contains(&b':')
+                    || m.source.as_encoded_bytes().starts_with(b"//")))
     }
     fn headers(&self, unit: &BlockSize) -> Vec<String> {
         self.fields
@@ -199,9 +208,9 @@ impl Counts {
             .fields
             .iter()
             .map(|&field| match field {
-                "source" => mount.source.clone(),
-                "fstype" => mount.kind.clone(),
-                "target" => mount.target.clone(),
+                "source" => legacy_text(mount.source.clone()),
+                "fstype" => legacy_text(mount.kind.clone()),
+                "target" => legacy_text(mount.target.clone()),
                 "file" => file.to_owned(),
                 "size" => unit.format(self.size),
                 "used" => unit.format(self.used),
@@ -265,7 +274,11 @@ fn find_mount<'a>(mounts: &'a [Mount], path: &Path) -> io::Result<&'a Mount> {
         .ok_or_else(|| io::Error::other("no matching mount"))
 }
 
-fn first_mount(seen: &mut HashSet<Result<u64, [i32; 2]>>, target: &str, stat: &Statfs) -> bool {
+fn first_mount(
+    seen: &mut HashSet<Result<u64, [i32; 2]>>,
+    target: impl AsRef<Path>,
+    stat: &Statfs,
+) -> bool {
     use std::os::unix::fs::MetadataExt;
     // Binds have distinct statfs IDs but share the writer's native device.
     // Retain mount identity if only statfs was accessible.
@@ -313,10 +326,14 @@ fn main() -> ExitCode {
             "sync" => settings.sync = true,
             "no-sync" => settings.sync = false,
             "type" => {
-                settings.include.insert(text.to_owned());
+                settings
+                    .include
+                    .insert(opt.value.unwrap_or_default().to_owned());
             }
             "exclude-type" => {
-                settings.exclude.insert(text.to_owned());
+                settings
+                    .exclude
+                    .insert(opt.value.unwrap_or_default().to_owned());
             }
             "print-type" => settings.types = true,
             "block-size" => match bu_human::parse(text) {
@@ -348,7 +365,7 @@ fn main() -> ExitCode {
         return DIAG.error(
             format!(
                 "file system type {} both selected and excluded",
-                Style::Locale.quote(kind)
+                Style::Locale.quote(&legacy_text(kind.clone()))
             ),
             1,
         );

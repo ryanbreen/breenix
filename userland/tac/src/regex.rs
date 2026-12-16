@@ -9,21 +9,25 @@ use std::{
 
 const BLOCK: usize = 64 * 1024;
 
+pub fn open(name: &OsStr) -> io::Result<File> {
+    if name == "-" {
+        io::stdin().as_fd().try_clone_to_owned().map(File::from)
+    } else {
+        File::open(name)
+    }
+}
+
 pub fn run(
-    name: &OsStr,
+    mut input: File,
+    stdin: bool,
     pattern: &mut Separator,
     before: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let mut input = if name == "-" {
-        File::from(io::stdin().as_fd().try_clone_to_owned()?)
-    } else {
-        File::open(name)?
-    };
     let meta = input.metadata()?;
     if meta.is_file() && meta.len() != 0 && input.stream_position()? == 0 {
         reverse(&mut input, pattern, before, out)?;
-        if name == "-" {
+        if stdin {
             // The duplicate shares its offset with subsequent dash operands.
             input.seek(SeekFrom::End(0))?;
         }

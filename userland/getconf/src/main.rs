@@ -31,14 +31,14 @@ enum Query {
     Limit(i128),
 }
 impl Query {
-    fn value(self, path: &Path) -> io::Result<Option<String>> {
+    fn value(self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         let n = match self {
             Self::System(key) => configuration::system(key)?,
             Self::Path(key) => configuration::path(key, path)?,
-            Self::StringValue(key) => return configuration::string(key),
-            Self::Limit(n) => return Ok(Some(n.to_string())),
+            Self::StringValue(key) => return configuration::string(key).map(|s| s.map(|v| v.0)),
+            Self::Limit(n) => return Ok(Some(n.to_string().into_bytes())),
         };
-        Ok(n.map(|n| n.to_string()))
+        Ok(n.map(|n| n.to_string().into_bytes()))
     }
 }
 fn main() -> ExitCode {
@@ -104,13 +104,12 @@ fn main() -> ExitCode {
             if all {
                 write!(out, "{name:<35}")?
             }
-            writeln!(
-                out,
-                "{}",
+            out.write_all(
                 value
                     .as_deref()
-                    .unwrap_or(if all { "" } else { "undefined" })
+                    .unwrap_or(if all { b"" } else { b"undefined" }),
             )?;
+            writeln!(out)?;
         }
         Ok(())
     });
