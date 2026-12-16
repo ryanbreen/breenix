@@ -1,5 +1,6 @@
 """Exercise both ordinary image recipes with package names as ELF contents."""
 from fnmatch import fnmatchcase
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,14 +14,34 @@ APPLETS = ROOT / 'vendor/busybox/required-applets'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from devbox.dev_base import programs
 
+# Keep these destinations independent of layout.tsv's /usr/bin fallback.
+DESTINATIONS = dict.fromkeys("""
+    arch basename bc cat chgrp chmod chown cksum cmp comm cp cut date dc dd df diff
+    dirname du echo egrep env expand expr false fgrep find fold grep groups head
+    hexdump id install link ln logname ls md5sum mkdir mkfifo mknod mktemp mv nl
+    nproc od paste patch printf pwd readlink realpath rev rm rmdir sed seq sha1sum
+    sha256sum sha512sum shuf sleep sort split stat sync tac tail tee test touch tr
+    tree true truncate tty uname unexpand uniq unlink wc which whoami xargs
+""".split(), 'bin')
+DESTINATIONS.update(bracket='usr/libexec/breenix', bsshd='usr/sbin')
+
 
 def expected():
+    metadata = json.loads(subprocess.check_output([
+        'cargo', 'metadata', '--locked', '--no-deps', '--format-version=1',
+        '--manifest-path', ROOT / 'userland/Cargo.toml'], cwd=ROOT))
     applets = set(APPLETS.read_text().splitlines())
     rules = [row.split() for row in TABLE.read_text().splitlines() if row.startswith('bin ')]
-    for name, path, _ in programs():
+    for package in metadata['packages']:
+        # Binary targets in the library crates are test adapters.
+        if Path(package['manifest_path']).is_relative_to(ROOT / 'userland/crates'):
+            continue
+        if not any('bin' in target['kind'] for target in package['targets']):
+            continue
+        name = package['name']
         if name in applets and next(row[1] for row in rules if fnmatchcase(name, row[1])) != name:
             raise SystemExit(f'missing explicit layout row for {name}')
-        yield name, Path(path).relative_to('/')
+        yield name, Path(DESTINATIONS.get(name, 'usr/bin')) / name
 
 
 def recipe(work, arch):
@@ -45,6 +66,10 @@ def main():
     paths = dict(expected())
     print('Expected', len(paths), *sorted(paths))
     failures = []
+    dev = {name: Path(path).relative_to('/') for name, path, _ in programs()}
+    for name in sorted(paths.keys() | dev.keys()):
+        if dev.get(name) != paths.get(name):
+            failures.append(f'dev-base {name}: expected {paths.get(name)}, got {dev.get(name)}')
     for arch in ('aarch64', 'x86_64'):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
