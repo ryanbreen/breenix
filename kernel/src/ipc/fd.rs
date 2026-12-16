@@ -437,6 +437,14 @@ impl FileDescriptor {
         self.description.clone()
     }
 
+    pub(crate) fn flock_description(&self) -> Result<Arc<OpenFileDescription>, i32> {
+        // A path handle can name an inode without permission to open it for I/O.
+        if self.status_flags() & super::fd_flags::O_PATH != 0 {
+            return Err(crate::syscall::errno::EBADF);
+        }
+        Ok(self.open_description())
+    }
+
     /// The open file description this descriptor refers to, as a reference
     /// that does not keep it open: epoll watches descriptions this way.
     pub(crate) fn description_ref(&self) -> Weak<OpenFileDescription> {

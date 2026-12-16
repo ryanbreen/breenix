@@ -28,6 +28,16 @@ fn path_descriptor_has_no_data_access() {
     assert_eq!(entry.status_flags(), 0x200000);
     assert_eq!(entry.flags, fd_flags::FD_CLOEXEC);
 }
+
+#[test]
+fn flock_rejects_path_only_directory() {
+    let open = |flags| {
+        fd::FileDescriptor::try_opened(fd::FdKind::DevfsDirectory { position: 0 }, flags).unwrap()
+    };
+    assert!(open(0).flock_description().is_ok());
+    assert_eq!(open(fd_flags::O_PATH).flock_description().err(), Some(syscall_errno::EBADF));
+}
+
 // The block fixture only uses the storage-ready boot intent.
 #[allow(dead_code)]
 #[path = "../../../kernel/src/boot/intent.rs"]
