@@ -4,6 +4,7 @@ use bu_opt::{Arg, Spec};
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
+    os::unix::ffi::OsStrExt,
     process::ExitCode,
     rc::Rc,
 };
@@ -26,7 +27,7 @@ fn arithmetic(e: bu_num::Error) -> String {
 #[derive(Clone)]
 enum Value {
     Number(N),
-    Text(Rc<str>),
+    Text(Rc<[u8]>),
 }
 impl Default for Value {
     fn default() -> Self {
@@ -87,10 +88,13 @@ impl Machine {
     fn top(&self) -> Result<&Value> {
         self.stack.last().ok_or_else(|| "stack empty".into())
     }
-    fn show(&self, v: &Value) -> String {
+    fn show(&self, v: &Value) -> Result<()> {
         match v {
-            Value::Text(s) => s.to_string(),
-            Value::Number(n) => n.bc(self.output, self.width).unwrap(),
+            Value::Text(s) => io::stdout().write_all(s).map_err(|e| e.to_string()),
+            Value::Number(n) => {
+                print!("{}", n.bc(self.output, self.width).unwrap());
+                Ok(())
+            }
         }
     }
     fn reg(&mut self, name: char) -> &mut Register {
@@ -102,7 +106,7 @@ impl Machine {
     }
     fn file(&mut self, path: &str) -> Result<bool> {
         let mut f = bu_io::input(path.as_ref()).map_err(|e| format!("{path}: {e}"))?;
-        let mut line = String::new();
+        let mut line = Vec::new();
         let terminal = path == "-" && bu_sys::isatty_fd(0);
         let prompt = std::env::var("DC_PROMPT").unwrap_or_default();
         loop {
@@ -111,11 +115,13 @@ impl Machine {
                 io::stdout().flush().map_err(|e| e.to_string())?;
             }
             line.clear();
-            if f.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            if f.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
                 return Ok(false);
             }
-            while line.matches('[').count() > line.matches(']').count() {
-                if f.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            while line.iter().filter(|&&x| x == b'[').count()
+                > line.iter().filter(|&&x| x == b']').count()
+            {
+                if f.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
                     break;
                 }
             }
@@ -125,11 +131,11 @@ impl Machine {
         }
     }
     // Explicit frames keep recursive macros off the Rust call stack. Each
-    // cursor is a byte offset just past a complete UTF-8 command.
-    fn execute(&mut self, source: &str, piped_program: bool) -> Result<bool> {
-        let mut frames = vec![(Rc::<str>::from(source), 0usize)];
+    // cursor is a byte offset just past a command.
+    fn execute(&mut self, source: &[u8], piped_program: bool) -> Result<bool> {
+        let mut frames = vec![(Rc::<[u8]>::from(source), 0usize)];
         while let Some((code, offset)) = frames.pop() {
-            let mut it = code[offset..].chars().peekable();
+            let mut it = code[offset..].iter().copied().map(char::from).peekable();
 
             while let Some(mut c) = it.next() {
                 let mut call = None;
@@ -162,15 +168,20 @@ impl Machine {
                 }
                 let mut reg = || it.next().ok_or_else(|| "missing register".to_string());
                 match c {
-                    c if c.is_whitespace() => continue,
+                    c if c.is_ascii_whitespace() => continue,
                     '#' => {
                         it.by_ref().take_while(|&x| x != '\n').for_each(drop);
                     }
                     '!' => {
-                        let cmd: String = it.by_ref().take_while(|&x| x != '\n').collect();
+                        let cmd: Vec<u8> = it
+                            .by_ref()
+                            .take_while(|&x| x != '\n')
+                            .map(|x| x as u8)
+                            .collect();
                         io::stdout().flush().map_err(|e| e.to_string())?;
                         std::process::Command::new("/bin/sh")
-                            .args(["-c", &cmd])
+                            .arg("-c")
+                            .arg(std::ffi::OsStr::from_bytes(&cmd))
                             .status()
                             .map_err(|e| e.to_string())?;
                     }
@@ -186,7 +197,7 @@ impl Machine {
                     }
                     '[' => {
                         let mut nesting = 1;
-                        let mut s = String::new();
+                        let mut s = Vec::new();
                         for x in it.by_ref() {
                             if x == '[' {
                                 nesting += 1
@@ -196,23 +207,27 @@ impl Machine {
                                     break;
                                 }
                             }
-                            s.push(x)
+                            s.push(x as u8)
                         }
                         self.stack.push(Value::Text(s.into()))
                     }
-                    'p' => println!("{}", self.show(self.top()?)),
+                    'p' => {
+                        self.show(self.top()?)?;
+                        println!()
+                    }
                     'f' => {
                         for v in self.stack.iter().rev() {
-                            println!("{}", self.show(v))
+                            self.show(v)?;
+                            println!()
                         }
                     }
                     'n' => {
                         let v = self.pop()?;
-                        print!("{}", self.show(&v))
+                        self.show(&v)?
                     }
                     'P' | 'a' => {
                         let mut bytes = match self.pop()? {
-                            Value::Text(s) => s.as_bytes().to_vec(),
+                            Value::Text(s) => s.to_vec(),
                             Value::Number(n) => {
                                 let mut x = n.rescale(0);
                                 let mut b = Vec::new();
@@ -232,8 +247,7 @@ impl Machine {
                             io::stdout().write_all(&bytes).map_err(|e| e.to_string())?
                         } else {
                             bytes.truncate(1);
-                            self.stack
-                                .push(Value::Text(String::from_utf8_lossy(&bytes).into()))
+                            self.stack.push(Value::Text(bytes.into()))
                         }
                     }
                     'c' => self.stack.clear(),
@@ -391,9 +405,10 @@ impl Machine {
                             return Ok(true);
                         }
                         io::stdout().flush().map_err(|e| e.to_string())?;
-                        let mut line = String::new();
+                        let mut line = Vec::new();
                         io::stdin()
-                            .read_line(&mut line)
+                            .lock()
+                            .read_until(b'\n', &mut line)
                             .map_err(|e| e.to_string())?;
                         call = Some(line.into())
                     }
@@ -417,7 +432,7 @@ impl Machine {
                     if frames.len() >= self.limit {
                         return Err("recursion limit exceeded".into());
                     }
-                    let remaining = it.map(char::len_utf8).sum::<usize>();
+                    let remaining = it.len();
                     frames.push((code.clone(), code.len() - remaining));
                     frames.push((s, 0));
                     break;
@@ -461,7 +476,7 @@ fn run() -> Result<ExitCode> {
             _ => {
                 used = true;
                 let quit = if o.name == "expression" {
-                    m.execute(&v, false)?
+                    m.execute(o.value.unwrap_or_default().as_bytes(), false)?
                 } else {
                     m.file(&v)?
                 };

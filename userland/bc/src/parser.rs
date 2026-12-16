@@ -45,8 +45,8 @@ pub struct Lexer {
     continued_number: bool,
 }
 impl Lexer {
-    pub fn line(&mut self, line: &str, strict: bool) -> bool {
-        let mut chars = line.chars().peekable();
+    pub fn line(&mut self, line: &[u8], strict: bool) -> bool {
+        let mut chars = line.iter().copied().map(char::from).peekable();
         while let Some(c) = chars.next() {
             if self.comment {
                 if c == '*' && chars.next_if_eq(&'/').is_some() {
@@ -75,7 +75,7 @@ impl Lexer {
                     continue;
                 }
                 '\\' if chars.peek() == Some(&'\n') => return false,
-                c if c.is_whitespace() => continue,
+                c if c.is_ascii_whitespace() => continue,
                 '{' => self.depth += 1,
                 '}' => self.depth -= 1,
                 'a'..='z' => {

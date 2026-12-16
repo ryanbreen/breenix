@@ -334,14 +334,14 @@ BC_STRING_MAX   = 2147483647"
             Stmt::Print(items) => {
                 for e in items {
                     if let Expr::Text(s) = e {
-                        print!("{}", escaped(s))
+                        write_text(&escaped(s))?
                     } else {
                         let n = self.eval(e)?;
                         self.display(n)?
                     }
                 }
             }
-            Stmt::Eval(Expr::Text(s)) => print!("{s}"),
+            Stmt::Eval(Expr::Text(s)) => write_text(s)?,
             Stmt::Eval(e) => {
                 let n = self.eval(e)?;
                 let silent = match e {
@@ -361,11 +361,11 @@ BC_STRING_MAX   = 2147483647"
         let mut f = bu_io::input(path.as_ref()).map_err(|e| format!("cannot open {path}: {e}"))?;
         let label = if path == "-" { "(standard_in)" } else { path };
         let mut lexer = parser::Lexer::default();
-        let mut line = String::new();
+        let mut line = Vec::new();
         let mut number = 0;
         loop {
             line.clear();
-            if f.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            if f.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
                 break;
             }
             number += 1;
@@ -417,6 +417,11 @@ BC_STRING_MAX   = 2147483647"
         }
         Ok(false)
     }
+}
+// The lexer carries each input byte as one character, including in strings.
+fn write_text(s: &str) -> Result<()> {
+    let bytes: Vec<_> = s.chars().map(|c| c as u8).collect();
+    io::stdout().write_all(&bytes).map_err(|e| e.to_string())
 }
 fn escaped(s: &str) -> String {
     let mut out = String::new();
