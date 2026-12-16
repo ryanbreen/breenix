@@ -146,7 +146,10 @@ impl Zone {
                     let n = if width == 0 { 9 } else { width };
                     let mut v = format!("{:09}", t.nano);
                     v.truncate(n);
-                    if matches!(pad, Some('_' | '-')) && t.nano != 0 {
+                    if pad == Some('-') && t.nano == 0 {
+                        // The reference date keeps microsecond precision at whole seconds.
+                        v.truncate(6);
+                    } else if matches!(pad, Some('_' | '-')) && t.nano != 0 {
                         v.truncate(v.trim_end_matches('0').len().max(1));
                     }
                     if pad != Some('-') {
