@@ -203,6 +203,42 @@
         }
       ],
       "source": "gnu"
+    },
+    {
+      "id": "pad-first",
+      "argv": [
+        "-w",
+        "001",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-last",
+      "argv": [
+        "-w",
+        "1",
+        "005"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-decimal",
+      "argv": [
+        "-w",
+        "01.0",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-zero",
+      "argv": [
+        "-w",
+        "-0",
+        "2"
+      ],
+      "source": "gnu"
     }
   ]
 }

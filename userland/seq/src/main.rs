@@ -187,9 +187,22 @@ fn run() -> Result<ExitCode, String> {
     }
     let scale = x.scale().max(by.scale());
     let width = if equal {
-        fixed(&x, scale)
-            .len()
-            .max(end.as_ref().map_or(0, |n| fixed(n, scale).len()))
+        // Parsing loses leading zeroes and the sign of negative zero.
+        // Move the decimal point before counting the output columns.
+        let columns = |word: &str, value: &Number| {
+            let word = word.trim_start();
+            let sign = usize::from(word.starts_with('-'));
+            let digits = word.trim_start_matches(['+', '-']);
+            let (mantissa, exponent) = digits
+                .split_once(['e', 'E'])
+                .map_or((digits, 0), |(m, e)| (m, e.parse::<isize>().unwrap_or(0)));
+            let whole = mantissa.find('.').unwrap_or(mantissa.len());
+            let fraction = scale + usize::from(scale != 0);
+            fixed(value, scale)
+                .len()
+                .max(sign + whole.saturating_add_signed(exponent).max(1) + fraction)
+        };
+        columns(first, &x).max(end.as_ref().map_or(0, |n| columns(last, n)))
     } else {
         0
     };

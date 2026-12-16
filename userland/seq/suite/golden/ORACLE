@@ -19,3 +19,7 @@ minus-zero	Homebrew gseq	seq (GNU coreutils) 9.12
 large-integer	Homebrew gseq	seq (GNU coreutils) 9.12
 rounded-end	Homebrew gseq	seq (GNU coreutils) 9.12
 byte-option	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-first	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-last	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-decimal	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-zero	Homebrew gseq	seq (GNU coreutils) 9.12
