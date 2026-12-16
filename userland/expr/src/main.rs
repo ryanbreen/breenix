@@ -1,0 +1,216 @@
+//! Parse even skipped operands so short circuiting suppresses only evaluation errors.
+use bu_diag::Diagnostics;
+use bu_num::Number;
+use bu_quote::Style::Locale;
+use bu_regex::{Options, Regex};
+use std::{io::Write, process::ExitCode};
+
+fn integer(s: &str) -> Option<Number> {
+    if s.starts_with('+') || s.contains('.') {
+        None
+    } else {
+        s.parse().ok()
+    }
+}
+fn truth(s: &str) -> bool {
+    !s.is_empty() && !integer(s).is_some_and(|n| n.is_zero())
+}
+fn matches(text: &str, pattern: &str) -> Result<String, String> {
+    let re = Regex::new(
+        pattern,
+        Options {
+            extended: false,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| match e {
+        bu_regex::Error::Parenthesis => "Unmatched ( or \\(",
+        bu_regex::Error::Escape => "Trailing backslash",
+        _ => "Invalid regular expression",
+    })?;
+    let spans = re
+        .captures(text)
+        .map_err(|_| "regular expression too large")?
+        .filter(|v| v[0].as_ref().is_some_and(|s| s.start == 0));
+    if re.group_count() > 0 {
+        Ok(spans
+            .and_then(|s| s[1].clone())
+            .map_or_else(String::new, |r| text[r].into()))
+    } else {
+        Ok(spans
+            .and_then(|s| s[0].clone())
+            .map_or(0, |r| text[r].chars().count())
+            .to_string())
+    }
+}
+fn apply(op: &str, a: String, b: String) -> Result<String, String> {
+    Ok(match op {
+        "|" => {
+            if truth(&a) {
+                a
+            } else if truth(&b) {
+                b
+            } else {
+                "0".into()
+            }
+        }
+        "&" => {
+            if truth(&a) && truth(&b) {
+                a
+            } else {
+                "0".into()
+            }
+        }
+        ":" => matches(&a, &b)?,
+        "+" | "-" | "*" | "/" | "%" => {
+            let (a, b) = integer(&a).zip(integer(&b)).ok_or("non-integer argument")?;
+            match op {
+                "+" => a.add(&b),
+                "-" => a.sub(&b),
+                "*" => a.mul(&b, 0),
+                "/" => a.div(&b, 0).map_err(|_| "division by zero")?,
+                _ => a.rem(&b, 0).map_err(|_| "division by zero")?,
+            }
+            .to_string()
+        }
+        _ => {
+            let c = integer(&a)
+                .zip(integer(&b))
+                .map_or_else(|| a.cmp(&b), |(x, y)| x.cmp(&y));
+            u8::from(match op {
+                "=" | "==" => c.is_eq(),
+                "!=" => c.is_ne(),
+                "<" => c.is_lt(),
+                "<=" => c.is_le(),
+                ">" => c.is_gt(),
+                _ => c.is_ge(),
+            })
+            .to_string()
+        }
+    })
+}
+struct Parser<'a> {
+    args: &'a [String],
+    pos: usize,
+}
+impl<'a> Parser<'a> {
+    fn take(&mut self) -> Result<&'a str, String> {
+        let word = self.args.get(self.pos).ok_or_else(|| {
+            format!(
+                "syntax error: missing argument after {}",
+                Locale.quote(&self.args[self.pos - 1])
+            )
+        })?;
+        self.pos += 1;
+        Ok(word)
+    }
+    fn atom(&mut self, run: bool) -> Result<String, String> {
+        let op = self.take()?;
+        Ok(match op {
+            "+" => self.take()?.into(),
+            "(" => {
+                let v = self.expr(1, run)?;
+                if self.args.get(self.pos).is_none_or(|s| s != ")") {
+                    return Err("syntax error: expecting ')'".into());
+                }
+                self.pos += 1;
+                v
+            }
+            "length" => self.atom(run)?.chars().count().to_string(),
+            "match" | "index" | "substr" => {
+                let a = self.atom(run)?;
+                let b = self.atom(run)?;
+                match op {
+                    "match" if run => matches(&a, &b)?,
+                    "match" => String::new(),
+                    "index" => a
+                        .chars()
+                        .position(|c| b.contains(c))
+                        .map_or(0, |i| i + 1)
+                        .to_string(),
+                    _ => {
+                        let count = self.atom(run)?;
+                        let positive = |s: &str| {
+                            if !s.is_empty() && s.bytes().all(|x| x.is_ascii_digit()) {
+                                s.parse().unwrap_or(usize::MAX)
+                            } else {
+                                0
+                            }
+                        };
+                        match positive(&b).checked_sub(1) {
+                            Some(i) => a.chars().skip(i).take(positive(&count)).collect(),
+                            None => String::new(),
+                        }
+                    }
+                }
+            }
+            _ => op.into(),
+        })
+    }
+    fn expr(&mut self, min: u8, run: bool) -> Result<String, String> {
+        let mut x = self.atom(run)?;
+        while let Some(op) = self.args.get(self.pos).map(String::as_str) {
+            let p = match op {
+                "|" => 1,
+                "&" => 2,
+                "=" | "==" | "!=" | "<" | ">" | "<=" | ">=" => 3,
+                "+" | "-" => 4,
+                "*" | "/" | "%" => 5,
+                ":" => 6,
+                _ => break,
+            };
+            if p < min {
+                break;
+            }
+            self.pos += 1;
+            let y = self.expr(
+                p + 1,
+                run && match op {
+                    "|" => !truth(&x),
+                    "&" => truth(&x),
+                    _ => true,
+                },
+            )?;
+            if run {
+                x = apply(op, x, y)?
+            }
+        }
+        Ok(x)
+    }
+}
+const HELP: &str = "Usage: expr EXPRESSION
+Separate each operand and operator with spaces. Use + TOKEN to quote a keyword.
+Operators include | & = != < <= > >= + - * / % and : (anchored BRE).
+String functions are length, match, index and substr.
+";
+fn main() -> ExitCode {
+    let d = Diagnostics("expr");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return d.error(e, 3);
+    }
+    match bu_opt::information(std::env::args_os().skip(1)) {
+        Some(bu_opt::Info::Help) => return d.help(HELP, 0),
+        Some(bu_opt::Info::Version) => return d.version(env!("CARGO_PKG_VERSION"), 0),
+        None => (),
+    }
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let args = args.strip_prefix(&[String::from("--")]).unwrap_or(&args);
+    if args.is_empty() {
+        return d.usage("missing operand", 2);
+    }
+    let mut p = Parser { args, pos: 0 };
+    match p.expr(1, true) {
+        Err(e) => d.error(e, 2),
+        Ok(_) if p.pos < args.len() => d.error(
+            format!(
+                "syntax error: unexpected argument {}",
+                Locale.quote(&args[p.pos])
+            ),
+            2,
+        ),
+        Ok(v) => match bu_io::stdout(|w| writeln!(w, "{v}")) {
+            Ok(()) => u8::from(!truth(&v)).into(),
+            Err(e) => d.error(e, 3),
+        },
+    }
+}

@@ -1,0 +1,8 @@
+define f(n) {
+ auto k,r
+ r=1
+ for(k=2;k<=n;k++) r*=k
+ return(r)
+}
+a[2]=f(25)
+a[2]

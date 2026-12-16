@@ -1,0 +1,493 @@
+use bu_diag::Diagnostics;
+use bu_num::Number as N;
+use bu_opt::{Arg, Spec};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Write},
+    process::ExitCode,
+    rc::Rc,
+};
+type Result<T> = std::result::Result<T, String>;
+fn num(n: impl ToString) -> N {
+    n.to_string().parse().unwrap()
+}
+fn integer(n: &N) -> Result<i64> {
+    n.rescale(0)
+        .to_string()
+        .parse()
+        .map_err(|_| "integer out of range".into())
+}
+fn arithmetic(e: bu_num::Error) -> String {
+    match e {
+        bu_num::Error::DivisionByZero => "divide by zero".into(),
+        _ => format!("{e:?}"),
+    }
+}
+#[derive(Clone)]
+enum Value {
+    Number(N),
+    Text(Rc<str>),
+}
+impl Default for Value {
+    fn default() -> Self {
+        Self::Number(N::default())
+    }
+}
+#[derive(Default)]
+struct Register {
+    value: Value,
+    array: HashMap<i64, Value>,
+}
+struct Machine {
+    stack: Vec<Value>,
+    regs: HashMap<char, Vec<Register>>,
+    scale: usize,
+    input: u32,
+    output: u32,
+    width: usize,
+    limit: usize,
+}
+fn modexp(mut x: N, exponent: N, m: N, scale: usize) -> Result<N> {
+    if exponent.is_negative() {
+        return Err("negative exponent".into());
+    }
+    let mut e = exponent.rescale(0);
+    // GNU dc applies k at each reduction, including intermediate squares.
+    if m.is_zero() {
+        return Err("divide by zero".into());
+    }
+    let mut y = num(1);
+    let two = num(2);
+    while !e.is_zero() {
+        let (q, r) = e.div_rem(&two, 0).map_err(arithmetic)?;
+        if !r.is_zero() {
+            y = y.mul(&x, scale).rem(&m, scale).map_err(arithmetic)?
+        }
+        e = q;
+        x = x.mul(&x, scale).rem(&m, scale).map_err(arithmetic)?;
+    }
+    Ok(y)
+}
+impl Machine {
+    fn push(&mut self, n: N) {
+        self.stack.push(Value::Number(n))
+    }
+    fn pop(&mut self) -> Result<Value> {
+        self.stack.pop().ok_or_else(|| "stack empty".into())
+    }
+    fn number(&mut self) -> Result<N> {
+        match self.pop()? {
+            Value::Number(n) => Ok(n),
+            s => {
+                self.stack.push(s);
+                Err("non-numeric value".into())
+            }
+        }
+    }
+    fn top(&self) -> Result<&Value> {
+        self.stack.last().ok_or_else(|| "stack empty".into())
+    }
+    fn show(&self, v: &Value) -> String {
+        match v {
+            Value::Text(s) => s.to_string(),
+            Value::Number(n) => n.bc(self.output, self.width).unwrap(),
+        }
+    }
+    fn reg(&mut self, name: char) -> &mut Register {
+        self.regs
+            .entry(name)
+            .or_insert_with(|| vec![Register::default()])
+            .last_mut()
+            .unwrap()
+    }
+    fn file(&mut self, path: &str) -> Result<bool> {
+        let mut f = bu_io::input(path.as_ref()).map_err(|e| format!("{path}: {e}"))?;
+        let mut line = String::new();
+        let terminal = path == "-" && bu_sys::isatty_fd(0);
+        let prompt = std::env::var("DC_PROMPT").unwrap_or_default();
+        loop {
+            if terminal {
+                print!("{prompt}");
+                io::stdout().flush().map_err(|e| e.to_string())?;
+            }
+            line.clear();
+            if f.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Ok(false);
+            }
+            while line.matches('[').count() > line.matches(']').count() {
+                if f.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                    break;
+                }
+            }
+            if self.execute(&line, path == "-" && !terminal)? {
+                return Ok(true);
+            }
+        }
+    }
+    // Explicit frames keep recursive macros off the Rust call stack. Each
+    // cursor is a byte offset just past a complete UTF-8 command.
+    fn execute(&mut self, source: &str, piped_program: bool) -> Result<bool> {
+        let mut frames = vec![(Rc::<str>::from(source), 0usize)];
+        while let Some((code, offset)) = frames.pop() {
+            let mut it = code[offset..].chars().peekable();
+
+            while let Some(mut c) = it.next() {
+                let mut call = None;
+                let mut invert = false;
+                if c == '!' && it.peek().is_some_and(|x| "<=>".contains(*x)) {
+                    invert = true;
+                    c = it.next().unwrap()
+                }
+                // Validate before popping. A recoverable error leaves the stack
+                // available for the following commands, including f.
+                let needed = match c {
+                    '|' => 3,
+                    '+' | '-' | '*' | '/' | '%' | '~' | '^' | 'r' | ':' | '<' | '>' | '=' => 2,
+                    'p' | 'n' | 'P' | 'a' | 'd' | 'R' | 'v' | 'i' | 'o' | 'k' | 'Z' | 'X' | 's'
+                    | 'S' | ';' | 'x' | 'Q' => 1,
+                    _ => 0,
+                };
+                if self.stack.len() < needed {
+                    if "sS:;<>=".contains(c) {
+                        it.next();
+                    }
+                    eprintln!("dc: stack empty");
+                    continue;
+                }
+                if matches!(c, '/' | '%' | '~' | '|')
+                    && matches!(self.top()?,Value::Number(n) if n.is_zero())
+                {
+                    eprintln!("dc: divide by zero");
+                    continue;
+                }
+                let mut reg = || it.next().ok_or_else(|| "missing register".to_string());
+                match c {
+                    c if c.is_whitespace() => continue,
+                    '#' => {
+                        it.by_ref().take_while(|&x| x != '\n').for_each(drop);
+                    }
+                    '!' => {
+                        let cmd: String = it.by_ref().take_while(|&x| x != '\n').collect();
+                        io::stdout().flush().map_err(|e| e.to_string())?;
+                        std::process::Command::new("/bin/sh")
+                            .args(["-c", &cmd])
+                            .status()
+                            .map_err(|e| e.to_string())?;
+                    }
+                    '0'..='9' | 'A'..='F' | '_' | '.' => {
+                        let mut token = if c == '_' { "-".into() } else { c.to_string() };
+                        while let Some(x) = it.next_if(|x| {
+                            x.is_ascii_hexdigit() && !x.is_ascii_lowercase()
+                                || *x == '.' && !token.contains('.')
+                        }) {
+                            token.push(x)
+                        }
+                        self.push(N::from_bc(&token, self.input).map_err(arithmetic)?)
+                    }
+                    '[' => {
+                        let mut nesting = 1;
+                        let mut s = String::new();
+                        for x in it.by_ref() {
+                            if x == '[' {
+                                nesting += 1
+                            } else if x == ']' {
+                                nesting -= 1;
+                                if nesting == 0 {
+                                    break;
+                                }
+                            }
+                            s.push(x)
+                        }
+                        self.stack.push(Value::Text(s.into()))
+                    }
+                    'p' => println!("{}", self.show(self.top()?)),
+                    'f' => {
+                        for v in self.stack.iter().rev() {
+                            println!("{}", self.show(v))
+                        }
+                    }
+                    'n' => {
+                        let v = self.pop()?;
+                        print!("{}", self.show(&v))
+                    }
+                    'P' | 'a' => {
+                        let mut bytes = match self.pop()? {
+                            Value::Text(s) => s.as_bytes().to_vec(),
+                            Value::Number(n) => {
+                                let mut x = n.rescale(0);
+                                let mut b = Vec::new();
+                                loop {
+                                    let (q, r) = x.div_rem(&num(256), 0).map_err(arithmetic)?;
+                                    b.push(integer(&r)?.unsigned_abs() as u8);
+                                    if q.is_zero() || c == 'a' {
+                                        break;
+                                    }
+                                    x = q
+                                }
+                                b.reverse();
+                                b
+                            }
+                        };
+                        if c == 'P' {
+                            io::stdout().write_all(&bytes).map_err(|e| e.to_string())?
+                        } else {
+                            bytes.truncate(1);
+                            self.stack
+                                .push(Value::Text(String::from_utf8_lossy(&bytes).into()))
+                        }
+                    }
+                    'c' => self.stack.clear(),
+                    'd' => self.stack.push(self.top()?.clone()),
+                    'r' | 'R' => {
+                        let n = if c == 'R' {
+                            integer(&self.number()?)?
+                        } else {
+                            2
+                        };
+                        let count = (n.unsigned_abs() as usize).min(self.stack.len());
+                        if count > 1 {
+                            let start = self.stack.len() - count;
+                            if n > 0 {
+                                self.stack[start..].rotate_left(1)
+                            } else {
+                                self.stack[start..].rotate_right(1)
+                            }
+                        }
+                    }
+                    '+' | '-' | '*' | '/' | '%' | '~' | '^' | '|' => {
+                        let b = self.number()?;
+                        let a = self.number()?;
+                        let v = match c {
+                            '+' => a.add(&b),
+                            '-' => a.sub(&b),
+                            '*' => a.mul(&b, self.scale),
+                            '^' => a.pow(integer(&b)?, self.scale).map_err(arithmetic)?,
+                            '|' => modexp(self.number()?, a, b, self.scale)?,
+                            _ => {
+                                let (q, r) = a.div_rem(&b, self.scale).map_err(arithmetic)?;
+                                if c == '/' {
+                                    q
+                                } else {
+                                    if c == '~' {
+                                        self.push(q)
+                                    }
+                                    r
+                                }
+                            }
+                        };
+                        self.push(v)
+                    }
+                    'v' => {
+                        let x = self.number()?;
+                        self.push(x.sqrt(self.scale).map_err(arithmetic)?)
+                    }
+                    'i' | 'o' | 'k' => {
+                        let n = integer(&self.number()?)?;
+                        match c {
+                            'i' if (2..=16).contains(&n) => self.input = n as u32,
+                            'o' if (2..=i32::MAX.into()).contains(&n) => self.output = n as u32,
+                            'k' if (0..=i32::MAX.into()).contains(&n) => self.scale = n as usize,
+                            _ => return Err("parameter out of range".into()),
+                        }
+                    }
+                    'I' => self.push(num(self.input)),
+                    'O' => self.push(num(self.output)),
+                    'K' => self.push(num(self.scale)),
+                    'z' => self.push(num(self.stack.len())),
+                    'Z' | 'X' => {
+                        let n = match self.pop()? {
+                            Value::Text(s) => {
+                                if c == 'Z' {
+                                    s.len()
+                                } else {
+                                    0
+                                }
+                            }
+                            Value::Number(n) => {
+                                if c == 'X' {
+                                    n.scale()
+                                } else {
+                                    n.to_string()
+                                        .trim_start_matches(['-', '.', '0'])
+                                        .replace('.', "")
+                                        .len()
+                                        .max(1)
+                                }
+                            }
+                        };
+                        self.push(num(n))
+                    }
+                    's' | 'S' => {
+                        let name = reg()?;
+                        let value = self.pop()?;
+                        if c == 's' {
+                            self.reg(name).value = value
+                        } else {
+                            self.regs.entry(name).or_default().push(Register {
+                                value,
+                                ..Default::default()
+                            })
+                        }
+                    }
+                    'l' | 'L' => {
+                        let name = reg()?;
+                        let v = if c == 'l' {
+                            self.reg(name).value.clone()
+                        } else {
+                            let r = self
+                                .regs
+                                .get_mut(&name)
+                                .and_then(Vec::pop)
+                                .ok_or("register empty")?;
+                            if self.regs[&name].is_empty() {
+                                self.regs.remove(&name);
+                            }
+                            r.value
+                        };
+                        self.stack.push(v)
+                    }
+                    ':' | ';' => {
+                        let name = reg()?;
+                        let index = integer(&self.number()?)?;
+                        if index < 0 {
+                            return Err("negative array index".into());
+                        }
+                        if c == ':' {
+                            let v = self.pop()?;
+                            self.reg(name).array.insert(index, v);
+                        } else {
+                            let v = self
+                                .reg(name)
+                                .array
+                                .get(&index)
+                                .cloned()
+                                .unwrap_or_default();
+                            self.stack.push(v)
+                        }
+                    }
+                    'x' => match self.pop()? {
+                        Value::Text(s) => call = Some(s),
+                        v => self.stack.push(v),
+                    },
+                    '<' | '>' | '=' => {
+                        let name = reg()?;
+                        let x = self.number()?;
+                        let y = self.number()?;
+                        if (match c {
+                            '<' => x < y,
+                            '>' => x > y,
+                            _ => x == y,
+                        }) != invert
+                        {
+                            if let Value::Text(s) = &self.reg(name).value {
+                                call = Some(s.clone())
+                            }
+                        }
+                    }
+                    '?' => {
+                        // A piped program has no separate terminal input.
+                        // -e and -f leave standard input available for commands.
+                        if piped_program {
+                            return Ok(true);
+                        }
+                        io::stdout().flush().map_err(|e| e.to_string())?;
+                        let mut line = String::new();
+                        io::stdin()
+                            .read_line(&mut line)
+                            .map_err(|e| e.to_string())?;
+                        call = Some(line.into())
+                    }
+                    'q' | 'Q' => {
+                        let n = if c == 'q' {
+                            2
+                        } else {
+                            integer(&self.number()?)?
+                        };
+                        if n > 0 {
+                            if n as usize > frames.len() {
+                                return Ok(true);
+                            }
+                            frames.truncate(frames.len() + 1 - n as usize);
+                            break;
+                        }
+                    }
+                    _ => eprintln!("dc: '{c}' unimplemented"),
+                }
+                if let Some(s) = call {
+                    if frames.len() >= self.limit {
+                        return Err("recursion limit exceeded".into());
+                    }
+                    let remaining = it.map(char::len_utf8).sum::<usize>();
+                    frames.push((code.clone(), code.len() - remaining));
+                    frames.push((s, 0));
+                    break;
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+fn run() -> Result<ExitCode> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let opts = bu_opt::getopt_long(
+        &[
+            Spec::new("expression", Some('e'), Arg::Required),
+            Spec::new("file", Some('f'), Arg::Required),
+            Spec::new("max-recursion", None, Arg::Required),
+            Spec::new("version", Some('V'), Arg::Flag),
+            Spec::new("help", Some('h'), Arg::Flag),
+        ],
+        &args,
+    )?;
+    let mut m = Machine {
+        stack: vec![],
+        regs: HashMap::new(),
+        scale: 0,
+        input: 10,
+        output: 10,
+        width: std::env::var("DC_LINE_LENGTH")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(70),
+        limit: usize::MAX,
+    };
+    let mut used = false;
+    for o in opts.options {
+        let v = o.value.unwrap_or_default().to_string_lossy();
+        match o.name {
+            "help" => return Ok(Diagnostics("dc").help(HELP, 0)),
+            "version" => return Ok(Diagnostics("dc").version(env!("CARGO_PKG_VERSION"), 0)),
+            "max-recursion" => m.limit = v.parse().map_err(|_| "invalid recursion depth")?,
+            _ => {
+                used = true;
+                let quit = if o.name == "expression" {
+                    m.execute(&v, false)?
+                } else {
+                    m.file(&v)?
+                };
+                if quit {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+        }
+    }
+    if !used && opts.operands.is_empty() {
+        m.file("-")?;
+    }
+    for path in opts.operands {
+        if m.file(&path.to_string_lossy())? {
+            break;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+const HELP: &str = "Usage: dc [-e SCRIPT] [-f FILE]... [FILE]...
+Run stack commands in order. Use p to display the top, f for the stack,
+[commands]x to run a macro, and q to quit. Use --max-recursion=N to limit nesting.
+";
+fn main() -> ExitCode {
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return Diagnostics("dc").error(e, 1);
+    }
+    run().unwrap_or_else(|e| Diagnostics("dc").error(e, 1))
+}
