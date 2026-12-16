@@ -501,6 +501,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dmesg"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "dos2unix"
 version = "0.1.0"
 dependencies = [

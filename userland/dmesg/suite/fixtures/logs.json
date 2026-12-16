@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "log",
+      "text": "<6>[    1.200000] boot: online\n<3>[    1.250000] disk: failed\ncontinued\n<28>[    2.500000] service: warn\n<14>[    3.000001] hello\n"
+    },
+    {
+      "kind": "file",
+      "path": "kmsg",
+      "text": "6,40,1200000,-;boot: online\n\u00003,41,1250000,-;disk: failed\\x0acontinued\n\u000027,42,2500000,-;service: \"warn\"\\x5c\n\u000014,43,3000001,-;hello\n\u0000"
+    },
+    {
+      "kind": "file",
+      "path": {
+        "hex": "66ff"
+      },
+      "hex": "3c343e5b20202020302e3030303030315d20ff411b420a"
+    }
+  ]
+}
