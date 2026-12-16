@@ -410,6 +410,11 @@ pub struct Cell {
 }
 
 impl Cell {
+    /// Keep undecodable bytes available for captures, but never draw them as Latin-1.
+    pub fn display_char(&self) -> char {
+        if self.raw_byte.is_some() { char::REPLACEMENT_CHARACTER } else { self.ch }
+    }
+
     const fn blank() -> Self {
         Self { ch: ' ', raw_byte: None, fg: FG_COLOR, bg: BG_COLOR, bold: false, underline: false, inverse: false }
     }
@@ -547,6 +552,16 @@ impl TermEmu {
         let row = history - self.view_offset + y;
         if row < history { self.scrollback.lines[row].get(x).unwrap_or(&BLANK) }
         else { self.cell(x, row - history) }
+    }
+    /// A wide glyph's second column contributes no character to copied text.
+    /// Check the current pair so overwriting either column cannot leave a stale marker.
+    pub fn view_text_char(&self, x: usize, y: usize) -> Option<char> {
+        let ch = self.view_cell(x, y).display_char();
+        if self.wide_cells && ch == ' ' && x > 0 && bu_locale::wcwidth(self.view_cell(x - 1, y).ch) == 2 {
+            None
+        } else {
+            Some(ch)
+        }
     }
     fn cell_mut(&mut self, x: usize, y: usize) -> &mut Cell { &mut self.cells[y * self.cols + x] }
 

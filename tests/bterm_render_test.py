@@ -33,10 +33,14 @@ class TerminalRender(unittest.TestCase):
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             env = dict(os.environ, CARGO_BUILD_JOBS='4')
             subprocess.run(priority + ['rustc', '--edition=2021', '-O', '-Dwarnings',
+                '--crate-type=rlib', '--crate-name=bu_locale', str(ROOT / 'userland/crates/bu-locale/src/lib.rs'),
+                '-o', str(path / 'libbu_locale.rlib')], check=True, env=env)
+            subprocess.run(priority + ['rustc', '--edition=2021', '-O', '-Dwarnings',
+                '--extern', f'bu_locale={path / "libbu_locale.rlib"}',
                 '--crate-type=rlib', '--crate-name=libvt', str(ROOT / 'libs/libvt/src/lib.rs'),
                 '-o', str(path / 'libvt.rlib')], check=True, env=env)
             subprocess.run(priority + ['rustc', '--edition=2021', '-O', '-Dwarnings',
-                '--extern', f'libvt={path / "libvt.rlib"}', str(path / 'check.rs'),
+                '-L', str(path), '--extern', f'libvt={path / "libvt.rlib"}', str(path / 'check.rs'),
                 '-o', str(path / 'check')], check=True, env=env)
             subprocess.run([str(path / 'check')], check=True)
 
