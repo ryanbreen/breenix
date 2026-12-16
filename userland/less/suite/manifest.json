@@ -1,0 +1,251 @@
+{
+  "program": "less",
+  "binary": "less",
+  "format": 1,
+  "cases": [
+    {
+      "id": "navigate",
+      "argv": [
+        "pages"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"g"},
+        {"wait":"alpha","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "search",
+      "argv": [
+        "-i",
+        "pages"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"pages","row":6,"any_col":true},
+        {"send":"/red\r"},
+        {"wait":"red","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"n"},
+        {"wait":"red fox","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"N"},
+        {"wait":"THREE","row":2,"col":1},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"send":"?three\r"},
+        {"wait":"THREE","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "columns",
+      "argv": [
+        "-S",
+        "paint"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm",
+        "LESS": "-RN"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"paint","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-FX",
+        "tiny"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "last",
+      "argv": [
+        "+G",
+        "pages"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "follow",
+      "argv": [
+        "+F",
+        "pages"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":80},
+        {"wait":"Waiting","row":6,"any_col":true},
+        {"screen":true},
+        {
+          "send": {
+            "hex": "03"
+          }
+        },
+        {"wait":"(END)","row":6,"any_col":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "pipe",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"alpha","row":1,"any_col":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"g"},
+        {"wait":"alpha","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "term",
+      "argv": [
+        "pages"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      },
+      "steps": [
+        {"resize":true,"rows":6,"cols":40},
+        {"wait":"pages","row":6,"any_col":true},
+        {"signal":15},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "open-pipe",
+      "argv": [
+        "quote'd;echo wrong"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "LESSOPEN": "|printf '%%s\\n' %s"
+      }
+    },
+    {
+      "id": "open-file",
+      "argv": [
+        "pages"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "LESSOPEN": "echo tiny; : %s"
+      }
+    },
+    {
+      "id": "secure",
+      "argv": [
+        "tiny"
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "LESSOPEN": "|echo wrong %s",
+        "LESSSECURE": "1"
+      }
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        {
+          "hex": "78ff"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "pages",
+      "env": {
+        "TERM": "xterm"
+      }
+    },
+    {
+      "id": "lesskey",
+      "source": "manual",
+      "argv": [
+        "-k",
+        "pages"
+      ]
+    },
+    {
+      "id": "mouse",
+      "source": "manual",
+      "argv": [
+        "--mouse",
+        "pages"
+      ]
+    },
+    {
+      "id": "reverse-mouse",
+      "source": "manual",
+      "argv": [
+        "--MOUSE",
+        "pages"
+      ]
+    }
+  ]
+}
