@@ -164,34 +164,37 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
             *table.entry(key(line, options)).or_insert(next)
         })
         .collect();
-    let mut counts = vec![[0usize; 2]; table.len()];
+    let mut present = vec![[false; 2]; table.len()];
     drop(table);
     let (a, b) = ids.split_at(a.len());
-    // Default to one standard unified context window (diff -u, three rows).
+    // Keep one context window for sliding edits. tests/history.py checks
+    // the maximum leading context in the captured GNU -u hunks.
+    const UNIFIED_CONTEXT: usize = 3;
+    let horizon = options.horizon.unwrap_or(UNIFIED_CONTEXT);
     let start = a
         .iter()
         .zip(b)
         .take_while(|(x, y)| x == y)
         .count()
-        .saturating_sub(options.horizon.unwrap_or(3));
+        .saturating_sub(horizon);
     let tail = a[start..]
         .iter()
         .rev()
         .zip(b[start..].iter().rev())
         .take_while(|(x, y)| x == y)
         .count()
-        .saturating_sub(options.horizon.unwrap_or(3));
+        .saturating_sub(horizon);
     let (a, b) = (&a[start..a.len() - tail], &b[start..b.len() - tail]);
 
     for &id in a {
-        counts[id][0] += 1;
+        present[id][0] = true;
     }
     for &id in b {
-        counts[id][1] += 1;
+        present[id][1] = true;
     }
-    let (x, ix) = candidates(a, &counts, 1);
-    let (y, iy) = candidates(b, &counts, 0);
-    drop(counts);
+    let (x, ix) = candidates(a, &present, 1);
+    let (y, iy) = candidates(b, &present, 0);
+    drop(present);
     let mut deleted = vec![true; a.len()];
     let mut inserted = vec![true; b.len()];
     // Start with every original row changed. Only matched pairs survive.
@@ -227,16 +230,15 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
 
 // Only discard rows absent from the other input. A repeated line can
 // still anchor a match, regardless of its frequency or neighbors.
-fn candidates(rows: &[usize], counts: &[[usize; 2]], side: usize) -> (Vec<usize>, Vec<usize>) {
+fn candidates(rows: &[usize], present: &[[bool; 2]], side: usize) -> (Vec<usize>, Vec<usize>) {
     rows.iter()
         .enumerate()
-        .filter(|(_, id)| counts[**id][side] != 0)
+        .filter(|(_, id)| present[**id][side])
         .map(|(i, &id)| (id, i))
         .unzip()
 }
 
-// A depth d explores O(d²) diagonal positions. The square-root budget
-// bounds that work per split while leaving small edits exact.
+// A depth d explores O(d²) diagonal positions per split.
 fn search(x: &[usize], y: &[usize], options: &Options, retain: &mut impl FnMut(usize, usize)) {
     let mut pending = vec![(0..x.len(), 0..y.len())];
     while let Some((mut l, mut r)) = pending.pop() {
@@ -338,13 +340,20 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
     let (n, m) = (a.len() as isize, b.len() as isize);
     let delta = n - m;
     let limit = (n + m + 1) / 2;
-    let scale = (n + m).isqrt();
+    // tests/history.py calibrate measures ceil(shortest edit distance / 2)
+    // for 600 revisions ending at 758cc80290de. Budget for the 99th
+    // percentile before filtering, leaving room for harder comparisons
+    // without letting the largest rewrites determine the quadratic cost.
+    const DEFAULT_DEPTH: isize = 155;
+    // For --speed-large-files cover the largest measured search after
+    // removing absent rows, without the default's extra headroom.
+    const FAST_DEPTH: isize = 51;
     let depth = if options.minimal {
         limit
     } else if options.speed_large_files {
-        limit.min(scale.max(64))
+        limit.min(FAST_DEPTH)
     } else {
-        limit.min((2 * scale).max(256))
+        limit.min(DEFAULT_DEPTH)
     };
     let idx = |k: isize| (depth + 1 + k) as usize;
     let mut front = vec![-1isize; 2 * depth as usize + 3];
@@ -401,9 +410,10 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
         }
     }
     // A large insertion can displace a whole unchanged block from the
-    // midpoint. Prefer a frontier that matched at least a quarter of the
-    // shorter input, ensuring substantial progress on both sides.
-    if best.0 * 4 >= n.min(m) {
+    // midpoint. Require one measured search budget of matched rows:
+    // this pays for the d² frontier work with at least d rows of
+    // progress in each input, even for very uneven file sizes.
+    if best.0 >= depth {
         let (_, (i, j)) = best;
         return (i as usize, j as usize);
     }
@@ -429,6 +439,8 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
         .into_values()
         .filter_map(|pair| pair.and_then(|(i, j)| Some((i, j?))))
         .min_by_key(|&(i, j)| (i.abs_diff(mid.0) + j.abs_diff(mid.1), i))
-        .filter(|&(i, j)| i.abs_diff(mid.0) + j.abs_diff(mid.1) <= (a.len() + b.len()) / 4)
+        // A displacement of d rows costs at most one search budget
+        // of insertions and deletions from the midpoint.
+        .filter(|&(i, j)| i.abs_diff(mid.0) + j.abs_diff(mid.1) <= depth as usize)
         .unwrap_or(mid)
 }
