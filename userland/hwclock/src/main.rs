@@ -112,7 +112,10 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                 .map_err(|e| format!("clock_settime: {e:?}"))?
             }
         } else {
-            out.line(format_args!("{date}.000000+00:00"))
+            let local = Zone::load(std::env::var("TZ").ok().as_deref())
+                .and_then(|zone| zone.format(rtc, "%F %T.000000%:z"))
+                .map_err(|_| "cannot format local time")?;
+            out.line(format_args!("{local}"))
         }
     }
     Ok(())
