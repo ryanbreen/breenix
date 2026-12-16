@@ -25,8 +25,10 @@ mandatory literal and skip starts outside the leading character set.
 A leading `.*` needs one attempt per line, or one per search in dotall
 mode. Without backreferences, the matcher remembers up to 500,000
 outer unbounded repeat states by loop and byte offset once the minimum
-is met. Nested loops can have different continuations at the same
-offset. They still use ordinary backtracking and the shared step limit.
+is met. This includes loops inside ordinary groups that run exactly
+once. Bounded repeats and loops inside repeated groups still use
+ordinary backtracking because the remaining counts can differ at the
+same offset.
 
 The binary adapts suite input to this API. To refresh the GNU fixtures,
 use bcapture on a suite copy with the manifest binary set to `grep`,

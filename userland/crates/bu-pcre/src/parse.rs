@@ -36,14 +36,8 @@ pub fn compile(pattern: &str) -> Result<Regex> {
     if p.highest_ref > groups {
         return Err(Syntax("unknown capture"));
     }
-    // Only outer loops have a fixed continuation. A nested loop may
-    // return to different counts of its enclosing repetition.
     if p.highest_ref == 0 {
-        for (id, piece) in branches.iter_mut().flatten().enumerate() {
-            if piece.max == usize::MAX {
-                piece.memo = Some(id);
-            }
-        }
+        assign_memo_ids(&mut branches, 0);
     }
     // A mandatory literal from one alternative need not occur in
     // another. Leave the leading character to the start filter.
@@ -65,6 +59,23 @@ pub fn compile(pattern: &str) -> Result<Regex> {
         required,
     })
 }
+
+// A group executed once preserves the fixed continuation of its loops.
+// Inside a repeated group the enclosing count can change at the same offset.
+fn assign_memo_ids(branches: &mut Branches, mut next: usize) -> usize {
+    for piece in branches.iter_mut().flatten() {
+        if piece.max == usize::MAX {
+            piece.memo = Some(next);
+            next += 1;
+        } else if piece.min == 1 && piece.max == 1 {
+            if let Atom::Group(inner, _) = &mut piece.atom {
+                next = assign_memo_ids(inner, next);
+            }
+        }
+    }
+    next
+}
+
 impl Piece {
     fn once(atom: Atom) -> Self {
         Self {

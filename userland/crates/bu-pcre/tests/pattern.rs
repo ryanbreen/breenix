@@ -1,12 +1,37 @@
 use bu_pcre::{Error, Regex};
 
 #[test]
+fn grouped_repeats_share_failed_suffixes() {
+    let word = "a".repeat(65_536);
+    let miss = format!("{word} :");
+    let prose = "so the server sent an error ".repeat(2400);
+    for (pattern, text) in [
+        (r"(\w+):", &miss),
+        (r"(?:(\w+)):", &miss),
+        ("(.*)foo", &prose),
+    ] {
+        assert_eq!(
+            Regex::new(pattern).unwrap().find(text),
+            Ok(None),
+            "{pattern}"
+        );
+    }
+    let later = format!("{miss} a:");
+    assert_eq!(
+        Regex::new(r"(\w+):").unwrap().find(&later),
+        Ok(Some(later.len() - 2..later.len()))
+    );
+}
+
+#[test]
 fn search_skips_preserve_later_matches() {
     for (pattern, text, offset, want) in [
         (".*foo", "π\nxfoo", 0, 3..7),
         ("(?s).*foo", "π\nxfoo", 2, 2..7),
         ("(?i)a+k", "!AAK", 0, 1..6),
         ("a*foo|b", "bfoo", 0, 0..1),
+        // Failure in one group must not prune another at the same offset.
+        ("(a+)x|(a+)y", "aay", 0, 0..3),
         // Both starts reach b* at the same position with different captures.
         (r"(a+)b*\1$", "aaabaa", 0, 1..6),
         (r"\w+:", "abc : def:", 0, 6..10),
