@@ -407,7 +407,8 @@ impl Parser<'_> {
         match c {
             b'(' if self.ere => self.group(),
             b'.' => {
-                let inst = if self.prog.newline {
+                // tac excludes newline from dot alone, unlike REG_NEWLINE.
+                let inst = if self.separator || self.prog.newline {
                     Inst::AnyButNewline
                 } else {
                     Inst::Any

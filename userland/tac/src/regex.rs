@@ -147,3 +147,24 @@ fn copy_range(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reversed(input: &[u8], pattern: &str, before: bool) -> Vec<u8> {
+        let mut pattern = Separator::new(pattern).unwrap();
+        let mut out = Vec::new();
+        reverse(&mut Cursor::new(input), &mut pattern, before, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn dot_stops_at_newline_but_negated_brackets_can_match_it() {
+        assert_eq!(
+            reversed(b"=A\nfoo\n=B\nbar\n", "^=.*", false),
+            b"\nbar\n\nfoo\n=B=A"
+        );
+        assert_eq!(reversed(b"a\naa", "[^a]", false), b"aaa\n");
+    }
+}
