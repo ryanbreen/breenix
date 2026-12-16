@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::FileTypeExt},
 };
 
 #[derive(Default)]
@@ -89,6 +89,11 @@ fn run(
     let mut targets = vec![];
     for name in operands {
         match fs::metadata(OsStr::from_bytes(name)) {
+            Ok(m) if opts.mount && m.file_type().is_block_device() => {
+                err.write_all(name)?;
+                writeln!(err, ": use a mount point instead of a block device")?;
+                return Ok(1);
+            }
             Ok(m) => targets.push((name, Id::of(&m), false)),
             Err(e) => {
                 err.write_all(name)?;
