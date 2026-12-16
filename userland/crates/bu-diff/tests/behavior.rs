@@ -1,6 +1,36 @@
 use bu_diff::*;
 
 #[test]
+fn minimal_overrides_the_large_file_cutoff() {
+    // Swapping the outer blocks makes the center row a tempting split.
+    // A shortest script keeps the longer block instead.
+    let left = "left\n".repeat(150);
+    let right = "right\n".repeat(200);
+    let a = format!("{left}center\n{right}");
+    let b = format!("{right}center\n{left}");
+    for (minimal, speed_large_files) in [(false, false), (true, true), (false, true)] {
+        let options = Options {
+            minimal,
+            speed_large_files,
+            ..Default::default()
+        };
+        let d = compare(a.as_bytes(), b.as_bytes(), &options);
+        if minimal || !speed_large_files {
+            assert_eq!(d.distance(), 302);
+        } else {
+            let patch = d.render(Format::Unified(3), [b"a", b"b"], false).unwrap();
+            assert!(patch.split(|&c| c == b'\n').any(|line| line == b" center"));
+            assert_eq!(
+                apply(a.as_bytes(), &patch, PatchOptions::default())
+                    .unwrap()
+                    .bytes,
+                b.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
 fn newline_in_whitespace_modes() {
     for space in [Space::Changes, Space::All, Space::Exact] {
         let options = Options {

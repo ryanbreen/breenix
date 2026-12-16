@@ -127,12 +127,60 @@ fn large() {
     assert!(start.elapsed() < Duration::from_secs(2));
 }
 
+fn dense(n: usize, shuffled: bool, speed_large_files: bool) {
+    let mut order: Vec<_> = (0..n).collect();
+    let records = |tag: char, ids: &[usize]| {
+        ids.iter()
+            .map(|i| format!("{tag}{i:06}\n"))
+            .collect::<String>()
+    };
+    let a = records('a', &order);
+    let b = if shuffled {
+        let mut seed = 42u32;
+        for i in (1..n).rev() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            order.swap(i, seed as usize % (i + 1));
+        }
+        records('a', &order)
+    } else {
+        records('b', &order)
+    };
+    let options = Options {
+        speed_large_files,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let d = compare(a.as_bytes(), b.as_bytes(), &options);
+    let elapsed = start.elapsed();
+    if env::var_os("BU_DIFF_TIMINGS").is_some() {
+        eprintln!("{n} shuffled={shuffled} speed={speed_large_files} {elapsed:?}");
+    }
+    assert!(elapsed < Duration::from_millis((n / 50) as u64));
+    if shuffled {
+        assert!(d.distance() < 2 * n);
+    } else {
+        assert_eq!(d.distance(), 2 * n);
+    }
+    let delta = d.render(Format::Unified(3), [b"a", b"b"], false).unwrap();
+    assert_eq!(
+        apply(a.as_bytes(), &delta, PatchOptions::default())
+            .unwrap()
+            .bytes,
+        b.as_bytes()
+    );
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     match args[0].as_str() {
         "myers" => myers(),
         "roundtrip" => rules(),
         "large" => large(),
+        "dense" => dense(
+            args[1].parse().unwrap(),
+            args[2] == "shuffle",
+            args[3] == "fast",
+        ),
         "-s" => {
             let reverse = args.iter().any(|s| s == "-R");
             let fuzz = if args[1] == "-F" {
