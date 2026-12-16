@@ -1,5 +1,5 @@
 use super::{class, Atom, Error, Piece, Regex, Result};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 // The pending work is a linked stack in an arena. A choice keeps a pointer
 // to its continuation, not a copy of the entire stack or capture array.
@@ -51,6 +51,7 @@ struct State<'t> {
     text: &'t str,
     origin: usize,
     steps: usize,
+    seen: HashSet<(usize, usize)>,
     // Slot zero records the current reported start (\K).
     slots: Vec<Option<Range<usize>>>,
     undo: Vec<(usize, Option<Range<usize>>)>,
@@ -60,15 +61,68 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
         text,
         origin: offset,
         steps,
+        seen: HashSet::new(),
         slots: vec![None; re.groups + 1],
         undo: Vec::new(),
     };
     let mut stack = Stack::default();
+    if let Some((literal, fold)) = re.required {
+        let mut chars = text[offset..].chars();
+        loop {
+            let Some(c) = chars.next() else {
+                return Ok(None);
+            };
+            state.tick()?;
+            if class::equal(literal, c, fold) {
+                break;
+            }
+        }
+    }
+    let leading = match re.branches.as_slice() {
+        [seq] => seq.first(),
+        _ => None,
+    };
+    let mut first = None;
+    let mut dot_star = None;
+    if let Some(Piece {
+        atom: Atom::Char(set),
+        min,
+        max,
+        ..
+    }) = leading
+    {
+        if *min > 0 {
+            first = Some(set);
+        } else if *max == usize::MAX && !set.inverted {
+            if let [class::Part::Kind(k @ ('.' | 'n'))] = set.parts.as_slice() {
+                dot_star = Some(*k);
+            }
+        }
+    }
     for start in text[offset..]
         .char_indices()
         .map(|(i, _)| offset + i)
         .chain([text.len()])
     {
+        // A leading .* already tried the suffix at each reachable
+        // position. Without dotall, resume just after each newline.
+        if start != offset && dot_star.is_some() {
+            if dot_star == Some('.') {
+                break;
+            }
+            state.tick()?;
+            if text.as_bytes()[start - 1] != b'\n' {
+                continue;
+            }
+        }
+        if let Some(set) = first {
+            let Some(c) = text[start..].chars().next() else {
+                break;
+            };
+            if !state.matches(set, c)? {
+                continue;
+            }
+        }
         for branch in &re.branches {
             if let Some(end) = state.run(branch, start, &mut stack)? {
                 return Ok(Some(
@@ -80,6 +134,13 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
     Ok(None)
 }
 impl State<'_> {
+    fn matches(&mut self, set: &class::Set, c: char) -> Result<bool> {
+        self.steps = self
+            .steps
+            .checked_sub(set.parts.len())
+            .ok_or(Error::Limit)?;
+        Ok(set.matches(c))
+    }
     fn tick(&mut self) -> Result<()> {
         self.steps = self.steps.checked_sub(1).ok_or(Error::Limit)?;
         Ok(())
@@ -110,7 +171,7 @@ impl State<'_> {
             if stack.frames.len() + stack.choices.len() + self.undo.len() > MAX_SAVED {
                 return Err(Error::Limit);
             }
-            match task {
+            let failed = match task {
                 Seq(seq) => {
                     if let Some((piece, tail)) = seq.split_first() {
                         if !tail.is_empty() {
@@ -118,6 +179,17 @@ impl State<'_> {
                         }
                         stack.push(Repeat(piece, 0, pos));
                     }
+                    false
+                }
+                // Once an unbounded loop can exit, its count no longer
+                // matters. DFS can revisit this key only after failure:
+                // another iteration advances or hits the empty guard.
+                Repeat(p, n, prev)
+                    if n >= p.min
+                        && (n == 0 || prev != pos)
+                        && p.memo.is_some_and(|id| self.revisited(id, pos)) =>
+                {
+                    true
                 }
                 Repeat(p, n, prev) => {
                     if n < p.min {
@@ -131,8 +203,12 @@ impl State<'_> {
                         stack.save(second, pos, self.undo.len());
                         stack.push(first);
                     }
+                    false
                 }
-                Close(id, start) => self.set(id, start..pos),
+                Close(id, start) => {
+                    self.set(id, start..pos);
+                    false
+                }
                 Take(p, n) => {
                     if n + 1 < p.max {
                         stack.push(Repeat(p, n + 1, pos))
@@ -146,26 +222,41 @@ impl State<'_> {
                             stack.save(Seq(branch), pos, self.undo.len());
                         }
                         stack.push(Seq(&branches[0]));
+                        false
                     } else if let Some(end) = self.consume(&p.atom, pos)? {
                         pos = end;
-                    } else if let Some(c) = stack.choices.pop() {
-                        self.restore(c.mark);
-                        stack.frames.truncate(c.len);
-                        stack.top = c.tail;
-                        stack.push(c.next);
-                        pos = c.pos;
+                        false
                     } else {
-                        // The next unanchored attempt reuses the allocation
-                        // but must not inherit this failed branch's suffix.
-                        stack.frames.clear();
-                        stack.top = 0;
-                        self.restore(base);
-                        return Ok(None);
+                        true
                     }
+                }
+            };
+            if failed {
+                if let Some(c) = stack.choices.pop() {
+                    self.restore(c.mark);
+                    stack.frames.truncate(c.len);
+                    stack.top = c.tail;
+                    stack.push(c.next);
+                    pos = c.pos;
+                } else {
+                    // The next unanchored attempt reuses the allocation
+                    // but must not inherit this failed branch's suffix.
+                    stack.frames.clear();
+                    stack.top = 0;
+                    self.restore(base);
+                    return Ok(None);
                 }
             }
         }
         Ok(Some(pos))
+    }
+
+    fn revisited(&mut self, id: usize, pos: usize) -> bool {
+        if self.seen.len() < MAX_SAVED {
+            !self.seen.insert((id, pos))
+        } else {
+            self.seen.contains(&(id, pos))
+        }
     }
 
     fn consume(&mut self, atom: &Atom, pos: usize) -> Result<Option<usize>> {
@@ -177,11 +268,7 @@ impl State<'_> {
             Atom::Char(set) => {
                 let Some(c) = next else { return Ok(None) };
                 end += c.len_utf8();
-                self.steps = self
-                    .steps
-                    .checked_sub(set.parts.len())
-                    .ok_or(Error::Limit)?;
-                set.matches(c)
+                self.matches(set, c)?
             }
             Atom::Newline => next.is_some_and(|c| {
                 end += if rest.starts_with("\r\n") {
