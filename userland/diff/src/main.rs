@@ -10,32 +10,7 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 2);
     }
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    // Expand traditional numeric context before parsing option clusters.
-    let mut operand = false;
-    for arg in &mut args {
-        if operand {
-            operand = false;
-            continue;
-        }
-        if arg == "--" {
-            break;
-        }
-        let bytes = arg.as_bytes();
-        if let [b'-', c, tail @ ..] = bytes {
-            let (flag, digits) = match c {
-                b'0'..=b'9' => (b'C', &bytes[1..]),
-                b'u' | b'c' => (c.to_ascii_uppercase(), tail),
-                _ => {
-                    operand = tail.is_empty() && b"UCLIFWxXSD".contains(c);
-                    continue;
-                }
-            };
-            if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
-                *arg = OsString::from_vec([&[b'-', flag][..], digits].concat());
-            }
-        }
-    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = match bu_opt::getopt_long(options::OPTIONS, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage(e, 2),
@@ -142,7 +117,22 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     };
     let mut width = 130;
     let mut style = None;
+    // Traditional digits set the context length independently of the style.
+    // Let getopt consume values first so e.g. --label -1 remains a label.
+    let mut legacy = None::<usize>;
+    let mut in_digits = false;
     for o in &job.p.options {
+        if let [d @ b'0'..=b'9'] = o.name.as_bytes() {
+            let prev = if in_digits { legacy.unwrap_or(0) } else { 0 };
+            legacy = Some(
+                prev.checked_mul(10)
+                    .and_then(|n| n.checked_add(usize::from(*d - b'0')))
+                    .ok_or("invalid context length")?,
+            );
+            in_digits = true;
+            continue;
+        }
+        in_digits = false;
         if matches!(o.name, "from-file" | "to-file" | "starting-file") {
             continue;
         }
@@ -154,24 +144,10 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
         };
         let kind = match o.name {
             "short-unified" | "unified" | "unified-lines" => {
-                Some(Format::Unified(if raw.is_empty() {
-                    match job.format {
-                        Format::Unified(n) | Format::Context(n) => n,
-                        _ => 3,
-                    }
-                } else {
-                    num()?
-                }))
+                Some(Format::Unified(if raw.is_empty() { 3 } else { num()? }))
             }
             "short-context" | "context" | "context-lines" => {
-                Some(Format::Context(if raw.is_empty() {
-                    match job.format {
-                        Format::Unified(n) | Format::Context(n) => n,
-                        _ => 3,
-                    }
-                } else {
-                    num()?
-                }))
+                Some(Format::Context(if raw.is_empty() { 3 } else { num()? }))
             }
             "ed" => Some(Format::Ed),
             "forward-ed" => Some(Format::ForwardEd),
@@ -250,6 +226,13 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     }
     if style.is_none() && !job.functions.is_empty() {
         job.format = Format::Context(3)
+    }
+    if let Some(n) = legacy {
+        job.format = match job.format {
+            Format::Unified(_) => Format::Unified(n),
+            Format::Context(_) => Format::Context(n),
+            other => other,
+        };
     }
     let mut names = job.p.operands.iter().map(PathBuf::from).collect::<Vec<_>>();
     let from = job.raw("from-file").map(PathBuf::from);

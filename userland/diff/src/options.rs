@@ -1,5 +1,15 @@
 use bu_opt::{Arg, Spec};
 pub const OPTIONS: &[Spec] = &[
+    Spec::short_only("0", '0'),
+    Spec::short_only("1", '1'),
+    Spec::short_only("2", '2'),
+    Spec::short_only("3", '3'),
+    Spec::short_only("4", '4'),
+    Spec::short_only("5", '5'),
+    Spec::short_only("6", '6'),
+    Spec::short_only("7", '7'),
+    Spec::short_only("8", '8'),
+    Spec::short_only("9", '9'),
     Spec::new("paginate", Some('l'), Arg::Flag),
     Spec::new("palette", None, Arg::Required),
     Spec::new("normal", None, Arg::Flag),
