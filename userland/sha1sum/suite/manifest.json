@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "program": "sha1sum",
+  "binary": "sha1sum",
+  "cases": [
+    {
+      "id": "binary",
+      "argv": [
+        "-b",
+        "data",
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "tag",
+      "argv": [
+        "--tag",
+        "a\\b"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "verify",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z",
+        "a\\b"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

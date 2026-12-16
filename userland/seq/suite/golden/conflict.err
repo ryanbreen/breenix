@@ -1,0 +1,2 @@
+{prog}: format string may not be specified when printing equal width strings
+Try '{prog} --help' for more information.

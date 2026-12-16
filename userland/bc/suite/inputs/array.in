@@ -1,0 +1,7 @@
+define bump(*x[]) {
+ x[0]+=1
+ return(x[0])
+}
+a[0]=8
+bump(a[])
+a[0]
