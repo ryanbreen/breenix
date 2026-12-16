@@ -889,6 +889,9 @@ name = "procfs_pid_path"
 name = "procfs_pid_stat"
 
 [[test]]
+name = "ka_accounting"
+
+[[test]]
 name = "procfs_receive_counters_host"
 
 [[test]]

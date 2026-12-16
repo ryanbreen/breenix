@@ -48,7 +48,7 @@ static HANDLER_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 fn wait_until_parked(pid: i32) {
     let path = format!("/proc/{pid}/status");
     while !std::fs::read_to_string(&path)
-        .is_ok_and(|status| status.lines().any(|line| line == "State:\tBlocked"))
+        .is_ok_and(|status| status.lines().any(|line| line == "State:\tS (sleeping)"))
     {
         let _ = process::yield_now();
     }
@@ -1409,7 +1409,7 @@ fn parked_within(pid: i32) -> CaseResult {
     let path = format!("/proc/{pid}/status");
     let start = now_ms();
     while !std::fs::read_to_string(&path)
-        .is_ok_and(|status| status.lines().any(|line| line == "State:\tBlocked"))
+        .is_ok_and(|status| status.lines().any(|line| line == "State:\tS (sleeping)"))
     {
         check(now_ms().saturating_sub(start) < bounded(1000, CLEANUP_MS),
             &format!("child {pid} never blocked"))?;
@@ -3104,6 +3104,67 @@ fn limits_prlimit_errors() -> CaseResult {
     target.release()
 }
 
+/// proc_stat(5). Exercise both reports in one filtered test-root case.
+fn accounting_reports() -> CaseResult {
+    let stat = std::fs::read_to_string("/proc/stat").map_err(|e| e.to_string())?;
+    let mut cpus = 0;
+    let mut keys = ["intr", "ctxt", "btime", "processes", "procs_running", "procs_blocked"];
+    for (i, line) in stat.lines().enumerate() {
+        let mut words = line.split_whitespace();
+        let key = words.next().ok_or("empty stat row".to_string())?;
+        let values: Vec<_> = words.collect();
+        check(!values.is_empty() && values.iter().all(|v| v.parse::<u64>().is_ok()), line)?;
+        if key.starts_with("cpu") {
+            let expected = if i == 0 { "cpu".to_string() } else { format!("cpu{}", i - 1) };
+            check(key == expected && values.len() == 10, line)?;
+            cpus += 1;
+        } else if let Some(slot) = keys.iter_mut().find(|k| **k == key) {
+            check(key == "intr" || values.len() == 1, line)?;
+            *slot = "";
+        }
+    }
+    check(cpus >= 2 && keys.iter().all(|k| k.is_empty()), &format!("missing stat rows {keys:?}"))?;
+    let private = std::fs::read_to_string("/proc/breenix/stat").map_err(|e| e.to_string())?;
+    check(private.lines().any(|line| line.starts_with("cow_faults ")), "missing private CoW count")?;
+    accounting_usage()
+}
+
+/// getrusage(2), wait4(2). Force private writes, then sleep so at least
+/// one switch is voluntary. The parent has no other children in this case.
+fn accounting_usage() -> CaseResult {
+    let mut child = Child::start(|| {
+        let Ok(map) = memory::mmap(core::ptr::null_mut(), 64 * 4096, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) else { return 1 };
+        for i in (0..64).rev() {
+            // SAFETY: each store is inside the private mapping above.
+            unsafe { core::ptr::write_volatile(map.add(i * 4096), 1); }
+        }
+        let _ = time::sleep_ms(20);
+        match getrusage(0) {
+            Ok(u) if u[4] >= 256 && u[8] > 0 && u[16] > 0 => 0,
+            _ => 2,
+        }
+    })?;
+    let mut status = 0i32;
+    let mut usage = [0i64;18];
+    let start = now_ms();
+    let limit = bounded(WAIT_MS, CLEANUP_MS);
+    loop {
+        let got = sc(nr::WAIT4, &[child.pid as u64, &mut status as *mut i32 as u64,
+            WNOHANG as u64, usage.as_mut_ptr() as u64]);
+        if got == child.pid as i64 { child.live = false; break; }
+        if got != 0 || now_ms().saturating_sub(start) >= limit { return err(format!("wait4 returned {got}")); }
+        nap();
+    }
+    check(status == 0 && usage[4] >= 256 && usage[8] > 0 && usage[16] > 0,
+        &format!("wait4 status {status}, usage {usage:?}"))?;
+    let waited = getrusage(-1)?;
+    for i in [4,8,9,11,12,16,17] {
+        check(waited[i] == usage[i], &format!("field {i}: wait4 {}, children {}",usage[i],waited[i]))?;
+    }
+    Ok(())
+}
+
 fn limits_rusage_self() -> CaseResult {
     let before = getrusage(0)?;
     // The shared account must retain CPU time after this thread has exited.
@@ -3214,7 +3275,7 @@ fn sched_yield() -> CaseResult {
 }
 
 /// One reading of the kernel's tick: the global tick and the idle ticks of all processors
-/// together, from /proc/stat and converted to ms at its ms_per_tick (1 on aarch64, 5 on
+/// together, from /proc/breenix/stat and converted to ms at its ms_per_tick (1 on aarch64, 5 on
 /// x86_64), and the CPU time charged to the calling thread in ms. The
 /// kernel charges CPU time from that same global tick, so between two readings elapsed
 /// ticks less charged time is the time the thread spent off its processor, and a pause of
@@ -3224,20 +3285,20 @@ struct TickSample { tick: i64, idle: i64, charged: i64 }
 
 /// The reading allocates nothing: an allocation is an mmap and its release a munmap,
 /// and the dozens a line-by-line parse made fell between the tick this reading takes,
-/// when /proc/stat is opened, and the caller's next clock reading.
+/// when /proc/breenix/stat is opened, and the caller's next clock reading.
 fn tick_sample() -> Result<TickSample, String> {
     use std::io::Read;
     let mut buf = [0u8; 4096];
     let mut len = 0;
-    let mut file = std::fs::File::open("/proc/stat").map_err(|e| format!("reading /proc/stat failed: {e}"))?;
+    let mut file = std::fs::File::open("/proc/breenix/stat").map_err(|e| format!("reading /proc/breenix/stat failed: {e}"))?;
     loop {
-        let n = file.read(&mut buf[len..]).map_err(|e| format!("reading /proc/stat failed: {e}"))?;
+        let n = file.read(&mut buf[len..]).map_err(|e| format!("reading /proc/breenix/stat failed: {e}"))?;
         if n == 0 { break; }
         len += n;
-        if len == buf.len() { return Err(format!("/proc/stat is longer than {len} bytes")); }
+        if len == buf.len() { return Err(format!("/proc/breenix/stat is longer than {len} bytes")); }
     }
     drop(file);
-    let stat = core::str::from_utf8(&buf[..len]).map_err(|_| "/proc/stat is not UTF-8".to_string())?;
+    let stat = core::str::from_utf8(&buf[..len]).map_err(|_| "/proc/breenix/stat is not UTF-8".to_string())?;
     let (mut tick, mut idle, mut ms_per_tick) = (None, 0, None);
     for line in stat.lines() {
         let mut words = line.split_whitespace();
@@ -3245,12 +3306,12 @@ fn tick_sample() -> Result<TickSample, String> {
             (Some("global_ticks"), Some(n), None, None) => tick = n.parse::<i64>().ok(),
             (Some("ms_per_tick"), Some(n), None, None) => ms_per_tick = n.parse::<i64>().ok(),
             (Some(cpu), Some(_), Some(n), None) if cpu.starts_with("cpu") =>
-                idle += n.parse::<i64>().map_err(|_| format!("/proc/stat line {line:?} has no idle tick count"))?,
+                idle += n.parse::<i64>().map_err(|_| format!("/proc/breenix/stat line {line:?} has no idle tick count"))?,
             _ => {}
         }
     }
-    let tick = tick.ok_or("/proc/stat has no global_ticks line")?;
-    let ms_per_tick = ms_per_tick.ok_or("/proc/stat has no ms_per_tick line")?;
+    let tick = tick.ok_or("/proc/breenix/stat has no global_ticks line")?;
+    let ms_per_tick = ms_per_tick.ok_or("/proc/breenix/stat has no ms_per_tick line")?;
     Ok(TickSample { tick: tick * ms_per_tick, idle: idle * ms_per_tick, charged: cpu_us(&getrusage(RUSAGE_THREAD)?) / 1000 })
 }
 
@@ -3386,7 +3447,7 @@ fn sched_idle_cpu() -> CaseResult {
         WOKEN_NO_START => Some("never saw the computing process start".to_string()),
         WOKEN_SLEEP_FAILED => Some(format!("failed its {WOKEN_SLEEP_MS} ms sleep")),
         WOKEN_SHORT_SLEEP => Some(format!("returned from a {WOKEN_SLEEP_MS} ms sleep after {slept} ms")),
-        WOKEN_NO_SAMPLE => Some("could not read /proc/stat or getrusage".to_string()),
+        WOKEN_NO_SAMPLE => Some("could not read /proc/breenix/stat or getrusage".to_string()),
         WOKEN_OUTLASTED => Some("was still computing when the computing process finished".to_string()),
         _ => Some(format!("ended with {}", status_text(status))),
     };
@@ -3673,6 +3734,7 @@ static SUITE: Suite = suite(
             case("prlimit-child", "prlimit sets and reads another process's limit", limits_prlimit_child),
             case("prlimit-swap", "prlimit returns the old limit while installing a new one", limits_prlimit_swap),
             case("prlimit-errors", "prlimit fails with ESRCH for a missing process and EPERM for another user's", limits_prlimit_errors),
+            case("accounting", "proc stat CPU and activity rows, child resource usage and wait4 agree", accounting_reports),
             case("rusage-self", "getrusage(RUSAGE_SELF) counts the caller's CPU time", limits_rusage_self),
             case("rusage-children", "getrusage(RUSAGE_CHILDREN) counts only children that were waited for", limits_rusage_children),
             case("rusage-einval", "getrusage with an unknown who fails with EINVAL", limits_rusage_einval),

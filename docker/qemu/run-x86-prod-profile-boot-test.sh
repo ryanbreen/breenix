@@ -728,7 +728,7 @@ FORK_SMOKE_SPAWN_FAILED_PREFIX='[FORK_SMOKE:SPAWN_FAILED'
 FORK_SMOKE_FORK_FAILED_PREFIX='[FORK_SMOKE:FORK_FAILED'
 FORK_SMOKE_CHILD_UNEXPECTED_RETURN_LITERAL='[FORK_SMOKE:CHILD_UNEXPECTED_RETURN]'
 FORK_SMOKE_REAP_FAILED_PREFIX='[FORK_SMOKE:REAP_FAILED'
-# The fork smoke program reads /proc/stat's cow_faults (COW_FAULT_TOTAL)
+# The fork smoke program reads /proc/breenix/stat's cow_faults (COW_FAULT_TOTAL)
 # after reaping its child and emits this receipt only for a nonzero counter.
 # Missing, malformed or zero counters cannot satisfy the pin. The functional
 # isolation receipts above separately check the parent/child memory contents.

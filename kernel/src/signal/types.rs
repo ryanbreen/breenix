@@ -310,10 +310,31 @@ impl SignalTable {
 /// `ThreadSignals::kernel_mark`'s flag: a kernel-mode stretch is open.
 const KERNEL_OPEN: u64 = 1 << 63;
 
+/// The scheduler and process table share this single-writer row. Atomic
+/// loads let procfs sample it without taking the scheduler lock.
+#[derive(Default)]
+#[repr(align(64))]
+pub struct ThreadUsage {
+    pub counts: [AtomicU64; 6],
+    pub processor: AtomicU64,
+    pub niced: AtomicBool,
+    pub idle: AtomicBool,
+    pub admitted: AtomicBool,
+    pub blocked_out: AtomicBool,
+}
+impl ThreadUsage {
+    #[inline]
+    pub fn bump(&self, index: usize) {
+        let count = &self.counts[index];
+        count.store(count.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+    }
+}
+
 /// State owned by one thread, shared by its scheduler and process-table copies.
 /// Dispositions remain under the process manager; these words never take its lock.
 #[derive(Default)]
 pub struct ThreadSignals {
+    pub usage: ThreadUsage,
     #[cfg(target_arch = "aarch64")]
     pub(crate) lockup_name: crate::task::lockup::CommandName,
     /// Conservative notification for PM-owned pending signals and job stops.

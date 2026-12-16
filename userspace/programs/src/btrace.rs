@@ -6,7 +6,7 @@
 //!
 //! Reads:
 //!   /proc/uptime         — system uptime
-//!   /proc/stat           — syscalls, interrupts, context switches, etc.
+//!   /proc/breenix/stat           — syscalls, interrupts, context switches, etc.
 //!   /proc/trace/buffer   — kernel trace ring, summarized for diagnostic events
 //!   /proc/xhci/trace     — clean-room xHCI runtime state
 //!
@@ -44,7 +44,7 @@ fn read_procfs(path: &str) -> Vec<u8> {
     }
 }
 
-/// Parse a "key value" line from /proc/stat, returning the value as u64.
+/// Parse a "key value" line from /proc/breenix/stat, returning the value as u64.
 fn parse_stat_value(stat: &str, key: &str) -> u64 {
     for line in stat.lines() {
         if line.starts_with(key) {
@@ -107,14 +107,14 @@ fn parse_trace_diag(data: &[u8]) -> TraceDiagSummary<'_> {
 fn main() {
     // Read procfs files
     let uptime_data = read_procfs("/proc/uptime");
-    let stat_data = read_procfs("/proc/stat");
+    let stat_data = read_procfs("/proc/breenix/stat");
     let trace_data = read_procfs("/proc/trace/buffer");
     let xhci_data = read_procfs("/proc/xhci/trace");
 
     // Parse uptime
     let (up_secs, up_frac) = parse_uptime(&uptime_data);
 
-    // Parse /proc/stat counters
+    // Parse /proc/breenix/stat counters
     let stat_str = core::str::from_utf8(&stat_data).unwrap_or("");
     let syscalls = parse_stat_value(stat_str, "syscalls");
     let irqs = parse_stat_value(stat_str, "interrupts");

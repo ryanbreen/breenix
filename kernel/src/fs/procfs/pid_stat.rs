@@ -16,6 +16,8 @@ pub(super) struct PidStat<'a> {
     pub tty_nr: u64,
     /// Foreground process group of the controlling terminal, or -1.
     pub tpgid: i64,
+    pub faults: [u64; 4],
+    pub processor: u64,
     pub utime_ns: u64,
     pub stime_ns: u64,
     pub cutime_ns: u64,
@@ -83,7 +85,7 @@ pub(super) fn write(out: &mut impl core::fmt::Write, s: &PidStat) -> core::fmt::
     // itrealvalue starttime vsize rss rsslim
     write!(
         out,
-        "{} ({}) {} {} {} {} {} {} 0 0 0 0 0 {} {} {} {} {} {} {} 0 {} {} {} {}",
+        "{} ({}) {} {} {} {} {} {} 0 {} {} {} {} {} {} {} {} {} {} {} 0 {} {} {} {}",
         s.pid,
         s.comm,
         s.state as char,
@@ -92,6 +94,10 @@ pub(super) fn write(out: &mut impl core::fmt::Write, s: &PidStat) -> core::fmt::
         s.session,
         s.tty_nr,
         s.tpgid,
+        s.faults[0],
+        s.faults[1],
+        s.faults[2],
+        s.faults[3],
         ticks(s.utime_ns),
         ticks(s.stime_ns),
         ticks(s.cutime_ns),
@@ -111,8 +117,8 @@ pub(super) fn write(out: &mut impl core::fmt::Write, s: &PidStat) -> core::fmt::
     // exit_code
     writeln!(
         out,
-        " 0 0 0 0 0 {} {} {} {} 0 0 0 17 0 {} {} 0 0 0 0 0 0 0 0 0 0 {}",
-        s.pending, s.blocked, s.ignored, s.caught, s.rt_priority, s.policy, s.exit_code
+        " 0 0 0 0 0 {} {} {} {} 0 0 0 17 {} {} {} 0 0 0 0 0 0 0 0 0 0 {}",
+        s.pending, s.blocked, s.ignored, s.caught, s.processor, s.rt_priority, s.policy, s.exit_code
     )
 }
 
@@ -130,6 +136,8 @@ mod tests {
             session: 7,
             tty_nr: tty_nr(5, 1),
             tpgid: -1,
+            faults: [0; 4],
+            processor: 0,
             utime_ns: 250_000_000,
             stime_ns: 19_999_999,
             cutime_ns: 0,
@@ -153,6 +161,17 @@ mod tests {
         let mut out = String::new();
         write(&mut out, s).unwrap();
         out
+    }
+
+    #[test]
+    fn fault_and_cpu_columns() {
+        let mut s = sample();
+        s.faults = [2, 3, 5, 7];
+        s.processor = 9;
+        let text = line(&s);
+        let fields: Vec<_> = text.split_whitespace().collect();
+        assert_eq!(&fields[9..13], &["2", "3", "5", "7"]);
+        assert_eq!(fields[38], "9");
     }
 
     #[test]

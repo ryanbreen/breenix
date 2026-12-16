@@ -79,19 +79,31 @@ impl BlockDevice for Partition {
     }
 
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.disk.read_block(self.span(block, 1)?, buf)
+        self.disk.read_block(self.span(block, 1)?, buf)?;
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        crate::task::usage::io(false, self.disk.block_size());
+        Ok(())
     }
 
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.disk.read_blocks(self.span(start, count)?, count, buf)
+        self.disk.read_blocks(self.span(start, count)?, count, buf)?;
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        crate::task::usage::io(false, count * self.disk.block_size());
+        Ok(())
     }
 
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
-        self.disk.write_block(self.span(block, 1)?, buf)
+        self.disk.write_block(self.span(block, 1)?, buf)?;
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        crate::task::usage::io(true, self.disk.block_size());
+        Ok(())
     }
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
-        self.disk.write_blocks(self.span(start, count)?, count, buf)
+        self.disk.write_blocks(self.span(start, count)?, count, buf)?;
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        crate::task::usage::io(true, count * self.disk.block_size());
+        Ok(())
     }
 
     fn max_single_write_bytes(&self) -> usize {
@@ -104,8 +116,15 @@ impl BlockDevice for Partition {
 
     fn start_write(&self, start: u64, buf: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
         let size = self.disk.block_size();
-        if size == 0 || buf.len() % size != 0 { return Err(BlockError::IoError); }
-        self.disk.start_write(self.span(start, buf.len() / size)?, buf)
+        if size == 0 || buf.len() % size != 0 {
+            return Err(BlockError::IoError);
+        }
+        let ticket = self.disk.start_write(self.span(start, buf.len() / size)?, buf)?;
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        if ticket.is_some() {
+            crate::task::usage::io(true, buf.len());
+        }
+        Ok(ticket)
     }
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {

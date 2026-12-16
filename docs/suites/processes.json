@@ -573,6 +573,10 @@
           "title": "prlimit fails with ESRCH for a missing process and EPERM for another user's"
         },
         {
+          "id": "accounting",
+          "title": "proc stat CPU and activity rows, child resource usage and wait4 agree"
+        },
+        {
           "id": "rusage-self",
           "title": "getrusage(RUSAGE_SELF) counts the caller's CPU time"
         },

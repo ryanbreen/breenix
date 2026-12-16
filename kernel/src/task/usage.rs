@@ -1,0 +1,156 @@
+//! Accounting shared by procfs, sysinfo(2), getrusage(2) and wait4(2).
+use super::accounting::{decay, Usage};
+use crate::tracing::counter::TraceCounter;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+pub static CREATED: TraceCounter = TraceCounter::new("tasks", "admitted tasks");
+pub static LAST: AtomicU64 = AtomicU64::new(0);
+pub static USER: TraceCounter = TraceCounter::new("user", "user ns");
+pub static NICE: TraceCounter = TraceCounter::new("nice", "niced user ns");
+pub static SYSTEM: TraceCounter = TraceCounter::new("system", "system ns");
+pub static MINOR: TraceCounter = TraceCounter::new("minor", "minor faults");
+pub static MAJOR: TraceCounter = TraceCounter::new("major", "major faults");
+pub static INPUT: TraceCounter = TraceCounter::new("input", "block read bytes");
+pub static OUTPUT: TraceCounter = TraceCounter::new("output", "block write bytes");
+
+/// Only used at exit/reap and by readers. Live threads update their own
+/// cache-line-aligned row in ThreadSignals.
+#[derive(Debug, Default)]
+pub struct Totals([AtomicU64; 7]);
+impl Totals {
+    pub fn add(&self, u: Usage) {
+        self.peak(u.maxrss);
+        for (dst, n) in
+            self.0[1..]
+                .iter()
+                .zip([u.minor, u.major, u.input, u.output, u.voluntary, u.forced])
+        {
+            dst.fetch_add(n, Relaxed);
+        }
+    }
+    pub fn peak(&self, kb: u64) {
+        self.0[0].fetch_max(kb, Relaxed);
+    }
+    pub fn read(&self) -> Usage {
+        let [maxrss, minor, major, input, output, voluntary, forced] =
+            self.0.each_ref().map(|v| v.load(Relaxed));
+        Usage {
+            maxrss,
+            minor,
+            major,
+            input,
+            output,
+            voluntary,
+            forced,
+        }
+    }
+}
+
+pub fn thread(s: &crate::signal::ThreadSignals) -> Usage {
+    let [minor, major, input, output, voluntary, forced] =
+        s.usage.counts.each_ref().map(|n| n.load(Relaxed));
+    Usage {
+        minor,
+        major,
+        input,
+        output,
+        voluntary,
+        forced,
+        maxrss: 0,
+    }
+}
+pub fn group(
+    manager: &crate::process::manager::ProcessManager,
+    cpu: &super::thread::CpuAccount,
+) -> Usage {
+    let mut result = cpu.finished.read();
+    for (_, p) in manager.iter_processes() {
+        if !p.is_terminated() && core::ptr::eq(cpu, p.cpu.as_ref()) {
+            result.merge(thread(&p.signals.thread));
+        }
+    }
+    result
+}
+#[inline]
+pub fn fault(major: bool) {
+    if major {
+        MAJOR.increment()
+    } else {
+        MINOR.increment()
+    }
+    if let Some(s) = super::thread::current_thread_signals() {
+        s.usage.bump(major as usize);
+    }
+}
+pub fn io(write: bool, bytes: usize) {
+    if write {
+        OUTPUT.add(bytes as u64)
+    } else {
+        INPUT.add(bytes as u64)
+    }
+    if let Some(s) = super::thread::current_thread_signals() {
+        s.usage.bump(2 + write as usize);
+    }
+}
+
+#[derive(Default)]
+pub struct Tasks {
+    pub running: u64,
+    pub total: u64,
+    pub blocked: u64,
+}
+impl Tasks {
+    pub fn count(&mut self, t: &super::thread::Thread) {
+        use super::thread::ThreadState::*;
+        match t.state {
+            Terminated => return,
+            Running | Ready => self.running += 1,
+            BlockedOnIO if t.uninterruptible_io => self.blocked += 1,
+            _ => {}
+        }
+        self.total += 1;
+    }
+}
+
+static LOAD: spin::Mutex<[u64; 3]> = spin::Mutex::new([0; 3]);
+pub fn loads() -> [u64; 3] {
+    crate::arch_without_interrupts(|| *LOAD.lock())
+}
+/// Only called from the reclamation thread. Retain the five-second phase
+/// even when a reclaim pass runs late. Never hold LOAD while sampling.
+pub fn sample(next: &mut u64) {
+    let now = crate::time::get_monotonic_time_ns().0;
+    if now < *next {
+        return;
+    }
+    let tasks = super::scheduler::task_counts();
+    let mut values = loads();
+    while now >= *next {
+        values = decay(values, tasks.running + tasks.blocked);
+        *next += 5;
+    }
+    crate::arch_without_interrupts(|| *LOAD.lock() = values);
+}
+
+/// A schedule decision that keeps the same thread is not a switch.
+/// The CPU still publishes the outgoing thread until its context is saved.
+#[inline]
+pub fn switched_out() {
+    if let Some(s) = super::thread::current_thread_signals() {
+        s.usage.bump(if s.usage.blocked_out.load(Relaxed) {
+            4
+        } else {
+            5
+        });
+    }
+}
+
+/// x86 publishes a new thread before the later splice into the global list.
+pub fn admit(t: &super::thread::Thread) {
+    if !t.signals.usage.idle.load(Relaxed) && !t.signals.usage.admitted.swap(true, Relaxed) {
+        CREATED.increment();
+        if let Some(pid) = t.owner_pid {
+            LAST.store(pid, Relaxed);
+        }
+    }
+}

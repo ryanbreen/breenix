@@ -193,7 +193,7 @@ fn main() {
     out.push('\n');
     // The fault's page choice and its absent-page count (E3-2) are production.
     // The running-image refusal (E3-3) mmap reports as ETXTBSY is production too.
-    for marker in ["static ABSENT_BOUND", "static EXEC_COPY_FALLBACKS", "static ETXTBSY_REFUSALS",
+    for marker in ["static WRITING", "static ABSENT_BOUND", "static EXEC_COPY_FALLBACKS", "static ETXTBSY_REFUSALS",
         "static READ_HITS", "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
         "static READAHEAD_ISSUED", "static READAHEAD_FILLED", "static READAHEAD_DROPPED",
         "static READAHEAD_WAITS", "static NEXT_CLAIM",

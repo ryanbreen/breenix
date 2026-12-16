@@ -115,7 +115,7 @@ static SOURCE: AtomicU32 = AtomicU32::new(SOURCE_NOT_RUN);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Ticks each CPU has been credited with, and the tick each CPU's last credit
-/// ran to. Read by /proc/stat beside the idle ticks credited to
+/// ran to. Read by /proc/breenix/stat beside the idle ticks credited to
 /// `IDLE_TICK_TOTAL`.
 static ELAPSED_TICKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static CREDITED_TO_TICK: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];

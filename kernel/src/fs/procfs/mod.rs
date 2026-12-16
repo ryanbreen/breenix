@@ -45,6 +45,8 @@ mod net;
 mod pid_stat;
 pub mod report;
 mod pid_path;
+mod system;
+pub use pid_path::TaskFile;
 mod receive_counters;
 mod status_memory;
 mod text;
@@ -93,6 +95,9 @@ pub enum ProcEntryType {
     SlabInfo,
     /// /proc/stat - kernel activity counters
     Stat,
+    BreenixStat,
+    LoadAvg,
+    VmStat,
     /// /proc/interrupts - interrupts per CPU per source, in proc(5)'s layout
     #[cfg(target_arch = "aarch64")]
     Interrupts,
@@ -220,6 +225,7 @@ pub enum ProcEntryType {
     /// /proc/[pid]/task/[tid]/kernel_output - the thread's kernel output bytes
     /// (docs/gui/breengel.md section 22)
     PidTaskKernelOutput(u64, u64),
+    TaskFile(u64, u64, pid_path::TaskFile),
 }
 
 impl ProcEntryType {
@@ -244,6 +250,9 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownPid(_) => "pid",
             ProcEntryType::SlabInfo => "slabinfo",
             ProcEntryType::Stat => "stat",
+            ProcEntryType::BreenixStat => "stat",
+            ProcEntryType::LoadAvg => "loadavg",
+            ProcEntryType::VmStat => "vmstat",
             #[cfg(target_arch = "aarch64")]
             ProcEntryType::Interrupts => "interrupts",
             ProcEntryType::CowInfo => "cowinfo",
@@ -319,6 +328,12 @@ impl ProcEntryType {
             ProcEntryType::PidTasks(_) => "task",
             ProcEntryType::PidTask(_, _) => "tid",
             ProcEntryType::PidTaskKernelOutput(_, _) => "kernel_output",
+            ProcEntryType::TaskFile(_, _, file) => match file {
+                TaskFile::Stat => "stat",
+                TaskFile::Status => "status",
+                TaskFile::Comm => "comm",
+                TaskFile::Cmdline => "cmdline",
+            },
         }
     }
 
@@ -343,6 +358,9 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownPid(_) => "/proc/trace/teardown/<pid>",
             ProcEntryType::SlabInfo => "/proc/slabinfo",
             ProcEntryType::Stat => "/proc/stat",
+            ProcEntryType::BreenixStat => "/proc/breenix/stat",
+            ProcEntryType::LoadAvg => "/proc/loadavg",
+            ProcEntryType::VmStat => "/proc/vmstat",
             #[cfg(target_arch = "aarch64")]
             ProcEntryType::Interrupts => "/proc/interrupts",
             ProcEntryType::CowInfo => "/proc/cowinfo",
@@ -419,6 +437,12 @@ impl ProcEntryType {
             ProcEntryType::PidTasks(_) => "/proc/<pid>/task",
             ProcEntryType::PidTask(_, _) => "/proc/<pid>/task/<tid>",
             ProcEntryType::PidTaskKernelOutput(_, _) => "/proc/<pid>/task/<tid>/kernel_output",
+            ProcEntryType::TaskFile(_, _, file) => match file {
+                TaskFile::Stat => "/proc/<pid>/task/<tid>/stat",
+                TaskFile::Status => "/proc/<pid>/task/<tid>/status",
+                TaskFile::Comm => "/proc/<pid>/task/<tid>/comm",
+                TaskFile::Cmdline => "/proc/<pid>/task/<tid>/cmdline",
+            },
         }
     }
 
@@ -443,6 +467,9 @@ impl ProcEntryType {
             ProcEntryType::TraceTeardownPid(pid) => pid_inode(*pid, 3),
             ProcEntryType::SlabInfo => 5,
             ProcEntryType::Stat => 6,
+            ProcEntryType::BreenixStat => 260,
+            ProcEntryType::LoadAvg => 13,
+            ProcEntryType::VmStat => 14,
             #[cfg(target_arch = "aarch64")]
             ProcEntryType::Interrupts => 12,
             ProcEntryType::CowInfo => 7,
@@ -518,6 +545,7 @@ impl ProcEntryType {
             ProcEntryType::PidTasks(pid) => pid_inode(*pid, 6),
             ProcEntryType::PidTask(_, tid) => task_inode(*tid, 0),
             ProcEntryType::PidTaskKernelOutput(_, tid) => task_inode(*tid, 1),
+            ProcEntryType::TaskFile(_, tid, file) => task_inode(*tid, *file as u64),
         }
     }
 
@@ -556,9 +584,9 @@ pub fn pid_inode(pid: u64, slot: u64) -> u64 {
 }
 
 /// The inode of a per-thread entry: `slot` 0 is `/proc/<pid>/task/<tid>`, 1 its
-/// `kernel_output`. Thread ids get their own range above the per-process inodes.
+/// `kernel_output` and 2 through 5 the proc_pid_task(5) files.
 pub fn task_inode(tid: u64, slot: u64) -> u64 {
-    (1u64 << 62).wrapping_add(tid.wrapping_mul(2)).wrapping_add(slot)
+    (1u64 << 62).wrapping_add(tid.wrapping_mul(8)).wrapping_add(slot)
 }
 
 /// The names in a process directory, in listing order.
@@ -614,6 +642,9 @@ pub fn init() {
         CpuInfo,
         SlabInfo,
         Stat,
+        BreenixStat,
+        LoadAvg,
+        VmStat,
         #[cfg(target_arch = "aarch64")]
         Interrupts,
         CowInfo,
@@ -874,7 +905,9 @@ pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
             "" => name.parse().ok().map(|tid| ProcEntryType::PidTask(pid, tid)),
             _ => {
                 let tid = rest.strip_prefix('/')?.parse().ok()?;
-                (name == "kernel_output").then_some(ProcEntryType::PidTaskKernelOutput(pid, tid))
+                (name == "kernel_output")
+                    .then_some(ProcEntryType::PidTaskKernelOutput(pid, tid))
+                    .or_else(|| TaskFile::parse(name).map(|f| ProcEntryType::TaskFile(pid, tid, f)))
             }
         };
     }
@@ -901,7 +934,10 @@ pub fn list_task_entries(dir: &str) -> Option<Result<Vec<String>, i32>> {
         return Some(thread_ids(pid).and_then(|ids| list_names(ids, |tid| render(format_args!("{tid}")))));
     }
     rest.strip_prefix('/')?.parse::<u64>().ok()?;
-    Some(list_names(["kernel_output"], copy_text))
+    Some(list_names(
+        ["kernel_output", "stat", "status", "comm", "cmdline"],
+        copy_text,
+    ))
 }
 
 /// List entries in the /proc/trace directory
@@ -954,7 +990,10 @@ fn breenix_counter_file(entry: &ProcEntryType) -> bool {
     if matches!(entry, ProcEntryType::Waits) {
         return true;
     }
-    matches!(entry, ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim)
+    matches!(
+        entry,
+        ProcEntryType::BreenixStat | ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim
+    )
 }
 
 /// Whether `entry` lives inside a screen console directory rather than in
@@ -1123,7 +1162,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::StageComposites => {
             text(crate::gpu::present_records().map_err(|e| -(e as i32)))
         }
-        ProcEntryType::Uptime => text(generate_uptime()),
+        ProcEntryType::Uptime => text(system::uptime()),
         ProcEntryType::Version => text(generate_version()),
         ProcEntryType::MemInfo => text(generate_meminfo()),
         ProcEntryType::CpuInfo => text(generate_cpuinfo()),
@@ -1144,7 +1183,10 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             require(Operation::Trace).and_then(|()| text(trace::generate_teardown_pid(pid)))
         }
         ProcEntryType::SlabInfo => text(generate_slabinfo()),
-        ProcEntryType::Stat => text(generate_stat()),
+        ProcEntryType::Stat => text(system::stat()),
+        ProcEntryType::BreenixStat => text(generate_stat()),
+        ProcEntryType::LoadAvg => text(system::loadavg()),
+        ProcEntryType::VmStat => text(system::vmstat()),
         #[cfg(target_arch = "aarch64")]
         ProcEntryType::Interrupts => text(generate_interrupts()),
         ProcEntryType::CowInfo => text(generate_cowinfo()),
@@ -1302,8 +1344,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             }
         }
         ProcEntryType::PidDir(pid) => text(generate_pid_dir(pid)),
-        ProcEntryType::PidStatus(pid) => text(generate_pid_status(pid)),
-        ProcEntryType::PidStat(pid) => generate_pid_stat(pid),
+        ProcEntryType::PidStatus(pid) => text(generate_pid_status(pid, None)),
+        ProcEntryType::PidStat(pid) => generate_pid_stat(pid, None),
         ProcEntryType::PidCmdline(pid) => generate_pid_cmdline(pid),
         ProcEntryType::PidTasks(pid) => {
             let mut listing = Text::default();
@@ -1312,7 +1354,33 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             }
             Ok(listing.finish().into_bytes())
         }
-        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\n")),
+        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\nstat\nstatus\ncomm\ncmdline\n")),
+        ProcEntryType::TaskFile(pid, tid, file) => {
+            let row = {
+                let guard = crate::process::manager();
+                let (id, p) = guard
+                    .as_ref()
+                    .and_then(|m| m.find_process_by_thread(tid))
+                    .ok_or(-2)?;
+                if p.is_terminated() || p.thread_group_id.unwrap_or(id.as_u64()) != pid {
+                    return Err(-2);
+                }
+                if file == TaskFile::Comm {
+                    let name = p
+                        .main_thread
+                        .as_ref()
+                        .map_or(p.name.as_str(), |t| t.name.as_str());
+                    return text(render(format_args!("{}\n", pid_path::command_name(name))));
+                }
+                id.as_u64()
+            };
+            match file {
+                TaskFile::Stat => generate_pid_stat(row, Some(tid)),
+                TaskFile::Status => text(generate_pid_status(row, Some(tid))),
+                TaskFile::Cmdline => generate_pid_cmdline(pid),
+                TaskFile::Comm => Err(-2),
+            }
+        }
         ProcEntryType::PidTaskKernelOutput(pid, tid) => {
             crate::process::privilege::require_inspect(pid).map_err(|errno| -(errno as i32))?;
             text(render(format_args!("{}\n", thread_kernel_output(pid, tid).ok_or(-2)?)))
@@ -1367,17 +1435,6 @@ pub fn open_entry(entry_type: ProcEntryType) -> Result<Content, i32> {
 /// and their persisted counterparts. Failures reach the reader.
 fn generate_ext2() -> Result<String, i32> {
     crate::fs::vfs::report(crate::fs::vfs::Report::Allocation).map_err(|error| -report_errno(error))
-}
-
-/// Generate /proc/uptime content
-fn generate_uptime() -> Result<String, i32> {
-    // Use the boot clock, independent of each architecture's timer frequency.
-    let (uptime_secs, nanos) = crate::time::get_monotonic_time_ns();
-    let uptime_frac = nanos / 10_000_000; // Two decimal places
-
-    // Format: uptime_seconds idle_seconds
-    // For now, idle is always 0 since we don't track it
-    render(format_args!("{}.{:02} 0.00\n", uptime_secs, uptime_frac))
 }
 
 /// Generate /proc/version content
@@ -1519,8 +1576,6 @@ fn generate_meminfo() -> Result<String, i32> {
          Buffers:        {:>8} kB\n\
          Cached:         {:>8} kB\n\
          SwapCached:     {:>8} kB\n\
-         Active:         {:>8} kB\n\
-         Inactive:       {:>8} kB\n\
          SwapTotal:      {:>8} kB\n\
          SwapFree:       {:>8} kB\n\
          Slab:           {:>8} kB\n\
@@ -1538,8 +1593,6 @@ fn generate_meminfo() -> Result<String, i32> {
         buffers_kb,
         cached_kb,
         0u64,    // No swap cache
-        0u64,    // No active/inactive tracking
-        0u64,    // No active/inactive tracking
         0u64,    // No swap
         0u64,    // No swap
         slab_kb,
@@ -1552,6 +1605,7 @@ fn generate_meminfo() -> Result<String, i32> {
         heap_free_kb,
         heap_peak_kb,
     ).map_err(oom)?;
+    system::meminfo(&mut output, slab_kb)?;
     append_zone_meminfo(&mut output)?;
     Ok(output.finish())
 }
@@ -1726,7 +1780,7 @@ fn generate_slabinfo() -> Result<String, i32> {
     Ok(out.finish())
 }
 
-/// Generate /proc/stat content (kernel activity counters)
+/// Generate /proc/breenix/stat content (kernel activity counters)
 fn generate_stat() -> Result<String, i32> {
     use crate::tracing::providers::counters::{
         COW_FAULT_TOTAL, CTX_SWITCH_TOTAL, MAPPING_FAULT_TOTAL, EXEC_TOTAL, FORK_TOTAL, GPU_BYTES_UPLOADED,
@@ -1946,10 +2000,17 @@ fn resolve_pid_entry((pid, entry): (pid_path::Pid, pid_path::Entry)) -> Option<P
     }
     let in_group = |tid: u64| thread_kernel_output(pid, tid).is_some();
     match entry {
-        pid_path::Entry::Task(tid) | pid_path::Entry::KernelOutput(tid) if !in_group(tid) => return None,
+        pid_path::Entry::TaskFile(tid, _)
+        | pid_path::Entry::Task(tid)
+        | pid_path::Entry::KernelOutput(tid)
+            if !in_group(tid) =>
+        {
+            return None
+        }
         _ => {}
     }
     Some(ProcEntry::new(match entry {
+        pid_path::Entry::TaskFile(tid, file) => ProcEntryType::TaskFile(pid, tid, file),
         pid_path::Entry::Tasks => ProcEntryType::PidTasks(pid),
         pid_path::Entry::Task(tid) => ProcEntryType::PidTask(pid, tid),
         pid_path::Entry::KernelOutput(tid) => ProcEntryType::PidTaskKernelOutput(pid, tid),
@@ -2040,7 +2101,7 @@ fn generate_pid_dir(pid: u64) -> Result<String, i32> {
 /// VmRSS:      120 kB
 /// VmPTE:      16 kB
 /// ```
-fn generate_pid_status(pid: u64) -> Result<String, i32> {
+fn generate_pid_status(pid: u64, tid: Option<u64>) -> Result<String, i32> {
     use crate::process::ProcessId;
     use crate::process::ProcessState;
 
@@ -2061,24 +2122,75 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
 
     let process = match manager.get_process(ProcessId::new(pid)) {
         Some(p) => p,
-        None => return render(format_args!("Process {pid} not found\n")),
+        None => return Err(-2),
     };
 
-    let state_str = scheduler_state.unwrap_or(match process.state {
-        ProcessState::Creating => "Creating",
-        ProcessState::Ready => "Ready",
-        ProcessState::Running => "Running",
-        ProcessState::Blocked => "Blocked",
-        ProcessState::Terminated(_) => "Terminated",
-    });
-
-    // An exited row remains visible until its parent reaps it. Linux procfs
-    // identifies that state as a zombie, independently of scheduler ownership.
-    let state_str = if state_str == "Terminated" {
-        "Z (zombie)"
+    let state = if process.is_terminated() {
+        b'Z'
+    } else if process.job.stopped.is_some() {
+        b'T'
     } else {
-        state_str
+        match scheduler_state {
+            Some("Running" | "Ready") => b'R',
+            Some("Disk sleep") => b'D',
+            Some("Blocked") => b'S',
+            _ if matches!(process.state, ProcessState::Blocked) => b'S',
+            _ => b'R',
+        }
     };
+    let state_str = crate::task::accounting::state_text(state);
+    let group = process.thread_group_id.unwrap_or(pid);
+    let threads = manager
+        .iter_processes()
+        .filter(|(id, p)| !p.is_terminated() && p.thread_group_id.unwrap_or(id.as_u64()) == group)
+        .count()
+        .max(1);
+    let mut groups = Text::default();
+    for (i, g) in process.cred.groups.iter().enumerate() {
+        if i != 0 {
+            groups.append(" ")?;
+        }
+        groups.append_fmt(format_args!("{g}"))?;
+    }
+    let signals = &process.signals;
+    let (mut ignored, mut caught) = (0u64, 0u64);
+    for sig in 1..=crate::signal::constants::NSIG {
+        let action = signals.get_handler(sig);
+        if action.is_ignore() {
+            ignored |= 1 << (sig - 1);
+        } else if action.is_handler() {
+            caught |= 1 << (sig - 1);
+        }
+    }
+    let online = u64::MAX
+        .checked_shr(64u32.saturating_sub(cpu_online as u32))
+        .unwrap_or(0);
+    let mask = process
+        .main_thread
+        .as_ref()
+        .and_then(|t| t.cpu_affinity)
+        .map_or(online, |pin| pin.allowed & online);
+    let mut cpus = Text::default();
+    crate::task::accounting::cpu_list(&mut cpus, mask).map_err(oom)?;
+    let usage = crate::task::usage::thread(&signals.thread);
+    let name = tid
+        .and_then(|_| process.main_thread.as_ref())
+        .map_or(process.name.as_str(), |t| t.name.as_str());
+    let mut allowed = Text::default();
+    if mask >> 32 != 0 {
+        allowed.append_fmt(format_args!("{:08x},", mask >> 32))?;
+    }
+    allowed.append_fmt(format_args!("{:08x}", mask as u32))?;
+    let mut fields = Text::default();
+    // proc_pid_status(5): context switches here are the selected thread's.
+    fields.append_fmt(format_args!(
+        "Tgid:\t{group}\nThreads:\t{threads}\nGroups:\t{}\nVmPeak:\t{} kB\nVmHWM:\t{} kB\n\
+         SigPnd:\t{:016x}\nShdPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{ignored:016x}\nSigCgt:\t{caught:016x}\n\
+         Cpus_allowed:\t{}\nCpus_allowed_list:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}\n",
+        groups.as_str(), memory.peak_bytes.max(memory.mapped) / 1024, memory.peak_pages * 4,
+        signals.pending_set() & !signals.process_pending, signals.process_pending, signals.blocked(),
+        allowed.as_str(), cpus.as_str(), usage.voluntary, usage.forced,
+    ))?;
 
     let ppid = match process.parent {
         Some(parent) => parent.as_u64(),
@@ -2105,7 +2217,11 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
     // User mappings are 4 KiB leaves; kernel entries carry no user access.
     let vm_rss_kb = memory.resident_pages * 4;
     let vm_pte_frames = memory.table_frames;
-    let (user_ns, system_ns) = process.cpu.split_ns();
+    let (user_ns, system_ns) = if tid.is_some() {
+        signals.thread.cpu_split_ns()
+    } else {
+        process.cpu.split_ns()
+    };
     let cpu_time_us = user_ns / 1_000 + system_ns / 1_000;
 
     render(format_args!(
@@ -2129,9 +2245,9 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
          CpuSampleTicks:\t{}\n\
          CpuCapacityTicks:\t{}\n\
          CpuOnline:\t{}\n\
-         CowCopies:\t{}\n",
-        pid_path::command_name(&process.name),
-        pid,
+         CowCopies:\t{}\n{}",
+        pid_path::command_name(name),
+        tid.unwrap_or(pid),
         ppid,
         state_str,
         // Real, effective, saved and file-system IDs; the file-system ID
@@ -2161,12 +2277,13 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
         cpu_online,
         // Pages copy-on-write faults copied into the space since it was built.
         memory.cow_copies,
+        fields.as_str(),
     ))
 }
 
 /// Generate /proc/[pid]/stat: the process in Linux's one-line layout
 /// (proc_pid_stat(5)), which `ps` reads. ENOENT once the process is gone.
-fn generate_pid_stat(pid: u64) -> Result<Vec<u8>, i32> {
+fn generate_pid_stat(pid: u64, tid: Option<u64>) -> Result<Vec<u8>, i32> {
     use crate::process::{ProcessId, ProcessState};
     const ENOENT: i32 = 2;
     const ENOMEM: i32 = 12;
@@ -2182,7 +2299,10 @@ fn generate_pid_stat(pid: u64) -> Result<Vec<u8>, i32> {
     let process = manager.get_process(ProcessId::new(pid)).ok_or(ENOENT)?;
 
     let mut comm = [0u8; 15];
-    let name = pid_path::command_name(&process.name);
+    let name = pid_path::command_name(
+        tid.and_then(|_| process.main_thread.as_ref())
+            .map_or(process.name.as_str(), |t| t.name.as_str()),
+    );
     comm[..name.len()].copy_from_slice(name.as_bytes());
     let comm_len = name.len();
 
@@ -2219,12 +2339,28 @@ fn generate_pid_stat(pid: u64) -> Result<Vec<u8>, i32> {
         }
     }
     let sched = process.main_thread.as_ref().map(|thread| thread.sched);
-    let (utime_ns, stime_ns) = process.cpu.split_ns();
+    let (utime_ns, stime_ns) = if tid.is_some() {
+        signals.thread.cpu_split_ns()
+    } else {
+        process.cpu.split_ns()
+    };
+    let own = if tid.is_some() {
+        crate::task::usage::thread(&signals.thread)
+    } else {
+        crate::task::usage::group(manager, &process.cpu)
+    };
+    let children = process.cpu.waited.read();
     let (cutime_ns, cstime_ns) = process.cpu.children_split_ns();
     let ctty = process.ctty;
     let sid = process.sid;
     let mut stat = pid_stat::PidStat {
-        pid,
+        pid: tid.unwrap_or(pid),
+        faults: [own.minor, children.minor, own.major, children.major],
+        processor: signals
+            .thread
+            .usage
+            .processor
+            .load(core::sync::atomic::Ordering::Relaxed),
         comm: "",
         state,
         ppid: process.parent.map_or(0, |parent| parent.as_u64()),

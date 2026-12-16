@@ -40,8 +40,7 @@ pub fn sys_sysinfo(out: u64) -> SyscallResult {
     };
     let info = SysInfo {
         uptime: (secs + (nanos != 0) as u64) as i64,
-        // Breenix keeps no load average yet.
-        loads: [0; 3],
+        loads: crate::task::usage::loads(),
         totalram: stats.total_bytes,
         freeram: stats.total_bytes.saturating_sub(used),
         sharedram: 0,

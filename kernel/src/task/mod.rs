@@ -7,6 +7,8 @@ use core::{
 };
 
 // Core task/thread modules - shared across architectures
+pub mod accounting;
+pub mod usage;
 pub mod completion;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod cpu_progress;

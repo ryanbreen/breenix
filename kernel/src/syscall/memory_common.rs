@@ -134,6 +134,13 @@ const MAP_CHUNK_PAGES: usize = 64;
 /// Allocate and zero `count` frames with no lock held, for
 /// `map_prepared_frames`. On failure every frame already allocated is freed.
 pub fn allocate_zeroed_frames(count: usize) -> Option<alloc::vec::Vec<PhysFrame<Size4KiB>>> {
+    allocate_zeroed_frames_at_caller(count)
+}
+
+/// Keep the shmem allocation site in the frame census, including pages
+/// which have no current PTE. Other callers retain the common site above.
+#[track_caller]
+pub(crate) fn allocate_zeroed_frames_at_caller(count: usize) -> Option<alloc::vec::Vec<PhysFrame<Size4KiB>>> {
     let mut frames = alloc::vec::Vec::new();
     if frames.try_reserve_exact(count).is_err() {
         return None;

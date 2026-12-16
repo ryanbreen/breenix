@@ -137,7 +137,7 @@ mod instruction {
         let mut buf = [0u8; 512];
         let len = unsafe { call(0, fd as u64, buf.as_mut_ptr() as u64, buf.len() as u64, 0) };
         unsafe { call(3, fd as u64, 0, 0, 0) };
-        const STATE: &[u8] = b"State:\tBlocked";
+        const STATE: &[u8] = b"State:\tS (sleeping)";
         len > 0
             && buf[..len as usize]
                 .windows(STATE.len())

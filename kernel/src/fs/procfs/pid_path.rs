@@ -18,6 +18,27 @@ pub(super) enum Entry {
     Task(u64),
     /// `task/<tid>/kernel_output`: the thread's kernel output bytes.
     KernelOutput(u64),
+    TaskFile(u64, TaskFile),
+}
+
+/// proc_pid_task(5). Slots zero and one belong to the directory and kernel_output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskFile {
+    Stat = 2,
+    Status,
+    Comm,
+    Cmdline,
+}
+impl TaskFile {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "stat" => Some(Self::Stat),
+            "status" => Some(Self::Status),
+            "comm" => Some(Self::Comm),
+            "cmdline" => Some(Self::Cmdline),
+            _ => None,
+        }
+    }
 }
 
 /// A decimal id: unsigned, without a leading 0, and within u64.
@@ -56,7 +77,7 @@ pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
             match rest.split_once('/') {
                 None => Entry::Task(number(rest)?),
                 Some((tid, "kernel_output")) => Entry::KernelOutput(number(tid)?),
-                Some(_) => return None,
+                Some((tid, name)) => Entry::TaskFile(number(tid)?, TaskFile::parse(name)?),
             }
         }
     };

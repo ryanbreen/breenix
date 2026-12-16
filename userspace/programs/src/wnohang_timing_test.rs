@@ -16,7 +16,7 @@ use libbreenix::syscall::raw;
 /// Raw waitpid syscall that returns the kernel value directly (-errno on error)
 /// instead of the C library convention (-1 + set errno).
 unsafe fn raw_waitpid(pid: i32, status: *mut i32, options: i32) -> i64 {
-    raw::syscall3(libbreenix::syscall::nr::WAIT4, pid as u64, status as u64, options as u64) as i64
+    raw::syscall4(libbreenix::syscall::nr::WAIT4, pid as u64, status as u64, options as u64, 0) as i64
 }
 
 fn main() {

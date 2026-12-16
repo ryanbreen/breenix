@@ -838,6 +838,7 @@ fn dispatch_syscall_enum(
             arg1 as i64,
             arg2,
             arg3 as u32,
+            arg4,
         )),
         SyscallNumber::Waitid => result_to_u64(crate::syscall::wait::sys_waitid(
             arg1 as u32,

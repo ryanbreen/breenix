@@ -1,0 +1,82 @@
+//! Host exercises of the same writers and accounting used by procfs and wait4.
+#[path = "../kernel/src/task/accounting.rs"]
+mod accounting;
+#[path = "../kernel/src/fs/procfs/pid_path.rs"]
+mod pid_path;
+use accounting::*;
+
+#[test]
+fn system_reports() {
+    let mut s = String::new();
+    cpu_line(&mut s, "cpu2", [210_000_000, 30_000_000, 9_000_000], 125).unwrap();
+    assert_eq!(s, "cpu2 21 3 0 12 0 0 0 0 0 0\n");
+    let loads = decay([0; 3], 10);
+    assert_eq!(hundredths(loads[0]), 80);
+    assert_eq!(hundredths(loads[1]), 17);
+    assert_eq!(hundredths(loads[2]), 6);
+    assert!(decay(loads, 0)[0] < loads[0]);
+    s.clear();
+    load_line(&mut s, loads, 2, 17, 91).unwrap();
+    assert_eq!(s, "0.80 0.17 0.06 2/17 91\n");
+    s.clear();
+    uptime(&mut s, 11, 24_000_000, 3505).unwrap();
+    assert_eq!(s, "11.02 3.50\n");
+    s.clear();
+    let vm = Vm {
+        input: 4096,
+        output: 8192,
+        minor: 11,
+        major: 3,
+        free: 102,
+        dirty: 7,
+        writing: 2,
+        shmem: 9,
+        anon: 32,
+        mapped: 17,
+        slab: 44,
+    };
+    vm.vmstat(&mut s).unwrap();
+    assert_eq!(s,"pgpgin 4\npgpgout 8\npswpin 0\npswpout 0\npgfault 14\npgmajfault 3\nnr_free_pages 102\nnr_dirty 7\nnr_writeback 2\n");
+    s.clear();
+    vm.meminfo(&mut s).unwrap();
+    assert_eq!(s,"Shmem: 36 kB\nSReclaimable: 0 kB\nSUnreclaim: 44 kB\nDirty: 28 kB\nWriteback: 8 kB\nAnonPages: 128 kB\nMapped: 68 kB\n");
+}
+
+#[test]
+fn tasks_and_status() {
+    for leaf in ["stat", "status", "cmdline", "comm"] {
+        assert!(pid_path::parse(&format!("/proc/8/task/42/{leaf}")).is_some());
+    }
+    assert_eq!(state_text(b'S'), "S (sleeping)");
+    assert_eq!(state_text(b'D'), "D (disk sleep)");
+    let mut s = String::new();
+    cpu_list(&mut s, 0b101101).unwrap();
+    assert_eq!(s, "0,2-3,5");
+}
+
+#[test]
+fn rss_and_reaped_usage() {
+    let mut rss = Resident::default();
+    rss.add();
+    rss.add();
+    rss.remove();
+    assert_eq!((rss.pages, rss.peak), (1, 2));
+    let mut u = Usage {
+        maxrss: rss.peak * 4,
+        minor: 4,
+        major: 2,
+        input: 1,
+        output: 3,
+        voluntary: 3,
+        forced: 5,
+    };
+    u.merge(Usage {
+        maxrss: 4,
+        minor: 7,
+        ..Usage::default()
+    });
+    assert_eq!(
+        u.abi((1_234_567_890, 5000)),
+        [1, 234567, 0, 5, 8, 0, 0, 0, 11, 2, 0, 1, 3, 0, 0, 0, 3, 5]
+    );
+}

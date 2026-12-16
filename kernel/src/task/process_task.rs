@@ -375,7 +375,7 @@ static PARKED_PROCESS_RECLAIMS: crate::irq_safe_mutex::IrqSafeMutex<
     alloc::vec::Vec<PendingProcessReclaim>,
 > = crate::irq_safe_mutex::IrqSafeMutex::new(alloc::vec::Vec::new());
 /// Receipts pushed onto PENDING_PROCESS_RECLAIMS since boot, counting a
-/// drain's requeue and an unpark again (`reclaim_queued` in /proc/stat).
+/// drain's requeue and an unpark again (`reclaim_queued` in /proc/breenix/stat).
 /// Raised under the queue's lock, before the drain can take the receipt, so a
 /// reader that sees the same count at both ends of an interval knows no
 /// receipt entered the queue in it: a space given up in that interval was
@@ -685,6 +685,9 @@ fn take_row_table(
         return None;
     }
     let table = space.retire_tables();
+    if let Some(t) = &table {
+        process.cpu.finished.peak(t.resident.peak * 4);
+    }
     table
 }
 
@@ -782,7 +785,7 @@ const EXIT_RETIRE_FRAME_BUDGET: u32 = 1024;
 
 /// Why an exit-time retirement went to the queue instead. Each cause is one
 /// leg of `exit_root_proof` (x86_64: `own_root_proof`), or a check
-/// `retire_now_or_queue` makes before it. The values are the `/proc/stat`
+/// `retire_now_or_queue` makes before it. The values are the `/proc/breenix/stat`
 /// field positions after `retired`, the same on both architectures.
 #[derive(Clone, Copy)]
 enum ExitDefer {
@@ -820,7 +823,7 @@ pub(crate) enum RetireOrigin {
     Exec = 1,
 }
 
-/// Exit- and exec-time retirements by outcome, for `/proc/stat`'s
+/// Exit- and exec-time retirements by outcome, for `/proc/breenix/stat`'s
 /// `exit_retire` and `exec_retire` lines, whose fields are in this order:
 /// retired, then queued because of a root not registered, another CPU's
 /// bind, this CPU's register, a shadow word, a thread's cached root, a live
@@ -890,14 +893,14 @@ fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64, origin: RetireO
 
 /// Per origin, the fence waits of `await_fence_on`: the nanoseconds spent
 /// waiting, the waits that reached `EXIT_FENCE_WAIT_NS`, and those refused at
-/// once for a CPU with no target in the fence. `/proc/stat`'s `exit_retire`
+/// once for a CPU with no target in the fence. `/proc/breenix/stat`'s `exit_retire`
 /// and `exec_retire` lines give them after `RETIRE_OUTCOMES`. `await_fence_on`
 /// is ARM64-only, so on x86_64 they stay at their initial 0 and the lines
 /// keep one field layout on both architectures.
 static FENCE_WAITS: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
 /// The CPUs still short of the fence when a wait reached its bound, by what
 /// they were then: idle with its epoch where the wait found it, idle with
-/// it moved, busy with it unmoved, busy with it moved (`/proc/stat`'s
+/// it moved, busy with it unmoved, busy with it moved (`/proc/breenix/stat`'s
 /// `retire_fence_short`).
 #[cfg(target_arch = "aarch64")]
 static FENCE_TIMEOUT_SHORT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -910,7 +913,7 @@ const FENCE_NO_TARGET: usize = 2;
 
 /// Exits whose own space Phase 0 left to Phase 1's receipt, which is queued:
 /// the row had already terminated, or another row shares its space.
-/// `/proc/stat`'s `exit_retire` line ends with these two.
+/// `/proc/breenix/stat`'s `exit_retire` line ends with these two.
 static EXIT_LEFT_TERMINATED: AtomicU64 = AtomicU64::new(0);
 static EXIT_LEFT_SHARED_SPACE: AtomicU64 = AtomicU64::new(0);
 
@@ -923,7 +926,7 @@ fn note_retire_outcome(origin: RetireOrigin, outcome: usize) {
     RETIRE_OUTCOMES[origin as usize][outcome].fetch_add(1, Ordering::Relaxed);
 }
 
-/// The `/proc/stat` lines of exit-time retirement: `exit_retire`,
+/// The `/proc/breenix/stat` lines of exit-time retirement: `exit_retire`,
 /// `exec_retire` (the fields `RETIRE_OUTCOMES` lists, then `FENCE_WAITS`; `exit_retire`
 /// adds the two `EXIT_LEFT_*` counts) and `reclaim_first_queued`.
 pub(crate) fn write_retire_outcomes(out: &mut impl core::fmt::Write) -> core::fmt::Result {
@@ -1966,7 +1969,9 @@ fn reclaim_daemon() {
     // A kernel thread may start with interrupts masked; this one sleeps on the
     // timer and must be preemptible between passes.
     unsafe { crate::arch_enable_interrupts() };
+    let mut next_load_sample = 5;
     loop {
+        super::usage::sample(&mut next_load_sample);
         #[cfg(feature = "boot_tests")]
         BOOT_RECLAIM_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
         reclaim_deferred_process_resources();
