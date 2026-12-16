@@ -686,144 +686,143 @@
       "id": "fragment-count",
       "argv": [
         "-c",
-        {
-          "hex": "5e636166c3"
-        }
+        "-f",
+        "fragment-count"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-invert",
       "argv": [
         "-vc",
-        {
-          "hex": "5e636166c3"
-        }
+        "-f",
+        "fragment-count"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-suffix",
       "argv": [
         "-abo",
-        {
-          "hex": "a924"
-        }
+        "-f",
+        "fragment-suffix"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-alt",
       "argv": [
         "-aEbo",
-        {
-          "hex": "e2807c706c61696e"
-        }
+        "-f",
+        "fragment-alt"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-fold",
       "argv": [
         "-Fic",
-        {
-          "hex": "434146c3"
-        }
+        "-f",
+        "fragment-fold"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-regex-fold",
       "argv": [
         "-ic",
-        {
-          "hex": "5e434146c3"
-        }
+        "-f",
+        "fragment-regex-fold"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-invalid",
       "argv": [
         "-aio",
-        {
-          "hex": "434146ff"
-        }
+        "-f",
+        "fragment-invalid"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-class",
       "argv": [
         "-abo",
-        {
-          "hex": "5e5b5b3a616c7068613a5d5d2ec3"
-        }
+        "-f",
+        "fragment-class"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-only",
       "argv": [
         "-Ebo",
-        "-e",
-        {
-          "hex": "c3"
-        },
+        "-f",
+        "fragment-only",
         "-e",
         "[x]"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-omit",
       "argv": [
         "-oI",
-        {
-          "hex": "e9"
-        }
+        "-f",
+        "fragment-omit"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-fixed",
       "argv": [
         "-aFibo",
-        {
-          "hex": "2b284b29c3"
-        }
+        "-f",
+        "fragment-fixed"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-backref",
       "argv": [
         "-abo",
-        {
-          "hex": "5c28c35c29a95c31"
-        }
+        "-f",
+        "fragment-backref"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-mixed",
       "argv": [
         "-on",
-        {
-          "hex": "69645c7ce9"
-        }
+        "-f",
+        "fragment-mixed"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     },
     {
       "id": "fragment-chain",
       "argv": [
         "-aEbo",
-        {
-          "hex": "c37ca924"
-        }
+        "-f",
+        "fragment-chain"
       ],
-      "source": "gnu"
+      "source": "gnu",
+      "fixture": "fragments"
     }
   ]
 }
