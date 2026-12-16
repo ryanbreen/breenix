@@ -1,0 +1,265 @@
+//! Process control. Syscall numbers (including libbreenix nr) follow the
+//! libc crate's Linux SYS_* constants for each target ABI.
+use libbreenix::{
+    error::Error,
+    syscall::{nr, raw::*},
+};
+use std::{
+    ffi::{CStr, OsStr},
+    fs::File,
+    io::Result,
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd},
+    os::unix::ffi::OsStrExt,
+};
+
+#[cfg(target_arch = "aarch64")]
+const CALLS: [u64; 6] = [141, 140, 123, 122, 51, 144];
+#[cfg(target_arch = "x86_64")]
+const CALLS: [u64; 6] = [140, 141, 204, 203, 161, 106];
+const GETPRIORITY: u64 = CALLS[0];
+const SETPRIORITY: u64 = CALLS[1];
+const GETAFFINITY: u64 = CALLS[2];
+const SETAFFINITY: u64 = CALLS[3];
+const CHROOT: u64 = CALLS[4];
+const SETGID: u64 = CALLS[5];
+
+fn result(raw: u64) -> Result<u64> {
+    Error::from_syscall(raw as i64).map_err(super::os_error)
+}
+// getpriority(2), libc crate PRIO_*.
+#[derive(Clone, Copy)]
+pub enum Scope {
+    Process = 0,
+    Group = 1,
+    User = 2,
+}
+pub fn getpriority(scope: Scope, id: u32) -> Result<i32> {
+    // SAFETY: scalar selector and id. The raw result is 20 minus niceness.
+    let n = result(unsafe { syscall2(GETPRIORITY, scope as u64, id.into()) })?;
+    Ok(20 - n as i32)
+}
+pub fn setpriority(scope: Scope, id: u32, nice: i32) -> Result<()> {
+    // SAFETY: only integer arguments.
+    result(unsafe { syscall3(SETPRIORITY, scope as u64, id.into(), nice as u64) })?;
+    Ok(())
+}
+pub fn sched_getscheduler(pid: u32) -> Result<u32> {
+    // SAFETY: scalar pid.
+    result(unsafe { syscall1(nr::SCHED_GETSCHEDULER, pid.into()) }).map(|v| v as u32)
+}
+pub fn sched_getparam(pid: u32) -> Result<i32> {
+    let mut priority = 0i32;
+    // SAFETY: sched_param is a single writable int (sched_setparam(2)).
+    result(unsafe {
+        syscall2(
+            nr::SCHED_GETPARAM,
+            pid.into(),
+            &mut priority as *mut _ as u64,
+        )
+    })?;
+    Ok(priority)
+}
+pub fn sched_setparam(pid: u32, priority: i32) -> Result<()> {
+    // SAFETY: the sched_param int remains live until return.
+    result(unsafe { syscall2(nr::SCHED_SETPARAM, pid.into(), &priority as *const _ as u64) })?;
+    Ok(())
+}
+pub fn sched_setscheduler(pid: u32, policy: u32, priority: i32) -> Result<()> {
+    // SAFETY: sched_setscheduler(2) reads the live sched_param int.
+    result(unsafe {
+        syscall3(
+            nr::SCHED_SETSCHEDULER,
+            pid.into(),
+            policy.into(),
+            &priority as *const _ as u64,
+        )
+    })?;
+    Ok(())
+}
+pub fn sched_priority_range(policy: u32) -> Result<(i32, i32)> {
+    // SAFETY: both queries take only the policy number.
+    unsafe {
+        Ok((
+            result(syscall1(nr::SCHED_GET_PRIORITY_MIN, policy.into()))? as i32,
+            result(syscall1(nr::SCHED_GET_PRIORITY_MAX, policy.into()))? as i32,
+        ))
+    }
+}
+pub fn sched_rr_get_interval(pid: u32) -> Result<super::Timespec> {
+    let mut ts = super::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the kernel writes one C-layout timespec.
+    result(unsafe {
+        syscall2(
+            nr::SCHED_RR_GET_INTERVAL,
+            pid.into(),
+            &mut ts as *mut _ as u64,
+        )
+    })?;
+    Ok(ts)
+}
+pub fn sched_getaffinity(pid: u32, mask: &mut [u8]) -> Result<usize> {
+    // SAFETY: exact writable byte count as in sched_getaffinity(2).
+    result(unsafe {
+        syscall3(
+            GETAFFINITY,
+            pid.into(),
+            mask.len() as u64,
+            mask.as_mut_ptr() as u64,
+        )
+    })
+    .map(|v| v as usize)
+}
+pub fn sched_setaffinity(pid: u32, mask: &[u8]) -> Result<()> {
+    // SAFETY: exact readable byte count.
+    result(unsafe {
+        syscall3(
+            SETAFFINITY,
+            pid.into(),
+            mask.len() as u64,
+            mask.as_ptr() as u64,
+        )
+    })?;
+    Ok(())
+}
+pub fn setsid() -> Result<u64> {
+    // SAFETY: setsid(2) takes no arguments.
+    result(unsafe { syscall0(nr::SETSID) })
+}
+pub fn flock(fd: BorrowedFd<'_>, operation: i32) -> Result<()> {
+    // SAFETY: live borrowed descriptor and scalar flock(2) operation.
+    result(unsafe { syscall2(nr::FLOCK, fd.as_raw_fd() as u64, operation as u64) })?;
+    Ok(())
+}
+pub fn kill(pid: i32, signal: i32) -> Result<()> {
+    // SAFETY: kill(2) takes a signed process selector and signal by value.
+    super::signals::kill(pid, signal).map_err(super::os_error)
+}
+pub fn chroot(path: &CStr) -> Result<()> {
+    // SAFETY: NUL-terminated string lives through chroot(2).
+    result(unsafe { syscall1(CHROOT, path.as_ptr() as u64) })?;
+    Ok(())
+}
+pub fn setgroups(groups: &[u32]) -> Result<()> {
+    // SAFETY: count matches the live gid_t array.
+    result(unsafe { syscall2(nr::SETGROUPS, groups.len() as u64, groups.as_ptr() as u64) })?;
+    Ok(())
+}
+pub fn setuid(id: u32) -> Result<()> {
+    // SAFETY: scalar id as in setuid(2).
+    result(unsafe { syscall1(nr::SETUID, id.into()) })?;
+    Ok(())
+}
+pub fn setresuid(real: u32, effective: u32, saved: u32) -> Result<()> {
+    // SAFETY: three scalar ids as in setresuid(2).
+    result(unsafe { syscall3(nr::SETRESUID, real.into(), effective.into(), saved.into()) })?;
+    Ok(())
+}
+pub fn setgid(id: u32) -> Result<()> {
+    // SAFETY: scalar id as in setgid(2).
+    result(unsafe { syscall1(SETGID, id.into()) })?;
+    Ok(())
+}
+pub fn setresgid(real: u32, effective: u32, saved: u32) -> Result<()> {
+    // SAFETY: three scalar ids as in setresgid(2).
+    result(unsafe { syscall3(nr::SETRESGID, real.into(), effective.into(), saved.into()) })?;
+    Ok(())
+}
+
+pub enum Ipc {
+    Queue,
+    Semaphore,
+    Memory,
+}
+pub enum Query {
+    Limits,
+    Usage,
+    ByIndex,
+    ById,
+    Remove,
+}
+/// msgctl(2), semctl(2), shmctl(2). Return the highest index or object
+/// identifier and the native ABI record. No caller-supplied pointer or opcode.
+pub fn ipc_ctl(kind: Ipc, id: i32, query: Query) -> Result<(u64, [u64; 16])> {
+    // libc crate MSG_INFO, MSG_STAT_ANY, SEM_INFO, SEM_STAT_ANY, SHM_INFO, SHM_STAT_ANY.
+    let (call, info, stat) = match kind {
+        Ipc::Queue => (nr::MSGCTL, 12, 13),
+        Ipc::Semaphore => (nr::SEMCTL, 19, 20),
+        Ipc::Memory => (nr::SHMCTL, 14, 15),
+    };
+    // libc crate IPC_INFO, IPC_STAT, IPC_RMID.
+    let op = match query {
+        Query::Limits => 3,
+        Query::Usage => info,
+        Query::ByIndex => stat,
+        Query::ById => 2,
+        Query::Remove => 0,
+    };
+    let mut record = [0u64; 16];
+    let ptr = record.as_mut_ptr() as u64;
+    // SAFETY: aligned storage covers the output records (largest is msqid_ds,
+    // 120 bytes on both ABIs). semctl has a leading semaphore index after id.
+    let value = unsafe {
+        if call == nr::SEMCTL {
+            syscall4(call, id as u64, 0, op, ptr)
+        } else {
+            syscall3(call, id as u64, op, ptr)
+        }
+    };
+    Ok((result(value)?, record))
+}
+/// rtc(4) struct rtc_time, seconds through daylight-saving flag.
+pub type RtcTime = [i32; 9];
+pub fn rtc_read(fd: BorrowedFd<'_>) -> Result<RtcTime> {
+    let mut t = [0; 9];
+    // SAFETY: libc crate RTC_RD_TIME writes nine consecutive ints.
+    result(unsafe {
+        syscall3(
+            nr::IOCTL,
+            fd.as_raw_fd() as u64,
+            0x80247009,
+            t.as_mut_ptr() as u64,
+        )
+    })?;
+    Ok(t)
+}
+pub fn rtc_set(fd: BorrowedFd<'_>, t: &RtcTime) -> Result<()> {
+    // SAFETY: libc crate RTC_SET_TIME reads nine live ints.
+    result(unsafe {
+        syscall3(
+            nr::IOCTL,
+            fd.as_raw_fd() as u64,
+            0x4024700a,
+            t.as_ptr() as u64,
+        )
+    })?;
+    Ok(())
+}
+pub fn terminal_pair() -> Result<(File, File)> {
+    use libbreenix::pty;
+    let fd =
+        pty::posix_openpt(pty::O_RDWR | pty::O_NOCTTY | pty::O_CLOEXEC).map_err(super::os_error)?;
+    // SAFETY: posix_openpt(3) returned a new descriptor owned by this call.
+    let master = unsafe { File::from_raw_fd(fd.raw() as i32) };
+    pty::grantpt(fd).map_err(super::os_error)?;
+    pty::unlockpt(fd).map_err(super::os_error)?;
+    let mut path = [0; 32];
+    let n = pty::ptsname(fd, &mut path).map_err(super::os_error)?;
+    let slave = File::options()
+        .read(true)
+        .write(true)
+        .open(OsStr::from_bytes(&path[..n]))?;
+    super::termios::set_winsize(
+        fd,
+        &super::termios::Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .map_err(super::os_error)?;
+    Ok((master, slave))
+}

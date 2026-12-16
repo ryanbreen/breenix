@@ -101,6 +101,7 @@ name = "btest"
 version = "0.1.0"
 dependencies = [
  "bu-case",
+ "bu-proc",
  "bu-sys",
 ]
 
@@ -194,6 +195,10 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
 ]
+
+[[package]]
+name = "bu-proc"
+version = "0.1.0"
 
 [[package]]
 name = "bu-quote"
@@ -694,6 +699,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kill"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -802,6 +814,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nice"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
 name = "nl"
 version = "0.1.0"
 dependencies = [
@@ -855,6 +874,14 @@ dependencies = [
  "bu-opt",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "pidof"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
 ]
 
 [[package]]

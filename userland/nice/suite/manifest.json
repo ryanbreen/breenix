@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "program": "nice",
+  "binary": "nice",
+  "cases": [
+    {
+      "id": "adjust",
+      "argv": [
+        "-n",
+        "4",
+        "nice"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "relative",
+      "argv": [
+        "--adjustment=2",
+        "nice"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-n",
+        "4"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-n",
+        "bad",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-n0",
+        "echo",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "default",
+      "argv": [
+        "nice"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "terminal",
+      "argv": [
+        "-n0",
+        "tty",
+        "-s"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TERMINAL": "1"
+      }
+    }
+  ]
+}
