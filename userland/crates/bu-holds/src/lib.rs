@@ -1,6 +1,7 @@
 //! File references for fuser(1) and lsof(8). Keep the proc link text for
 //! display and the object's device/inode for selection, even after unlink.
 use bu_proc::Proc;
+pub mod net;
 use std::{
     collections::HashSet,
     ffi::OsString,

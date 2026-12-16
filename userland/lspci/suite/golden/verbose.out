@@ -1,0 +1,16 @@
+00:02.0 Class [0200]: Device [1af4:1041] (rev 01)
+	Subsystem: Device [1af4:0001]
+	Flags: bus master, fast devsel, latency 32, IRQ 11
+	I/O ports at c000
+	Memory at 00fed000 (32-bit, non-prefetchable)
+	Memory at 100001000 (64-bit, prefetchable)
+	Capabilities: <access denied>
+	Kernel driver in use: virtio-net
+
+0a:1f.3 Class [0601]: Device [1234:abcd]
+	Flags: fast devsel
+	Bus: primary=00, secondary=0a, subordinate=0b, sec-latency=0
+	I/O behind bridge: 0000-0fff [size=4K] [16-bit]
+	Memory behind bridge: 00000000-000fffff [size=1M] [32-bit]
+	Prefetchable memory behind bridge: 00000000-000fffff [size=1M] [32-bit]
+

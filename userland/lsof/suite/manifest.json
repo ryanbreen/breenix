@@ -18,7 +18,12 @@
         "-i",
         ":80"
       ],
-      "source": "manual"
+      "source": "gnu"
+    },
+    {
+      "id": "datagram",
+      "argv": ["-nPti4UDP:80"],
+      "source": "gnu"
     },
     {
       "id": "pid",

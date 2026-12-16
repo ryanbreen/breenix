@@ -213,3 +213,8 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   restore the original time even on failure.
   For a remote run, set `BTEST_ALLOW_ROOT=PACKAGE` on the local
   `bdev test PACKAGE` invocation. The package must be named explicitly.
+* Run the privileged `adjtimex` suite only on the ARM64 development VM
+  with the current btest. The supervisor snapshots the clock, supplies
+  distinct `{frequency}`, `{tick}` and `{offset}` arguments, checks the
+  kernel settings and shared clock page, then restores the original rate
+  and elapsed wall time before the final readback.

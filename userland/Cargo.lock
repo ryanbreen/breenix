@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "adjtimex"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "arch"
 version = "0.1.0"
 dependencies = [
@@ -909,6 +917,22 @@ dependencies = [
  "bu-holds",
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "lspci"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+]
+
+[[package]]
+name = "lsusb"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
 ]
 
 [[package]]

@@ -57,7 +57,10 @@ bin chrt bin 0755 0
 bin ipcs bin 0755 0
 bin ipcrm bin 0755 0
 bin hwclock bin 0755 0
+bin adjtimex usr/bin 0755 0
 bin lscpu bin 0755 0
+bin lspci usr/bin 0755 0
+bin lsusb usr/bin 0755 0
 bin watch bin 0755 0
 bin top bin 0755 0
 bin pgrep usr/bin 0755 0
