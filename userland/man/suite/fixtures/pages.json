@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "man1"
+    },
+    {
+      "kind": "file",
+      "path": "man1/passwd.1",
+      "text": ".TH PASSWD 1 \"Dec 2026\" Breenix \"File guide\"\n.SH NAME\npasswd \\- inspect an account\n.SH DESCRIPTION\n.B First\nline.\n.br\nSecond line.\n"
+    },
+    {
+      "kind": "directory",
+      "path": "man5"
+    },
+    {
+      "kind": "file",
+      "path": "man5/passwd.5",
+      "text": ".TH PASSWD 5 \"Dec 2026\" Breenix \"File guide\"\n.SH NAME\npasswd \\- account file format\n.SH DESCRIPTION\n.B First\nline.\n.br\nSecond line.\n"
+    }
+  ]
+}

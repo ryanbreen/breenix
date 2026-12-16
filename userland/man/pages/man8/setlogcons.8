@@ -1,0 +1,18 @@
+.TH SETLOGCONS 8 "December 2026" Breenix "Administration"
+.SH NAME
+setlogcons \- choose a text terminal for kernel messages
+.SH SYNOPSIS
+.B setlogcons N
+.SH DESCRIPTION
+Send screen copies of kernel messages to virtual terminal N.
+Use 0 to follow the foreground terminal again. Selecting a log terminal
+does not switch the display to it.
+.PP
+The serial log continues independently. Use setconsole for writes
+from programs to the console device.
+.SH EXAMPLE
+.EX
+setlogcons 0
+.EE
+.SH SEE ALSO
+.BR setconsole (8)
