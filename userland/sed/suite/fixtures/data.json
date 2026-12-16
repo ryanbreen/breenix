@@ -1,0 +1,33 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "alpha 11\nBeta 22\nalpha 3\nlast",
+      "mode": "0640"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "text": "xy\nzz\n",
+      "mode": "0640"
+    },
+    {
+      "kind": "file",
+      "path": "script",
+      "text": "1,2y/ae/AE/\n$p\n",
+      "mode": "0640"
+    },
+    {
+      "kind": "file",
+      "path": "aux",
+      "text": "X\nY\n",
+      "mode": "0640"
+    },
+    {
+      "kind": "symlink",
+      "path": "link",
+      "target": "a"
+    }
+  ]
+}
