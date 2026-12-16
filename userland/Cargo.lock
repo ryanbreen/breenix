@@ -258,6 +258,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-roff"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+]
+
+[[package]]
 name = "bu-run"
 version = "0.1.0"
 dependencies = [
@@ -992,6 +1000,17 @@ version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-opt",
+]
+
+[[package]]
+name = "man"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-regex",
+ "bu-roff",
+ "bu-sys",
 ]
 
 [[package]]

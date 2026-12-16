@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": {
+        "hex": "fe"
+      }
+    },
+    {
+      "kind": "directory",
+      "path": {
+        "hex": "fe2f6d616e31"
+      }
+    },
+    {
+      "kind": "file",
+      "path": {
+        "hex": "fe2f6d616e312f61ff2e31"
+      },
+      "hex": "2e5348204e414d450a61ff205c2d20800a"
+    },
+    {
+      "kind": "file",
+      "path": {
+        "hex": "fe2f776861746973"
+      },
+      "hex": "61ff093109800a"
+    }
+  ]
+}

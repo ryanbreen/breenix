@@ -209,16 +209,22 @@ mkdir -p "$PROJECT_ROOT/testdata"
 # persistent install leaves the key, the account and root's authorized keys behind.
 TEST_SSH_DIR="${BREENIX_TEST_SSH_KEY_DIR:-}"
 TEST_SSH_TEMP=
+MAN_STAGE=
 if [[ -z "$TEST_SSH_DIR" ]]; then
     TEST_SSH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/breenix-test-ssh.XXXXXX")
     TEST_SSH_TEMP=$TEST_SSH_DIR
 fi
-remove_test_ssh_temp() {
+remove_image_temps() {
+    if [[ -n "$MAN_STAGE" ]]; then
+        rm -rf "$MAN_STAGE"
+    fi
     if [[ -n "$TEST_SSH_TEMP" ]]; then
         rm -rf "$TEST_SSH_TEMP"
     fi
 }
-trap remove_test_ssh_temp EXIT
+trap remove_image_temps EXIT
+MAN_STAGE=$(mktemp -d "$TARGET_DIR/man.XXXXXX")
+python3 "$PROJECT_ROOT/userland/man/install.py" "$MAN_STAGE"
 if [[ ! -f "$TEST_SSH_DIR/id_ed25519" ]]; then
     if ! command -v ssh-keygen &> /dev/null; then
         echo "Error: ssh-keygen (OpenSSH) is required to make the image's test-only SSH key"
@@ -262,6 +268,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         "${BREENGEL_MOUNTS[@]}" \
         -v "$SCRIPT_DIR/install-libc-busybox.sh:/install-libc-busybox.sh:ro" \
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
+        -v "$MAN_STAGE:/manuals:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
         -v "$GENERATION_RECORD:/generation-record:ro" \
@@ -522,6 +529,7 @@ INITJS
             echo "  Created /usr/lib/breenix/userspace-generation.json"
 
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
+            cp -R /manuals/* /mnt/ext2/usr/share/man/
 
             # Show what was created
             echo ""
@@ -571,7 +579,7 @@ else
     fi
     MOUNTED=0
     cleanup_mount() {
-        remove_test_ssh_temp
+        remove_image_temps
         if [[ "$MOUNTED" == 1 ]]; then
             umount "$MOUNT_DIR" || return
         fi
@@ -827,6 +835,7 @@ INITJS
     echo "  Created /usr/lib/breenix/userspace-generation.json"
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
+    cp -R "$MAN_STAGE"/* "$MOUNT_DIR/usr/share/man/"
 
     # Show what was created
     echo ""
@@ -845,7 +854,7 @@ INITJS
             unset BREENIX_EXT2_OWNERS
         fi
         rm -rf "$MOUNT_DIR"
-        trap remove_test_ssh_temp EXIT
+        trap remove_image_temps EXIT
     else
         umount "$MOUNT_DIR"
         MOUNTED=0

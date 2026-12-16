@@ -1,0 +1,25 @@
+.TH FBSET 1 "December 2026" Breenix "User Commands"
+.SH NAME
+fbset \- inspect or select a console display mode
+.SH SYNOPSIS
+.B fbset [\-i] [MODE]
+.SH DESCRIPTION
+Show the current display settings or request a named mode. Select a
+mode offered by the display device while the text console owns the
+screen. A change in resolution can also change the terminal grid.
+.TP
+.B \-i
+Include information about the frame buffer device.
+.TP
+.B \-s
+Show the current mode.
+.TP
+.B \-db FILE
+Look up mode names in FILE.
+.PP
+Breenix selects whole modes. Individual timing adjustments are unavailable.
+.SH EXAMPLE
+.EX
+fbset -i
+stty size
+.EE

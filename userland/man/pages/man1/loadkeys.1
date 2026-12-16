@@ -1,0 +1,26 @@
+.TH LOADKEYS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+loadkeys \- select a keyboard map for the text console
+.SH SYNOPSIS
+.B loadkeys MAP | loadkeys \-d
+.SH DESCRIPTION
+Change the translation from key codes and modifiers to characters or
+console actions. This affects the text console. The desktop uses a
+separate keyboard layout.
+.TP
+.B \-d
+Restore the default layout.
+.TP
+.B \-p
+Parse the map without installing it.
+.TP
+.B \-q
+Suppress routine progress messages.
+.SH EXAMPLE
+Check a map before loading it.
+.EX
+loadkeys -p uk
+loadkeys uk
+.EE
+.SH SEE ALSO
+.BR dumpkeys (1), " " showkey (1)

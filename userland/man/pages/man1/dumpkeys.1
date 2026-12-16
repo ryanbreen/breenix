@@ -1,0 +1,23 @@
+.TH DUMPKEYS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+dumpkeys \- inspect the text console keyboard map
+.SH SYNOPSIS
+.B dumpkeys [\-ilnf]
+.SH DESCRIPTION
+Write the current key assignments to standard output. A key can
+have different meanings with Shift, Control or other modifiers held.
+.TP
+.B \-l
+List the symbols and actions available for writing a map.
+.TP
+.B \-i
+Summarize the keyboard tables.
+.TP
+.B \-n
+Show numeric action codes. Breenix assigns these numbers locally.
+Use the symbolic names when sharing a map.
+.TP
+.B \-f
+Expand the table to include the modifier combinations.
+.SH SEE ALSO
+.BR loadkeys (1), " " kbd_mode (1)

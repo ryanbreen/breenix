@@ -1,0 +1,23 @@
+.TH SETFONT 8 "December 2026" Breenix "Administration"
+.SH NAME
+setfont \- load a bitmap font for the text console
+.SH SYNOPSIS
+.B setfont [\-O SAVE] [\-C DEVICE] [FONT]
+.SH DESCRIPTION
+Select the glyphs used to draw text on the console. A change in glyph
+height can change how many rows fit on screen. Desktop applications
+choose their own fonts.
+.TP
+.B \-O SAVE
+Save the current font with its Unicode mapping before replacing it.
+.TP
+.B \-u MAP
+Read the mapping from Unicode characters to glyph positions from MAP.
+.TP
+.B \-C DEVICE
+Select the console device.
+.PP
+Breenix accepts glyphs eight pixels wide. Double-width loading with
+-d is unavailable.
+.SH SEE ALSO
+.BR fbset (1), " " stty (1)
