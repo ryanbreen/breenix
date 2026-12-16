@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "first.bin",
+      "text": "\u0000\u0001B\r\nC\n"
+    },
+    {
+      "kind": "file",
+      "path": "photo.bin",
+      "text": "\u0000\u0001B\r\nC\n"
+    }
+  ]
+}

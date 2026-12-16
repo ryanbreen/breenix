@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "program": "getopt",
+  "binary": "getopt",
+  "cases": [
+    {
+      "id": "quote",
+      "argv": [
+        "-o",
+        "ab:",
+        "-l",
+        "alpha,beta::",
+        "-s",
+        "sh",
+        "--",
+        "hi there",
+        "-ab",
+        "it's",
+        "--be=x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-T"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-q",
+        "-o",
+        "a",
+        "--",
+        "-z",
+        "-a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "name",
+      "argv": [
+        "-n",
+        "demo",
+        "-o",
+        "a",
+        "--",
+        "-z"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

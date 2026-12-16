@@ -50,3 +50,16 @@ nothing to capture and returns an error.
 Run `cargo test --locked --manifest-path tools/bcapture/Cargo.toml`
 with Homebrew coreutils and Docker available. The yes comparison opts
 its portable prefix cases into capture in a temporary manifest.
+
+## Additional binary packages
+
+For the dump, conversion, getopt and calendar suites, build the two
+local oracle images from this directory before using --debian.
+The driver selects the image by binary name. The calendar uses
+Fedora's util-linux package because Debian's cal has a different interface.
+
+    docker build -t breenix-p2c-oracle -f dump.Dockerfile .
+    docker build -t breenix-p2c-util -f cal.Dockerfile .
+
+Use the Homebrew default for od, basenc, base32 and base64. For cases
+that seek, supply a named fixture file because Docker pipes standard input.
