@@ -1,0 +1,16 @@
+[package]
+name = "ln"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-copy = { path = "../crates/bu-copy" }
+bu-diag = { path = "../crates/bu-diag" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-quote = { path = "../crates/bu-quote" }
+bu-sys = { path = "../crates/bu-sys" }
+realpath = { path = "../realpath" }
+
+[lints]
+workspace = true

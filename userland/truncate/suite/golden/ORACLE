@@ -1,0 +1,4 @@
+extend	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+missing	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+reference	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+bad	Homebrew gtruncate	truncate (GNU coreutils) 9.12

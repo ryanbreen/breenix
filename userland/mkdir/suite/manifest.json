@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "program": "mkdir",
+  "binary": "mkdir",
+  "cases": [
+    {
+      "id": "parents",
+      "argv": [
+        "-pvm",
+        "750",
+        "d/a/b",
+        "d/a/c"
+      ],
+      "source": "manual",
+      "fixture": "sample"
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-m",
+        "xyz",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "label",
+      "argv": [
+        "--context=test",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ],
+  "provenance": "Verbose parents output captured by bcapture with the oracle in ORACLE. Only the executable prefix was replaced with the command basename."
+}

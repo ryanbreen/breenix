@@ -260,6 +260,9 @@ pub mod bench;
 #[cfg(feature = "bench")]
 mod bench_dir;
 pub mod datetime;
+mod directory;
+pub use directory::{directory_names, Entry};
+pub use libbreenix::fs::Stat;
 
 mod file_status;
 pub use file_status::{

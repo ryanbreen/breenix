@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "path": "tree",
+      "kind": "directory"
+    },
+    {
+      "path": "target",
+      "kind": "directory"
+    },
+    {
+      "path": "target/keep",
+      "kind": "file"
+    },
+    {
+      "path": "tree/out",
+      "kind": "symlink",
+      "target": "../target"
+    }
+  ]
+}

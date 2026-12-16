@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "program": "realpath",
+  "binary": "realpath",
+  "cases": [
+    {
+      "id": "relative",
+      "argv": [
+        "--relative-to=d",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-m",
+        "--relative-to=.",
+        "missing/../new"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "logical",
+      "argv": [
+        "-s",
+        "--relative-base=.",
+        "--relative-to=.",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "existing",
+      "argv": [
+        "-e",
+        "absent"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

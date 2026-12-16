@@ -40,6 +40,7 @@ for elf in "$binaries"/*.elf; do
     name=${elf##*/}; name=${name%.elf}
     case "$name" in
         libc-busybox|suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
+        userland-mkdir|userland-rmdir|userland-rm|userland-ln|userland-cat|userland-head|userland-tail|userland-wc|userland-tee|userland-truncate|userland-mktemp|userland-readlink|userland-realpath|\
         userland-which|userland-cp|userland-mv|userland-install|userland-dd|userland-chmod|userland-chown|userland-chgrp|\
         userland-date|userland-df|userland-dir|userland-dircolors|userland-du|userland-ls|userland-stat|userland-touch|userland-tree|userland-vdir|\
         userland-basename|userland-dirname|userland-echo|userland-env|userland-printf|userland-sleep|userland-test|\

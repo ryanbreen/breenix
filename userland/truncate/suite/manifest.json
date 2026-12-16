@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "program": "truncate",
+  "binary": "truncate",
+  "cases": [
+    {
+      "id": "extend",
+      "argv": [
+        "-s",
+        "+10M",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-c",
+        "-s",
+        "0",
+        "absent"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "reference",
+      "argv": [
+        "-r",
+        "file",
+        "-s",
+        "+1",
+        "copy"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-s",
+        "bad",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

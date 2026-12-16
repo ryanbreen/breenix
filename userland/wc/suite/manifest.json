@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "program": "wc",
+  "binary": "wc",
+  "cases": [
+    {
+      "id": "counts",
+      "argv": [
+        "-lwmcL"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "--files0-from=-"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "-l",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

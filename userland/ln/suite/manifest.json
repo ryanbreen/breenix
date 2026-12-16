@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "ln",
+  "binary": "ln",
+  "cases": [
+    {
+      "id": "relative",
+      "argv": [
+        "-srv",
+        "-t",
+        "d",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "hard",
+      "argv": [
+        "-v",
+        "file",
+        "copy"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "-sfnTv",
+        "file",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "exists",
+      "argv": [
+        "file",
+        "link"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "same",
+      "argv": [
+        "-sf",
+        "./file",
+        "file"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

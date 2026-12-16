@@ -621,6 +621,7 @@ USERLAND_BINS=(bracket bsshd clear false getconf printenv pwd reset tput true ts
 # Keep the applets for the libc fixtures. Stage replacements separately
 # until install-layout unlinks the public names from the shared inode.
 USERLAND_REPLACEMENTS=(which basename dirname echo env printf sleep test
+    mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath
     cp mv install dd chmod chown chgrp
     date df dir dircolors du ls stat touch tree vdir
     arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami)
