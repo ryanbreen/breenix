@@ -60,3 +60,19 @@ fn fuzz_past_eof() {
         .is_err());
     }
 }
+
+#[test]
+fn asymmetric_context_away_from_start() {
+    let src = b"a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+    let delta = b"@@ -5,3 +5,4 @@\n+new\n e\n f\n g\n";
+    let result = apply(
+        src,
+        delta,
+        PatchOptions {
+            reverse: false,
+            fuzz: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(result.bytes, b"a\nb\nc\nd\nnew\ne\nf\ng\nh\ni\nj\n");
+}

@@ -297,7 +297,7 @@ fn locate(
                 if old.rows.is_empty() && pos as i128 != guess {
                     continue;
                 }
-                if prefix < keep && (old.range.start != 0 || pos != 0) {
+                if prefix < keep && old.range.start == 0 && pos != 0 {
                     continue;
                 }
                 if suffix < keep && pos != last {
