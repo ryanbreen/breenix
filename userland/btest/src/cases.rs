@@ -37,6 +37,8 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
     if bu_sys::user_ids() != (expected, expected) {
         return Err("wrong supervisor credentials".into());
     }
+    let clock = crate::clock::Clock::start(&suite, privileged)
+        .map_err(|e| format!("clock fixture: {e}"))?;
     let root = Path::new(if privileged { super::STATE } else { WORK })
         .join(id)
         .with_extension(&suite.program);
@@ -51,13 +53,22 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
     for case in &suite.cases {
         let start = Instant::now();
         let scratch = root.join(&case.id);
-        let comparison = run_case(
-            &suite_dir,
-            &stage.join("bin").join(&suite.binary),
-            &scratch,
-            deadline,
-            case,
-        );
+        let run = || {
+            run_case(
+                &suite_dir,
+                &stage.join("bin").join(&suite.binary),
+                &scratch,
+                deadline,
+                case,
+                clock.as_ref(),
+            )
+        };
+        let comparison = match &clock {
+            Some(clock) => clock
+                .run(case, run)
+                .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
+            None => run(),
+        };
         let cleanup = remove_scratch(&scratch);
         let (status, diagnostic) = match (comparison, cleanup) {
             (Ok(None), Ok(())) => ("pass", Json::Null),
@@ -123,6 +134,7 @@ fn run_case(
     scratch: &Path,
     deadline: Instant,
     case: &Case,
+    clock: Option<&crate::clock::Clock>,
 ) -> Result<Option<String>, String> {
     let deadline = deadline.min(Instant::now() + case.timeout);
     let mut goldens = Goldens::load(suite, &case.id)?;
@@ -137,6 +149,9 @@ fn run_case(
     let input = suite.join("inputs").join(format!("{}.in", case.id));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
+    if let Some(clock) = clock {
+        clock.expand(&mut args, &mut goldens.out);
+    }
     if let Some(t) = &tree {
         goldens.out = t.expand(&goldens.out);
         goldens.err = t.expand(&goldens.err);

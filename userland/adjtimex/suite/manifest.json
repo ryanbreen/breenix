@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "adjtimex",
+  "binary": "adjtimex",
+  "provenance": "Daily and full -q -o -f -t. Debian adjtimex 1.29 has a different display switch (-p) and rejects -q. bcapture --linux supplies the common diagnostics. Manual cases exercise Breenix clock state under the privileged ARM64 development VM fixture.",
+  "cases": [
+    {"id":"missing","argv":["-t"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bytes","argv":[{"hex":"2dff"}],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"query","argv":[],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"bad-number","argv":["-qf1","-t",{"hex":"31ff"}],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"rate","argv":["-q","-f","{frequency}","-t","{tick}"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"slew","argv":["-qo","{offset}"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"restored","argv":["-q"],"source":"manual","env":{"BTEST_ROOT":"1"}}
+  ]
+}
