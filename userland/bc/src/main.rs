@@ -7,7 +7,9 @@ use parser::{Expr, Function, Stmt};
 use std::{
     cell::RefCell,
     collections::HashMap,
+    ffi::OsStr,
     io::{self, BufRead, Write},
+    os::unix::ffi::OsStrExt,
     process::ExitCode,
     rc::Rc,
 };
@@ -26,7 +28,9 @@ fn arithmetic(e: bu_num::Error) -> String {
     match e {
         bu_num::Error::DivisionByZero => "Divide by zero".into(),
         bu_num::Error::NegativeRoot => "Square root of a negative number".into(),
-        _ => format!("{e:?}"),
+        bu_num::Error::InvalidNumber => "Invalid number".into(),
+        bu_num::Error::InvalidBase => "Invalid base".into(),
+        _ => "Number out of range".into(),
     }
 }
 type Array = Rc<RefCell<HashMap<i64, N>>>;
@@ -54,6 +58,11 @@ struct Machine {
     ibase: u32,
     obase: u32,
     width: usize,
+    column: usize,
+    address: usize,
+    function: String,
+    period: Option<(usize, N)>,
+    unavailable: bool,
     call_base: Option<u32>,
     math: bool,
     strict: bool,
@@ -61,6 +70,27 @@ struct Machine {
     halt: bool,
 }
 impl Machine {
+    fn runtime(&self, kind: &str, message: &str) {
+        eprintln!(
+            "Runtime {kind} (func={}, adr={}): {message}",
+            self.function, self.address
+        );
+    }
+    fn setting(&self, name: &str, n: &N, min: i64, max: i64) -> Result<i64> {
+        let value = integer(n)?;
+        let adjusted = value.clamp(min, max);
+        if value != adjusted {
+            let reason = if value < 0 {
+                format!("negative {name}")
+            } else if value < min {
+                format!("{name} too small")
+            } else {
+                format!("{name} too large")
+            };
+            self.runtime("warning", &format!("{reason}, set to {adjusted}"));
+        }
+        Ok(adjusted)
+    }
     fn array(&mut self, name: &str) -> Array {
         if let Some(a) = self.scopes.iter().rev().find_map(|s| s.arrays.get(name)) {
             return a.clone();
@@ -107,11 +137,12 @@ impl Machine {
                 a.borrow_mut().insert(i, n);
             }
             Location::Scalar(i, s) => match s.as_str() {
-                "scale" => self.scale = integer(&n)?.clamp(0, i32::MAX.into()) as usize,
+                "scale" => self.scale = self.setting("scale", &n, 0, i32::MAX.into())? as usize,
                 "ibase" => {
-                    self.ibase = integer(&n)?.clamp(2, if self.strict { 16 } else { 36 }) as u32
+                    self.ibase =
+                        self.setting("ibase", &n, 2, if self.strict { 16 } else { 36 })? as u32
                 }
-                "obase" => self.obase = integer(&n)?.clamp(2, i32::MAX.into()) as u32,
+                "obase" => self.obase = self.setting("obase", &n, 2, i32::MAX.into())? as u32,
                 _ => {
                     self.scopes[i].vars.insert(s, n);
                 }
@@ -126,7 +157,12 @@ impl Machine {
             "*" => x.mul(&y, self.scale),
             "/" => x.div(&y, self.scale).map_err(arithmetic)?,
             "%" => x.rem(&y, self.scale).map_err(arithmetic)?,
-            "^" => x.pow(integer(&y)?, self.scale).map_err(arithmetic)?,
+            "^" => {
+                if y.scale() > 0 {
+                    self.runtime("warning", "non-zero scale in exponent");
+                }
+                x.pow(integer(&y)?, self.scale).map_err(arithmetic)?
+            }
             _ => num(u8::from(match op {
                 "==" => x == y,
                 "!=" => x != y,
@@ -142,15 +178,27 @@ impl Machine {
     fn eval(&mut self, e: &Expr) -> Result<N> {
         match e {
             Expr::Literal(s) => {
+                // Diagnostic offsets count the compact 0/1 instructions, or
+                // the literal opcode, digits and terminator for other constants.
+                self.address += if matches!(s.as_str(), "0" | "1") {
+                    1
+                } else {
+                    s.len() + 2
+                };
                 N::from_bc(s, self.call_base.unwrap_or(self.ibase)).map_err(arithmetic)
             }
             Expr::Group(inner) => self.eval(inner),
             Expr::Var(_) | Expr::Index(..) => {
                 let l = self.locate(e)?;
+                self.address += 2;
                 Ok(self.load(&l))
             }
             Expr::Unary(op, arg, post) => match op.as_str() {
-                "-" => Ok(N::default().sub(&self.eval(arg)?)),
+                "-" => {
+                    let n = self.eval(arg)?;
+                    self.address += 1;
+                    Ok(N::default().sub(&n))
+                }
                 "!" => Ok(num(u8::from(self.eval(arg)?.is_zero()))),
                 _ => {
                     let l = self.locate(arg)?;
@@ -173,6 +221,7 @@ impl Machine {
                 } else {
                     self.binary(&op[..1], x, y)?
                 };
+                self.address += 2;
                 self.store(l, v.clone())?;
                 Ok(v)
             }
@@ -185,6 +234,7 @@ impl Machine {
                     return Ok(num(1));
                 }
                 let y = self.eval(b)?;
+                self.address += 1;
                 self.binary(op, x, y)
             }
             Expr::Call(name, args) => self.call(name, args),
@@ -224,7 +274,13 @@ impl Machine {
             }
             self.scopes.push(frame);
             let base = self.call_base.replace(self.ibase);
+            let caller = std::mem::replace(&mut self.function, name.into());
+            let offset = std::mem::take(&mut self.address);
             let flow = self.list(&f.body);
+            if flow.is_ok() {
+                self.function = caller;
+                self.address = offset + 3 + args.len();
+            }
             self.call_base = base;
             self.scopes.pop();
             return match flow? {
@@ -240,14 +296,37 @@ impl Machine {
             .iter()
             .map(|e| self.eval(e))
             .collect::<Result<Vec<_>>>()?;
+        self.address += 2;
         match (name, v.as_slice()) {
+            ("random", []) => {
+                use std::hash::{BuildHasher, RandomState};
+                Ok(num(RandomState::new().hash_one(()) & 0x7fff_ffff))
+            }
             ("read", []) => {
-                io::stdout().flush().map_err(|e| e.to_string())?;
-                let mut line = String::new();
+                let _ = io::stdout().flush();
+                let mut line = Vec::new();
                 io::stdin()
-                    .read_line(&mut line)
-                    .map_err(|e| e.to_string())?;
-                N::from_bc(line.trim(), self.ibase).map_err(arithmetic)
+                    .lock()
+                    .read_until(b'\n', &mut line)
+                    .map_err(|e| bu_diag::file_error(&e))?;
+                let line = line.trim_ascii();
+                let (sign, body) = if let Some(rest) = line.strip_prefix(b"-") {
+                    (1, rest)
+                } else {
+                    (0, line)
+                };
+                let digits = body
+                    .split(|b| !matches!(b, b'0'..=b'9' | b'A'..=b'Z' | b'.'))
+                    .next()
+                    .unwrap();
+                if digits.is_empty() {
+                    return Ok(N::default());
+                }
+                N::from_bc(
+                    std::str::from_utf8(&line[..digits.len() + sign]).unwrap(),
+                    self.ibase,
+                )
+                .map_err(arithmetic)
             }
             ("length", [x]) => Ok(num(x
                 .to_string()
@@ -257,14 +336,39 @@ impl Machine {
                 .max(x.scale()))),
             ("scale", [x]) => Ok(num(x.scale())),
             ("sqrt", [x]) => x.sqrt(self.scale).map_err(arithmetic),
-            _ if self.math => math::evaluate(name, &v, self.scale),
-            _ => Err(format!("Function {name} not defined")),
+            _ if self.math => math::evaluate(name, &v, self.scale, &mut self.period),
+            _ => Err(format!("Function {name} not defined.")),
         }
     }
     fn display(&mut self, n: N) -> Result<()> {
-        print!("{}", n.bc(self.obase, self.width).map_err(arithmetic)?);
+        let raw = n.bc(self.obase, 0).map_err(arithmetic)?;
+        let width = match self.width {
+            0 => usize::MAX,
+            1 | 2 => 68,
+            v => v - 2,
+        };
+        let mut out = io::stdout().lock();
+        for &b in raw.as_bytes() {
+            if self.column >= width {
+                let _ = out.write_all(b"\\\n");
+                self.column = 0;
+            }
+            let _ = out.write_all(&[b]);
+            self.column += 1;
+        }
         self.scopes[0].vars.insert("last".into(), n);
         Ok(())
+    }
+    fn text(&mut self, s: &str) {
+        let bytes: Vec<_> = s.chars().map(|c| c as u8).collect();
+        for b in &bytes {
+            if *b == b'\n' {
+                self.column = 0;
+            } else {
+                self.column += 1;
+            }
+        }
+        let _ = io::stdout().write_all(&bytes);
     }
     fn list(&mut self, body: &[Stmt]) -> Result<Flow> {
         for stmt in body {
@@ -322,26 +426,26 @@ impl Machine {
                 "break" => return Ok(Flow::Break),
                 "continue" => return Ok(Flow::Continue),
                 "halt" | "quit" => return Ok(Flow::Halt),
-                "limits" => println!(
+                "limits" => self.text(&format!(
                     "BC_BASE_MAX     = 2147483647\n\
 BC_DIM_MAX      = {DIM_MAX}\n\
 BC_SCALE_MAX    = 2147483647\n\
-BC_STRING_MAX   = 2147483647"
-                ),
-                "warranty" => println!("Breenix bc is supplied without warranty."),
+BC_STRING_MAX   = 2147483647\n"
+                )),
+                "warranty" => self.text("Breenix bc is supplied without warranty.\n"),
                 _ => unreachable!(),
             },
             Stmt::Print(items) => {
                 for e in items {
                     if let Expr::Text(s) = e {
-                        write_text(&escaped(s))?
+                        self.text(&escaped(s))
                     } else {
                         let n = self.eval(e)?;
                         self.display(n)?
                     }
                 }
             }
-            Stmt::Eval(Expr::Text(s)) => write_text(s)?,
+            Stmt::Eval(Expr::Text(s)) => self.text(s),
             Stmt::Eval(e) => {
                 let n = self.eval(e)?;
                 let silent = match e {
@@ -351,16 +455,33 @@ BC_STRING_MAX   = 2147483647"
                 };
                 if !silent && !self.halt {
                     self.display(n)?;
-                    println!()
+                    self.text("\n")
                 }
             }
         }
         Ok(Flow::Next)
     }
-    fn file(&mut self, path: &str) -> Result<bool> {
-        let mut f = bu_io::input(path).map_err(|e| format!("cannot open {path}: {e}"))?;
-        let label = if path == "-" { "(standard_in)" } else { path };
+    fn file(&mut self, path: &OsStr) -> Result<bool> {
+        let Ok(mut f) = bu_io::input(path) else {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(b"File ");
+            let _ = err.write_all(path.as_bytes());
+            let _ = writeln!(err, " is unavailable.");
+            self.unavailable = true;
+            return Ok(true);
+        };
+        let label = if path == "-" {
+            b"(standard_in)".as_slice()
+        } else {
+            path.as_bytes()
+        };
+        let report = |row: usize, msg: &str| {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(label);
+            let _ = writeln!(err, " {row}: {msg}");
+        };
         let mut lexer = parser::Lexer::default();
+        let mut illegal_list = false;
         let mut line = Vec::new();
         let mut number = 0;
         loop {
@@ -369,18 +490,35 @@ BC_STRING_MAX   = 2147483647"
                 break;
             }
             number += 1;
-            if !lexer.line(&line, self.strict) {
+            let complete = lexer.line(&line, self.strict);
+            for b in lexer.illegal.drain(..) {
+                illegal_list = true;
+                report(number, &format!("illegal character: \\{b:03o}"));
+            }
+            if !complete {
                 continue;
             }
             let tokens = std::mem::take(&mut lexer.tokens);
+            if std::mem::take(&mut illegal_list) {
+                continue;
+            }
             if tokens.iter().any(|s| s == "quit") {
                 return Ok(true);
+            }
+            // A definition ends at its closing brace. Ordinary statement
+            // lists still require a newline, even at end of input.
+            if !line.ends_with(b"\n")
+                && !tokens.is_empty()
+                && !matches!(&tokens[..], [first, .., last] if first == "define" && last == "}")
+            {
+                report(number, "syntax error");
+                break;
             }
             if self.strict || self.warn {
                 let mut rejected = false;
                 for (i, word) in tokens.iter().enumerate() {
                     if word == "#" {
-                        eprintln!("{label} {number}: illegal character: #");
+                        report(number, "illegal character: #");
                         rejected = true;
                         continue;
                     }
@@ -392,36 +530,46 @@ BC_STRING_MAX   = 2147483647"
                                     || i + 1 == tokens.len() && msg.starts_with("multiple letter"),
                             );
                         if self.strict {
-                            eprintln!("{label} {row}: Error: {msg}");
+                            report(row, &format!("Error: {msg}"));
                             rejected = true;
                             continue;
                         }
-                        eprintln!("{label} {row}: (Warning) {msg}");
+                        report(row, &format!("(Warning) {msg}"));
                     }
                 }
                 if rejected {
                     continue;
                 }
             }
+            self.address = 0;
+            self.function = "(main)".into();
             match parser::parse(&tokens) {
-                Err(msg) => eprintln!("{label} {number}: {msg}"),
+                Err(msg) => {
+                    // A bad auto declaration leaves the closing brace unmatched.
+                    if msg == "syntax error"
+                        && tokens.iter().any(|t| t == "auto")
+                        && tokens.last().is_some_and(|t| t == "}")
+                    {
+                        report(number, &msg);
+                    }
+                    let row = number + usize::from(tokens.last().is_some_and(|t| t == "read"));
+                    report(row, &msg);
+                }
                 Ok(body) => match self.list(&body) {
                     Ok(Flow::Halt) => return Ok(true),
-                    Err(msg) => eprintln!("Runtime error: {msg}"),
+                    Err(msg) => self.runtime("error", &msg),
+                    Ok(Flow::Return(_)) => report(number + 1, "Return outside of a function."),
+                    Ok(Flow::Break) => report(number, "Break outside a for/while"),
+                    Ok(Flow::Continue) => report(number, "Continue outside a for"),
                     _ => (),
                 },
             }
         }
         if !lexer.tokens.is_empty() {
-            eprintln!("{label} {number}: syntax error")
+            report(number, "syntax error")
         }
         Ok(false)
     }
-}
-// The lexer carries each input byte as one character, including in strings.
-fn write_text(s: &str) -> Result<()> {
-    let bytes: Vec<_> = s.chars().map(|c| c as u8).collect();
-    io::stdout().write_all(&bytes).map_err(|e| e.to_string())
 }
 fn escaped(s: &str) -> String {
     let mut out = String::new();
@@ -447,10 +595,12 @@ fn escaped(s: &str) -> String {
 }
 fn run() -> Result<ExitCode> {
     let d = Diagnostics("bc");
-    let mut args: Vec<std::ffi::OsString> = std::env::var("BC_ENV_ARGS")
+    let mut args: Vec<std::ffi::OsString> = std::env::var_os("BC_ENV_ARGS")
         .unwrap_or_default()
-        .split_whitespace()
-        .map(Into::into)
+        .as_bytes()
+        .split(u8::is_ascii_whitespace)
+        .filter(|s| !s.is_empty())
+        .map(|s| OsStr::from_bytes(s).to_owned())
         .collect();
     args.extend(std::env::args_os().skip(1));
     let table = [
@@ -463,15 +613,27 @@ fn run() -> Result<ExitCode> {
         ("warn", 'w'),
     ]
     .map(|(s, c)| Spec::new(s, Some(c), Arg::Flag));
-    let opts = bu_opt::getopt_long(&table, &args)?;
+    let opts = match bu_opt::getopt_native(&table, &args) {
+        Ok(opts) => opts,
+        Err(message) => {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(b"bc: ");
+            let _ = err.write_all(message.as_bytes());
+            let _ = writeln!(err);
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let mut m = Machine {
         ibase: 10,
         obase: 10,
         scopes: vec![Scope::default()],
         strict: std::env::var_os("POSIXLY_CORRECT").is_some(),
-        width: std::env::var("BC_LINE_LENGTH")
-            .ok()
-            .and_then(|x| x.parse().ok())
+        width: std::env::var_os("BC_LINE_LENGTH")
+            .and_then(|s| {
+                let bytes = s.as_bytes().trim_ascii_start();
+                let n = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+                std::str::from_utf8(&bytes[..n]).ok()?.parse().ok()
+            })
             .unwrap_or(70),
         ..Default::default()
     };
@@ -493,14 +655,18 @@ fn run() -> Result<ExitCode> {
         }
     }
     if interactive && !quiet {
-        println!("bc (Breenix userland) {}", env!("CARGO_PKG_VERSION"))
+        let _ = writeln!(
+            io::stdout(),
+            "bc (Breenix userland) {}",
+            env!("CARGO_PKG_VERSION")
+        );
     }
     for path in opts.operands {
-        if m.file(&path.to_string_lossy())? {
-            return Ok(ExitCode::SUCCESS);
+        if m.file(path)? {
+            return Ok(u8::from(m.unavailable).into());
         }
     }
-    m.file("-")?;
+    m.file("-".as_ref())?;
     Ok(ExitCode::SUCCESS)
 }
 const HELP: &str = "Usage: bc [OPTIONS] [FILE]...

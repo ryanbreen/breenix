@@ -95,6 +95,108 @@
         "-s"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "byte-operand",
+      "argv": [
+        {
+          "hex": "ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-file",
+      "argv": [
+        {
+          "hex": "66696c65ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "column",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "domain",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-newline",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "syntax-context",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "runtime",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "return-s",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "return-w",
+      "argv": [
+        "-w"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "negative-exp",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stray",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "random-range",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "define-eof",
+      "argv": [
+        "lib"
+      ],
+      "source": "manual",
+      "fixture": "define-eof"
+    },
+    {
+      "id": "quit-eof",
+      "argv": [
+        "script"
+      ],
+      "source": "manual",
+      "fixture": "quit-eof"
+    },
+    {
+      "id": "illegal-list",
+      "argv": [],
+      "source": "manual"
     }
   ],
   "provenance": "GNU via bcapture. Corpus uses Python Random(4173), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."
