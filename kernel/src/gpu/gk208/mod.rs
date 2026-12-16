@@ -497,6 +497,7 @@ fn inventory(device: pci::Device) -> Result<ConsoleSurface, &'static str> {
         }
         let (_,displacement,_)=modeset::bar1_view(layout.objects[0].range.start,layout.objects[0].range.size,device.bars[1].size,17)?;
         let console=ce::retain(layout,regs.0,console.pointer-displacement,console,evo,display_modes)?;
+        device.claim("gk208");
         return Ok(console);
     }
     Err("no active board-routed TMDS sink responded to live DDC")

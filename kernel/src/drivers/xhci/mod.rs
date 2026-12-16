@@ -33,7 +33,17 @@ use crate::{
     drivers::pci,
     task::{kthread, scheduler, thread::ThreadState},
 };
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use super::usb_inventory::{decode, UsbDevice};
+
+// USB 2.0 §9.4.6 assigns addresses 1..127. A snapshot survives detach
+// only while a reader holds it. No control transfers run under this lock.
+static USB: crate::sync::SpinLock<[Option<Arc<UsbDevice>>; 128]> =
+    crate::sync::SpinLock::new([const { None }; 128]);
+
+pub(crate) fn usb_device(address: u8) -> Option<Arc<UsbDevice>> {
+    USB.lock().get(address as usize)?.clone()
+}
 use core::{
     ptr::{read_volatile, write_volatile},
     sync::atomic::{fence, AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
@@ -369,6 +379,8 @@ struct Device {
     speed: u64,
     /// The first configuration's full descriptor, for class drivers.
     config: Vec<u8>,
+    address: u8,
+    inventory: Option<UsbDevice>,
     keyboard: Option<keyboard::Pipe>,
     pointers: Vec<pointer::Pipe>,
     /// EP0 requests sent again since Address Device.
@@ -855,6 +867,7 @@ impl Controller {
         self.address_fault.report(census);
         let connected = census?;
         log::info!("[xhci] port census: ports={} connected={connected} enumerated={}; descriptors complete", self.ports, self.devices.len());
+        self.pci.claim("xhci");
         INITIALIZED.store(true, Ordering::Release);
         // Keep owning the event ring: class drivers, port changes, reclamation.
         self.serve()
@@ -1216,6 +1229,8 @@ impl Controller {
                 },
                 speed,
                 config: Vec::new(),
+                address: 0,
+                inventory: None,
                 keyboard: None,
                 pointers: Vec::new(),
                 ep0_retries: 0,
@@ -1343,7 +1358,13 @@ impl Controller {
         log::info!("[xhci] port {port}: USB {}.{:02x} speed={} bit/s id={} slot={} address={} class={:02x}/{:02x}/{:02x} EP0={} configurations={}",
             protocol.major, protocol.minor, speed, speed_id, slot, device.output.get32(self.contexts.output(0) + 12) & 255,
             desc[4], desc[5], desc[6], device.packet, desc[17]);
-        for index in 0..desc[17] {
+        // xHCI §6.2.2, Slot Context DW3, USB Device Address.
+        let address = device.output.get32(self.contexts.output(0) + 12) as u8;
+        if !(1..=127).contains(&address) { return Err("invalid USB address"); }
+        device.address = address;
+        let mut info = UsbDevice::new(address, port, speed);
+        info.raw = desc;
+        for index in 0..info.raw[17] {
             let header = self.descriptor(device, 2, index, 9)?;
             if header.len() != 9 || header[0] != 9 || header[1] != 2 {
                 return Err("invalid configuration header");
@@ -1357,12 +1378,54 @@ impl Controller {
                 return Err("configuration length/header changed");
             }
             self.report_configuration(port, &config)?;
+            info.raw.try_reserve(config.len()).map_err(|_| "USB configuration inventory")?;
+            info.raw.extend_from_slice(&config);
             if crate::drivers::hid_boot::interface::prefer_configuration(&device.config, &config) {
                 device.config = config;
             }
         }
+        // USB 2.0 §9.6.7: string descriptor index 0 lists supported LANGIDs.
+        // Optional strings cannot veto an otherwise usable device.
+        if info.raw[14..17].iter().any(|&id| id != 0) {
+            if let Some(langs) = self.string_bytes(device, 0, 0) {
+                let lang = u16::from_le_bytes([langs[2], langs[3]]);
+                for (s, &id) in info.strings.iter_mut().zip(&info.raw[14..17]) {
+                    if id != 0 {
+                        if let Some(value) = self.string_bytes(device, id, lang).and_then(|b| decode(&b)) {
+                            *s = value;
+                        }
+                    }
+                }
+            }
+        }
+        device.inventory = Some(info);
         Ok(())
     }
+
+    fn string_bytes(&mut self, device: &mut Device, index: u8, lang: u16) -> Option<Vec<u8>> {
+        // GET_DESCRIPTOR, device-to-host standard request, STRING type 3.
+        let setup = |len| spec::setup(0x80, 6, 0x0300 | u16::from(index), lang, len);
+        let header = self.read_descriptor(device, &setup, 2, 2).ok()?;
+        let len = u16::from(header[0]);
+        if header[1] != 3 || len < 4 || len % 2 != 0 { return None; }
+        let bytes = self.read_descriptor(device, &setup, len, len).ok()?;
+        (bytes[..2] == header).then_some(bytes)
+    }
+
+    fn publish_device(&mut self, index: usize) -> Result<(), &'static str> {
+        let d = &mut self.devices[index];
+        let Some(mut info) = d.inventory.take() else { return Ok(()) };
+        info.keyboard = d.keyboard.as_ref().map(|k| k.interface);
+        for pointer in &d.pointers {
+            if let Some(n) = pointer.interface {
+                info.pointers[n as usize / 64] |= 1 << (n % 64);
+            }
+        }
+        let snapshot = Arc::try_new(info).map_err(|_| "USB inventory allocation")?;
+        USB.lock()[d.address as usize] = Some(snapshot);
+        Ok(())
+    }
+
     fn descriptor(
         &mut self,
         device: &mut Device,

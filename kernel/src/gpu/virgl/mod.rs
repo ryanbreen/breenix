@@ -292,6 +292,7 @@ impl Device {
             }
             return Err(error);
         }
+        dev.pci.pci_device().claim("virtio-gpu");
         Ok(dev)
     }
 

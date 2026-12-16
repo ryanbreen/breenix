@@ -448,6 +448,7 @@ pub fn init() -> Result<(), &'static str> {
     STATION_ADDRESS.store(u64::from_le_bytes(address), Ordering::Release);
     #[cfg(target_arch = "x86_64")]
     IS_82574.store(model == Model::Pcie82574, Ordering::Release);
+    device.claim("e1000");
     {
         let _guard = crate::net::net_lock_guard();
         let mut slot = DRIVER.lock();

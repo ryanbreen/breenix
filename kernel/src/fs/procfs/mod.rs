@@ -42,6 +42,8 @@
 //! ```
 
 mod net;
+mod socket_tables;
+pub mod bus;
 mod pid_stat;
 pub mod report;
 mod pid_path;
@@ -89,6 +91,7 @@ pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcEntryType {
     Sysctl(Sys),
+    Bus(bus::Node),
     /// /proc/uptime - system uptime
     Uptime,
     /// /proc/version - kernel version
@@ -198,8 +201,10 @@ pub enum ProcEntryType {
     NetDir,
     /// /proc/net/pnp - boot-time autoconfiguration, in Linux ipconfig's format
     NetPnp,
-    /// /proc/net/tcp - TCP listeners and connections, the first columns of Linux's format
+    /// /proc/net/tcp - TCP listeners and connections, proc_pid_net(5)
     NetTcp,
+    NetUdp,
+    NetUnix,
     /// /proc/net/tcp_stats - TCP transmit counters (retransmission timeouts)
     NetTcpStats,
     /// /proc/console - screen console directory
@@ -260,6 +265,7 @@ impl ProcEntryType {
     /// placeholder. Use `name_string()` for a dynamic name.
     pub fn name(&self) -> &'static str {
         match self {
+            ProcEntryType::Bus(_) => "bus",
             ProcEntryType::Sysctl(node) => node.name(),
             ProcEntryType::Uptime => "uptime",
             ProcEntryType::Version => "version",
@@ -322,6 +328,8 @@ impl ProcEntryType {
             ProcEntryType::NetDir => "net",
             ProcEntryType::NetPnp => "pnp",
             ProcEntryType::NetTcp => "tcp",
+            ProcEntryType::NetUdp => "udp",
+            ProcEntryType::NetUnix => "unix",
             ProcEntryType::NetTcpStats => "tcp_stats",
             #[cfg(target_arch="x86_64")]
             ProcEntryType::Gt710Pixels => "gt710-pixels",
@@ -370,6 +378,7 @@ impl ProcEntryType {
     /// placeholder since the real path depends on the PID.
     pub fn path(&self) -> &'static str {
         match self {
+            ProcEntryType::Bus(_) => "/proc/bus",
             ProcEntryType::Sysctl(node) => node.path(),
             ProcEntryType::Uptime => "/proc/uptime",
             ProcEntryType::Version => "/proc/version",
@@ -432,6 +441,8 @@ impl ProcEntryType {
             ProcEntryType::NetDir => "/proc/net",
             ProcEntryType::NetPnp => "/proc/net/pnp",
             ProcEntryType::NetTcp => "/proc/net/tcp",
+            ProcEntryType::NetUdp => "/proc/net/udp",
+            ProcEntryType::NetUnix => "/proc/net/unix",
             ProcEntryType::NetTcpStats => "/proc/net/tcp_stats",
             #[cfg(target_arch="x86_64")]
             ProcEntryType::Gt710Pixels => "/proc/gt710-pixels",
@@ -482,6 +493,7 @@ impl ProcEntryType {
     pub fn inode(&self) -> u64 {
         match self {
             // Breenix static proc inode range following /proc/block (600).
+            ProcEntryType::Bus(node) => node.inode(),
             ProcEntryType::Sysctl(node) => 700 + *node as u64,
             ProcEntryType::Uptime => 1,
             ProcEntryType::Version => 2,
@@ -544,6 +556,8 @@ impl ProcEntryType {
             ProcEntryType::NetDir => 400,
             ProcEntryType::NetPnp => 401,
             ProcEntryType::NetTcp => 402,
+            ProcEntryType::NetUdp => 404,
+            ProcEntryType::NetUnix => 405,
             ProcEntryType::NetTcpStats => 403,
             ProcEntryType::FbconDir => 500,
             ProcEntryType::FbconCheck => 501,
@@ -589,6 +603,7 @@ impl ProcEntryType {
 
     /// Check if this is a directory
     pub fn is_directory(&self) -> bool {
+        if let Self::Bus(node) = self { return node.directory(); }
         if let Self::Sysctl(node) = self {
             return node.directory();
         }
@@ -737,6 +752,8 @@ pub fn init() {
         NetDir,
         NetPnp,
         NetTcp,
+        NetUdp,
+        NetUnix,
         NetTcpStats,
         #[cfg(target_arch="x86_64")]
         Gt710Pixels,
@@ -819,6 +836,9 @@ pub fn lookup(name: &str) -> Option<ProcEntry> {
 
 /// Look up an entry by full path
 pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
+    if let Some(node) = bus::lookup(path) {
+        return Some(ProcEntry::new(ProcEntryType::Bus(node)));
+    }
     // Try static entries first (under PROCFS lock)
     {
         let procfs = PROCFS.lock();
@@ -892,6 +912,8 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
                     | ProcEntryType::BlockCache
                     | ProcEntryType::NetPnp
                     | ProcEntryType::NetTcp
+                    | ProcEntryType::NetUdp
+                    | ProcEntryType::NetUnix
                     | ProcEntryType::NetTcpStats
             ) && !is_console_file(&e.entry_type)
         }) {
@@ -905,6 +927,8 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
     }
     // PROCFS lock is released here before acquiring process manager lock
 
+    entries.try_reserve(1).map_err(oom)?;
+    entries.push(copy_text("bus")?);
     // Add a directory per thread group from the process manager. The
     // manager's map is ordered by PID, so the listing is too.
     let manager_guard = crate::process::manager();
@@ -928,6 +952,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
 /// Per-process entries are not checked against the process table: a listing
 /// names only what it found there.
 pub fn directory_child(dir: &str, name: &str) -> Option<ProcEntryType> {
+    if let Some(node) = bus::child(dir, name) { return Some(ProcEntryType::Bus(node)); }
     if let Some((pid_path::Pid::Number(pid), pid_path::Entry::Holds(h))) = pid_path::parse(dir) {
         return Some(ProcEntryType::Holds(
             pid,
@@ -1062,7 +1087,11 @@ fn is_console_file(entry: &ProcEntryType) -> bool {
 
 /// List entries in the /proc/net directory
 pub fn list_net_entries() -> Result<Vec<String>, i32> {
-    net::list_entries()
+    let mut entries = net::list_entries()?;
+    entries.try_reserve_exact(2).map_err(oom)?;
+    entries.push(copy_text("udp")?);
+    entries.push(copy_text("unix")?);
+    Ok(entries)
 }
 
 /// List entries in the /proc/breenix directory
@@ -1135,6 +1164,11 @@ pub fn is_initialized() -> bool {
 /// The content as a String, or an error code
 pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
     match entry_type {
+        ProcEntryType::Bus(node) => {
+            let root = matches!(node, bus::Node::Config(..))
+                && matches!(crate::syscall::handlers::sys_geteuid(), crate::syscall::SyscallResult::Ok(0));
+            node.read(root)
+        }
         ProcEntryType::Sysctl(node) => sysctl_values::read(node),
         ProcEntryType::CompositorStatus => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
@@ -1354,12 +1388,14 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::BlockCache => text(crate::block::cache_report::try_render(&crate::block::cache_kernel::system_cache().counters()).map_err(oom)),
         ProcEntryType::NetDir => {
             let mut listing = Vec::new();
-            listing.try_reserve_exact(18).map_err(|_| -12)?;
-            listing.extend_from_slice(b"pnp\ntcp\ntcp_stats\n");
+            listing.try_reserve_exact(27).map_err(|_| -12)?;
+            listing.extend_from_slice(b"pnp\ntcp\ntcp_stats\nudp\nunix\n");
             Ok(listing)
         }
         ProcEntryType::NetPnp => net::generate_pnp().map(String::into_bytes),
         ProcEntryType::NetTcp => crate::net::tcp::proc_net_tcp().map(String::into_bytes),
+        ProcEntryType::NetUdp => socket_tables::udp(),
+        ProcEntryType::NetUnix => socket_tables::unix(),
         ProcEntryType::NetTcpStats => crate::net::tcp::proc_net_tcp_stats().map(String::into_bytes),
         #[cfg(target_arch="x86_64")]
         ProcEntryType::Gt710Pixels => require(Operation::Trace).and_then(|()| crate::gk208::proc_pixels()),

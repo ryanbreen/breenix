@@ -37,8 +37,6 @@ pub const SI_TIMER: i32 = -2;
 /// timer_settime's flag: it_value is an absolute time on the timer's clock.
 pub const TIMER_ABSTIME: u64 = 1;
 
-const NS_PER_SEC: u64 = 1_000_000_000;
-
 use super::timer_signal::{JOB, JOB_DUE, NEXT_DUE, REBIND};
 
 /// Whether `sig` acts on the whole process when generated: SIGCONT continues
@@ -74,6 +72,7 @@ enum Base {
 pub struct Now {
     pub monotonic: u64,
     pub realtime: u64,
+    wall: crate::time::WallSample,
     /// The process's CPU time, user and system.
     pub process_cpu: u64,
 }
@@ -81,9 +80,9 @@ pub struct Now {
 impl Now {
     /// CLOCK_MONOTONIC and CLOCK_REALTIME now, with the process CPU time given.
     pub fn read(process_cpu: u64) -> Self {
-        let (secs, nanos) = crate::time::get_real_time_ns();
-        let realtime = (secs.max(0) as u64).saturating_mul(NS_PER_SEC).saturating_add(nanos.max(0) as u64);
-        Self { monotonic: super::types::monotonic_nanos(), realtime, process_cpu }
+        let wall = crate::time::wall_sample();
+        let realtime = wall.realtime().clamp(0, u64::MAX.into()) as u64;
+        Self { monotonic: wall.monotonic, realtime, wall, process_cpu }
     }
 }
 
@@ -355,7 +354,7 @@ impl PosixTimers {
             }
             match timer.base {
                 Base::Monotonic => timer.deadline,
-                Base::Realtime => now.monotonic.saturating_add(timer.deadline.saturating_sub(now.realtime)),
+                Base::Realtime => now.wall.wake_ns(timer.deadline.into()),
                 Base::ProcessCpu | Base::ThreadCpu => now.monotonic.saturating_add(crate::time::timer::MS_PER_TICK * 1_000_000),
             }
         }).min().unwrap_or(u64::MAX)

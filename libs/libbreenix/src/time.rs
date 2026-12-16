@@ -187,13 +187,14 @@ mod user_clock {
             let offset_nanos = page.realtime_nanos.load(Ordering::Relaxed);
             let slew_start = page.slew_start.load(Ordering::Relaxed);
             let slew_delta = page.slew_delta.load(Ordering::Relaxed);
+            let rate = page.rate.load(Ordering::Relaxed);
             let (seconds, nanos) = monotonic(page);
             fence(Ordering::Acquire);
             if page.sequence.load(Ordering::Relaxed) != seq {
                 continue;
             }
             let elapsed = seconds.saturating_mul(NANOS_PER_SECOND).saturating_add(nanos);
-            let slew = crate::clock_slew::applied(slew_delta, elapsed.saturating_sub(slew_start));
+            let slew = crate::clock_slew::correction(slew_delta, elapsed.saturating_sub(slew_start), rate);
             let subsec = (nanos + offset_nanos) as i64 + slew;
             return Some(Timespec {
                 tv_sec: (seconds as i64)

@@ -10424,6 +10424,7 @@ pub fn expedite_thread(tid: u64) {
 /// was set (`Scheduler::wake_realtime_sleepers`). x86_64: each under the
 /// lock of the CPU that owns it (#1649).
 pub fn wake_realtime_sleepers() {
+    timer_groups::request_check();
     #[cfg(target_arch = "x86_64")]
     if rq_live() {
         rq::each_live(|tid| {

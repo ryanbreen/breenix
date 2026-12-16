@@ -770,3 +770,20 @@ impl ProtoOps for UdpSock {
         });
     }
 }
+
+/// Upgrade and drop socket references outside the registry lock.
+pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    with_registry(|registry| {
+        let mut sockets = Vec::new();
+        sockets.try_reserve_exact(registry.ports.len()).map_err(|_| ENOMEM)?;
+        sockets.extend(registry.ports.iter().map(|b| b.owner.clone()));
+        Ok(sockets)
+    })
+}
+impl UdpSock {
+    pub fn endpoints(&self) -> Option<(([u8; 4], u16), Option<([u8; 4], u16)>, usize, usize)> {
+        with_locked_masked(self, |s| {
+            Some(((s.local_ip(), s.local?.1), s.peer, s.cork.as_ref().map_or(0, |c| c.data.len()), s.rx_bytes))
+        })
+    }
+}

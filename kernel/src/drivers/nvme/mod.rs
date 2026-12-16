@@ -958,6 +958,7 @@ pub fn init() -> Result<usize, &'static str> {
                 Arc::get_mut(&mut slot).expect("new NVMe controller slot").write(ctrl);
                 // The private slot was initialized above.
                 attached.push(unsafe { slot.assume_init() });
+                dev.claim("nvme");
             }
             Err(e) => log::warn!(
                 "NVMe {:02x}:{:02x}.{}: not attached: {}",

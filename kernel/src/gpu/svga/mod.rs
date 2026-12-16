@@ -852,6 +852,7 @@ impl Device {
             core::mem::forget(dev);
             return Err(e);
         }
+        pci.claim("svga");
         Ok(dev)
     }
 

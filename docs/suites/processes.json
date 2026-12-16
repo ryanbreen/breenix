@@ -573,6 +573,14 @@
           "title": "prlimit fails with ESRCH for a missing process and EPERM for another user's"
         },
         {
+          "id": "bus-files",
+          "title": "PCI configuration and USB descriptors agree with driver and topology reports"
+        },
+        {
+          "id": "socket-tables",
+          "title": "TCP, UDP and Unix socket table inodes agree with fstat"
+        },
+        {
           "id": "host-name",
           "title": "Runtime host and domain names agree with uname and reject unprivileged changes"
         },

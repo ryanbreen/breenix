@@ -4002,6 +4002,7 @@ pub fn init() -> Result<usize, &'static str> {
     );
 
     let controller = AhciController::init(ahci_dev)?;
+    ahci_dev.claim("ahci");
     crate::task::park::attach_completion_source(
         crate::task::park::BlockSource::Ahci,
         0,

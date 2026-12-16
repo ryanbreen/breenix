@@ -7,6 +7,8 @@
 pub mod tcp;
 #[path = "../../../kernel/src/net/tcp_ident.rs"]
 mod tcp_ident;
+#[path = "../../../kernel/src/net/socket_rows.rs"]
+pub mod socket_rows;
 
 pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
 

@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicI64, AtomicU64};
 
 /// Calibration is immutable after publication. The sequence protects the
-/// four realtime fields. A zero frequency selects the syscall.
+/// realtime fields. A frequency of 0 selects the syscall.
 #[repr(C)]
 pub(crate) struct ClockPage {
     pub(crate) frequency: u64,
@@ -13,4 +13,5 @@ pub(crate) struct ClockPage {
     pub(crate) realtime_nanos: AtomicU64,
     pub(crate) slew_start: AtomicU64,
     pub(crate) slew_delta: AtomicI64,
+    pub(crate) rate: AtomicI64,
 }

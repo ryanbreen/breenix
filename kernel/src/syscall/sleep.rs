@@ -51,8 +51,7 @@ pub fn clock_nanosleep(clock: u32, flags: u64, req_ptr: u64, rem_ptr: u64) -> Sy
         i128::from(crate::signal::monotonic_nanos()) + requested
     };
     let now = if realtime {
-        let (secs, nanos) = crate::time::get_real_time_ns();
-        i128::from(secs) * 1_000_000_000 + i128::from(nanos)
+        crate::time::wall_sample().realtime()
     } else {
         i128::from(crate::signal::monotonic_nanos())
     };
@@ -64,19 +63,15 @@ pub fn clock_nanosleep(clock: u32, flags: u64, req_ptr: u64, rem_ptr: u64) -> Sy
             break true;
         }
         let expired = crate::task::scheduler::with_current(|sched| {
-            // Sample realtime first, rounding toward the later monotonic sample.
-            let real_now = if realtime {
-                let (secs, nanos) = crate::time::get_real_time_ns();
-                i128::from(secs) * 1_000_000_000 + i128::from(nanos)
+            let (mono, wake) = if realtime {
+                let sample = crate::time::wall_sample();
+                (sample.monotonic, sample.wake_ns(deadline))
             } else {
-                0
+                (crate::signal::monotonic_nanos(), deadline.min(i128::from(u64::MAX)) as u64)
             };
-            let mono = crate::signal::monotonic_nanos();
-            let now = if realtime { real_now } else { i128::from(mono) };
-            if now >= deadline {
+            if mono >= wake {
                 return true;
             }
-            let wake = (i128::from(mono) + deadline - now).min(i128::from(u64::MAX)) as u64;
             if let Some(thread) = sched.current_thread_mut() {
                 thread.realtime_sleep = realtime;
             }

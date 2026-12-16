@@ -70,6 +70,9 @@ impl Controller {
                 }
             }
         }
+        for index in 0..self.devices.len() {
+            self.publish_device(index)?;
+        }
         STATE.store(STATE_READY, Ordering::Release);
         loop {
             let deadline = self.next_deadline();
@@ -376,6 +379,9 @@ impl Controller {
         }
         let leds = self.send_leds(index);
         self.queue_report(index)?;
+        if let Some(info) = &mut self.devices[index].inventory {
+            info.active = boot.configuration;
+        }
         let mut codes = Vec::new();
         codes.try_reserve_exact(256 + 8).map_err(|_| "USB keyboard code allocation")?;
         codes.extend((0..=255).filter_map(report::usage_code));
@@ -643,6 +649,9 @@ impl Controller {
             if let Err(error) = self.attach_pointers(index) {
                 log::error!("[usb] port {port}: pointer attach FAILED: {error}");
             }
+            if let Err(error) = self.publish_device(index) {
+                log::error!("[usb] port {port}: {error}");
+            }
         }
     }
 
@@ -662,6 +671,7 @@ impl Controller {
 
     pub(super) fn teardown(&mut self, index: usize, why: &str) {
         let mut device = self.devices.remove(index);
+        super::USB.lock()[device.address as usize] = None;
         for pipe in &mut device.pointers {
             pipe.unregister();
         }

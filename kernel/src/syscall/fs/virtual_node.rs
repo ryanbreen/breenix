@@ -54,6 +54,7 @@ pub(super) fn lookup(path: &str) -> Result<(Stat, SyntheticNode), u64> {
             fill_pty_slave_stat(&mut st, &pair);
             return Ok((st, SyntheticNode::Slave(pair)));
         }
+        _ if path == "/dev/bus" || path.starts_with("/dev/bus/") => fill_proc(&mut st, path)?,
         _ if path.starts_with("/dev/") => {
             let device = devfs::lookup(&path[5..]).ok_or(ENOENT as u64)?;
             fill_device_stat(&mut st, device.device_type.inode(), device.rdev(), device.device_type.attrs());

@@ -186,6 +186,8 @@ impl Bar {
 /// Represents a PCI device
 #[derive(Clone)]
 pub struct Device {
+    /// Set on the inventory entry only after a successful attach.
+    pub driver: Option<&'static str>,
     /// Bus number (0-255)
     pub bus: u8,
     /// Device/slot number (0-31)
@@ -653,6 +655,11 @@ impl fmt::Debug for Device {
     }
 }
 
+// Configuration mechanism 1 (PCI Local Bus §3.2.2.3) has a shared
+// address latch. Serialize both halves against other CPUs and local IRQs.
+#[cfg(target_arch = "x86_64")]
+static CONFIG_PORTS: crate::sync::IrqSpinLock<()> = crate::sync::IrqSpinLock::new(());
+
 /// Read a 32-bit value from PCI configuration space
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn pci_read_config_dword(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
@@ -663,6 +670,7 @@ pub(crate) fn pci_read_config_dword(bus: u8, device: u8, function: u8, offset: u
         | ((function as u32) << 8)
         | ((offset & 0xFC) as u32);
 
+    let _ports = CONFIG_PORTS.lock();
     unsafe {
         let mut addr_port = Port::<u32>::new(CONFIG_ADDRESS);
         let mut data_port = Port::<u32>::new(CONFIG_DATA);
@@ -681,6 +689,7 @@ pub(crate) fn pci_write_config_dword(bus: u8, device: u8, function: u8, offset: 
         | ((function as u32) << 8)
         | ((offset & 0xFC) as u32);
 
+    let _ports = CONFIG_PORTS.lock();
     unsafe {
         let mut addr_port = Port::<u32>::new(CONFIG_ADDRESS);
         let mut data_port = Port::<u32>::new(CONFIG_DATA);
@@ -952,6 +961,7 @@ fn probe_device(bus: u8, device: u8, function: u8) -> Option<Device> {
     }
 
     Some(Device {
+        driver: None,
         bus,
         device,
         function,
@@ -967,6 +977,23 @@ fn probe_device(bus: u8, device: u8, function: u8) -> Option<Device> {
         multifunction,
         bars,
     })
+}
+
+pub(crate) fn inventory<T>(f: impl FnOnce(&[Device]) -> T) -> T {
+    f(PCI_DEVICES.lock().as_deref().unwrap_or_default())
+}
+
+pub(crate) fn claim(bus: u8, dev: u8, func: u8, driver: &'static str) {
+    if let Some(d) = PCI_DEVICES.lock().iter_mut().flatten()
+        .find(|d| (d.bus,d.device,d.function) == (bus,dev,func)) {
+        d.driver = Some(driver);
+    }
+}
+
+impl Device {
+    pub(crate) fn claim(&self, driver: &'static str) {
+        claim(self.bus, self.device, self.function, driver);
+    }
 }
 
 /// Global list of discovered PCI devices

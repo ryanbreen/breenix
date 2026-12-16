@@ -581,6 +581,11 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if let Some(result) = crate::ipc::shmem::open_path(path, flags, mode) {
                 return result;
             }
+            // The descriptor nodes use the same read-only, per-open snapshot
+            // and directory machinery as procfs, also under /dev/bus.
+            if crate::fs::procfs::bus::lookup(path).is_some() {
+                return handle_procfs_open(path, flags);
+            }
             if path == "/dev" {
                 return handle_devfs_directory_open(flags);
             }
@@ -2247,6 +2252,11 @@ fn access_resolved(
             if let Some(result) = crate::ipc::shmem::access_path(resolved.virtual_path().unwrap_or(""), mode, cred) {
                 return result;
             }
+            if let Some(node) = resolved.virtual_path().and_then(crate::fs::procfs::bus::lookup) {
+                return if mode & 2 != 0 || (!node.directory() && mode & 1 != 0) {
+                    SyscallResult::Err(EACCES as u64)
+                } else { SyscallResult::Ok(0) };
+            }
             if resolved.is_mount_point() || resolved.virtual_path() == Some("/dev/input") {
                 return SyscallResult::Ok(0);
             }
@@ -2301,6 +2311,9 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
 
     let normalized = path.trim_end_matches('/');
 
+    if flags & (3 | O_TRUNC) != O_RDONLY && crate::fs::procfs::bus::lookup(normalized).is_some() {
+        return SyscallResult::Err(super::errno::EROFS as u64);
+    }
     // Replay is a live descriptor: check the latch and credentials at open and I/O.
     match crate::input::control::open(normalized) {
         Err(e) => return SyscallResult::Err(e),
@@ -3260,6 +3273,11 @@ fn handle_procfs_getdents64(
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
+    } else if let Some(entries) = crate::fs::procfs::bus::list(dir_path) {
+        match entries {
+            Ok(names) => names,
+            Err(e) => return SyscallResult::Err(e.unsigned_abs() as u64),
+        }
     } else if dir_path == "/proc/net" {
         match crate::fs::procfs::list_net_entries() {
             Ok(entries) => entries,
@@ -3287,7 +3305,7 @@ fn handle_procfs_getdents64(
     } else if dir_path == "/proc/block" {
         &["cache"]
     } else if dir_path == "/proc/breenix" {
-        &["testing", "ext2", "frames"]
+        &["testing", "ext2", "frames", "pci-drivers"]
     } else if dir_path == "/proc/console" || (cfg!(target_arch = "x86_64") && dir_path == "/proc/fbcon") {
         &["check"]
     } else {

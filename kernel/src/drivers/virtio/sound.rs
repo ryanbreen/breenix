@@ -684,6 +684,7 @@ pub fn init() -> Result<(), &'static str> {
     let device = VirtioSoundDevice::new(pci_dev)?;
     Arc::get_mut(&mut sound_dev).unwrap().write(device);
     *SOUND_DEVICE.lock() = Some(unsafe { sound_dev.assume_init() });
+    pci_dev.claim("virtio-sound");
 
     log::info!("VirtIO sound: Driver initialized");
     Ok(())

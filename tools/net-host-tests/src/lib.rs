@@ -53,3 +53,21 @@ pub mod time {
 pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
 }
+
+#[path = "../../../kernel/src/net/socket_rows.rs"]
+mod socket_rows;
+
+#[test]
+fn udp_states_and_unix_names() {
+    use socket_rows::*;
+    let mut text = String::from(INET);
+    let mut row = Inet::udp(([127,0,0,1], 53), None, 5, 7);
+    row.append(&mut text, 0, 1000, 42).unwrap();
+    assert!(text.contains("0100007F:0035 00000000:0000 07 00000005:00000007 00:00000000 00000000 1000 0 42"));
+    row = Inet::udp(([0;4], 60), Some(([127,0,0,1], 53)), 0, 0);
+    row.append(&mut text, 1, 2, 99).unwrap();
+    assert!(text.contains("0100007F:0035 01 "));
+    let mut bytes = UNIX.as_bytes().to_vec();
+    unix_row(&mut bytes, 2, 3, 1, 71, true, false, true, b"svc\0x\n").unwrap();
+    assert!(bytes.ends_with(b"00000003 00000000 00010000 0001 01 71 @svc@x?\n"));
+}

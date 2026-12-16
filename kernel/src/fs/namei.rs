@@ -274,6 +274,9 @@ fn virtual_entry(path: &str) -> Option<bool> {
     if let Some(pty) = path.strip_prefix("/dev/pts/") {
         return crate::fs::devptsfs::lookup(pty).map(|_| false);
     }
+    if let Some(node) = crate::fs::procfs::bus::lookup(path) {
+        return Some(node.directory());
+    }
     if let Some(device) = path.strip_prefix("/dev/") {
         return crate::fs::devfs::lookup(device).map(|_| false);
     }

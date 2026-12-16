@@ -31,6 +31,14 @@
           "title": "Linux policy: CLOCK_MONOTONIC advances between consecutive reads rather than once per tick"
         },
         {
+          "id": "adj-frequency",
+          "title": "adjtimex clamps frequency, adjusts realtime and protects changes"
+        },
+        {
+          "id": "adj-tick",
+          "title": "adjtimex validates tick duration and scales realtime"
+        },
+        {
           "id": "rate-realtime",
           "title": "CLOCK_REALTIME and CLOCK_MONOTONIC advance at the same rate over 2 seconds"
         },

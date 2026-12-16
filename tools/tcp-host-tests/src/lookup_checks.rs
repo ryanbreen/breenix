@@ -379,3 +379,23 @@ fn simultaneous_close_holds_port_through_time_wait() {
     assert_eq!(tcp_get_state(&id), None);
     assert_eq!(tcp_bind_port([0; 4], port, false), Ok(()));
 }
+
+#[test]
+fn proc_socket_inodes_and_queued_data() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let listener = socket();
+    listener.ops().bind(&listener, &SockAddr::Inet { addr: LOCAL_IP, port: 15090 }).unwrap();
+    listener.ops().listen(&listener, 2).unwrap();
+    let mut flow = Flow::connect(15091);
+    let client = socket();
+    tcp_set_owner(&flow.id, std::sync::Arc::downgrade(&client));
+    flow.send(7);
+    let text = proc_net_tcp().unwrap();
+    let rows: Vec<_> = text.lines().skip(1).map(|s| s.split_whitespace().collect::<Vec<_>>()).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][3], "0A");
+    assert_eq!(rows[0].get(9).and_then(|s| s.parse().ok()), Some(listener.common.ino()));
+    assert_eq!(rows[1][9], client.common.ino().to_string());
+    assert_eq!(rows[1][4], "00000000:00000007");
+}

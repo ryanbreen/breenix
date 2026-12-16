@@ -135,6 +135,7 @@ pub fn init_pci() -> Result<(), &'static str> {
     device.set_queue_ready(true);
     device.driver_ok();
     let pci = device.pci_device();
+    pci.claim("virtio-rng");
     crate::serial_println!(
         "[virtio-rng] entropy device at PCI {:02x}:{:02x}.{}",
         pci.bus,

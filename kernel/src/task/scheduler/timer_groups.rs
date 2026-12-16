@@ -77,9 +77,14 @@ const PASS_TAKEOVER_NS: u64 = 2_000_000;
 pub(super) fn register(timers: &Arc<IntervalTimers>, account: &Arc<CpuAccount>) -> bool {
     core::sync::atomic::fence(Ordering::SeqCst);
     let added = !timers.is_active() || listed(timers) || claim(timers, account);
+    request_check();
+    added
+}
+
+/// A newly armed timer or a wall change can invalidate an in-flight pass.
+pub(super) fn request_check() {
     REGISTRATIONS.fetch_add(1, Ordering::SeqCst);
     super::SIGNAL_TIMERS_NEXT.store(0, Ordering::SeqCst);
-    added
 }
 
 fn listed(timers: &Arc<IntervalTimers>) -> bool {
