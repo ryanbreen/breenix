@@ -130,6 +130,11 @@ impl<W: Write> Output<W> {
             immediate: c.unbuffered,
         }
     }
+    pub fn stdout(dest: W, c: &Config) -> Self {
+        let mut out = Self::new(dest, c);
+        out.immediate |= bu_sys::isatty_fd(1);
+        out
+    }
     fn begin(&mut self) -> io::Result<()> {
         if self.pending {
             self.dest.write_all(&[self.sep])?;

@@ -76,7 +76,7 @@ fn process(config: &Config, program: &script::Program, files: &[String]) -> io::
                 writeln!(stdout, "  {}", cmd.display)?
             }
         }
-        let mut out = Output::new(stdout, config);
+        let mut out = Output::stdout(stdout, config);
         let mut failed = false;
         for (index, group) in files
             .chunks(if config.separate { 1 } else { files.len() })
