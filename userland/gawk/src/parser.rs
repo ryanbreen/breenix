@@ -1,5 +1,6 @@
 //! AWK syntax. A slash starts an ERE only where an operand is expected.
 //! Infix binding powers follow the GNU Awk User's Guide, section 6.5.
+use super::{raw, ByteSlice, ByteString, Unit};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
@@ -22,8 +23,8 @@ pub enum Pattern {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Num(String),
-    Str(String),
-    Regex(String),
+    Str(Vec<u8>),
+    Regex(Vec<u8>),
     Var(String),
     Field(Box<Expr>),
     Index(Box<Expr>, Vec<Expr>),
@@ -57,51 +58,58 @@ pub enum Stmt {
 
 type Parsed<T> = Result<T, String>;
 
-pub fn unescape(s: &str) -> String {
+pub fn unescape(s: &[u8]) -> Vec<u8> {
     escapes(s, false)
 }
 
-fn escapes(s: &str, ere: bool) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars().peekable();
+fn escapes(s: &[u8], ere: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut chars = s.iter().copied().peekable();
     while let Some(c) = chars.next() {
-        if c != '\\' {
+        if c != b'\\' {
             out.push(c);
             continue;
         }
         let Some(next) = chars.next() else {
-            out.push('\\');
+            out.push(b'\\');
             break;
         };
         let decoded = match next {
-            '\n' => continue,
-            'a' => '\x07',
-            'b' => '\x08',
-            'f' => '\x0c',
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            'v' => '\x0b',
-            'x' | 'u' | '0'..='7' => {
+            b'\n' => continue,
+            b'a' => b'\x07',
+            b'b' => b'\x08',
+            b'f' => b'\x0c',
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => b'\x0b',
+            b'x' | b'u' | b'0'..=b'7' => {
                 let (radix, n, mut code) = match next {
-                    'x' => (16, 2, None),
-                    'u' => (16, 8, None),
-                    _ => (8, 2, next.to_digit(8)),
+                    b'x' => (16, 2, None),
+                    b'u' => (16, 8, None),
+                    _ => (8, 2, char::from(next).to_digit(8)),
                 };
                 for _ in 0..n {
-                    let Some(d) = chars.peek().and_then(|x| x.to_digit(radix)) else {
+                    let Some(d) = chars.peek().and_then(|x| char::from(*x).to_digit(radix)) else {
                         break;
                     };
                     chars.next();
                     code = Some(code.unwrap_or(0) * radix + d);
                 }
-                code.map_or(next, |v| {
-                    char::from_u32(if next == 'u' { v } else { v % 256 }).unwrap_or('\u{fffd}')
-                })
+                if let Some(v) = code {
+                    if next == b'u' {
+                        let c = char::from_u32(v).unwrap_or('\u{fffd}');
+                        out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                        continue;
+                    }
+                    v as u8
+                } else {
+                    next
+                }
             }
             other => {
-                if ere && other != '/' {
-                    out.push('\\')
+                if ere && other != b'/' {
+                    out.push(b'\\')
                 }
                 other
             }
@@ -113,55 +121,60 @@ fn escapes(s: &str, ere: bool) -> String {
 
 // bu-regex uses POSIX bracket syntax. Quote escaped members as
 // single collating elements so even ']' and '-' retain literal meaning.
-pub(super) fn regex_pattern(s: &str) -> String {
+pub(super) fn regex_pattern(s: &[u8]) -> Vec<u8> {
     // Both computed patterns and slash literals get one ERE escape pass.
     let s = escapes(s, true);
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
+    let mut out = ByteString::default();
+    let mut chars = s.units().peekable();
     let mut class = false;
     let mut first = false;
-    while let Some(c) = chars.next() {
-        if c == '\\' {
+    while let Some(unit) = chars.next() {
+        let c = unit.scalar();
+        if c == Some('\\') {
             if let Some(escaped) = chars.next() {
                 if class {
-                    out.push_str("[.");
-                    out.push(escaped);
-                    out.push_str(".]");
+                    out.extend_from_slice(b"[.");
+                    out.push_unit(escaped);
+                    out.extend_from_slice(b".]");
                     first = false;
                 } else {
-                    out.push('\\');
-                    out.push(if escaped == 'y' { 'b' } else { escaped });
+                    out.push(b'\\');
+                    out.push_unit(if escaped == Unit::Scalar('y') {
+                        Unit::Scalar('b')
+                    } else {
+                        escaped
+                    });
                 }
                 continue;
             }
         } else if class {
-            if c == '[' && matches!(chars.peek(), Some(':' | '.' | '=')) {
-                out.push(c);
+            if c == Some('[') && matches!(chars.peek(), Some(Unit::Scalar(':' | '.' | '='))) {
+                out.push(b'[');
                 let marker = chars.next().unwrap();
-                out.push(marker);
+                out.push_unit(marker);
                 for ch in chars.by_ref() {
-                    out.push(ch);
+                    out.push_unit(ch);
                     if ch == marker {
                         break;
                     }
                 }
-                if chars.next_if_eq(&']').is_some() {
-                    out.push(']')
+                if chars.next_if_eq(&Unit::Scalar(']')).is_some() {
+                    out.push(b']')
                 }
                 first = false;
                 continue;
             }
-            if c == ']' && !first {
+            if c == Some(']') && !first {
                 class = false
             }
-            first = first && c == '^';
-        } else if c == '[' {
+            first = first && c == Some('^');
+        } else if c == Some('[') {
             class = true;
             first = true;
         }
-        out.push(c);
+        out.push_unit(unit);
     }
-    out
+    out.0
 }
 
 fn id_start(b: u8) -> bool {
@@ -242,7 +255,7 @@ impl<'a> Parser<'a> {
         self.tok = &s[..len];
     }
 
-    fn literal(&mut self, ere: bool) -> Parsed<String> {
+    fn literal(&mut self, ere: bool) -> Parsed<Vec<u8>> {
         let body = &self.rest[1..];
         let mut escaped = false;
         let mut class = false;
@@ -279,9 +292,9 @@ impl<'a> Parser<'a> {
             } else if c == if ere { '/' } else { '"' } {
                 self.scan(&body[i + 1..]);
                 return Ok(if ere {
-                    body[..i].to_owned()
+                    raw(&body[..i])
                 } else {
-                    unescape(&body[..i])
+                    unescape(&raw(&body[..i]))
                 });
             }
         }
@@ -870,7 +883,7 @@ mod tests {
         let (Pattern::Range(Expr::Regex(a), _), body) = &p.rules[0] else {
             panic!()
         };
-        assert_eq!(a, "[/]x");
+        assert_eq!(a, b"[/]x");
         let Stmt::Print(false, args, Some((redirect, _))) = &body[0] else {
             panic!()
         };
@@ -879,7 +892,7 @@ mod tests {
             matches!(&args[0],Expr::Binary(op,l,_) if op==" " && matches!(**l,Expr::Binary(ref div,_,_) if div=="/"))
         );
         assert!(
-            matches!(&args[1],Expr::Binary(_,_,r) if matches!(**r,Expr::Regex(ref s) if s=="="))
+            matches!(&args[1],Expr::Binary(_,_,r) if matches!(**r,Expr::Regex(ref s) if s==b"="))
         );
     }
 

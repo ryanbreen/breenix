@@ -266,6 +266,20 @@
         "BEGIN{printf \"%.30f\\n\",1/3}"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "latin-input",
+      "argv": [
+        "{print}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "escaped-bytes",
+      "argv": [
+        "BEGIN{print \"\\303\\251\", length(\"\\303\\251\"); printf \"\\377\"; printf \"\\xff\"; print \"\\xc3\\xa9\"}"
+      ],
+      "source": "gnu"
     }
   ]
 }

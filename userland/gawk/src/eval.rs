@@ -9,7 +9,7 @@ impl Evaluator<'_> {
         let (x, y) = (a.num(), b.num());
         if self.cfg.big {
             let decimal = |v: &Value| {
-                v.text()
+                syntax(&v.text())
                     .trim()
                     .parse::<bu_num::Number>()
                     .or_else(|_| v.num().to_string().parse())
@@ -54,10 +54,13 @@ impl Evaluator<'_> {
             _ => return Err(format!("unknown operator {op}").into()),
         }))
     }
-    async fn matches(&mut self, s: &str, re: &Expr) -> Res<bool> {
+    async fn matches(&mut self, s: &[u8], re: &Expr) -> Res<bool> {
         stack::boxed(self.stack, async move {
             let pat = self.pattern(re).await?;
-            Ok(self.regex(&pat)?.is_match(s).map_err(|e| e.to_string())?)
+            Ok(self
+                .regex(&pat)?
+                .is_match_bytes(&Subject::new(s, self.cfg.bytes).text)
+                .map_err(|e| e.to_string())?)
         })
         .await
     }
@@ -78,12 +81,13 @@ impl Evaluator<'_> {
                         let lint = self.get("LINT");
                         if lint.truth() {
                             let msg = format!("reference to uninitialized variable \x60{k}'");
-                            if lint.text() == "fatal" {
+                            if lint.text() == b"fatal" {
                                 return Err(msg.into());
                             }
                             eprintln!(
                                 "{}: cmd. line:{}: warning: {msg}",
-                                self.cfg.args[0], self.line
+                                self.cfg.args[0].diagnostic(),
+                                self.line
                             );
                         }
                     }
@@ -179,16 +183,14 @@ impl Evaluator<'_> {
             }
             let r = self.eval(b).await?;
             match op {
-                " " => Ok(Str(
-                    self.string(&l, "CONVFMT")? + &self.string(&r, "CONVFMT")?
-                )),
+                " " => Ok(Str([self.as_string(&l)?, self.as_string(&r)?].concat())),
                 "==" | "!=" | "<" | ">" | "<=" | ">=" => {
                     let cmp = if l.numeric() && r.numeric() {
                         l.cmp_value(&r)
                     } else {
                         let (a, b) = (self.as_string(&l)?, self.as_string(&r)?);
                         if !self.cfg.traditional && self.get("IGNORECASE").truth() {
-                            a.to_lowercase().cmp(&b.to_lowercase())
+                            case(&a, false, self.cfg.bytes).cmp(&case(&b, false, self.cfg.bytes))
                         } else {
                             a.cmp(&b)
                         }
@@ -257,12 +259,12 @@ impl Evaluator<'_> {
                 let path = if let Some(x) = args.first() {
                     self.eval_string(x).await?
                 } else {
-                    String::new()
+                    Vec::new()
                 };
                 let direction = if let Some(x) = args.get(1) {
                     self.eval_string(x).await?
                 } else {
-                    String::new()
+                    Vec::new()
                 };
                 let code = match name {
                     "system" => self.streams.system(&path),
@@ -272,7 +274,7 @@ impl Evaluator<'_> {
                 return Ok(Num(match code {
                     Ok(n) => n as f64,
                     Err(Flow::Error(s)) => {
-                        self.set("ERRNO", Str(s));
+                        self.set("ERRNO", Str(s.into_bytes()));
                         -1.
                     }
                     Err(f) => return Err(f),
@@ -333,26 +335,26 @@ impl Evaluator<'_> {
                 let (fmt, rest) = values.split_first().ok_or("printf requires a format")?;
                 self.format(&self.as_string(fmt)?, rest)?
             } else {
-                let line = if values.is_empty() {
+                let mut line = if values.is_empty() {
                     self.whole_record()?.text()
                 } else {
                     values
                         .iter()
                         .map(|v| self.string(v, "OFMT"))
                         .collect::<Res<Vec<_>>>()?
-                        .join(&self.get("OFS").text())
+                        .join(self.get("OFS").text().as_slice())
                 };
-                line + &self.get("ORS").text()
+                line.extend(self.get("ORS").text());
+                line
             };
-            let bytes = self.cfg.bytes;
             if let Some((op, x)) = redirect {
                 if self.cfg.sandbox {
                     return Err("redirection not allowed in sandbox mode".into());
                 }
                 let path = self.eval_string(x).await?;
-                self.streams.output(Some((op, &path)), &text, bytes)
+                self.streams.output(Some((op, &path)), &text)
             } else {
-                self.streams.output(None, &text, bytes)
+                self.streams.output(None, &text)
             }
         })
         .await
@@ -416,9 +418,9 @@ impl Evaluator<'_> {
         if !matches!(self.lookup(name), Some(Str(_))) {
             return Ok(false);
         }
-        let mut suffix = String::new();
+        let mut suffix = Vec::new();
         for part in parts.into_iter().rev() {
-            suffix.push_str(&self.eval_string(part).await?);
+            suffix.extend(self.eval_string(part).await?);
         }
         let vm: &mut Vm = self;
         let slot = vm
@@ -429,7 +431,7 @@ impl Evaluator<'_> {
         let Some(Str(mut value)) = slot.map(std::mem::take) else {
             unreachable!()
         };
-        value.push_str(&suffix);
+        value.extend(suffix);
         self.set(name, Str(value));
         Ok(true)
     }
@@ -486,7 +488,7 @@ impl Evaluator<'_> {
                     Stmt::ForIn(k, e, b) => {
                         let a = self.array(e).await?;
                         let order = self.item("PROCINFO", "sorted_in").text();
-                        for key in self.keys(&a, &order).await? {
+                        for key in self.keys(&a, &syntax(&order)).await? {
                             self.set(k, Str(key));
                             if !self.loop_body(b).await? {
                                 break;

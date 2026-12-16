@@ -54,9 +54,9 @@ fn mktime(s: &str, utc: bool) -> Option<i64> {
         .map(Timestamp::seconds)
 }
 
-fn fields_by_width(s: &str, spec: &str) -> Res<Vec<String>> {
+fn fields_by_width(s: &[u8], spec: &str, bytes: bool) -> Res<Vec<Vec<u8>>> {
     let mut fields = Vec::new();
-    let mut chars = s.chars();
+    let mut chars = units(s, bytes).peekable();
     for word in spec.split_whitespace() {
         let (skip, width) = word.split_once(':').unwrap_or(("0", word));
         let n = skip
@@ -65,11 +65,11 @@ fn fields_by_width(s: &str, spec: &str) -> Res<Vec<String>> {
         if n > 0 {
             chars.nth(n - 1);
         }
-        if chars.as_str().is_empty() {
+        if chars.peek().is_none() {
             break;
         }
         if width == "*" {
-            fields.push(chars.collect());
+            fields.push(chars.collect::<ByteString>().0);
             break;
         }
         let size = width
@@ -77,34 +77,34 @@ fn fields_by_width(s: &str, spec: &str) -> Res<Vec<String>> {
             .ok()
             .filter(|n| *n > 0)
             .ok_or("invalid FIELDWIDTHS width")?;
-        fields.push(chars.by_ref().take(size).collect());
+        fields.push(chars.by_ref().take(size).collect::<ByteString>().0);
     }
     Ok(fields)
 }
 
-pub(super) fn csv_fields(s: &str) -> Vec<String> {
+pub(super) fn csv_fields(s: &[u8]) -> Vec<Vec<u8>> {
     let mut fields = Vec::new();
-    let mut chars = s.chars().peekable();
+    let mut chars = s.iter().copied().peekable();
     while chars.peek().is_some() {
-        let mut quoted = chars.peek() == Some(&'"');
+        let mut quoted = chars.peek() == Some(&b'"');
         if quoted {
             chars.next();
         }
-        let mut field = String::new();
+        let mut field = Vec::new();
         loop {
             match chars.next() {
-                Some('"') if quoted => {
-                    if chars.peek() == Some(&'"') {
+                Some(b'"') if quoted => {
+                    if chars.peek() == Some(&b'"') {
                         chars.next();
-                        field.push('"');
+                        field.push(b'"');
                     } else {
                         quoted = false;
                     }
                 }
-                Some(',') if !quoted => {
+                Some(b',') if !quoted => {
                     fields.push(field);
                     if chars.peek().is_none() {
-                        fields.push(String::new());
+                        fields.push(Vec::new());
                     }
                     break;
                 }
@@ -121,22 +121,22 @@ pub(super) fn csv_fields(s: &str) -> Vec<String> {
 
 #[derive(Default)]
 struct Pieces {
-    fields: Vec<String>,
-    separators: Vec<(usize, String)>,
+    fields: Vec<Vec<u8>>,
+    separators: Vec<(usize, Vec<u8>)>,
 }
 impl Pieces {
-    fn sep(&mut self, s: &str) {
+    fn sep(&mut self, s: &[u8]) {
         self.separators.push((self.fields.len(), s.to_owned()));
     }
 }
 
 impl Vm {
-    pub(super) fn split_fields(&self, s: &str) -> Res<Vec<String>> {
+    pub(super) fn split_fields(&self, s: &[u8]) -> Res<Vec<Vec<u8>>> {
         if self.cfg.csv {
             return Ok(csv_fields(s));
         }
         if self.mode == "FIELDWIDTHS" {
-            return fields_by_width(s, &self.get("FIELDWIDTHS").text());
+            return fields_by_width(s, &syntax(&self.get("FIELDWIDTHS").text()), self.cfg.bytes);
         }
         let by_field = self.mode == "FPAT";
         let spec = self.get(if by_field { "FPAT" } else { "FS" }).text();
@@ -151,8 +151,8 @@ impl Vm {
     // because only some splitting modes have a leading separator.
     fn split_text(
         &self,
-        s: &str,
-        spec: &str,
+        s: &[u8],
+        spec: &[u8],
         by_field: bool,
         literal_regex: bool,
         paragraph: bool,
@@ -161,31 +161,40 @@ impl Vm {
         if s.is_empty() {
             return Ok(out);
         }
-        let space = !by_field && !literal_regex && spec == " ";
+        let space = !by_field && !literal_regex && spec == b" ";
         if !by_field && !literal_regex && spec.is_empty() {
-            for c in s.chars() {
+            for c in units(s, self.cfg.bytes) {
                 if !out.fields.is_empty() {
-                    out.sep("");
+                    out.sep(b"");
                 }
-                out.fields.push(c.to_string());
+                out.fields.push(ByteString::from_iter([c]).0);
             }
             return Ok(out);
         }
-        if !by_field && !literal_regex && !space && spec.chars().count() == 1 {
+        if !by_field && !literal_regex && !space && units(spec, self.cfg.bytes).nth(1).is_none() {
             let mut start = 0;
-            for (i, sep) in
-                s.match_indices(|c: char| spec.starts_with(c) || (paragraph && c == '\n'))
-            {
-                out.fields.push(s[start..i].to_owned());
-                out.sep(sep);
-                start = i + sep.len();
+            let mut i = 0;
+            for c in units(s, self.cfg.bytes) {
+                let end = i + c.width();
+                let sep = &s[i..end];
+                if spec == sep || paragraph && sep == b"\n" {
+                    out.fields.push(s[start..i].to_vec());
+                    out.sep(sep);
+                    start = end;
+                }
+                i = end;
             }
             out.fields.push(s[start..].to_owned());
             return Ok(out);
         }
-        let re = self.regex(if space { "[ \t\n]+" } else { spec })?;
+        let re = self.regex(if space { b"[ \t\n]+" } else { spec })?;
         let (mut from, mut end) = (0, 0);
-        while let Some(m) = re.find_at(s, from).map_err(|e| e.to_string())? {
+        let subject = Subject::new(s, self.cfg.bytes);
+        while let Some(range) = re
+            .find_at_bytes(&subject.text, subject.start(from))
+            .map_err(|e| e.to_string())?
+        {
+            let m = subject.span(range);
             if !m.is_empty() || (by_field && (m.start != end || end == 0)) {
                 if by_field {
                     out.sep(&s[end..m.start]);
@@ -200,10 +209,10 @@ impl Vm {
             }
             from = m.end;
             if m.is_empty() {
-                let Some(c) = s[from..].chars().next() else {
+                let Some(c) = units(&s[from..], self.cfg.bytes).next() else {
                     break;
                 };
-                from += c.len_utf8();
+                from += c.width();
             }
         }
         if by_field {
@@ -245,7 +254,7 @@ impl Evaluator<'_> {
             *sep.borrow_mut() = parts
                 .separators
                 .into_iter()
-                .map(|(i, s)| (i.to_string(), Str(s)))
+                .map(|(i, s)| (i.to_string().into_bytes(), Str(s)))
                 .collect();
         }
         let n = parts.fields.len();
@@ -253,7 +262,7 @@ impl Evaluator<'_> {
             .fields
             .into_iter()
             .enumerate()
-            .map(|(i, s)| ((i + 1).to_string(), Input(s)))
+            .map(|(i, s)| ((i + 1).to_string().into_bytes(), Input(s)))
             .collect();
         Ok(Num(n as f64))
     }
@@ -261,10 +270,8 @@ impl Evaluator<'_> {
     async fn match_call(&mut self, args: &[Expr]) -> Res<Value> {
         let s = self.eval_string(&args[0]).await?;
         let pat = self.pattern(&args[1]).await?;
-        let caps = self
-            .regex(&pat)?
-            .captures(&s)
-            .map_err(|e| e.to_string())?
+        let caps = Subject::new(&s, self.cfg.bytes)
+            .captures(&self.regex(&pat)?, 0)?
             .unwrap_or_default();
         let mut start = 0.0;
         let mut length = -1.0;
@@ -279,18 +286,24 @@ impl Evaluator<'_> {
         let sep = self.get("SUBSEP").text();
         for (i, r) in caps.into_iter().enumerate() {
             if let Some(r) = r {
-                let offset = s[..r.start].chars().count() as f64 + 1.0;
+                let offset = units(&s[..r.start], self.cfg.bytes).count() as f64 + 1.0;
                 let text = &s[r];
-                let count = text.chars().count() as f64;
+                let count = units(text, self.cfg.bytes).count() as f64;
                 if i == 0 {
                     start = offset;
                     length = count;
                 }
                 if let Some(a) = &dest {
                     let mut a = a.borrow_mut();
-                    a.insert(i.to_string(), Str(text.to_owned()));
-                    a.insert(format!("{i}{sep}start"), Num(offset));
-                    a.insert(format!("{i}{sep}length"), Num(count));
+                    a.insert(i.to_string().into_bytes(), Str(text.to_owned()));
+                    a.insert(
+                        [i.to_string().as_bytes(), &sep, b"start"].concat(),
+                        Num(offset),
+                    );
+                    a.insert(
+                        [i.to_string().as_bytes(), &sep, b"length"].concat(),
+                        Num(count),
+                    );
                 }
             }
         }
@@ -308,7 +321,7 @@ impl Evaluator<'_> {
             "sub" => 1,
             "gensub" => {
                 let how = self.eval(&args[2]).await?;
-                if how.text().starts_with(['g', 'G']) {
+                if matches!(how.text().first(), Some(b'g' | b'G')) {
                     0
                 } else {
                     (how.num() as usize).max(1)
@@ -328,15 +341,16 @@ impl Evaluator<'_> {
             _ => self.whole_record()?,
         };
         let s = self.as_string(&original)?;
-        let mut out = String::new();
+        let mut out = Vec::new();
         let (mut from, mut end, mut count) = (0, 0, 0);
-        while let Some(caps) = re.captures_at(&s, from).map_err(|e| e.to_string())? {
+        let subject = Subject::new(&s, self.cfg.bytes);
+        while let Some(caps) = subject.captures(&re, from)? {
             let m = caps[0].as_ref().ok_or("missing match")?;
             // An empty match adjacent to the previous nonempty match does
             // not count. Otherwise consume one character to ensure progress.
             if !m.is_empty() || end == 0 || m.start != end {
                 count += 1;
-                out.push_str(&s[end..m.start]);
+                out.extend_from_slice(&s[end..m.start]);
                 end = m.end;
                 if nth == 0 || count == nth {
                     replace(&mut out, &s, &caps, &replacement, gensub);
@@ -344,18 +358,18 @@ impl Evaluator<'_> {
                         break;
                     }
                 } else {
-                    out.push_str(&s[m.clone()]);
+                    out.extend_from_slice(&s[m.clone()]);
                 }
             }
             from = m.end;
             if m.is_empty() {
-                let Some(c) = s[from..].chars().next() else {
+                let Some(c) = units(&s[from..], self.cfg.bytes).next() else {
                     break;
                 };
-                from += c.len_utf8();
+                from += c.width();
             }
         }
-        out.push_str(&s[end..]);
+        out.extend_from_slice(&s[end..]);
         if gensub {
             return Ok(if count == 0 || count < nth {
                 original
@@ -372,7 +386,7 @@ impl Evaluator<'_> {
         Ok(Num(count as f64))
     }
 
-    pub(super) async fn keys(&mut self, a: &Array, order: &str) -> Res<Vec<String>> {
+    pub(super) async fn keys(&mut self, a: &Array, order: &str) -> Res<Vec<Vec<u8>>> {
         stack::boxed(self.stack, async move {
             // Release the borrow before invoking a user comparator: the function
             // is free to look up other elements of the array being sorted.
@@ -382,10 +396,11 @@ impl Evaluator<'_> {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
             let icase = self.get("IGNORECASE").num() != 0.0;
-            let compare = |x: &str, y: &str| {
+            let bytes = self.cfg.bytes;
+            let compare = |x: &[u8], y: &[u8]| {
                 if icase {
-                    x.to_lowercase()
-                        .cmp(&y.to_lowercase())
+                    case(x, false, bytes)
+                        .cmp(&case(y, false, bytes))
                         .then_with(|| x.cmp(y))
                 } else {
                     x.cmp(y)
@@ -478,7 +493,7 @@ impl Evaluator<'_> {
             a.clone()
         };
         let order = if let Some(e) = args.get(2) {
-            self.eval(e).await?.text()
+            syntax(&self.eval(e).await?.text())
         } else if indices {
             "@ind_str_asc".to_owned()
         } else {
@@ -495,7 +510,7 @@ impl Evaluator<'_> {
                 } else {
                     a.borrow().get(&key).cloned().unwrap_or(Unset)
                 };
-                ((pos + 1).to_string(), val)
+                ((pos + 1).to_string().into_bytes(), val)
             })
             .collect();
         *dest.borrow_mut() = values;
@@ -542,34 +557,40 @@ impl Evaluator<'_> {
             Ok(match name {
                 "length" => Num(match x {
                     Arr(a) => a.borrow().len(),
-                    _ => self.string(&x, "CONVFMT")?.chars().count(),
+                    _ => units(&self.as_string(&x)?, self.cfg.bytes).count(),
                 } as f64),
-                "typeof" => Str(kind(&x).to_owned()),
+                "typeof" => Str(kind(&x).into()),
                 "isarray" => Value::from(matches!(x, Arr(_))),
                 "sprintf" => Str(self.format(&self.as_string(&x)?, &values[1..])?),
-                "substr" => Str(self
-                    .as_string(&x)?
-                    .chars()
+                "substr" => Str(units(&self.as_string(&x)?, self.cfg.bytes)
                     .skip((second() as usize).saturating_sub(1))
                     .take(values.get(2).map_or(usize::MAX, |v| v.num() as usize))
-                    .collect()),
-                "tolower" => Str(if self.cfg.bytes {
-                    self.as_string(&x)?.to_ascii_lowercase()
-                } else {
-                    self.as_string(&x)?.to_lowercase()
-                }),
-                "toupper" => Str(if self.cfg.bytes {
-                    self.as_string(&x)?.to_ascii_uppercase()
-                } else {
-                    self.as_string(&x)?.to_uppercase()
-                }),
+                    .collect::<ByteString>()
+                    .0),
+                "tolower" | "toupper" => Str(case(
+                    &self.as_string(&x)?,
+                    name == "toupper",
+                    self.cfg.bytes,
+                )),
                 "index" => {
                     let (mut s, mut needle) = (self.as_string(&x)?, self.as_string(&values[1])?);
                     if self.get("IGNORECASE").num() != 0.0 {
-                        s = s.to_lowercase();
-                        needle = needle.to_lowercase();
+                        s = case(&s, false, self.cfg.bytes);
+                        needle = case(&needle, false, self.cfg.bytes);
                     }
-                    Num(s.find(&needle).map_or(0, |i| s[..i].chars().count() + 1) as f64)
+                    if needle.is_empty() {
+                        Num(1.)
+                    } else {
+                        let found = s.windows(needle.len()).enumerate().find(|(i, w)| {
+                            *w == needle
+                                && (self.cfg.bytes
+                                    || s.is_boundary(*i) && s.is_boundary(*i + needle.len()))
+                        });
+                        Num(
+                            found.map_or(0, |(i, _)| units(&s[..i], self.cfg.bytes).count() + 1)
+                                as f64,
+                        )
+                    }
                 }
                 "int" => {
                     if let Big(s) = x {
@@ -585,7 +606,7 @@ impl Evaluator<'_> {
                 "log" => Num(n.ln()),
                 "atan2" => Num(n.atan2(second())),
                 "strtonum" => {
-                    let text = x.text();
+                    let text = syntax(&x.text());
                     let s = text.trim_start();
                     let sign = if s.starts_with('-') { -1.0 } else { 1.0 };
                     let digits = s.trim_start_matches(['-', '+']);
@@ -624,14 +645,15 @@ impl Evaluator<'_> {
                     Num((self.rng >> 11) as f64 / (1u64 << 53) as f64)
                 }
                 "systime" => Num(now() as f64),
-                "mktime" => {
-                    Num(mktime(&x.text(), values.len() > 1 && second() != 0.0).unwrap_or(-1) as f64)
-                }
+                "mktime" => Num(
+                    mktime(&syntax(&x.text()), values.len() > 1 && second() != 0.0).unwrap_or(-1)
+                        as f64,
+                ),
                 "strftime" => {
                     let fmt = if values.is_empty() {
                         if let Arr(a) = self.get("PROCINFO") {
                             a.borrow()
-                                .get("strftime")
+                                .get(b"strftime".as_slice())
                                 .map(Value::text)
                                 .unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".into())
                         } else {
@@ -642,9 +664,9 @@ impl Evaluator<'_> {
                     };
                     let t = Timestamp::new(values.get(1).map_or_else(now, |v| v.num() as i64), 0)
                         .map_err(|_| "time out of range")?;
-                    Str(zone(values.get(2).is_some_and(|v| v.num() != 0.0))
-                        .format(t, &fmt)
-                        .map_err(|_| "invalid time format")?)
+                    Str(raw(&zone(values.get(2).is_some_and(|v| v.num() != 0.0))
+                        .format(t, &syntax(&fmt))
+                        .map_err(|_| "invalid time format")?))
                 }
                 "compl" | "and" | "or" | "xor" | "lshift" | "rshift" => {
                     bits(name, &values, self.cfg.big)?
@@ -656,18 +678,19 @@ impl Evaluator<'_> {
     }
 }
 impl Vm {
-    pub(super) fn format(&self, fmt: &str, args: &[Value]) -> Res<String> {
+    pub(super) fn format(&self, fmt: &[u8], args: &[Value]) -> Res<Vec<u8>> {
         self.format_with(fmt, args, |v| self.as_string(v))
     }
     // Formatting CONVFMT itself must not recursively expand a %s.
     pub(super) fn format_with(
         &self,
-        fmt: &str,
+        fmt: &[u8],
         args: &[Value],
-        stringify: impl Fn(&Value) -> Res<String>,
-    ) -> Res<String> {
-        let mut out = String::new();
-        let mut input = fmt;
+        stringify: impl Fn(&Value) -> Res<Vec<u8>>,
+    ) -> Res<Vec<u8>> {
+        let mut out = Vec::new();
+        let fmt = syntax(fmt);
+        let mut input = fmt.as_str();
         let mut index = 0;
         let mut get = |pos: Option<usize>| {
             let i = pos.unwrap_or_else(|| {
@@ -679,10 +702,10 @@ impl Vm {
                 .ok_or("not enough arguments to satisfy format string")
         };
         while let Some((prefix, rest)) = input.split_once('%') {
-            out.push_str(prefix);
+            out.extend(raw(prefix));
             input = rest;
             if let Some(rest) = input.strip_prefix('%') {
-                out.push('%');
+                out.push(b'%');
                 input = rest;
                 continue;
             }
@@ -728,51 +751,63 @@ impl Vm {
             if !kind.is_some_and(|c| "diouxXfFeEgGaAcs%".contains(c)) {
                 // Unknown and incomplete directives are literal text. Leave
                 // the next character for the outer scan and consume no value.
-                out.push('%');
-                out.push_str(&rest[..rest.len() - input.len()]);
+                out.push(b'%');
+                out.extend(raw(&rest[..rest.len() - input.len()]));
                 continue;
             }
             let kind = kind.unwrap();
             input = &input[kind.len_utf8()..];
             if kind == '%' {
-                out.push('%');
+                out.push(b'%');
                 continue;
             }
             let value = get(position)?;
             match kind {
                 'f' | 'F' if matches!(value, Big(_)) => {
                     let digits = precision.unwrap_or(6);
-                    let text = fixed(&value.text(), digits, &flags)?;
+                    let text = fixed(&syntax(&value.text()), digits, &flags)?;
                     if flags.contains('-') {
-                        out.push_str(&format!("{text:<width$}"))
+                        out.extend_from_slice(format!("{text:<width$}").as_bytes())
                     } else if flags.contains('0') && width > text.len() {
                         let sign = usize::from(text.starts_with(['-', '+', ' ']));
-                        out.push_str(&text[..sign]);
-                        out.extend(std::iter::repeat_n('0', width - text.len()));
-                        out.push_str(&text[sign..]);
+                        out.extend_from_slice(&text.as_bytes()[..sign]);
+                        out.extend(std::iter::repeat_n(b'0', width - text.len()));
+                        out.extend_from_slice(&text.as_bytes()[sign..]);
                     } else {
-                        out.push_str(&format!("{text:>width$}"))
+                        out.extend_from_slice(format!("{text:>width$}").as_bytes())
                     }
                 }
                 'c' | 's' => {
-                    let text = if kind == 'c' {
-                        let c = if value.numeric() {
-                            let n = value.num() as i64 as u32;
-                            char::from_u32(if self.cfg.bytes { n & 255 } else { n })
+                    let text = if kind == 'c' && value.numeric() {
+                        let n = value.num() as i64 as u32;
+                        if self.cfg.bytes {
+                            vec![n as u8]
                         } else {
-                            value.text().chars().next()
+                            char::from_u32(n).unwrap_or('\0').to_string().into_bytes()
+                        }
+                    } else {
+                        let s = stringify(value)?;
+                        let limit = if kind == 'c' {
+                            1
+                        } else {
+                            precision.unwrap_or(usize::MAX)
                         };
-                        c.unwrap_or('\0').to_string()
-                    } else {
-                        stringify(value)?
-                            .chars()
-                            .take(precision.unwrap_or(usize::MAX))
-                            .collect()
+                        if kind == 'c' && s.is_empty() {
+                            vec![0]
+                        } else {
+                            units(&s, self.cfg.bytes)
+                                .take(limit)
+                                .collect::<ByteString>()
+                                .0
+                        }
                     };
+                    let pad = width.saturating_sub(units(&text, self.cfg.bytes).count());
+                    if !flags.contains('-') {
+                        out.extend(std::iter::repeat_n(b' ', pad));
+                    }
+                    out.extend(text);
                     if flags.contains('-') {
-                        out.push_str(&format!("{text:<width$}"))
-                    } else {
-                        out.push_str(&format!("{text:>width$}"))
+                        out.extend(std::iter::repeat_n(b' ', pad));
                     }
                 }
                 _ => {
@@ -793,16 +828,16 @@ impl Vm {
                         value.num().to_string()
                     };
                     if let Some(s) = bu_fmt::number(&spec, &num) {
-                        out.push_str(&s)
+                        out.extend_from_slice(s.as_bytes())
                     } else if matches!(kind, 'd' | 'i' | 'u') {
-                        out.push_str(&num)
+                        out.extend_from_slice(num.as_bytes())
                     } else {
                         return Err(format!("invalid format specifier {spec}").into());
                     }
                 }
             }
         }
-        out.push_str(input);
+        out.extend(raw(input));
         Ok(out)
     }
 }
@@ -869,17 +904,17 @@ fn radix_number(s: &str, base: u32) -> f64 {
         .fold(0.0, |n, d| n * f64::from(base) + f64::from(d))
 }
 
-fn replace(out: &mut String, s: &str, caps: &bu_regex::Captures, repl: &str, gensub: bool) {
-    let mut chars = repl.chars().peekable();
+fn replace(out: &mut Vec<u8>, s: &[u8], caps: &bu_regex::Captures, repl: &[u8], gensub: bool) {
+    let mut chars = repl.iter().copied().peekable();
     while let Some(c) = chars.next() {
         let group = match c {
-            '&' => 0,
-            '\\' => match chars.peek().copied() {
+            b'&' => 0,
+            b'\\' => match chars.peek().copied() {
                 Some(d) if gensub && d.is_ascii_digit() => {
                     chars.next();
-                    (d as u8 - b'0') as usize
+                    (d - b'0') as usize
                 }
-                Some(d) if gensub || d == '&' || d == '\\' => {
+                Some(d) if gensub || d == b'&' || d == b'\\' => {
                     chars.next();
                     out.push(d);
                     continue;
@@ -895,7 +930,7 @@ fn replace(out: &mut String, s: &str, caps: &bu_regex::Captures, repl: &str, gen
             }
         };
         if let Some(Some(span)) = caps.get(group) {
-            out.push_str(&s[span.clone()]);
+            out.extend_from_slice(&s[span.clone()]);
         }
     }
 }
