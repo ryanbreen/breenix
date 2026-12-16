@@ -77,3 +77,12 @@ fn caseless_matches_use_simple_fold_equivalence() {
         );
     }
 }
+
+#[test]
+fn punctuation_includes_connectors_and_only_latin1_symbols() {
+    let re = Regex::new("[[:punct:]]+").unwrap();
+    let prefix = "€→😀\u{301}";
+    let text = format!("{prefix}+£‿。");
+    assert_eq!(re.find(&text), Ok(Some(prefix.len()..text.len())));
+    assert_eq!(Regex::new(r"\w+").unwrap().find("!‿"), Ok(Some(1..4)));
+}

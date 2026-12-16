@@ -32,6 +32,8 @@ enum Category {
     N,
     Digit,
     Mark,
+    Connector,
+    Punct,
 }
 #[derive(Clone, Copy, Default)]
 struct Flags {

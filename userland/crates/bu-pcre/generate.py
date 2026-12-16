@@ -26,14 +26,19 @@ for line in data.read_text().splitlines():
         for mapping in fields[12:14]:
             if mapping:
                 link(int(code, 16), int(mapping, 16))
-    if category[0] not in "LN" and category not in {"Mn", "Pc"}:
-        continue
     end = int(code, 16)
+    if category == "Pc":
+        kind = "Connector"
+    elif category.startswith("P") or (end < 256 and category.startswith("S")):
+        kind = "Punct"
+    elif category[0] in "LN" or category == "Mn":
+        kind = {"Nd": "Digit", "Mn": "Mark"}.get(category, category[0])
+    else:
+        continue
     if not name.endswith(", Last>"):
         start = end
     if name.endswith(", First>"):
         continue
-    kind = {"Nd": "Digit", "Mn": "Mark", "Pc": "Mark"}.get(category, category[0])
     if runs and runs[-1][1] + 1 == start and runs[-1][2] == kind:
         runs[-1] = (runs[-1][0], end, kind)
     else:

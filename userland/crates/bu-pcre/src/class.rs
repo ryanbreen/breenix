@@ -11,7 +11,10 @@ fn category(c: char) -> Option<Category> {
         .map(|r| r.2)
 }
 pub fn word(c: char) -> bool {
-    category(c).is_some()
+    matches!(
+        category(c),
+        Some(Category::L | Category::N | Category::Digit | Category::Mark | Category::Connector)
+    )
 }
 pub fn vertical(c: char) -> bool {
     matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
@@ -93,9 +96,7 @@ pub fn posix(name: &str, c: char, fold: bool) -> Option<bool> {
         "upper" => c.is_uppercase() || fold && c.is_lowercase(),
         "space" => c.is_whitespace(),
         "word" => word(c),
-        "punct" => {
-            c.is_ascii_punctuation() || !alnum && !word(c) && !c.is_whitespace() && !c.is_control()
-        }
+        "punct" => matches!(category(c), Some(Category::Punct | Category::Connector)),
         "xdigit" => c.is_ascii_hexdigit(),
         _ => return None,
     })
