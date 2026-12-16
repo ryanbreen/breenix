@@ -1,7 +1,8 @@
 //! GNU-style file name quoting. Callers supply QUOTING_STYLE and tty state.
 //! Display policies such as ls -q apply separately to the result.
+use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
-use std::fmt::Write;
+use std::{ffi::OsStr, io::Write, os::unix::ffi::OsStrExt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Style {
@@ -38,97 +39,114 @@ impl Style {
         }
     }
     pub fn quote(self, text: &str) -> String {
-        match self {
-            Self::Literal => text.to_owned(),
-            Self::Shell | Self::ShellAlways | Self::ShellEscape => shell(text, self),
-            _ => {
-                let (open, close) = match self {
-                    Self::C => ("\"", "\""),
-                    Self::Locale => ("‘", "’"),
-                    _ => ("", ""),
-                };
-                let mut out = String::from(open);
-                for c in text.chars() {
-                    if !Class::Print.matches(c) {
-                        escape(&mut out, c);
-                    } else {
-                        if c == '\\' || close.starts_with(c) || (self == Self::Escape && c == ' ') {
-                            out.push('\\');
-                        }
-                        out.push(c);
-                    }
+        String::from_utf8(self.quote_bytes(text.as_bytes())).expect("quoting preserves UTF-8")
+    }
+
+    pub fn quote_bytes(self, text: &[u8]) -> Vec<u8> {
+        let (open, close) = match self {
+            Self::Literal => return text.to_vec(),
+            Self::Shell | Self::ShellAlways | Self::ShellEscape => return shell(text, self, false),
+            Self::C => ("\"", "\""),
+            Self::Locale => ("‘", "’"),
+            Self::Escape => ("", ""),
+        };
+        let mut out = open.as_bytes().to_vec();
+        for (i, unit) in text.unit_indices() {
+            let bytes = &text[i..i + unit.width()];
+            if nonprinting(unit) {
+                escape(&mut out, bytes);
+            } else {
+                if bytes == b"\\"
+                    || bytes == close.as_bytes()
+                    || (self == Self::Escape && bytes == b" ")
+                {
+                    out.push(b'\\');
                 }
-                out.push_str(close);
-                out
+                out.extend_from_slice(bytes);
             }
         }
+        out.extend_from_slice(close.as_bytes());
+        out
     }
 }
 
-fn escape(out: &mut String, c: char) {
-    let code = match c {
-        '\x07' => 'a',
-        '\x08' => 'b',
-        '\t' => 't',
-        '\n' => 'n',
-        '\x0b' => 'v',
-        '\x0c' => 'f',
-        '\r' => 'r',
+/// File diagnostics quote even simple names, escaping nonprinting spans.
+pub fn diagnostic(name: impl AsRef<OsStr>) -> String {
+    String::from_utf8(shell(name.as_ref().as_bytes(), Style::ShellEscape, true))
+        .expect("shell-escape encodes every malformed byte")
+}
+
+fn nonprinting(unit: Unit) -> bool {
+    !unit.scalar().is_some_and(|c| Class::Print.matches(c))
+}
+
+fn escape(out: &mut Vec<u8>, bytes: &[u8]) {
+    let code = match bytes {
+        b"\x07" => b'a',
+        b"\x08" => b'b',
+        b"\t" => b't',
+        b"\n" => b'n',
+        b"\x0b" => b'v',
+        b"\x0c" => b'f',
+        b"\r" => b'r',
         _ => {
-            for b in c.encode_utf8(&mut [0; 4]).bytes() {
+            for b in bytes {
                 write!(out, "\\{b:03o}").unwrap();
             }
             return;
         }
     };
-    out.push('\\');
-    out.push(code);
+    out.extend_from_slice(&[b'\\', code]);
 }
 
-fn shell(text: &str, style: Style) -> String {
-    let special = |c: char| !Class::Print.matches(c);
-    let controls = text.contains(special);
-    let needs_quotes = text.is_empty()
-        || controls
-        || text.starts_with(['~', '#'])
-        || matches!(text, "{" | "}")
-        || text.contains([
-            ' ', '!', '"', '$', '&', '\'', '(', ')', '*', ';', '<', '=', '>', '?', '[', '\\', '^',
-            '\x60', '|',
-        ]);
-    if !needs_quotes && style != Style::ShellAlways {
-        return text.to_owned();
+fn shell(text: &[u8], style: Style, force: bool) -> Vec<u8> {
+    let ansi = style == Style::ShellEscape && text.units().any(nonprinting);
+    let needs_quotes = force
+        || ansi
+        || style == Style::ShellAlways
+        || text.is_empty()
+        || matches!(text.first(), Some(b'~' | b'#'))
+        || matches!(text, b"{" | b"}")
+        || text
+            .iter()
+            .any(|b| b" \t\n!\"$&'()*;<=>?[\\^\x60|".contains(b));
+    if !needs_quotes {
+        return text.to_vec();
     }
-    let ansi = style == Style::ShellEscape && controls;
-    let punctuation = |c: char| "!\"#$&()*;<=>?[\\^`{|}~".contains(c);
-    if !ansi && text.contains('\'') && !text.contains(punctuation) {
-        return format!("\"{text}\"");
+    if !ansi
+        && text.contains(&b'\'')
+        && !text
+            .iter()
+            .any(|b| b"!\"#$&()*;<=>?[\\^\x60{|}~".contains(b))
+    {
+        return [b"\"".as_slice(), text, b"\""].concat();
     }
-    // Alternate single-quoted text and ANSI-C strings. Adjacent control
-    // characters share a single dollar-quoted span.
-    let mut out = String::new();
+    // Alternate single-quoted text and ANSI-C strings. Adjacent nonprinting
+    // units share one dollar-quoted span, even across malformed sequences.
+    let mut out = Vec::new();
     let mut mode = None;
-    for c in text.chars() {
-        let encoded = ansi && special(c);
+    for (i, unit) in text.unit_indices() {
+        let bytes = &text[i..i + unit.width()];
+        let encoded = ansi && nonprinting(unit);
         if mode != Some(encoded) {
             if mode.is_some() {
-                out.push('\'');
+                out.push(b'\'');
             }
-            out.push_str(if encoded { "$'" } else { "'" });
+            out.extend_from_slice(if encoded { b"$'" } else { b"'" });
             mode = Some(encoded);
         }
         if encoded {
-            escape(&mut out, c);
-        } else if c == '\'' {
-            out.push_str("'\\''");
+            escape(&mut out, bytes);
+        } else if bytes == b"'" {
+            out.extend_from_slice(b"'\\''");
         } else {
-            out.push(c);
+            out.extend_from_slice(bytes);
         }
     }
     if mode.is_none() {
-        out.push('\'');
+        out.push(b'\'');
     }
-    out.push('\'');
+    out.push(b'\'');
     out
 }
 
@@ -143,5 +161,22 @@ fn apostrophe_with_shell_punctuation_uses_single_quotes() {
         ] {
             assert_eq!(style.quote(name), expected, "{style:?} {name}");
         }
+    }
+}
+
+// bcapture, GNU ls -1dU --quoting-style=STYLE, C.UTF-8, coreutils 9.1.
+#[test]
+fn adjacent_invalid_bytes() {
+    use Style::*;
+    for (style, expected) in [
+        (Literal, &b"a\xff\xfeb"[..]),
+        (Shell, b"a\xff\xfeb"),
+        (ShellAlways, b"'a\xff\xfeb'"),
+        (ShellEscape, br"'a'$'\377\376''b'"),
+        (Escape, br"a\377\376b"),
+        (C, br#""a\377\376b""#),
+        (Locale, "‘a\\377\\376b’".as_bytes()),
+    ] {
+        assert_eq!(style.quote_bytes(b"a\xff\xfeb"), expected, "{style:?}");
     }
 }

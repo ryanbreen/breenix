@@ -1,5 +1,7 @@
 use std::{
-    env, fs, io,
+    env,
+    ffi::{OsStr, OsString},
+    fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
@@ -8,25 +10,28 @@ use std::{
 pub enum Backup {
     #[default]
     None,
-    Simple(String),
-    Existing(String),
+    Simple(OsString),
+    Existing(OsString),
     Numbered,
 }
 
 impl Backup {
     /// Call only when backups were requested. Explicit arguments win over the environment.
-    pub fn from_env(method: Option<&str>, suffix: Option<&str>) -> io::Result<Self> {
-        let control = env::var("VERSION_CONTROL").ok();
+    pub fn from_env(method: Option<&OsStr>, suffix: Option<&OsStr>) -> io::Result<Self> {
+        let control = env::var_os("VERSION_CONTROL");
         let suffix = suffix
-            .map(str::to_owned)
-            .or_else(|| env::var("SIMPLE_BACKUP_SUFFIX").ok())
-            .filter(|s| !s.is_empty() && !s.contains('/'))
+            .map(OsStr::to_owned)
+            .or_else(|| env::var_os("SIMPLE_BACKUP_SUFFIX"))
+            .filter(|s| !s.is_empty() && !s.as_bytes().contains(&b'/'))
             .unwrap_or_else(|| "~".into());
-        Ok(match method.or(control.as_deref()).unwrap_or("existing") {
-            "off" | "none" => Self::None,
-            "t" | "numbered" => Self::Numbered,
-            "nil" | "existing" | "" => Self::Existing(suffix),
-            "never" | "simple" => Self::Simple(suffix),
+        let method = method
+            .or(control.as_deref())
+            .unwrap_or(OsStr::new("existing"));
+        Ok(match method.as_bytes() {
+            b"off" | b"none" => Self::None,
+            b"t" | b"numbered" => Self::Numbered,
+            b"nil" | b"existing" | b"" => Self::Existing(suffix),
+            b"never" | b"simple" => Self::Simple(suffix),
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -72,15 +77,27 @@ impl Backup {
                     _ => format!(
                         ".~{}~",
                         highest.checked_add(1).ok_or(io::ErrorKind::InvalidData)?
-                    ),
+                    )
+                    .into(),
                 }
             }
         };
-        if suffix.is_empty() || suffix.contains('/') {
+        if suffix.is_empty() || suffix.as_bytes().contains(&b'/') {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut backup = name.to_owned();
         backup.push(suffix);
         Ok(Some(path.with_file_name(backup)))
     }
+}
+
+#[test]
+fn native_backup_suffix() {
+    let suffix = std::ffi::OsStr::from_bytes(b".\xff");
+    let policy = Backup::from_env(Some("simple".as_ref()), Some(suffix)).unwrap();
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"x\xfe"));
+    assert_eq!(
+        policy.name(path).unwrap().unwrap().as_os_str().as_bytes(),
+        b"x\xfe.\xff"
+    );
 }

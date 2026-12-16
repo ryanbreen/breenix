@@ -8,53 +8,8 @@ pub(super) fn width(s: &str) -> usize {
 }
 
 pub(super) fn quoted_name(style: bu_quote::Style, name: &std::ffi::OsStr) -> Vec<u8> {
-    use bu_quote::Style::*;
     use std::os::unix::ffi::OsStrExt;
-    if let Some(text) = name.to_str() {
-        return style.quote(text).into_bytes();
-    }
-    if style == Literal {
-        return name.as_bytes().to_vec();
-    }
-    // Quote valid spans with the usual rules. Keep a single pair of outer
-    // delimiters for C and locale quoting, escaping undecodable bytes in octal.
-    let (open, close) = match style {
-        C => ("\"", "\""),
-        Locale => ("‘", "’"),
-        Shell | ShellAlways => ("'", "'"),
-        _ => ("", ""),
-    };
-    let mut out = open.as_bytes().to_vec();
-    for chunk in name.as_bytes().utf8_chunks() {
-        let text = chunk.valid();
-        if !text.is_empty() {
-            match style {
-                Shell | ShellAlways => {
-                    out.extend_from_slice(text.replace('\'', "'\\''").as_bytes())
-                }
-                ShellEscape => out.extend_from_slice(ShellAlways.quote(text).as_bytes()),
-                _ => {
-                    let part = style.quote(text);
-                    out.extend_from_slice(&part.as_bytes()[open.len()..part.len() - close.len()]);
-                }
-            }
-        }
-        if matches!(style, Shell | ShellAlways) {
-            out.extend_from_slice(chunk.invalid());
-        } else if !chunk.invalid().is_empty() {
-            if style == ShellEscape {
-                out.extend_from_slice(b"$'");
-            }
-            for b in chunk.invalid() {
-                write!(out, "\\{b:03o}").unwrap();
-            }
-            if style == ShellEscape {
-                out.push(b'\'');
-            }
-        }
-    }
-    out.extend_from_slice(close.as_bytes());
-    out
+    style.quote_bytes(name.as_bytes())
 }
 
 #[test]
@@ -197,7 +152,9 @@ impl Listing<'_> {
                 if o.numeric {
                     m.uid().to_string()
                 } else {
-                    bu_sys::owner_name(m.uid()).unwrap_or_else(|| m.uid().to_string())
+                    bu_sys::owner_name(m.uid())
+                        .map(crate::legacy_text)
+                        .unwrap_or_else(|| m.uid().to_string())
                 }
             };
             if o.owner {
@@ -207,7 +164,9 @@ impl Listing<'_> {
                 let group = if o.numeric {
                     m.gid().to_string()
                 } else {
-                    bu_sys::group_name(m.gid()).unwrap_or_else(|| m.gid().to_string())
+                    bu_sys::group_name(m.gid())
+                        .map(crate::legacy_text)
+                        .unwrap_or_else(|| m.gid().to_string())
                 };
                 fields.push((group, true))
             }

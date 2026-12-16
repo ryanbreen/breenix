@@ -8,12 +8,21 @@ use std::process::Command;
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os();
     let program = args.next().unwrap();
-    match args.next().unwrap().to_str().unwrap() {
+    match args
+        .next()
+        .as_deref()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+    {
         "exec" => {
             symlink(program, "alias")?;
             Err(Command::new("./alias").arg("child").exec())
         }
-        "child" => writeln!(io::stdout(), "{}", program.to_string_lossy()),
+        "child" => {
+            let mut out = io::stdout().lock();
+            out.write_all(program.as_encoded_bytes())?;
+            writeln!(out)
+        }
         "tty" => {
             let input = io::stdin();
             assert!(!bu_sys::isatty(input.as_fd()));

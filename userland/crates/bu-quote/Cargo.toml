@@ -8,4 +8,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bu-bytes = { path = "../bu-bytes" }
 bu-locale = { path = "../bu-locale" }

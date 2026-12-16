@@ -34,15 +34,18 @@ pub struct Parsed<'a> {
     pub operands: Vec<&'a OsStr>,
 }
 
-fn long(table: &[Spec], word: &str) -> Result<usize, String> {
-    let prefix = word.split_once('=').map_or(word, |(name, _)| name);
-    if let Some(index) = table.iter().position(|s| s.name == prefix) {
+fn long(table: &[Spec], word: &[u8]) -> Result<usize, String> {
+    let prefix = word.split(|&b| b == b'=').next().unwrap();
+    let word = word.diagnostic();
+    if let Some(index) = table
+        .iter()
+        .position(|s| s.name.is_ascii() && s.name.as_bytes() == prefix)
+    {
         return Ok(index);
     }
-    let mut matches = table
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| !prefix.is_empty() && s.name.starts_with(prefix));
+    let mut matches = table.iter().enumerate().filter(|(_, s)| {
+        !prefix.is_empty() && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
+    });
     let Some((index, first)) = matches.next() else {
         return Err(format!("unrecognized option '--{word}'"));
     };
@@ -84,7 +87,7 @@ pub fn parse<'a>(
             continue;
         }
         if let Some(body) = word.as_bytes().strip_prefix(b"--") {
-            let spec = &table[long(table, &body.diagnostic().to_string())?];
+            let spec = &table[long(table, body)?];
             let name = spec.name;
             let attached = body.splitn(2, |&b| b == b'=').nth(1).map(OsStr::from_bytes);
             let value = match (spec.arg, attached) {
@@ -108,7 +111,7 @@ pub fn parse<'a>(
                 cluster = &cluster[unit.width()..];
                 let spec = table
                     .iter()
-                    .find(|s| s.short == Some(ch))
+                    .find(|s| ch.is_ascii() && s.short == Some(ch))
                     .ok_or_else(|| format!("invalid option -- '{ch}'"))?;
                 let value = match spec.arg {
                     Arg::Flag => None,
@@ -149,4 +152,26 @@ pub fn information(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option
         "--version" => Some(Info::Version),
         _ => None,
     }
+}
+
+#[test]
+fn option_names_are_not_diagnostic_renderings() {
+    let table = [
+        Spec::new(r"bad\377", None, Arg::Flag),
+        Spec::new("path", Some('p'), Arg::Required),
+    ];
+    let os = OsStr::from_bytes;
+    let args = [
+        os(b"--path=a\xff").to_owned(),
+        os(b"-p\xfe").to_owned(),
+        os(b"b\xff").to_owned(),
+    ];
+    let parsed = parse(&table, &args, false).unwrap();
+    assert_eq!(parsed.options[0].value, Some(os(b"a\xff")));
+    assert_eq!(parsed.options[1].value, Some(os(b"\xfe")));
+    assert_eq!(parsed.operands, [os(b"b\xff")]);
+    assert_eq!(
+        parse(&table, &[os(b"--bad\xff").to_owned()], false).unwrap_err(),
+        r"unrecognized option '--bad\377'"
+    );
 }

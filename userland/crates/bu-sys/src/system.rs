@@ -13,7 +13,7 @@ pub fn real_gid() -> u32 {
     unsafe { getgid() }
 }
 
-pub fn system_fields() -> io::Result<[String; 6]> {
+pub fn system_fields() -> io::Result<[std::ffi::OsString; 6]> {
     let mut fields = [[0; 65]; 6];
     // SAFETY: Breenix utsname consists of six consecutive 65-byte fields.
     if unsafe { uname(&mut fields) } != 0 {
@@ -21,7 +21,7 @@ pub fn system_fields() -> io::Result<[String; 6]> {
     }
     Ok(fields.map(|bytes| {
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[..end]).into_owned()
+        std::os::unix::ffi::OsStringExt::from_vec(bytes[..end].to_vec())
     }))
 }
 

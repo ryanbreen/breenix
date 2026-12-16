@@ -24,8 +24,8 @@ extern "C" {
     fn regfree(re: *mut BasicPattern);
 }
 impl BasicPattern {
-    pub fn compile(s: &str) -> io::Result<Self> {
-        let pattern = CString::new(s)?;
+    pub fn compile(s: impl AsRef<[u8]>) -> io::Result<Self> {
+        let pattern = CString::new(s.as_ref())?;
         let mut re = MaybeUninit::uninit();
         // SAFETY: the pattern is terminated and success initializes the C object.
         unsafe {

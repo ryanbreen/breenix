@@ -1,7 +1,6 @@
 use bu_copy::{Backup, Engine, Follow, Operation, Options, Overwrite, Preserve, Sparse};
 use bu_diag::{file_error, Diagnostics};
 use bu_opt::{Arg, Spec};
-use bu_quote::Style;
 use std::{
     fs,
     io::{self, Write},
@@ -63,7 +62,7 @@ const INSTALL: [Spec; 9] = [
     Spec::new("preserve-timestamps", Some('p'), Arg::Flag),
 ];
 fn quote(p: &Path) -> String {
-    Style::ShellAlways.quote(&p.to_string_lossy())
+    bu_quote::diagnostic(p)
 }
 fn report(src: &Path, dst: &Path, backup: Option<&Path>) {
     let suffix = backup
@@ -313,11 +312,11 @@ pub fn run(name: &str) -> ExitCode {
             }
             "backup" | "b" => {
                 backup = true;
-                control = val
+                control = o.value
             }
             "suffix" => {
                 backup = true;
-                suffix = val
+                suffix = o.value
             }
             "remove-destination" => opts.remove_destination = true,
             "one-file-system" => opts.one_file_system = true,

@@ -1,3 +1,10 @@
+// Stage 2 removes this boundary when the command's formatter accepts bytes.
+fn legacy_text(value: std::ffi::OsString) -> String {
+    value
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
+}
+
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
@@ -74,7 +81,7 @@ pub fn run(name: &str) -> ExitCode {
         );
     }
     let fields = match bu_sys::system_fields() {
-        Ok(fields) => fields,
+        Ok(fields) => fields.map(legacy_text),
         Err(e) => return diag.error(e, 1),
     };
     let mut selected: Vec<_> = parsed.options.iter().map(|o| o.name).collect();

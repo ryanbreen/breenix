@@ -1,15 +1,26 @@
 use bu_bytes::{ByteSlice, Unit};
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 /// Match one shell pattern. The caller selects the basename or whole path
 /// and decides whether to include dotfiles. Only the last star needs a
 /// backtracking point, since it can absorb any earlier star's expansion.
-pub fn matches(pattern: &str, name: &str) -> bool {
+pub fn matches(pattern: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> bool {
     matches_with_case(pattern, name, false)
 }
 
+/// Match the full operand or any suffix starting after a slash.
+pub fn matches_path_suffix(pattern: &OsStr, path: &std::path::Path) -> bool {
+    let text = path.as_os_str().as_bytes();
+    matches(pattern, path)
+        || text
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'/' && matches_bytes(pattern.as_bytes(), &text[i + 1..], false))
+}
+
 /// Fold literal comparisons only. Character classes inspect the original name.
-pub fn matches_with_case(pattern: &str, name: &str, fold: bool) -> bool {
-    matches_bytes(pattern.as_bytes(), name.as_bytes(), fold)
+pub fn matches_with_case(pattern: impl AsRef<OsStr>, name: impl AsRef<OsStr>, fold: bool) -> bool {
+    matches_bytes(pattern.as_ref().as_bytes(), name.as_ref().as_bytes(), fold)
 }
 
 pub fn matches_bytes(pattern: &[u8], name: &[u8], fold: bool) -> bool {

@@ -85,11 +85,11 @@ fn main() -> ExitCode {
             "logical" => logical = true,
             "backup" | "short-backup" => {
                 backup = true;
-                method = o.value.and_then(|v| v.to_str())
+                method = o.value
             }
             "suffix" => {
                 backup = true;
-                suffix = o.value.and_then(|v| v.to_str())
+                suffix = o.value
             }
             "directory" | "" => directory = true,
             _ => {}
@@ -202,7 +202,7 @@ fn main() -> ExitCode {
             let temp = parent.join(format!(".ln-{}", std::process::id()));
             create(&temp)?;
             let change = (|| -> io::Result<()> {
-                if let Some(path) = backup_path(&backups, &dst)? {
+                if let Some(path) = backups.name(&dst)? {
                     if same_entry(&path, src) {
                         return Err(io::Error::from_raw_os_error(17));
                     }
@@ -254,13 +254,9 @@ fn main() -> ExitCode {
     status
 }
 use bu_copy::Backup;
-use std::{
-    fs, io,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
 fn q(p: &Path) -> String {
-    bu_quote::Style::ShellAlways.quote(&p.to_string_lossy())
+    bu_quote::diagnostic(p)
 }
 fn parent_dir(path: &Path) -> &Path {
     path.parent()
@@ -274,35 +270,4 @@ fn same_entry(a: &Path, b: &Path) -> bool {
     a.file_name().is_some()
         && a.file_name() == b.file_name()
         && matches!((parent(a), parent(b)), (Ok(a), Ok(b)) if a == b)
-}
-fn backup_path(policy: &Backup, path: &Path) -> io::Result<Option<PathBuf>> {
-    if matches!(policy, Backup::None) {
-        return Ok(None);
-    }
-    let file = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut name = file.to_owned();
-    let mut last = 0u64;
-    if !matches!(policy, Backup::Simple(_)) {
-        for entry in fs::read_dir(parent_dir(path))? {
-            if let Some(n) = entry?
-                .file_name()
-                .to_string_lossy()
-                .strip_prefix(file.to_string_lossy().as_ref())
-                .and_then(|s| s.strip_prefix(".~"))
-                .and_then(|s| s.strip_suffix('~'))
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                last = last.max(n)
-            }
-        }
-    }
-    match policy {
-        Backup::Simple(s) => name.push(s),
-        Backup::Existing(s) if last == 0 => name.push(s),
-        _ => name.push(format!(
-            ".~{}~",
-            last.checked_add(1).ok_or(io::ErrorKind::InvalidData)?
-        )),
-    }
-    Ok(Some(path.with_file_name(name)))
 }

@@ -358,7 +358,7 @@ BC_STRING_MAX   = 2147483647"
         Ok(Flow::Next)
     }
     fn file(&mut self, path: &str) -> Result<bool> {
-        let mut f = bu_io::input(path.as_ref()).map_err(|e| format!("cannot open {path}: {e}"))?;
+        let mut f = bu_io::input(path).map_err(|e| format!("cannot open {path}: {e}"))?;
         let label = if path == "-" { "(standard_in)" } else { path };
         let mut lexer = parser::Lexer::default();
         let mut line = Vec::new();

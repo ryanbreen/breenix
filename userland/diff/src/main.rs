@@ -67,7 +67,7 @@ struct Job<'a> {
 }
 fn input(name: &Path) -> Result<Vec<u8>> {
     let mut data = vec![];
-    bu_io::input(name.as_ref())
+    bu_io::input(name)
         .and_then(|mut f| f.read_to_end(&mut data))
         .map_err(|e| format!("{}: {}", name.display(), bu_diag::file_error(&e)))?;
     Ok(data)
@@ -496,10 +496,7 @@ impl Job<'_> {
             };
             for item in list {
                 let name = item.map_err(|e| e.to_string())?.file_name();
-                if self
-                    .exclude
-                    .iter()
-                    .any(|p| bu_walk::matches(p, &name.to_string_lossy()))
+                if self.exclude.iter().any(|p| bu_walk::matches(p, &name))
                     || root
                         && self
                             .raw("starting-file")

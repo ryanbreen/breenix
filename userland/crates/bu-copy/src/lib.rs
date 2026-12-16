@@ -235,7 +235,11 @@ impl Engine {
                         })
                         .create(to)?;
                     if self.options.report.is_some() {
-                        println!("{} -> {}", from.display(), to.display());
+                        let mut out = io::stdout().lock();
+                        out.write_all(from.as_os_str().as_encoded_bytes())?;
+                        out.write_all(b" -> ")?;
+                        out.write_all(to.as_os_str().as_encoded_bytes())?;
+                        out.write_all(b"\n")?;
                     }
                     Some(fs::metadata(to)?.mode() & bits)
                 };
@@ -309,7 +313,7 @@ impl Engine {
         {
             return Err(invalid(&format!(
                 "{}: can make relative symbolic links only in current directory",
-                dst.display()
+                bu_quote::diagnostic(dst)
             )));
         }
         let mut first = if opts.preserve.links {
@@ -328,7 +332,7 @@ impl Engine {
                 return Ok(Outcome::Skipped);
             }
             let refuse = || {
-                let quote = |p: &Path| bu_quote::Style::ShellAlways.quote(&p.to_string_lossy());
+                let quote = |p: &Path| bu_quote::diagnostic(p);
                 io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!(

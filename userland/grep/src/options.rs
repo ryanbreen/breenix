@@ -169,17 +169,10 @@ impl<T: Into<String>> From<T> for ParseError {
 impl Options {
     pub fn accepts(&self, path: &Path, dir: bool, operand: bool) -> bool {
         let matches = |glob: &str| {
-            let text = path.to_string_lossy();
             if operand {
-                bu_walk::matches(glob, &text)
-                    || text
-                        .match_indices('/')
-                        .any(|(i, _)| bu_walk::matches(glob, &text[i + 1..]))
+                bu_walk::matches_path_suffix(glob.as_ref(), path)
             } else {
-                bu_walk::matches(
-                    glob,
-                    &path.file_name().unwrap_or_default().to_string_lossy(),
-                )
+                bu_walk::matches(glob, path.file_name().unwrap_or_default())
             }
         };
         if dir {

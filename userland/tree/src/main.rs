@@ -61,8 +61,8 @@ impl Tree {
     fn entries(&self, children: Vec<PathBuf>, depth: usize) -> Vec<Entry> {
         let mut entries = Vec::new();
         for child in children {
-            let name = child.file_name().unwrap_or_default().to_string_lossy();
-            if !self.all && name.starts_with('.') {
+            let name = child.file_name().unwrap_or_default();
+            if !self.all && name.as_encoded_bytes().starts_with(b".") {
                 continue;
             }
             // A name may disappear between read_dir and lstat.
@@ -77,8 +77,8 @@ impl Tree {
                 .ignore
                 .iter()
                 .any(|pattern| match pattern.strip_suffix('/') {
-                    Some(p) => directory && bu_walk::matches(p, &name),
-                    None => bu_walk::matches(pattern, &name),
+                    Some(p) => directory && bu_walk::matches(p, name),
+                    None => bu_walk::matches(pattern, name),
                 })
             {
                 continue;

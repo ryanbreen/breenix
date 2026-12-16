@@ -1,5 +1,6 @@
 //! A small ls-shaped probe for the parser. All fixture operands are directories.
 use bu_opt::{getopt_long, Arg::*, Spec};
+use std::io::Write;
 use std::process::ExitCode;
 const OPTIONS: &[Spec] = &[
     Spec::new("all", Some('a'), Flag),
@@ -20,6 +21,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let mut out = std::io::stdout().lock();
     let mut directory = false;
     let mut slash = false;
     for opt in &parsed.options {
@@ -27,7 +29,11 @@ fn main() -> ExitCode {
             "directory" => directory = true,
             "indicator" => slash = true,
             "classify" => slash |= opt.value != Some("never".as_ref()),
-            "optional" => println!("{}", opt.value.unwrap_or("none".as_ref()).to_string_lossy()),
+            "optional" => {
+                out.write_all(opt.value.unwrap_or("none".as_ref()).as_encoded_bytes())
+                    .unwrap();
+                writeln!(out).unwrap();
+            }
             _ => (),
         }
     }
@@ -41,7 +47,8 @@ fn main() -> ExitCode {
         if directory {
             assert!(std::path::Path::new(arg).is_dir())
         }
-        println!("{}{}", arg.to_string_lossy(), if slash { "/" } else { "" });
+        out.write_all(arg.as_encoded_bytes()).unwrap();
+        writeln!(out, "{}", if slash { "/" } else { "" }).unwrap();
     }
     ExitCode::SUCCESS
 }

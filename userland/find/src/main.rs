@@ -3,6 +3,13 @@
 mod action;
 mod output;
 mod parse;
+// Stage 2 removes this boundary when the command's formatter accepts bytes.
+fn legacy_text(value: std::ffi::OsString) -> String {
+    value
+        .into_string()
+        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
+}
+
 use action::Exec;
 use bu_bytes::ByteSlice;
 use bu_diag::Diagnostics;
@@ -169,7 +176,7 @@ impl Entry<'_> {
                     .filter(|m| path.starts_with(&m.target))
                     .max_by_key(|m| m.target.len())
             })
-            .map(|m| m.kind)
+            .map(|m| legacy_text(m.kind))
             .unwrap_or_default()
     }
 }

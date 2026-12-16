@@ -131,11 +131,14 @@ impl Write for Stdout {
 }
 
 /// Finish a command, reporting an I/O error on stderr if possible.
-pub fn finish(name: &str, result: io::Result<()>) -> ExitCode {
+pub fn finish(name: impl AsRef<std::ffi::OsStr>, result: io::Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "{name}: {error}");
+            let mut out = io::stderr().lock();
+            let _ = out
+                .write_all(name.as_ref().as_encoded_bytes())
+                .and_then(|()| writeln!(out, ": {error}"));
             ExitCode::FAILURE
         }
     }

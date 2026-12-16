@@ -31,7 +31,7 @@ impl FileSystem for Tree {
     }
 }
 fn main() {
-    let arg = std::env::args().nth(1).unwrap();
+    let arg = std::env::args_os().nth(1).unwrap();
     if arg == "guards" {
         assert!(bu_walk::matches(r"*.[a-z]?\*", "file.rs*"));
         assert!(!bu_walk::matches("[!a-z]*", "file"));
@@ -71,13 +71,13 @@ fn main() {
         println!("ok");
         return;
     }
-    let follow = match arg.as_str() {
+    let follow = match arg.to_str().unwrap_or_default() {
         "-1RH" => Follow::Arguments,
         "-1RL" => Follow::Logical,
         "-1RF" => Follow::Physical,
         _ => unreachable!(),
     };
-    let root = std::env::args().nth(2).unwrap();
+    let root = std::env::args_os().nth(2).unwrap();
     walk(
         &Disk,
         Path::new(&root),
@@ -86,22 +86,31 @@ fn main() {
             ..Options::default()
         },
         |path, event| {
-            let name = path.file_name().unwrap().to_str().unwrap();
+            use std::io::Write;
+            let mut out = io::stdout().lock();
+            let name = path.file_name().unwrap().as_encoded_bytes();
             match event.unwrap() {
                 Event::Enter => {
                     if path != Path::new(&root) {
-                        println!("{name}\n");
+                        out.write_all(name).unwrap();
+                        writeln!(out, "\n").unwrap();
                     }
-                    println!("{}:", path.display());
+                    out.write_all(path.as_os_str().as_encoded_bytes()).unwrap();
+                    writeln!(out, ":").unwrap();
                 }
-                Event::Leaf(node) => println!(
-                    "{name}{}",
-                    if node.symlink && arg.ends_with('F') {
-                        "@"
-                    } else {
-                        ""
-                    }
-                ),
+                Event::Leaf(node) => {
+                    out.write_all(name).unwrap();
+                    writeln!(
+                        out,
+                        "{}",
+                        if node.symlink && arg == "-1RF" {
+                            "@"
+                        } else {
+                            ""
+                        }
+                    )
+                    .unwrap();
+                }
                 Event::Leave => (),
                 other => panic!("{other:?}"),
             }

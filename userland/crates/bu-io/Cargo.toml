@@ -7,5 +7,8 @@ publish.workspace = true
 [dependencies]
 bu-sys = { path = "../bu-sys" }
 
+[dev-dependencies]
+bu-bytes = { path = "../bu-bytes" }
+
 [lints]
 workspace = true

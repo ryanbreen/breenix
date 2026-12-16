@@ -144,7 +144,7 @@ impl Engine {
                 if !diagnostics.is_empty() {
                     diagnostics.push('\n');
                 }
-                diagnostics.push_str(&format!("{}: {e}", path.display()));
+                diagnostics.push_str(&format!("{}: {e}", bu_quote::diagnostic(path)));
                 failure.get_or_insert(e.kind());
             }
         });

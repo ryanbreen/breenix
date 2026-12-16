@@ -108,7 +108,7 @@ fn rules(input: &str, source: &str) -> Result<Vec<(String, String)>, String> {
         let value = value.trim();
         let upper = word.to_ascii_uppercase();
         if matches!(upper.as_str(), "TERM" | "COLORTERM") {
-            let terminal = env::var(&upper).unwrap_or_default();
+            let terminal = env::var_os(&upper).unwrap_or_default();
             active = (in_terms && active) || bu_walk::matches(value, &terminal);
             in_terms = true;
             continue;
@@ -174,7 +174,7 @@ fn main() -> ExitCode {
                 fs::File::open(path).and_then(|mut f| f.read_to_string(&mut s))
             };
             if let Err(e) = result {
-                return diag.operand(&source, bu_diag::file_error(&e));
+                return diag.operand(path, bu_diag::file_error(&e));
             }
             s
         }
