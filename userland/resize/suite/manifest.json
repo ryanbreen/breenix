@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "program": "resize",
+  "binary": "resize",
+  "cases": [
+    {"id":"sun","argv":["-s"],"source":"gnu","env":{"TERM":"xterm","SHELL":"/bin/sh"},"steps":[{"exit":true}]},
+    {"id":"vt","argv":["-u"],"source":"gnu","env":{"TERM":"xterm","SHELL":"/bin/sh"},"steps":[{"resize":true,"rows":31,"cols":94},{"exit":true}]},
+    {"id":"csh","argv":["-c"],"source":"gnu","env":{"TERM":"xterm","SHELL":"/bin/sh"},"steps":[{"exit":true}]}
+  ]
+}

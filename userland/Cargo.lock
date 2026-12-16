@@ -218,6 +218,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-pager"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-locale",
+ "bu-regex",
+ "bu-screen",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-pcre"
 version = "0.1.0"
 dependencies = [
@@ -884,6 +897,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "less"
+version = "0.1.0"
+dependencies = [
+ "bu-pager",
+]
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -1034,6 +1054,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "more"
+version = "0.1.0"
+dependencies = [
+ "bu-pager",
 ]
 
 [[package]]
@@ -1251,6 +1278,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "resize"
+version = "0.1.0"
+dependencies = [
+ "bu-screen",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "rev"
 version = "0.1.0"
 dependencies = [
@@ -1278,6 +1314,27 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "script"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+ "libbreenix",
+]
+
+[[package]]
+name = "scriptreplay"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-screen",
  "bu-sys",
 ]
 

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "program": "script",
+  "binary": "script",
+  "cases": [
+    {"id":"record","argv":["-qaf","-T","ticks","-c","echo recorded","out"],"source":"gnu","env":{"TERM":"xterm","SHELL":"/bin/sh"},"steps":[{"exit":true}],"fixture":"prior"},
+    {"id":"interactive","argv":["-q","-E","never","-B","both","-T","ticks","-c","echo ready; read line; echo \"$line\""],"source":"gnu","env":{"TERM":"xterm","SHELL":"/bin/sh"},"steps":[{"wait":"ready","row":1,"col":1},{"send":"bytes\r"},{"exit":true}]},
+    {"id":"status","argv":["-qe","-c","exit 7"],"source":"gnu","env":{"TERM":"xterm","SHELL":"/bin/sh"},"steps":[{"exit":true}]},
+    {"id":"bytes","env":{"SHELL":"/bin/sh"},"argv":["-q","-O",{"hex":"61ff"},"-c",{"hex":"6563686f20ff"}],"source":"gnu"},
+    {"id":"classic","argv":["-q","-m","classic","-I","in","-O","out","-T","ticks","-c","true"],"source":"gnu"},
+    {"id":"echo","argv":["-E","bad"],"source":"gnu"},
+    {"id":"link","argv":["-q","-c","true"],"source":"gnu","fixture":"link"},
+    {"id":"limit","env":{"SHELL":"/bin/sh"},"argv":["-q","-o","2","-c","echo over"],"source":"gnu"},
+    {"id":"banner","env":{"SHELL":"/bin/sh"},"argv":["-c","echo test","out"],"source":"gnu"}
+  ]
+}

@@ -1,0 +1,4 @@
+# PTY line endings and native bytes are part of the capture.
+golden/banner.out binary
+golden/bytes.out binary
+golden/limit.out binary

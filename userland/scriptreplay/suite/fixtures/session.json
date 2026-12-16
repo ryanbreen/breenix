@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "path": "times",
+      "kind": "file",
+      "text": "0.000000 3\n0.100000 2\n"
+    },
+    {
+      "path": "log",
+      "kind": "file",
+      "hex": "686561640a41ff420d0a"
+    },
+    {
+      "path": "multi",
+      "kind": "file",
+      "text": "H 0.000000 SHELL /bin/sh\nH 0.000000 COLUMNS 80\nO 0.000000 2\nI 0.000000 2\nS 0.000000 SIGWINCH ROWS=30 COLS=90\nO 0.000000 2\nH 0.000000 EXIT_CODE 0\n"
+    },
+    {
+      "path": "io",
+      "kind": "file",
+      "text": "head\nA>x\rB\r"
+    }
+  ]
+}
