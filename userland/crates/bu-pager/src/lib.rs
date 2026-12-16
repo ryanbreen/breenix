@@ -463,7 +463,11 @@ fn execute(mode: Mode) -> io::Result<u8> {
             Err(e) => {
                 let mut err = io::stderr().lock();
                 err.write_all(name.as_bytes())?;
-                writeln!(err, ": {}", bu_diag::file_error(&e))?;
+                if !opt.more && e.kind() == io::ErrorKind::IsADirectory {
+                    writeln!(err, " is a directory")?;
+                } else {
+                    writeln!(err, ": {}", bu_diag::file_error(&e))?;
+                }
                 if interactive || opt.more {
                     status = 1;
                 }

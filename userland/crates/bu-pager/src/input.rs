@@ -69,6 +69,11 @@ impl InputFile {
         } else {
             File::open(name)?
         };
+        // A read-only open can succeed on a directory. Reject it while the
+        // caller can still skip this operand in either output path.
+        if file.metadata()?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
         Ok(Self {
             file,
             child: None,

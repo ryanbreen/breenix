@@ -102,6 +102,11 @@ class Pager(unittest.TestCase):
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 1)
 
+    def test_directory_before_file(self):
+        result = subprocess.run([BINARY, ".", PAGES], capture_output=True, env={})
+        self.assertEqual(result.stdout, PAGES.read_bytes())
+        self.assertEqual((result.returncode, result.stderr), (0, b". is a directory\n"))
+
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sparse"
