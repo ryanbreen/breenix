@@ -1,0 +1,18 @@
+.TH CHVT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+chvt \- switch the visible virtual terminal
+.SH SYNOPSIS
+.B chvt N
+.SH DESCRIPTION
+Bring virtual terminal N to the foreground and wait for the switch.
+The old terminal keeps its running programs. The keyboard now sends
+input to the new foreground terminal.
+.PP
+Use fgconsole to find the current number before switching. A desktop
+that owns the display can prevent a text console switch.
+.SH EXAMPLE
+.EX
+chvt 2
+.EE
+.SH SEE ALSO
+.BR fgconsole (1), " " openvt (1)

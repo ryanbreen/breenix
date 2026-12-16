@@ -18,6 +18,7 @@ dir usr/share/fonts 0755 0 0
 dir usr/share/factory 0755 0 0
 dir usr/share/factory/etc 0755 0 0
 dir usr/share/doc 0755 0 0
+dir usr/share/man 0755 0 0
 dir etc 0755 0 0
 dir etc/skel 0755 0 0
 dir etc/ssh 0755 0 0
@@ -129,6 +130,7 @@ bin tty bin 0755 0
 bin stty bin 0755 0
 bin ed bin 0755 0
 bin ex usr/bin 0755 0
+bin man usr/bin 0755 0
 bin uname bin 0755 0
 bin unlink bin 0755 0
 bin whoami bin 0755 0

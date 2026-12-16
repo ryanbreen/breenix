@@ -1,0 +1,42 @@
+.TH MAN 1 "December 2026" Breenix "User Commands"
+.SH NAME
+man \- read manual pages or search their summaries
+.SH SYNOPSIS
+.B man [\-a] [SECTION] PAGE ...
+.SH DESCRIPTION
+The first match for PAGE opens in a pager on a terminal. Redirect output
+to get the formatted text directly. A section selects a particular kind
+of page. For example, section 5 describes file formats.
+.SH OPTIONS
+.TP
+.B \-a, \-\-all
+Read the matching pages in turn, including matches in later directories.
+.TP
+.B \-f, \-\-whatis
+List the section and summary for each exact name.
+.TP
+.B \-k, \-\-apropos
+Find names or summaries matching any given extended regular expression.
+Letter case does not matter.
+.SH ENVIRONMENT
+.TP
+.B MANPATH
+Search these colon-separated directories in order. An empty component
+inserts /usr/share/man. A directory holds pages such as man5/passwd.5
+and a whatis file built from their NAME lines.
+.TP
+.B MANWIDTH
+Set the output width in columns. Otherwise use the terminal width or 80.
+.TP
+.B PAGER
+Name a program and optional arguments. MANPAGER takes precedence.
+The default is less when available.
+.SH EXAMPLES
+.EX
+man 5 passwd
+man -k 'keyboard|console'
+man -f ed ex
+.EE
+.SH LIMITS
+Only terminal output is available. The device options -t, -H, -X and -Z
+produce an error.

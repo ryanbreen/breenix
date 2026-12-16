@@ -1,0 +1,37 @@
+.TH LESS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+less \- page through text and follow growing files
+.SH SYNOPSIS
+.B less [\-RSNFXi] [+G | +F] [FILE ...]
+.SH DESCRIPTION
+Read FILE or a pipe a screen at a time. Space advances a screen, b moves
+back and q quits. Use g for the beginning and G for the end.
+Search forward with / or backward with ?. Repeat with n and reverse with N.
+.TP
+.B +G, +F
+Start at the end. With +F keep displaying new data as it arrives.
+.TP
+.B \-R
+Allow color sequences through to the terminal.
+.TP
+.B \-S
+Clip long lines at the right edge instead of folding them.
+.TP
+.B \-N
+Show line numbers beside the text.
+.TP
+.B \-i
+Ignore case for patterns without uppercase letters.
+.TP
+.B \-F
+Quit when the text fits on one screen.
+.TP
+.B \-X
+Leave terminal initialization and teardown sequences out.
+.SH ENVIRONMENT
+LESS supplies initial options. LESSOPEN selects a command to prepare a
+named input file before display.
+.SH EXAMPLE
+.EX
+less -SN /etc/passwd
+.EE

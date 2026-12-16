@@ -240,6 +240,11 @@ impl Oracle {
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
                 let mut cmd = container();
+                // mandb(8) as root tries to change ownership of the manpath.
+                // Use the unprivileged UID/GID from Debian Policy §9.2.2.
+                if path == "/usr/bin/man" && scratch.join("whatis").is_file() {
+                    cmd.args(["--user", "65534:65534"]);
+                }
                 let script = case.and_then(|c| c.script.as_ref());
                 if script.is_some() {
                     if !matches!(self, Self::Linux { .. }) {
@@ -264,7 +269,7 @@ impl Oracle {
                         "/bin/sh",
                         "-c",
                         include_str!("debian.sh"),
-                        "bcapture",
+                        path,
                     ])
                     .args(env);
                 for (key, value) in native {

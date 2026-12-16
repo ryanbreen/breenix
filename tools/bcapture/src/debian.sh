@@ -1,4 +1,12 @@
-cp -a /fixture/. . || exit 125
+# The reference reader expects mandb(8)'s database. Build it only for
+# manual fixtures with a Breenix whatis file, from the same page inputs.
+if [ "$0" = /usr/bin/man ] && [ -f /fixture/whatis ]; then
+    mkdir /tmp/pages && cd /tmp/pages || exit 125
+    cp -a /fixture/. . || exit 125
+    mandb -quc "$PWD" || exit 125
+else
+    cp -a /fixture/. . || exit 125
+fi
 # Rotate each original word exactly once. The marker follows the executable.
 decode=no
 for word do
