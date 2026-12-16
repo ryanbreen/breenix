@@ -55,7 +55,10 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         }
     }
     let verbose = parsed.options.iter().any(|o| o.name == "verbose");
-    let mut targets = vec![];
+    if args.is_empty() {
+        return Err("bad usage\nTry 'ipcrm --help' for more information.".into());
+    }
+    let mut failed = false;
     if !parsed.operands.is_empty() {
         let tag = parsed.operands[0].to_str().ok_or("invalid resource")?;
         if !matches!(tag, "msg" | "shm" | "sem")
@@ -65,7 +68,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             return Err("invalid arguments".into());
         }
         for arg in &parsed.operands[1..] {
-            targets.push((tag, parse(arg, false)?))
+            failed |= !remove(out, verbose, tag, parse(arg, false)?);
         }
     }
     for o in parsed.options {
@@ -82,7 +85,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                 };
                 for t in tags {
                     for (id, _) in ipc_entries(kind(t)).map_err(|e| e.to_string())? {
-                        targets.push((t, id))
+                        failed |= !remove(out, verbose, t, id);
                     }
                 }
             }
@@ -98,30 +101,20 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                     if n == 0 {
                         return Err("illegal key (0)".into());
                     }
-                    ipc_entries(kind(tag))
+                    let Some((id, _)) = ipc_entries(kind(tag))
                         .map_err(|e| e.to_string())?
                         .into_iter()
                         .find(|(_, r)| r[0] as i32 == n)
-                        .ok_or_else(|| format!("invalid key ({n})"))?
-                        .0
+                    else {
+                        eprintln!("ipcrm: invalid key ({n})");
+                        failed = true;
+                        continue;
+                    };
+                    id
                 } else {
                     n
                 };
-                targets.push((tag, id))
-            }
-        }
-    }
-    let mut failed = false;
-    for (tag, id) in targets {
-        if verbose {
-            out.line(format_args!("removing {tag} id `{id}'"))
-        }
-        if let Err(e) = ipc_ctl(kind(tag), id, Query::Remove) {
-            failed = true;
-            if matches!(e.raw_os_error(), Some(22 | 43)) {
-                eprintln!("ipcrm: invalid id ({id})")
-            } else {
-                eprintln!("ipcrm: {id}: {e}")
+                failed |= !remove(out, verbose, tag, id);
             }
         }
     }
@@ -129,6 +122,21 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         std::process::exit(1)
     }
     Ok(())
+}
+fn remove(out: &mut bu_diag::Reports, verbose: bool, tag: &str, id: i32) -> bool {
+    if verbose {
+        out.line(format_args!("removing {tag} id `{id}'"))
+    }
+    if let Err(e) = ipc_ctl(kind(tag), id, Query::Remove) {
+        if matches!(e.raw_os_error(), Some(22 | 43)) {
+            eprintln!("ipcrm: invalid id ({id})")
+        } else {
+            eprintln!("ipcrm: {id}: {e}")
+        }
+        false
+    } else {
+        true
+    }
 }
 fn parse(arg: &std::ffi::OsStr, key: bool) -> Result<i32, OsString> {
     let n = arg.to_str().and_then(|s| {
