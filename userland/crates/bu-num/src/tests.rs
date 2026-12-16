@@ -36,3 +36,12 @@ fn division_and_root_bounds() {
     assert_eq!(square.sqrt(0).unwrap(), b);
     assert_eq!(square.sub(&n("1")).sqrt(0).unwrap(), b.sub(&n("1")));
 }
+
+#[test]
+fn uneven_products_with_carries() {
+    let a = n(&"9".repeat(513));
+    let b = n(&"9".repeat(128));
+    let expected = n(&format!("{a}{}", "0".repeat(128))).sub(&a);
+    assert_eq!(a.mul(&b, 0), expected);
+    assert_eq!(b.mul(&a, 0), expected);
+}

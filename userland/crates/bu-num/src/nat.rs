@@ -90,7 +90,7 @@ impl Nat {
         if short == 0 {
             return Self::default();
         }
-        if short < KARATSUBA || short <= width / 2 {
+        if short < KARATSUBA {
             let mut digits = vec![0; self.0.len() + b.0.len()];
             for (i, &a) in self.0.iter().enumerate() {
                 let mut carry = 0;
@@ -103,9 +103,19 @@ impl Nat {
             }
             return Self::new(digits);
         }
-        // Karatsuba: recover both cross products with one multiplication.
         let k = width / 2;
         let split = |n: &Self| (Self::new(n.0[..k].to_vec()), n.drop_digits(k));
+        // A zero high half on the shorter side leaves just two products.
+        if short <= k {
+            let (long, other) = if self.0.len() == width {
+                (self, b)
+            } else {
+                (b, self)
+            };
+            let (lo, hi) = split(long);
+            return hi.mul(other).shift(k).add(&lo.mul(other));
+        }
+        // Karatsuba: recover both cross products with one multiplication.
         let (a0, a1) = split(self);
         let (b0, b1) = split(b);
         let low = a0.mul(&b0);
