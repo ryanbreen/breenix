@@ -44,10 +44,11 @@ impl Search {
         let mut bytes = BufReader::new(reader).bytes();
         let mut off = 0usize;
         let mut pending = Vec::new();
+        let mut unit = [0; 4];
+        let mut retained = 0;
         loop {
-            let mut unit = [0; 4];
             let mut end = false;
-            for b in &mut unit[..width] {
+            for b in &mut unit[retained..width] {
                 match bytes.next().transpose()? {
                     Some(v) => *b = v,
                     None => {
@@ -67,6 +68,7 @@ impl Search {
                     || (self.space && (10..=13).contains(&n))
                     || (self.encoding == "S" && (128..256).contains(&n)))
             {
+                retained = 0;
                 if pending.len() < self.min {
                     pending.push(n as u8);
                     if pending.len() == self.min {
@@ -93,8 +95,11 @@ impl Search {
                 if end {
                     break;
                 }
+                // A rejected unit can overlap the next string's first character.
+                unit.copy_within(1..width, 0);
+                retained = width - 1;
             }
-            off += width;
+            off += width - retained;
         }
         Ok(())
     }

@@ -77,3 +77,9 @@ class Commands(unittest.TestCase):
         args = [b"-o", b"caf\xe9", b"--out=\xff", b"-o\xfe", b"\xfd"]
         self.assertEqual(self.invoke("getopt -o o: -l out: --", extra=args),
                          b" -o 'caf\xe9' --out '\xff' -o '\xfe' -- '\xfd'\n")
+
+    def test_unaligned(self):
+        for flag, encoding in zip("lbLB", ["utf-16le", "utf-16be", "utf-32le", "utf-32be"]):
+            with self.subTest(flag=flag):
+                data = b"\1" + "hello".encode(encoding)
+                self.assertEqual(self.invoke("strings -t d -e " + flag, data), b"      1 hello\n")
