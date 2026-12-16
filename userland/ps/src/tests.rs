@@ -68,6 +68,10 @@ fn snapshot() {
         assert_eq!(run(&[&format!("-{flags}")]), run(&[flags]));
     }
     assert_eq!(run(&["3"]), run(&["p", "3"]));
+    assert_eq!(
+        run(&["-e", "--forest", "-o", "comm="]),
+        b"init\nparent\n \\_ leaf\n \\_ peer\n"
+    );
     fs::write(
         proc.process(2).join("status"),
         b"Name:\tevil\nx\nPid:\t2\nUid:\t2 2\nGid:\t1 1\n",

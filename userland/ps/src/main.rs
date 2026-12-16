@@ -263,7 +263,12 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
             }
             if let Some(kids) = children.get(&r.stat.pid) {
                 for (i, &kid) in kids.iter().enumerate().rev() {
-                    stack.push((kid, indent.clone(), true, i + 1 < kids.len()))
+                    stack.push((
+                        kid,
+                        indent.clone(),
+                        opt.indent || r.stat.pid != 1,
+                        i + 1 < kids.len(),
+                    ))
                 }
             }
         }
