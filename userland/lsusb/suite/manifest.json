@@ -67,6 +67,15 @@
       }
     },
     {
+      "id": "mixed",
+      "argv": [],
+      "source": "manual",
+      "fixture": "mixed",
+      "env": {
+        "BREENIX_BUS_ROOT": "."
+      }
+    },
+    {
       "id": "bytes",
       "argv": [
         {

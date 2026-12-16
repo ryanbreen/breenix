@@ -68,14 +68,14 @@ fn main() -> ExitCode {
         }
         for ((bus, number), path) in paths {
             let raw = fs::read(path)?;
-            let parts = descriptors::parse(&raw).ok_or_else(|| {
+            let (device, configs) = descriptors::device(&raw).ok_or_else(|| {
                 io::Error::other(format!(
                     "invalid USB descriptors for bus {bus:03} device {number:03}"
                 ))
             })?;
             let meta = devices
                 .iter()
-                .find(|d| d.bus == bus && d.number == number && d.ids == raw[8..12]);
+                .find(|d| d.bus == bus && d.number == number && d.ids == device[8..12]);
             let strings = meta.map_or([&[][..]; 3], |d| d.strings);
             if verbose {
                 writeln!(out)?
@@ -83,7 +83,7 @@ fn main() -> ExitCode {
             write!(
                 out,
                 "Bus {bus:03} Device {number:03}: ID {:02x}{:02x}:{:02x}{:02x} ",
-                raw[9], raw[8], raw[11], raw[10]
+                device[9], device[8], device[11], device[10]
             )?;
             out.write_all(strings[0])?;
             // usbutils 018 preserves both fields even when either is empty.
@@ -94,7 +94,13 @@ fn main() -> ExitCode {
                 if let Some(label) = meta.and_then(Device::speed_label) {
                     writeln!(out, "Negotiated speed: {label}")?;
                 }
-                descriptors::dump(out, &parts, strings, meta.is_some_and(Device::superspeed))?
+                descriptors::dump(
+                    out,
+                    device,
+                    configs,
+                    strings,
+                    meta.is_some_and(Device::superspeed),
+                )?
             }
         }
         Ok(())

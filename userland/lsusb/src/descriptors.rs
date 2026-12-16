@@ -7,46 +7,64 @@ fn word(d: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([d[i], d[i + 1]])
 }
 
-// Validate the configuration chain before printing the heading. Bound
-// each bLength by the current configuration and require forward progress.
-pub(super) fn parse(raw: &[u8]) -> Option<Vec<&[u8]>> {
-    let device = raw.get(..18)?;
-    if device[..2] != [18, 1] {
+pub(super) fn device(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    raw.split_at_checked(18).filter(|(d, _)| d[..2] == [18, 1])
+}
+
+// Advance by wTotalLength before checking the children. A bad child
+// invalidates this configuration but leaves the next boundary known.
+fn configuration<'a>(rest: &mut &'a [u8]) -> Option<Vec<&'a [u8]>> {
+    let bytes = std::mem::take(rest);
+    let config = bytes.get(..9)?;
+    if config[..2] != [9, 2] {
         return None;
     }
-    let mut parts = vec![device];
-    let mut rest = &raw[18..];
-    for _ in 0..device[17] {
-        let config = rest.get(..9)?;
-        if config[..2] != [9, 2] {
+    let total = usize::from(word(config, 2));
+    let mut descriptors = bytes.get(9..total)?;
+    *rest = &bytes[total..];
+    let mut parts = vec![config];
+    while !descriptors.is_empty() {
+        let len = usize::from(descriptors[0]);
+        let min = match descriptors.get(1)? {
+            1 | 2 => return None,
+            4 => 9,
+            5 => 7,
+            _ => 2,
+        };
+        if len < min {
             return None;
         }
-        let total = usize::from(word(config, 2));
-        if total < 9 {
-            return None;
-        }
-        let mut descriptors = rest.get(9..total)?;
-        rest = &rest[total..];
-        parts.push(config);
-        while !descriptors.is_empty() {
-            let len = usize::from(descriptors[0]);
-            let min = match descriptors.get(1)? {
-                1 | 2 => return None,
-                4 => 9,
-                5 => 7,
-                _ => 2,
-            };
-            if len < min {
-                return None;
-            }
-            parts.push(descriptors.get(..len)?);
-            descriptors = &descriptors[len..];
-        }
+        parts.push(descriptors.get(..len)?);
+        descriptors = &descriptors[len..];
     }
-    rest.is_empty().then_some(parts)
+    Some(parts)
 }
 
 pub(super) fn dump(
+    out: &mut dyn Write,
+    device: &[u8],
+    mut configs: &[u8],
+    strings: [&[u8]; 3],
+    superspeed: bool,
+) -> io::Result<()> {
+    dump_parts(out, &[device], strings, superspeed)?;
+    for index in 0..device[17] {
+        if let Some(parts) = configuration(&mut configs) {
+            dump_parts(out, &parts, strings, superspeed)?;
+        } else {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Couldn't get configuration descriptor {index}, some information will be missing"
+            );
+            if configs.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dump_parts(
     out: &mut dyn Write,
     parts: &[&[u8]],
     strings: [&[u8]; 3],

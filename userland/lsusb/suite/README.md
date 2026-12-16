@@ -37,7 +37,11 @@ following `bcapture --linux` observations. Image IDs are in `golden/ORACLE`.
 * Stdout preserves the reference's spaces, including empty string fields.
   The reference container also reported unavailable database and device
   ioctls on stderr. Breenix reads its own snapshots and expects empty
-  stderr on success.
+  stderr for well-formed devices.
 
-The malformed fixture sets the interface length to 0. The invalid
-option case checks the original byte in the diagnostic.
+The usbutils 018 observations in the review of #3900 cover two malformed
+configurations. In `broken`, the interface length is 0. Verbose output
+retains the device descriptor and warns about configuration 0. In `mixed`,
+device 002 has a six-byte endpoint descriptor. The plain listing includes
+both 002 and 005 without a warning. Both commands exit successfully.
+The invalid option case checks the original byte in the diagnostic.

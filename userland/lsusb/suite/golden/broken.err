@@ -1,1 +1,1 @@
-{prog}: invalid USB descriptors for bus 001 device 002
+Couldn't get configuration descriptor 0, some information will be missing
