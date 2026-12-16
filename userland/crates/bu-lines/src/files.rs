@@ -3,7 +3,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::unix::ffi::OsStrExt,
     path::Path,
     process::{Command, Stdio},
 };
@@ -14,21 +14,8 @@ impl Editor {
     pub(crate) fn hangup(&self, out: &mut dyn Write) -> u8 {
         if self.buffer.modified() && !self.buffer.is_empty() {
             let bytes = self.buffer.bytes();
-            let save = |dir: &Path| -> io::Result<()> {
-                let path = dir.join("ed.hup");
-                // open(2): O_EXCL protects existing files (including the
-                // original under another name), S_IRUSR | S_IWUSR is private.
-                let mut copy = fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .mode(0o600)
-                    .open(&path)?;
-                if let Err(e) = copy.write_all(&bytes).and_then(|()| copy.sync_all()) {
-                    let _ = fs::remove_file(path);
-                    return Err(e);
-                }
-                Ok(())
-            };
+            let current = Path::new(OsStr::from_bytes(&self.name));
+            let save = |dir: &Path| file::save_recovery(dir, current, &bytes);
             if save(Path::new(".")).is_err()
                 && std::env::var_os("HOME")
                     .filter(|home| !home.is_empty())
