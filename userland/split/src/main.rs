@@ -298,25 +298,51 @@ impl Chunks {
             }
             return Ok(());
         }
+        // Only streams of unknown length need buffering to locate boundaries.
         let mut data = Vec::new();
-        input.read_to_end(&mut data)?;
-        let mut start = 0;
+        let mut slice;
+        let (input, len): (&mut dyn BufRead, usize) =
+            if let Some(file) = names.original.as_ref().filter(|m| m.is_file()) {
+                (input, file.len() as usize)
+            } else {
+                input.read_to_end(&mut data)?;
+                slice = data.as_slice();
+                (&mut slice, data.len())
+            };
+        let mut pos = 0;
         for i in 0..self.n {
-            let mut end = (i + 1) * (data.len() / self.n) + (i + 1).min(data.len() % self.n);
-            if self.kind == 'l' {
-                end = end.max(start);
-                while end > 0 && end < data.len() && data[end - 1] != sep {
-                    end += 1
+            let end = (i + 1) * (len / self.n) + (i + 1).min(len % self.n);
+            let empty = pos >= end;
+            let mut send = |out: &mut dyn Write| {
+                // A record crossing several boundaries belongs entirely to
+                // its first piece. Never buffer even a single long record.
+                let mut extend = false;
+                while pos < end || extend {
+                    let buf = input.fill_buf()?;
+                    if buf.is_empty() {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    let n = if extend {
+                        buf.iter()
+                            .position(|&b| b == sep)
+                            .map_or(buf.len(), |j| j + 1)
+                    } else {
+                        (end - pos).min(buf.len())
+                    };
+                    out.write_all(&buf[..n])?;
+                    pos += n;
+                    extend = self.kind == 'l' && pos >= end && pos < len && buf[n - 1] != sep;
+                    input.consume(n);
                 }
-            }
-            let slice = &data[start..end];
+                Ok(())
+            };
             if self.pick == Some(i) {
-                return bu_io::stdout(|w| w.write_all(slice));
+                return bu_io::stdout(|w| send(w));
+            } else if self.pick.is_some() {
+                send(&mut io::sink())?
+            } else if !elide || !empty {
+                names.piece(send)?
             }
-            if self.pick.is_none() && (!elide || !slice.is_empty()) {
-                names.piece(|w| w.write_all(slice))?
-            }
-            start = end;
         }
         Ok(())
     }
