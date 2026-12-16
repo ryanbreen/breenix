@@ -278,7 +278,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
     }
     let mut out = io::stdout().lock();
     let count = has("count");
-    if count {
+    if count && !send {
         writeln!(out, "{}", rows.len())?
     }
     if !send && !list {
@@ -289,21 +289,17 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
         )?;
         return Ok(!rows.is_empty());
     }
+    if send {
+        let selected = rows.len();
+        let success = deliver(proc, rows, sig, has("echo") && !count, &mut out, kill)?;
+        if count {
+            writeln!(out, "{selected}")?;
+        }
+        return Ok(success);
+    }
     let mut success = false;
     for (row, argv) in rows {
-        if send {
-            if !still_selected(proc, &row) {
-                continue;
-            }
-            if let Err(e) = kill(row.pid as i32, sig) {
-                eprintln!("pkill: {}: {e}", row.pid);
-                continue;
-            }
-            if has("echo") && !count {
-                out.write_all(&row.comm)?;
-                writeln!(out, " killed (pid {})", row.pid)?
-            }
-        } else if !count && !has("quiet") {
+        if !count && !has("quiet") {
             if success {
                 out.write_all(delim)?
             }
@@ -321,4 +317,47 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
         writeln!(out)?
     }
     Ok(success)
+}
+
+fn deliver(
+    proc: &Proc,
+    mut rows: Vec<(Stat, Vec<Vec<u8>>)>,
+    sig: i32,
+    echo: bool,
+    out: &mut impl Write,
+    mut send_signal: impl FnMut(i32, i32) -> io::Result<()>,
+) -> io::Result<bool> {
+    rows.retain(|(row, _)| {
+        if !still_selected(proc, row) {
+            return false;
+        }
+        if let Err(e) = send_signal(row.pid as i32, sig) {
+            eprintln!("pkill: {}: {e}", row.pid);
+            return false;
+        }
+        true
+    });
+    if echo {
+        for (row, _) in &rows {
+            out.write_all(&row.comm)?;
+            writeln!(out, " killed (pid {})", row.pid)?;
+        }
+    }
+    Ok(!rows.is_empty())
+}
+
+#[test]
+fn broken_echo_does_not_interrupt_delivery() {
+    let (proc, row) = fixture("echo", "worker");
+    fs::create_dir(proc.process(43)).unwrap();
+    fs::write(proc.process(43).join("stat"), "43 (worker) S 7 0 0 0").unwrap();
+    let rows = vec![(row, vec![]), (proc.stat(43).unwrap(), vec![])];
+    let mut sent = Vec::new();
+    let result = deliver(&proc, rows, SIGTERM, true, &mut &mut [][..], |pid, _| {
+        sent.push(pid);
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
+    assert_eq!(sent, [42, 43]);
+    fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
 }
