@@ -128,7 +128,7 @@ pub(super) fn regex_pattern(s: &str) -> String {
                     first = false;
                 } else {
                     out.push('\\');
-                    out.push(escaped);
+                    out.push(if escaped == 'y' { 'b' } else { escaped });
                 }
                 continue;
             }
