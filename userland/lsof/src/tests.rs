@@ -58,3 +58,13 @@ fn control_bytes_stay_in_one_row() {
     assert!(out.windows(4).any(|s| s == b"a\\nb"));
     assert!(!out.contains(&27));
 }
+
+#[test]
+fn unresolved_login_is_an_error_even_when_excluded() {
+    let f = Fixture::new("login");
+    for arg in [b"-tu^typo".as_slice(), b"-turunner,typo"] {
+        let (status, out, err) = check(&f.0, &[arg]);
+        assert_eq!(status, 1);
+        assert!(out.is_empty() && err.windows(4).any(|s| s == b"typo"));
+    }
+}

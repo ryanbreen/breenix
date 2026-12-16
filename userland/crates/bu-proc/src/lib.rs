@@ -246,6 +246,18 @@ impl Proc {
         }
         Ok(links)
     }
+    pub fn user_id(&self, name: &[u8]) -> Result<Option<u32>> {
+        if name.iter().all(u8::is_ascii_digit) {
+            return number(name).map(Some);
+        }
+        for line in lines(&fs::read(self.0.join("etc/passwd"))?) {
+            let mut fields = line.split(|&b| b == b':');
+            if fields.next() == Some(name) {
+                return fields.nth(1).map(number).transpose();
+            }
+        }
+        Ok(None)
+    }
     pub fn user(&self, uid: u32) -> Result<Vec<u8>> {
         self.account("etc/passwd", uid)
     }

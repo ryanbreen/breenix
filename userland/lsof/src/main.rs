@@ -11,13 +11,13 @@ use std::{
 };
 
 #[derive(Default)]
-struct Selection<'a> {
+struct Selection {
     pids: Vec<(u32, bool)>,
-    users: Vec<(&'a [u8], bool)>,
+    users: Vec<(u32, bool)>,
     objects: HashSet<Id>,
     terse: bool,
 }
-impl Selection<'_> {
+impl Selection {
     // +D follows neither descendant symlinks nor mount points. Collect
     // identities, not strings: the same object may be held under an alias.
     fn add(&mut self, path: &Path, recurse: bool) -> io::Result<()> {
@@ -59,16 +59,18 @@ impl Selection<'_> {
         for s in p.select(|_| true)? {
             let id = uid(p, s.pid);
             let login = user(p, id);
-            let matches =
-                |name: &[u8]| name == login || id.is_some_and(|n| n.to_string().as_bytes() == name);
+
             if self.pids.contains(&(s.pid, true))
-                || self.users.iter().any(|&(v, exclude)| exclude && matches(v))
+                || self
+                    .users
+                    .iter()
+                    .any(|&(v, exclude)| exclude && Some(v) == id)
             {
                 continue;
             }
             let selected = all
                 || self.pids.contains(&(s.pid, false))
-                || self.users.iter().any(|&(v, _)| matches(v));
+                || self.users.iter().any(|&(v, _)| Some(v) == id);
             if !selected && self.objects.is_empty() {
                 continue;
             }
@@ -170,7 +172,13 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                                 .ok_or_else(|| io::Error::other("invalid PID"))?;
                             select.pids.push((id, exclude))
                         } else {
-                            select.users.push((raw, exclude))
+                            let Some(id) = p.user_id(raw)? else {
+                                write!(err, "lsof: can't get UID for ")?;
+                                err.write_all(&escaped(raw))?;
+                                writeln!(err)?;
+                                return Ok(1);
+                            };
+                            select.users.push((id, exclude))
                         }
                     }
                     break;
