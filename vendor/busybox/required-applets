@@ -27,14 +27,12 @@ head
 hexdump
 hostname
 id
-kill
 ln
 ls
 md5sum
 mkdir
 more
 mv
-nice
 od
 paste
 patch
