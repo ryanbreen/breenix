@@ -272,12 +272,32 @@ fn parse(delta: &[u8]) -> Result<Vec<Hunk<'_>>> {
     Ok(hunks)
 }
 
+fn loose_match(mut a: &[u8], mut b: &[u8]) -> bool {
+    let blank = |c: &u8| matches!(c, b' ' | b'\t');
+    while let (Some(x), Some(y)) = (a.first(), b.first()) {
+        if blank(x) && blank(y) {
+            while a.first().is_some_and(blank) {
+                a = &a[1..];
+            }
+            while b.first().is_some_and(blank) {
+                b = &b[1..];
+            }
+        } else if x == y {
+            a = &a[1..];
+            b = &b[1..];
+        } else {
+            return false;
+        }
+    }
+    a.is_empty() && b.is_empty()
+}
 fn locate(
     src: &[&[u8]],
     hunk: &Hunk,
     cursor: usize,
     offset: isize,
     max_fuzz: usize,
+    loose: bool,
 ) -> Option<Placement> {
     let old = &hunk.old;
     let guess = old.range.start as i128 + offset as i128;
@@ -324,7 +344,8 @@ fn locate(
                 if old.rows[skip..end]
                     .iter()
                     .map(|r| r.1)
-                    .eq(src[pos + skip..pos + end].iter().copied())
+                    .zip(&src[pos + skip..pos + end])
+                    .all(|(a, b)| a == *b || loose && loose_match(a, b))
                 {
                     return Some(Placement {
                         start: pos,
@@ -341,6 +362,27 @@ fn locate(
 /// Apply normal, unified or context text for one file. Rejection numbers
 /// are one-based. Offsets refer to original input lines, before edits.
 pub fn apply(source: &[u8], delta: &[u8], options: PatchOptions) -> Result<Applied> {
+    let partial = apply_partial(source, delta, options, false)?;
+    if let Some(&n) = partial.rejected.first() {
+        return Err(PatchError::Rejected(n));
+    }
+    Ok(partial.applied)
+}
+
+pub struct Partial {
+    pub applied: Applied,
+    pub rejected: Vec<usize>,
+    pub ranges: Vec<Range<usize>>,
+}
+/// Preserve the original input at rejected hunks, returning one-based indices.
+pub fn apply_partial(
+    source: &[u8],
+    delta: &[u8],
+    options: PatchOptions,
+    loose: bool,
+) -> Result<Partial> {
+    let mut rejected = Vec::new();
+    let mut ranges = Vec::new();
     // Strip one transport CR only when headers and data use CRLF
     // throughout. LF headers with CRLF data describe literal CR bytes.
     let normalized;
@@ -370,8 +412,11 @@ pub fn apply(source: &[u8], delta: &[u8], options: PatchOptions) -> Result<Appli
         if options.reverse {
             std::mem::swap(&mut h.old, &mut h.new);
         }
-        let p =
-            locate(&src, &h, cursor, offset, options.fuzz).ok_or(PatchError::Rejected(i + 1))?;
+        ranges.push(h.old.range.clone());
+        let Some(p) = locate(&src, &h, cursor, offset, options.fuzz, loose) else {
+            rejected.push(i + 1);
+            continue;
+        };
         for line in &src[cursor..p.start] {
             result.bytes.extend(*line);
         }
@@ -399,7 +444,11 @@ pub fn apply(source: &[u8], delta: &[u8], options: PatchOptions) -> Result<Appli
     for line in &src[cursor..] {
         result.bytes.extend(*line);
     }
-    Ok(result)
+    Ok(Partial {
+        applied: result,
+        rejected,
+        ranges,
+    })
 }
 
 /// Interpret only diff -e's edit vocabulary. No external editor or shell.

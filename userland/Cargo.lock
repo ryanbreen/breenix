@@ -235,6 +235,17 @@ name = "clear"
 version = "0.1.0"
 
 [[package]]
+name = "cmp"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "column"
 version = "0.1.0"
 dependencies = [
@@ -314,6 +325,22 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "diff"
+version = "0.1.0"
+dependencies = [
+ "bu-color",
+ "bu-diag",
+ "bu-diff",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
 ]
 
 [[package]]
@@ -652,6 +679,18 @@ name = "paste"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "patch"
+version = "0.1.0"
+dependencies = [
+ "bu-copy",
+ "bu-diag",
+ "bu-diff",
  "bu-io",
  "bu-opt",
  "bu-sys",

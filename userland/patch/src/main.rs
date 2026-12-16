@@ -1,0 +1,474 @@
+mod options;
+use bu_diag::Diagnostics;
+use std::{
+    io::{self, Read, Write},
+    process::ExitCode,
+};
+fn main() -> ExitCode {
+    let diag = Diagnostics("patch");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 2);
+    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let parsed = match bu_opt::getopt_long(options::OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => return diag.usage(e, 2),
+    };
+    for o in &parsed.options {
+        match o.name {
+            "help" => return diag.help(HELP, 0),
+            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            _ => {}
+        }
+    }
+    match run(parsed) {
+        Ok(s) => ExitCode::from(s),
+        Err(e) => diag.error(format!("**** {e}"), 2),
+    }
+}
+
+use bu_diff::{apply_partial, PatchOptions};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
+const HELP: &str = "Usage: patch [OPTION]... [ORIGINAL [PATCH]]
+Apply text edits from a file or standard input.
+  -p N -d DIR -i FILE    strip N components, change directory, read FILE
+  -R -N -t -f            reverse, skip applied changes, batch or force
+  -u -c -n -e            unified, context, normal or ed input
+  -F N -l                limit fuzz or relax horizontal spacing
+  -b -B PREFIX -V METHOD -z SUFFIX    configure backup names
+  -o FILE -r FILE -E     output, rejects and removal of empty files
+  --dry-run -s           check without writing or suppress progress
+  --help                 display usage    -v, --version  show release
+";
+const GARBAGE: &str = "Only garbage was found in the patch input.";
+fn invalid(s: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, s.into())
+}
+fn run(p: bu_opt::Parsed) -> io::Result<u8> {
+    let has = |key: &str| p.options.iter().any(|o| o.name == key);
+    let value = |key: &str| {
+        p.options
+            .iter()
+            .rev()
+            .find(|o| o.name == key)
+            .and_then(|o| o.value?.to_str())
+    };
+    let number = |key: &str| {
+        value(key)
+            .map(|v| {
+                v.parse::<usize>()
+                    .map_err(|_| invalid(format!("invalid {key} '{v}'")))
+            })
+            .transpose()
+    };
+    if p.operands.len() > 2 || p.operands.len() == 2 && has("input") {
+        return Err(invalid("extra operand"));
+    }
+    if let Some(dir) = value("directory") {
+        std::env::set_current_dir(dir)?;
+    }
+    let file = p.operands.first().map(PathBuf::from);
+    let input = value("input")
+        .map(std::ffi::OsStr::new)
+        .or_else(|| p.operands.get(1).copied())
+        .unwrap_or_else(|| "-".as_ref());
+    let mut data = vec![];
+    bu_io::input(input)?.read_to_end(&mut data)?;
+    if data.is_empty() {
+        return Ok(0);
+    }
+    let dry = has("dry-run");
+    let output = value("output");
+    let quiet = has("quiet") || has("silent");
+    let message = |s: String| -> io::Result<()> {
+        if quiet {
+            return Ok(());
+        }
+        if output == Some("-") {
+            writeln!(io::stderr(), "{s}")
+        } else {
+            writeln!(io::stdout(), "{s}")
+        }
+    };
+    let strip = number("strip")?;
+    let mut status = 0;
+    let mut combined = vec![];
+    let chunks = if has("ed") {
+        vec![data.as_slice()]
+    } else {
+        sections(&data)
+    };
+    if file.is_some() && chunks.len() > 1 {
+        return Err(invalid("multiple patches for one explicit target"));
+    }
+    for delta in chunks {
+        let mut lines = delta.split_inclusive(|&c| c == b'\n');
+        let first = lines.next().unwrap_or_default();
+        let second = lines.next().unwrap_or_default();
+        let context = first.starts_with(b"*** ") && second.starts_with(b"--- ");
+        let unified = first.starts_with(b"--- ") && second.starts_with(b"+++ ");
+        let opt = PatchOptions {
+            reverse: has("reverse"),
+            fuzz: number("fuzz")?.unwrap_or(2),
+        };
+        let mut names = if context || unified {
+            [header(first), header(second)]
+        } else {
+            [None, None]
+        };
+        if opt.reverse {
+            names.swap(0, 1)
+        }
+        let mut dest_null = names[1] == Some("/dev/null");
+        let creating = names[0] == Some("/dev/null");
+        let target = if let Some(f) = &file {
+            f.clone()
+        } else {
+            let candidates = names
+                .into_iter()
+                .flatten()
+                .filter(|&n| n != "/dev/null")
+                .filter_map(|s| relative(s, strip))
+                .collect::<Vec<_>>();
+            candidates
+                .iter()
+                .find(|f| f.exists())
+                .or_else(|| candidates.first())
+                .cloned()
+                .ok_or_else(|| invalid(GARBAGE))?
+        };
+        let name = target.display();
+        let mut exists = true;
+        let source = match fs::read(&target) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && creating => {
+                exists = false;
+                vec![]
+            }
+            Err(e) => return Err(e),
+        };
+        let ed = has("ed");
+        let offsets = hunks(delta);
+        if !ed && offsets.is_empty() {
+            return Err(invalid(GARBAGE));
+        }
+        if !ed {
+            let start = &delta[offsets[0]..];
+            if has("unified") && !start.starts_with(b"@@ ")
+                || has("context") && !start.starts_with(b"***************")
+                || has("normal") && !start[0].is_ascii_digit()
+            {
+                return Err(invalid(GARBAGE));
+            }
+            let verb = if dry { "checking" } else { "patching" };
+            message(match output {
+                Some(o) => format!("{verb} file {o} (read from {name})"),
+                None => format!("{verb} file {name}"),
+            })?;
+        }
+        let mut mismatch = false;
+        let mut failed = false;
+        let mut skipped = false;
+        let bytes = if ed {
+            if opt.reverse {
+                return Err(invalid("cannot reverse an ed script"));
+            }
+            bu_diff::apply_ed(&source, delta).map_err(|_| invalid(GARBAGE))?
+        } else {
+            let apply = |opts| {
+                apply_partial(&source, delta, opts, has("ignore-whitespace"))
+                    .map_err(|_| invalid(GARBAGE))
+            };
+            let mut result = apply(opt)?;
+            // A creation's empty old range matches any file. Never treat it
+            // as permission to insert another copy into an existing target.
+            if creating && exists && !has("force") {
+                message(format!("The next patch would create the file {name}, which already exists!  Skipping patch."))?;
+                skipped = true;
+                result.rejected = (1..=result.ranges.len()).collect();
+                result.applied.bytes = source.clone();
+            } else if result.rejected.first() == Some(&1) && !has("force") {
+                let reverse = PatchOptions {
+                    reverse: !opt.reverse,
+                    ..opt
+                };
+                let other = apply(reverse)?;
+                if other.rejected.first() != Some(&1) {
+                    if has("forward") {
+                        message(
+                            "Reversed (or previously applied) patch detected!  Skipping patch."
+                                .into(),
+                        )?;
+                        skipped = true;
+                        result.rejected = (1..=result.ranges.len()).collect();
+                        result.applied.bytes = source.clone();
+                    } else if has("batch") {
+                        message(
+                            "Reversed (or previously applied) patch detected!  Assuming -R.".into(),
+                        )?;
+                        result = other;
+                        dest_null = creating;
+                    }
+                }
+            }
+            let total = result.ranges.len();
+            let mut placements = result.applied.hunks.iter();
+            let mut rejects = vec![];
+            for (i, range) in result.ranges.iter().enumerate() {
+                let n = i + 1;
+                if result.rejected.binary_search(&n).is_ok() {
+                    failed = true;
+                    if !skipped {
+                        message(format!("Hunk #{n} FAILED at {}.", range.start + 1))?;
+                    }
+                    let start = *offsets.get(i).ok_or_else(|| invalid(GARBAGE))?;
+                    let end = offsets.get(n).copied().unwrap_or(delta.len());
+                    let block = &delta[start..end];
+                    if block[0].is_ascii_digit() {
+                        normal_reject(block, &mut rejects)?
+                    } else {
+                        rejects.extend_from_slice(block)
+                    }
+                } else {
+                    let placement = placements.next().ok_or_else(|| invalid(GARBAGE))?;
+                    if placement.fuzz > 0 || placement.offset != 0 {
+                        mismatch = true;
+                        let mut info = format!("Hunk #{n} succeeded at {}", placement.start + 1);
+                        if placement.fuzz > 0 {
+                            info.push_str(&format!(" with fuzz {}", placement.fuzz))
+                        }
+                        if placement.offset != 0 {
+                            info.push_str(&format!(
+                                " (offset {} line{})",
+                                placement.offset,
+                                if placement.offset.unsigned_abs() == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
+                            ))
+                        }
+                        message(format!("{info}."))?;
+                    }
+                }
+            }
+            if failed {
+                status = 1;
+                let path = value("reject-file")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(format!("{name}.rej")));
+                let mut text = format!(
+                    "{} out of {total} hunk{} {}",
+                    result.rejected.len(),
+                    if total == 1 { "" } else { "s" },
+                    if skipped { "ignored" } else { "FAILED" }
+                );
+                if !dry && path != Path::new("-") {
+                    if path == target {
+                        return Err(invalid("reject file is the input file"));
+                    }
+                    let mut content = if context || delta[offsets[0]].is_ascii_digit() {
+                        format!("*** {name}\n--- {name}\n")
+                    } else {
+                        format!("--- {name}\n+++ {name}\n")
+                    }
+                    .into_bytes();
+                    content.extend(rejects);
+                    publish(&path, &content, None)?;
+                    text.push_str(&format!(" -- saving rejects to file {}", path.display()));
+                }
+                message(text)?;
+            }
+            result.applied.bytes
+        };
+        if dry {
+            continue;
+        }
+        if output.is_some() {
+            combined.extend(bytes);
+            continue;
+        }
+        if exists
+            && (has("backup")
+                || has("prefix")
+                || has("suffix")
+                || (mismatch || failed && !skipped)
+                    && (has("backup-if-mismatch")
+                        || !has("no-backup-if-mismatch")
+                            && std::env::var_os("POSIXLY_CORRECT").is_none()))
+        {
+            let backup = if let Some(prefix) = value("prefix") {
+                Some(PathBuf::from(format!("{prefix}{name}")))
+            } else {
+                let method = value("version-control");
+                let suffix = std::env::var("SIMPLE_BACKUP_SUFFIX").ok();
+                bu_copy::Backup::from_env(
+                    method,
+                    Some(value("suffix").or(suffix.as_deref()).unwrap_or(".orig")),
+                )?
+                .name(&target)?
+            };
+            if let Some(path) = backup {
+                if path == target {
+                    return Err(invalid("backup file is the input file"));
+                }
+                publish(&path, &source, Some(&target))?;
+            }
+        }
+        if bytes.is_empty() && (has("remove-empty-files") || dest_null) && !failed {
+            if exists {
+                fs::remove_file(target)?;
+            }
+        } else if bytes != source || !exists && !failed {
+            if !exists {
+                if let Some(dir) = target.parent() {
+                    fs::create_dir_all(dir)?
+                }
+            }
+            publish(&target, &bytes, exists.then_some(&target))?;
+        }
+    }
+    if !dry {
+        match output {
+            Some("-") => bu_io::stdout(|out| out.write_all(&combined))?,
+            Some(path) => publish(Path::new(path), &combined, None)?,
+            None => {}
+        }
+    }
+    Ok(status)
+}
+// Write beside the destination. A short write must leave the old file intact.
+fn publish(path: &Path, bytes: &[u8], original: Option<&Path>) -> io::Result<()> {
+    let tmp = path.with_file_name(format!(".patch-{}", std::process::id()));
+    let mut f = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        f.write_all(bytes)?;
+        if let Some(old) = original {
+            f.set_permissions(fs::metadata(old)?.permissions())?
+        }
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+// Normal diffs have no context header. Write both affected ranges
+// explicitly so a reject can itself be consumed as a context patch.
+fn normal_reject(block: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+    let mut rows = block.split_inclusive(|&c| c == b'\n');
+    let head = std::str::from_utf8(rows.next().ok_or_else(|| invalid(GARBAGE))?)
+        .map_err(|_| invalid(GARBAGE))?
+        .trim_end();
+    let i = head.find(['a', 'c', 'd']).ok_or_else(|| invalid(GARBAGE))?;
+    let op = head.as_bytes()[i];
+    writeln!(out, "***************\n*** {} ****", &head[..i])?;
+    let mut new = vec![];
+    for row in rows {
+        if let Some(s) = row.strip_prefix(b"< ") {
+            out.extend(if op == b'c' { b"! " } else { b"- " });
+            out.extend(s)
+        } else if let Some(s) = row.strip_prefix(b"> ") {
+            new.extend_from_slice(if op == b'c' { b"! " } else { b"+ " });
+            new.extend_from_slice(s)
+        } else if row.starts_with(b"\\ ") {
+            if new.is_empty() {
+                out.extend(row)
+            } else {
+                new.extend_from_slice(row)
+            }
+        }
+    }
+    writeln!(out, "--- {} ----", &head[i + 1..])?;
+    out.extend(new);
+    Ok(())
+}
+fn header(row: &[u8]) -> Option<&str> {
+    let name = std::str::from_utf8(row.get(4..)?).ok()?.trim_end();
+    Some(name.split_once('\t').map_or(name, |(n, _)| n))
+}
+// Never let a path taken from the patch traverse a link or escape its root.
+fn relative(name: &str, strip: Option<usize>) -> Option<PathBuf> {
+    let p = Path::new(name);
+    let mut path = PathBuf::new();
+    let parts = if let Some(n) = strip {
+        p.components().skip(n).collect()
+    } else {
+        vec![Component::Normal(p.file_name()?)]
+    };
+    for part in parts {
+        match part {
+            Component::Normal(s) => path.push(s),
+            Component::CurDir => continue,
+            _ => return None,
+        }
+        if path.is_symlink() {
+            return None;
+        }
+    }
+    (!path.as_os_str().is_empty()).then_some(path)
+}
+fn hunks(data: &[u8]) -> Vec<usize> {
+    let mut offsets = vec![];
+    let mut pos = 0;
+    for line in data.split_inclusive(|&c| c == b'\n') {
+        if line.starts_with(b"@@ ")
+            || line.starts_with(b"***************")
+            || line[0].is_ascii_digit() && line.iter().all(|b| b"0123456789,acd\n\r".contains(b))
+        {
+            offsets.push(pos)
+        }
+        pos += line.len();
+    }
+    offsets
+}
+// A removed line beginning "-- " followed by an insertion beginning "++ "
+// resembles file headers. Only recognize headers outside counted hunks.
+fn sections(data: &[u8]) -> Vec<&[u8]> {
+    let mut rows = data.split_inclusive(|&c| c == b'\n').peekable();
+    let (mut old, mut new, mut pos) = (0usize, 0usize, 0);
+    let mut start = None;
+    let mut parts = vec![];
+    while let Some(line) = rows.next() {
+        if old > 0 || new > 0 {
+            if line[0] != b'+' && line[0] != b'\\' {
+                old = old.saturating_sub(1)
+            }
+            if line[0] != b'-' && line[0] != b'\\' {
+                new = new.saturating_sub(1)
+            }
+        } else if line.starts_with(b"@@ ") {
+            let mut counts = line.split(|&c| c == b' ').skip(1).map(|s| {
+                std::str::from_utf8(s)
+                    .ok()
+                    .and_then(|s| s.split_once(',')?.1.parse().ok())
+                    .unwrap_or(1)
+            });
+            old = counts.next().unwrap_or(0);
+            new = counts.next().unwrap_or(0);
+        } else if line.starts_with(b"diff ") || line.starts_with(b"Index: ") {
+            if let Some(begin) = start.take() {
+                parts.push(&data[begin..pos]);
+            }
+        } else if rows.peek().is_some_and(|next| {
+            line.starts_with(b"--- ") && next.starts_with(b"+++ ")
+                || line.starts_with(b"*** ") && next.starts_with(b"--- ")
+        }) {
+            if let Some(begin) = start.replace(pos) {
+                parts.push(&data[begin..pos]);
+            }
+        }
+        pos += line.len();
+    }
+    if let Some(begin) = start {
+        parts.push(&data[begin..])
+    }
+    if parts.is_empty() {
+        parts.push(data)
+    }
+    parts
+}

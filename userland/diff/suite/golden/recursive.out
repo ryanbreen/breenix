@@ -1,0 +1,13 @@
+diff -ruN -x '*.bak' -L A -L B A B
+--- A
++++ B
+@@ -1,2 +1,2 @@
+-	Word  
+-#old
++        word
++#new
+diff -ruN -x '*.bak' -L A -L B A B
+--- A
++++ B
+@@ -0,0 +1 @@
++new

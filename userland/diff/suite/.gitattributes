@@ -1,0 +1,5 @@
+# Captured carriage returns and horizontal whitespace are payload bytes.
+golden/recursive.out binary
+golden/lines.out binary
+golden/tabs.out binary
+golden/ignore.out binary
