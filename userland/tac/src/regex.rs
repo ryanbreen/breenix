@@ -167,4 +167,15 @@ mod tests {
         );
         assert_eq!(reversed(b"a\naa", "[^a]", false), b"aaa\n");
     }
+
+    #[test]
+    fn repetition_symbols_after_assertions_start_literal_atoms() {
+        assert_eq!(
+            reversed(b"diff 1\n+++ a/x\nA\n+++ b/y\nB\n", "^+++ ", true),
+            b"+++ b/y\nB\n+++ a/x\nA\ndiff 1\n"
+        );
+        assert_eq!(reversed(b"old\n?bnew\n", "^?b", true), b"?bnew\nold\n");
+        assert_eq!(reversed(b"a*b", r"\b*", true), b"*ba");
+        assert_eq!(reversed(b"old\n**bnew\n", "^*+b", true), b"**bnew\nold\n");
+    }
 }

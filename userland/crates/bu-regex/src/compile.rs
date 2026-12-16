@@ -228,6 +228,10 @@ impl Parser<'_> {
     fn piece(&mut self, first: bool) -> Result<()> {
         let start = self.len();
         let quantifiable = self.atom(first)?;
+        if self.separator && !quantifiable {
+            // After a tac assertion, parse the next symbol as its own atom.
+            return Ok(());
+        }
         loop {
             let c = self.peek();
             let (min, max) = if c == Some(b'*') {
@@ -422,7 +426,7 @@ impl Parser<'_> {
             }
             b'^' if self.ere || first => {
                 self.emit(Inst::Assert(Assert::LineStart))?;
-                if !self.ere && self.peek() == Some(b'*') {
+                if !self.ere && !self.separator && self.peek() == Some(b'*') {
                     // `^*` in basic syntax: the star is an ordinary character.
                     self.i += 1;
                     self.literal(b'*')?;
