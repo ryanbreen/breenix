@@ -4,6 +4,7 @@ mod action;
 mod output;
 mod parse;
 use action::Exec;
+use bu_bytes::ByteSlice;
 use bu_diag::Diagnostics;
 use bu_regex::Regex;
 use bu_time::{Timestamp, Zone};
@@ -63,19 +64,28 @@ impl Plan {
 }
 struct State<'a> {
     plan: &'a Plan,
-    origin: File,
+    origin: io::Result<File>,
     out: &'a mut dyn Write,
     failed: bool,
     quit: bool,
     prune: bool,
 }
 impl State<'_> {
+    fn origin(&self) -> io::Result<&File> {
+        self.origin
+            .as_ref()
+            .map_err(|err| io::Error::new(err.kind(), err.to_string()))
+    }
+
     fn error(&mut self, path: &Path, error: io::Error) {
         self.failed = true;
         DIAG.error(
             format!(
                 "{}: {}",
-                bu_quote::Style::Locale.quote(&path.to_string_lossy()),
+                path.to_str().map_or_else(
+                    || format!("‘{}’", path.as_os_str().as_bytes().diagnostic()),
+                    |s| bu_quote::Style::Locale.quote(s)
+                ),
                 bu_diag::file_error(&error)
             ),
             1,
@@ -99,34 +109,20 @@ impl Entry<'_> {
             name: self.leaf,
         }
     }
-    // search has already fchdir-ed to the pinned parent. Breenix resolves
-    // virtual directories through the working directory, including /proc
-    // and /dev, even when they cannot serve as explicit openat dirfds.
+    // Metadata and access operations use the pinned working directory.
     fn relative(&self) -> bu_sys::Entry<'_> {
         bu_sys::Entry {
             parent: None,
             name: self.leaf,
         }
     }
-    fn checked(&self) -> io::Result<bu_sys::Stat> {
-        let status = self.relative().status()?;
-        if (status.st_dev, status.st_ino) != self.identity {
-            return Err(io::Error::other("file changed during traversal"));
-        }
-        Ok(status)
-    }
     fn directory(&self) -> io::Result<File> {
-        // Only a link explicitly selected by -H/-L may be followed.
-        let dir = if self.follow && self.checked()?.is_symlink() {
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(bu_sys::O_DIRECTORY as i32)
-                .open(self.leaf)?
-        } else {
-            self.relative().open_directory()?
-        };
-        bu_walk::verify_directory(&dir, (self.meta.dev(), self.meta.ino()))?;
-        Ok(dir)
+        open_directory(
+            self.leaf,
+            self.follow,
+            self.identity,
+            (self.meta.dev(), self.meta.ino()),
+        )
     }
     fn name(&self) -> &OsStr {
         let bytes = self.path.as_os_str().as_bytes();
@@ -178,24 +174,7 @@ impl Entry<'_> {
     }
 }
 fn glob(pattern: &OsStr, name: &OsStr, fold: bool) -> bool {
-    if let (Some(p), Some(n)) = (pattern.to_str(), name.to_str()) {
-        return bu_walk::matches_with_case(p, n, fold);
-    }
-    // With malformed input match byte by byte. Keep high bytes distinct
-    // and outside alphabetic classes while preserving ASCII glob syntax.
-    let bytes = |s: &OsStr| -> String {
-        s.as_bytes()
-            .iter()
-            .map(|&b| {
-                if b.is_ascii() {
-                    char::from(b)
-                } else {
-                    char::from_u32(0xe000 + u32::from(b)).unwrap()
-                }
-            })
-            .collect()
-    };
-    bu_walk::matches_with_case(&bytes(pattern), &bytes(name), fold)
+    bu_walk::matches_bytes(pattern.as_bytes(), name.as_bytes(), fold)
 }
 
 fn kind(m: &Metadata) -> char {
@@ -321,8 +300,8 @@ impl Expr {
                 glob(pat, text, *fold)
             }
             Self::Regex(r) => {
-                let path = e.path.to_string_lossy();
-                r.find(&path)
+                let path = e.path.as_os_str().as_bytes();
+                r.find_bytes(path)
                     .map_err(io::Error::other)?
                     .is_some_and(|range| range == (0..path.len()))
             }
@@ -389,9 +368,9 @@ impl Expr {
                 if e.path.as_os_str() == "." {
                     return Ok(true);
                 }
-                // A directory operand reached through a link (including a
-                // trailing slash) must request rmdir, never unlink the link.
-                let result = if e.depth == 0 && m.is_dir() {
+                // A followed directory needs rmdir even below the start.
+                // A no-follow status would instead unlink the link itself.
+                let result = if (e.depth == 0 || e.follow) && m.is_dir() {
                     e.at().remove(true)
                 } else {
                     e.relative()
@@ -430,34 +409,97 @@ impl Expr {
     }
 }
 
-// Display paths are never used to reopen descendants. A frame owns its
-// parent until postorder evaluation, and queued commands retain their own Rc.
+fn open_directory(
+    leaf: &Path,
+    follow: bool,
+    identity: (u64, u64),
+    expected: (u64, u64),
+) -> io::Result<File> {
+    let relative = bu_sys::Entry {
+        parent: None,
+        name: leaf,
+    };
+    let link = if follow {
+        let status = relative.status()?;
+        if (status.st_dev, status.st_ino) != identity {
+            return Err(io::Error::other("file changed during traversal"));
+        }
+        status.is_symlink()
+    } else {
+        false
+    };
+    let dir = if link {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(bu_sys::O_DIRECTORY as i32)
+            .open(leaf)?
+    } else {
+        relative.open_directory()?
+    };
+    bu_walk::verify_directory(&dir, expected)?;
+    Ok(dir)
+}
+
 #[derive(Clone)]
 struct Visit {
     path: PathBuf,
     leaf: PathBuf,
-    parent: Rc<File>,
     depth: usize,
+}
+struct Frame {
+    visit: Visit,
+    meta: Metadata,
+    identity: (u64, u64),
+    dir: Option<Rc<File>>,
 }
 enum Step {
     Enter(Visit),
-    Leave(Visit, Metadata, (u64, u64)),
+    Leave,
 }
 
 fn pin(path: &Path) -> io::Result<File> {
-    // A parent or the original cwd only needs search permission. Linux
-    // supports O_PATH for these handles. Breenix requires a readable fd.
-    #[cfg(target_os = "linux")]
-    const FLAGS: i32 = bu_sys::O_DIRECTORY as i32 | 0x200000;
-    #[cfg(not(target_os = "linux"))]
-    const FLAGS: i32 = bu_sys::O_DIRECTORY as i32;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FLAGS)
-        .open(path)
+    bu_sys::Entry {
+        parent: None,
+        name: path,
+    }
+    .pin_directory()
 }
 
-fn start(root: &Path) -> io::Result<Visit> {
+// Keep the starting directory and a bounded window of recent ancestors.
+// A queued -execdir owns its own pin. On ascent refill a window at a time,
+// checking every component exactly as on descent, never reopening a display path.
+const WINDOW: usize = 64;
+fn parent_dir(base: &Rc<File>, frames: &mut [Frame], plan: &Plan) -> io::Result<Rc<File>> {
+    let Some(last) = frames.last() else {
+        return Ok(base.clone());
+    };
+    if let Some(dir) = &last.dir {
+        return Ok(dir.clone());
+    }
+    let keep = frames.len().saturating_sub(WINDOW);
+    let mut parent = base.clone();
+    for (i, frame) in frames.iter_mut().enumerate() {
+        if let Some(dir) = &frame.dir {
+            parent = dir.clone();
+            continue;
+        }
+        bu_sys::change_directory(parent.as_fd())?;
+        let v = &frame.visit;
+        let dir = open_directory(
+            &v.leaf,
+            plan.follow(v.depth),
+            frame.identity,
+            (frame.meta.dev(), frame.meta.ino()),
+        )?;
+        parent = Rc::new(dir);
+        if i >= keep {
+            frame.dir = Some(parent.clone());
+        }
+    }
+    Ok(parent)
+}
+
+fn start(root: &Path) -> io::Result<(Visit, Rc<File>)> {
     let bytes = root.as_os_str().as_bytes();
     let end = bytes.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
     let (parent, leaf) = if end == 0 && !bytes.is_empty() {
@@ -477,25 +519,34 @@ fn start(root: &Path) -> io::Result<Visit> {
     // Pathname resolution follows intermediate links in a supplied operand.
     // Pin its parent before inspecting the final component.
     let dir = pin(parent)?;
-    Ok(Visit {
-        path: root.to_owned(),
-        leaf: leaf.to_owned(),
-        parent: Rc::new(dir),
-        depth: 0,
-    })
+    Ok((
+        Visit {
+            path: root.to_owned(),
+            leaf: leaf.to_owned(),
+            depth: 0,
+        },
+        Rc::new(dir),
+    ))
 }
 
 fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool> {
     let mut s = State {
         plan,
         out,
-        origin: pin(Path::new("."))?,
+        // An absolute search can proceed even when "." cannot be searched.
+        origin: pin(Path::new(".")),
         failed: false,
         prune: false,
         quit: false,
     };
     for root in &plan.roots {
-        let first = match start(root) {
+        let ready = if root.is_relative() {
+            s.origin()
+                .and_then(|dir| bu_sys::change_directory(dir.as_fd()))
+        } else {
+            Ok(())
+        };
+        let (first, base) = match ready.and_then(|_| start(root)) {
             Ok(v) => v,
             Err(err) => {
                 s.error(root, err);
@@ -503,12 +554,19 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
             }
         };
         let mut stack = vec![Step::Enter(first)];
+        let mut frames: Vec<Frame> = Vec::new();
         let mut ancestors = HashSet::new();
         let mut device = None;
         while let Some(step) = stack.pop() {
             let (v, previous) = match step {
                 Step::Enter(v) => (v, None),
-                Step::Leave(v, meta, identity) => {
+                Step::Leave => {
+                    let Frame {
+                        visit: v,
+                        meta,
+                        identity,
+                        ..
+                    } = frames.pop().unwrap();
                     ancestors.remove(&(meta.dev(), meta.ino()));
                     if !plan.depth {
                         continue;
@@ -519,7 +577,8 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
             // find is single-threaded. Resolve std metadata, link and access
             // calls in the pinned parent. Ordinary -exec uses origin.
             let result = (|| -> io::Result<()> {
-                bu_sys::change_directory(v.parent.as_fd())?;
+                let parent = parent_dir(&base, &mut frames, plan)?;
+                bu_sys::change_directory(parent.as_fd())?;
                 let trailing = v.depth == 0 && root.as_os_str().as_bytes().ends_with(b"/");
                 let follow = plan.follow(v.depth) || trailing;
                 let entering = previous.is_none();
@@ -554,7 +613,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                     depth: v.depth,
                     meta,
                     follow,
-                    parent: &v.parent,
+                    parent: &parent,
                     leaf: &v.leaf,
                     identity,
                 };
@@ -573,14 +632,23 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         let children = entry
                             .directory()
                             .and_then(|dir| Ok((bu_sys::directory_names(&dir)?, Rc::new(dir))));
-                        stack.push(Step::Leave(v.clone(), entry.meta, identity));
-                        let (mut names, parent) = children?;
+                        let depth = frames.len();
+                        if depth > WINDOW {
+                            frames[depth - WINDOW].dir = None;
+                        }
+                        frames.push(Frame {
+                            visit: v.clone(),
+                            meta: entry.meta,
+                            identity,
+                            dir: children.as_ref().ok().map(|(_, dir)| dir.clone()),
+                        });
+                        stack.push(Step::Leave);
+                        let (mut names, _) = children?;
                         names.sort_unstable();
                         stack.extend(names.into_iter().rev().map(|name| {
                             Step::Enter(Visit {
                                 path: v.path.join(&name),
                                 leaf: name.into(),
-                                parent: parent.clone(),
                                 depth: v.depth + 1,
                             })
                         }));
@@ -599,7 +667,6 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                 break;
             }
         }
-        bu_sys::change_directory(s.origin.as_fd())?;
         if s.quit {
             break;
         }

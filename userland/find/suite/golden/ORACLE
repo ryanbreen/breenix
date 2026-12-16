@@ -22,3 +22,7 @@ seed416-8	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4
 seed416-9	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
 seed416-10	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
 seed416-11	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
+leading	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
+selfstatus	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
+bracket	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0
+dots	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e find	find (GNU findutils) 4.9.0

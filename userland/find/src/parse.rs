@@ -156,7 +156,7 @@ impl<'a> Parser<'a> {
                 }
             }
             "-regex" | "-iregex" => {
-                let mut pattern = self.take(op)?.to_owned();
+                let mut pattern = self.operand(op)?.as_bytes().to_vec();
                 let basic = matches!(
                     self.syntax,
                     "emacs"
@@ -170,7 +170,7 @@ impl<'a> Parser<'a> {
                 if matches!(self.syntax, "emacs" | "findutils-default") {
                     pattern = emacs(&pattern)
                 }
-                let re = bu_regex::Regex::new(
+                let re = bu_regex::Regex::new_bytes(
                     &pattern,
                     bu_regex::Options {
                         extended: !basic,
@@ -179,7 +179,12 @@ impl<'a> Parser<'a> {
                         ..Default::default()
                     },
                 )
-                .map_err(|e| format!("failed to compile regular expression ‘{pattern}’: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "failed to compile regular expression ‘{}’: {e}",
+                        pattern.diagnostic()
+                    )
+                })?;
                 return Ok(Expr::Regex(Box::new(re)));
             }
             "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-iwholename" | "-lname"
@@ -316,9 +321,9 @@ impl<'a> Parser<'a> {
                 self.plan.implicit = false;
                 let ask = op.starts_with("-ok");
                 self.prompt |= ask;
-                let mut words: Vec<String> = vec![];
+                let mut words: Vec<OsString> = vec![];
                 loop {
-                    let w = self.take(op)?;
+                    let w = self.operand(op)?;
                     if w == ";" || !ask && w == "+" && words.last().is_some_and(|s| s == "{}") {
                         return action::Exec::new(words, op.ends_with("dir"), ask, w == "+")
                             .map(Exec);
@@ -366,27 +371,27 @@ fn cost(x: &Expr, level: u8) -> Option<u8> {
     }
 }
 // Emacs grouping and alternation use BRE backslashes, but + and ? do not.
-fn emacs(pattern: &str) -> String {
-    let mut out = String::new();
+fn emacs(pattern: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     let mut bracket = false;
-    let mut chars = pattern.chars();
+    let mut chars = pattern.iter().copied();
     while let Some(c) = chars.next() {
-        if c == '\\' {
+        if c == b'\\' {
             if let Some(next) = chars.next() {
-                if !matches!(next, '+' | '?') {
+                if !matches!(next, b'+' | b'?') {
                     out.push(c)
                 }
                 out.push(next);
                 continue;
             }
         }
-        if c == '[' {
+        if c == b'[' {
             bracket = true
-        } else if c == ']' {
+        } else if c == b']' {
             bracket = false
         }
-        if !bracket && matches!(c, '+' | '?') {
-            out.push('\\')
+        if !bracket && matches!(c, b'+' | b'?') {
+            out.push(b'\\')
         }
         out.push(c)
     }
