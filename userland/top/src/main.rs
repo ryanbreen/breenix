@@ -32,11 +32,6 @@ fn signal(raw: &[u8]) -> io::Result<i32> {
 }
 
 fn batch(p: &Proc, o: &Options) -> io::Result<()> {
-    // top(1) batch fallback width, same as bu-screen's PTY default.
-    let columns = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|&n| n > 0);
     let mut history = History::start(p, o, bu_sys::wait_interval)?;
     let mut out = io::stdout().lock();
     let mut count = 0u64;
@@ -45,10 +40,12 @@ fn batch(p: &Proc, o: &Options) -> io::Result<()> {
         if count > 0 {
             writeln!(out)?
         }
-        let width = columns
-            .or_else(|| bu_sys::terminal_columns(out.as_fd()).filter(|&n| n > 0))
+        // top(1) uses the terminal unless -w overrides it.
+        let width = bu_sys::terminal_columns(out.as_fd())
+            .filter(|&n| n > 0)
             .unwrap_or(80);
-        for line in frame.lines(o, width.into()) {
+        let (rows, width) = o.dimensions(usize::MAX, width.into());
+        for line in frame.lines(o, width).into_iter().take(rows) {
             out.write_all(&line)?;
             writeln!(out)?;
         }
@@ -69,7 +66,7 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
     }
     let mut tty = Terminal::open()?;
     o.monitor_pid = std::process::id().try_into().ok();
-    let mut screen = Screen::new(io::stdout().lock(), false)?;
+    let mut screen = Screen::primary(io::stdout().lock(), false);
     let mut history = History::start(p, &o, bu_sys::wait_interval)?;
     let mut count = 0u64;
     let mut message: Option<Vec<u8>> = None;
@@ -78,19 +75,35 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
         count += 1;
         let start = Instant::now();
         loop {
-            let (height, width) = tty.size();
-            let mut lines = frame.lines(&o, width);
+            let (rows, columns) = tty.window();
+            let (height, width) = o.dimensions(rows, columns);
+            let mut lines = frame.interactive_lines(&mut o, width);
             o.first = frame.first();
+            if o.field_cursor.is_some() {
+                lines = o.field_menu().iter().map(|l| top::clip(l, width)).collect();
+            } else if o.help_page {
+                lines = HELP
+                    .lines()
+                    .map(|s| top::clip(s.as_bytes(), width))
+                    .collect();
+                if o.secure || o.readonly {
+                    lines.insert(0, b"Read-only process controls".to_vec());
+                }
+            }
             let prompt = o.prompt();
             if let Some(text) = prompt.as_ref().or(message.as_ref()) {
-                lines.truncate(height - 1);
-                lines.push(top::clip(text, width));
+                let index = lines
+                    .iter()
+                    .position(Vec::is_empty)
+                    .unwrap_or(lines.len() - 1)
+                    .min(height - 1);
+                lines[index] = top::clip(text, width);
             }
             screen.draw(height, width, &lines, prompt.is_some())?;
             if o.frames.map(u64::from) == Some(count) {
                 return Ok(());
             }
-            let timeout = if prompt.is_some() {
+            let timeout = if prompt.is_some() || o.help_page || o.field_cursor.is_some() {
                 Duration::MAX
             } else {
                 o.delay.saturating_sub(start.elapsed())
@@ -99,13 +112,25 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
                 Event::Signal(_) | Event::Eof => return Ok(()),
                 Event::Suspend => screen.suspend(&tty, prompt.is_some())?,
                 Event::Resize => screen.invalidate(),
-                Event::Timeout | Event::Key(b' ') if prompt.is_none() => break,
+                Event::Timeout | Event::Key(b' ' | b'\n' | b'\r')
+                    if prompt.is_none() && !o.help_page && o.field_cursor.is_none() =>
+                {
+                    break
+                }
                 Event::Timeout => continue,
                 Event::Key(key) => {
                     message = None;
                     let result = match o.key(key) {
                         None => continue,
                         Some(Action::Quit) => return Ok(()),
+                        Some(Action::Refresh) => break,
+                        Some(Action::Resample) => {
+                            history.resample(p, &o, bu_sys::wait_interval)?;
+                            break;
+                        }
+                        Some(Action::Nice(..) | Action::Kill(..)) if o.readonly => {
+                            Err(io::ErrorKind::PermissionDenied.into())
+                        }
                         Some(Action::Nice(pid, n)) => setpriority(Scope::Process, pid, n),
                         Some(Action::Kill(pid, raw)) => signal(&raw).and_then(|n| kill(pid, n)),
                         Some(Action::Invalid) => Err(io::ErrorKind::InvalidInput.into()),
@@ -120,6 +145,24 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
     }
 }
 
+const HELP: &str = "Usage: top [-AbcHhiOSsV1] [-d seconds] [-n frames] [-w[columns]]
+           [-E kmgtpe] [-e kmgtp] [-o [+|-]field] [-p PID,... | -u user | -U user]
+  -A   use built-in defaults alone     -b   print snapshots
+  -c   show arguments                  -H   list threads
+  -i   hide idle tasks                 -1   split CPU totals by core
+  -E   set summary memory units        -e   set task memory units
+  -O   list fields                     -o   sort by field
+  -S   include reaped child time       -s   block signal, nice and delay changes
+  -u   match effective user            -U   match any user ID (! excludes)
+  -V   print version                   -h   show help
+Keys: P CPU, M memory, N PID, T time, R reverse, < > change sort, q quit
+  1 c H i S E e toggle corresponding options, I divide CPU by core count
+  l t m change summaries, n limit tasks, = reset filters, u U filter
+  k signal, r nice, d/s delay, space refresh, h help
+  f fields, x sort highlight, J/j alignment, 0 hide zeros, y/b/z row styles
+  V tree, v fold, o/O filters, L locate, & next, arrows scroll, C position
+Nice values are recorded without changing scheduling weights.";
+
 fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         eprintln!("top: {e}");
@@ -130,20 +173,24 @@ fn main() -> ExitCode {
         .iter()
         .map(|s| s.as_encoded_bytes())
         .collect::<Vec<_>>();
-    let p = Proc::new("/");
-    let result = top::parse(&words).and_then(|o| {
+    let result = top::parse(&words).and_then(|mut o| {
+        let snapshots = std::env::var_os("BREENIX_TOP_SNAPSHOTS").map(std::path::PathBuf::from);
+        let p = Proc::new(snapshots.as_deref().unwrap_or(std::path::Path::new("/")));
         if o.help {
-            writeln!(
-                io::stdout(),
-                "Usage: top [-bH] [-n frames] [-d seconds] [-p PID,...] [-o [+|-]field]
-Show tasks by CPU use. -b prints snapshots, -H lists threads.
-Keys: P CPU, M memory, 1 per CPU, c arguments, k signal, r nice, q quit.
-Nice values are recorded but do not yet affect scheduling."
-            )
-        } else if o.batch {
-            batch(&p, &o)
+            writeln!(io::stdout(), "{HELP}")
+        } else if o.list {
+            writeln!(io::stdout(), "{}", top::FIELDS.replace(' ', "\n"))
+        } else if o.version {
+            writeln!(io::stdout(), "top (Breenix) {}", env!("CARGO_PKG_VERSION"))
         } else {
-            interactive(&p, o)
+            if let Some(root) = snapshots {
+                o.replay(&root).map_err(|e| e.to_string().into_bytes())?;
+            }
+            if o.batch {
+                batch(&p, &o)
+            } else {
+                interactive(&p, o)
+            }
         }
         .map_err(|e| e.to_string().into_bytes())
     });
