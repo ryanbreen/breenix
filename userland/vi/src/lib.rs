@@ -1,0 +1,259 @@
+//! POSIX.1-2024 vi and ex. view starts vi with the readonly option set.
+//! Vim reference manual visual.txt and undo.txt define the extensions.
+mod display;
+mod edit;
+mod motion;
+#[cfg(test)]
+mod tests;
+use bu_diag::Diagnostics;
+use bu_lines::{Editor, Options};
+use bu_opt::{Arg, Spec};
+use bu_screen::{Decoder, Input, InputMode, Key, Screen, Terminal};
+use bu_sys::signals::{SIGINT, SIGQUIT};
+use edit::Visual;
+use std::{
+    env,
+    io::{self, IsTerminal, Write},
+    os::unix::ffi::OsStrExt,
+    process::ExitCode,
+    time::Duration,
+};
+
+const HELP: &str = "Use i to type, Escape to finish, :w to save and :q to quit.
+In ex, enter line commands or type visual to start screen editing.
+view starts read-only. Use :w! for an explicit write.
+  -c COMMAND   run COMMAND before reading standard input
+  -R           require an explicit override to write the current file
+  -s           suppress prompts and notices (ex)
+  -v           start in screen mode (ex)
+  -w ROWS      set the scrolling window
+  --help       show this guide
+  --version    identify this build
+";
+const OPTIONS: &[Spec] = &[
+    Spec::short_only("readonly", 'R'),
+    Spec::short_only("silent", 's'),
+    Spec::new("", Some('c'), Arg::Required),
+    Spec::new("window", Some('w'), Arg::Required),
+    Spec::short_only("visual", 'v'),
+    Spec::short_only("recover", 'r'),
+    Spec::new("tag", Some('t'), Arg::Required),
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
+];
+pub fn run(name: &str) -> ExitCode {
+    let diag = Diagnostics(name);
+    let mut visual = name != "ex";
+    let mut silent = false;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(err) => return diag.usage_os(&err, 1),
+    };
+    let mut opts = Options {
+        ex: true,
+        readonly: name == "view",
+        ..Default::default()
+    };
+    let mut initial = Vec::new();
+    for opt in parsed.options {
+        match opt.name {
+            "help" => {
+                let flags = if name == "ex" { "[-s|-v] " } else { "" };
+                return diag.help(
+                    &format!("Usage: {name} [-R] {flags}[-c COMMAND] [-w ROWS] [FILE]\n{HELP}"),
+                    0,
+                );
+            }
+            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            "readonly" => opts.readonly = true,
+            "silent" if name == "ex" => silent = true,
+            "window" => {
+                opts.window = opt
+                    .value
+                    .and_then(|s| s.to_str()?.parse().ok())
+                    .filter(|&n| n > 0);
+                if opts.window.is_none() {
+                    return diag.error("-w requires a positive window size", 1);
+                }
+            }
+            "" => initial.push(opt.value.unwrap().as_bytes().to_vec()),
+            "visual" if name == "ex" => visual = true,
+            "visual" => return diag.error("-v is an ex option", 1),
+            "silent" => return diag.error("-s is an ex option", 1),
+            "recover" => return diag.error("-r requires recovery files", 1),
+            "tag" => return diag.error("-t requires tag navigation", 1),
+            _ => unreachable!(),
+        }
+    }
+    if silent && visual {
+        return diag.error("-s and -v cannot be combined", 1);
+    }
+    opts.script = silent || (!visual && !io::stdin().is_terminal());
+    if !opts.script {
+        opts.prompt = Some(b":".to_vec())
+    }
+    let mut files = parsed.operands.as_slice();
+    if let Some(cmd) = files.first().and_then(|s| s.as_bytes().strip_prefix(b"+")) {
+        initial.push(if cmd.is_empty() {
+            b"$".to_vec()
+        } else {
+            cmd.to_vec()
+        });
+        files = &files[1..]
+    }
+    if files.len() > 1 {
+        return diag.error(
+            "Multiple file arguments require the argument list commands",
+            1,
+        );
+    }
+    let file = files.first().map(|s| s.as_bytes());
+    let script = opts.script;
+    let window = opts.window;
+    let mut editor = Editor::new(opts);
+    if script {
+        return editor.session(file, &initial).into();
+    }
+    if let Some(file) = file {
+        if let Err(e) = editor.open(file, &mut io::sink()) {
+            return diag.operand(std::ffi::OsStr::from_bytes(file), e);
+        }
+    }
+    if visual {
+        editor.buffer.focus(1)
+    }
+    for line in initial {
+        if let Err(e) = editor.command(&line, &mut io::empty(), &mut io::sink()) {
+            return diag.error(e, 1);
+        }
+        if editor.done() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    visual |= editor.take_visual();
+    let mut vi = Visual::new(editor);
+    while !vi.editor.done() {
+        if !visual {
+            if let Err(e) = vi
+                .editor
+                .run(&mut io::stdin().lock(), &mut io::stdout().lock())
+            {
+                return diag.error(e, 1);
+            }
+            if !vi.editor.take_visual() {
+                break;
+            }
+            vi.sync();
+        }
+        match screen(&mut vi, window) {
+            Ok(Some(sig)) => {
+                // Both RAII guards have restored the tty and signal actions.
+                let _ = io::stderr().write_all(b"\r\n");
+                if let Err(e) = bu_sys::process::kill(std::process::id() as i32, sig) {
+                    return diag.error(e, 1);
+                }
+                return ExitCode::FAILURE;
+            }
+            Ok(None) => visual = false,
+            Err(e) => return diag.error(e, 1),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+// bu-lines flushes ex output before starting a shell, including read and
+// write pipes. Drop the alternate screen at that boundary and retain the
+// signal handlers while the child uses the original terminal settings.
+type Display = Screen<io::BufWriter<io::StdoutLock<'static>>>;
+struct ExOutput<'a> {
+    text: Vec<u8>,
+    screen: &'a mut Option<Display>,
+    tty: &'a Terminal,
+}
+
+impl Write for ExOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.text.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if self.screen.take().is_some() {
+            self.tty.restore()?;
+        }
+        Ok(())
+    }
+}
+
+fn enter() -> io::Result<Display> {
+    let mut screen = Screen::new(io::BufWriter::new(io::stdout().lock()), false)?;
+    screen.bracketed_paste(true)?;
+    Ok(screen)
+}
+
+fn resume() -> io::Result<Display> {
+    // The primary screen remembers its cursor across alternate-screen visits.
+    io::stdout().write_all(b"\r\n")?;
+    enter()
+}
+
+fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
+    let mut tty = Terminal::open_in(InputMode::Editor)?;
+    let mut screen = Some(enter()?);
+    let mut decoder = Decoder::default();
+    vi.line_mode = false;
+    while !vi.editor.done() && !vi.line_mode {
+        if let Some(active) = &mut screen {
+            let (rows, cols) = tty.window();
+            let (lines, row, col) = vi.frame(rows, cols, window);
+            active.draw_at(rows, cols, &lines, row, col)?;
+        }
+        match decoder.read(&mut tty, Duration::MAX)? {
+            Input::Key(_) if screen.is_none() => screen = Some(resume()?),
+            Input::Key(key) => {
+                let mut out = ExOutput {
+                    text: Vec::new(),
+                    screen: &mut screen,
+                    tty: &tty,
+                };
+                vi.key(key, &mut out);
+                if vi.message.is_empty() && !out.text.is_empty() {
+                    vi.message = out.text.trim_ascii_end().to_vec();
+                }
+                if screen.is_none() {
+                    // POSIX vi: leave child output visible until acknowledged.
+                    tty.raw()?;
+                    let mut stdout = io::stdout().lock();
+                    stdout.write_all(b"Press RETURN or enter a key to continue")?;
+                    stdout.flush()?;
+                }
+            }
+            Input::Signal(SIGINT | SIGQUIT) => {
+                // POSIX ex Asynchronous Events. Finish text input like Escape,
+                // otherwise alert and abandon the partially entered command.
+                tty.raw()?;
+                decoder = Decoder::default();
+                if let Some(active) = &mut screen {
+                    if !vi.inserting {
+                        active.bell();
+                    }
+                    vi.key(Key::Escape, &mut io::sink());
+                } else {
+                    screen = Some(resume()?);
+                }
+            }
+            Input::Signal(sig) => return Ok(Some(sig)),
+            Input::Resize => {
+                if let Some(active) = &mut screen {
+                    active.invalidate();
+                }
+            }
+            Input::Suspend => match &mut screen {
+                Some(active) => active.suspend(&tty, true)?,
+                None => tty.suspend()?,
+            },
+            Input::Eof => return Err(io::Error::other("terminal input closed")),
+            Input::Timeout => (),
+        }
+    }
+    Ok(None)
+}

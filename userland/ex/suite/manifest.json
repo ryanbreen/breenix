@@ -4,6 +4,18 @@
   "format": 1,
   "cases": [
     {
+      "id": "visual",
+      "argv": ["-v", "doc"],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"},
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": "a!\u001b:wq\r"},
+        {"exit": true}
+      ]
+    },
+    {
       "id": "script",
       "argv": [
         "-s",

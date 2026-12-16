@@ -51,7 +51,7 @@ fn ex_command(s: &mut &[u8]) -> Result<u8> {
         b"vglobal" => b'v',
         b"set" | b"se" => b'S',
         b"source" | b"so" => b'@',
-        b"visual" | b"vi" | b"open" => return Err("Screen mode is unavailable"),
+        b"visual" | b"vi" => b'V',
         _ => return Err(UNKNOWN),
     };
     *s = &s[n..];
@@ -448,6 +448,14 @@ impl Editor {
                 }
             }
             b's' | b'&' => print = self.substitute(lo, hi, s, input)?,
+            b'V' if ex && !self.options.script && !self.in_global => {
+                if !s.trim_ascii().is_empty() {
+                    return Err("Invalid visual command");
+                }
+                self.buffer.dot = hi;
+                self.visual = true;
+            }
+            b'V' if ex => return Err("visual requires a terminal"),
             b'g' | b'v' | b'G' | b'V' => {
                 self.global(range.unwrap_or((1, len)), cmd, s, input, out)?
             }

@@ -5,9 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-bu-diag = { path = "../crates/bu-diag" }
-bu-lines = { path = "../crates/bu-lines" }
-bu-opt = { path = "../crates/bu-opt" }
+vi = { path = "../vi" }
 
 [lints]
 workspace = true
