@@ -375,7 +375,7 @@ fn paths(
         }
     };
     let mut starts = candidates.starts.into_iter().rev();
-    let mut byte_starts = from..=text.len();
+    let mut byte_starts = (from..=text.len()).filter(|&i| !p.icase || text.is_boundary(i));
     let mut boundaries = text[from..]
         .unit_indices()
         .map(|(i, _)| from + i)

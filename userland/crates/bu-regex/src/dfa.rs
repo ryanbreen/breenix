@@ -4,6 +4,7 @@
 //! back-references, so the earliest start wins and each PC is visited once.
 //! Cache eviction costs at most another closure per input scalar.
 use super::{Context, Inst, Prog};
+use bu_bytes::ByteSlice;
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
 // Instructions reached from the same start share a single register.
@@ -22,7 +23,9 @@ pub(super) fn fragments(p: &Prog, text: &[u8], from: usize) -> Option<Range<usiz
         stack.append(&mut pending[pos % 4]);
         // Earliest start reaches each PC first, including when a one-byte
         // path rejoins a multi-byte path. Later starts cannot improve it.
-        if best.is_none() {
+        // Folding constrains only the start. A pending raw path can
+        // still consume or finish partway through a scalar.
+        if best.is_none() && (!p.icase || text.is_boundary(pos)) {
             stack.push((pos, 0));
         }
         stack.sort_unstable_by_key(|&(start, _)| std::cmp::Reverse(start));
