@@ -89,7 +89,7 @@ fn key<'a>(line: &'a [u8], o: &Options) -> Line<'a> {
             out.push(c);
         }
     }
-    if line.ends_with(b"\n") {
+    if o.space == Space::Exact && line.ends_with(b"\n") {
         out.push(b'\n');
     }
     if o.ignore_case {
