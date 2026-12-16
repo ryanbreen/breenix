@@ -1407,6 +1407,11 @@ fn proc_fd_other() -> CaseResult {
     let _ = io::close(reader);
     let _ = io::close(writer);
     result?;
+    let null = ok("open null", open("/dev/null", O_RDWR, 0))?;
+    let link = format!("/proc/self/fd/{null}");
+    ok("narrow to read", try_open(&link, O_RDONLY))?;
+    ok("narrow to write", try_open(&link, O_WRONLY))?;
+    close(null);
     // proc_pid_fd(5). A replacement at the same name must not be opened.
     let dir = Dir::new("proc-fd", 0o700, 0, 0)?;
     let path = dir.file("held", 0, 0, 0o600, b"original")?;

@@ -851,7 +851,7 @@ fn reopen_held(
         | FdKind::FifoRead(..)
         | FdKind::FifoWrite(..)
         | FdKind::FifoReadWrite(..) => {
-            if (flags & 3) != (fd.status_flags() & 3) || fd.terminal_revoked() {
+            if fd.terminal_revoked() {
                 return Err(13);
             }
             // Inspection alone never authorizes a second open. In particular,
@@ -868,7 +868,7 @@ fn reopen_held(
                     check_open_access(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), flags, cred)?;
                 }
                 FdKind::PtyMaster(_) | FdKind::StdIo(_) => return Err(13),
-                _ if fd.namespace_node.is_none() => return Err(13),
+                _ if fd.namespace_node.is_none() || (flags & 3) != (fd.status_flags() & 3) => return Err(13),
                 _ => {}
             }
             if let Some(node) = &fd.namespace_node {
