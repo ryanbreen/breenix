@@ -1436,6 +1436,10 @@ fn proc_fd_other() -> CaseResult {
 
 fn proc_environ_other() -> CaseResult {
     let target = Holder::start(B)?;
+    as_user(B, || {
+        let path = format!("/proc/{}/environ", target.pid);
+        refused("peer after ID drop without exec", try_open(&path, O_RDONLY), EACCES)
+    })?;
     as_user(A, || {
         let path = format!("/proc/{}/environ", target.pid);
         refused(&path, try_open(&path, O_RDONLY), EACCES)?;

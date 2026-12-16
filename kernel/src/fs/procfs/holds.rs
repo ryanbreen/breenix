@@ -19,6 +19,7 @@ fn with_manager<T>(
     pid: u64,
     f: impl FnOnce(&crate::process::manager::ProcessManager, &Process) -> Result<T, u64>,
 ) -> Result<T, u64> {
+    let own = super::current_pid() == Some(pid);
     let identity = privilege::current_identity()?;
     let guard = crate::process::manager();
     let p = guard
@@ -26,7 +27,7 @@ fn with_manager<T>(
         .and_then(|m| m.get_process(ProcessId::new(pid)))
         .filter(|p| !p.is_terminated())
         .ok_or(2u64)?;
-    if !privilege::may_inspect(&identity, &p.cred) {
+    if !own && !privilege::may_inspect(&identity, &p.cred) {
         return Err(13);
     }
     f(guard.as_ref().ok_or(2u64)?, p)

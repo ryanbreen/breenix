@@ -2524,7 +2524,7 @@ pub fn owner(path: &str) -> (u32, u32) {
 
 /// The caller's PID, as getpid reports it: its thread group's. Resolved before
 /// taking any procfs lock.
-fn current_pid() -> Option<u64> {
+pub(crate) fn current_pid() -> Option<u64> {
     let tid = crate::task::scheduler::current_thread_id()?;
     let guard = crate::process::manager();
     guard
@@ -2538,6 +2538,7 @@ fn current_pid() -> Option<u64> {
 /// (`process::privilege::may_inspect`).
 fn exe_target(pid: u64) -> Result<Vec<u8>, u64> {
     use crate::syscall::errno::{EACCES, ENOENT};
+    let own = current_pid() == Some(pid);
     let inspector = crate::process::privilege::current_identity()?;
     let exe_path = {
         let guard = crate::process::manager();
@@ -2548,7 +2549,7 @@ fn exe_target(pid: u64) -> Result<Vec<u8>, u64> {
         if process.is_terminated() {
             return Err(ENOENT as u64);
         }
-        if !crate::process::privilege::may_inspect(&inspector, &process.cred) {
+        if !own && !crate::process::privilege::may_inspect(&inspector, &process.cred) {
             return Err(EACCES as u64);
         }
         process.exe_path.clone().ok_or(ENOENT as u64)?
