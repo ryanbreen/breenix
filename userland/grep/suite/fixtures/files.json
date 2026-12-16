@@ -1,0 +1,47 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "patterns",
+      "text": "cat\ndog"
+    },
+    {
+      "kind": "file",
+      "path": "skip",
+      "text": "*.log\n"
+    },
+    {
+      "kind": "file",
+      "path": "data",
+      "text": "cat\na dog\nfox\n"
+    },
+    {
+      "kind": "directory",
+      "path": "tree"
+    },
+    {
+      "kind": "directory",
+      "path": "tree/sub"
+    },
+    {
+      "kind": "symlink",
+      "path": "tree/link",
+      "target": "../data"
+    },
+    {
+      "kind": "file",
+      "path": "tree/a.txt",
+      "text": "cat\n"
+    },
+    {
+      "kind": "file",
+      "path": "tree/b.log",
+      "text": "cat\n"
+    },
+    {
+      "kind": "file",
+      "path": "tree/sub/c.txt",
+      "text": "cat\n"
+    }
+  ]
+}

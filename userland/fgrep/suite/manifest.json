@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "fgrep",
+  "binary": "fgrep",
+  "cases": [
+    {
+      "id": "mode",
+      "argv": [
+        "-n",
+        "a+b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "-q",
+        "missing"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
