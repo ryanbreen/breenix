@@ -41,6 +41,16 @@ class Grep(unittest.TestCase):
             finally:
                 p.stdin.close()
 
+    def test_terminal(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with sp.Popen([GREP, "hit"], stdin=sp.PIPE, stdout=slave) as p:
+            p.stdin.write(b"hit one\nmiss\n")
+            p.stdin.flush()
+            self.assertTrue(select.select([master], [], [], 2)[0])
+            self.assertEqual(os.read(master, 128).strip(), b"hit one")
+
 
 if __name__ == "__main__":
     unittest.main()

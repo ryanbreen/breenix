@@ -176,6 +176,7 @@ impl Options {
 
     pub fn parse(name: &str, args: &[OsString]) -> Result<Self, String> {
         let mut o = Self {
+            flush: std::io::IsTerminal::is_terminal(&std::io::stdout()),
             label: "(standard input)".into(),
             delim: b'\n',
             separator: Some("--".into()),
