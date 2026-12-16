@@ -176,6 +176,6 @@ pub fn parse(args: &[OsString]) -> Result<Option<Options<'_>>, OsString> {
     if multi && format == Some(false) {
         return Err("log multiple streams is mutually exclusive with 'classic' format".into());
     }
-    o.advanced = format.unwrap_or(multi);
+    o.advanced = format.unwrap_or(o.input.is_some());
     Ok(Some(o))
 }

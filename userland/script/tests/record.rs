@@ -133,3 +133,26 @@ fn terminating_recorder_does_not_report_cleanup_as_shell_exit() {
     );
     assert!(log.ends_with(" [COMMAND_EXIT_CODE=\"0\"]\n"));
 }
+
+#[test]
+fn input_only_timing_identifies_the_stream() {
+    let dir = std::env::temp_dir().join(format!("input-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_script"))
+        .current_dir(&dir)
+        .env("SHELL", "/bin/sh")
+        .args(["-q", "-I", "in", "-T", "times", "-c", "read line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"x\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    let times = fs::read_to_string(dir.join("times")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(times.contains("H 0.000000 INPUT_LOG in\n"), "{times}");
+    assert!(times
+        .lines()
+        .any(|s| s.starts_with("I ") && s.ends_with(" 2")));
+    assert!(times.ends_with("H 0.000000 EXIT_CODE 0\n"));
+}
