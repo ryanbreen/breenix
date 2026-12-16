@@ -23,5 +23,12 @@ with tempfile.TemporaryDirectory() as directory:
     right.write_bytes(b"a x\nb y\nbb q\nd z\n")
     check("join left right", b"", b"a 1 x\nb 2 y\nd 4 z\n", 1, b"not sorted")
 
+    (work / "dir").mkdir()
+    right.write_bytes(b"x\n")
+    for cmd in ("cut -f1", "expand", "unexpand", "fold", "rev", "tac", "paste -s"):
+        check(cmd + " dir right", b"", b"x\n", 1, b"dir: Is a directory")
+    check("nl dir right", b"", b"     1\tx\n", 1, b"dir: Is a directory")
+    check("paste -s missing right", b"", b"x\n", 1, b"missing:")
+
 if failures:
     sys.exit(f"{len(failures)} failed")

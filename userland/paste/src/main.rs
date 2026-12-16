@@ -77,10 +77,11 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
+    let mut failed = false;
     let mut inputs = Vec::new();
     let mut stdin = None;
     let mut slots = Vec::new();
-    for file in files {
+    for file in files.iter().copied().filter(|_| !serial) {
         let index = inputs.len();
         if file == "-" {
             if let Some(slot) = stdin {
@@ -89,9 +90,11 @@ fn main() -> ExitCode {
             }
             stdin = Some(index);
         }
-        slots.push(index);
         match bu_io::input(file) {
-            Ok(f) => inputs.push(f),
+            Ok(f) => {
+                inputs.push(f);
+                slots.push(index);
+            }
             Err(e) => {
                 return diag.error(
                     format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
@@ -109,15 +112,23 @@ fn main() -> ExitCode {
             }
         };
         if serial {
-            for index in slots {
-                let input = &mut inputs[index];
+            'files: for file in files {
+                let Some(input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+                    continue;
+                };
                 for (i, line) in input.split(term).enumerate() {
+                    let Some(line) = diag.input_result(file, line, &mut failed) else {
+                        if i > 0 {
+                            out.write_all(&[term])?;
+                        }
+                        continue 'files;
+                    };
                     row.clear();
                     if i > 0 {
                         sep(&mut row, i - 1)
                     }
                     out.write_all(&row)?;
-                    out.write_all(&line?)?
+                    out.write_all(&line)?
                 }
                 out.write_all(&[term])?
             }
@@ -145,5 +156,5 @@ fn main() -> ExitCode {
         }
         Ok(())
     });
-    diag.finish(result, 0)
+    diag.finish(result, u8::from(failed))
 }

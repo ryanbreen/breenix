@@ -136,19 +136,13 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
-            let input = match bu_io::input(file) {
-                Ok(f) => f,
-                Err(e) => {
-                    diag.error(
-                        format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
-                        1,
-                    );
-                    failed = true;
-                    continue;
-                }
+            let Some(input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+                continue;
             };
             for line in input.split(b'\n') {
-                let line = line?;
+                let Some(line) = diag.input_result(file, line, &mut failed) else {
+                    break;
+                };
                 if !delim.is_empty() {
                     if let Some(i) = sections.iter().position(|s| s.as_bytes() == line) {
                         section = i;

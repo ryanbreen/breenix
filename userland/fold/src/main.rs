@@ -67,19 +67,13 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
-            let mut input = match bu_io::input(file) {
-                Ok(f) => f,
-                Err(e) => {
-                    diag.error(
-                        format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
-                        1,
-                    );
-                    failed = true;
-                    continue;
-                }
+            let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+                continue;
             };
             let mut buf = Vec::new();
-            while input.read_until(b'\n', &mut buf)? != 0 {
+            while let Some(1..) =
+                diag.input_result(file, input.read_until(b'\n', &mut buf), &mut failed)
+            {
                 let mut rest = buf.as_slice();
                 while !rest.is_empty() {
                     let (mut pos, mut col, mut blank) = (0, 0usize, 0);

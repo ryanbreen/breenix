@@ -73,20 +73,12 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
-            let mut input = match bu_io::input(file) {
-                Ok(f) => f,
-                Err(e) => {
-                    diag.error(
-                        format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
-                        1,
-                    );
-                    failed = true;
-                    continue;
-                }
+            let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+                continue;
             };
 
             let mut line = String::new();
-            while input.read_line(&mut line)? != 0 {
+            while let Some(1..) = diag.input_result(file, input.read_line(&mut line), &mut failed) {
                 let mut chars = line.chars().peekable();
                 while let Some(c) = chars.next() {
                     if c == '\n' {

@@ -66,19 +66,16 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
-            let mut input = match bu_io::input(file) {
-                Ok(f) => f,
-                Err(e) => {
-                    diag.error(
-                        format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
-                        1,
-                    );
-                    failed = true;
-                    continue;
-                }
+            let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+                continue;
             };
             let mut data = Vec::new();
-            input.read_to_end(&mut data)?;
+            if diag
+                .input_result(file, input.read_to_end(&mut data), &mut failed)
+                .is_none()
+            {
+                continue;
+            }
             let mut end = data.len();
             if let Some(pattern) = &pattern {
                 // Record overlapping matches so the rightmost separator wins.

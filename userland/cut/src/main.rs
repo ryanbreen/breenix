@@ -158,28 +158,20 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
-            let mut input = match bu_io::input(file) {
-                Ok(f) => f,
-                Err(e) => {
-                    diag.error(
-                        format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
-                        1,
-                    );
-                    failed = true;
-                    continue;
-                }
+            let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+                continue;
             };
 
             let combined = mode == "fields" && delim == [term];
             let mut row = Vec::new();
             loop {
                 row.clear();
-                let size = if combined {
-                    input.read_to_end(&mut row)?
+                let read = if combined {
+                    input.read_to_end(&mut row)
                 } else {
-                    input.read_until(term, &mut row)?
+                    input.read_until(term, &mut row)
                 };
-                if size == 0 {
+                if !matches!(diag.input_result(file, read, &mut failed), Some(1..)) {
                     break;
                 }
                 if row.last() == Some(&term) {
