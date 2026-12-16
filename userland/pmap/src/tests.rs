@@ -41,3 +41,18 @@ fn detail_range_and_device() {
     let (_, out, _) = check(&f.0, &[b"-X", b"27"]);
     assert!(out.windows(3).any(|w| w == b"Pss"));
 }
+
+#[test]
+fn single_address_and_open_range() {
+    let f = Fixture::new("address");
+    let rows = |range: &[u8]| {
+        check(&f.0, &[b"-qA", range, b"27"])
+            .1
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count()
+    };
+    assert_eq!(rows(b"1fff"), 2);
+    assert_eq!(rows(b"1fff,"), 3);
+    assert_eq!(rows(b"4000"), 1);
+}

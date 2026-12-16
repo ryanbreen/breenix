@@ -35,11 +35,11 @@ impl Options {
         let mut nums = s.splitn(2, |&b| b == b',');
         let low = nums.next().unwrap_or_default();
         self.low = if low.is_empty() { 0 } else { address(low)? };
-        self.high = nums
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(address)
-            .transpose()?;
+        self.high = match nums.next() {
+            None => Some(self.low),
+            Some(b"") => None,
+            Some(high) => Some(address(high)?),
+        };
         Ok(())
     }
     fn name<'a>(&self, m: &'a Mapping) -> &'a [u8] {
