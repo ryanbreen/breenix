@@ -99,3 +99,37 @@ fn output_limit_reports_why_recording_ended() {
     ));
     assert!(log.ends_with(" [<max output size exceeded>]\n"));
 }
+
+#[test]
+fn terminating_recorder_does_not_report_cleanup_as_shell_exit() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("signal-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_script"))
+        .current_dir(&dir)
+        .env("SHELL", "/bin/sh")
+        .args(["-qe", "-c", "printf ready; exec sleep 5", "out"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0; 5];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .unwrap();
+    assert_eq!(&ready, b"ready");
+    bu_sys::process::kill(child.id() as i32, bu_sys::signals::SIGTERM).unwrap();
+    let result = child.wait_with_output().unwrap();
+    let log = fs::read_to_string(dir.join("out")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        result.stderr,
+        b"\nSession terminated, killing shell... ...killed.\n"
+    );
+    assert!(log.ends_with(" [COMMAND_EXIT_CODE=\"0\"]\n"));
+}

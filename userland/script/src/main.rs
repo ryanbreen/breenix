@@ -225,21 +225,28 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
     let outcome = pump(&mut master, &mut child, &mut logs, attrs.c_cc[cc::VEOF]);
     drop(raw);
     drop(master);
-    let status = match outcome {
-        Ok(Some(status)) => status,
+    let code = match outcome {
+        Ok(Some(status)) => status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or_default()),
         other => {
             // setsid made our unreaped child the leader of this private group.
             if child.try_wait()?.is_none() {
                 let _ = bu_sys::kill_process_group(child.id());
             }
-            let status = child.wait()?;
+            child.wait()?;
             other?;
-            status
+            // The recorder ended the session. Reaping the shell after closing
+            // the master does not give us a command exit code.
+            if !logs.exceeded() {
+                writeln!(
+                    io::stderr(),
+                    "\nSession terminated, killing shell... ...killed."
+                )?;
+            }
+            0
         }
     };
-    let code = status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or_default());
     logs.finish(code)?;
     if !o.quiet {
         if let Some(limit) = o.limit.filter(|_| logs.exceeded()) {
@@ -250,7 +257,7 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
         }
         writeln!(io::stdout(), "Script done.")?;
     }
-    Ok(if logs.exceeded() || STOP.load(Ordering::Relaxed) {
+    Ok(if logs.exceeded() {
         1
     } else if o.status {
         code as u8
