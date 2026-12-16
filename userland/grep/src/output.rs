@@ -164,7 +164,7 @@ impl<W: Write> Output<'_, W> {
             self.previous = row.line;
             return Ok(());
         }
-        // -o emits raw match spans, which may even split a valid scalar.
+        // For -o only the emitted spans need to be valid text.
         if !o.only && o.binary != Binary::Text && std::str::from_utf8(&row.bytes).is_err() {
             self.suppressed = true;
             self.previous = row.line;
@@ -181,6 +181,10 @@ impl<W: Write> Output<'_, W> {
         let kind = if selected { "ms" } else { "mc" };
         if o.only {
             for r in &row.hits {
+                if o.binary != Binary::Text && std::str::from_utf8(&row.bytes[r.clone()]).is_err() {
+                    self.suppressed = true;
+                    break;
+                }
                 self.prefix(row, true, r.start)?;
                 self.palette.paint(self.out, kind, &row.bytes[r.clone()])?;
                 self.end()?;

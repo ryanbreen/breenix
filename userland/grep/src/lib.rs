@@ -324,13 +324,6 @@ pub fn run(name: &str) -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, TROUBLE);
     }
-    if matches!(name, "egrep" | "fgrep") {
-        let flag = if name == "egrep" { "-E" } else { "-F" };
-        Diagnostics(name).error(
-            format_args!("warning: {name} is obsolescent; using grep {flag}"),
-            0,
-        );
-    }
     let o = match Options::parse(name, &options::arguments()) {
         Ok(o) => o,
         Err(options::ParseError::File(path, e)) => {

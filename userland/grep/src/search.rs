@@ -4,6 +4,7 @@ use std::ops::Range;
 
 enum Pattern {
     Posix(bu_regex::Union),
+    Fragments(bu_regex::Union),
     Perl(bu_pcre::Regex),
 }
 
@@ -26,11 +27,13 @@ fn diagnostic(e: bu_regex::Error) -> String {
 impl Pattern {
     fn find(&self, bytes: &[u8], mut from: usize) -> Result<Option<Range<usize>>, String> {
         // A preceding literal can end inside a valid scalar.
-        while !bytes.is_boundary(from) {
+        while !matches!(self, Self::Fragments(_)) && !bytes.is_boundary(from) {
             from += 1;
         }
         match self {
-            Self::Posix(re) => re.find_at_bytes(bytes, from).map_err(diagnostic),
+            Self::Posix(re) | Self::Fragments(re) => {
+                re.find_at_bytes(bytes, from).map_err(diagnostic)
+            }
             Self::Perl(re) => re.find_at_bytes(bytes, from).map_err(|e| e.to_string()),
         }
     }
@@ -72,12 +75,38 @@ impl Search {
         let mut literals = crate::literals::Trie::new(o.fold);
         let mut regex = Vec::new();
         let mut arms = Vec::new();
+        let mut fragments = Vec::new();
         let mut prefixes = Some(crate::literals::Trie::new(o.fold));
         for raw in &o.patterns {
             if o.mode == 'F'
                 || (o.mode != 'P' && !raw.iter().any(|b| br"\.^$[](){}*+?|".contains(b)))
             {
-                literals.insert(raw);
+                if o.fold && std::str::from_utf8(raw).is_err() {
+                    // Quote BRE operators so fixed strings can share the
+                    // mixed byte/scalar matcher without changing syntax.
+                    let mut quoted = Vec::new();
+                    for &b in raw {
+                        if br"\.^$[*".contains(&b) {
+                            quoted.push(b'\\');
+                        }
+                        quoted.push(b);
+                    }
+                    fragments.push(
+                        bu_regex::Regex::new_bytes(
+                            &quoted,
+                            bu_regex::Options {
+                                extended: false,
+                                word_edges: bu_regex::WordEdges::Grep,
+                                icase: true,
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(diagnostic)?,
+                    );
+                    prefixes = None;
+                } else {
+                    literals.insert(raw);
+                }
                 continue;
             }
             if o.mode == 'P' {
@@ -147,17 +176,29 @@ impl Search {
             } else if let Some(trie) = &mut prefixes {
                 trie.insert(key.as_bytes());
             }
+            let fragment = std::str::from_utf8(raw).is_err();
             if arm.has_backrefs() {
                 // Keep the backtracking budget local to this pattern. A
                 // singleton union applies the same -w/-x assertions.
-                regex.push(Pattern::Posix(
-                    bu_regex::Regex::union(vec![arm], o.word, o.exact).map_err(diagnostic)?,
-                ));
+                let union =
+                    bu_regex::Regex::union(vec![arm], o.word, o.exact).map_err(diagnostic)?;
+                regex.push(if fragment {
+                    Pattern::Fragments(union)
+                } else {
+                    Pattern::Posix(union)
+                });
+            } else if fragment {
+                fragments.push(arm);
             } else if !literal {
                 arms.push(arm);
             }
         }
         literals.finish();
+        if !fragments.is_empty() {
+            regex.push(Pattern::Fragments(
+                bu_regex::Regex::union(fragments, o.word, o.exact).map_err(diagnostic)?,
+            ));
+        }
         if let Some(trie) = &mut prefixes {
             trie.finish();
         }

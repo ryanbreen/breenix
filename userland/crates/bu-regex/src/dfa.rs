@@ -9,6 +9,57 @@ use std::{collections::HashMap, ops::Range, rc::Rc};
 // Instructions reached from the same start share a single register.
 type State = Rc<[(u32, usize)]>;
 
+// A raw literal and a scalar can leave the same position at different
+// widths. Queue each continuation at its actual byte offset. Four buckets
+// suffice because we drain the current one before scheduling new work.
+pub(super) fn fragments(p: &Prog, text: &[u8], from: usize) -> Option<Range<usize>> {
+    let mut pending: [Vec<(usize, u32)>; 4] = Default::default();
+    let mut seen = vec![usize::MAX; p.insts.len()];
+    let mut stack = Vec::new();
+    let mut best: Option<Range<usize>> = None;
+    for pos in from..=text.len() {
+        let cx = Context::at(text, pos, p.word_edges);
+        stack.append(&mut pending[pos % 4]);
+        // Earliest start reaches each PC first, including when a one-byte
+        // path rejoins a multi-byte path. Later starts cannot improve it.
+        if best.is_none() {
+            stack.push((pos, 0));
+        }
+        stack.sort_unstable_by_key(|&(start, _)| std::cmp::Reverse(start));
+        while let Some((start, pc)) = stack.pop() {
+            if seen[pc as usize] == pos || best.as_ref().is_some_and(|m| start > m.start) {
+                continue;
+            }
+            seen[pc as usize] = pos;
+            match p.insts[pc as usize] {
+                Inst::Split(a, b) => stack.extend([(start, a), (start, b)]),
+                Inst::Jmp(a) => stack.push((start, a)),
+                Inst::Clear(..) | Inst::Save(_) | Inst::Mark(_) => stack.push((start, pc + 1)),
+                Inst::Assert(a) => {
+                    if cx.holds(a, p.newline, (true, true)) {
+                        stack.push((start, pc + 1));
+                    }
+                }
+                Inst::Match => best = Some(start..pos),
+                inst => {
+                    let width = match inst {
+                        Inst::Rune(bu_bytes::Unit::Invalid(b)) if text.get(pos) == Some(&b) => 1,
+                        _ => match cx.next {
+                            Some(c) if p.takes(inst, c) => c.width(),
+                            _ => continue,
+                        },
+                    };
+                    pending[(pos + width) % 4].push((start, pc + 1));
+                }
+            }
+        }
+        if best.is_some() && pending.iter().all(Vec::is_empty) {
+            break;
+        }
+    }
+    best
+}
+
 struct Edge {
     key: (usize, Context),
     next: usize,

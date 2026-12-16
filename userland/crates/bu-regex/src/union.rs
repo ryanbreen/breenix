@@ -12,6 +12,16 @@ impl Union {
     /// Search the original record so assertions can inspect malformed neighbors.
     pub fn find_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Range<usize>>, Error> {
         let p = &self.regex.0;
+        if from > text.len() {
+            return Err(Error::Offset);
+        }
+        if p.fragments {
+            if p.backrefs {
+                return Ok(super::capture::search(p, text, from, false, (true, true))?
+                    .and_then(|mut slots| slots[0].take()));
+            }
+            return Ok(dfa::fragments(p, text, from));
+        }
         if p.backrefs || p.minimal != 0 {
             return self.regex.find_at_bytes(text, from);
         }
@@ -111,6 +121,11 @@ impl Regex {
             }
             let offset = p.insts.len() as u32;
             for inst in &mut arm.insts {
+                if p.word_edges == super::WordEdges::Grep
+                    && matches!(inst, Inst::Rune(bu_bytes::Unit::Invalid(_)))
+                {
+                    p.fragments = true;
+                }
                 compile::targets(inst, |j| j + offset);
                 if let Inst::Bracket(index) = inst {
                     *index += p.brackets.len() as u32;

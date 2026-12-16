@@ -58,7 +58,7 @@ class Grep(unittest.TestCase):
         data = "plain\nit’s\ncafé\ncopy ©\n".encode()
         self.check(["-n", b"\xe2\x80"], data, "2:it’s\n".encode())
         self.check(["-nF", b"\xa9"], data, "3:café\n4:copy ©\n".encode())
-        self.check(["-Ebo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
+        self.check(["-aEbo", "-e", b"\xc3", "-e", "[x]"], "éx\n".encode(),
                    b"0:\xc3\n2:x\n")
 
     def test_mixed_backref_budget(self):

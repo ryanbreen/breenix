@@ -74,3 +74,17 @@ old-color	Homebrew ggrep	ggrep (GNU grep) 3.12
 invert-empty	Homebrew ggrep	ggrep (GNU grep) 3.12
 dash-recursive	Homebrew ggrep	ggrep (GNU grep) 3.12
 invalid-ere	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-count	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-invert	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-suffix	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-alt	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-fold	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-regex-fold	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-invalid	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-class	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-only	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-omit	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-fixed	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-backref	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-mixed	Homebrew ggrep	ggrep (GNU grep) 3.12
+fragment-chain	Homebrew ggrep	ggrep (GNU grep) 3.12

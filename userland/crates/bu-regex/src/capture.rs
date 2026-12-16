@@ -157,11 +157,11 @@ pub(super) fn search(
     gnu: bool,
     edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
-    if !text.is_boundary(from) {
+    if from > text.len() || !p.fragments && !text.is_boundary(from) {
         return Err(Error::Offset);
     }
     if p.backrefs {
-        return backtrack(p, text, from, gnu, true, edges);
+        return backtrack(p, text, from, gnu, !p.fragments, edges);
     }
     let Some(span) = dfa::find(p, text, from, edges) else {
         return Ok(None);
@@ -290,6 +290,14 @@ fn reference(
     }
     let mut right = pos;
     for x in text[a..b].units() {
+        if let (true, bu_bytes::Unit::Invalid(b)) = (p.fragments, x) {
+            charge(steps)?;
+            if text.get(right) != Some(&b) {
+                return Ok(None);
+            }
+            right += 1;
+            continue;
+        }
         let Some(y) = text[right..].units().next() else {
             if let Some(first) = partial {
                 *first = (*first).min(slots[0]);
@@ -367,12 +375,15 @@ fn paths(
         }
     };
     let mut starts = candidates.starts.into_iter().rev();
+    let mut byte_starts = from..=text.len();
     let mut boundaries = text[from..]
         .unit_indices()
         .map(|(i, _)| from + i)
         .chain(std::iter::once(text.len()));
     while let Some(start) = if filter {
         starts.next()
+    } else if p.fragments {
+        byte_starts.next()
     } else {
         boundaries.next()
     } {
@@ -494,6 +505,12 @@ fn paths(
                             break;
                         };
                         pos = end;
+                    }
+                    Inst::Rune(bu_bytes::Unit::Invalid(b)) if p.fragments => {
+                        if text.get(pos) != Some(&b) {
+                            break;
+                        }
+                        pos += 1;
                     }
                     _ => {
                         let Some(c) = text[pos..].units().next().filter(|&c| p.takes(inst, c))
