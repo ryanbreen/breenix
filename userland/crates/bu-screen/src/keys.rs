@@ -69,7 +69,7 @@ impl Decoder {
         self.pending.extend_from_slice(bytes);
         self.since.get_or_insert_with(Instant::now);
     }
-    /// Expiration disambiguates a literal Escape. Never time out paste data.
+    /// Expiration disambiguates a literal Escape. Paste waits for its end marker.
     pub fn take(&mut self, expired: bool) -> Option<Key> {
         let first = *self.pending.first()?;
         let (key, len) = if self.pending.starts_with(START) {

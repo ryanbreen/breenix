@@ -252,7 +252,7 @@ Finish with exit. A missed wait reports the current display. The case
 deadline covers the entire script. libvt answers terminal queries on the
 master and processes output, including alternate-screen changes.
 
-The output golden records window size and all TCGETS fields before
+The output golden records window size, flags, line discipline and control bytes before
 launch, at each matched wait, and after exit. Screen steps record text,
 cursor position and visibility, with optional color and attribute runs.
 An undecodable byte has a separate hex record at its cell. Exit also

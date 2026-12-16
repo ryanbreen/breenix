@@ -26,7 +26,7 @@ pub const CHARS: &[(&str, usize, u8)] = &[
 ];
 
 // Within a word, one-bit names are reversible. Multi-bit fields select
-// exactly one of their numbered alternatives, including the zero choice.
+// one numbered alternative, which may also clear the field.
 const CONTROL: &[(&str, u32)] = &[
     ("parenb", 256),
     ("parodd", 512),
