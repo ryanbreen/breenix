@@ -289,6 +289,30 @@ fn flush_and_close_registry_concurrency() {
     }
 }
 #[test]
+fn stdbuf_visibility() {
+    use std::os::fd::IntoRawFd;
+    unsafe {
+        let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let stream = fdopen(writer.into_raw_fd(), c"w".as_ptr().cast());
+        assert!(!stream.is_null());
+        let mut bytes = [0; 2];
+        use std::io::Read;
+        configure_stream(stream, b"L");
+        assert_eq!(fputc(65, stream), 65);
+        assert_eq!(reader.read(&mut bytes).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(fputc(10, stream), 10);
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"A\n");
+        configure_stream(stream, b"0");
+        assert_eq!(fputc(66, stream), 66);
+        assert_eq!(reader.read(&mut bytes).unwrap(), 1);
+        assert_eq!(bytes[0], b'B');
+        assert_eq!(fclose(stream), 0);
+    }
+}
+
+#[test]
 fn full_line_and_unbuffered_visibility() {
     unsafe {
         extern "C" {

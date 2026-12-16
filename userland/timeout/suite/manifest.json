@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "program": "timeout",
+  "binary": "timeout",
+  "cases": [
+    {
+      "id": "status",
+      "argv": [
+        "--foreground",
+        "--preserve-status",
+        "-s",
+        "TERM",
+        "-k",
+        "2s",
+        "1m",
+        "false"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "disabled",
+      "argv": [
+        "0",
+        "echo",
+        {
+          "hex": "fe"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "expired",
+      "argv": [
+        "-v",
+        "-s",
+        "TERM",
+        "0.1s",
+        "sh",
+        "-c",
+        "while :; do :; done"
+      ],
+      "source": "manual"
+    }
+  ]
+}

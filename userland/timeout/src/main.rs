@@ -1,0 +1,144 @@
+//! timeout(1), signal(7). Only the supervisor blocks signals.
+use bu_run::*;
+use bu_sys::{launch, process::kill, signals::*};
+use std::{
+    ffi::OsStr,
+    io::{self, Write},
+    os::unix::process::CommandExt,
+    process::exit,
+    time::{Duration, Instant},
+};
+fn duration(a: &OsStr) -> Duration {
+    let s = a.to_str().unwrap_or("");
+    let (num, scale) = match s.as_bytes().last() {
+        Some(b's') => (&s[..s.len() - 1], 1.),
+        Some(b'm') => (&s[..s.len() - 1], 60.),
+        Some(b'h') => (&s[..s.len() - 1], 3600.),
+        Some(b'd') => (&s[..s.len() - 1], 86400.),
+        _ => (s, 1.),
+    };
+    num.parse::<f64>()
+        .ok()
+        .and_then(|n| Duration::try_from_secs_f64(n * scale).ok())
+        .unwrap_or_else(|| usage("timeout", "invalid time interval"))
+}
+fn signal(a: &OsStr) -> i32 {
+    let s = a.as_encoded_bytes().to_ascii_uppercase();
+    let s = s.strip_prefix(b"SIG").unwrap_or(&s);
+    match s {
+        b"IOT" => SIGABRT,
+        b"CLD" => SIGCHLD,
+        b"POLL" => SIGIO,
+        _ => std::str::from_utf8(s)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|n| (0..=64).contains(n))
+            .or_else(|| {
+                (SIGHUP..=SIGSYS).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(s))
+            })
+            .unwrap_or_else(|| usage("timeout", "invalid signal")),
+    }
+}
+fn run() -> io::Result<i32> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    const HELP:&str="[-fpv] [-s SIGNAL] [-k GRACE] TIME COMMAND [ARG]...\nSend TERM or SIGNAL after TIME (s, m, h, d), then KILL after GRACE. Zero disables a timer. -f targets only COMMAND, -p keeps its status, -v reports signals.";
+    let p = options(
+        "timeout",
+        &args,
+        [
+            Spec::new("foreground", Some('f'), Flag),
+            Spec::new("preserve-status", Some('p'), Flag),
+            Spec::new("verbose", Some('v'), Flag),
+            Spec::new("kill-after", Some('k'), Required),
+            Spec::new("signal", Some('s'), Required),
+        ],
+        HELP,
+    );
+    let (mut foreground, mut preserve, mut verbose) = (false, false, false);
+    let mut grace = Duration::ZERO;
+    let mut sig = SIGTERM;
+    for o in p.options {
+        match o.name {
+            "foreground" => foreground = true,
+            "preserve-status" => preserve = true,
+            "verbose" => verbose = true,
+            "kill-after" => grace = duration(o.value.unwrap()),
+            _ => sig = signal(o.value.unwrap()),
+        }
+    }
+    let Some((time, words)) = p.operands.split_first() else {
+        usage("timeout", "missing operand")
+    };
+    let mut limit = duration(time);
+    let mut cmd = command("timeout", words);
+    if !foreground {
+        cmd.process_group(0);
+    }
+    bu_sys::default_sigchld()?;
+    let mask = [SIGCHLD, SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGALRM, sig]
+        .into_iter()
+        .filter(|&n| n != 0 && n != SIGKILL && n != SIGSTOP)
+        .fold(0u64, |m, n| m | (1u64 << (n - 1)));
+    launch::monitor(&mut cmd, mask)?;
+    let mut child = cmd
+        .spawn()
+        .unwrap_or_else(|e| launch_error("timeout", &cmd, e));
+    let pid = child.id() as i32;
+    let target = if foreground { pid } else { -pid };
+    let mut start = Instant::now();
+    let mut expired = false;
+    loop {
+        if let Some(result) = child.try_wait()? {
+            let code = status(result);
+            return Ok(if expired && !preserve && code != 128 + SIGKILL {
+                124
+            } else {
+                code
+            });
+        }
+        let remaining = (!limit.is_zero()).then(|| limit.saturating_sub(start.elapsed()));
+        let send = match launch::wait_signal(mask, remaining) {
+            Ok(Some(SIGCHLD)) => continue,
+            Ok(None) | Ok(Some(SIGALRM)) => {
+                expired = true;
+                sig
+            }
+            Ok(Some(n)) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        if verbose {
+            let label = signame(send).trim_start_matches("SIG");
+            let _ = io::stderr().lock().write_all(
+                &[
+                    format!("timeout: sending signal {label} to command ‘").as_bytes(),
+                    words[0].as_encoded_bytes(),
+                    "’\n".as_bytes(),
+                ]
+                .concat(),
+            );
+        }
+        // An unreaped child pins its ID through delivery.
+        if let Err(e) = kill(target, send) {
+            if e.raw_os_error() != Some(3) {
+                return Err(e);
+            } // ESRCH, kill(2)
+        }
+        if !foreground && !matches!(send, SIGSTOP | SIGKILL) {
+            let _ = kill(target, SIGCONT);
+        }
+        if expired || !grace.is_zero() {
+            start = Instant::now();
+            limit = grace;
+            grace = Duration::ZERO;
+            sig = SIGKILL;
+        }
+    }
+}
+fn main() {
+    exit(run().unwrap_or_else(|e| fail("timeout", file_error(&e), 125)))
+}
