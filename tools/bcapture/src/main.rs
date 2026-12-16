@@ -32,6 +32,7 @@ impl Oracle {
             return Err(format!("{name} can launch host commands, use --debian").into());
         }
         let formula = match name {
+            "bc" | "dc" => "bc",
             "find" | "locate" | "updatedb" => "findutils",
             "grep" | "egrep" | "fgrep" => "grep",
             "sed" => "gnu-sed",
@@ -42,7 +43,7 @@ impl Oracle {
             "tree" => "tree",
             _ => "coreutils",
         };
-        let executable = if matches!(name, "clear" | "tput" | "tset" | "tree") {
+        let executable = if matches!(name, "bc" | "dc" | "clear" | "tput" | "tset" | "tree") {
             name.to_owned()
         } else {
             format!("g{name}")
@@ -184,13 +185,14 @@ impl Oracle {
             .command(&scratch_tree(scratch.path())?, None)?
             .arg(if ncurses { "-V" } else { "--version" })
             .output()?;
-        let version = std::str::from_utf8(&output.stdout)?
-            .lines()
-            .next()
-            .unwrap_or("");
+        let banner = std::str::from_utf8(&output.stdout)?;
+        let version = banner.lines().next().unwrap_or("");
         let dd_prefix = "dd (coreutils) ";
         let verified = if ncurses {
             version.starts_with("ncurses ")
+        } else if matches!(self.name(), "bc" | "dc") {
+            version.starts_with(&format!("{} ", self.name()))
+                && banner.contains("Free Software Foundation")
         } else if self.name() == "getconf" {
             version.starts_with("getconf (Debian GLIBC ")
                 || version.starts_with("getconf (GNU libc) ")

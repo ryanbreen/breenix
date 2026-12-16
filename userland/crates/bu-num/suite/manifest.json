@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "bu-num",
+  "binary": "bu-num",
+  "provenance": "For bcapture split by ORACLE binary, set binary accordingly and retain the corresponding inputs.",
+  "cases": [
+    {
+      "id": "scale",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "wrap",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "bases",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "stack",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "factors",
+      "argv": [
+        "1",
+        "360",
+        "600851475143",
+        "18446744073709551617"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

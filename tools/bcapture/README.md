@@ -7,6 +7,9 @@ diagnostics and other hand-written expectations marked `"source":"manual"`.
 
 For `clear`, bcapture uses Homebrew ncurses and verifies its version with
 `-V`. Set `TERM` in each case to pin the terminal capabilities.
+For `bc` and `dc`, use the Homebrew `bc` formula. Both binaries are
+unprefixed. The GNU bc version banner identifies the publisher after
+the version line.
 The default oracle uses the g-prefixed binary from Homebrew coreutils,
 findutils, grep, gnu-sed, gawk or diffutils. Install the formula for the
 suite's binary. The Mac sandbox permits writes to the fresh fixture
