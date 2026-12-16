@@ -1,0 +1,116 @@
+use super::{compile, dfa, Assert, Error, Inst, Regex};
+use std::{cell::RefCell, ops::Range};
+
+/// One search program and a bounded transition cache for whole records.
+pub struct Union {
+    regex: Regex,
+    cache: RefCell<dfa::Cache>,
+}
+
+impl Union {
+    pub fn find_in_chunk(
+        &self,
+        text: &str,
+        from: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, Error> {
+        let p = &self.regex.0;
+        if edges != (true, true) || p.backrefs || p.minimal != 0 {
+            return self.regex.find_in_chunk(text, from, edges);
+        }
+        if !text.is_char_boundary(from) {
+            return Err(Error::Offset);
+        }
+        Ok(dfa::cached(p, text.as_bytes(), from, false, edges, &mut self.cache.borrow_mut()).0)
+    }
+}
+
+impl Regex {
+    pub fn has_backrefs(&self) -> bool {
+        self.0.backrefs
+    }
+
+    /// Mandatory initial run of literals, and whether it is the entire language.
+    /// Stop at the first branch, even if both arms might share more text.
+    pub fn literal_prefix(&self) -> (String, bool) {
+        let mut prefix = String::new();
+        let mut literal = true;
+        for inst in &self.0.insts {
+            match inst {
+                Inst::Save(_) | Inst::Clear(..) => {}
+                Inst::Assert(_) => literal = false,
+                Inst::Rune(bu_bytes::Unit::Scalar(c)) => prefix.push(*c),
+                Inst::Match => return (prefix, literal),
+                _ => break,
+            }
+        }
+        (prefix, false)
+    }
+
+    /// Combine separately parsed alternatives for a leftmost-longest search.
+    /// Capture slots are local to an arm (including backreference numbers).
+    /// Save/restore on Split isolates them, so storage is the maximum, not sum.
+    pub fn union(parts: Vec<Self>, word: bool, exact: bool) -> Result<Union, Error> {
+        let first = parts.first().ok_or(Error::Pattern)?;
+        let mut p = compile::parse(
+            b"",
+            super::Options {
+                icase: first.0.icase,
+                newline: first.0.newline,
+                ..Default::default()
+            },
+            false,
+        )?;
+        p.insts.clear();
+        let bounds = if exact {
+            Some((Assert::TextStart, Assert::TextEnd))
+        } else if word {
+            Some((Assert::AfterNonWord, Assert::BeforeNonWord))
+        } else {
+            None
+        };
+        if let Some((start, _)) = bounds {
+            p.insts.push(Inst::Assert(start));
+        }
+        let mut exits = Vec::new();
+        let count = parts.len();
+        for (i, Regex(mut arm)) in parts.into_iter().enumerate() {
+            if arm.icase != p.icase || arm.newline != p.newline {
+                return Err(Error::Pattern);
+            }
+            if p.insts.len() + arm.insts.len() + 3 > u32::MAX as usize {
+                return Err(Error::Limit);
+            }
+            let pc = p.insts.len() as u32;
+            if i + 1 < count {
+                p.insts
+                    .push(Inst::Split(pc + 1, pc + 1 + arm.insts.len() as u32));
+            }
+            let offset = p.insts.len() as u32;
+            for inst in &mut arm.insts {
+                compile::targets(inst, |j| j + offset);
+                if let Inst::Bracket(index) = inst {
+                    *index += p.brackets.len() as u32;
+                }
+            }
+            p.brackets.append(&mut arm.brackets);
+            p.backrefs |= arm.backrefs;
+            p.nsub = p.nsub.max(arm.nsub);
+            p.minimal = p.minimal.max(arm.minimal);
+            p.insts.append(&mut arm.insts);
+            exits.push(p.insts.len() - 1);
+        }
+        // Both the DFA and the reverse candidate search need a single Match.
+        for exit in exits {
+            p.insts[exit] = Inst::Jmp(p.insts.len() as u32);
+        }
+        if let Some((_, end)) = bounds {
+            p.insts.push(Inst::Assert(end));
+        }
+        p.insts.push(Inst::Match);
+        Ok(Union {
+            regex: Self(p),
+            cache: RefCell::default(),
+        })
+    }
+}
