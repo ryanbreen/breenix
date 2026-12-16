@@ -152,7 +152,7 @@ struct Vm {
     frames: Vec<HashMap<String, Value>>,
     // Aliases remain untyped until a subscript forces array use. Scalar
     // assignments to parameters are always local to the current call.
-    aliases: Vec<HashMap<String, String>>,
+    aliases: Vec<HashMap<String, Place>>,
     fields: Vec<Value>,
     mode: String,
     seed: u64,
@@ -379,17 +379,41 @@ impl Vm {
                 let a = Array::default();
                 if let Place::Var(k) = &p {
                     let mut key = k.as_str();
-                    for (frame, aliases) in self.frames.iter_mut().zip(&self.aliases).rev() {
-                        let Some(actual) = aliases.get(key) else {
+                    // Publish the array at first use, including through forwarded
+                    // parameters. An absent local names a global in that caller.
+                    for i in (0..self.frames.len()).rev() {
+                        let frame = &mut self.frames[i];
+                        if !frame.contains_key(key) {
                             break;
+                        }
+                        frame.insert(key.to_owned(), Arr(a.clone()));
+                        let aliases = &self.aliases[i];
+                        let Some(actual) = aliases.get(key) else {
+                            return Ok(a);
                         };
                         for (param, arg) in aliases {
-                            if arg == actual && matches!(frame.get(param), Some(Unset)) {
+                            let same = match (actual, arg) {
+                                (Place::Var(x), Place::Var(y)) => x == y,
+                                (Place::Item(x, j), Place::Item(y, k)) => {
+                                    Rc::ptr_eq(x, y) && j == k
+                                }
+                                _ => false,
+                            };
+                            if same && matches!(frame.get(param), Some(Unset)) {
                                 frame.insert(param.clone(), Arr(a.clone()));
                             }
                         }
-                        key = actual;
+                        match actual {
+                            Place::Var(name) => key = name,
+                            Place::Item(parent, index) => {
+                                parent.borrow_mut().insert(index.clone(), Arr(a.clone()));
+                                return Ok(a);
+                            }
+                            Place::Field(_) => unreachable!(),
+                        }
                     }
+                    self.globals.insert(key.to_owned(), Arr(a.clone()));
+                    return Ok(a);
                 }
                 self.store(p, Arr(a.clone()))?;
                 Ok(a)

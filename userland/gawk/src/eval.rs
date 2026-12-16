@@ -177,8 +177,21 @@ impl Vm {
     }
     fn call(&mut self, name: &str, args: &[Expr]) -> Res<Value> {
         if self.program.functions.contains_key(name) {
-            let values = args.iter().map(|x| self.eval(x)).collect::<Res<Vec<_>>>()?;
-            return self.invoke(name, values, args);
+            let mut values = Vec::new();
+            let mut actuals = HashMap::new();
+            for (i, x) in args.iter().enumerate() {
+                if matches!(x, Expr::Index(..)) {
+                    let p = self.place(x)?;
+                    values.push(self.read(&p));
+                    actuals.insert(i, p);
+                } else {
+                    values.push(self.eval(x)?);
+                    if let Expr::Var(k) = x {
+                        actuals.insert(i, Place::Var(k.clone()));
+                    }
+                }
+            }
+            return self.invoke(name, values, actuals);
         }
         if self.cfg.traditional
             && matches!(
@@ -227,9 +240,14 @@ impl Vm {
         self.builtin(name, args)
     }
     pub(super) fn call_values(&mut self, name: &str, values: Vec<Value>) -> Res<Value> {
-        self.invoke(name, values, &[])
+        self.invoke(name, values, HashMap::new())
     }
-    fn invoke(&mut self, name: &str, values: Vec<Value>, args: &[Expr]) -> Res<Value> {
+    fn invoke(
+        &mut self,
+        name: &str,
+        values: Vec<Value>,
+        mut actuals: HashMap<usize, Place>,
+    ) -> Res<Value> {
         let prog = self.program.clone();
         let (params, body) = prog
             .functions
@@ -243,8 +261,8 @@ impl Vm {
         for (i, k) in params.iter().enumerate() {
             let v = values.get(i).cloned().unwrap_or_default();
             if matches!(v, Unset) {
-                if let Some(Expr::Var(actual)) = args.get(i) {
-                    aliases.insert(k.clone(), actual.clone());
+                if let Some(actual) = actuals.remove(&i) {
+                    aliases.insert(k.clone(), actual);
                 }
             }
             frame.insert(k.clone(), v);
@@ -252,13 +270,8 @@ impl Vm {
         self.frames.push(frame);
         self.aliases.push(aliases);
         let flow = self.block(body);
-        let locals = self.frames.pop().unwrap();
-        // An untyped actual may first acquire an array type inside the call.
-        for (k, actual) in self.aliases.pop().unwrap() {
-            if let Some(Arr(a)) = locals.get(&k) {
-                self.set(&actual, Arr(a.clone()))
-            }
-        }
+        self.frames.pop();
+        self.aliases.pop();
         match flow {
             Err(Flow::Return(v)) => Ok(v),
             Ok(()) => Ok(Unset),

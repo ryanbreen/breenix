@@ -16,6 +16,19 @@ fn array_aliases_share_first_insertion() {
 }
 
 #[test]
+fn forwarded_array_arguments_publish_writes_before_return() {
+    let vm = execute(
+        r#"function put(b){ b[1]=7; seen=g[1] }
+    function pass(x){ put(x) }
+    BEGIN{ pass(g); copy=seen; pass(a[i++]); item=a[0][1] }"#,
+        Default::default(),
+    );
+    assert_eq!(vm.get("copy").num(), 7.);
+    assert_eq!(vm.get("item").num(), 7.);
+    assert_eq!(vm.get("i").num(), 1.);
+}
+
+#[test]
 fn traditional_field_variables_are_ordinary_scalars() {
     let vm = execute(
         r#"BEGIN { FS=":"; FPAT="[0-9]+"; $0="a:23"; first=$1 }"#,
