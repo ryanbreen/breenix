@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "A\nB\nbefore\nC\nD\n"
+    },
+    {
+      "kind": "file",
+      "path": "delta",
+      "text": "@@ -2,5 +2,5 @@\n A\n B\n-before\n+after\n C\n D\n"
+    }
+  ]
+}
