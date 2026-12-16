@@ -119,6 +119,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-regex"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
