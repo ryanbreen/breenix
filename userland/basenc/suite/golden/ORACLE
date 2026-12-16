@@ -8,3 +8,8 @@ base2lsbf	Homebrew gbasenc	basenc (GNU coreutils) 9.12
 z85	Homebrew gbasenc	basenc (GNU coreutils) 9.12
 reverse	Homebrew gbasenc	basenc (GNU coreutils) 9.12
 invalid	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+raw-argument	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+raw-name	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+raw-input	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+padding-bits	Homebrew gbasenc	basenc (GNU coreutils) 9.12
+raw-option-value	Homebrew gbasenc	basenc (GNU coreutils) 9.12

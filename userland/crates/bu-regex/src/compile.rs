@@ -558,7 +558,7 @@ impl Parser<'_> {
     }
 
     fn item(&mut self) -> Result<Item> {
-        if self.peek() == Some(b'[') {
+        if !self.separator && self.peek() == Some(b'[') {
             if let Some(kind @ (b'.' | b'=' | b':')) = self.peek2() {
                 let body = self.i + 2;
                 let close = self.p[body..]
@@ -610,8 +610,9 @@ impl Parser<'_> {
                 self.i += 1;
                 let lo = item.endpoint()?;
                 let hi = self.item()?.endpoint()?;
-                if bu_locale::collate(lo.encode_utf8(&mut [0; 4]), hi.encode_utf8(&mut [0; 4]))
-                    .is_gt()
+                if !self.separator
+                    && bu_locale::collate(lo.encode_utf8(&mut [0; 4]), hi.encode_utf8(&mut [0; 4]))
+                        .is_gt()
                 {
                     return Err(Error::Range);
                 }

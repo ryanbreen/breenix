@@ -48,10 +48,22 @@ fn main() -> ExitCode {
     }
     let [left, right] = parsed.operands.as_slice() else {
         return diag.usage(
-            if parsed.operands.len() < 2 {
-                "missing operand"
-            } else {
-                "extra operand"
+            match parsed.operands.as_slice() {
+                [] => "missing operand".to_owned(),
+                [a] => format!(
+                    "missing operand after ‘{}’",
+                    a.to_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| bu_quote::diagnostic(a))
+                ),
+                [_, _, extra, ..] => format!(
+                    "extra operand ‘{}’",
+                    extra
+                        .to_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| bu_quote::diagnostic(extra))
+                ),
+                _ => unreachable!(),
             },
             1,
         );
@@ -89,7 +101,7 @@ fn main() -> ExitCode {
             Ok(reader) => inputs.push(reader.split(term)),
             Err(e) => {
                 return diag.error(
-                    format!("{}: {}", f.to_string_lossy(), bu_diag::file_error(&e)),
+                    format!("{}: {}", bu_diag::input_name(f), bu_diag::file_error(&e)),
                     1,
                 )
             }
@@ -123,11 +135,18 @@ fn main() -> ExitCode {
                 out.write_all(row)?;
                 out.write_all(&[term])?
             }
-            for i in 0..2 {
+            let mut next_rows = [None, None];
+            for (i, slot) in next_rows.iter_mut().enumerate() {
                 if column != 2 && column != i {
                     continue;
                 }
-                let next = inputs[i * second].next().transpose()?;
+                *slot = inputs[i * second].next().transpose()?;
+            }
+            unpaired |= column == 2 && next_rows[0].is_some() != next_rows[1].is_some();
+            for (i, next) in next_rows.into_iter().enumerate() {
+                if column != 2 && column != i {
+                    continue;
+                }
                 if check.unwrap_or(unpaired)
                     && !warned[i]
                     && rows[i]

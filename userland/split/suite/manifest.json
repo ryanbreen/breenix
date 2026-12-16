@@ -62,6 +62,20 @@
         "--verbose"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["--verbose", "-l1", "-", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": ["-n1/1"], "source": "gnu"},
+    {"id": "pieces-0", "argv": ["-a2", "-5"], "source": "gnu"},
+    {"id": "pieces-1", "argv": ["-5", "-3"], "source": "gnu"},
+    {"id": "pieces-2", "argv": ["--numeric-suffixes=100", "-l5"], "source": "gnu"},
+    {"id": "pieces-3", "argv": ["--verbose", "-C3"], "source": "gnu"},
+    {"id": "filter-exit", "argv": ["--filter=exit 3"], "source": "gnu"},
+    {"id": "verbose-filter", "argv": ["--verbose", "--filter=cat"], "source": "gnu"},
+    {"id": "last-fragment", "argv": ["-C3", "--verbose"], "source": "gnu"},
+    {"id": "packed-tail-0", "argv": ["-C4", "--verbose"], "source": "gnu"},
+    {"id": "packed-tail-1", "argv": ["-C4", "--verbose"], "source": "gnu"},
+    {"id": "packed-tail-2", "argv": ["-C4", "--verbose"], "source": "gnu"},
+    {"id": "packed-tail-3", "argv": ["-C4", "--verbose"], "source": "gnu"}
   ]
 }

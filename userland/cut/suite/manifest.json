@@ -36,6 +36,16 @@
         "-f0"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-f2", "-d", {"hex": "ff"}, "--output-delimiter", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": ["-b1-", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": ["-b1-"], "source": "gnu"},
+    {"id": "empty-selection", "argv": ["-d:", "-f1-", "--complement", "-s"], "source": "gnu"},
+    {"id": "trim", "argv": ["--whitespace-delimited=trimmed", "-f1"], "source": "gnu"},
+    {"id": "bad-list", "argv": ["-fa"], "source": "gnu"},
+    {"id": "wrong-delimiter", "argv": ["-b1", "-d:"], "source": "gnu"},
+    {"id": "empty-list", "argv": ["-f", ""], "source": "gnu"},
+    {"id": "whole-range", "argv": ["-b1-5", "-n", "-O:"], "source": "gnu"},
+    {"id": "raw-output", "argv": ["-f1,3", "-d:", {"hex": "2d2d6f75747075742d64656c696d697465723dffe9"}], "source": "gnu"}
   ]
 }

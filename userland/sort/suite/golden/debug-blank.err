@@ -1,0 +1,2 @@
+{prog}: text ordering performed using ‘C.UTF-8’ sorting rules
+{prog}: leading blanks are significant in key 1; consider also specifying 'b'

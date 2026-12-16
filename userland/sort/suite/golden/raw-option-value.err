@@ -1,0 +1,9 @@
+{prog}: invalid argument ‘\377\351’ for ‘--sort’
+Valid arguments are:
+  - ‘general-numeric’
+  - ‘human-numeric’
+  - ‘month’
+  - ‘numeric’
+  - ‘random’
+  - ‘version’
+Try '{prog} --help' for more information.

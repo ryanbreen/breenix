@@ -1,3 +1,7 @@
 first	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
 all	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
 single	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+raw-argument	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+raw-name	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+raw-input	Homebrew gunexpand	unexpand (GNU coreutils) 9.12
+raw-option-value	Homebrew gunexpand	unexpand (GNU coreutils) 9.12

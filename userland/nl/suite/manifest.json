@@ -33,6 +33,15 @@
         "-bp^x"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-s", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "zero-blank", "argv": ["-l0"], "source": "gnu"},
+    {"id": "no-section", "argv": ["-d", ""], "source": "gnu"},
+    {"id": "bad-style", "argv": ["-bq"], "source": "gnu"},
+    {"id": "wide-pattern", "argv": ["-bp^.$"], "source": "gnu"},
+    {"id": "raw-section", "argv": ["-d", {"hex": "ff"}], "source": "gnu"},
+    {"id": "raw-style", "argv": ["-b", {"hex": "ffe9"}], "source": "gnu"}
   ]
 }

@@ -53,7 +53,8 @@ fn main() -> ExitCode {
             "" | "output-error" => {
                 mode = o.value.map_or("warn-nopipe", |v| v.to_str().unwrap_or(""));
                 if !matches!(mode, "warn" | "warn-nopipe" | "exit" | "exit-nopipe") {
-                    return diag.usage(format!("invalid argument ‘{mode}’ for ‘--output-error’"), 1);
+                    return diag
+                        .usage(format!("invalid argument ‘{}’ for ‘--output-error’\nValid arguments are:\n  - ‘warn’\n  - ‘warn-nopipe’\n  - ‘exit’\n  - ‘exit-nopipe’",bu_diag::option_value(o.value.unwrap())), 1);
                 }
                 if let Err(e) = sigaction(SIGPIPE, Some(&Sigaction::ignore()), None) {
                     return diag.error(e, 1);
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
         vec![("standard output".into(), Box::new(bu_sys::Stdout))];
     let mut status = ExitCode::SUCCESS;
     for file in files {
-        let label = file.to_string_lossy().into_owned();
+        let label = bu_diag::input_name(file);
         match std::fs::OpenOptions::new()
             .create(true)
             .write(true)

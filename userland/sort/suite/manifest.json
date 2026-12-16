@@ -97,6 +97,37 @@
         "-zf"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-t", {"hex": "ff"}, "-k2"], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "debug-numeric", "argv": ["--debug", "-k2,2n"], "source": "gnu"},
+    {"id": "debug-unused", "argv": ["--debug", "-n", "-k1,1r"], "source": "gnu"},
+    {"id": "debug-general", "argv": ["--debug", "-g"], "source": "gnu"},
+    {"id": "debug-human", "argv": ["--debug", "-h"], "source": "gnu"},
+    {"id": "debug-month", "argv": ["--debug", "-M"], "source": "gnu"},
+    {"id": "options-0", "argv": ["-nd"], "source": "gnu"},
+    {"id": "options-1", "argv": ["-ni"], "source": "gnu"},
+    {"id": "options-2", "argv": ["-cC"], "source": "gnu"},
+    {"id": "options-3", "argv": ["-t:", "-t,"], "source": "gnu"},
+    {"id": "options-4", "argv": ["-o", "a", "-o", "b"], "source": "gnu"},
+    {"id": "options-5", "argv": ["-cm"], "source": "gnu"},
+    {"id": "options-6", "argv": ["--sort=num"], "source": "gnu"},
+    {"id": "options-7", "argv": ["--check=q"], "source": "gnu"},
+    {"id": "options-8", "argv": ["--sort=foo"], "source": "gnu"},
+    {"id": "options-9", "argv": ["--check=foo"], "source": "gnu"},
+    {"id": "options-10", "argv": ["-k1x"], "source": "gnu"},
+    {"id": "options-11", "argv": ["-k9999999999999999999999"], "source": "gnu"},
+    {"id": "options-12", "argv": ["-o", "d/x"], "source": "gnu"},
+    {"id": "key-space", "argv": ["-k", " 1"], "source": "gnu"},
+    {"id": "version-unique", "argv": ["-Vu"], "source": "gnu"},
+    {"id": "newline-field", "argv": ["-z", "-k2"], "source": "gnu"},
+    {"id": "debug-open", "argv": ["--debug", "-k2n"], "source": "gnu"},
+    {"id": "debug-blank", "argv": ["--debug", "-k2,2"], "source": "gnu"},
+    {"id": "debug-skip", "argv": ["--debug", "-b", "-k2,2"], "source": "gnu"},
+    {"id": "bad-random", "argv": ["-R", "--random-source=missing"], "source": "gnu"},
+    {"id": "directory", "argv": ["."], "source": "gnu"},
+    {"id": "raw-option-value", "argv": [{"hex": "2d2d736f72743dffe9"}], "source": "gnu"},
+    {"id": "latin-argument", "argv": ["-t", {"hex": "e9"}, "-k2"], "source": "gnu"}
   ]
 }

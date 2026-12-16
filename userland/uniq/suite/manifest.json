@@ -39,6 +39,15 @@
         "-d"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-", {"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "groups-0", "argv": ["-1"], "source": "gnu"},
+    {"id": "groups-1", "argv": ["--group=app"], "source": "gnu"},
+    {"id": "groups-2", "argv": ["--all-repeated=sep"], "source": "gnu"},
+    {"id": "groups-3", "argv": ["-D", "-u"], "source": "gnu"},
+    {"id": "groups-4", "argv": ["-z", "-f1"], "source": "gnu"},
+    {"id": "raw-option-value", "argv": [{"hex": "2d2d67726f75703dffe9"}], "source": "gnu"}
   ]
 }

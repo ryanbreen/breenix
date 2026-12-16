@@ -55,7 +55,17 @@ fn main() -> ExitCode {
     for o in parsed.options {
         match o.name {
             "tabs" => {
-                tabs.push(o.value.unwrap().to_string_lossy());
+                let value = o.value.unwrap();
+                let Some(text) = value.to_str() else {
+                    return diag.error(
+                        format!(
+                            "tab size contains invalid character(s): ‘{}’",
+                            bu_diag::option_value(value)
+                        ),
+                        1,
+                    );
+                };
+                tabs.push(text);
                 all = true;
             }
             "all" => all = true,

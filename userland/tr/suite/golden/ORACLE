@@ -4,3 +4,13 @@ squeeze	Homebrew gtr	tr (GNU coreutils) 9.12
 short	Homebrew gtr	tr (GNU coreutils) 9.12
 repeat	Homebrew gtr	tr (GNU coreutils) 9.12
 range	Homebrew gtr	tr (GNU coreutils) 9.12
+raw-argument	Homebrew gtr	tr (GNU coreutils) 9.12
+raw-name	Homebrew gtr	tr (GNU coreutils) 9.12
+raw-input	Homebrew gtr	tr (GNU coreutils) 9.12
+sets-0	Homebrew gtr	tr (GNU coreutils) 9.12
+sets-1	Homebrew gtr	tr (GNU coreutils) 9.12
+sets-2	Homebrew gtr	tr (GNU coreutils) 9.12
+sets-3	Homebrew gtr	tr (GNU coreutils) 9.12
+sets-4	Homebrew gtr	tr (GNU coreutils) 9.12
+sets-5	Homebrew gtr	tr (GNU coreutils) 9.12
+invalid-literal	Homebrew gtr	tr (GNU coreutils) 9.12

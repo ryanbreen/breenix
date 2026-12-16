@@ -27,13 +27,16 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut args = args;
-    if let Some(first) = args.first_mut() {
-        if let Some(num) = first
-            .to_str()
-            .and_then(|s| s.strip_prefix('-'))
-            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-        {
-            *first = format!("-n{num}").into()
+    if let Some(word) = args.first().and_then(|w| w.to_str()) {
+        if let Some(body) = word.strip_prefix('-') {
+            let n = body.bytes().take_while(u8::is_ascii_digit).count();
+            let (digits, flags) = body.split_at(n);
+            if n > 0 && flags.chars().all(|f| "clqv".contains(f)) {
+                let unit = if flags.contains('c') { 'c' } else { 'n' };
+                let extra = flags.replace(['c', 'l'], "");
+                let sign = if word.starts_with('+') { "+" } else { "" };
+                args[0] = format!("-{extra}{unit}{sign}{digits}").into();
+            }
         }
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
@@ -66,29 +69,40 @@ fn main() -> ExitCode {
             "zero-terminated" => delimiter = 0,
             "bytes" | "lines" => {
                 bytes = o.name == "bytes";
-                let s = o.value.unwrap().to_string_lossy();
+                let Some(s) = o.value.unwrap().to_str() else {
+                    return diag.error(
+                        format!("invalid count: {}", bu_quote::diagnostic(o.value.unwrap())),
+                        1,
+                    );
+                };
                 special = s.starts_with('-');
-                let digits = s.strip_prefix(['-', '+']).unwrap_or(&s);
-                count =
-                    match digits.parse::<usize>().ok().or_else(|| {
-                        match bu_fmt::BlockSize::parse(digits) {
-                            Some(bu_fmt::BlockSize::Fixed(n, _)) => n.get().try_into().ok(),
-                            _ => None,
+                let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+                count = match digits.parse::<usize>().ok().or_else(|| {
+                    if let Some(suffix) = digits.strip_prefix('0') {
+                        if bu_fmt::BlockSize::parse(&format!("1{suffix}")).is_some()
+                            && !suffix.starts_with(|c: char| c.is_ascii_digit())
+                        {
+                            return Some(0);
                         }
-                    }) {
-                        Some(n) => n,
-                        None => {
-                            let unit = if bytes { "bytes" } else { "lines" };
-                            return diag.error(format!("invalid number of {unit}: ‘{s}’"), 1);
-                        }
-                    };
+                    }
+                    match bu_fmt::BlockSize::parse(digits) {
+                        Some(bu_fmt::BlockSize::Fixed(n, _)) => n.get().try_into().ok(),
+                        _ => None,
+                    }
+                }) {
+                    Some(n) => n,
+                    None => {
+                        let unit = if bytes { "bytes" } else { "lines" };
+                        return diag.error(format!("invalid number of {unit}: ‘{s}’"), 1);
+                    }
+                };
             }
 
             _ => {}
         }
     }
     let mut failed = false;
-    let result = bu_io::stdout(|out| {
+    let result = bu_diag::stdout(|out| {
         let mut first = true;
         for file in files {
             // Unbuffered, since whoever shares this descriptor reads the rest.
@@ -102,7 +116,7 @@ fn main() -> ExitCode {
                 Err(e) => {
                     diag.error(
                         format!(
-                            "cannot open '{}' for reading: {}",
+                            "cannot open {} for reading: {}",
                             label(file),
                             bu_diag::file_error(&e)
                         ),
@@ -117,7 +131,13 @@ fn main() -> ExitCode {
                     writeln!(out)?
                 }
                 first = false;
-                writeln!(out, "==> {} <==", label(file))?
+                out.write_all(b"==> ")?;
+                out.write_all(if file == "-" {
+                    b"'standard input'"
+                } else {
+                    file.as_encoded_bytes()
+                })?;
+                out.write_all(b" <==\n")?
             }
             let mut buf = [0; 32768];
             let mut held = VecDeque::new();
@@ -136,11 +156,7 @@ fn main() -> ExitCode {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
                         diag.error(
-                            format!(
-                                "error reading '{}': {}",
-                                label(file),
-                                bu_diag::file_error(&e)
-                            ),
+                            format!("error reading {}: {}", label(file), bu_diag::file_error(&e)),
                             1,
                         );
                         failed = true;
@@ -193,17 +209,16 @@ fn main() -> ExitCode {
     diag.finish(result, failed.into())
 }
 use std::{
-    borrow::Cow,
     collections::VecDeque,
     ffi::OsStr,
     fs::File,
     io::{self, Read, Seek, Write},
     os::fd::AsFd,
 };
-fn label(file: &OsStr) -> Cow<'_, str> {
+fn label(file: &OsStr) -> String {
     if file == "-" {
         "standard input".into()
     } else {
-        file.to_string_lossy()
+        bu_quote::diagnostic(file)
     }
 }

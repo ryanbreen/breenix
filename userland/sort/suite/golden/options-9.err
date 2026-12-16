@@ -1,0 +1,5 @@
+{prog}: invalid argument ‘foo’ for ‘--check’
+Valid arguments are:
+  - ‘quiet’, ‘silent’
+  - ‘diagnose-first’
+Try '{prog} --help' for more information.

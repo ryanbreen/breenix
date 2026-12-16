@@ -138,6 +138,9 @@ impl Oracle {
                             (subpath (param "TMP")) (literal "/dev/null"))"#,
                     )
                     .arg(path);
+                if let Some(case) = case {
+                    cmd.args(&case.argv);
+                }
                 Ok(cmd)
             }
             Self::Debian(path) => {
@@ -165,7 +168,11 @@ impl Oracle {
                     self.image(),
                     "/bin/sh",
                     "-c",
-                    include_str!("debian.sh"),
+                    if case.is_some_and(|c| c.argv.iter().any(|a| a.to_str().is_none())) {
+                        include_str!("byte-args.sh")
+                    } else {
+                        r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#
+                    },
                     "bcapture",
                 ])
                 .args(env);
@@ -177,6 +184,21 @@ impl Oracle {
                         .arg(format!("{}s", case.timeout.as_secs_f64()));
                 }
                 cmd.arg(path);
+                if let Some(case) = case.filter(|c| c.argv.iter().any(|a| a.to_str().is_none())) {
+                    // Docker transports argv as JSON. Encode every operand so
+                    // literal backslashes cannot be confused with escapes.
+                    cmd.arg(case.argv.len().to_string());
+                    for arg in &case.argv {
+                        use std::fmt::Write;
+                        let mut encoded = String::new();
+                        for b in arg.as_encoded_bytes() {
+                            write!(encoded, "\\0{b:03o}")?;
+                        }
+                        cmd.arg(encoded);
+                    }
+                } else if let Some(case) = case {
+                    cmd.args(&case.argv);
+                }
                 Ok(cmd)
             }
         }
@@ -318,19 +340,6 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     };
     let mut child = oracle
         .command(&root, Some(case))?
-        .args(case.argv.iter().map(|arg| {
-            if matches!(oracle, Oracle::Debian(_))
-                && (arg.to_str().is_none() || arg.as_encoded_bytes().starts_with(b"@octal:"))
-            {
-                let mut encoded = String::from("@octal:");
-                for byte in arg.as_encoded_bytes() {
-                    encoded.push_str(&format!("\\0{byte:03o}"));
-                }
-                encoded.into()
-            } else {
-                arg.clone()
-            }
-        }))
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped())

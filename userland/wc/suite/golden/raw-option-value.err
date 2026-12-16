@@ -1,0 +1,7 @@
+{prog}: invalid argument ‘\377\351’ for ‘--total’
+Valid arguments are:
+  - ‘auto’
+  - ‘always’
+  - ‘only’
+  - ‘never’
+Try '{prog} --help' for more information.
