@@ -1,0 +1,13 @@
+order	Homebrew ggrep	ggrep (GNU grep) 3.12
+lazy	Homebrew ggrep	ggrep (GNU grep) 3.12
+greedy	Homebrew ggrep	ggrep (GNU grep) 3.12
+commit	Homebrew ggrep	ggrep (GNU grep) 3.12
+repeat	Homebrew ggrep	ggrep (GNU grep) 3.12
+named	Homebrew ggrep	ggrep (GNU grep) 3.12
+classes	Homebrew ggrep	ggrep (GNU grep) 3.12
+ahead	Homebrew ggrep	ggrep (GNU grep) 3.12
+behind	Homebrew ggrep	ggrep (GNU grep) 3.12
+quote	Homebrew ggrep	ggrep (GNU grep) 3.12
+lines	Homebrew ggrep	ggrep (GNU grep) 3.12
+unicode	Homebrew ggrep	ggrep (GNU grep) 3.12
+digits	Homebrew ggrep	ggrep (GNU grep) 3.12
