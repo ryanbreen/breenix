@@ -14,6 +14,7 @@ pub(super) fn search(
     text: &str,
     from: usize,
     steps: &mut usize,
+    edges: (bool, bool),
 ) -> Result<Candidates, Error> {
     let n = p.insts.len();
     let mut incoming = vec![Vec::new(); n];
@@ -80,7 +81,7 @@ pub(super) fn search(
                     | Inst::Mark(_)
                     | Inst::Backref(_) => current.push(src),
                     Inst::Assert(a) => {
-                        if Context::at(text, pos).holds(a, p.newline) {
+                        if Context::at(text, pos).holds(a, p.newline, edges) {
                             current.push(src);
                         }
                     }

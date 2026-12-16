@@ -62,14 +62,14 @@ fn subset_and_tags_agree_with_exhaustive_paths() {
             let text: String = (0..bits.ilog2())
                 .map(|i| if bits & (1 << i) == 0 { 'a' } else { 'b' })
                 .collect();
-            let expected = backtrack(&p, &text, 0, false, false).unwrap();
+            let expected = backtrack(&p, &text, 0, false, false, (true, true)).unwrap();
             assert_eq!(
-                dfa::find(&p, &text, 0),
+                dfa::find(&p, &text, 0, (true, true)),
                 expected.as_ref().and_then(|caps| caps[0].clone()),
                 "{pattern} {text:?}"
             );
             assert_eq!(
-                search(&p, &text, 0, false).unwrap(),
+                search(&p, &text, 0, false, (true, true)).unwrap(),
                 expected,
                 "{pattern} {text:?}"
             );
@@ -83,8 +83,8 @@ fn relaxed_search_agrees_with_exhaustive_paths() {
         let p = crate::compile::compile(pattern, crate::Options::default()).unwrap();
         for text in ["", "aa", "aba", "x;é;é;", "aabbba", "éé\nba", "ba;ba;a;"] {
             assert_eq!(
-                search(&p, text, 0, false).unwrap(),
-                backtrack(&p, text, 0, false, false).unwrap(),
+                search(&p, text, 0, false, (true, true)).unwrap(),
+                backtrack(&p, text, 0, false, false, (true, true)).unwrap(),
                 "{pattern} {text:?}"
             );
         }
@@ -152,14 +152,15 @@ pub(super) fn search(
     text: &str,
     from: usize,
     gnu: bool,
+    edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
     if !text.is_char_boundary(from) {
         return Err(Error::Offset);
     }
     if p.backrefs {
-        return backtrack(p, text, from, gnu, true);
+        return backtrack(p, text, from, gnu, true, edges);
     }
-    let Some(span) = dfa::find(p, text, from) else {
+    let Some(span) = dfa::find(p, text, from, edges) else {
         return Ok(None);
     };
     if p.nsub == 0 && p.minimal == 0 {
@@ -225,7 +226,7 @@ pub(super) fn search(
                     push(pc + 1, slots);
                 }
                 Inst::Assert(a) => {
-                    if cx.holds(a, p.newline) {
+                    if cx.holds(a, p.newline, edges) {
                         push(pc + 1, slots);
                     }
                 }
@@ -304,6 +305,7 @@ fn backtrack(
     from: usize,
     gnu: bool,
     filter: bool,
+    edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
     let mut work = blank(p);
     let mut last = vec![NONE; p.insts.len()];
@@ -318,7 +320,7 @@ fn backtrack(
             .enumerate()
             .any(|(pc, inst)| matches!(inst, Inst::Jmp(to) if *to as usize <= pc));
     let candidates = if filter {
-        super::candidates::search(p, text, from, &mut steps)?
+        super::candidates::search(p, text, from, &mut steps, edges)?
     } else {
         super::candidates::Candidates {
             starts: Vec::new(),
@@ -426,7 +428,7 @@ fn backtrack(
                         update(p, inst, &mut work, pos);
                     }
                     Inst::Assert(a) => {
-                        if !Context::at(text, pos).holds(a, p.newline) {
+                        if !Context::at(text, pos).holds(a, p.newline, edges) {
                             break;
                         }
                     }
