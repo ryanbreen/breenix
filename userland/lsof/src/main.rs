@@ -6,7 +6,10 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::Path,
 };
 
@@ -15,14 +18,35 @@ struct Selection {
     pids: Vec<(u32, bool)>,
     users: Vec<(u32, bool)>,
     objects: HashSet<Id>,
+    devices: HashSet<(u64, u64)>,
     terse: bool,
 }
 impl Selection {
     // +D follows neither descendant symlinks nor mount points. Collect
     // identities, not strings: the same object may be held under an alias.
-    fn add(&mut self, path: &Path, recurse: bool) -> io::Result<()> {
+    fn add(&mut self, p: &Proc, path: &Path, recurse: bool) -> io::Result<()> {
         let meta = fs::metadata(path)?;
-        self.objects.insert(Id::of(&meta));
+        let id = Id::of(&meta);
+        let block = meta.file_type().is_block_device();
+        if !recurse && (block || meta.is_dir()) {
+            for mount in bu_sys::mounts_at(&p.procfs().join("mounts"))? {
+                if block {
+                    if !Path::new(&mount.source).is_absolute()
+                        || !fs::metadata(&mount.source).is_ok_and(|m| {
+                            m.file_type().is_block_device() && m.rdev() == meta.rdev()
+                        })
+                    {
+                        continue;
+                    }
+                    self.devices
+                        .insert(Id::of(&fs::metadata(mount.target)?).device);
+                } else if fs::metadata(mount.target).is_ok_and(|m| Id::of(&m) == id) {
+                    self.devices.insert(id.device);
+                    return Ok(());
+                }
+            }
+        }
+        self.objects.insert(id);
         if !recurse {
             return Ok(());
         }
@@ -54,6 +78,7 @@ impl Selection {
     fn list(&self, p: &Proc, out: &mut dyn Write) -> io::Result<u8> {
         let mut found = false;
         let all = self.objects.is_empty()
+            && self.devices.is_empty()
             && self.users.iter().all(|v| v.1)
             && self.pids.iter().all(|v| v.1);
         for s in p.select(|_| true)? {
@@ -71,11 +96,15 @@ impl Selection {
             let selected = all
                 || self.pids.contains(&(s.pid, false))
                 || self.users.iter().any(|&(v, _)| Some(v) == id);
-            if !selected && self.objects.is_empty() {
+            if !selected && self.objects.is_empty() && self.devices.is_empty() {
                 continue;
             }
             for f in files(p, s.pid) {
-                if !selected && !f.id.is_some_and(|id| self.objects.contains(&id)) {
+                if !selected
+                    && !f.id.is_some_and(|id| {
+                        self.objects.contains(&id) || self.devices.contains(&id.device)
+                    })
+                {
                     continue;
                 }
                 if !found && !self.terse {
@@ -120,7 +149,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
     let mut literal = false;
     while let Some(arg) = words.next() {
         if literal || !matches!(arg.first(), Some(b'-' | b'+')) {
-            select.add(Path::new(OsStr::from_bytes(arg)), false)?;
+            select.add(p, Path::new(OsStr::from_bytes(arg)), false)?;
             continue;
         }
         match arg {
@@ -156,7 +185,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                             .ok_or_else(|| io::Error::other("missing option value"))?
                     };
                     if flag == b'D' {
-                        select.add(Path::new(OsStr::from_bytes(value)), true)?;
+                        select.add(p, Path::new(OsStr::from_bytes(value)), true)?;
                         break;
                     }
                     for item in value.split(|&b| b == b',') {

@@ -68,3 +68,18 @@ fn unresolved_login_is_an_error_even_when_excluded() {
         assert!(out.is_empty() && err.windows(4).any(|s| s == b"typo"));
     }
 }
+
+#[test]
+fn mounted_directory_selects_children() {
+    let f = Fixture::new("mounted");
+    let mount = f.1.join("tree");
+    std::fs::write(
+        f.0.procfs().join("mounts"),
+        format!("none {} tmpfs rw 0 0\n", mount.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        check(&f.0, &[b"-t", mount.as_os_str().as_bytes()]).1,
+        b"27\n"
+    );
+}
