@@ -28,6 +28,10 @@ impl<W: Write> Screen<W> {
             ring: false,
         })
     }
+    /// A resize can discard terminal cells even if the size changes back.
+    pub fn invalidate(&mut self) {
+        self.size = (0, 0);
+    }
     pub fn bell(&mut self) {
         self.ring = true;
     }

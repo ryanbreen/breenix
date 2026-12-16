@@ -159,7 +159,14 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
                 Event::Key(_) | Event::Eof if prompt => return Ok(8),
                 Event::Key(b'q' | 3) => return Ok(0),
                 Event::Key(b' ') | Event::Timeout => break,
-                Event::Resize if !prompt => {
+                Event::Resize => {
+                    screen.invalidate();
+                    if terminal.size() == (rows, cols) {
+                        screen.draw(rows, cols, &lines, prompt)?;
+                    }
+                    if prompt {
+                        continue;
+                    }
                     display = Display::default();
                     baseline = false;
                     if !opts.no_rerun {
