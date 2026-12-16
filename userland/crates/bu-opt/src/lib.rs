@@ -34,9 +34,8 @@ pub struct Parsed<'a> {
     pub operands: Vec<&'a OsStr>,
 }
 
-fn long(table: &[Spec], word: &[u8]) -> Result<usize, String> {
+fn long(table: &[Spec], word: &[u8]) -> Result<usize, Vec<u8>> {
     let prefix = word.split(|&b| b == b'=').next().unwrap();
-    let word = word.diagnostic();
     if let Some(index) = table
         .iter()
         .position(|s| s.name.is_ascii() && s.name.as_bytes() == prefix)
@@ -47,15 +46,13 @@ fn long(table: &[Spec], word: &[u8]) -> Result<usize, String> {
         !prefix.is_empty() && s.name.is_ascii() && s.name.as_bytes().starts_with(prefix)
     });
     let Some((index, first)) = matches.next() else {
-        return Err(format!("unrecognized option '--{word}'"));
+        return Err([b"unrecognized option '--".as_slice(), word, b"'"].concat());
     };
     let mut names = vec![first.name];
     names.extend(matches.map(|(_, s)| s.name));
     if names.len() > 1 {
-        return Err(format!(
-            "option '--{word}' is ambiguous; possibilities: '--{}'",
-            names.join("' '--")
-        ));
+        let suffix = format!("' is ambiguous; possibilities: '--{}'", names.join("' '--"));
+        return Err([b"option '--".as_slice(), word, suffix.as_bytes()].concat());
     }
     Ok(index)
 }
@@ -73,13 +70,24 @@ pub fn parse<'a>(
     args: &'a [OsString],
     stop_at_operand: bool,
 ) -> Result<Parsed<'a>, String> {
+    parse_bytes(table, args, stop_at_operand, |_| false).map_err(|msg| msg.diagnostic().to_string())
+}
+
+/// Keep the original option spelling in errors. Some commands also treat
+/// selected dash-prefixed words (e.g. negative numbers) as operands.
+pub fn parse_bytes<'a>(
+    table: &[Spec],
+    args: &'a [OsString],
+    stop_at_operand: bool,
+    operand: impl Fn(&[u8]) -> bool,
+) -> Result<Parsed<'a>, Vec<u8>> {
     let mut result = Parsed::default();
     let mut words = args.iter().map(OsString::as_os_str);
     while let Some(word) = words.next() {
         if word == "--" {
             break;
         }
-        if word == "-" || !word.as_bytes().starts_with(b"-") {
+        if word == "-" || !word.as_bytes().starts_with(b"-") || operand(word.as_bytes()) {
             result.operands.push(word);
             if stop_at_operand {
                 break;
@@ -92,7 +100,7 @@ pub fn parse<'a>(
             let attached = body.splitn(2, |&b| b == b'=').nth(1).map(OsStr::from_bytes);
             let value = match (spec.arg, attached) {
                 (Arg::Flag, Some(_)) => {
-                    return Err(format!("option '--{name}' doesn't allow an argument"))
+                    return Err(format!("option '--{name}' doesn't allow an argument").into())
                 }
                 (Arg::Required, None) => Some(
                     words
@@ -105,9 +113,9 @@ pub fn parse<'a>(
         } else {
             let mut cluster = &word.as_bytes()[1..];
             while let Some(unit) = cluster.units().next() {
-                let ch = unit
-                    .scalar()
-                    .ok_or_else(|| format!("invalid option -- '{}'", cluster[..1].diagnostic()))?;
+                let ch = unit.scalar().ok_or_else(|| {
+                    [b"invalid option -- '".as_slice(), &cluster[..1], b"'"].concat()
+                })?;
                 cluster = &cluster[unit.width()..];
                 let spec = table
                     .iter()

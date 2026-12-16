@@ -1,22 +1,28 @@
 //! Parse even skipped operands so short circuiting suppresses only evaluation errors.
+use bu_bytes::{ByteSlice, ByteString};
 use bu_diag::Diagnostics;
 use bu_num::Number;
 use bu_quote::Style::Locale;
 use bu_regex::{Options, Regex};
 use std::{io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
 
-fn integer(s: &str) -> Option<Number> {
+fn quote(s: &[u8]) -> String {
+    String::from_utf8(Locale.quote_bytes(s)).expect("locale quoting escapes malformed bytes")
+}
+
+fn integer(s: &[u8]) -> Option<Number> {
+    let s = std::str::from_utf8(s).ok()?;
     if s.starts_with('+') || s.contains('.') {
         None
     } else {
         s.parse().ok()
     }
 }
-fn truth(s: &str) -> bool {
+fn truth(s: &[u8]) -> bool {
     !s.is_empty() && !integer(s).is_some_and(|n| n.is_zero())
 }
-fn matches(text: &str, pattern: &str) -> Result<String, String> {
-    let re = Regex::new(
+fn matches(text: &[u8], pattern: &[u8]) -> Result<Vec<u8>, String> {
+    let re = Regex::new_bytes(
         pattern,
         Options {
             extended: false,
@@ -29,21 +35,22 @@ fn matches(text: &str, pattern: &str) -> Result<String, String> {
         _ => "Invalid regular expression",
     })?;
     let spans = re
-        .gnu_captures_at(text, 0)
+        .gnu_captures_at_bytes(text, 0)
         .map_err(|_| "regular expression too large")?
         .filter(|v| v[0].as_ref().is_some_and(|s| s.start == 0));
     if re.group_count() > 0 {
         Ok(spans
             .and_then(|s| s[1].clone())
-            .map_or_else(String::new, |r| text[r].into()))
+            .map_or_else(Vec::new, |r| text[r].into()))
     } else {
         Ok(spans
             .and_then(|s| s[0].clone())
-            .map_or(0, |r| text[r].chars().count())
-            .to_string())
+            .map_or(0, |r| text[r].units().count())
+            .to_string()
+            .into_bytes())
     }
 }
-fn apply(op: &str, a: String, b: String) -> Result<String, String> {
+fn apply(op: &str, a: Vec<u8>, b: Vec<u8>) -> Result<Vec<u8>, String> {
     Ok(match op {
         "|" => {
             if truth(&a) {
@@ -51,14 +58,14 @@ fn apply(op: &str, a: String, b: String) -> Result<String, String> {
             } else if truth(&b) {
                 b
             } else {
-                "0".into()
+                b"0".to_vec()
             }
         }
         "&" => {
             if truth(&a) && truth(&b) {
                 a
             } else {
-                "0".into()
+                b"0".to_vec()
             }
         }
         ":" => matches(&a, &b)?,
@@ -72,6 +79,7 @@ fn apply(op: &str, a: String, b: String) -> Result<String, String> {
                 _ => a.rem(&b, 0).map_err(|_| "division by zero")?,
             }
             .to_string()
+            .into_bytes()
         }
         _ => {
             let c = integer(&a)
@@ -86,70 +94,89 @@ fn apply(op: &str, a: String, b: String) -> Result<String, String> {
                 _ => c.is_ge(),
             })
             .to_string()
+            .into_bytes()
         }
     })
 }
 struct Parser<'a> {
-    args: &'a [String],
+    args: &'a [Vec<u8>],
     pos: usize,
 }
 impl<'a> Parser<'a> {
-    fn take(&mut self) -> Result<&'a str, String> {
+    fn take(&mut self) -> Result<&'a [u8], String> {
         let word = self.args.get(self.pos).ok_or_else(|| {
             format!(
                 "syntax error: missing argument after {}",
-                Locale.quote(&self.args[self.pos - 1])
+                quote(&self.args[self.pos - 1])
             )
         })?;
         self.pos += 1;
         Ok(word)
     }
-    fn atom(&mut self, run: bool) -> Result<String, String> {
-        let op = self.take()?;
+    fn atom(&mut self, run: bool) -> Result<Vec<u8>, String> {
+        let word = self.take()?;
+        let Ok(op) = std::str::from_utf8(word) else {
+            return Ok(word.to_vec());
+        };
         Ok(match op {
+            ")" => return Err("syntax error: unexpected ')'".into()),
             "+" => self.take()?.into(),
             "(" => {
                 let v = self.expr(1, run)?;
-                if self.args.get(self.pos).is_none_or(|s| s != ")") {
+                if self.args.get(self.pos).is_none_or(|s| s != b")") {
                     return Err("syntax error: expecting ')'".into());
                 }
                 self.pos += 1;
                 v
             }
-            "length" => self.atom(run)?.chars().count().to_string(),
+            "length" => self.atom(run)?.units().count().to_string().into_bytes(),
             "match" | "index" | "substr" => {
                 let a = self.atom(run)?;
                 let b = self.atom(run)?;
                 match op {
                     "match" if run => matches(&a, &b)?,
-                    "match" => String::new(),
+                    "match" => Vec::new(),
                     "index" => a
-                        .chars()
-                        .position(|c| b.contains(c))
+                        .units()
+                        .position(|c| b.units().any(|u| u == c))
                         .map_or(0, |i| i + 1)
-                        .to_string(),
+                        .to_string()
+                        .into_bytes(),
                     _ => {
                         let count = self.atom(run)?;
-                        let positive = |s: &str| {
-                            if !s.is_empty() && s.bytes().all(|x| x.is_ascii_digit()) {
-                                s.parse().unwrap_or(usize::MAX)
+                        let positive = |s: &[u8]| {
+                            if !s.is_empty() && s.iter().all(u8::is_ascii_digit) {
+                                std::str::from_utf8(s)
+                                    .unwrap()
+                                    .parse()
+                                    .unwrap_or(usize::MAX)
                             } else {
                                 0
                             }
                         };
                         match positive(&b).checked_sub(1) {
-                            Some(i) => a.chars().skip(i).take(positive(&count)).collect(),
-                            None => String::new(),
+                            Some(i) => {
+                                a.units()
+                                    .skip(i)
+                                    .take(positive(&count))
+                                    .collect::<ByteString>()
+                                    .0
+                            }
+                            None => Vec::new(),
                         }
                     }
                 }
             }
-            _ => op.into(),
+            _ => word.to_vec(),
         })
     }
-    fn expr(&mut self, min: u8, run: bool) -> Result<String, String> {
+    fn expr(&mut self, min: u8, run: bool) -> Result<Vec<u8>, String> {
         let mut x = self.atom(run)?;
-        while let Some(op) = self.args.get(self.pos).map(String::as_str) {
+        while let Some(op) = self
+            .args
+            .get(self.pos)
+            .and_then(|s| std::str::from_utf8(s).ok())
+        {
             let p = match op {
                 "|" => 1,
                 "&" => 2,
@@ -193,21 +220,11 @@ fn main() -> ExitCode {
         Some(bu_opt::Info::Version) => return d.version(env!("CARGO_PKG_VERSION"), 0),
         None => (),
     }
-    let raw: Vec<_> = std::env::args_os().skip(1).collect();
-    // Keep comparisons and regex captures reversible even for malformed argv.
-    // Use the same one-to-one byte alphabet for every operand in that case.
-    let bytes = raw.iter().any(|s| s.to_str().is_none());
-    let args: Vec<String> = raw
-        .iter()
-        .map(|s| {
-            if bytes {
-                s.as_bytes().iter().copied().map(char::from).collect()
-            } else {
-                s.to_str().unwrap().to_owned()
-            }
-        })
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.as_bytes().to_vec())
         .collect();
-    let args = args.strip_prefix(&[String::from("--")]).unwrap_or(&args);
+    let args = args.strip_prefix(&[b"--".to_vec()]).unwrap_or(&args);
     if args.is_empty() {
         return d.usage("missing operand", 2);
     }
@@ -215,19 +232,12 @@ fn main() -> ExitCode {
     match p.expr(1, true) {
         Err(e) => d.error(e, 2),
         Ok(_) if p.pos < args.len() => d.error(
-            format!(
-                "syntax error: unexpected argument {}",
-                Locale.quote(&args[p.pos])
-            ),
+            format!("syntax error: unexpected argument {}", quote(&args[p.pos])),
             2,
         ),
         Ok(v) => match bu_io::stdout(|w| {
-            if bytes {
-                w.write_all(&v.chars().map(|c| c as u8).collect::<Vec<_>>())?;
-                writeln!(w)
-            } else {
-                writeln!(w, "{v}")
-            }
+            w.write_all(&v)?;
+            writeln!(w)
         }) {
             Ok(()) => u8::from(!truth(&v)).into(),
             Err(e) => d.error(e, 3),

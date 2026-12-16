@@ -120,6 +120,13 @@ impl Diagnostics<'_> {
         }
     }
 
+    pub fn usage_bytes(&self, reason: &[u8], status: u8) -> ExitCode {
+        let mut err = io::stderr().lock();
+        let _ = write!(err, "{}: ", self.0);
+        let _ = err.write_all(reason);
+        let _ = writeln!(err, "\nTry '{} --help' for more information.", self.0);
+        status.into()
+    }
     pub fn usage(&self, reason: impl Display, status: u8) -> ExitCode {
         self.error(
             format_args!("{reason}\nTry '{} --help' for more information.", self.0),

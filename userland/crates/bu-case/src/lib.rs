@@ -9,6 +9,8 @@ pub use golden::{first_difference, normalize_stderr, Goldens, MAX_OUTPUT};
 
 use json::Json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
 
 pub struct Suite {
@@ -20,7 +22,7 @@ pub struct Suite {
 pub struct Case {
     pub id: String,
     pub source: String,
-    pub argv: Vec<String>,
+    pub argv: Vec<OsString>,
     pub fixture: Option<String>,
     pub env: BTreeMap<String, String>,
     pub timeout: Duration,
@@ -89,7 +91,18 @@ impl Case {
         let argv = fields
             .array("argv")?
             .into_iter()
-            .map(|value| as_string("argv entry", value))
+            .map(|value| {
+                if let Json::String(_) = value {
+                    return as_string("argv entry", value).map(OsString::from);
+                }
+                let mut entry = Fields::new(value)?;
+                let bytes = fixture::decode_hex(&entry.required_string("hex")?)?;
+                entry.finish()?;
+                if bytes.contains(&0) {
+                    return Err("NUL in argv entry".into());
+                }
+                Ok(OsString::from_vec(bytes))
+            })
             .collect::<Result<_, _>>()?;
         let fixture = fields.string("fixture")?;
         if let Some(name) = &fixture {

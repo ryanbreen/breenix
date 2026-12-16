@@ -287,13 +287,15 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         && case
             .argv
             .iter()
-            .any(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+            .any(|arg| matches!(arg.to_str(), Some("-exec" | "-execdir" | "-ok" | "-okdir")))
     {
         return Err("find actions requiring subprocesses need --debian".into());
     }
     if case.argv.iter().any(|arg| {
-        matches!(arg.as_str(), "--help" | "--hel" | "--he" | "--h" | "-help")
-            || (oracle.name() == "gawk" && arg == "-h")
+        matches!(
+            arg.to_str(),
+            Some("--help" | "--hel" | "--he" | "--h" | "-help")
+        ) || (oracle.name() == "gawk" && arg == "-h")
     }) {
         return Err("write help cases manually".into());
     }

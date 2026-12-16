@@ -39,6 +39,7 @@ pub fn assignment(op: &str) -> bool {
 #[derive(Default)]
 pub struct Lexer {
     pub tokens: Vec<String>,
+    pub illegal: Vec<u8>,
     comment: bool,
     string: Option<String>,
     depth: i32,
@@ -100,6 +101,10 @@ impl Lexer {
                         self.tokens.push(token);
                         return false;
                     }
+                }
+                c if !c.is_ascii() => {
+                    self.illegal.push(c as u8);
+                    continue;
                 }
                 _ => {
                     if let Some(x) = chars.next_if(|x| {
@@ -198,6 +203,13 @@ pub fn extension(words: &[String], index: usize) -> Option<String> {
             Some("Missing expression in for statement".into())
         }
         "*" if matches!(prev, Some("(" | ",")) => Some("variable array parameter".into()),
+        "return"
+            if words
+                .get(index + 1)
+                .is_some_and(|s| !matches!(s.as_str(), "(" | ";" | "}")) =>
+        {
+            Some("return expression requires parenthesis".into())
+        }
         "auto" | "break" | "define" | "for" | "if" | "ibase" | "length" | "obase" | "quit"
         | "return" | "scale" | "sqrt" | "while" => None,
         "<" | ">" | "<=" | ">=" | "==" | "!=" if !condition(&words[..index]) => {
@@ -282,6 +294,8 @@ impl<'a> Parser<'a> {
                         self.need(")")?
                     }
                     Expr::Call(s.into(), args)
+                } else if matches!(s, "read" | "random") {
+                    return Err("syntax error".into());
                 } else if self.eat("[") {
                     if self.eat("]") {
                         Expr::Array(s.into())
@@ -315,7 +329,8 @@ impl<'a> Parser<'a> {
                 "++" | "--" => 10,
                 _ => break,
             };
-            if p < min {
+            // An assignment binds to the adjacent lvalue even inside a sum.
+            if p < min && !(assignment(op) && matches!(x, Expr::Var(_) | Expr::Index(..))) {
                 break;
             }
             self.at += 1;
@@ -342,13 +357,23 @@ impl<'a> Parser<'a> {
         Ok(list)
     }
     fn params(&mut self) -> Result<Vec<Param>> {
-        let mut params = vec![];
+        let mut params: Vec<Param> = vec![];
         loop {
             let reference = self.eat("*");
-            let name = self.take()?.into();
+            let name = self.take()?.to_owned();
+            if matches!(
+                name.as_str(),
+                "scale" | "ibase" | "obase" | "read" | "length" | "sqrt"
+            ) || !name.as_bytes()[0].is_ascii_lowercase()
+            {
+                return Err("syntax error".into());
+            }
             let array = self.eat("[");
             if array {
                 self.need("]")?
+            }
+            if params.iter().any(|p| p.name == name && p.array == array) {
+                return Err("duplicate parameter names".into());
             }
             params.push(Param {
                 name,

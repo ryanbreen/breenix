@@ -1,0 +1,2 @@
+{prog}: invalid length: ‘08’
+{prog}: digest length for ‘SHA2’ must be 224, 256, 384, or 512

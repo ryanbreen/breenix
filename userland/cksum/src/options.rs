@@ -1,6 +1,7 @@
 use super::{Algorithm, Diagnostics, ExitCode, Options};
 use bu_opt::{Arg, Spec};
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 
 const ALGORITHMS: &[&str] = &[
     "bsd", "sysv", "crc", "crc32b", "md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha2",
@@ -11,9 +12,8 @@ fn help(name: &str) -> String {
     let mut text=format!("Usage: {name} [OPTION]... [FILE]...\nCompute checksums of files. A dash or no files reads standard input.\n");
     if name == "cksum" {
         text.push_str("  -a, --algorithm=NAME  Choose crc (default), crc32b, bsd, sysv, md5, sha1,\n                        sha224, sha256, sha384, sha512, sha2, sha3 or blake2b\n      --base64          Encode digest bytes in base64\n      --raw             Write one digest as bytes without a filename\n      --untagged        Put the digest before the filename\n      --debug           Describe the computation on standard error\n");
-    } else {
-        text.push_str("  -b, --binary          Mark files with an asterisk\n  -t, --text            Mark files with a space (default)\n");
     }
+    text.push_str("  -b, --binary          Mark files with an asterisk\n  -t, --text            Mark files with a space (default)\n");
     if matches!(name, "cksum" | "b2sum") {
         text.push_str("  -l, --length=BITS     BLAKE2b uses whole bytes up to 512 bits\n");
         if name == "cksum" {
@@ -47,12 +47,11 @@ fn table(name: &str) -> Vec<Spec> {
             Spec::new("untagged", None, Arg::Flag),
             Spec::new("debug", None, Arg::Flag),
         ]);
-    } else {
-        specs.extend([
-            Spec::new("binary", Some('b'), Arg::Flag),
-            Spec::new("text", Some('t'), Arg::Flag),
-        ]);
     }
+    specs.extend([
+        Spec::new("binary", Some('b'), Arg::Flag),
+        Spec::new("text", Some('t'), Arg::Flag),
+    ]);
     if matches!(name, "cksum" | "b2sum") {
         specs.push(Spec::new("length", Some('l'), Arg::Required));
     }
@@ -64,7 +63,13 @@ pub(super) fn parse<'a>(
     args: &'a [OsString],
 ) -> Result<(Options, Vec<&'a OsStr>), ExitCode> {
     let name = diag.0;
-    let parsed = bu_opt::getopt_long(&table(name), args).map_err(|e| diag.usage(e, 1))?;
+    let parsed = bu_opt::parse_bytes(
+        &table(name),
+        args,
+        std::env::var_os("POSIXLY_CORRECT").is_some(),
+        |_| false,
+    )
+    .map_err(|e| diag.usage_bytes(&e, 1))?;
     let mut opts = Options::default();
     let mut algorithm = match name {
         "cksum" => None,
@@ -75,32 +80,44 @@ pub(super) fn parse<'a>(
         _ => return Err(diag.usage("unknown checksum command", 127)),
     };
     let mut bits = None;
+    let mut length = String::new();
     let mut tag = None;
     let mut mode = None;
     let mut verify_only = None;
     for opt in parsed.options {
-        let value = opt.value.and_then(OsStr::to_str).unwrap_or("");
+        let raw = opt.value.unwrap_or_default();
+        let quoted = || {
+            String::from_utf8(bu_quote::Style::Locale.quote_bytes(raw.as_bytes()))
+                .expect("locale quoting escapes invalid bytes")
+        };
         match opt.name {
             "help" => return Err(diag.help(&help(name), 0)),
             "version" => return Err(diag.version(env!("CARGO_PKG_VERSION"), 0)),
             "algorithm" => {
-                if !ALGORITHMS.contains(&value) {
+                let Some(value) = raw.to_str().filter(|v| ALGORITHMS.contains(v)) else {
                     let mut msg = format!(
-                        "invalid argument ‘{value}’ for ‘--algorithm’\nValid arguments are:"
+                        "invalid argument {} for ‘--algorithm’\nValid arguments are:",
+                        quoted()
                     );
                     for item in ALGORITHMS {
                         msg.push_str(&format!("\n  - ‘{item}’"));
                     }
                     return Err(diag.usage(msg, 1));
-                }
+                };
                 algorithm = Some(value);
             }
             "length" => {
+                length = quoted();
+                let digits = raw.as_bytes().trim_ascii_start();
                 bits = Some(
-                    value
-                        .parse::<usize>()
-                        .map_err(|_| diag.error(format!("invalid length: ‘{value}’"), 1))?,
-                )
+                    match std::str::from_utf8(digits).ok().map(str::parse::<usize>) {
+                        Some(Ok(n)) => n,
+                        Some(Err(e)) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+                            usize::MAX
+                        }
+                        _ => return Err(diag.error(format!("invalid length: {length}"), 1)),
+                    },
+                );
             }
             "tag" | "untagged" => tag = Some(opt.name == "tag"),
             "binary" | "text" => mode = Some(opt.name == "binary"),
@@ -166,9 +183,16 @@ pub(super) fn parse<'a>(
         ));
     }
     if opts.tag && mode == Some(false) {
-        return Err(diag.usage("--tag does not support --text mode", 1));
+        return Err(diag.usage(
+            if name == "cksum" {
+                "--text mode is only supported with --untagged"
+            } else {
+                "--tag does not support --text mode"
+            },
+            1,
+        ));
     }
-    if bits.is_some() && !matches!(algorithm, Some("blake2b" | "sha2" | "sha3")) {
+    if bits.is_some_and(|n| n != 0) && !matches!(algorithm, Some("blake2b" | "sha2" | "sha3")) {
         return Err(diag.error(
             "--length is only supported with --algorithm blake2b, sha2, or sha3",
             1,
@@ -185,7 +209,7 @@ pub(super) fn parse<'a>(
         Some("sm3") => return Err(diag.error("unsupported algorithm: ‘sm3’", 1)),
         Some(a @ ("sha2" | "sha3")) => {
             let n = match bits {
-                None if opts.check => 0,
+                _ if opts.check => 0,
                 None => {
                     return Err(diag.error(
                         format!(
@@ -195,8 +219,8 @@ pub(super) fn parse<'a>(
                     ))
                 }
                 Some(n @ (224 | 256 | 384 | 512)) => n,
-                Some(n) => {
-                    diag.error(format!("invalid length: ‘{n}’"), 1);
+                Some(_) => {
+                    diag.error(format!("invalid length: {length}"), 1);
                     return Err(diag.error(
                         format!(
                             "digest length for ‘{}’ must be 224, 256, 384, or 512",
@@ -215,7 +239,7 @@ pub(super) fn parse<'a>(
         Some("blake2b") => {
             let n = bits.unwrap_or(0);
             if n > 512 || !n.is_multiple_of(8) {
-                diag.error(format!("invalid length: ‘{n}’"), 1);
+                diag.error(format!("invalid length: {length}"), 1);
                 return Err(diag.error(
                     if n > 512 {
                         "maximum digest length for ‘BLAKE2b’ is 512 bits"

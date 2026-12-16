@@ -1,0 +1,7 @@
+(standard_in) 1: duplicate parameter names
+(standard_in) 2: syntax error
+(standard_in) 2: syntax error
+(standard_in) 4: syntax error
+(standard_in) 5: Break outside a for/while
+(standard_in) 6: Continue outside a for
+(standard_in) 8: Return outside of a function.

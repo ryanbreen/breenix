@@ -17,3 +17,6 @@ reverse	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12
 foreign	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12
 texttag	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12
 blank	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12
+byte-operand	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12
+byte-file	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12
+byte-input	Homebrew gmd5sum	md5sum (GNU coreutils) 9.12

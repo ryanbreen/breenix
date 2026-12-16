@@ -55,6 +55,30 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "byte-operand",
+      "argv": [
+        {
+          "hex": "ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-file",
+      "argv": [
+        "-c",
+        {
+          "hex": "66696c65ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [],
+      "source": "gnu"
     }
   ]
 }

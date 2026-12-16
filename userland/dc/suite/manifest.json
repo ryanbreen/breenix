@@ -72,6 +72,74 @@
       "id": "divide",
       "argv": [],
       "source": "gnu"
+    },
+    {
+      "id": "byte-operand",
+      "argv": [
+        "-e",
+        {
+          "hex": "5bff2de95d70"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-file",
+      "argv": [
+        "-f",
+        {
+          "hex": "66696c65ff2de9"
+        },
+        "-e",
+        "5p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "wrapped",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "small-width",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "DC_LINE_LENGTH": "10"
+      }
+    },
+    {
+      "id": "stack-edges",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "question",
+      "argv": [
+        "-e",
+        "?p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tail-depth",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "multiline",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "stray",
+      "argv": [],
+      "source": "gnu"
     }
   ],
   "provenance": "GNU via bcapture. Corpus uses Python Random(417), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."
