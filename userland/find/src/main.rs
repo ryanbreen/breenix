@@ -99,8 +99,17 @@ impl Entry<'_> {
             name: self.leaf,
         }
     }
+    // search has already fchdir-ed to the pinned parent. Breenix resolves
+    // virtual directories through the working directory, including /proc
+    // and /dev, even when they cannot serve as explicit openat dirfds.
+    fn relative(&self) -> bu_sys::Entry<'_> {
+        bu_sys::Entry {
+            parent: None,
+            name: self.leaf,
+        }
+    }
     fn checked(&self) -> io::Result<bu_sys::Stat> {
-        let status = self.at().status()?;
+        let status = self.relative().status()?;
         if (status.st_dev, status.st_ino) != self.identity {
             return Err(io::Error::other("file changed during traversal"));
         }
@@ -114,7 +123,7 @@ impl Entry<'_> {
                 .custom_flags(bu_sys::O_DIRECTORY as i32)
                 .open(self.leaf)?
         } else {
-            self.at().open_directory()?
+            self.relative().open_directory()?
         };
         bu_walk::verify_directory(&dir, (self.meta.dev(), self.meta.ino()))?;
         Ok(dir)

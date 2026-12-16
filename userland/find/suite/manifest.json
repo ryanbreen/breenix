@@ -4,6 +4,16 @@
   "binary": "find",
   "cases": [
     {
+      "id": "proc-status",
+      "argv": [
+        "/proc",
+        "-maxdepth", "2",
+        "-name", "proc", "-o", "-name", "1", "-o",
+        "-prune", "-name", "status", "-print"
+      ],
+      "source": "manual"
+    },
+    {
       "id": "depth",
       "argv": [
         "root",
