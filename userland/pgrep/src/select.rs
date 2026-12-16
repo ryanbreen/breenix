@@ -132,17 +132,16 @@ impl std::fmt::Display for Unlocked {
 impl std::error::Error for Unlocked {}
 
 fn locked(file: &fs::File) -> io::Result<bool> {
-    use std::os::fd::AsFd;
     // The raw Breenix record-lock ABI isn't available on the Mac host.
     #[cfg(not(target_os = "macos"))]
-    if bu_sys::process::record_locked(file.as_fd())? {
+    if bu_sys::process::record_locked(std::os::fd::AsFd::as_fd(file))? {
         return Ok(true);
     }
-    // A fresh open description cannot already own a flock. Close it
-    // immediately on a successful probe, never disturb an inherited lock.
-    match bu_sys::lock_exclusive(file.as_fd()) {
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(true),
-        Err(e) => Err(e),
+    // Shared probes coexist, so concurrent readers cannot validate a stale PID.
+    // The fresh description drops its lock on return from pidfile.
+    match file.try_lock_shared() {
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(e),
         Ok(()) => Ok(false),
     }
 }

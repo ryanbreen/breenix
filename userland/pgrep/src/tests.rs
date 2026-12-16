@@ -65,6 +65,9 @@ fn locked_pidfile_is_required() {
     };
     assert_eq!(run().unwrap_err().to_string(), "pidfile not locked");
     let holder = fs::File::open(&file).unwrap();
+    holder.try_lock_shared().unwrap();
+    assert_eq!(run().unwrap_err().to_string(), "pidfile not locked");
+    holder.unlock().unwrap();
     holder.try_lock().unwrap();
     assert!(run().unwrap());
     fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();

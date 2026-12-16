@@ -164,7 +164,7 @@ pub fn sigqueue(pid: i32, signal: i32, value: i32) -> Result<()> {
     Ok(())
 }
 
-/// Probe a regular file for a conflicting POSIX record lock (fcntl_locking(2)).
+/// Probe for a POSIX write lock using a read request (fcntl_locking(2)).
 pub fn record_locked(fd: BorrowedFd<'_>) -> Result<bool> {
     // Breenix handlers::Flock, fcntl_cmd::F_GETLK, fs::locks and SEEK_SET.
     #[repr(C)]
@@ -176,10 +176,10 @@ pub fn record_locked(fd: BorrowedFd<'_>) -> Result<bool> {
         pid: i32,
     }
     const GETLK: u64 = 5;
-    const WRLCK: i16 = 1;
+    const RDLCK: i16 = 0;
     const UNLCK: i16 = 2;
     let mut lock = Lock {
-        kind: WRLCK,
+        kind: RDLCK,
         whence: 0,
         start: 0,
         len: 0,
