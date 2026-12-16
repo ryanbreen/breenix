@@ -133,12 +133,14 @@ impl Predicate {
                     return Some(minutes.parse::<f64>().ok()? * 60. + seconds.parse::<f64>().ok()?);
                 }
             }
-            name if window::memory(name) => {
+            name if window::memory(name) || window::counter(name) => {
+                let units: &[u8] = if window::memory(name) {
+                    b"mgtpe"
+                } else {
+                    b"kmgtpe"
+                };
                 let (&last, digits) = value.split_last()?;
-                if let Some(i) = b"mgtpe"
-                    .iter()
-                    .position(|b| *b == last.to_ascii_lowercase())
-                {
+                if let Some(i) = units.iter().position(|b| *b == last.to_ascii_lowercase()) {
                     return Some(number::<f64>(digits)? * 1024f64.powi(i as i32 + 1));
                 }
             }

@@ -381,6 +381,8 @@ fn ordered_filters_compare_displayed_numbers() {
         ("%CPU>3.0", "100.0", true),
         ("!NI<-2", "-10", false),
         ("RES>9000", "12.0m", true),
+        ("ioW>9000000", "507.8m", true),
+        ("nMin<3000", "21k", false),
         ("TIME+>9:00.00", "10:00.00", true),
         ("PID=1", "10", true),
     ] {
@@ -705,4 +707,23 @@ fn filters_apply_only_while_the_column_is_in_view() {
     keys(&mut o, b"\x1b[D");
     assert_eq!(f.lines(&o, 120).len(), 7);
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn large_io_and_fault_counters_keep_their_magnitude() {
+    let o = options(&[]);
+    for (name, n, expected) in [
+        ("ioW", 532_480_000, "507.8m"),
+        ("ioR", 5_324_800, "5.1m"),
+        ("ioWop", 130_000, "127k"),
+        ("ioRop", 999, "999"),
+        ("nMin", 21_232, "21k"),
+        ("nMaj", u64::MAX as i128, "16e"),
+    ] {
+        assert_eq!(
+            fields::Value::Number(n).format(name, 6, &o, 0, 1),
+            expected.as_bytes(),
+            "{name}"
+        );
+    }
 }

@@ -355,7 +355,13 @@ impl Value {
                     interval(n, o.task_time.max(min), width)
                 }
                 "%MEM" => format!("{:.1}", super::frame::percent(n as u64, total)),
-                name if window::memory(name) => super::frame::memory_field(
+                // top(1) §5e. Use six cells for bytes and four for counts
+                // to match the procps 4.0.4 examples on #3895.
+                "ioR" | "ioW" => super::frame::scaled(n as u64, width, 0, "kmgtpe", 1),
+                name if window::counter(name) => {
+                    super::frame::scaled(n as u64, width.min(4), 0, "kmgtpe", 0)
+                }
+                name if window::memory(name) => super::frame::scaled(
                     if name == "VIRT" {
                         (n / 1024) as u64
                     } else {
@@ -363,6 +369,8 @@ impl Value {
                     },
                     width,
                     o.task_scale,
+                    "mgtpe",
+                    1,
                 ),
                 _ => n.to_string(),
             },

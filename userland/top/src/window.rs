@@ -40,6 +40,12 @@ pub(super) fn text(name: &str) -> bool {
             | "Flags"
     )
 }
+pub(super) fn counter(name: &str) -> bool {
+    matches!(
+        name,
+        "ioR" | "ioW" | "ioRop" | "ioWop" | "nMin" | "nMaj" | "vMn" | "vMj"
+    )
+}
 pub(super) fn memory(name: &str) -> bool {
     matches!(
         name,

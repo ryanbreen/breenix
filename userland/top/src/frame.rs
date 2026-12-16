@@ -285,15 +285,15 @@ pub fn clip(raw: &[u8], limit: usize) -> Vec<u8> {
     cells(raw, limit).0
 }
 
-pub(super) fn memory_field(kib: u64, width: usize, scale: usize) -> String {
-    let mut text = kib.to_string();
-    let mut value = kib as f64;
-    for (level, suffix) in ['m', 'g', 't', 'p', 'e'].into_iter().enumerate() {
+pub(super) fn scaled(n: u64, width: usize, scale: usize, units: &str, precision: usize) -> String {
+    let mut text = n.to_string();
+    let mut value = n as f64;
+    for (level, suffix) in units.chars().enumerate() {
         if level >= scale && text.len() <= width {
             break;
         }
         value /= 1024.;
-        text = format!("{value:.1}{suffix}");
+        text = format!("{value:.precision$}{suffix}");
     }
     text
 }
