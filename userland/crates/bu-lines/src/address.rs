@@ -20,14 +20,43 @@ pub(crate) fn number(s: &mut &[u8]) -> Result<Option<usize>> {
     }
     Ok(found.then_some(n))
 }
-pub(crate) fn field(s: &mut &[u8], delim: u8) -> Result<(Vec<u8>, bool)> {
+// Consume a complete bracket expression after its opening '['.
+// A leading ']' is literal and a POSIX class has its own closing ']'.
+fn bracket(s: &mut &[u8]) -> Result<()> {
+    for prefix in [b'^', b']'] {
+        if s.first() == Some(&prefix) {
+            take(s)?;
+        }
+    }
+    loop {
+        match take(s)? {
+            b']' => return Ok(()),
+            b'[' if matches!(s.first(), Some(b':' | b'.' | b'=')) => {
+                let kind = take(s)?;
+                let end = s
+                    .windows(2)
+                    .position(|w| w == [kind, b']'])
+                    .ok_or("Invalid bracket expression")?;
+                *s = &s[end + 2..];
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn field(s: &mut &[u8], delim: u8, pattern: bool) -> Result<(Vec<u8>, bool)> {
     let mut part = Vec::new();
     while !s.is_empty() {
         let b = take(s)?;
         if b == delim {
             return Ok((part, true));
         }
-        if b == b'\\' && !s.is_empty() {
+        if pattern && b == b'[' {
+            let start = *s;
+            bracket(s)?;
+            part.push(b);
+            part.extend_from_slice(&start[..start.len() - s.len()]);
+        } else if b == b'\\' && !s.is_empty() {
             let c = take(s)?;
             if c != delim {
                 part.push(b)
@@ -84,7 +113,7 @@ impl Editor {
             }
             Some(b'/' | b'?') => {
                 let delim = take(s)?;
-                let (pat, _) = field(s, delim)?;
+                let (pat, _) = field(s, delim, true)?;
                 let re = self.regex(&pat, false)?;
                 let mut i = self.buffer.dot;
                 let mut found = None;

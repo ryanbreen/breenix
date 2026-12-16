@@ -89,11 +89,11 @@ impl Editor {
             self.last_sub.clone().ok_or("No previous substitution")?
         } else {
             let delim = take(&mut s)?;
-            let (pattern, closed) = field(&mut s, delim)?;
+            let (pattern, closed) = field(&mut s, delim, true)?;
             if !closed {
                 return Err("Missing pattern delimiter");
             }
-            let (mut replacement, closed) = field(&mut s, delim)?;
+            let (mut replacement, closed) = field(&mut s, delim, false)?;
             if replacement == b"%" && !self.options.traditional {
                 replacement = self
                     .last_sub

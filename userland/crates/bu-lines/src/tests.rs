@@ -162,3 +162,21 @@ fn addressed_join_preserves_ed_lines_and_history() {
     e.command(b"j", &mut io::empty(), &mut io::sink()).unwrap();
     assert_eq!(e.buffer.bytes(), b"ab\nc\n");
 }
+
+#[test]
+fn bracket_delimiters_are_data_only_in_patterns() {
+    let mut e = Editor::new(Options::default());
+    e.buffer.load(b"a/b\nc/d\n", false);
+    let mut out = Vec::new();
+    e.run(
+        &mut &b"/[/]/p\n1s/[][:digit:]/]/[/p\ng/[/]/d\nQ\n"[..],
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out, b"a/b\na[b\n");
+    assert_eq!(e.buffer.bytes(), b"a[b\n");
+    e.options.ex = true;
+    e.command(b"%s/[/|[]/X/|p", &mut io::empty(), &mut out)
+        .unwrap();
+    assert_eq!(e.buffer.bytes(), b"aXb\n");
+}

@@ -71,7 +71,7 @@ fn separator(cmd: u8, args: &[u8]) -> Result<Option<usize>> {
     let mut rest = args;
     if cmd == b's' && !rest.is_empty() {
         let delim = take(&mut rest)?;
-        if !field(&mut rest, delim)?.1 || !field(&mut rest, delim)?.1 {
+        if !field(&mut rest, delim, true)?.1 || !field(&mut rest, delim, false)?.1 {
             return Ok(None);
         }
     }
@@ -142,7 +142,7 @@ impl Editor {
         let (lo, hi) = range;
         self.buffer.check(lo, hi)?;
         let delim = take(&mut s)?;
-        let (pattern, _) = field(&mut s, delim)?;
+        let (pattern, _) = field(&mut s, delim, true)?;
         let re = self.regex(&pattern, false)?;
         let positive = matches!(kind, b'g' | b'G');
         let mut ids = Vec::new();
