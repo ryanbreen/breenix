@@ -44,7 +44,7 @@ impl Target<'_> {
                     }
                 };
                 // killall(1), --exact: comm is limited to 15 bytes.
-                if name.len() <= 15 || row.comm.len() != 15 {
+                if name.len() < 15 || row.comm.len() != 15 {
                     return Ok(equal(name, &row.comm));
                 }
                 if !equal(&name[..15], &row.comm) {
@@ -150,4 +150,17 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         wait_for(proc, sent, false)?
     }
     Ok(success)
+}
+
+#[test]
+fn truncated_prefix_is_not_the_program() {
+    let (proc, row) = fixture("prefix", "systemd-resolve");
+    let target = Target::Name(&row.comm);
+    for exact in [false, true] {
+        fs::write(proc.process(42).join("cmdline"), b"/bin/systemd-resolved\0").unwrap();
+        assert!(!target.accepts(&proc, &row, false, exact).unwrap());
+        fs::write(proc.process(42).join("cmdline"), b"/bin/systemd-resolve\0").unwrap();
+        assert!(target.accepts(&proc, &row, false, exact).unwrap());
+    }
+    fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
 }
