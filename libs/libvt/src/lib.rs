@@ -410,7 +410,7 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// Keep undecodable bytes available for captures, but never draw them as Latin-1.
+    /// Display U+FFFD for undecodable bytes and retain the originals for captures.
     pub fn display_char(&self) -> char {
         if self.raw_byte.is_some() { char::REPLACEMENT_CHARACTER } else { self.ch }
     }
