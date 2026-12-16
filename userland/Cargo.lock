@@ -217,6 +217,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-sched"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+]
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
@@ -281,6 +288,15 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-walk",
+]
+
+[[package]]
+name = "chrt"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sched",
+ "bu-sys",
 ]
 
 [[package]]
@@ -666,6 +682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hwclock"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "id"
 version = "0.1.0"
 dependencies = [
@@ -685,6 +710,24 @@ name = "install"
 version = "0.1.0"
 dependencies = [
  "cp",
+]
+
+[[package]]
+name = "ipcrm"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "ipcs"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -759,6 +802,14 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "bu-walk",
+]
+
+[[package]]
+name = "lscpu"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -931,6 +982,13 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "renice"
+version = "0.1.0"
+dependencies = [
  "bu-sys",
 ]
 
@@ -1140,6 +1198,15 @@ dependencies = [
  "bu-fmt",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "taskset"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sched",
  "bu-sys",
 ]
 

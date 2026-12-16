@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "program": "ipcs",
+  "binary": "ipcs",
+  "cases": [
+    {
+      "id": "all",
+      "argv": [
+        "-a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "memory",
+      "argv": [
+        "-m"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "others",
+      "argv": [
+        "-qs"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "time",
+      "argv": [
+        "--time"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "human",
+      "argv": [
+        "--human"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "creator",
+      "argv": [
+        "--creator"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pid",
+      "argv": [
+        "--pid"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "summary",
+      "argv": [
+        "--summary"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

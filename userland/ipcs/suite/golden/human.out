@@ -1,0 +1,10 @@
+
+------ Message Queues --------
+key        msqid      owner      perms      size         messages    
+
+------ Shared Memory Segments --------
+key        shmid      owner      perms      size       nattch     status      
+
+------ Semaphore Arrays --------
+key        semid      owner      perms      nsems     
+

@@ -1,0 +1,7 @@
+
+------ Message Queues --------
+key        msqid      owner      perms      used-bytes   messages    
+
+------ Semaphore Arrays --------
+key        semid      owner      perms      nsems     
+

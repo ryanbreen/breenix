@@ -1,6 +1,13 @@
 //! Breenix system and process state used by the basic commands.
 use std::io;
 
+/// Intel SDM volume 2A, CPUID. The caller selects a supported leaf and subleaf.
+#[cfg(target_arch = "x86_64")]
+pub fn cpuid(leaf: u32, index: u32) -> std::arch::x86_64::CpuidResult {
+    // SAFETY: CPUID is available at user privilege on Breenix x86-64.
+    unsafe { std::arch::x86_64::__cpuid_count(leaf, index) }
+}
+
 extern "C" {
     fn getgid() -> u32;
     fn uname(fields: *mut [[u8; 65]; 6]) -> i32;

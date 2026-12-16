@@ -1,0 +1,13 @@
+[package]
+name = "chrt"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-sched = { path = "../crates/bu-sched" }
+
+[lints]
+workspace = true
