@@ -111,12 +111,18 @@ pub struct Mapping {
     pub details: Fields,
 }
 /// proc_pid_maps(5), proc_pid_smaps(5). Only the first five fields are words.
-fn mappings(data: &[u8]) -> Result<Vec<Mapping>> {
+fn mappings(data: &[u8], mut columns: Option<&mut Vec<Vec<u8>>>) -> Result<Vec<Mapping>> {
     let mut out: Vec<Mapping> = Vec::new();
     for mut line in lines(data) {
         let first = word(&mut line)?;
         if first.ends_with(b":") {
             let row = out.last_mut().ok_or_else(invalid)?;
+            if let Some(keys) = columns.as_deref_mut() {
+                let key = &first[..first.len() - 1];
+                if !keys.iter().any(|k| k == key) {
+                    keys.push(key.to_vec());
+                }
+            }
             row.details.insert(
                 first[..first.len() - 1].to_vec(),
                 line.trim_ascii().to_vec(),
@@ -227,10 +233,14 @@ impl Proc {
             .collect())
     }
     pub fn maps(&self, pid: u32) -> Result<Vec<Mapping>> {
-        mappings(&fs::read(self.process(pid).join("maps"))?)
+        mappings(&fs::read(self.process(pid).join("maps"))?, None)
     }
     pub fn smaps(&self, pid: u32) -> Result<Vec<Mapping>> {
-        mappings(&fs::read(self.process(pid).join("smaps"))?)
+        mappings(&fs::read(self.process(pid).join("smaps"))?, None)
+    }
+    /// Preserve first-seen field order for tabular smaps output.
+    pub fn smaps_columns(&self, pid: u32, columns: &mut Vec<Vec<u8>>) -> Result<Vec<Mapping>> {
+        mappings(&fs::read(self.process(pid).join("smaps"))?, Some(columns))
     }
     pub fn fd(&self, pid: u32) -> Result<BTreeMap<u32, PathBuf>> {
         let dir = self.process(pid).join("fd");
@@ -245,6 +255,18 @@ impl Proc {
             }
         }
         Ok(links)
+    }
+    pub fn user_id(&self, name: &[u8]) -> Result<Option<u32>> {
+        if name.iter().all(u8::is_ascii_digit) {
+            return number(name).map(Some);
+        }
+        for line in lines(&fs::read(self.0.join("etc/passwd"))?) {
+            let mut fields = line.split(|&b| b == b':');
+            if fields.next() == Some(name) {
+                return fields.nth(1).map(number).transpose();
+            }
+        }
+        Ok(None)
     }
     pub fn user(&self, uid: u32) -> Result<Vec<u8>> {
         self.account("etc/passwd", uid)

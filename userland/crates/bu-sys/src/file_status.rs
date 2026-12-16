@@ -52,7 +52,11 @@ fn mount_field(mut value: &[u8]) -> OsString {
 }
 
 pub fn mounts() -> io::Result<Vec<Mount>> {
-    fs::read("/proc/mounts")?
+    mounts_at(Path::new("/proc/mounts"))
+}
+
+pub fn mounts_at(path: &Path) -> io::Result<Vec<Mount>> {
+    fs::read(path)?
         .split(|&b| b == b'\n')
         .filter(|s| !s.is_empty())
         .map(|line| {

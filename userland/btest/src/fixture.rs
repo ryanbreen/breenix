@@ -36,6 +36,7 @@ pub fn worker() -> io::Result<()> {
 struct Worker {
     child: Child,
     name: String,
+    executable: std::path::PathBuf,
 }
 impl Worker {
     fn start(scratch: &Path, role: char) -> io::Result<Self> {
@@ -50,12 +51,16 @@ impl Worker {
                 .open(&path)?;
             io::copy(&mut fs::File::open(std::env::current_exe()?)?, &mut dest)?;
         }
-        let child = Command::new(path)
+        let child = Command::new(&path)
             .arg("__fixture")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut worker = Self { child, name };
+        let mut worker = Self {
+            child,
+            name,
+            executable: path,
+        };
         let mut ready = [0];
         worker.child.stdout.take().unwrap().read_exact(&mut ready)?;
         let stat = bu_proc::Proc::new("/").stat(worker.child.id())?;
@@ -133,6 +138,19 @@ impl Tree {
                 result.splice(pos..pos + key.len(), value.bytes());
                 pos += value.len();
             }
+        }
+        // The fixture argv[0] comes from the launch, independently of procfs.
+        let key = b"{fixture_exe}";
+        if let Some(i) = result.windows(key.len()).position(|w| w == key) {
+            result.splice(
+                i..i + key.len(),
+                self.first
+                    .executable
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .iter()
+                    .copied(),
+            );
         }
         result
     }
