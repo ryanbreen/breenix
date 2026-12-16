@@ -56,7 +56,7 @@ pub(super) fn stat() -> Result<String, i32> {
         idle += ms;
     }
     accounting::cpu_line(&mut out, "cpu", sum, idle).map_err(oom)?;
-    out.append(rows.as_str())?;
+    out.write_str(rows.as_str()).map_err(oom)?;
     #[cfg(target_arch = "aarch64")]
     crate::arch_impl::aarch64::exception::IRQ_SOURCES
         .write_intr_line(&mut out, n, IRQ_TOTAL.aggregate())

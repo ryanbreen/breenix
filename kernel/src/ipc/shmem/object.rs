@@ -444,7 +444,7 @@ impl ShmObject {
 }
 
 fn prepare_page(index: u64) -> Result<(Box<PageNode>, Box<PageNode>), u64> {
-    let mut frames = memory_common::allocate_zeroed_frames_at_caller(1).ok_or(ENOMEM as u64)?;
+    let mut frames = memory_common::allocate_zeroed_frames(1).ok_or(ENOMEM as u64)?;
     let frame = frames.pop().ok_or(ENOMEM as u64)?;
     crate::memory::frame_metadata::frame_register(frame);
     // The node owns the registered frame, including allocation failure.
