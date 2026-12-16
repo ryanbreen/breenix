@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "A  b \r\nfoo\n#old\nend\n\nsame\n"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "text": "a b\nfoo\n#new\nend\nsame\n"
+    }
+  ]
+}
