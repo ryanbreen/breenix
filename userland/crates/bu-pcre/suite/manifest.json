@@ -107,6 +107,78 @@
         "\\d+"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "word-2048",
+      "argv": [
+        "-Po",
+        "\\w+:"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "foo-2048",
+      "argv": [
+        "-Po",
+        ".*foo"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "retry-2048",
+      "argv": [
+        "-Po",
+        "error.*timeout.*retry"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "js-2048",
+      "argv": [
+        "-Po",
+        "\\S+\\.js$"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "base64-2048",
+      "argv": [
+        "-Po",
+        "[A-Za-z0-9+/]+=x"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "word-65536",
+      "argv": [
+        "-Po",
+        "\\w+:"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "foo-65536",
+      "argv": [
+        "-Po",
+        ".*foo"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "retry-65536",
+      "argv": [
+        "-Po",
+        "error.*timeout.*retry"
+      ],
+      "source": "gnu",
+      "timeout_ms": 2000
     }
   ]
 }

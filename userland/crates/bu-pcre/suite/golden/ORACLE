@@ -11,3 +11,11 @@ quote	Homebrew ggrep	ggrep (GNU grep) 3.12
 lines	Homebrew ggrep	ggrep (GNU grep) 3.12
 unicode	Homebrew ggrep	ggrep (GNU grep) 3.12
 digits	Homebrew ggrep	ggrep (GNU grep) 3.12
+word-2048	Homebrew ggrep	ggrep (GNU grep) 3.12
+foo-2048	Homebrew ggrep	ggrep (GNU grep) 3.12
+retry-2048	Homebrew ggrep	ggrep (GNU grep) 3.12
+js-2048	Homebrew ggrep	ggrep (GNU grep) 3.12
+base64-2048	Homebrew ggrep	ggrep (GNU grep) 3.12
+word-65536	Homebrew ggrep	ggrep (GNU grep) 3.12
+foo-65536	Homebrew ggrep	ggrep (GNU grep) 3.12
+retry-65536	Homebrew ggrep	ggrep (GNU grep) 3.12

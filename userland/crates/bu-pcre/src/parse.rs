@@ -28,7 +28,7 @@ pub fn compile(pattern: &str) -> Result<Regex> {
         widths: vec![None],
         highest_ref: 0,
     };
-    let branches = p.branches()?;
+    let mut branches = p.branches()?;
     if !p.rest.is_empty() {
         return Err(Syntax("unmatched closing parenthesis"));
     }
@@ -36,8 +36,46 @@ pub fn compile(pattern: &str) -> Result<Regex> {
     if p.highest_ref > groups {
         return Err(Syntax("unknown capture"));
     }
-    Ok(Regex { branches, groups })
+    if p.highest_ref == 0 {
+        assign_memo_ids(&mut branches, 0);
+    }
+    // A mandatory literal from one alternative need not occur in
+    // another. Leave the leading character to the start filter.
+    let required = match branches.as_slice() {
+        [seq] => seq.iter().skip(1).rev().find_map(|piece| {
+            let Atom::Char(set) = &piece.atom else {
+                return None;
+            };
+            match set.parts.as_slice() {
+                [Part::Literal(c)] if piece.min > 0 && !set.inverted => Some((*c, set.fold)),
+                _ => None,
+            }
+        }),
+        _ => None,
+    };
+    Ok(Regex {
+        branches,
+        groups,
+        required,
+    })
 }
+
+// A group executed once preserves the fixed continuation of its loops.
+// Inside a repeated group the enclosing count can change at the same offset.
+fn assign_memo_ids(branches: &mut Branches, mut next: usize) -> usize {
+    for piece in branches.iter_mut().flatten() {
+        if piece.max == usize::MAX {
+            piece.memo = Some(next);
+            next += 1;
+        } else if piece.min == 1 && piece.max == 1 {
+            if let Atom::Group(inner, _) = &mut piece.atom {
+                next = assign_memo_ids(inner, next);
+            }
+        }
+    }
+    next
+}
+
 impl Piece {
     fn once(atom: Atom) -> Self {
         Self {
@@ -45,6 +83,7 @@ impl Piece {
             min: 1,
             max: 1,
             lazy: false,
+            memo: None,
         }
     }
 }
