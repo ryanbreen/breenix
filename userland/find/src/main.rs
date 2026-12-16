@@ -426,7 +426,7 @@ struct Visit {
 }
 enum Step {
     Enter(Visit),
-    Leave(Visit, (u64, u64), (u64, u64)),
+    Leave(Visit, Metadata, (u64, u64)),
 }
 
 fn start(root: &Path) -> io::Result<Visit> {
@@ -492,35 +492,40 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
         while let Some(step) = stack.pop() {
             let (v, previous) = match step {
                 Step::Enter(v) => (v, None),
-                Step::Leave(v, id, identity) => {
-                    ancestors.remove(&id);
+                Step::Leave(v, meta, identity) => {
+                    ancestors.remove(&(meta.dev(), meta.ino()));
                     if !plan.depth {
                         continue;
                     }
-                    (v, Some((id, identity)))
+                    (v, Some((meta, identity)))
                 }
             };
             // find is single-threaded. Resolve std metadata, link and access
             // calls in the pinned parent. Ordinary -exec uses origin.
             let result = (|| -> io::Result<()> {
                 bu_sys::change_directory(v.parent.as_fd())?;
-                let physical = fs::symlink_metadata(&v.leaf)?;
-                let identity = (physical.dev(), physical.ino());
                 let trailing = v.depth == 0 && root.as_os_str().as_bytes().ends_with(b"/");
                 let follow = plan.follow(v.depth) || trailing;
-                let meta = if follow && physical.is_symlink() {
-                    metadata(&v.leaf, true, !trailing)?
+                let entering = previous.is_none();
+                // Postorder visits still describe the original directory.
+                // Only an action using its name needs to revalidate that name.
+                let (meta, identity) = if let Some(saved) = previous {
+                    saved
                 } else {
-                    physical
+                    let physical = fs::symlink_metadata(&v.leaf)?;
+                    let identity = (physical.dev(), physical.ino());
+                    let meta = if follow && physical.is_symlink() {
+                        metadata(&v.leaf, true, !trailing)?
+                    } else {
+                        physical
+                    };
+                    if trailing && !meta.is_dir() {
+                        return Err(io::ErrorKind::NotADirectory.into());
+                    }
+                    (meta, identity)
                 };
-                if trailing && !meta.is_dir() {
-                    return Err(io::ErrorKind::NotADirectory.into());
-                }
                 let id = (meta.dev(), meta.ino());
-                if previous.is_some_and(|old| old != (id, identity)) {
-                    return Err(io::Error::other("directory changed during traversal"));
-                }
-                let descend = previous.is_none()
+                let descend = entering
                     && meta.is_dir()
                     && v.depth < plan.max
                     && (!plan.walk.one_file_system
@@ -553,7 +558,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         let children = entry
                             .directory()
                             .and_then(|dir| Ok((bu_sys::directory_names(&dir)?, Rc::new(dir))));
-                        stack.push(Step::Leave(v.clone(), id, identity));
+                        stack.push(Step::Leave(v.clone(), entry.meta, identity));
                         let (mut names, parent) = children?;
                         names.sort_unstable();
                         stack.extend(names.into_iter().rev().map(|name| {
