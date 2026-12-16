@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "stty",
+  "binary": "stty",
+  "cases": [
+    {"id":"all","argv":["-a"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"save","argv":["--save"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"default","argv":[],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"device","argv":["-F","/dev/tty","size","speed"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"raw","argv":["raw","-echo","min","2","time","4"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"sane","argv":["raw","-echo","sane","cols","100","rows","30","size"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"controls","argv":["-drain","intr","^X","kill","undef","erase","0177","eol","0xff","-icanon","9600","-onlcr","tab3"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"restore","argv":["raw","-echo","500:5:bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"badopt","source":"gnu","argv":["nonsense"]},
+    {"id":"nof","source":"gnu","argv":["-F"],"steps":[{"exit":true}]},
+    {"id":"invalidrate","source":"gnu","argv":["ospeed","12345"],"steps":[{"exit":true}]},
+    {"id":"cc","source":"gnu","argv":["intr",{"hex":"fa"}],"steps":[{"exit":true}]},
+    {"id":"invalid","argv":["bogus"],"source":"gnu","steps":[{"exit":true}]}
+  ]
+}

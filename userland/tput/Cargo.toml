@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-screen = { path = "../crates/bu-screen" }
 clear = { path = "../clear" }
 reset = { path = "../reset" }
 bu-io = { path = "../crates/bu-io" }

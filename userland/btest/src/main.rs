@@ -4,6 +4,7 @@ mod fixture;
 mod install;
 mod kmsg;
 mod selection;
+mod terminal;
 
 use bu_case::{identifier, json::Json, Suite};
 use std::collections::{BTreeMap, BTreeSet};

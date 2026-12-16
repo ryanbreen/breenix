@@ -50,7 +50,7 @@ impl Selection {
         for y in a.1..=b.1 {
             let start = if y == a.1 { a.0 } else { 0 };
             let end = if y == b.1 { b.0 + 1 } else { cols };
-            let line: String = (start..end).map(|x| vt.view_cell(x, y).ch).collect();
+            let line: String = (start..end).filter_map(|x| vt.view_text_char(x, y)).collect();
             lines.push(line.trim_end_matches(' ').to_owned());
         }
         Some(lines.join("\n"))

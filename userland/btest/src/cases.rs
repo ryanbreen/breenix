@@ -202,7 +202,18 @@ fn run_case(
         None
     };
     let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
-    let result = execute(&mut command, deadline, case.stdout, terminal, &mut log);
+    let result = if let Some(script) = &case.script {
+        let bytes = input
+            .try_exists()
+            .map_err(|e| e.to_string())?
+            .then(|| fs::read(input))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        crate::terminal::run(&mut command, script, deadline, bytes.as_deref())
+            .map_err(|e| e.to_string())
+    } else {
+        execute(&mut command, deadline, case.stdout, terminal, &mut log)
+    };
     let check = log.finish();
     log.restore().map_err(|e| format!("restore console: {e}"))?;
     let (status, out, err) = result?;

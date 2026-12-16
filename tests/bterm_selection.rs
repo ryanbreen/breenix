@@ -9,6 +9,18 @@ fn fixture() -> (libvt::TermEmu, Geometry) {
 }
 
 #[test]
+fn copy_wide_text_and_malformed_bytes() {
+    let mut vt = libvt::TermEmu::new_wide(20, 3);
+    vt.feed("日本語.txt\r\nok 🎉 done\r\n".as_bytes());
+    vt.feed(b"caf\xe9 \x9b31m");
+    let g = Geometry { x: 0, y: 0, w: 1, h: 1 };
+    let mut s = Selection::default();
+    s.press(0, 0, g, vt.size());
+    s.release(19, 2, g, vt.size());
+    assert_eq!(s.text(&vt).as_deref(), Some("日本語.txt\nok 🎉 done\ncaf� �31m"));
+}
+
+#[test]
 fn drag_selects_rows_in_either_direction() {
     let (vt, g) = fixture();
     let mut s = Selection::default();

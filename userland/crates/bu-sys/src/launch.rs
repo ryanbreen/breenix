@@ -125,3 +125,24 @@ pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<
         Err(e) => Err(e),
     }
 }
+
+/// After prepare_case_child's setsid, stdout is the new PTY slave even
+/// when stdin is a pipe. TIOCSCTTY does not request a takeover.
+pub fn controlling_stdout(cmd: &mut Command) {
+    // SAFETY: only an ioctl and scalar errno conversion after fork.
+    unsafe {
+        cmd.pre_exec(|| super::termios::set_controlling_terminal(Fd::STDOUT).map_err(os_error));
+    }
+}
+
+pub fn on_exit(cleanup: extern "C" fn()) -> io::Result<()> {
+    extern "C" {
+        fn atexit(f: extern "C" fn()) -> i32;
+    }
+    // SAFETY: the callback has the atexit(3) ABI and static lifetime.
+    if unsafe { atexit(cleanup) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::other("atexit"))
+    }
+}

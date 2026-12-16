@@ -1,6 +1,7 @@
 //! One UTF-8 locale. Collation has no normalization or language tailoring.
+#![no_std]
 mod width;
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 use width::WIDTHS;
 
 pub fn collate(left: &str, right: &str) -> Ordering {

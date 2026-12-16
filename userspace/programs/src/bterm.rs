@@ -69,7 +69,7 @@ const WIN_HEIGHT: u32 = 550;
 
 struct TermEmu { vt: libvt::TermEmu, selection: selection::Selection, dirty: bool, paint: paint::Paint }
 impl TermEmu {
-    fn new(cols: usize, rows: usize) -> Self { Self { vt: libvt::TermEmu::new(cols, rows), selection: selection::Selection::default(), dirty: true, paint: paint::Paint::default() } }
+    fn new(cols: usize, rows: usize) -> Self { Self { vt: libvt::TermEmu::new_wide(cols, rows), selection: selection::Selection::default(), dirty: true, paint: paint::Paint::default() } }
     fn invalidate(&mut self) { self.paint.invalidate(); self.dirty = true; }
     fn resize(&mut self, cols: usize, rows: usize) { self.vt.resize(cols, rows); self.selection.clear(); self.invalidate(); }
     fn feed(&mut self, bytes: &[u8], master_fd: Fd) {
@@ -129,12 +129,12 @@ impl TermEmu {
         });
         let glyphs: Vec<(usize, usize, Color)> = (0..rows)
             .flat_map(|row| (0..cols).map(move |col| (col, row)))
-            .filter(|&(col, row)| changed[row * cols + col] && self.vt.view_cell(col, row).ch != ' ')
+            .filter(|&(col, row)| changed[row * cols + col] && self.vt.view_cell(col, row).display_char() != ' ')
             .map(|(col, row)| (col, row, fg_of(self.vt.view_cell(col, row), self.selection.contains(col, row))))
             .collect();
         if let Some(font) = ttf {
             let cells: Vec<_> = glyphs.iter().map(|&(col, row, fg)| ttf_font::CellGlyph {
-                ch: self.vt.view_cell(col, row).ch,
+                ch: self.vt.view_cell(col, row).display_char(),
                 x: (x_off + col * cell_w) as i32,
                 y: (y_off + row * cell_h) as i32,
                 fg,
@@ -149,11 +149,12 @@ impl TermEmu {
             let mut i = 0;
             while i < glyphs.len() {
                 let (col, row, fg) = glyphs[i];
-                let mut text = vec![if self.vt.view_cell(col, row).ch.is_ascii() { self.vt.view_cell(col, row).ch as u8 } else { b'?' }];
+                let first = self.vt.view_cell(col, row).display_char();
+                let mut text = vec![if first.is_ascii() { first as u8 } else { b'?' }];
                 let mut j = i + 1;
                 while j < glyphs.len() && glyphs[j].1 == row && glyphs[j].2 == fg
                     && glyphs[j].0 == col + text.len() && cell_w == bitmap_font::metrics_at(bitmap_height).char_width {
-                    let ch = self.vt.view_cell(glyphs[j].0, row).ch;
+                    let ch = self.vt.view_cell(glyphs[j].0, row).display_char();
                     text.push(if ch.is_ascii() { ch as u8 } else { b'?' });
                     j += 1;
                 }
@@ -342,6 +343,7 @@ fn make_static_label(s: &str) -> &'static [u8] {
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 fn main() {
+    std::env::set_var("TERM", "bterm");
     print!("[bterm] starting\n");
     // Create window (loads system font automatically from /etc/fonts.conf)
     let scale = libbreenix::gpu::current_mode().expect("Terminal display mode").scale.max(1);

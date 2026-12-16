@@ -109,8 +109,12 @@ name = "btest"
 version = "0.1.0"
 dependencies = [
  "bu-case",
+ "bu-locale",
  "bu-proc",
+ "bu-screen",
  "bu-sys",
+ "libbreenix",
+ "libvt",
 ]
 
 [[package]]
@@ -252,6 +256,7 @@ name = "bu-screen"
 version = "0.1.0"
 dependencies = [
  "bu-locale",
+ "bu-sys",
  "libbreenix",
 ]
 
@@ -855,6 +860,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "libvt"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
+
+[[package]]
 name = "link"
 version = "0.1.0"
 dependencies = [
@@ -1189,6 +1201,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-screen",
  "bu-sys",
  "libbreenix",
 ]
@@ -1374,6 +1387,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stty"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-quote",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "sync"
 version = "0.1.0"
 dependencies = [
@@ -1495,6 +1518,7 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-screen",
  "bu-sys",
  "clear",
  "reset",
