@@ -72,9 +72,11 @@ fn main() -> ExitCode {
                 continue;
             };
 
-            let mut line = String::new();
-            while let Some(1..) = diag.input_result(file, input.read_line(&mut line), &mut failed) {
-                for c in line.chars() {
+            let mut line = Vec::new();
+            while let Some(1..) =
+                diag.input_result(file, input.read_until(b'\n', &mut line), &mut failed)
+            {
+                for (c, bytes) in bu_locale::units(&line) {
                     if c == '\n' {
                         writeln!(out)?;
                         col = 0;
@@ -82,7 +84,7 @@ fn main() -> ExitCode {
                         continue;
                     }
                     if initial && !leading {
-                        write!(out, "{c}")?;
+                        out.write_all(bytes)?;
                         continue;
                     }
                     if c == '\t' {
@@ -99,7 +101,7 @@ fn main() -> ExitCode {
                     } else {
                         col += bu_locale::wcwidth(c).max(0) as usize
                     }
-                    write!(out, "{c}")?
+                    out.write_all(bytes)?
                 }
                 line.clear()
             }

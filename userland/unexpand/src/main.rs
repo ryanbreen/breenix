@@ -77,10 +77,12 @@ fn main() -> ExitCode {
                 continue;
             };
 
-            let mut line = String::new();
-            while let Some(1..) = diag.input_result(file, input.read_line(&mut line), &mut failed) {
-                let mut chars = line.chars().peekable();
-                while let Some(c) = chars.next() {
+            let mut line = Vec::new();
+            while let Some(1..) =
+                diag.input_result(file, input.read_until(b'\n', &mut line), &mut failed)
+            {
+                let mut chars = bu_locale::units(&line).peekable();
+                while let Some((c, bytes)) = chars.next() {
                     if c == '\n' {
                         writeln!(out)?;
                         col = 0;
@@ -88,7 +90,7 @@ fn main() -> ExitCode {
                         continue;
                     }
                     if initial && !leading {
-                        write!(out, "{c}")?;
+                        out.write_all(bytes)?;
                         continue;
                     }
                     if matches!(c, ' ' | '\t') {
@@ -102,10 +104,10 @@ fn main() -> ExitCode {
                             } else {
                                 col + 1
                             };
-                            if !matches!(chars.peek(), Some(' ' | '\t')) {
+                            if !matches!(chars.peek(), Some((' ' | '\t', _))) {
                                 break;
                             }
-                            blank = chars.next().unwrap()
+                            blank = chars.next().unwrap().0
                         }
                         let mut pos = start;
                         if leading || count > 1 || c == '\t' {
@@ -125,7 +127,7 @@ fn main() -> ExitCode {
                     } else {
                         col += bu_locale::wcwidth(c).max(0) as usize
                     }
-                    write!(out, "{c}")?
+                    out.write_all(bytes)?
                 }
                 line.clear()
             }

@@ -168,8 +168,16 @@ fn main() -> ExitCode {
                     continue;
                 }
             };
-            for line in input.lines() {
-                let line = line?;
+            for raw in input.split(b'\n') {
+                use std::fmt::Write as _;
+                let raw = raw?;
+                let mut line = String::with_capacity(raw.len());
+                for chunk in raw.strip_suffix(b"\r").unwrap_or(&raw).utf8_chunks() {
+                    line.push_str(chunk.valid());
+                    for byte in chunk.invalid() {
+                        write!(line, "\\x{byte:02x}").unwrap();
+                    }
+                }
                 if keep || !line.trim().is_empty() {
                     lines.push(line)
                 }

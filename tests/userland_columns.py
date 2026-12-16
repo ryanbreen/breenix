@@ -30,5 +30,9 @@ with tempfile.TemporaryDirectory() as directory:
     check("nl dir right", b"", b"     1\tx\n", 1, b"dir: Is a directory")
     check("paste -s missing right", b"", b"x\n", 1, b"missing:")
 
+    check("expand", b"caf\xe9\tx\n", b"caf\xe9    x\n")
+    check("unexpand -a", b"caf\xe9    x\n", b"caf\xe9\tx\n")
+    check("column -t", b"caf\xe9\tx\nnext\ty\n", b"caf\\xe9  x\nnext     y\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")
