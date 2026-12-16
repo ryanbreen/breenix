@@ -29,6 +29,28 @@ fn path_descriptor_has_no_data_access() {
     assert_eq!(entry.flags, fd_flags::FD_CLOEXEC);
 }
 
+mod path_io {
+    use crate::fd::{FdKind, FdTable, FileDescriptor};
+    use crate::{fd_flags, syscall_errno};
+    const EBADF: u64 = syscall_errno::EBADF as u64;
+    include!(concat!(env!("OUT_DIR"), "/fd_state.rs"));
+
+    #[test]
+    fn path_descriptor_ioctl_and_poll() {
+        let mut table = FdTable::new();
+        let path = FileDescriptor::try_opened(
+            FdKind::DevfsDirectory { position: 0 }, fd_flags::O_PATH,
+        ).unwrap();
+        let fd = table.alloc_with_entry(path).unwrap();
+        assert!(table.get(fd).is_some());
+        assert!(fd_state(&table, 0).is_ok());
+        assert_eq!(fd_state(&table, fd as u64).err(), Some(EBADF));
+        // poll translates a missing snapshot into POLLNVAL, even for events=0.
+        let batch = table.poll_snapshots([fd, 0].into_iter()).unwrap();
+        assert!(batch[0].is_none() && batch[1].is_some());
+    }
+}
+
 #[test]
 fn flock_rejects_path_only_directory() {
     let open = |flags| {
