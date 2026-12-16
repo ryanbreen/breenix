@@ -1,0 +1,130 @@
+use libbreenix::{
+    error::Error,
+    io::{poll_events::POLLIN, poll_ns, read, PollFd},
+    signal::*,
+    termios::*,
+    Errno, Fd,
+};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, AtomicI32, Ordering},
+    time::{Duration, Instant},
+};
+
+static RESIZED: AtomicBool = AtomicBool::new(false);
+static STOP: AtomicI32 = AtomicI32::new(0);
+extern "C" fn notify(sig: i32) {
+    if sig == SIGWINCH {
+        RESIZED.store(true, Ordering::Relaxed)
+    } else {
+        STOP.store(sig, Ordering::Relaxed)
+    }
+}
+fn error(Error::Os(e): Error) -> io::Error {
+    io::Error::from_raw_os_error(e as i32)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Event {
+    Key(u8),
+    Resize,
+    Timeout,
+    Signal(i32),
+    Eof,
+}
+
+pub struct Terminal {
+    saved: Option<Termios>,
+    actions: Vec<(i32, Sigaction)>,
+    eof: bool,
+}
+impl Terminal {
+    pub fn open() -> io::Result<Self> {
+        let mut tty = Self {
+            saved: None,
+            actions: Vec::new(),
+            eof: false,
+        };
+        RESIZED.store(false, Ordering::Relaxed);
+        STOP.store(0, Ordering::Relaxed);
+        for sig in [SIGWINCH, SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+            let mut old = Sigaction::default();
+            sigaction(sig, Some(&Sigaction::new(notify)), Some(&mut old)).map_err(error)?;
+            tty.actions.push((sig, old));
+        }
+        // termios(3), noncanonical MIN > 0, TIME = 0. poll(2) owns the deadline.
+        let mut attrs = Termios::default();
+        if isatty(Fd::STDIN) {
+            tcgetattr(Fd::STDIN, &mut attrs).map_err(error)?;
+            tty.saved = Some(attrs);
+            attrs.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::ECHONL);
+            attrs.c_cc[cc::VMIN] = 1;
+            attrs.c_cc[cc::VTIME] = 0;
+            tcsetattr(Fd::STDIN, TCSANOW, &attrs).map_err(error)?;
+        }
+        Ok(tty)
+    }
+    pub fn size(&self) -> (usize, usize) {
+        let w = get_winsize(Fd::STDOUT).unwrap_or_default();
+        // watch(1) environment overrides. Default geometry follows btest's PTY.
+        let dimension = |key: &str, n: u16, fallback: u16| {
+            std::env::var(key)
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(if n == 0 { fallback } else { n }) as usize
+        };
+        (
+            dimension("LINES", w.ws_row, 24),
+            dimension("COLUMNS", w.ws_col, 80),
+        )
+    }
+    pub fn wait(&mut self, timeout: Duration) -> io::Result<Event> {
+        let start = Instant::now();
+        loop {
+            let sig = STOP.swap(0, Ordering::Relaxed);
+            if sig != 0 {
+                return Ok(Event::Signal(sig));
+            }
+            if RESIZED.swap(false, Ordering::Relaxed) {
+                return Ok(Event::Resize);
+            }
+            let mut fds = [PollFd::new(Fd::STDIN, POLLIN)];
+            let active = if self.eof {
+                &mut fds[..0]
+            } else {
+                &mut fds[..]
+            };
+            // Bound signal latency if delivery races the transition into ppoll.
+            let left = timeout
+                .saturating_sub(start.elapsed())
+                .min(Duration::from_millis(100));
+            match poll_ns(active, Some(left.as_nanos() as u64)) {
+                Ok(0) if start.elapsed() >= timeout => return Ok(Event::Timeout),
+                Ok(0) | Err(Error::Os(Errno::EINTR)) => continue,
+                Err(e) => return Err(error(e)),
+                Ok(_) => {}
+            }
+            let mut byte = [0];
+            match read(Fd::STDIN, &mut byte) {
+                Ok(0) => {
+                    self.eof = true;
+                    return Ok(Event::Eof);
+                }
+                Ok(_) => return Ok(Event::Key(byte[0])),
+                Err(Error::Os(Errno::EINTR)) => continue,
+                Err(e) => return Err(error(e)),
+            }
+        }
+    }
+}
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if let Some(attrs) = self.saved.take() {
+            let _ = tcsetattr(Fd::STDIN, TCSANOW, &attrs);
+        }
+        for (sig, old) in &self.actions {
+            let _ = sigaction(*sig, Some(old), None);
+        }
+    }
+}

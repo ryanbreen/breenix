@@ -233,6 +233,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-screen"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
@@ -1466,6 +1474,17 @@ name = "vdir"
 version = "0.1.0"
 dependencies = [
  "ls",
+]
+
+[[package]]
+name = "watch"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+ "bu-opt",
+ "bu-screen",
+ "bu-time",
 ]
 
 [[package]]

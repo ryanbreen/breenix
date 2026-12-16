@@ -1,0 +1,152 @@
+//! watch(1). Keep command execution, visible cells and terminal state separate.
+mod display;
+mod options;
+#[cfg(test)]
+mod tests;
+use bu_screen::{Event, Screen, Terminal};
+use display::Display;
+use options::Options;
+use std::{
+    ffi::{OsStr, OsString},
+    io::{self, Read, Write},
+    os::unix::ffi::OsStrExt,
+    process::{Command, ExitCode, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+fn execute(words: &[&OsStr], shell: &OsStr, direct: bool) -> io::Result<(Vec<u8>, bool)> {
+    let mut cmd = if direct {
+        let mut c = Command::new(words[0]);
+        c.args(&words[1..]);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(shell);
+        c
+    };
+    // One pipe keeps the byte order of writes across both descriptors.
+    let (mut reader, writer) = io::pipe()?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .spawn()?;
+    drop(cmd);
+    let mut data = Vec::new();
+    let result = reader.read_to_end(&mut data);
+    let status = child.wait()?;
+    result?;
+    Ok((data, !status.success()))
+}
+
+fn title(command: &OsStr, interval: Duration, cols: usize) -> Vec<u8> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
+        .unwrap_or_else(|_| bu_time::Zone::utc());
+    let stamp = bu_time::Timestamp::new(now.as_secs() as i64, 0)
+        .and_then(|time| zone.format(time, "%a %b %e %T %Y"))
+        .unwrap_or_default();
+    let mut text = format!("Every {:.1}s: ", interval.as_secs_f64()).into_bytes();
+    text.extend_from_slice(command.as_bytes());
+    let mut width = 0;
+    let mut line = Vec::new();
+    for (c, bytes) in bu_locale::units(&text) {
+        if c.is_control() {
+            continue;
+        }
+        width += bu_locale::wcwidth(c).max(0) as usize;
+        if width > cols {
+            break;
+        }
+        line.extend_from_slice(bytes);
+    }
+    if width + stamp.len() < cols {
+        line.extend(std::iter::repeat_n(b' ', cols - width - stamp.len()));
+        line.extend_from_slice(stamp.as_bytes());
+    }
+    line
+}
+
+fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
+    let shell = words.join(OsStr::new(" "));
+    let mut terminal = Terminal::open()?;
+    let mut screen = Screen::new(io::stdout().lock(), !opts.no_color)?;
+    let mut display = Display::default();
+    let mut stable = 0;
+    let mut baseline = false;
+    loop {
+        let (rows, cols) = terminal.size();
+        let start = Instant::now();
+        let (data, failed) = execute(words, &shell, opts.exec)?;
+        let deadline = if opts.precise { start } else { Instant::now() } + opts.interval;
+        let header = if opts.no_title { 0 } else { 2.min(rows) };
+        let (mut lines, changed) = display.update(&data, rows - header, cols, &opts);
+        if header > 0 {
+            lines.insert(0, title(&shell, opts.interval, cols));
+            if header == 2 {
+                lines.insert(1, Vec::new());
+            }
+        }
+        if failed && opts.beep {
+            screen.bell();
+        }
+        let prompt = failed && opts.errexit;
+        if prompt {
+            // Pinned procps 4.0.4 prompt and status from suite/golden/error.
+            let message = b"command exit with a non-zero status, press a key to exit";
+            lines.resize(rows, Vec::new());
+            lines[rows - 1] = message[..cols.min(message.len())].to_vec();
+        }
+        screen.draw(rows, cols, &lines, prompt)?;
+        if baseline && !changed {
+            stable += 1;
+        } else {
+            stable = 0;
+        }
+        baseline = true;
+        if !prompt && ((opts.change && changed) || opts.equal == Some(stable)) {
+            return Ok(0);
+        }
+        loop {
+            let remaining = if prompt {
+                Duration::MAX
+            } else {
+                deadline.saturating_duration_since(Instant::now())
+            };
+            match terminal.wait(remaining)? {
+                Event::Signal(n) => return Ok(128 + n as u8),
+                Event::Key(_) | Event::Eof if prompt => return Ok(8),
+                Event::Key(b'q' | 3) => return Ok(0),
+                Event::Key(b' ') | Event::Timeout => break,
+                Event::Resize if !prompt => {
+                    display = Display::default();
+                    baseline = false;
+                    if !opts.no_rerun {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match options::parse(&args) {
+        Ok(None) => ExitCode::SUCCESS,
+        Err(message) => {
+            let _ = io::stderr().write_all(&[&b"watch: "[..], message.as_bytes(), b"\n"].concat());
+            ExitCode::FAILURE
+        }
+        Ok(Some((opts, words))) => match run(opts, &words) {
+            Ok(n) => ExitCode::from(n),
+            Err(e) => {
+                eprintln!("watch: {e}");
+                ExitCode::from(2)
+            }
+        },
+    }
+}
