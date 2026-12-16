@@ -54,26 +54,173 @@
         "-bH",
         "-n2",
         "-d0",
-        "-p99999999",
+        "-p0",
         "-o",
-        "%MEM"
+        "nTH",
+        "-w100"
+      ],
+      "source": "gnu",
+      "fixture": "capture",
+      "env": {
+        "BREENIX_TOP_SNAPSHOTS": "."
+      }
+    },
+    {
+      "id": "fields",
+      "argv": [
+        "-O"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-b",
+        "-n"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-Z"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "long",
+      "argv": [
+        "--foo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "operand",
+      "argv": [
+        "-b",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "negative",
+      "argv": [
+        "-d",
+        "-1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-p",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-p1",
+        "-u0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "scale",
+      "argv": [
+        "-Ez"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "task",
+      "argv": [
+        "-ee"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "user",
+      "argv": [
+        "-u",
+        "nobody123xyz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "width",
+      "argv": [
+        "-w513",
+        "-bn1",
+        "-p0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "secure",
+      "argv": [
+        "-bsd0",
+        "-n1",
+        "-p0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lower",
+      "argv": [
+        "-opid",
+        "-bn1",
+        "-p0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "help",
+      "argv": [
+        "-h"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "geometry",
+      "argv": [
+        "--batch-mode",
+        "--iter=1",
+        "-onTH"
       ],
       "source": "manual",
+      "fixture": "workers",
       "env": {
+        "BTEST_TERMINAL": "1",
+        "BREENIX_TOP_SNAPSHOTS": ".",
+        "COLUMNS": "5"
+      }
+    },
+    {
+      "id": "once",
+      "argv": [
+        "-n1"
+      ],
+      "source": "manual",
+      "fixture": "workers",
+      "env": {
+        "BTEST_TERMINAL": "1",
+        "BREENIX_TOP_SNAPSHOTS": ".",
         "COLUMNS": "5"
       }
     },
     {
       "id": "keys",
       "argv": [
-        "-p99999999",
         "-d60"
       ],
       "source": "manual",
+      "fixture": "workers",
       "env": {
         "BTEST_TERMINAL": "1",
-        "COLUMNS": "5",
-        "LINES": "3"
+        "BREENIX_TOP_SNAPSHOTS": ".",
+        "COLUMNS": "5"
       }
     }
   ]

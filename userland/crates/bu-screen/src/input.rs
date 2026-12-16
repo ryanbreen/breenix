@@ -86,20 +86,25 @@ impl Terminal {
         kill(std::process::id() as i32, SIGSTOP).map_err(error)?;
         self.raw()
     }
-    pub fn size(&self) -> (usize, usize) {
+    pub fn window(&self) -> (usize, usize) {
         let w = get_winsize(Fd::STDOUT).unwrap_or_default();
+        (
+            if w.ws_row == 0 { 24 } else { w.ws_row as usize },
+            if w.ws_col == 0 { 80 } else { w.ws_col as usize },
+        )
+    }
+    pub fn size(&self) -> (usize, usize) {
+        let (height, width) = self.window();
         // watch(1) environment overrides. Default geometry follows btest's PTY.
-        let dimension = |key: &str, n: u16, fallback: u16| {
+        let dimension = |key: &str, fallback: usize| {
             std::env::var(key)
                 .ok()
                 .and_then(|s| s.parse::<u16>().ok())
                 .filter(|v| *v > 0)
-                .unwrap_or(if n == 0 { fallback } else { n }) as usize
+                .map(usize::from)
+                .unwrap_or(fallback)
         };
-        (
-            dimension("LINES", w.ws_row, 24),
-            dimension("COLUMNS", w.ws_col, 80),
-        )
+        (dimension("LINES", height), dimension("COLUMNS", width))
     }
     pub fn stopping(&self) -> bool {
         STOP.load(Ordering::Relaxed) != 0
