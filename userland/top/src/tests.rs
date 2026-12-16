@@ -646,3 +646,27 @@ fn commented_restrictions_apply_to_unprivileged_users() {
     assert!(!Options::load(&[b"-d1"], None, etc, true).unwrap().secure);
     fs::remove_dir_all(etc).unwrap();
 }
+
+#[test]
+fn bad_inspect_lines_do_not_discard_settings_or_other_entries() {
+    let p = fixture("entries");
+    let dir = p.procfs();
+    let etc = dir.parent().unwrap();
+    let path = etc.join("topdefaultrc");
+    let mut saved = options(&[b"-d2"]);
+    saved.path = Some(path.clone());
+    saved.save().unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend(b"pipe\tonlyname\ngarbage\npipe\tA\techo\tx\nfile\tB\t/proc/%d/io\n");
+    fs::write(&path, bytes).unwrap();
+    let o = Options::load(&[b"-b"], None, etc, false).unwrap();
+    assert_eq!(o.delay, Duration::from_secs(2));
+    assert_eq!(
+        o.entries,
+        [b"pipe\tA\techo\tx".as_slice(), b"file\tB\t/proc/%d/io"]
+    );
+    fs::write(&path, b"Breenix top 1\nbad settings\n").unwrap();
+    let error = Options::load(&[], None, etc, false).err().unwrap();
+    assert!(error.ends_with(path.as_os_str().as_encoded_bytes()));
+    fs::remove_dir_all(etc).unwrap();
+}

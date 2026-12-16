@@ -84,7 +84,7 @@ fn read_entry(
     restricted: bool,
     replay: bool,
 ) -> io::Result<Vec<u8>> {
-    let mut fields = entry.split(|&b| b == b'\t');
+    let mut fields = entry.splitn(3, |&b| b == b'\t');
     let kind = fields.next();
     let mut raw = fields.nth(1).ok_or(io::ErrorKind::InvalidInput)?;
     let mut bytes = Vec::new();

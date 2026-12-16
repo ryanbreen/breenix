@@ -48,12 +48,18 @@ impl Options {
     ) -> Result<Self, Vec<u8>> {
         let mut o = Self::defaults();
         if !matches!(args, [b"-A" | b"--apply-defaults"]) {
-            let bytes = path
-                .as_ref()
-                .and_then(|p| fs::read(p).ok())
-                .or_else(|| fs::read(etc.join("topdefaultrc")).ok());
-            if let Some(bytes) = bytes {
-                o = Self::decode(&bytes).ok_or_else(|| b"invalid top configuration".to_vec())?;
+            let default = etc.join("topdefaultrc");
+            for source in path.iter().chain([&default]) {
+                if let Ok(bytes) = fs::read(source) {
+                    o = Self::decode(&bytes).ok_or_else(|| {
+                        [
+                            b"invalid top configuration: ",
+                            source.as_os_str().as_encoded_bytes(),
+                        ]
+                        .concat()
+                    })?;
+                    break;
+                }
             }
         }
         o.path = path;
@@ -272,12 +278,16 @@ impl Options {
                     .get_mut(i)?
                     .predicates
                     .push(Predicate::parse(parts.next()?, exact)?);
-            } else if matches!(line.split(|&b| b == b'\t').next(), Some(b"file" | b"pipe"))
-                && line.split(|&b| b == b'\t').count() == 3
-            {
-                o.entries.push(line.to_vec());
             } else {
-                return None;
+                // Inspect entries are hand edited. Skip incomplete entries
+                // independently and keep tabs within the command or path.
+                let mut parts = line.splitn(3, |&b| b == b'\t');
+                if matches!(parts.next(), Some(b"file" | b"pipe"))
+                    && parts.next().is_some_and(|s| !s.is_empty())
+                    && parts.next().is_some_and(|s| !s.is_empty())
+                {
+                    o.entries.push(line.to_vec());
+                }
             }
         }
         Some(o)
