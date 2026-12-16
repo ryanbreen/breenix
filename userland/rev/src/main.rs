@@ -50,12 +50,29 @@ fn main() -> ExitCode {
             let Ok(mut input) = bu_io::input(file).inspect_err(|e| report("cannot open", e)) else {
                 continue;
             };
-            let mut line = String::new();
+            let mut line = Vec::new();
+            let mut number = 0;
             while let Ok(1..) = input
-                .read_line(&mut line)
+                .read_until(b'\n', &mut line)
                 .inspect_err(|e| report("cannot read", e))
             {
-                let text = line.strip_suffix('\n').unwrap_or(&line);
+                let Ok(record) = std::str::from_utf8(&line) else {
+                    failed = true;
+                    let mut err = io::stderr().lock();
+                    err.write_all(b"rev: ")?;
+                    err.write_all(if file == "-" {
+                        b"stdin"
+                    } else {
+                        file.as_bytes()
+                    })?;
+                    writeln!(
+                        err,
+                        ": {number}: Invalid or incomplete multibyte or wide character"
+                    )?;
+                    break;
+                };
+                number += 1;
+                let text = record.strip_suffix('\n').unwrap_or(record);
                 for ch in text.chars().rev() {
                     write!(out, "{ch}")?
                 }

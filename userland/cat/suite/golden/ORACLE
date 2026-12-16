@@ -1,3 +1,9 @@
 controls	Homebrew gcat	cat (GNU coreutils) 9.12
 number	Homebrew gcat	cat (GNU coreutils) 9.12
 bytes	Homebrew gcat	cat (GNU coreutils) 9.12
+raw-argument	Homebrew gcat	cat (GNU coreutils) 9.12
+raw-name	Homebrew gcat	cat (GNU coreutils) 9.12
+raw-input	Homebrew gcat	cat (GNU coreutils) 9.12
+tabs-long	Homebrew gcat	cat (GNU coreutils) 9.12
+buffer-long	Homebrew gcat	cat (GNU coreutils) 9.12
+space-name	Homebrew gcat	cat (GNU coreutils) 9.12

@@ -21,6 +21,9 @@
         "-td"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": ["-s", {"hex": "78ff2de9"}, "-n1"], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": ["-n1"], "source": "gnu"}
   ]
 }

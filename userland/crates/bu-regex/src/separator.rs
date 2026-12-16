@@ -1,6 +1,7 @@
 //! Forward Thompson scan for rightmost separators. At a shared PC the
 //! latest start wins, since all continuations from there are identical.
 use super::{compile, word, Context, Error, Inst, Options, Prog};
+use bu_bytes::Unit;
 use std::ops::Range;
 
 pub struct Separator {
@@ -10,16 +11,16 @@ pub struct Separator {
     stack: Vec<u32>,
     seen: Vec<usize>,
     stamp: usize,
-    prev: Option<char>,
+    prev: Option<Unit>,
     best: Option<Range<usize>>,
     prefixes: Vec<(usize, Option<Range<usize>>)>,
 }
 
 impl Separator {
     /// tac syntax uses escaped groups and alternatives but bare + and ?.
-    pub fn new(pattern: &str) -> Result<Self, Error> {
+    pub fn new(pattern: &[u8]) -> Result<Self, Error> {
         let prog = compile::parse(
-            pattern.as_bytes(),
+            pattern,
             Options {
                 extended: false,
                 ..Options::default()
@@ -43,7 +44,7 @@ impl Separator {
     }
 
     /// Begin a window with the actual character on its left, if any.
-    pub fn reset(&mut self, prev: Option<char>) {
+    pub fn reset(&mut self, prev: Option<Unit>) {
         self.prev = prev;
         self.live.clear();
         self.best = None;
@@ -87,17 +88,17 @@ impl Separator {
         accepted
     }
 
-    /// Feed one scalar at its byte offset, or None at the search limit.
+    /// Feed one unit at its byte offset, or None at the search limit.
     /// Outside the window only finish pending matches. Return whether
     /// another scalar could still affect the result.
-    pub fn push(&mut self, pos: usize, ch: Option<char>, in_window: bool) -> bool {
+    pub fn push(&mut self, pos: usize, ch: Option<Unit>, in_window: bool) -> bool {
         let cx = Context {
             start: self.prev.is_none(),
-            after_lf: self.prev == Some('\n'),
+            after_lf: self.prev == Some(Unit::Scalar('\n')),
             policy: self.prog.word_edges,
-            after_invalid: false,
-            after_word: self.prev.is_some_and(word),
-            next: ch.map(bu_bytes::Unit::Scalar),
+            after_invalid: matches!(self.prev, Some(Unit::Invalid(_))),
+            after_word: self.prev.and_then(Unit::scalar).is_some_and(word),
+            next: ch,
         };
         if in_window {
             // Each selected start becomes the next prefix's end. Test

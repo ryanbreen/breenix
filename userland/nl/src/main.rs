@@ -35,7 +35,7 @@ enum Style {
     None,
     All,
     Text,
-    Pattern(bu_sys::BasicPattern),
+    Pattern(bu_regex::Regex),
 }
 fn main() -> ExitCode {
     let diag = Diagnostics("nl");
@@ -62,10 +62,18 @@ fn main() -> ExitCode {
 
     let mut styles = [Style::None, Style::Text, Style::None];
     let (mut width, mut group, mut step, mut first) = (6usize, 1usize, 1i64, 1i64);
-    let (mut format, mut sep, mut delim, mut reset) = ("rn", "\t", "\\:".to_owned(), true);
+    let (mut format, mut sep, mut delim, mut reset) =
+        ("rn", b"\t".as_slice(), b"\\:".to_vec(), true);
     for o in parsed.options {
-        let s = o.value.and_then(|s| s.to_str()).unwrap_or("");
-        let invalid = || diag.error(format!("invalid {}: ‘{s}’", o.name.replace('-', " ")), 1);
+        let value = o.value.unwrap_or_default();
+        let rendered = bu_diag::option_value(value);
+        let s = value.to_str().unwrap_or_default();
+        let invalid = || {
+            diag.error(
+                format!("invalid {}: ‘{rendered}’", o.name.replace('-', " ")),
+                1,
+            )
+        };
         match o.name {
             "body-numbering" | "header-numbering" | "footer-numbering" => {
                 let i = match o.name {
@@ -78,21 +86,30 @@ fn main() -> ExitCode {
                     "n" => Style::None,
                     "t" => Style::Text,
                     _ => {
-                        if let Some(p) = s.strip_prefix('p') {
-                            match bu_sys::BasicPattern::compile(p) {
+                        if let Some(p) = o.value.unwrap().as_encoded_bytes().strip_prefix(b"p") {
+                            match bu_regex::Regex::new_bytes(
+                                p,
+                                bu_regex::Options {
+                                    extended: false,
+                                    ..Default::default()
+                                },
+                            ) {
                                 Ok(re) => Style::Pattern(re),
                                 Err(e) => return diag.error(e, 1),
                             }
                         } else {
-                            return invalid();
+                            return diag.usage(
+                                format!("invalid {} style: ‘{rendered}’", o.name.replace('-', " ")),
+                                1,
+                            );
                         }
                     }
                 }
             }
             "section-delimiter" => {
-                delim = s.into();
-                if s.chars().count() == 1 {
-                    delim.push(':')
+                delim = o.value.unwrap().as_encoded_bytes().to_vec();
+                if delim.len() == 1 || s.chars().count() == 1 {
+                    delim.push(b':')
                 }
             }
             "number-format" => {
@@ -102,7 +119,7 @@ fn main() -> ExitCode {
                     return invalid();
                 }
             }
-            "number-separator" => sep = s,
+            "number-separator" => sep = o.value.unwrap().as_encoded_bytes(),
             "no-renumber" => reset = false,
             "line-increment" => {
                 step = match s.parse() {
@@ -124,7 +141,7 @@ fn main() -> ExitCode {
             }
             "join-blank-lines" => {
                 group = match s.parse() {
-                    Ok(n) if n > 0 => n,
+                    Ok(n) => n,
                     _ => return invalid(),
                 }
             }
@@ -144,7 +161,7 @@ fn main() -> ExitCode {
                     break;
                 };
                 if !delim.is_empty() {
-                    if let Some(i) = sections.iter().position(|s| s.as_bytes() == line) {
+                    if let Some(i) = sections.iter().position(|s| *s == line) {
                         section = i;
                         if reset {
                             number = Some(first)
@@ -158,8 +175,8 @@ fn main() -> ExitCode {
                 let print = match &styles[section] {
                     Style::None => false,
                     Style::Text => !line.is_empty(),
-                    Style::All => blanks % group == 0,
-                    Style::Pattern(re) => re.find(&line, 0)?.is_some(),
+                    Style::All => blanks == 0 || group != 0 && blanks % group == 0,
+                    Style::Pattern(re) => re.is_match_bytes(&line).map_err(io::Error::other)?,
                 };
                 if print {
                     let n = number.ok_or_else(|| io::Error::other("line number overflow"))?;
@@ -184,7 +201,7 @@ fn main() -> ExitCode {
                             write!(out, "{n}")?;
                         }
                     }
-                    out.write_all(sep.as_bytes())?;
+                    out.write_all(sep)?;
                     number = n.checked_add(step)
                 } else {
                     bu_io::pad(out, b' ', width.saturating_add(sep.len()))?

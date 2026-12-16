@@ -39,14 +39,22 @@ fn main() -> ExitCode {
         return diag.error(e, 1);
     }
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some(word) = args.first_mut() {
+    let mut previous = None;
+    let mut discard = Vec::new();
+    for (i, word) in args.iter_mut().take_while(|a| *a != "--").enumerate() {
         if let Some(n) = word
             .to_str()
             .and_then(|s| s.strip_prefix('-'))
-            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         {
-            *word = format!("-l{n}").into()
+            *word = format!("-l{n}").into();
+            if let Some(old) = previous.replace(i) {
+                discard.push(old);
+            }
         }
+    }
+    for i in discard.into_iter().rev() {
+        args.remove(i);
     }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(p) => p,
@@ -61,11 +69,17 @@ fn main() -> ExitCode {
     }
     match run(parsed) {
         Ok(status) => status.into(),
-        Err(e) => diag.error(e, 1),
+        Err(e) => match e
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<FilterExit>())
+        {
+            Some(code) => code.0.into(),
+            None => diag.error(e, 1),
+        },
     }
 }
 
-use bu_quote::Style;
+use std::ffi::OsString;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek};
 use std::os::fd::AsFd;
@@ -98,6 +112,14 @@ fn positive(s: &str) -> io::Result<usize> {
 }
 // A filter may consume just a prefix. Continue counting the rest of this
 // piece so the next filter starts at the correct input boundary.
+#[derive(Debug)]
+struct FilterExit(u8);
+impl std::fmt::Display for FilterExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "filter exited with {}", self.0)
+    }
+}
+impl std::error::Error for FilterExit {}
 struct Filter(std::process::ChildStdin);
 impl Write for Filter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -112,15 +134,29 @@ impl Write for Filter {
 }
 struct Piece {
     output: Option<BufWriter<Box<dyn Write>>>,
-    child: Option<std::process::Child>,
+    child: Option<(std::process::Child, OsString, OsString, bool)>,
 }
 impl Piece {
     fn finish(&mut self) -> io::Result<()> {
         let result = self.output.take().map_or(Ok(()), |mut out| out.flush());
-        if let Some(mut child) = self.child.take() {
+        if let Some((mut child, name, cmd, verbose)) = self.child.take() {
             let status = child.wait()?;
+            if verbose {
+                bu_io::stdout(|w| {
+                    w.write_all(b"executing with FILE=")?;
+                    w.write_all(name.as_encoded_bytes())?;
+                    writeln!(w)
+                })?;
+            }
             if !status.success() {
-                return Err(io::Error::other(format!("filter exited with {status}")));
+                let code = status.code().unwrap_or(1);
+                let mut err = io::stderr().lock();
+                err.write_all(b"split: with FILE=")?;
+                err.write_all(name.as_encoded_bytes())?;
+                write!(err, ", exit {code} from command: ")?;
+                err.write_all(cmd.as_encoded_bytes())?;
+                writeln!(err)?;
+                return Err(io::Error::other(FilterExit(code as u8)));
             }
             if matches!(&result, Err(e) if e.kind() == io::ErrorKind::BrokenPipe) {
                 return Ok(());
@@ -137,30 +173,31 @@ impl Drop for Piece {
     }
 }
 struct Names {
-    prefix: String,
-    extra: String,
+    prefix: OsString,
+    extra: OsString,
     alphabet: &'static [u8],
     digits: Vec<usize>,
     grow: bool,
     exhausted: bool,
-    filter: Option<String>,
+    filter: Option<OsString>,
     verbose: bool,
     original: Option<(Metadata, u64)>,
 }
 impl Names {
-    fn next(&mut self) -> io::Result<String> {
+    fn next(&mut self) -> io::Result<OsString> {
         if self.exhausted {
             return Err(io::Error::other("output file suffixes exhausted"));
         }
         let mut name = self.prefix.clone();
         for &d in &self.digits {
-            name.push(self.alphabet[d] as char)
+            name.push((self.alphabet[d] as char).to_string())
         }
-        name.push_str(&self.extra);
+        name.push(&self.extra);
         for i in (0..self.digits.len()).rev() {
             self.digits[i] += 1;
             if i == 0 && self.grow && self.digits[i] == self.alphabet.len() - 1 {
-                self.prefix.push(self.alphabet[self.digits[i]] as char);
+                self.prefix
+                    .push((self.alphabet[self.digits[i]] as char).to_string());
                 self.digits = vec![0; self.digits.len() + 1];
                 break;
             }
@@ -181,22 +218,10 @@ impl Names {
     }
     fn open(&mut self, round_robin: bool) -> io::Result<Piece> {
         let name = self.next()?;
-        if self.verbose {
-            bu_io::stdout(|w| {
-                if let Some(cmd) = &self.filter {
-                    writeln!(
-                        w,
-                        "executing with FILE={}\n{}",
-                        Style::ShellAlways.quote(&name),
-                        cmd
-                    )
-                } else {
-                    writeln!(w, "creating file {}", Style::ShellAlways.quote(&name))
-                }
-            })?
+        if self.verbose && self.filter.is_none() {
+            bu_io::stdout(|w| writeln!(w, "creating file {}", bu_quote::diagnostic(&name)))?;
         }
         if let Some(cmd) = &self.filter {
-            use bu_sys::signals::{sigaction, Sigaction, SIGPIPE};
             // Ignored dispositions survive exec. Restore the child's default
             // before each spawn, then handle EPIPE in the parent alone.
             bu_sys::default_sigpipe()?;
@@ -207,8 +232,7 @@ impl Names {
                     .env("FILE", &name)
                     .stdin(Stdio::piped())
                     .spawn()?;
-            sigaction(SIGPIPE, Some(&Sigaction::ignore()), None)
-                .map_err(|e| io::Error::other(e.to_string()))?;
+            bu_sys::ignore_sigpipe()?;
             let pipe = child.stdin.take().unwrap();
             return Ok(Piece {
                 output: Some(BufWriter::new(if round_robin {
@@ -216,7 +240,7 @@ impl Names {
                 } else {
                     Box::new(Filter(pipe))
                 })),
-                child: Some(child),
+                child: Some((child, name, cmd.clone(), self.verbose)),
             });
         }
         let f = OpenOptions::new()
@@ -230,7 +254,10 @@ impl Names {
             .as_ref()
             .is_some_and(|(m, _)| m.dev() == meta.dev() && m.ino() == meta.ino())
         {
-            return Err(io::Error::other(format!("‘{name}’ would overwrite input")));
+            return Err(io::Error::other(format!(
+                "{} would overwrite input",
+                bu_quote::diagnostic(&name)
+            )));
         }
         if meta.is_file() {
             f.set_len(0)?
@@ -380,8 +407,8 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         prefix: p
             .operands
             .get(1)
-            .map_or_else(|| "x".into(), |x| x.to_string_lossy().into_owned()),
-        extra: String::new(),
+            .map_or_else(|| "x".into(), |x| x.to_os_string()),
+        extra: OsString::new(),
         alphabet: b"abcdefghijklmnopqrstuvwxyz",
         digits: vec![],
         grow: true,
@@ -414,12 +441,12 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         }
         match o.name {
             "verbose" => names.verbose = true,
-            "filter" => names.filter = Some(s.into()),
+            "filter" => names.filter = o.value.map(OsString::from),
             "additional-suffix" => {
-                if s.contains('/') {
+                if o.value.unwrap().as_encoded_bytes().contains(&b'/') {
                     return Err(io::Error::other("invalid suffix in output file name"));
                 }
-                names.extra = s.into()
+                names.extra = o.value.unwrap().into()
             }
             "suffix-length" => {
                 if s != "0" {
@@ -435,7 +462,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 from = o.value;
             }
             "separator" => {
-                sep = match s.as_bytes() {
+                sep = match o.value.unwrap().as_encoded_bytes() {
                     b"\\0" => 0,
                     [b] => *b,
                     _ => return Err(io::Error::other("multi-character separator")),
@@ -457,14 +484,21 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     };
     let base = names.alphabet.len();
     let start = if let Some(v) = from {
-        usize::from_str_radix(&v.to_string_lossy(), base as u32)
-            .map_err(|_| io::Error::other("invalid suffix start value"))?
+        usize::from_str_radix(
+            v.to_str()
+                .ok_or_else(|| io::Error::other("invalid suffix start value"))?,
+            base as u32,
+        )
+        .map_err(|_| io::Error::other("invalid suffix start value"))?
     } else {
         0
     };
     let max = start.saturating_add(chunks.as_ref().map_or(0, |c| c.n - 1));
     let minimum = max.checked_ilog(base).unwrap_or(0) as usize + 1;
-    let width_value = width.unwrap_or(minimum.max(2));
+    let width_value = width.unwrap_or(if chunks.is_some() { minimum.max(2) } else { 2 });
+    if width_value < minimum && from.is_some() {
+        return Err(io::Error::other("numerical suffix start value is too large for the suffix length\nTry 'split --help' for more information."));
+    }
     if width_value < minimum || width_value > 255 {
         return Err(io::Error::other("invalid suffix length"));
     }
@@ -477,7 +511,13 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     }
     let mut input: Box<dyn BufRead> = match p.operands.first() {
         Some(&path) if path != "-" => {
-            let file = File::open(path)?;
+            let file = File::open(path).map_err(|e| {
+                io::Error::other(format!(
+                    "cannot open {} for reading: {}",
+                    bu_quote::diagnostic(path),
+                    bu_diag::file_error(&e)
+                ))
+            })?;
             names.original = Some((file.metadata()?, 0));
             Box::new(BufReader::new(file))
         }
@@ -530,7 +570,13 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                             {
                                 break;
                             }
-                            if pending.len() > left {
+                            // At the boundary an unterminated fragment may still
+                            // continue. Start it in a fresh piece.
+                            if pending.len() > left
+                                || (left < n
+                                    && pending.len() == left
+                                    && pending.last() != Some(&sep))
+                            {
                                 break;
                             }
                             out.write_all(&pending)?;

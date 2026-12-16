@@ -9,3 +9,12 @@ overlap	Homebrew gtac	tac (GNU coreutils) 9.12
 prefix	Homebrew gtac	tac (GNU coreutils) 9.12
 lines	Homebrew gtac	tac (GNU coreutils) 9.12
 empty	Homebrew gtac	tac (GNU coreutils) 9.12
+raw-argument	Homebrew gtac	tac (GNU coreutils) 9.12
+raw-name	Homebrew gtac	tac (GNU coreutils) 9.12
+raw-input	Homebrew gtac	tac (GNU coreutils) 9.12
+dot-invalid	Homebrew gtac	tac (GNU coreutils) 9.12
+empty-regex	Homebrew gtac	tac (GNU coreutils) 9.12
+class-bracket	Homebrew gtac	tac (GNU coreutils) 9.12
+reverse-range	Homebrew gtac	tac (GNU coreutils) 9.12
+literal-invalid	Homebrew gtac	tac (GNU coreutils) 9.12
+latin-argument	Homebrew gtac	tac (GNU coreutils) 9.12

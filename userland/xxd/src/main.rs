@@ -90,39 +90,73 @@ impl Config {
         out: &mut impl Write,
         mut file: Option<&mut File>,
     ) -> io::Result<()> {
-        let reader = BufReader::new(input);
+        let mut reader = BufReader::new(input);
         if self.plain {
             let mut high = None;
-            for b in reader.bytes() {
+            let mut after_pair = false;
+            let mut junk = false;
+            while let Some(b) = reader.by_ref().bytes().next() {
                 let b = b?;
                 if let Some(x) = (b as char).to_digit(16) {
+                    junk = false;
+                    after_pair = high.is_some();
                     if let Some(a) = high.take() {
                         out.write_all(&[(a * 16 + x) as u8])?
                     } else {
                         high = Some(x)
                     }
                 } else if !b.is_ascii_whitespace() {
+                    // A broken pair (including 0x) discards only its high digit.
+                    // Two junk characters after a pair end the line's data.
                     high = None;
+                    if junk {
+                        reader.skip_until(b'\n')?;
+                        after_pair = false;
+                    }
+                    junk = after_pair;
                 }
             }
             return Ok(());
         }
         let mut pos = 0;
-        for line in reader.split(b'\n') {
-            let line = line?;
+        // A row has an address, a bounded number of hex cells and
+        // an ignored display suffix. Never buffer an arbitrary suffix.
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let bound = 64 + self.cols * 4;
+            if reader
+                .by_ref()
+                .take(bound as u64)
+                .read_until(b'\n', &mut line)?
+                == 0
+            {
+                break;
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            } else if line.len() == bound {
+                reader.skip_until(b'\n')?;
+            }
             let Some(colon) = line.iter().position(|b| *b == b':') else {
                 continue;
             };
-            let Ok(address) =
-                u64::from_str_radix(String::from_utf8_lossy(&line[..colon]).trim(), 16)
-            else {
+            let Ok(address) = u64::from_str_radix(
+                std::str::from_utf8(&line[..colon])
+                    .unwrap_or_default()
+                    .trim(),
+                16,
+            ) else {
                 continue;
             };
             let address = address
                 .checked_add_signed(self.seek)
                 .ok_or_else(|| io::Error::other("invalid offset"))?;
             let mut data = &line[colon + 1..];
-            while data.first() == Some(&b' ') {
+            if data.starts_with(b"  ") {
+                continue;
+            }
+            if data.first() == Some(&b' ') {
                 data = &data[1..]
             }
             if let Some(stop) = data.windows(2).position(|v| v == b"  ") {
@@ -134,6 +168,7 @@ impl Config {
                 dst.write_all(&bytes)?
             } else {
                 if address < pos {
+                    out.flush()?;
                     return Err(io::Error::other("cannot seek backwards"));
                 }
                 io::copy(&mut io::repeat(0).take(address - pos), out)?;
@@ -201,7 +236,12 @@ impl Config {
                 }
             } else {
                 write!(out, "{:08x}: ", total.wrapping_add_signed(self.offset))?;
-                for i in 0..self.cols {
+                let slots = if self.little {
+                    self.cols.next_multiple_of(self.group)
+                } else {
+                    self.cols
+                };
+                for i in 0..slots {
                     if i > 0 && i % self.group == 0 {
                         write!(out, " ")?
                     }
@@ -216,8 +256,9 @@ impl Config {
                         None => write!(out, "{}", if self.bits { "        " } else { "  " })?,
                     }
                 }
-                write!(out, "  ")?;
-                for &b in data {
+                let overlap = 2 * (slots - self.cols);
+                out.write_all(&b"  "[overlap.min(2)..])?;
+                for &b in data.iter().skip(overlap.saturating_sub(2)) {
                     out.write_all(&[if (32..127).contains(&b) { b } else { b'.' }])?
                 }
                 writeln!(out)?
@@ -240,15 +281,35 @@ impl Config {
     }
 }
 
+fn identifier(s: &std::ffi::OsStr) -> String {
+    s.as_encoded_bytes()
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_alphanumeric() {
+                char::from(b)
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+#[derive(Debug)]
+struct InputError;
+impl std::fmt::Display for InputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("input error")
+    }
+}
+impl std::error::Error for InputError {}
 fn execute(p: bu_opt::Parsed<'_>) -> io::Result<()> {
     let mut cfg = Config::default();
     let mut limit = u64::MAX;
     let mut cols = None;
     let mut group = None;
     for o in p.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o.value.unwrap_or_default().to_str().unwrap_or_default();
         let unsigned =
-            || usize::try_from(number(&v)?).map_err(|_| io::Error::other("negative count"));
+            || usize::try_from(number(v)?).map_err(|_| io::Error::other("negative count"));
         match o.name {
             "plain" | "postscript" => cfg.plain = true,
             "include" => cfg.include = true,
@@ -260,21 +321,23 @@ fn execute(p: bu_opt::Parsed<'_>) -> io::Result<()> {
             "cols" => cols = Some(unsigned()?),
             "groupsize" => group = Some(unsigned()?),
             "len" => limit = unsigned()? as u64,
-            "seek" => cfg.seek = number(&v)?,
-            "offset" => cfg.offset = number(&v)?,
-            "name" => cfg.name = Some(v.into_owned()),
+            "seek" => cfg.seek = number(v)?,
+            "offset" => cfg.offset = number(v)?,
+            "name" => cfg.name = Some(identifier(o.value.unwrap())),
             _ => unreachable!(),
         }
     }
-    cfg.cols = cols.unwrap_or(if cfg.plain {
-        30
-    } else if cfg.include {
-        12
-    } else if cfg.bits {
-        6
-    } else {
-        16
-    });
+    cfg.cols = cols
+        .filter(|&n| n != 0 || cfg.plain)
+        .unwrap_or(if cfg.plain {
+            30
+        } else if cfg.include {
+            12
+        } else if cfg.bits {
+            6
+        } else {
+            16
+        });
     if !cfg.plain && !(1..=256).contains(&cfg.cols) {
         return Err(io::Error::other("invalid number of columns"));
     }
@@ -295,13 +358,18 @@ fn execute(p: bu_opt::Parsed<'_>) -> io::Result<()> {
     let mut source = None;
     let mut input: Box<dyn Read> = match p.operands.first() {
         Some(f) if *f != "-" => {
-            let mut file = File::open(f)?;
+            let mut file = File::open(f).map_err(|e| {
+                let mut err = io::stderr().lock();
+                let _ = err
+                    .write_all(b"xxd: ")
+                    .and_then(|()| err.write_all(f.as_encoded_bytes()))
+                    .and_then(|()| writeln!(err, ": {}", bu_diag::file_error(&e)));
+                io::Error::other(InputError)
+            })?;
             let info = file.metadata()?;
             source = Some((info.dev(), info.ino()));
             if cfg.name.is_none() {
-                let mut n = f
-                    .to_string_lossy()
-                    .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+                let mut n = identifier(f);
                 if n.starts_with(|c: char| c.is_ascii_digit()) {
                     n.insert_str(0, "__")
                 }
@@ -375,9 +443,9 @@ fn main() -> ExitCode {
         if a == "--" {
             break;
         }
-        let s = a.to_string_lossy();
+        let Some(s) = a.to_str() else { continue };
         if matches!(
-            s.as_ref(),
+            s,
             "-cols"
                 | "-len"
                 | "-seek"
@@ -408,5 +476,16 @@ fn main() -> ExitCode {
             _ => (),
         }
     }
-    d.finish(bu_sys::default_sigpipe().and_then(|()| execute(p)), 0)
+    if p.options.iter().any(|o| o.name == "revert")
+        && p.options
+            .iter()
+            .any(|o| matches!(o.name, "bits" | "little" | "include"))
+    {
+        return d.error("Sorry, cannot revert this type of hexdump", 255);
+    }
+    match bu_sys::default_sigpipe().and_then(|()| execute(p)) {
+        Err(e) if e.get_ref().is_some_and(|cause| cause.is::<InputError>()) => 2.into(),
+        Err(e) if e.to_string() == "cannot seek backwards" => d.error(e, 5),
+        result => d.finish(result, 0),
+    }
 }

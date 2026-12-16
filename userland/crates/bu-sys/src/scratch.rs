@@ -63,8 +63,12 @@ fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Resul
     let mut installed = INSTALLED.lock().unwrap();
     if !*installed {
         OWNER.store(std::process::id() as i32, Ordering::Relaxed);
-        use super::signals::{SIGHUP, SIGINT, SIGTERM, SIG_IGN};
-        for sig in [SIGHUP, SIGINT, SIGTERM] {
+        use super::signals::{
+            SIGALRM, SIGHUP, SIGINT, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ, SIG_IGN,
+        };
+        for sig in [
+            SIGHUP, SIGINT, SIGTERM, SIGQUIT, SIGALRM, SIGXCPU, SIGXFSZ, SIGPIPE,
+        ] {
             // Preserve dispositions inherited from nohup or a background shell.
             #[cfg(target_os = "breenix")]
             {

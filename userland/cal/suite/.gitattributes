@@ -1,0 +1,5 @@
+# Spaces and line endings in these captures are payload bytes.
+golden/iso-date.out binary
+golden/raw-input.out binary
+golden/three-months.out binary
+golden/year-start.out binary

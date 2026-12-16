@@ -42,7 +42,7 @@ fn finish(mut child: Child) -> io::Result<()> {
 
 pub struct Storage {
     pub dirs: Vec<PathBuf>,
-    pub compressor: Option<String>,
+    pub compressor: Option<std::ffi::OsString>,
     pub fan: usize,
     pub end: u8,
     serial: usize,
@@ -87,6 +87,9 @@ impl Storage {
     fn create(&mut self, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Run> {
         let dir = &self.dirs[self.serial % self.dirs.len()];
         let mut bytes = [0; 8];
+        #[cfg(target_os = "macos")]
+        std::io::Read::read_exact(&mut File::open("/dev/urandom")?, &mut bytes)?;
+        #[cfg(not(target_os = "macos"))]
         if !matches!(libbreenix::crypto::rand::getrandom_bytes(&mut bytes), Ok(8)) {
             return Err(io::Error::other("cannot obtain random bytes"));
         }
@@ -98,10 +101,31 @@ impl Storage {
         self.serial += 1;
         let (run, f) = Run::create(path)?;
         if let Some(cmd) = &self.compressor {
-            let mut child = Command::new(cmd).stdin(Stdio::piped()).stdout(f).spawn()?;
+            let mut child = match Command::new(cmd)
+                .stdin(Stdio::piped())
+                .stdout(f.try_clone()?)
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && self.serial == 1 => {
+                    eprintln!(
+                        "sort: warning: cannot run {}: {}",
+                        bu_quote::diagnostic(cmd),
+                        bu_diag::file_error(&e)
+                    );
+                    self.compressor = None;
+                    bu_io::buffered(f, |w| write(w))?;
+                    return Ok(run);
+                }
+                Err(e) => return Err(e),
+            };
+            bu_sys::ignore_sigpipe()?;
             let result = bu_io::buffered(child.stdin.take().unwrap(), |w| write(w));
             let status = finish(child);
-            result?;
+            bu_sys::default_sigpipe()?;
+            result.map_err(|e| {
+                io::Error::other(format!("write failed: {}", bu_diag::file_error(&e)))
+            })?;
             status?;
         } else {
             bu_io::buffered(f, |w| write(w))?

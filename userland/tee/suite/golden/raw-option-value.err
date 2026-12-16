@@ -1,0 +1,7 @@
+{prog}: invalid argument ‘\377\351’ for ‘--output-error’
+Valid arguments are:
+  - ‘warn’
+  - ‘warn-nopipe’
+  - ‘exit’
+  - ‘exit-nopipe’
+Try '{prog} --help' for more information.

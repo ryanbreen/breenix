@@ -3,3 +3,8 @@ range	Homebrew gshuf	shuf (GNU coreutils) 9.12
 source	Homebrew gshuf	shuf (GNU coreutils) 9.12
 empty	Homebrew gshuf	shuf (GNU coreutils) 9.12
 zero	Homebrew gshuf	shuf (GNU coreutils) 9.12
+raw-argument	Homebrew gshuf	shuf (GNU coreutils) 9.12
+raw-name	Homebrew gshuf	shuf (GNU coreutils) 9.12
+raw-input	Homebrew gshuf	shuf (GNU coreutils) 9.12
+bad-random	Homebrew gshuf	shuf (GNU coreutils) 9.12
+raw-option-value	Homebrew gshuf	shuf (GNU coreutils) 9.12

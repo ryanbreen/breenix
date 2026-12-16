@@ -31,7 +31,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("fillrows", Some('x'), Arg::Flag),
     Spec::new("table-noheadings", Some('d'), Arg::Flag),
     Spec::new("keep-empty-lines", Some('L'), Arg::Flag),
-    Spec::new("table-empty-lines", None, Arg::Flag),
+    Spec::new("table-empty-lines", Some('e'), Arg::Flag),
     Spec::new("table-hide", Some('H'), Arg::Required),
     Spec::new("table-order", Some('O'), Arg::Required),
     Spec::new("table-columns-limit", Some('l'), Arg::Required),
@@ -109,13 +109,18 @@ fn main() -> ExitCode {
         files.push(std::ffi::OsStr::new("-"))
     }
 
-    let mut width = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
+    let mut width = std::env::var_os("COLUMNS")
+        .and_then(|s| s.to_str()?.parse::<usize>().ok())
+        .or_else(|| {
+            use std::os::fd::AsFd;
+            bu_sys::terminal_columns(io::stdout().as_fd())
+                .filter(|n| *n > 0)
+                .map(usize::from)
+        })
         .unwrap_or(80);
     let (mut table, mut across, mut json, mut headings, mut keep) =
         (false, false, false, true, false);
-    let (mut sep, mut glue, mut name) = (None, "  ", "table");
+    let (mut sep, mut glue, mut name) = (None, b"  ".as_slice(), "table");
     let mut names = Vec::new();
     let (mut right, mut hidden, mut order) = ("", "", "");
     let (mut step, mut limit) = (None, usize::MAX);
@@ -126,9 +131,15 @@ fn main() -> ExitCode {
             "fillrows" => across = true,
             "json" => json = true,
             "table-noheadings" => headings = false,
-            "table-empty-lines" | "keep-empty-lines" => keep = true,
-            "input-separator" | "separator" => sep = Some(s),
-            "output-separator" => glue = s,
+            "table-empty-lines" => (),
+            "keep-empty-lines" => keep = true,
+            "input-separator" | "separator" => {
+                let Some(chars) = o.value.unwrap().to_str() else {
+                    return diag.error("failed to use input separator: Invalid or incomplete multibyte or wide character",1);
+                };
+                sep = Some(chars);
+            }
+            "output-separator" => glue = o.value.unwrap().as_encoded_bytes(),
             "table-columns" => names = s.split(',').map(str::to_owned).collect(),
             "table-name" => name = s,
             "table-right" => right = s,
@@ -150,6 +161,9 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
+    if !table && !json && !names.is_empty() {
+        return diag.error("option --table required for all --table-*", 1);
+    }
     if json && names.is_empty() {
         return diag.error("option --json requires --table-columns", 1);
     }
@@ -160,10 +174,10 @@ fn main() -> ExitCode {
             let input = match bu_io::input(file) {
                 Ok(f) => f,
                 Err(e) => {
-                    diag.error(
-                        format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)),
-                        1,
-                    );
+                    let mut stderr = io::stderr().lock();
+                    stderr.write_all(b"column: ")?;
+                    stderr.write_all(file.as_encoded_bytes())?;
+                    writeln!(stderr, ": {}", bu_diag::file_error(&e))?;
                     failed = true;
                     continue;
                 }
@@ -184,6 +198,9 @@ fn main() -> ExitCode {
             }
         }
 
+        if lines.is_empty() {
+            return Ok(());
+        }
         if !table && !json {
             return grid(out, &lines, width, across, step);
         }
@@ -216,11 +233,23 @@ fn main() -> ExitCode {
             .unwrap_or(0)
             .max(names.len());
         names.resize(count, String::new());
+        if json {
+            if let Some(i) = names.iter().position(String::is_empty) {
+                return Err(io::Error::other(format!(
+                    "line {}: for JSON the name of the column {} is required",
+                    rows.len() + 1,
+                    i + 1
+                )));
+            }
+        }
         let resolve = |s: &str| -> io::Result<Vec<usize>> {
             let mut cols = Vec::new();
             for field in s.split(',').filter(|s| !s.is_empty()) {
                 if field == "-" {
                     cols.extend((0..count).filter(|&i| names[i].is_empty()));
+                    continue;
+                }
+                if s == hidden && field.parse::<usize>().is_ok_and(|n| n > count) {
                     continue;
                 }
                 let i = match field {
@@ -238,7 +267,11 @@ fn main() -> ExitCode {
             }
             Ok(cols)
         };
-        let align = resolve(right)?;
+        let align = if right == "0" {
+            (0..count).collect()
+        } else {
+            resolve(right)?
+        };
         let hide = resolve(hidden)?;
         let mut cols = resolve(order)?;
         for i in 0..count {
@@ -281,13 +314,10 @@ fn main() -> ExitCode {
             }
         }
         for row in header.into_iter().chain(&rows) {
-            let visible = cols
-                .iter()
-                .rposition(|&i| i < row.len())
-                .map_or(0, |i| i + 1);
+            let visible = cols.len();
             for (j, &i) in cols[..visible].iter().enumerate() {
                 if j != 0 {
-                    out.write_all(glue.as_bytes())?
+                    out.write_all(glue)?
                 }
                 let s = row.get(i).copied().unwrap_or("");
                 let pad = widths[i] - cells(s);

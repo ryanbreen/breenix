@@ -12,6 +12,7 @@ use std::{
 };
 
 const OPT: &[Spec] = &[
+    Spec::new("traditional", None, Arg::Flag),
     Spec::new("address-radix", Some('A'), Arg::Required),
     Spec::new("format", Some('t'), Arg::Required),
     Spec::new("skip-bytes", Some('j'), Arg::Required),
@@ -40,17 +41,24 @@ const OPT: &[Spec] = &[
     Spec::new("d8", Some('l'), Arg::Flag),
     Spec::new("d8", Some('I'), Arg::Flag),
     Spec::new("d8", Some('L'), Arg::Flag),
+    Spec::new("o2", Some('B'), Arg::Flag),
     Spec::new("o2", Some('o'), Arg::Flag),
     Spec::new("o4", Some('O'), Arg::Flag),
 ];
 
 fn number(s: &str) -> io::Result<u64> {
-    let (s, scale) = match s.as_bytes().last() {
-        Some(b'b') if !s.starts_with("0x") => (&s[..s.len() - 1], 512),
-        Some(b'k' | b'K') => (&s[..s.len() - 1], 1024),
-        Some(b'm' | b'M') => (&s[..s.len() - 1], 1048576),
-        Some(b'G') => (&s[..s.len() - 1], 1073741824),
-        _ => (s, 1),
+    let (s, scale) = if let Some(n) = s.strip_suffix("KiB") {
+        (n, 1024)
+    } else if let Some(n) = s.strip_suffix("kB") {
+        (n, 1000)
+    } else {
+        match s.as_bytes().last() {
+            Some(b'b') if !s.starts_with("0x") => (&s[..s.len() - 1], 512),
+            Some(b'k' | b'K') => (&s[..s.len() - 1], 1024),
+            Some(b'm' | b'M') => (&s[..s.len() - 1], 1048576),
+            Some(b'G') => (&s[..s.len() - 1], 1073741824),
+            _ => (s, 1),
+        }
     };
     let n = if let Some(hex) = s.strip_prefix("0x") {
         u64::from_str_radix(hex, 16)
@@ -138,7 +146,14 @@ fn printable(b: u8) -> bool {
 
 // Use the shortest round-trippable digits with %g's fixed-point range.
 // Start at FLT_DIG or DBL_DIG and widen for values needing more digits.
-fn float(value: impl std::fmt::Display + std::fmt::LowerExp, precision: i32) -> Vec<u8> {
+fn float(
+    value: impl std::fmt::Display + std::fmt::LowerExp + Copy + Into<f64>,
+    precision: i32,
+) -> Vec<u8> {
+    let exact: f64 = value.into();
+    if exact.is_nan() && exact.is_sign_negative() {
+        return b"-nan".to_vec();
+    }
     let scientific = format!("{value:e}");
     let Some((digits, exponent)) = scientific.split_once('e') else {
         return scientific.to_ascii_lowercase().into_bytes();
@@ -146,9 +161,13 @@ fn float(value: impl std::fmt::Display + std::fmt::LowerExp, precision: i32) -> 
     let exponent: i32 = exponent.parse().unwrap();
     let significant = digits.bytes().filter(u8::is_ascii_digit).count() as i32;
     if (-4..precision.max(significant)).contains(&exponent) {
-        value.to_string().into_bytes()
+        let places = (significant - 1 - exponent).max(0) as usize;
+        format!("{value:.places$}").into_bytes()
     } else {
-        format!("{digits}e{exponent:+03}").into_bytes()
+        let places = (significant - 1) as usize;
+        let rounded = format!("{value:.places$e}");
+        let mantissa = rounded.split_once('e').unwrap().0;
+        format!("{mantissa}e{exponent:+03}").into_bytes()
     }
 }
 
@@ -228,37 +247,39 @@ fn dump(
     let (mut skip, mut limit, mut verbose, mut big) = (0, u64::MAX, false, false);
     let mut strings = None;
     let mut formats = Vec::new();
+    let mut traditional = false;
+    let mut operands = p.operands;
     for o in p.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o.value.unwrap_or_default().to_str().unwrap_or_default();
         match o.name {
+            "traditional" => traditional = true,
             "address-radix" => {
-                if !matches!(v.as_ref(), "d" | "o" | "x" | "n") {
+                if !matches!(v, "d" | "o" | "x" | "n") {
                     return Err(io::Error::other("invalid address radix"));
                 }
-                radix = v.into_owned()
+                radix = v.to_owned()
             }
-            "format" => fields(&v, &mut formats)?,
-            "skip-bytes" => skip = number(&v)?,
-            "read-bytes" => limit = number(&v)?,
+            "format" => fields(v, &mut formats)?,
+            "skip-bytes" => skip = number(v)?,
+            "read-bytes" => limit = number(v)?,
             "endian" => {
-                big = match v.as_ref() {
-                    "big" => true,
-                    "little" => false,
+                big = match v {
+                    s if !s.is_empty() && "big".starts_with(s) => true,
+                    s if !s.is_empty() && "little".starts_with(s) => false,
                     _ => return Err(io::Error::other("invalid byte order")),
                 }
             }
-            "strings" | "S" => {
-                strings = Some(if v.is_empty() {
-                    3
-                } else {
-                    number(&v)? as usize
-                })
-            }
+            "strings" | "S" => strings = Some(if v.is_empty() { 3 } else { number(v)? as usize }),
             "width" => {
-                width = Some(if v.is_empty() {
+                width = Some(if o.value.is_none() {
                     32
                 } else {
-                    number(&v)? as usize
+                    number(v).map_err(|_| {
+                        io::Error::other(format!(
+                            "invalid -w argument ‘{}’",
+                            bu_diag::option_value(o.value.unwrap())
+                        ))
+                    })? as usize
                 })
             }
             "output-duplicates" => verbose = true,
@@ -275,7 +296,10 @@ fn dump(
     }
     let unit = formats.iter().map(|f| f.size).max().unwrap();
     let mut width = width.unwrap_or(16);
-    if width == 0 || width % unit != 0 {
+    if width == 0 {
+        return Err(io::Error::other("invalid -w argument ‘0’"));
+    }
+    if width % unit != 0 {
         eprintln!("od: warning: invalid width {width}; using {unit} instead");
         width = unit
     }
@@ -289,10 +313,25 @@ fn dump(
         .unwrap();
     let diag = Diagnostics("od");
     let mut input: Box<dyn Read + '_> = Box::new(io::empty());
-    if p.operands.is_empty() {
+    if traditional {
+        if let Some(offset) = operands.last().and_then(|s| s.to_str()).filter(|s| {
+            s.starts_with('+') || operands.len() > 1 && s.starts_with(|c: char| c.is_ascii_digit())
+        }) {
+            let digits = offset.strip_prefix('+').unwrap_or(offset);
+            skip = if let Some(decimal) = digits.strip_suffix('.') {
+                decimal.parse().map_err(io::Error::other)?
+            } else if digits.starts_with("0x") {
+                number(digits)?
+            } else {
+                number(&format!("0{digits}"))?
+            };
+            operands.pop();
+        }
+    }
+    if operands.is_empty() {
         input = Box::new(io::stdin().lock())
     }
-    for path in p.operands {
+    for path in operands {
         let next: Box<dyn Read + '_> = if path == "-" {
             Box::new(io::stdin())
         } else {
@@ -390,7 +429,7 @@ fn dump(
         }
         pos += n as u64;
     }
-    if radix != "n" {
+    if radix != "n" && (status.get() == 0 || pos > skip) {
         writeln!(out, "{}", address(&radix, pos))?
     }
     Ok(())
