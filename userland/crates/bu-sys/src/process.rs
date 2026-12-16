@@ -385,10 +385,7 @@ pub fn terminal_pair() -> Result<(File, File)> {
     pty::unlockpt(fd).map_err(super::os_error)?;
     let mut path = [0; 32];
     let n = pty::ptsname(fd, &mut path).map_err(super::os_error)?;
-    let slave = File::options()
-        .read(true)
-        .write(true)
-        .open(OsStr::from_bytes(&path[..n]))?;
+    let slave = open_slave(OsStr::from_bytes(&path[..n]))?;
     super::termios::set_winsize(
         fd,
         &super::termios::Winsize {
@@ -400,4 +397,41 @@ pub fn terminal_pair() -> Result<(File, File)> {
     )
     .map_err(super::os_error)?;
     Ok((master, slave))
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn open_slave(path: &std::ffi::OsStr) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // open(2) O_NOCTTY applies separately to the slave. Leave it unowned
+    // for the child's setsid(2) and TIOCSCTTY, even for a detached caller.
+    File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libbreenix::pty::O_NOCTTY)
+        .open(path)
+}
+
+// On Linux terminal_pair uses openpty. Exercise the named open used on
+// Breenix from a session leader without a controlling terminal, like
+// script with redirected standard input under the case supervisor.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn slave_is_available_to_child_session() {
+    use std::process::Command;
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    crate::launch::new_session(&mut child, false);
+    if let Some(path) = std::env::var_os("TEST_SLAVE_PATH") {
+        child.arg("--list").stdout(open_slave(&path).unwrap());
+        crate::launch::controlling_stdout(&mut child);
+        assert!(child.status().unwrap().success());
+    } else {
+        let (_master, slave) = terminal_pair().unwrap();
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", slave.as_raw_fd())).unwrap();
+        child.env("TEST_SLAVE_PATH", path).args([
+            "--exact",
+            "process::slave_is_available_to_child_session",
+            "--nocapture",
+        ]);
+        assert!(child.status().unwrap().success());
+    }
 }

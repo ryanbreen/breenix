@@ -133,6 +133,11 @@ impl Terminal {
                 "dumb terminal: cursor addressing unavailable",
             ));
         }
+        Self::open_input(mode)
+    }
+
+    /// Acquire keys and signal handling for a caller that draws no screen.
+    pub fn open_input(mode: InputMode) -> io::Result<Self> {
         let input = if isatty(Fd::STDIN) {
             None
         } else {
