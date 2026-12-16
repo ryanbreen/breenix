@@ -1,5 +1,5 @@
 //! PCI Local Bus 3.0 §§6.1–6.3 (64-byte header, command, status,
-//! BARs and capability list). All offsets below are byte offsets.
+//! BARs and capability list). Offsets are measured in bytes.
 //! Output for an empty pci.ids comes from the suite's Linux captures.
 use std::io::{self, Write};
 
@@ -124,8 +124,8 @@ pub(super) fn show(
 }
 
 // PCI-to-PCI Bridge Architecture 1.2 §3.2, Type 1 bus and window registers.
-// Window limits include the entire last granule, unlike BARs which expose
-// only a base. Reading configuration space never probes sizes by writing.
+// Window limits include the last granule. BARs expose a base address.
+// Probing BAR sizes would require writing to the device.
 fn bridge(out: &mut dyn Write, d: &[u8]) -> io::Result<()> {
     writeln!(
         out,
@@ -171,7 +171,7 @@ fn bridge(out: &mut dyn Write, d: &[u8]) -> io::Result<()> {
 
 // Capability IDs from the PCI-SIG capability ID assignment table.
 // PCI PM 1.2 §3.2, PCI Local Bus 3.0 §6.8 (MSI and MSI-X) and
-// PCI Express Base 3.0 §7.8. Never follow a loop or cross the readable prefix.
+// PCI Express Base 3.0 §7.8. Stop at a repeated or unreadable pointer.
 fn capabilities(out: &mut dyn Write, d: &[u8], start: usize) -> io::Result<()> {
     let mut seen = [false; 256];
     let mut next = d[start];

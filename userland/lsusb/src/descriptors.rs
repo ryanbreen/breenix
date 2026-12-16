@@ -7,8 +7,8 @@ fn word(d: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([d[i], d[i + 1]])
 }
 
-// Validate the entire configuration chain before printing even the heading.
-// Never let a broken bLength walk into the next configuration or stall.
+// Validate the configuration chain before printing the heading. Bound
+// each bLength by the current configuration and require forward progress.
 pub(super) fn parse(raw: &[u8]) -> Option<Vec<&[u8]>> {
     let device = raw.get(..18)?;
     if device[..2] != [18, 1] {

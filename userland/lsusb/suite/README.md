@@ -21,7 +21,7 @@ following `bcapture --linux` observations. Image IDs are in `golden/ORACLE`.
 * For `tree` and `detail`, the reference ran `lsusb -t` and `lsusb -tv`
   with an empty hardware database, an empty usb.ids and read-only USB
   sysfs records. The reference root hub had four ports. The child on
-  port three used the keyboard fixture, with interface zero bound to
+  port three used the keyboard fixture, with interface 0 bound to
   `keyboard`. Keep the child rows byte for byte. Replace the reference
   root hub and its ID with the K20 bus heading.
 * Regular files alone did not enumerate through the reference USB library.
@@ -39,5 +39,5 @@ following `bcapture --linux` observations. Image IDs are in `golden/ORACLE`.
   ioctls on stderr. Breenix reads its own snapshots and expects empty
   stderr on success.
 
-The malformed fixture sets the interface length to zero. The invalid
+The malformed fixture sets the interface length to 0. The invalid
 option case checks the original byte in the diagnostic.
