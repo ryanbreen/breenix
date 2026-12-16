@@ -19,10 +19,10 @@ fn assignment_order_and_record_separator() {
     }"#,
         Default::default(),
     );
-    assert_eq!(vm.get("result").text(), "ABB!");
-    assert_eq!(vm.get("first").text(), "one:two:1");
-    assert_eq!(vm.get("second").text(), "one-two");
-    assert_eq!(vm.get("last").text(), "one-two--end");
+    assert_eq!(vm.get("result").text(), b"ABB!");
+    assert_eq!(vm.get("first").text(), b"one:two:1");
+    assert_eq!(vm.get("second").text(), b"one-two");
+    assert_eq!(vm.get("last").text(), b"one-two--end");
 }
 
 fn execute(source: &str, cfg: cli::Config) -> Vm {
@@ -62,7 +62,7 @@ fn traditional_field_variables_are_ordinary_scalars() {
             ..Default::default()
         },
     );
-    assert_eq!(vm.get("first").text(), "a");
+    assert_eq!(vm.get("first").text(), b"a");
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn coprocess_half_close_and_pipe_input() {
     }"#,
         Default::default(),
     );
-    assert_eq!(vm.get("reply").text(), "through");
-    assert_eq!(vm.get("line").text(), "line");
+    assert_eq!(vm.get("reply").text(), b"through");
+    assert_eq!(vm.get("line").text(), b"line");
     assert_eq!(vm.get("NR").num(), 0.);
 }

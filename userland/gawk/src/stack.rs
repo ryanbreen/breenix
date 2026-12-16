@@ -65,9 +65,11 @@ impl<'a> Evaluator<'a> {
         let mut next = used;
         for (name, value) in self.frames.last().unwrap() {
             next += name.capacity() + std::mem::size_of::<(String, Value)>();
-            if let Str(s) | Input(s) | Big(s) = value {
-                next += s.capacity();
-            }
+            next += match value {
+                Str(s) | Input(s) => s.capacity(),
+                Big(s) => s.capacity(),
+                _ => 0,
+            };
         }
         if next > BUDGET {
             return Err("function call stack memory exhausted".into());

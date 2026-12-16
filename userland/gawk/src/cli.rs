@@ -1,7 +1,7 @@
 //! Program fragments stay in command-line order. An include, unlike -f,
 //! doesn't consume the position of the main program. See the GNU Awk
 //! User's Guide, sections 2.2, 2.5.1 and 2.7.
-use super::parser::unescape;
+use super::{parser::unescape, raw, syntax, ByteSlice, OsStr, OsStrExt, OsStringExt};
 use bu_opt::{
     Arg::{self, Flag, Optional, Required},
     Spec,
@@ -18,8 +18,8 @@ use std::{
 #[derive(Default)]
 pub struct Config {
     pub source: String,
-    pub args: Vec<String>,
-    pub vars: Vec<(String, String)>,
+    pub args: Vec<Vec<u8>>,
+    pub vars: Vec<(String, Vec<u8>)>,
     pub csv: bool,
     pub big: bool,
     pub bytes: bool,
@@ -28,7 +28,7 @@ pub struct Config {
     pub sandbox: bool,
     pub exec: bool,
     pub non_decimal: bool,
-    pub dump: Option<String>,
+    pub dump: Option<OsString>,
 }
 
 const OPTIONS: &[(char, &str, Arg, &str)] = &[
@@ -150,13 +150,15 @@ fn help(name: &str) -> String {
     s
 }
 
-fn output(s: &str) -> Result<Option<Config>, String> {
-    bu_io::stdout(|out| out.write_all(s.as_bytes())).map_err(|e| bu_diag::file_error(&e))?;
+fn output(s: impl AsRef<[u8]>) -> Result<Option<Config>, String> {
+    bu_io::stdout(|out| out.write_all(s.as_ref())).map_err(|e| bu_diag::file_error(&e))?;
     Ok(None)
 }
 
-pub fn assignment(word: &str) -> Option<(String, String)> {
-    let (name, value) = word.split_once('=')?;
+pub fn assignment(word: &[u8]) -> Option<(String, Vec<u8>)> {
+    let sep = word.iter().position(|&b| b == b'=')?;
+    let name = std::str::from_utf8(&word[..sep]).ok()?;
+    let value = &word[sep + 1..];
     if name.is_empty()
         || !name
             .bytes()
@@ -174,8 +176,8 @@ struct Sources {
     text: String,
 }
 
-fn locate(name: &str) -> PathBuf {
-    if name.contains('/') {
+fn locate(name: &OsStr) -> PathBuf {
+    if name.as_bytes().contains(&b'/') {
         return PathBuf::from(name);
     }
     let search = env::var_os("AWKPATH")
@@ -183,7 +185,9 @@ fn locate(name: &str) -> PathBuf {
         .unwrap_or_else(|| ".:/usr/share/awk".into());
     for suffix in ["", ".awk"] {
         for dir in env::split_paths(&search) {
-            let path = dir.join(format!("{name}{suffix}"));
+            let mut file = name.to_owned();
+            file.push(suffix);
+            let path = dir.join(file);
             if path.is_file() {
                 return path;
             }
@@ -199,8 +203,8 @@ fn load_error(module: &str) -> String {
 }
 
 impl Sources {
-    fn file(&mut self, name: &str, once: bool, depth: usize) -> Result<(), String> {
-        let stdin = matches!(name, "-" | "/dev/stdin");
+    fn file(&mut self, name: &OsStr, once: bool, depth: usize) -> Result<(), String> {
+        let stdin = name == "-" || name == "/dev/stdin";
         let path = if stdin {
             PathBuf::from("-")
         } else {
@@ -221,18 +225,19 @@ impl Sources {
         };
         result.map_err(|e| {
             format!(
-                "fatal: cannot open source file '{name}' for reading: {}",
+                "fatal: cannot open source file '{}' for reading: {}",
+                name.as_bytes().diagnostic(),
                 bu_diag::file_error(&e)
             )
         })?;
-        self.append(&String::from_utf8_lossy(&src), depth)
+        self.append(&syntax(&src), depth)
     }
 
     fn append(&mut self, src: &str, depth: usize) -> Result<(), String> {
         for line in src.lines() {
             let mut rest = line;
             loop {
-                let start = rest.trim_start();
+                let start = rest.trim_ascii_start();
                 let (prefix, arg) = if let Some(arg) = start.strip_prefix("@include") {
                     ("include", arg)
                 } else if let Some(arg) = start.strip_prefix("@load") {
@@ -241,7 +246,7 @@ impl Sources {
                     break;
                 };
                 let Some((file, tail)) = arg
-                    .trim_start()
+                    .trim_ascii_start()
                     .strip_prefix('"')
                     .and_then(|s| s.split_once('"'))
                 else {
@@ -250,8 +255,8 @@ impl Sources {
                 if prefix == "load" {
                     return Err(load_error(file));
                 }
-                self.file(file, true, depth + 1)?;
-                rest = tail.trim_start().trim_start_matches(';');
+                self.file(OsStr::from_bytes(&raw(file)), true, depth + 1)?;
+                rest = tail.trim_ascii_start().trim_start_matches(';');
             }
             self.text.push_str(rest);
             self.text.push('\n');
@@ -283,21 +288,21 @@ fn takes_next(word: &str) -> bool {
 pub fn parse() -> Result<Option<Config>, String> {
     let mut argv = env::args_os();
     let path = argv.next().unwrap_or_default();
-    let name = Path::new(&path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("gawk");
-    parse_options(name, &argv.collect::<Vec<_>>()).map_err(|e| format!("{name}: {e}"))
+    let name = Path::new(&path).file_name().unwrap_or(OsStr::new("gawk"));
+    parse_options(name, &argv.collect::<Vec<_>>())
+        .map_err(|e| format!("{}: {e}", name.as_bytes().diagnostic()))
 }
 
-fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, String> {
+fn parse_options(program: &OsStr, mut args: &[OsString]) -> Result<Option<Config>, String> {
+    let display = program.as_bytes().diagnostic().to_string();
+    let name = display.as_str();
     let specs: Vec<_> = OPTIONS
         .iter()
         .map(|&(ch, long, arg, _)| Spec::new(long, Some(ch), arg))
         .collect();
     let mut config = Config {
         posix: env::var_os("POSIXLY_CORRECT").is_some(),
-        args: vec![name.into()],
+        args: vec![program.as_bytes().to_vec()],
         ..Config::default()
     };
     let mut sources = Sources::default();
@@ -309,7 +314,7 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
         if config.exec {
             break;
         }
-        let word = arg.to_string_lossy();
+        let word = syntax(arg.as_bytes());
         if word == "--" {
             args = &args[1..];
             break;
@@ -320,13 +325,15 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
         let word = if let Some(suffix) = word.strip_prefix("-W") {
             let long = if suffix.is_empty() {
                 args = &args[1..];
-                args.first()
-                    .and_then(|s| s.to_str())
-                    .ok_or("option requires an argument -- 'W'")?
+                &syntax(
+                    args.first()
+                        .ok_or("option requires an argument -- 'W'")?
+                        .as_bytes(),
+                )
             } else {
                 suffix
             };
-            std::borrow::Cow::Owned(format!("--{long}"))
+            format!("--{long}")
         } else {
             word
         };
@@ -336,9 +343,7 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
             1
         };
         let mut words = args[..count].to_vec();
-        if let std::borrow::Cow::Owned(long) = word {
-            words[0] = long.into()
-        }
+        words[0] = OsString::from_vec(raw(&word));
         let options = match bu_opt::parse(&specs, &words, true) {
             Ok(parsed) => parsed.options,
             Err(e)
@@ -353,12 +358,13 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
         };
         args = &args[count..];
         for opt in options {
-            let value = opt.value.unwrap_or_default().to_string_lossy();
-            let s = value.as_ref();
+            let value = opt.value.unwrap_or_default();
+            let bytes = value.as_bytes();
+            let s = syntax(bytes);
             match opt.name {
-                "help" => return output(&help(name)),
+                "help" => return output(help(name)),
                 "version" => {
-                    return output(&format!(
+                    return output(format!(
                         "{name} (Breenix userland) {}\n",
                         env!("CARGO_PKG_VERSION")
                     ))
@@ -367,7 +373,7 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
                     return output("Breenix userland, PolyForm Noncommercial License 1.0.0\n")
                 }
                 "assign" => config.vars.push(
-                    assignment(s)
+                    assignment(bytes)
                         .ok_or_else(|| format!("fatal: \x60{s}' is not a legal variable name"))?,
                 ),
                 "field-separator" => config.vars.push((
@@ -375,17 +381,17 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
                     if config.traditional && !config.posix && s == "t" {
                         "\t".into()
                     } else {
-                        unescape(s)
+                        unescape(bytes)
                     },
                 )),
                 "file" | "exec" | "include" => {
                     let library = opt.name == "include";
-                    sources.file(s, library, 0)?;
+                    sources.file(value, library, 0)?;
                     main |= !library;
                     config.exec = opt.name == "exec";
                 }
                 "source" => {
-                    sources.append(s, 0)?;
+                    sources.append(&s, 0)?;
                     main = true;
                 }
                 "posix" => config.posix = true,
@@ -395,7 +401,7 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
                 "non-decimal-data" => config.non_decimal = true,
                 "csv" => config.csv = true,
                 "characters-as-bytes" => config.bytes = true,
-                "load" => return Err(load_error(s)),
+                "load" => return Err(load_error(&s)),
                 "debug" | "profile" | "trace" => {
                     return Err(format!(
                         "fatal: --{} is not supported in this build",
@@ -403,13 +409,21 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
                     ))
                 }
                 "dump-variables" => {
-                    config.dump = Some(if s.is_empty() { "awkvars.out" } else { s }.into())
+                    config.dump = Some(if value.is_empty() {
+                        "awkvars.out".into()
+                    } else {
+                        value.to_owned()
+                    })
                 }
                 "lint" | "lint-old" => {
-                    lint = Some(if opt.name == "lint-old" { "old" } else { s }.to_owned())
+                    lint = Some(if opt.name == "lint-old" { "old" } else { &s }.to_owned())
                 }
                 "pretty-print" => {
-                    pretty = Some(if s.is_empty() { "awkprof.out" } else { s }.to_owned())
+                    pretty = Some(if value.is_empty() {
+                        OsString::from("awkprof.out")
+                    } else {
+                        value.to_owned()
+                    })
                 }
                 "gen-pot" => pot = true,
                 // Intervals are always enabled. The single Breenix locale
@@ -423,7 +437,7 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
         let (program, remaining) = args
             .split_first()
             .ok_or_else(|| format!("missing program\nTry '{name} --help' for more information."))?;
-        sources.append(&program.to_string_lossy(), 0)?;
+        sources.append(&syntax(program.as_bytes()), 0)?;
         args = remaining;
     }
     if config.posix {
@@ -433,38 +447,42 @@ fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, St
     }
     config
         .args
-        .extend(args.iter().map(|s| s.to_string_lossy().into_owned()));
+        .extend(args.iter().map(|s| s.as_bytes().to_vec()));
     config.source = sources.text;
-    if config.bytes {
-        config.source = config.source.bytes().map(char::from).collect();
-        for (_, v) in &mut config.vars {
-            *v = v.bytes().map(char::from).collect()
-        }
-    }
     if let Some(mode) = lint {
         lint_source(name, &config.source, &mode)?;
         config.vars.push((
             "LINT".into(),
-            if mode.is_empty() { "1".into() } else { mode },
+            if mode.is_empty() {
+                "1".into()
+            } else {
+                raw(&mode)
+            },
         ));
     }
     if pot {
-        return output(&messages(&config.source));
+        return output(raw(&messages(&config.source)));
     }
     if let Some(path) = pretty {
         super::parser::parse(&config.source)?;
-        let text = indent(&config.source);
+        let text = raw(&indent(&config.source));
         if path == "-" {
             return output(&text);
         }
-        fs::write(&path, text).map_err(|e| format!("{path}: {}", bu_diag::file_error(&e)))?;
+        fs::write(&path, text).map_err(|e| {
+            format!(
+                "{}: {}",
+                path.as_bytes().diagnostic(),
+                bu_diag::file_error(&e)
+            )
+        })?;
         return Ok(None);
     }
     Ok(Some(config))
 }
 
 pub(super) fn dump(
-    path: &str,
+    path: &OsStr,
     vars: &std::collections::HashMap<String, super::Value>,
 ) -> Result<(), String> {
     use super::Value::*;
@@ -474,8 +492,8 @@ pub(super) fn dump(
     for name in names {
         let value = &vars[name];
         let desc = match value {
-            Str(s) | Input(s) => format!("{s:?}"),
-            Num(_) | Big(_) => value.text(),
+            Str(s) | Input(s) => format!("{:?}", s.diagnostic().to_string()),
+            Num(_) | Big(_) => syntax(&value.text()),
             Unset => "uninitialized".to_owned(),
             Arr(a) => format!("array, {} elements", a.borrow().len()),
         };
@@ -484,7 +502,13 @@ pub(super) fn dump(
     if path == "-" {
         output(&text)?;
     } else {
-        fs::write(path, text).map_err(|e| format!("{path}: {}", bu_diag::file_error(&e)))?;
+        fs::write(path, text).map_err(|e| {
+            format!(
+                "{}: {}",
+                path.as_bytes().diagnostic(),
+                bu_diag::file_error(&e)
+            )
+        })?;
     }
     Ok(())
 }
@@ -493,7 +517,7 @@ pub(super) fn dump(
 // warnings and brace counting. Spans retain the original spelling.
 fn spans(mut line: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
-        line = line.trim_start();
+        line = line.trim_ascii_start();
         let first = line.chars().next()?;
         let mut end = first.len_utf8();
         if first == '#' {
@@ -568,7 +592,7 @@ fn indent(src: &str) -> String {
     let mut out = String::new();
     let mut depth = 0_usize;
     for line in src.lines() {
-        let line = line.trim();
+        let line = line.trim_ascii();
         let pad = depth.saturating_sub(usize::from(line.starts_with('}')));
         if !line.is_empty() {
             out.push_str(&"\t".repeat(pad));

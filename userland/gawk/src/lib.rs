@@ -7,8 +7,11 @@ mod input;
 mod parser;
 mod stack;
 mod streams;
+use bu_bytes::{ByteSlice, ByteString, Unit};
 use parser::{Expr, Pattern, Program, Stmt};
 use stack::Evaluator;
+use std::ffi::OsStr;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::{
     cell::RefCell,
     cmp::Ordering,
@@ -18,19 +21,113 @@ use std::{
 };
 use Value::*;
 
-type Array = Rc<RefCell<BTreeMap<String, Value>>>;
+// The lexer and format parser recognize ASCII syntax. Give them a
+// reversible one-char-per-byte view, never used for character operations.
+fn syntax(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+fn raw(s: &str) -> Vec<u8> {
+    s.chars()
+        .map(|c| u8::try_from(c).expect("byte syntax"))
+        .collect()
+}
+
+fn case(s: &[u8], upper: bool, bytes: bool) -> Vec<u8> {
+    if bytes {
+        return if upper {
+            s.to_ascii_uppercase()
+        } else {
+            s.to_ascii_lowercase()
+        };
+    }
+    let mut out = ByteString::default();
+    for unit in s.units() {
+        match unit {
+            Unit::Scalar(c) if upper => {
+                for ch in c.to_uppercase() {
+                    out.push_unit(Unit::Scalar(ch));
+                }
+            }
+            Unit::Scalar(c) => {
+                for ch in c.to_lowercase() {
+                    out.push_unit(Unit::Scalar(ch));
+                }
+            }
+            Unit::Invalid(b) => out.push(b),
+        }
+    }
+    out.0
+}
+
+fn units(s: &[u8], bytes: bool) -> impl Iterator<Item = Unit> + '_ {
+    let (raw, text) = s.split_at(if bytes { s.len() } else { 0 });
+    raw.iter().copied().map(Unit::Invalid).chain(text.units())
+}
+
+// In -b mode a regex must be able to match *part* of a valid scalar.
+// Only that mode needs the one-character-per-byte view. Translate match
+// positions back before slicing the original record or advancing the scan.
+struct Subject<'a> {
+    text: std::borrow::Cow<'a, [u8]>,
+    offsets: Option<Vec<usize>>,
+}
+impl<'a> Subject<'a> {
+    fn new(s: &'a [u8], bytes: bool) -> Self {
+        if !bytes || s.is_ascii() {
+            return Self {
+                text: s.into(),
+                offsets: None,
+            };
+        }
+        let text = syntax(s);
+        let offsets = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        Self {
+            text: text.into_bytes().into(),
+            offsets: Some(offsets),
+        }
+    }
+    fn start(&self, i: usize) -> usize {
+        self.offsets.as_ref().map_or(i, |v| v[i])
+    }
+    fn original(&self, i: usize) -> usize {
+        self.offsets
+            .as_ref()
+            .map_or(i, |v| v.partition_point(|&x| x < i))
+    }
+    fn span(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.original(range.start)..self.original(range.end)
+    }
+    fn captures(&self, re: &bu_regex::Regex, from: usize) -> Res<Option<bu_regex::Captures>> {
+        let mut result = re
+            .captures_at_bytes(&self.text, self.start(from))
+            .map_err(|e| e.to_string())?;
+        if let Some(caps) = &mut result {
+            for range in caps.iter_mut().flatten() {
+                *range = self.span(range.clone());
+            }
+        }
+        Ok(result)
+    }
+}
+
+type Array = Rc<RefCell<BTreeMap<Vec<u8>, Value>>>;
 #[derive(Clone, Debug, Default)]
 enum Value {
     #[default]
     Unset,
     Num(f64),
-    Str(String),
-    Input(String),
+    Str(Vec<u8>),
+    Input(Vec<u8>),
     Big(String),
     Arr(Array),
 }
 
-fn prefix(s: &str) -> f64 {
+fn prefix(s: &[u8]) -> f64 {
+    let s = s.utf8_chunks().next().map_or("", |c| c.valid());
     let s = s.trim_start();
     let mut i = usize::from(s.starts_with(['+', '-']));
     let b = s.as_bytes();
@@ -61,22 +158,27 @@ impl Value {
     fn num(&self) -> f64 {
         match self {
             Num(n) => *n,
-            Str(s) | Input(s) | Big(s) => prefix(s),
+            Str(s) | Input(s) => prefix(s),
+            Big(s) => prefix(s.as_bytes()),
             _ => 0.,
         }
     }
-    fn text(&self) -> String {
+    fn text(&self) -> Vec<u8> {
         match self {
             // Shortest round-trip decimal can change the low integer digits.
-            Num(n) if n.abs() >= (1u64 << 53) as f64 => format!("{n:.0}"),
-            Num(n) => n.to_string(),
-            Str(s) | Input(s) | Big(s) => s.clone(),
-            _ => String::new(),
+            Num(n) if n.abs() >= (1u64 << 53) as f64 => format!("{n:.0}").into_bytes(),
+            Num(n) => n.to_string().into_bytes(),
+            Str(s) | Input(s) => s.clone(),
+            Big(s) => s.as_bytes().to_vec(),
+            _ => Vec::new(),
         }
     }
     fn numeric(&self) -> bool {
         match self {
             Input(s) => {
+                let Ok(s) = std::str::from_utf8(s) else {
+                    return false;
+                };
                 let s = s.trim();
                 s.contains(|c: char| c.is_ascii_digit()) && s.parse::<f64>().is_ok()
             }
@@ -95,8 +197,8 @@ impl Value {
         if self.numeric() && b.numeric() {
             if matches!(self, Big(_)) || matches!(b, Big(_)) {
                 if let (Ok(x), Ok(y)) = (
-                    self.text().parse::<bu_num::Number>(),
-                    b.text().parse::<bu_num::Number>(),
+                    syntax(&self.text()).parse::<bu_num::Number>(),
+                    syntax(&b.text()).parse::<bu_num::Number>(),
                 ) {
                     return x.cmp(&y);
                 }
@@ -144,7 +246,7 @@ type Res<T> = Result<T, Flow>;
 enum Place {
     Var(String),
     Field(usize),
-    Item(Array, String),
+    Item(Array, Vec<u8>),
 }
 
 struct Vm {
@@ -158,7 +260,7 @@ struct Vm {
     fields: Vec<Value>,
     // Capture OFS at the last field write. A subsequent OFS assignment
     // must not change the pending record.
-    pending_ofs: Option<String>,
+    pending_ofs: Option<Vec<u8>>,
     mode: String,
     seed: u64,
     rng: u64,
@@ -211,15 +313,10 @@ impl Vm {
             .args
             .iter()
             .enumerate()
-            .map(|(i, s)| (i.to_string(), Input(s.clone())))
+            .map(|(i, s)| (i.to_string().into_bytes(), Input(s.clone())))
             .collect();
         let env = std::env::vars_os()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    Input(v.to_string_lossy().into_owned()),
-                )
-            })
+            .map(|(k, v)| (k.into_vec(), Input(v.into_vec())))
             .collect();
         let mut info = BTreeMap::from([
             ("FS".into(), Str("FS".into())),
@@ -248,7 +345,7 @@ impl Vm {
     }
     fn item(&self, name: &str, k: &str) -> Value {
         if let Arr(a) = self.get(name) {
-            return a.borrow().get(k).cloned().unwrap_or_default();
+            return a.borrow().get(k.as_bytes()).cloned().unwrap_or_default();
         }
         Unset
     }
@@ -265,15 +362,19 @@ impl Vm {
         }
         self.globals.insert(k.into(), v);
     }
-    fn regex(&self, s: &str) -> Res<bu_regex::Regex> {
+    fn regex(&self, s: &[u8]) -> Res<bu_regex::Regex> {
         let options = bu_regex::Options {
             icase: self.get("IGNORECASE").truth() && !self.cfg.traditional,
             ..Default::default()
         };
-        bu_regex::Regex::new(&parser::regex_pattern(s), options)
+        let mut pattern = parser::regex_pattern(s);
+        if self.cfg.bytes {
+            pattern = syntax(&pattern).into_bytes();
+        }
+        bu_regex::Regex::new_bytes(&pattern, options)
             .map_err(|e| format!("invalid regexp: {e}").into())
     }
-    fn record(&mut self, s: String) -> Res<()> {
+    fn record(&mut self, s: Vec<u8>) -> Res<()> {
         self.fields = self
             .split_fields(&s)?
             .into_iter()
@@ -284,9 +385,12 @@ impl Vm {
         self.set("NF", Num(self.fields.len() as f64));
         Ok(())
     }
-    fn input_value(&self, s: String) -> Value {
+    fn input_value(&self, s: Vec<u8>) -> Value {
         if self.cfg.non_decimal {
-            let t = s.trim();
+            let Ok(t) = std::str::from_utf8(&s) else {
+                return Input(s);
+            };
+            let t = t.trim();
             let (base, digits) =
                 if let Some(x) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
                     (16, x)
@@ -301,7 +405,7 @@ impl Vm {
         }
         Input(s)
     }
-    fn string(&self, v: &Value, fmt: &str) -> Res<String> {
+    fn string(&self, v: &Value, fmt: &str) -> Res<Vec<u8>> {
         match v {
             Big(s) if s.contains('.') => {
                 self.format_with(&self.get(fmt).text(), std::slice::from_ref(v), |x| {
@@ -319,13 +423,13 @@ impl Vm {
     }
 }
 impl Evaluator<'_> {
-    async fn key(&mut self, args: &[Expr]) -> Res<String> {
+    async fn key(&mut self, args: &[Expr]) -> Res<Vec<u8>> {
         let mut parts = vec![];
         for arg in args {
             let v = self.eval(arg).await?;
             parts.push(self.string(&v, "CONVFMT")?)
         }
-        Ok(parts.join(&self.get("SUBSEP").text()))
+        Ok(parts.join(self.get("SUBSEP").text().as_slice()))
     }
     async fn place(&mut self, e: &Expr) -> Res<Place> {
         stack::boxed(self.stack, async move {
@@ -392,7 +496,7 @@ impl Vm {
                 .iter()
                 .map(|v| self.string(v, "CONVFMT"))
                 .collect::<Res<Vec<_>>>()?
-                .join(ofs);
+                .join(ofs.as_slice());
             self.set("$0", Str(text));
             self.pending_ofs = None;
         }
@@ -464,16 +568,16 @@ impl Vm {
     }
 }
 impl Vm {
-    fn as_string(&self, v: &Value) -> Res<String> {
+    fn as_string(&self, v: &Value) -> Res<Vec<u8>> {
         self.string(v, "CONVFMT")
     }
 }
 impl Evaluator<'_> {
-    async fn eval_string(&mut self, e: &Expr) -> Res<String> {
+    async fn eval_string(&mut self, e: &Expr) -> Res<Vec<u8>> {
         let v = self.eval(e).await?;
         self.as_string(&v)
     }
-    async fn pattern(&mut self, e: &Expr) -> Res<String> {
+    async fn pattern(&mut self, e: &Expr) -> Res<Vec<u8>> {
         if let Expr::Regex(s) = e {
             Ok(s.clone())
         } else {
@@ -494,7 +598,7 @@ pub fn run() -> ExitCode {
             return 2.into();
         }
     };
-    let name = cfg.args[0].clone();
+    let name = cfg.args[0].diagnostic().to_string();
     let mut vm = match parser::compile(&cfg) {
         Ok(p) => Vm::new(cfg, p),
         Err(e) => {

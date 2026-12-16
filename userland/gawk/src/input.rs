@@ -20,7 +20,7 @@ impl Evaluator<'_> {
         }
         Ok(())
     }
-    fn next_path(&mut self) -> Res<Option<String>> {
+    fn next_path(&mut self) -> Res<Option<Vec<u8>>> {
         while self.input.index + 1 < self.get("ARGC").num() as usize {
             self.input.index += 1;
             let i = self.input.index;
@@ -48,26 +48,30 @@ impl Evaluator<'_> {
         }
         Ok(())
     }
-    async fn main_record(&mut self) -> Res<Option<String>> {
+    async fn main_record(&mut self) -> Res<Option<Vec<u8>>> {
         loop {
             if self.input.reader.is_none() {
                 let Some(path) = self.next_path()? else {
                     return Ok(None);
                 };
                 self.input.opened = true;
-                if !self.cfg.traditional && path != "-" && std::path::Path::new(&path).is_dir() {
+                if !self.cfg.traditional
+                    && path != b"-"
+                    && std::path::Path::new(OsStr::from_bytes(&path)).is_dir()
+                {
                     eprintln!(
-                        "{}: warning: command line argument `{path}' is a directory: skipped",
-                        self.cfg.args[0]
+                        "{}: warning: command line argument `{}' is a directory: skipped",
+                        self.cfg.args[0].diagnostic(),
+                        path.diagnostic()
                     );
                     continue;
                 }
                 self.set("FILENAME", Str(path.clone()));
                 self.set("FNR", Num(0.));
-                self.set("ERRNO", Str(String::new()));
+                self.set("ERRNO", Str(Vec::new()));
                 let reader = Reader::open(&path);
                 if let Err(Flow::Error(msg)) = &reader {
-                    self.set("ERRNO", Str(msg.clone()))
+                    self.set("ERRNO", Str(msg.as_bytes().to_vec()))
                 }
                 match self.hook(Pattern::BeginFile).await {
                     Err(Flow::NextFile) => continue,
@@ -122,7 +126,7 @@ impl Evaluator<'_> {
                 }
                 Ok(None) => Ok(Num(0.)),
                 Err(Flow::Error(e)) => {
-                    self.set("ERRNO", Str(e));
+                    self.set("ERRNO", Str(e.into_bytes()));
                     Ok(Num(-1.))
                 }
                 Err(f) => Err(f),

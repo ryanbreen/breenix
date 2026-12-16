@@ -129,19 +129,22 @@ impl Regex {
         text: &str,
         from: usize,
     ) -> Result<(Option<Range<usize>>, usize), Error> {
-        if !text.is_char_boundary(from) {
+        self.separator_at_bytes(text.as_bytes(), from)
+    }
+
+    /// As in separator_at, with byte offsets and malformed units preserved.
+    pub fn separator_at_bytes(
+        &self,
+        text: &[u8],
+        from: usize,
+    ) -> Result<(Option<Range<usize>>, usize), Error> {
+        if !text.is_boundary(from) {
             return Err(Error::Offset);
         }
         if self.0.backrefs || self.0.minimal != 0 {
-            return capture::separator(&self.0, text.as_bytes(), from);
+            return capture::separator(&self.0, text, from);
         }
-        Ok(dfa::scan(
-            &self.0,
-            text.as_bytes(),
-            from,
-            true,
-            (true, true),
-        ))
+        Ok(dfa::scan(&self.0, text, from, true, (true, true)))
     }
 
     /// Skip earlier starts without creating a new anchor or word boundary.
