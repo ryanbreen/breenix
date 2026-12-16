@@ -36,10 +36,9 @@ pub struct ProcessCredentials {
     pub sgid: u32,
     /// Supplementary group membership, shared until setgroups replaces it.
     pub groups: Arc<Vec<u32>>,
-    /// The last exec changed the effective user or group ID: the program
-    /// runs with an identity its invoker did not have, so its invoker may not
-    /// inspect it (`privilege::may_inspect`).
-    pub gained_at_exec: bool,
+    /// Effective IDs changed at or since exec. Only a plain exec resets
+    /// this protection (PR_SET_DUMPABLE(2const), ptrace(2)).
+    pub inspection_blocked: bool,
 }
 
 /// What an executable file confers at exec: its owner when its set-user-ID
@@ -91,7 +90,7 @@ impl ProcessCredentials {
             egid: 0,
             sgid: 0,
             groups: Arc::try_new(Vec::new())?,
-            gained_at_exec: false,
+            inspection_blocked: false,
         })
     }
 
@@ -105,6 +104,7 @@ impl ProcessCredentials {
         if uid == KEEP_ID {
             return Err(EINVAL as u64);
         }
+        let changed = self.euid != uid;
         if self.privileged() {
             (self.uid, self.euid, self.suid) = (uid, uid, uid);
         } else if uid == self.uid || uid == self.suid {
@@ -112,6 +112,7 @@ impl ProcessCredentials {
         } else {
             return Err(EPERM as u64);
         }
+        self.inspection_blocked |= changed;
         Ok(())
     }
 
@@ -121,6 +122,7 @@ impl ProcessCredentials {
         if gid == KEEP_ID {
             return Err(EINVAL as u64);
         }
+        let changed = self.egid != gid;
         if self.privileged() {
             (self.gid, self.egid, self.sgid) = (gid, gid, gid);
         } else if gid == self.gid || gid == self.sgid {
@@ -128,6 +130,7 @@ impl ProcessCredentials {
         } else {
             return Err(EPERM as u64);
         }
+        self.inspection_blocked |= changed;
         Ok(())
     }
 
@@ -135,6 +138,7 @@ impl ProcessCredentials {
     pub fn setresuid(&mut self, real: u32, effective: u32, saved: u32) -> Result<(), u64> {
         let privileged = self.privileged();
         let ids = set_real_effective_saved([self.uid, self.euid, self.suid], [real, effective, saved], privileged)?;
+        self.inspection_blocked |= self.euid != ids[1];
         [self.uid, self.euid, self.suid] = ids;
         Ok(())
     }
@@ -144,6 +148,7 @@ impl ProcessCredentials {
     pub fn setresgid(&mut self, real: u32, effective: u32, saved: u32) -> Result<(), u64> {
         let privileged = self.privileged();
         let ids = set_real_effective_saved([self.gid, self.egid, self.sgid], [real, effective, saved], privileged)?;
+        self.inspection_blocked |= self.egid != ids[1];
         [self.gid, self.egid, self.sgid] = ids;
         Ok(())
     }
@@ -164,6 +169,7 @@ impl ProcessCredentials {
     pub fn setreuid(&mut self, real: u32, effective: u32) -> Result<(), u64> {
         let privileged = self.privileged();
         let ids = set_real_effective([self.uid, self.euid, self.suid], real, effective, privileged)?;
+        self.inspection_blocked |= self.euid != ids[1];
         [self.uid, self.euid, self.suid] = ids;
         Ok(())
     }
@@ -172,6 +178,7 @@ impl ProcessCredentials {
     pub fn setregid(&mut self, real: u32, effective: u32) -> Result<(), u64> {
         let privileged = self.privileged();
         let ids = set_real_effective([self.gid, self.egid, self.sgid], real, effective, privileged)?;
+        self.inspection_blocked |= self.egid != ids[1];
         [self.gid, self.egid, self.sgid] = ids;
         Ok(())
     }
@@ -202,7 +209,7 @@ impl ProcessCredentials {
         }
         new.suid = new.euid;
         new.sgid = new.egid;
-        new.gained_at_exec = new.euid != self.euid || new.egid != self.egid;
+        new.inspection_blocked = new.euid != self.euid || new.egid != self.egid;
         new
     }
 
@@ -215,12 +222,12 @@ impl ProcessCredentials {
     /// Whether this process may read `target`'s private state
     /// (`privilege::may_inspect`): root may; otherwise this process's real
     /// user and group must equal each of the target's three, and the target
-    /// must not have gained an identity at exec.
+    /// must have kept its effective IDs at and since exec.
     pub fn may_inspect(&self, target: &ProcessCredentials) -> bool {
         if self.privileged() {
             return true;
         }
-        !target.gained_at_exec
+        !target.inspection_blocked
             && [target.uid, target.euid, target.suid].iter().all(|&id| id == self.uid)
             && [target.gid, target.egid, target.sgid].iter().all(|&id| id == self.gid)
     }
@@ -316,6 +323,24 @@ mod tests {
     }
 
     #[test]
+    fn inspection_after_drop_requires_plain_exec() {
+        let mut daemon = ProcessCredentials::root();
+        daemon.setresgid(6, 6, 6).unwrap();
+        daemon.setresuid(5, 5, 5).unwrap();
+        let peer = user(5, 6);
+        assert!(!peer.may_inspect(&daemon));
+        let mut clean = daemon.after_exec(ExecIdentity::default(), false);
+        clean.setuid(5).unwrap();
+        assert!(peer.may_inspect(&clean));
+        let mut group = ProcessCredentials::root();
+        group.setuid(5).unwrap();
+        group = group.after_exec(ExecIdentity::default(), false);
+        group.gid = 6;
+        group.setregid(6, 6).unwrap();
+        assert!(!peer.may_inspect(&group));
+    }
+
+    #[test]
     fn inspection_needs_matching_ids_and_no_gain() {
         let me = user(5, 6);
         assert!(me.may_inspect(&user(5, 6)));
@@ -327,10 +352,10 @@ mod tests {
         group.egid = 9;
         assert!(!me.may_inspect(&group));
         let setuid = me.after_exec(ExecIdentity { uid: Some(7), gid: None }, false);
-        assert!(setuid.gained_at_exec);
+        assert!(setuid.inspection_blocked);
         let mut dropped = setuid.clone();
         dropped.setuid(5).unwrap();
         assert!(!me.may_inspect(&dropped));
-        assert!(!me.after_exec(ExecIdentity::default(), false).gained_at_exec);
+        assert!(!me.after_exec(ExecIdentity::default(), false).inspection_blocked);
     }
 }

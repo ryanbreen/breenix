@@ -87,6 +87,7 @@ pub struct LoadedElf {
     /// End of loaded segments (page-aligned, start of heap)
     pub segments_end: u64,
     pub image_size: u64,
+    pub segments: alloc::sync::Arc<alloc::vec::Vec<crate::memory::address_space::Segment>>,
     pub data_size: u64,
     /// Lowest loaded address
     pub load_base: u64,
@@ -153,6 +154,7 @@ pub unsafe fn load_elf_kernel_space(data: &[u8]) -> Result<LoadedElf, &'static s
     );
 
     let mut image_size = 0u64;
+    let mut segments = alloc::vec::Vec::new();
     let mut data_size = 0u64;
     let mut max_segment_end: u64 = 0;
     let mut min_load_addr: u64 = u64::MAX;
@@ -183,6 +185,13 @@ pub unsafe fn load_elf_kernel_space(data: &[u8]) -> Result<LoadedElf, &'static s
                 .and_then(|n| n.checked_add(4095))
                 .ok_or("Segment size overflow")?
                 & !4095;
+            segments.try_reserve(1).map_err(|_| "segment allocation")?;
+            segments.push(crate::memory::address_space::Segment {
+                start: ph.p_vaddr & !4095,
+                bytes,
+                flags: ph.p_flags,
+                offset: ph.p_offset & !4095,
+            });
             image_size = image_size.checked_add(bytes).ok_or("Image size overflow")?;
             if ph.p_flags & 2 != 0 {
                 data_size = data_size.checked_add(bytes).ok_or("Data size overflow")?;
@@ -254,6 +263,7 @@ pub unsafe fn load_elf_kernel_space(data: &[u8]) -> Result<LoadedElf, &'static s
         entry_point: header.entry,
         segments_end: heap_start,
         image_size,
+        segments: alloc::sync::Arc::try_new(segments).map_err(|_| "segment allocation")?,
         data_size,
         load_base,
         phdr_vaddr,
@@ -357,6 +367,7 @@ pub fn load_elf_into_page_table(
     );
 
     let mut image_size = 0u64;
+    let mut segments = alloc::vec::Vec::new();
     let mut data_size = 0u64;
     let mut max_segment_end: u64 = 0;
     let mut min_load_addr: u64 = u64::MAX;
@@ -390,6 +401,13 @@ pub fn load_elf_into_page_table(
                 .and_then(|n| n.checked_add(4095))
                 .ok_or("Segment size overflow")?
                 & !4095;
+            segments.try_reserve(1).map_err(|_| "segment allocation")?;
+            segments.push(crate::memory::address_space::Segment {
+                start: ph.p_vaddr & !4095,
+                bytes,
+                flags: ph.p_flags,
+                offset: ph.p_offset & !4095,
+            });
             image_size = image_size.checked_add(bytes).ok_or("Image size overflow")?;
             if ph.p_flags & 2 != 0 {
                 data_size = data_size.checked_add(bytes).ok_or("Data size overflow")?;
@@ -447,6 +465,7 @@ pub fn load_elf_into_page_table(
         entry_point: header.entry,
         segments_end: heap_start,
         image_size,
+        segments: alloc::sync::Arc::try_new(segments).map_err(|_| "segment allocation")?,
         data_size,
         load_base,
         phdr_vaddr,

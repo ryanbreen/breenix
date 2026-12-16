@@ -89,6 +89,12 @@ pub mod attrs;
 pub mod fs_errno;
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod syscall_errno;
+#[path = "../../../kernel/src/syscall/held_open.rs"]
+pub mod syscall_held_open;
+// `fs/namei` and `sys_rename`, which read and move the names, are not here.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/fs/vfs/held_names.rs"]
+pub mod held_names;
 // The production procfs content a descriptor holds (`FdKind::ProcfsFile`);
 // the descriptor tests open no report, so its slots go unused here.
 #[allow(dead_code)]
@@ -97,6 +103,11 @@ pub mod procfs_report;
 pub mod fs {
     pub mod procfs {
         pub use crate::procfs_report::Content;
+        #[derive(Clone, Copy, Debug)]
+        pub enum ProcEntryType {}
+        pub fn open_entry(entry: ProcEntryType) -> Result<Content, i32> {
+            match entry {}
+        }
     }
     pub use crate::attrs;
     pub use crate::fs_errno as errno;
@@ -108,8 +119,22 @@ pub mod fs {
         #[derive(Clone, Copy, Debug)]
         pub enum DeviceType {
             Null,
+            Console,
+            /// A terminal logged in to this user.
+            Owned(u32),
         }
         impl DeviceType {
+            pub fn attrs(&self) -> crate::attrs::InodeAttrs {
+                let (mode, uid) = match self {
+                    Self::Null => (0o666, 0),
+                    Self::Console => (0o600, 0),
+                    Self::Owned(uid) => (0o620, *uid),
+                };
+                crate::attrs::InodeAttrs::new(0o020000 | mode, uid, 0)
+            }
+            pub fn is_writable(&self) -> bool {
+                true
+            }
             pub fn terminal(self) -> Option<u8> {
                 None
             }
@@ -125,13 +150,26 @@ pub mod fs {
         pub fn release_closed(_: u64, _: &crate::fd::FdKind) {}
     }
     pub mod vfs {
+        pub use crate::held_names;
         pub mod file {
             pub struct OpenFile;
         }
+        #[derive(Debug)]
         pub struct VNode {
             pub mount: usize,
             pub ino: u64,
             pub incarnation: u64,
+            pub filesystem: OneInode,
+        }
+        /// A filesystem stand-in: getattr returns these attributes.
+        #[derive(Debug)]
+        pub struct OneInode {
+            pub attrs: crate::attrs::InodeAttrs,
+        }
+        impl OneInode {
+            pub fn getattr(&self, _: u64) -> Result<&Self, crate::fs_errno::Errno> {
+                Ok(self)
+            }
         }
     }
 }
@@ -253,6 +291,7 @@ pub mod syscall {
         pub struct EpollInstance;
     }
     pub use crate::syscall_errno as errno;
+    pub use crate::syscall_held_open as held_open;
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
         Ok(u64),
@@ -793,7 +832,11 @@ fn fifo_nonblocking_writer_enxio_takes_no_reference() {
 }
 
 fn handle(ino: u64, incarnation: u64) -> alloc::sync::Arc<fs::vfs::VNode> {
-    alloc::sync::Arc::new(fs::vfs::VNode { mount: 1, ino, incarnation })
+    handle_with(ino, incarnation, attrs::InodeAttrs::new(0o010600, 0, 0))
+}
+fn handle_with(ino: u64, incarnation: u64, attrs: attrs::InodeAttrs) -> alloc::sync::Arc<fs::vfs::VNode> {
+    let filesystem = fs::vfs::OneInode { attrs };
+    alloc::sync::Arc::new(fs::vfs::VNode { mount: 1, ino, incarnation, filesystem })
 }
 #[test]
 fn inode_aliases_share_runtime_and_recreated_names_do_not() {
@@ -947,6 +990,8 @@ mod fifo_policy;
 
 mod fifo_disk;
 
+mod held_open;
+
 mod allocation;
 
 #[path = "../../../kernel/src/fs/ext2/namespace_alloc.rs"]
@@ -960,6 +1005,9 @@ fn anonymous_pipe_inode_is_stable_for_all_references_and_distinct_per_pipe() {
     let pipe = std::sync::Arc::new(spin::Mutex::new(pipe::PipeBuffer::try_new().expect("fixture pipe buffer")));
     let sent = pipe.clone();
     let received = sent.clone();
+    let (reader, writer) = pipe::create_pipe().unwrap();
+    reader.lock().owner = (42, 7);
+    assert_eq!(writer.lock().owner, (42, 7));
     let inode = pipe.lock().inode();
     assert_ne!(inode, 0);
     assert_eq!(pipe.lock().inode(), inode);
@@ -1054,14 +1102,25 @@ pub mod tty {
         pub struct PtyPair {
             pub pty_num: u32,
             pub master_refcount: AtomicUsize,
+            pub slave_owner: (u32, u32, u32),
         }
         impl PtyPair {
+            pub fn for_owner(uid: u32, mode: u32) -> Self {
+                Self { pty_num: 0, master_refcount: AtomicUsize::new(1), slave_owner: (uid, 0, mode) }
+            }
+            pub fn is_unlocked(&self) -> bool {
+                true
+            }
+            pub fn master_closed(&self) -> bool {
+                false
+            }
+            pub fn slave_owner(&self) -> (u32, u32, u32) {
+                self.slave_owner
+            }
             pub fn revoked_since(&self, _: u64) -> bool {
                 false
             }
-            pub fn slave_open(&self) {
-                unreachable!("no host PTY")
-            }
+            pub fn slave_open(&self) {}
         }
         pub fn close_master_ref(_: &PtyPair) {
             unreachable!("no host PTY")

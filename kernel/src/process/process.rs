@@ -365,9 +365,9 @@ pub struct Process {
     pub cmdline: Option<alloc::sync::Arc<alloc::vec::Vec<u8>>>,
 
     /// Where exec wrote the argument strings in the process's memory: their
-    /// start address and length. /proc/[pid]/cmdline reads them from there,
+    /// start address, argv byte length and following environment byte length. /proc/[pid]/cmdline reads them from there,
     /// so a program that rewrites its argv shows the new bytes, as on Linux.
-    pub cmdline_area: Option<(u64, u64)>,
+    pub cmdline_area: Option<(u64, u64, u64)>,
 
     /// Milliseconds after boot at which the process was created. Exec keeps it.
     pub start_ms: u64,

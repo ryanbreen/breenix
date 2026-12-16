@@ -14,6 +14,16 @@ mod file_map {
     pub struct Binding;
 }
 
+mod fs {
+    pub mod vfs {
+        pub mod held_names {
+            /// These cases map no file.
+            #[derive(Debug)]
+            pub struct HeldName;
+        }
+    }
+}
+
 mod ipc {
     pub mod shmem {
         #[derive(Clone, Debug)]

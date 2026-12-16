@@ -79,6 +79,8 @@ static SUITE: Suite = suite(
             case("renice-other-eperm", "A user cannot change another user's priority (EPERM)", renice_other),
         ]),
         category("proc-dev", "/proc, device nodes and privileged ports by owner and mode", &[
+            case("proc-fd-other", "Refuse descriptor and private process access across users", proc_fd_other),
+            case("proc-environ-other", "Refuse another user’s initial environment", proc_environ_other),
             case("proc-exe-other-eacces", "A user cannot read another user's /proc/<pid>/exe (EACCES) and may read their own", proc_exe_other),
             case("kernel-output-other-eacces", "A user cannot read another user's thread kernel_output (EACCES) and may read their own", kernel_output_other),
             case("kmsg-user-eacces", "/proc/kmsg is root's alone (EACCES)", kmsg_user),
@@ -1394,6 +1396,84 @@ fn renice_other() -> CaseResult {
 
 // ---------------------------------------------------------------------------
 // proc-dev
+
+#[path = "proc_fd_case.rs"]
+mod proc_fd_case;
+
+fn proc_fd_other() -> CaseResult {
+    proc_fd_case::second_user()?;
+    proc_fd_case::device_access()?;
+    proc_fd_case::names()?;
+    let (reader, writer) = io::pipe()?;
+    let inherited = format!("/proc/self/fd/{}", reader.raw());
+    let result = as_user(B, || {
+        readlink(&inherited).map_err(|e| format!("inspect inherited pipe: {e}"))?;
+        refused("reopen root pipe", try_open(&inherited, O_RDONLY), EACCES)
+    });
+    let _ = io::close(reader);
+    let _ = io::close(writer);
+    result?;
+    let null = ok("open null", open("/dev/null", O_RDWR, 0))?;
+    let link = format!("/proc/self/fd/{null}");
+    ok("narrow to read", try_open(&link, O_RDONLY))?;
+    ok("narrow to write", try_open(&link, O_WRONLY))?;
+    close(null);
+    let report = ok("open meminfo", open("/proc/meminfo", O_RDONLY, 0))?;
+    let bytes = std::fs::read(format!("/proc/self/fd/{report}")).map_err(|e| e.to_string())?;
+    check(bytes.starts_with(b"MemTotal:"), "reopened meminfo")?;
+    close(report);
+    // proc_pid_fd(5). A replacement at the same name must not be opened.
+    let dir = Dir::new("proc-fd", 0o700, 0, 0)?;
+    let path = dir.file("held", 0, 0, 0o600, b"original")?;
+    let held = ok("open held file", open(&path, O_RDONLY, 0))?;
+    let rotated = dir.path("rotated");
+    ok("rotate held file", rename(&path, &rotated))?;
+    let link = format!("/proc/self/fd/{held}");
+    check(readlink(&link).ok().as_ref() == Some(&rotated), "renamed fd link")?;
+    ok("restore held name", rename(&rotated, &path))?;
+    ok("unlink held file", unlink(&path))?;
+    make_file(&path, b"replacement")?;
+    check(readlink(&link).ok() == Some(format!("{path} (deleted)")), "deleted fd link")?;
+    let bytes = std::fs::read(&link).map_err(|e| e.to_string())?;
+    check(bytes == b"original", "reopened a replacement")?;
+    close(held);
+    let socket = ok("create socket", sc(nr::SOCKET, &[2, 1, 0]))?;
+    refused("reopen socket", try_open(&format!("/proc/self/fd/{socket}"), O_RDONLY), 6)?;
+    close(socket);
+    let (target, fd) = Holder::start_with(B, || {
+        ok("hold a readable file", open("/etc/passwd", O_RDONLY, 0)).map(|n| n.to_string())
+    })?;
+    as_user(A, || {
+        for leaf in ["fd", "fdinfo", &format!("fd/{fd}"), &format!("fdinfo/{fd}"), "cwd", "root", "maps", "smaps", "io"] {
+            let path = format!("/proc/{}/{leaf}", target.pid);
+            refused(&path, try_open(&path, O_RDONLY), EACCES)?;
+            if leaf.starts_with("fd/") || matches!(leaf, "cwd" | "root") {
+                match readlink(&path) {
+                    Err(e) => refused(&path, e, EACCES)?,
+                    Ok(_) => return Err(format!("readlink disclosed {path}")),
+                }
+            }
+        }
+        for leaf in ["comm", "limits", "statm"] {
+            let path = format!("/proc/{}/{leaf}", target.pid);
+            ok(&path, try_open(&path, O_RDONLY))?;
+        }
+        Ok(())
+    })
+}
+
+fn proc_environ_other() -> CaseResult {
+    let target = Holder::start(B)?;
+    as_user(B, || {
+        let path = format!("/proc/{}/environ", target.pid);
+        refused("peer after ID drop without exec", try_open(&path, O_RDONLY), EACCES)
+    })?;
+    as_user(A, || {
+        let path = format!("/proc/{}/environ", target.pid);
+        refused(&path, try_open(&path, O_RDONLY), EACCES)?;
+        ok("own initial environment", try_open("/proc/self/environ", O_RDONLY)).map(|_| ())
+    })
+}
 
 fn proc_exe_other() -> CaseResult {
     let target = Holder::start(B)?;

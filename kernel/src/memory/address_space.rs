@@ -28,7 +28,16 @@ use super::vma::Vma;
 use super::vma_index::VmaIndex;
 
 /// The mapping metadata under the mapping lock.
+#[derive(Debug, Clone, Copy)]
+pub struct Segment {
+    pub start: u64,
+    pub bytes: u64,
+    pub flags: u32,
+    pub offset: u64,
+}
+
 pub struct Mapping {
+    pub segments: Option<Arc<Vec<Segment>>>,
     /// Disjoint virtual memory areas, iterated in descending start-address order.
     pub vmas: VmaIndex,
     /// Heap start address (page-aligned, set from the ELF segments' end).
@@ -63,6 +72,7 @@ impl Mapping {
             mmap_hint: crate::memory::vma::MMAP_REGION_END,
             mmap_pending: Vec::new(),
             mmap_gaps: None,
+            segments: None,
             image_size: 0,
             peak_bytes: 0,
             image_data_size: 0,

@@ -39,19 +39,37 @@ pub mod procfs {
     pub struct Node(u64);
     impl Node {
         pub fn inode(&self) -> u64 { self.0 }
-        pub fn is_directory(&self) -> bool { matches!(self.0, 1 | 6) }
+        pub fn is_directory(&self) -> bool { matches!(self.0, 1 | 6 | 7) }
     }
     pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
         let ino = match path {
             "/proc/1" => 1,
             "/proc/trace/teardown" => 6,
             "/proc/1/status" => 5,
+            "/proc/1/fd" => 7,
+            "/proc/1/fd/3" => 8,
             "/proc/kmsg" => 2,
             "/proc/breenix/boot-serial" => 3,
             "/proc/breenix/display-crc" => 4,
             _ => return None,
         };
         Some(ProcEntry { entry_type: Node(ino) })
+    }
+    #[derive(Debug)]
+    pub struct HeldFd(pub u64);
+    pub static HELD_NODE: std::sync::Mutex<Option<std::sync::Arc<crate::vfs::VNode>>> =
+        std::sync::Mutex::new(None);
+    pub fn held_node(fd: &HeldFd) -> Option<(usize, std::sync::Arc<crate::vfs::VNode>)> {
+        if fd.0 != 5 { return None; }
+        HELD_NODE.lock().unwrap().clone().map(|node| (node.mount, node))
+    }
+    pub fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
+        match path {
+            "/proc/1/fd/3" => Some(Ok(HeldFd(73))),
+            "/proc/1/fd/5" => Some(Ok(HeldFd(5))),
+            "/proc/1/fd/4" => Some(Err(13)),
+            _ => None,
+        }
     }
     pub fn link_target(_: &str) -> Option<Result<Vec<u8>, u64>> { None }
     fn lookup(name: &str) -> Option<ProcEntry> {

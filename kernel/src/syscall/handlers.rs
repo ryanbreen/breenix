@@ -369,7 +369,7 @@ pub(crate) fn report_userspace_completion() {
 /// which), as the ordinary path refuses it. Kernel threads have no descriptor
 /// table at all, so they keep whatever fallback their handler already applied.
 ///
-/// A regular file not opened for the transfer's direction (`for_write`) fails
+/// A regular file or device not opened for the transfer's direction fails
 /// with `EBADF` too, as the ordinary path does.
 ///
 /// This runs only on the degenerate path. The ordinary path already performs
@@ -387,9 +387,7 @@ pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Resul
             return Ok(());
         };
         match process.fd_table.get(fd) {
-            Some(entry) if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => {
-                Err(super::errno::EBADF as u64)
-            }
+            Some(entry) if !entry.allows_io(write) => Err(super::errno::EBADF as u64),
             Some(entry)
                 if matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))
                     && !(if write {
@@ -410,6 +408,18 @@ pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Resul
 ///
 /// Supports stdout/stderr (serial port) and pipe write ends.
 pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    let result = do_write(fd, buf_ptr, count);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[3].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[1].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_write(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     write_with_limit(fd, buf_ptr, count, true)
 }
 
@@ -537,7 +547,6 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     unprivileged: !process?.cred.privileged(),
                     size_limit: process?.limits.get(crate::process::limits::FSIZE).soft,
                 },
-                FdKind::Directory(_) if fd_entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => WriteOperation::Ebadf,
                 FdKind::Directory(_) => WriteOperation::Eisdir,
                 FdKind::Device(device_type) => WriteOperation::Device {
                     device_type: device_type.clone(),
@@ -574,7 +583,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         // without PROCESS_MANAGER (#1650), unless the write needs the row.
         #[cfg(target_arch = "x86_64")]
         let quick = current_fd_table().and_then(|table| {
-            table.try_read_lockless(|inner| match inner.get(fd as i32) {
+            table.try_read_lockless(|inner| match inner.get_for_write(fd as i32) {
                 Some(fd_entry) => classify(fd_entry, None, &mut fifo_to_touch),
                 None => Some(WriteOperation::Ebadf),
             })
@@ -600,7 +609,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                 };
 
                 // Look up the file descriptor
-                let fd_entry = match process.fd_table.get(fd as i32) {
+                let fd_entry = match process.fd_table.get_for_write(fd as i32) {
                     Some(entry) => entry,
                     None => {
                         return SyscallResult::Err(9); // EBADF
@@ -1024,6 +1033,9 @@ pub(super) fn current_fd_table() -> Option<crate::ipc::FdTable> {
 }
 
 pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
+    // Keep the blocking routes in sys_read. The closure funnels early
+    // returns through the same accounting as the final descriptor match.
+    let read = || -> SyscallResult {
     use crate::ipc::FdKind;
 
     // Use trace level for stdin reads to avoid log spam during interactive shell
@@ -1059,7 +1071,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     #[cfg(target_arch = "x86_64")]
     if let Some(found) = current_fd_table().and_then(|table| {
         table.try_read_lockless(|inner| {
-            inner.get(fd as i32).map(|fd_entry| match &fd_entry.kind {
+            inner.get_for_read(fd as i32).map(|fd_entry| match &fd_entry.kind {
                 FdKind::PipeRead(pipe_buffer) => Some(QuickRead::Pipe(
                     pipe_buffer.clone(),
                     fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0,
@@ -1102,7 +1114,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     };
 
     // Look up the file descriptor
-    let fd_entry = match process.fd_table.get(fd as i32) {
+    let fd_entry = match process.fd_table.get_for_read(fd as i32) {
         Some(entry) => entry,
         None => {
             log::error!("sys_read: Bad fd {}", fd);
@@ -1396,7 +1408,6 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             );
             SyscallResult::Ok(bytes_read as u64)
         }
-        FdKind::Directory(_) if fd_entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => SyscallResult::Err(9),
         FdKind::Directory(_) => {
             // Cannot read from directory with read() - must use getdents
             log::debug!("sys_read: Cannot read from directory, use getdents instead");
@@ -1524,6 +1535,16 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             SyscallResult::Err(super::errno::EINVAL as u64)
         }
     }
+    };
+    let result = read();
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[2].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[0].fetch_add(*n, Relaxed);
+        }
+    }
+    result
 }
 
 /// sys_yield - Yield CPU to another task
@@ -3796,6 +3817,18 @@ pub fn sys_umask(mask: u32) -> SyscallResult {
 
 /// pread64 - Read from file at given offset without changing file position
 pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+    let result = do_pread64(fd, buf_ptr, count, offset);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[2].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[0].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
@@ -3889,6 +3922,18 @@ pub(super) fn read_positional_file(
 
 /// pwrite64 - Write to file at given offset without changing file position
 pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
+    let result = do_pwrite64(fd, buf_ptr, count, offset);
+    if let Some(s) = crate::task::thread::current_thread_signals() {
+        use core::sync::atomic::Ordering::Relaxed;
+        s.usage.io[3].fetch_add(1, Relaxed);
+        if let SyscallResult::Ok(n) = &result {
+            s.usage.io[1].fetch_add(*n, Relaxed);
+        }
+    }
+    result
+}
+
+fn do_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
     let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
