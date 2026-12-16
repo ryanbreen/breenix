@@ -34,3 +34,4 @@ shortcheck	Homebrew gcksum	cksum (GNU coreutils) 9.12
 restrict	Homebrew gcksum	cksum (GNU coreutils) 9.12
 list	Homebrew gcksum	cksum (GNU coreutils) 9.12
 warnlist	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha2tag	Homebrew gcksum	cksum (GNU coreutils) 9.12

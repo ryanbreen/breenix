@@ -8,7 +8,7 @@ use std::{
 };
 
 impl Algorithm {
-    fn tagged(label: &str) -> Option<Self> {
+    fn tagged(label: &str, cksum: bool) -> Option<Self> {
         Some(match label {
             "MD5" => Self::Md5,
             "SHA1" => Self::Sha1,
@@ -23,6 +23,8 @@ impl Algorithm {
             _ => {
                 let (sha3, bits) = if let Some(bits) = label.strip_prefix("SHA3-") {
                     (true, bits)
+                } else if cksum && label.starts_with("SHA2-") {
+                    (false, &label[5..])
                 } else {
                     (false, label.strip_prefix("SHA")?)
                 };
@@ -107,7 +109,7 @@ fn decode(s: &[u8], allow_base64: bool) -> Option<Vec<u8>> {
     }
 }
 
-fn parse(line: &[u8], selected: Option<Algorithm>, allow_base64: bool) -> Option<Record> {
+fn parse(line: &[u8], selected: Option<Algorithm>, cksum: bool) -> Option<Record> {
     let line = line
         .iter()
         .position(|b| !matches!(b, b' ' | b'\t'))
@@ -116,7 +118,9 @@ fn parse(line: &[u8], selected: Option<Algorithm>, allow_base64: bool) -> Option
     let line = line.strip_prefix(b"\\").unwrap_or(line);
     let end = line.iter().position(|b| matches!(b, b' ' | b'\t' | b'('))?;
     let first = &line[..end];
-    let tag = std::str::from_utf8(first).ok().and_then(Algorithm::tagged);
+    let tag = std::str::from_utf8(first)
+        .ok()
+        .and_then(|label| Algorithm::tagged(label, cksum));
     let (algorithm, hash, name) = if let Some(alg) = tag {
         if selected.is_some_and(|a| !a.accepts(alg)) {
             return None;
@@ -143,7 +147,7 @@ fn parse(line: &[u8], selected: Option<Algorithm>, allow_base64: bool) -> Option
     if name.is_empty() || name.contains(&0) {
         return None;
     }
-    let expected = decode(hash, allow_base64)?;
+    let expected = decode(hash, cksum)?;
     Some(Record {
         algorithm: algorithm.with_size(expected.len() * 8)?,
         expected,

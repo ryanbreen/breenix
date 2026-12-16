@@ -314,6 +314,14 @@
       ],
       "source": "gnu",
       "fixture": "lists"
+    },
+    {
+      "id": "sha2tag",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }
