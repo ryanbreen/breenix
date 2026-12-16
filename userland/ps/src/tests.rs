@@ -28,6 +28,20 @@ fn snapshot() {
         .unwrap();
         fs::write(dir.join("cmdline"), b"program\0\x1b\n\xff\0").unwrap();
     }
+    // Breenix allocates thread IDs independently of process IDs.
+    for (pid, tid, name, ticks) in [
+        (2, 7, "launcher_main", 200),
+        (3, 3, "launcher_main", 100),
+        (3, 9, "worker", 200),
+    ] {
+        let dir = proc.process(pid).join(format!("task/{tid}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("stat"),
+            format!("{tid} ({name}) S 2 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 2 0 100 10240 2"),
+        )
+        .unwrap();
+    }
     let run = |args: &[&str]| {
         let mut out = Vec::new();
         execute(
@@ -108,5 +122,20 @@ fn snapshot() {
     .unwrap();
     fs::write(proc.process(4).join("status"), "Process 4 not found\n").unwrap();
     assert_eq!(run(&["-eo", "comm="]), b"init\nparent\nleaf\n");
+    assert_eq!(
+        run(&["-Lp3", "-o", "pid=,lwp=,times=,comm="]),
+        b"      3       3       1 leaf\n      3       9       2 worker\n"
+    );
+    assert_eq!(run(&["-Lp2", "-o", "comm="]), b"parent\n");
+    assert_eq!(run(&["-L", "-C", "worker", "-o", "comm="]), b"worker\n");
+    assert_eq!(run(&["-L", "-C", "leaf", "-o", "comm="]), b"leaf\n");
+    let zombie = proc.process(1);
+    fs::create_dir(zombie.join("task")).unwrap();
+    fs::write(zombie.join("stat"), "1 (job) Z 0 1 1 0").unwrap();
+    fs::write(zombie.join("cmdline"), b"").unwrap();
+    assert_eq!(
+        run(&["-Lp1", "-o", "pid=,lwp=,state=,args="]),
+        b"      1       1 Z [job] <defunct>\n"
+    );
     fs::remove_dir_all(root).unwrap();
 }

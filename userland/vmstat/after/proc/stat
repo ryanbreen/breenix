@@ -1,0 +1,7 @@
+cpu 30 0 45 110 10 3 2 0 0 0
+intr 122 2 3
+ctxt 234
+procs_running 2
+procs_blocked 1
+processes 43
+btime 1
