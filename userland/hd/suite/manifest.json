@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "hd",
+  "binary": "hd",
+  "cases": [
+    {
+      "id": "alias",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "repeat",
+      "argv": [
+        "-v",
+        "-n32"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

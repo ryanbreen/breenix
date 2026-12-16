@@ -63,6 +63,50 @@ impl Diagnostics<'_> {
     pub fn operand(&self, operand: &str, reason: impl Display) -> ExitCode {
         self.error(format_args!("'{operand}': {reason}"), FAILURE)
     }
+    /// Treat a failed operand as EOF so buffered output can still be flushed.
+    /// The caller returns the recorded status after processing the other files.
+    pub fn input<'a>(
+        &'a self,
+        path: &'a std::ffi::OsStr,
+        status: &'a std::cell::Cell<u8>,
+    ) -> impl io::Read + 'a {
+        struct Input<'a> {
+            file: Option<std::fs::File>,
+            diag: &'a Diagnostics<'a>,
+            path: &'a std::ffi::OsStr,
+            status: &'a std::cell::Cell<u8>,
+        }
+        impl io::Read for Input<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(file) = &mut self.file else {
+                    return Ok(0);
+                };
+                match file.read(buf) {
+                    Err(e) if e.kind() != io::ErrorKind::Interrupted => {
+                        self.diag
+                            .operand(&self.path.to_string_lossy(), file_error(&e));
+                        self.status.set(FAILURE);
+                        self.file = None;
+                        Ok(0)
+                    }
+                    result => result,
+                }
+            }
+        }
+        let file = std::fs::File::open(path)
+            .map_err(|e| {
+                self.operand(&path.to_string_lossy(), file_error(&e));
+                status.set(FAILURE);
+            })
+            .ok();
+        Input {
+            file,
+            diag: self,
+            path,
+            status,
+        }
+    }
+
     pub fn usage(&self, reason: impl Display, status: u8) -> ExitCode {
         self.error(
             format_args!("{reason}\nTry '{} --help' for more information.", self.0),

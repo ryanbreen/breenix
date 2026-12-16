@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "zeros",
+      "kind": "file",
+      "hex": "00",
+      "repeat": 128
+    }
+  ]
+}

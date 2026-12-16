@@ -10,6 +10,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "base32"
+version = "0.1.0"
+dependencies = [
+ "basenc",
+]
+
+[[package]]
+name = "base64"
+version = "0.1.0"
+dependencies = [
+ "basenc",
+]
+
+[[package]]
 name = "basename"
 version = "0.1.0"
 dependencies = [
@@ -17,6 +31,16 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "basenc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -158,6 +182,17 @@ version = "0.1.0"
 [[package]]
 name = "bu-walk"
 version = "0.1.0"
+
+[[package]]
+name = "cal"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
 
 [[package]]
 name = "cat"
@@ -311,6 +346,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dos2unix"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "du"
 version = "0.1.0"
 dependencies = [
@@ -389,6 +434,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "getopt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "gpu-abi"
 version = "0.1.0"
 
@@ -400,7 +455,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hd"
+version = "0.1.0"
+dependencies = [
+ "hexdump",
+]
+
+[[package]]
 name = "head"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "hexdump"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
@@ -565,6 +638,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "od"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "paste"
 version = "0.1.0"
 dependencies = [
@@ -666,11 +749,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "shuf"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "sleep"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
  "bu-fmt",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "sort"
+version = "0.1.0"
+dependencies = [
+ "bu-collate",
+ "bu-diag",
+ "bu-human",
+ "bu-io",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
+name = "split"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-human",
+ "bu-io",
  "bu-opt",
  "bu-quote",
  "bu-sys",
@@ -687,6 +807,17 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-time",
+]
+
+[[package]]
+name = "strings"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -764,6 +895,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tr"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "tree"
 version = "0.1.0"
 dependencies = [
@@ -837,6 +979,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniq"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "unix2dos"
+version = "0.1.0"
+dependencies = [
+ "dos2unix",
+]
+
+[[package]]
 name = "unlink"
 version = "0.1.0"
 dependencies = [
@@ -879,6 +1038,16 @@ name = "whoami"
 version = "0.1.0"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "xxd"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]

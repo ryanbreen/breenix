@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "program": "split",
+  "binary": "split",
+  "cases": [
+    {
+      "id": "filter",
+      "argv": ["-l2", "--filter=cat -n"],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-n",
+        "2/3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lines",
+      "argv": [
+        "-n",
+        "l/2/3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "round",
+      "argv": [
+        "-n",
+        "r/2/3",
+        "-t",
+        ":"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "-d",
+        "-a",
+        "3",
+        "--additional-suffix=.log",
+        "-l2",
+        "--verbose"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "hex",
+      "argv": [
+        "--hex-suffixes=14",
+        "-b2",
+        "--verbose"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-C4",
+        "--verbose"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

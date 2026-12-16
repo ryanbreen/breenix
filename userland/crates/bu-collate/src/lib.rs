@@ -6,26 +6,29 @@ use std::cmp::Ordering;
 mod general;
 pub use general::general_numeric;
 
-fn priority(name: &str) -> u8 {
+fn priority(name: &[u8]) -> u8 {
     match name {
-        "" => 0,
-        "." => 1,
-        ".." => 2,
-        s if s.starts_with('.') => 3,
+        b"" => 0,
+        b"." => 1,
+        b".." => 2,
+        [b'.', ..] => 3,
         _ => 4,
     }
 }
 
 // Remove the longest chain of extensions, leaving a nonempty stem.
-fn stem(mut name: &str) -> &str {
-    while let Some((base, ext)) = name.rsplit_once('.') {
-        if base.is_empty()
-            || !ext.starts_with(|c: char| c.is_ascii_alphabetic() || c == '~')
-            || !ext.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'~')
+fn stem(mut name: &[u8]) -> &[u8] {
+    while let Some(dot) = name.iter().rposition(|&b| b == b'.') {
+        let ext = &name[dot + 1..];
+        if dot == 0
+            || !ext
+                .first()
+                .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'~')
+            || !ext.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'~')
         {
             break;
         }
-        name = base;
+        name = &name[..dot];
     }
     name
 }
@@ -41,38 +44,41 @@ fn magnitude(a: &str, b: &str) -> Ordering {
 }
 
 // A digit marks the end of the nonnumeric run, just like end of input.
-fn rank(c: Option<char>) -> u8 {
+fn rank(c: Option<u8>) -> u8 {
     match c {
-        Some('~') => 0,
-        None | Some('0'..='9') => 1,
+        Some(b'~') => 0,
+        None | Some(b'0'..=b'9') => 1,
         Some(c) if c.is_ascii_alphabetic() => 2,
         _ => 3,
     }
 }
 
-fn runs(mut a: &str, mut b: &str) -> Ordering {
+fn runs(mut a: &[u8], mut b: &[u8]) -> Ordering {
+    fn number(s: &[u8]) -> (&[u8], &[u8]) {
+        let (digits, rest) = s.split_at(s.iter().take_while(|b| b.is_ascii_digit()).count());
+        let zeros = digits.iter().take_while(|&&b| b == b'0').count();
+        (&digits[zeros..], rest)
+    }
     while !a.is_empty() || !b.is_empty() {
-        let left = a.chars().next();
-        let right = b.chars().next();
+        let left = a.first().copied();
+        let right = b.first().copied();
         let order = rank(left).cmp(&rank(right));
         if !order.is_eq() {
             return order;
         }
         if rank(left) == 1 {
-            let (x, rest_a) = digits(a);
-            let (y, rest_b) = digits(b);
-            let order = magnitude(x, y);
+            let (x, rest_a) = number(a);
+            let (y, rest_b) = number(b);
+            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
             if !order.is_eq() {
                 return order;
             }
             (a, b) = (rest_a, rest_b);
         } else {
-            let n = left.unwrap().len_utf8();
-            let m = right.unwrap().len_utf8();
             if left != right {
-                return collate(&a[..n], &b[..m]);
+                return left.cmp(&right);
             }
-            (a, b) = (&a[n..], &b[m..]);
+            (a, b) = (&a[1..], &b[1..]);
         }
     }
     Ordering::Equal
@@ -80,6 +86,11 @@ fn runs(mut a: &str, mut b: &str) -> Ordering {
 
 /// Version ordering including dot entries, tilde and compound extensions.
 pub fn version(a: &str, b: &str) -> Ordering {
+    version_bytes(a.as_bytes(), b.as_bytes())
+}
+
+/// Compare raw version keys without replacing invalid UTF-8.
+pub fn version_bytes(a: &[u8], b: &[u8]) -> Ordering {
     priority(a).cmp(&priority(b)).then_with(|| {
         let (x, y) = (stem(a), stem(b));
         let order = runs(x, y);
