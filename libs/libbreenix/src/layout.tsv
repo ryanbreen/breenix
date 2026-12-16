@@ -95,6 +95,7 @@ bin false bin 0755 0
 bin basename bin 0755 0
 bin bracket usr/libexec/breenix 0755 0
 bin dirname bin 0755 0
+bin dmesg bin 0755 0
 bin echo bin 0755 0
 bin env bin 0755 0
 bin printenv usr/bin 0755 0

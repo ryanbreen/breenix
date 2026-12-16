@@ -1,0 +1,5 @@
+[    1.200000 <    0.000000>] boot: online
+[    1.250000 <    0.050000>] disk: failed
+                              continued
+[    2.500000 <    1.250000>] service: "warn"\
+[    3.000001 <    0.500001>] hello

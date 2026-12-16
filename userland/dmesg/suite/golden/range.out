@@ -1,0 +1,2 @@
+daemon:warn  : [    2.500000] service: warn
+user  :info  : [    3.000001] hello

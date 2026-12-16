@@ -1,0 +1,25 @@
+{
+   "dmesg": [
+      {
+         "fac": "kern",
+         "pri": "info",
+         "time":     1.200000,
+         "msg": "boot: online"
+      },{
+         "fac": "kern",
+         "pri": "err",
+         "time":     1.250000,
+         "msg": "disk: failed\ncontinued"
+      },{
+         "fac": "daemon",
+         "pri": "warn",
+         "time":     2.500000,
+         "msg": "service: warn"
+      },{
+         "fac": "user",
+         "pri": "info",
+         "time":     3.000001,
+         "msg": "hello"
+      }
+   ]
+}

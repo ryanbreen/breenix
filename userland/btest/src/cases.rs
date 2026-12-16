@@ -169,7 +169,7 @@ fn run_case(
         .envs(case.env.iter().filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "BTEST_ROOT" | "BTEST_PROCESS" | "BTEST_TIME" | "BTEST_TERMINAL"
+                "BTEST_ROOT" | "BTEST_PROCESS" | "BTEST_TIME" | "BTEST_TERMINAL" | "BTEST_KMSG"
             )
         }))
         .args(args)
@@ -186,7 +186,12 @@ fn run_case(
     } else {
         None
     };
-    let (status, out, err) = execute(&mut command, deadline, case.stdout, terminal)?;
+    let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
+    let result = execute(&mut command, deadline, case.stdout, terminal, &mut log);
+    let check = log.finish();
+    log.restore().map_err(|e| format!("restore console: {e}"))?;
+    let (status, out, err) = result?;
+    check.map_err(|e| format!("log fixture: {e}"))?;
     if let Some(t) = tree {
         t.finish().map_err(|e| e.to_string())?
     }
@@ -287,6 +292,7 @@ fn execute(
     deadline: Instant,
     stdout: Stdout,
     terminal: Option<&Path>,
+    log: &mut crate::kmsg::Log,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
         return Err("case or suite timeout before spawn".into());
@@ -345,6 +351,8 @@ fn execute(
         }
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
+            log.observe(&out.bytes, &mut group.child)
+                .map_err(|e| format!("log follower: {e}"))?;
             status = group
                 .child
                 .try_wait()
