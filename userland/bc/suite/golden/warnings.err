@@ -1,0 +1,5 @@
+(standard_in) 1: (Warning) print statement
+(standard_in) 3: (Warning) comparison in expression
+(standard_in) 3: (Warning) && operator
+(standard_in) 5: (Warning) ! operator
+(standard_in) 5: (Warning) Last variable

@@ -53,6 +53,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "bracket"
 version = "0.1.0"
 dependencies = [
@@ -304,6 +315,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dc"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "dd"
 version = "0.1.0"
 dependencies = [
@@ -427,6 +449,19 @@ dependencies = [
  "bu-io",
  "bu-locale",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "expr"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-quote",
+ "bu-regex",
  "bu-sys",
 ]
 
@@ -796,6 +831,19 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
+name = "seq"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-quote",
  "bu-sys",
 ]
 
