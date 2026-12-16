@@ -173,15 +173,16 @@ pub fn sys_uname(buf_ptr: u64) -> SyscallResult {
         domainname: [0u8; 65],
     };
 
-    copy_utsname_field(&mut utsname.sysname, b"Breenix");
-    copy_utsname_field(&mut utsname.nodename, b"breenix");
-    copy_utsname_field(&mut utsname.release, b"0.1.0");
-    copy_utsname_field(&mut utsname.version, b"Breenix 0.1");
+    use crate::fs::procfs::sysctl::{Sys, OSTYPE, RELEASE, VERSION};
+    copy_utsname_field(&mut utsname.sysname, OSTYPE.as_bytes());
+    utsname.nodename = Sys::Hostname.name_bytes();
+    copy_utsname_field(&mut utsname.release, RELEASE.as_bytes());
+    copy_utsname_field(&mut utsname.version, VERSION.as_bytes());
     #[cfg(target_arch = "x86_64")]
     copy_utsname_field(&mut utsname.machine, b"x86_64");
     #[cfg(target_arch = "aarch64")]
     copy_utsname_field(&mut utsname.machine, b"aarch64");
-    copy_utsname_field(&mut utsname.domainname, b"(none)");
+    utsname.domainname = Sys::Domainname.name_bytes();
 
     if super::userptr::copy_to_user(buf_ptr as *mut Utsname, &utsname).is_err() {
         return SyscallResult::Err(super::errno::EFAULT as u64);

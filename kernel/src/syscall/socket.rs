@@ -61,7 +61,7 @@ const CONTROL_MAX: usize = 20_480;
 /// Linux's UIO_MAXIOV.
 const IOV_MAX: u64 = 1024;
 /// Linux's net.core.somaxconn: the cap on a listen backlog.
-const SOMAXCONN: i32 = 4096;
+pub(crate) const SOMAXCONN: i32 = 4096;
 /// The most bytes one protocol send or receive moves through the kernel. A
 /// stream send moves a longer buffer in pieces of this size and a stream
 /// receive returns a short count; a datagram or record longer than this is

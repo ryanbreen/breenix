@@ -175,14 +175,13 @@ impl Log for CombinedLogger {
                 None => {
                     // If we can't acquire the lock, fall back to basic log serial output (COM2)
                     // This prevents deadlocks when logging from interrupt handlers
-                    log_serial_println!("[INTR] {}: {}", target, args);
+                    crate::serial::SerialLogger::_log_print(
+                        crate::log_buffer::severity(level),
+                        format_args!("[INTR] {}: {}\n", target, args),
+                    );
                     return;
                 }
             };
-
-            // Get current timestamp if available
-            // TEMPORARILY DISABLE TIMESTAMPS TO DEBUG TIMER INTERRUPT HANG
-            let timestamp = 0;
 
             match state {
                 LoggerState::Buffering => {
@@ -194,52 +193,21 @@ impl Log for CombinedLogger {
                         }
                         None => {
                             // Fall back to log serial (COM2) if buffer is locked
-                            log_serial_println!("[BUFF] {}: {}", target, args);
+                            crate::serial::SerialLogger::_log_print(
+                                crate::log_buffer::severity(level),
+                                format_args!("[BUFF] {}: {}\n", target, args),
+                            );
                         }
                     }
                 }
-                LoggerState::SerialReady => {
-                    // Output to log serial (COM2) only with timestamp if available
-                    if timestamp > 0 {
-                        log_serial_println!(
-                            "{} - [{:>5}] {}: {}",
-                            timestamp,
-                            record.level(),
-                            record.target(),
-                            record.args()
-                        );
-                    } else {
-                        log_serial_println!(
-                            "[{:>5}] {}: {}",
-                            record.level(),
-                            record.target(),
-                            record.args()
-                        );
+                LoggerState::SerialReady | LoggerState::FullyInitialized => {
+                    crate::serial::SerialLogger::_log_print(
+                        crate::log_buffer::severity(level),
+                        format_args!("[{:>5}] {}: {}\n", level, target, args),
+                    );
+                    if matches!(state, LoggerState::FullyInitialized) {
+                        crate::console::log_record(level, args);
                     }
-                }
-                LoggerState::FullyInitialized => {
-                    // Output to log serial (COM2) - always
-
-                    if timestamp > 0 {
-                        log_serial_println!(
-                            "{} - [{:>5}] {}: {}",
-                            timestamp,
-                            record.level(),
-                            record.target(),
-                            record.args()
-                        );
-                    } else {
-                        log_serial_println!(
-                            "[{:>5}] {}: {}",
-                            record.level(),
-                            record.target(),
-                            record.args()
-                        );
-                    }
-
-                    // Also put the record on the screen console, which takes
-                    // records from any context.
-                    crate::console::log_record(record.level(), record.args());
                 }
             }
         }

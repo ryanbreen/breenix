@@ -276,6 +276,8 @@ pub type MountedNode = (Arc<crate::fs::vfs::VNode>, crate::fs::attrs::MountFlags
 /// State shared by descriptors created by dup, fork and descriptor passing.
 pub(crate) struct OpenFileDescription {
     status: AtomicU32,
+    /// Shared /dev/kmsg sequence or /proc/sys write offset across dup and fork.
+    pub(crate) stream_cursor: AtomicU64,
     pub(crate) flock: spin::Once<Arc<crate::fs::flock::FileLocks>>,
     /// A regular file opened with write access counts in its file's writers
     /// until its last descriptor closes (ETXTBSY, docs/plans/e3-page-cache.md 10.3).
@@ -286,6 +288,7 @@ impl OpenFileDescription {
     fn new(status: u32) -> Self {
         Self {
             status: AtomicU32::new(status),
+            stream_cursor: AtomicU64::new(0),
             flock: spin::Once::new(),
             writer: spin::Once::new(),
         }
@@ -533,13 +536,13 @@ impl FileDescriptor {
     }
 
     /// Whether read(2), or with `write` write(2), may use this entry. A path
-    /// handle allows neither, and a device or the console only what it was
+    /// handle allows neither, and devices, proc files and the console only what they were
     /// opened for. The other kinds check their own direction, or have an error
     /// of their own (EISDIR).
     pub(crate) fn allows_io(&self, write: bool) -> bool {
         let opened_for = if write { self.writable() } else { self.readable() };
         self.status_flags() & super::fd_flags::O_PATH == 0
-            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_)))
+            && (opened_for || !matches!(self.kind, FdKind::Device(_) | FdKind::StdIo(_) | FdKind::ProcfsFile { .. }))
     }
 
     /// Whether the open file description was opened for reading.

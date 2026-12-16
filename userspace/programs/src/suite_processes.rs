@@ -3104,6 +3104,8 @@ fn limits_prlimit_errors() -> CaseResult {
     target.release()
 }
 
+mod system_cases;
+
 /// proc_stat(5). Exercise both reports in one filtered test-root case.
 #[path = "proc_maps_case.rs"]
 mod proc_maps_case;
@@ -3732,6 +3734,10 @@ static SUITE: Suite = suite(
             case("prlimit-child", "prlimit sets and reads another process's limit", limits_prlimit_child),
             case("prlimit-swap", "prlimit returns the old limit while installing a new one", limits_prlimit_swap),
             case("prlimit-errors", "prlimit fails with ESRCH for a missing process and EPERM for another user's", limits_prlimit_errors),
+            case("host-name", "Runtime host and domain names agree with uname and reject unprivileged changes", system_cases::names),
+            case("proc-sys", "Read nr_open and reject writes to the fixed limit", system_cases::sysctl),
+            case("dev-kmsg", "Read a kernel log record after seek and poll and check log permissions", system_cases::kmsg),
+            case("ioprio", "I/O priorities follow fork and respect ownership and real-time privilege", system_cases::ioprio),
             case("proc-maps", "Check program, heap, stack and mmap rows in maps and smaps", proc_maps_case::run),
             case("accounting", "proc stat CPU and activity rows, child resource usage and wait4 agree", accounting_reports),
             case("rusage-self", "getrusage(RUSAGE_SELF) counts the caller's CPU time", limits_rusage_self),

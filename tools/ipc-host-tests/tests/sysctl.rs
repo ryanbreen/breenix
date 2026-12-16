@@ -1,0 +1,169 @@
+//! Exercise the kernel's UTS and sysctl code with host credentials and usercopy.
+extern crate alloc;
+#[path = "../../../kernel/src/syscall/errno.rs"]
+pub mod errno;
+#[path = "../../../kernel/src/syscall/sysinfo/names.rs"]
+mod names;
+#[path = "../../../kernel/src/fs/procfs/sysctl.rs"]
+pub mod sysctl;
+
+mod irq_safe_mutex {
+    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+}
+mod fs {
+    pub mod procfs {
+        pub use crate::sysctl;
+    }
+}
+mod syscall {
+    pub use crate::errno;
+    #[derive(Debug, PartialEq)]
+    pub enum SyscallResult {
+        Ok(u64),
+        Err(u64),
+    }
+    pub mod userptr {
+        pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+            if len > 0 {
+                if src == 0 {
+                    return Err(crate::errno::EFAULT as u64);
+                }
+                // Tests supply live buffers or deliberately invalid null pointers.
+                unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst, len) };
+            }
+            Ok(())
+        }
+    }
+}
+mod process {
+    pub mod privilege {
+        use std::cell::Cell;
+        thread_local! { pub static ROOT: Cell<bool> = const { Cell::new(false) }; }
+        pub enum Operation {
+            SetHostName,
+            KernelLog,
+        }
+        pub fn require(op: Operation) -> Result<(), u64> {
+            if ROOT.get() {
+                Ok(())
+            } else {
+                Err(match op {
+                    Operation::SetHostName => crate::errno::EPERM,
+                    Operation::KernelLog => crate::errno::EACCES,
+                } as u64)
+            }
+        }
+    }
+}
+mod log_buffer {
+    static LEVELS: spin::Mutex<[u8; 4]> = spin::Mutex::new([7, 4, 1, 7]);
+    pub fn printk() -> [u8; 4] {
+        *LEVELS.lock()
+    }
+    pub fn set_printk(value: [u8; 4]) {
+        *LEVELS.lock() = value;
+    }
+}
+
+use process::privilege::ROOT;
+use std::sync::atomic::AtomicU64;
+use syscall::SyscallResult as R;
+use sysctl::Sys;
+
+#[test]
+fn names_share_uts_bytes_and_recheck_permission() {
+    use names::{sys_setdomainname, sys_sethostname};
+    let bytes = [0xffu8; 64];
+    let p = bytes.as_ptr() as u64;
+    for (call, key) in [
+        (sys_sethostname as fn(u64, u64) -> R, Sys::Hostname),
+        (sys_setdomainname, Sys::Domainname),
+    ] {
+        ROOT.set(false);
+        assert_eq!(call(0, 65), R::Err(errno::EPERM as u64));
+        ROOT.set(true);
+        assert_eq!(call(p, 64), R::Ok(0));
+        assert_eq!(call(0, 65), R::Err(errno::EINVAL as u64));
+        assert_eq!(call(0, 1), R::Err(errno::EFAULT as u64));
+        assert_eq!(&key.name_bytes()[..64], &bytes);
+        assert_eq!(key.name_bytes()[64], 0);
+        assert_eq!(key.set_name(&[1; 65]), Err(errno::EINVAL as u64));
+        let full = AtomicU64::new(0);
+        key.write(&full, &[1; 65]).unwrap();
+        key.write(&full, b"ignored").unwrap();
+        assert_eq!(&key.name_bytes()[..64], &[1; 64]);
+        assert_eq!(key.name_bytes()[64], 0);
+        let pos = AtomicU64::new(0);
+        key.write(&pos, b"first").unwrap();
+        key.write(&pos, b"-part").unwrap();
+        key.write(&pos, b"\n").unwrap();
+        assert_eq!(&key.name_bytes()[..11], b"first-part\0");
+        key.write(&AtomicU64::new(0), b"new\n").unwrap();
+        ROOT.set(false);
+        assert!(key.write(&pos, b"bad").is_err());
+        assert_eq!(&key.name_bytes()[..5], b"new\0\0");
+        ROOT.set(true);
+        assert_eq!(call(0, 0), R::Ok(0));
+        assert_eq!(key.name_bytes(), [0; 65]);
+    }
+}
+
+#[test]
+fn printk_validates_before_publication() {
+    assert!(Sys::Printk.write(&AtomicU64::new(0), b"3").is_err());
+    ROOT.set(true);
+    Sys::Printk
+        .write(&AtomicU64::new(0), b"6\t3 1 7\n")
+        .unwrap();
+    let pos = AtomicU64::new(0);
+    Sys::Printk.write(&pos, b"4").unwrap();
+    Sys::Printk.write(&pos, b"\n").unwrap();
+    for bad in ["", "5 invalid", "5 3 1 7 0", "9", "5 8"] {
+        assert!(Sys::Printk
+            .write(&AtomicU64::new(0), bad.as_bytes())
+            .is_err());
+    }
+    assert_eq!(log_buffer::printk(), [4, 3, 1, 7]);
+}
+
+#[test]
+fn only_three_writable_leaves_and_no_flat_aliases() {
+    ROOT.set(true);
+    let mut writable = vec![];
+    for &node in Sys::ALL {
+        if node != Sys::Root {
+            let parent = node.path().rsplit_once('/').unwrap().0;
+            assert!(Sys::ALL.iter().any(|p| p.path() == parent && p.directory()));
+        }
+        if node.writable() {
+            writable.push(node.name());
+        } else {
+            assert!(node.write(&AtomicU64::new(0), b"0").is_err());
+        }
+    }
+    writable.sort();
+    assert_eq!(writable, ["domainname", "hostname", "printk"]);
+    assert_eq!(Sys::children("/proc/sys/kernel/random").count(), 2);
+    assert_eq!(Sys::children("/proc/sys").count(), 4);
+    assert_eq!(Sys::children("/proc").count(), 0);
+    assert_eq!(
+        Sys::children("/proc/sys")
+            .filter(|n| !n.directory())
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn uuid_version_variant_and_boot_lifetime() {
+    let mut n = 0;
+    let mut generate = || {
+        n += 1;
+        [n; 16]
+    };
+    let boot = Sys::BootId.uuid(&mut generate);
+    assert_eq!(boot, Sys::BootId.uuid(&mut generate));
+    assert_ne!(Sys::Uuid.uuid(&mut generate), Sys::Uuid.uuid(&mut generate));
+    assert_eq!(boot[6] >> 4, 4);
+    assert_eq!(boot[8] >> 6, 2);
+}

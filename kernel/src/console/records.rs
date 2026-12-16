@@ -35,14 +35,35 @@ pub fn panic_began() {
     PANIC.store(true, Ordering::Release);
 }
 
-/// Whether a kernel record of `level` is drawn on tty1. Records at INFO and
+/// Whether a kernel record of `level` is drawn on tty1. By default INFO and
 /// above are drawn while tty1 belongs to init's session or to no session.
 /// While getty or a login session holds it, the screen is the user's: kernel
 /// records, warnings and errors included, stay off it until a panic begins
 /// (ruling DEV-235). Serial and the kernel log keep each record.
 fn drawn(level: log::Level) -> bool {
-    level <= log::Level::Info
-        && (!SESSION.load(Ordering::Acquire) || (PANIC.load(Ordering::Acquire) && level <= log::Level::Error))
+    if PANIC.load(Ordering::Acquire) && level <= log::Level::Error {
+        return true;
+    }
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    let admitted = crate::log_buffer::visible(crate::log_buffer::severity(level));
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    let admitted = level <= log::Level::Info;
+    admitted && !SESSION.load(Ordering::Acquire)
+}
+
+/// The caller checked the actual syslog severity, which may differ from
+/// the legacy INFO label. A login session still owns its screen.
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub(crate) fn console_audit(line: &str) {
+    if !SESSION.load(Ordering::Acquire) {
+        with_grid(|console| {
+            let tty1 = &mut console.vts[0].grid;
+            tty1.write_kernel(b" INFO: ", true);
+            tty1.write_kernel(line.as_bytes(), false);
+            tty1.write_kernel(b"\n", false);
+            console.kernel_line_open = false;
+        });
+    }
 }
 
 /// Put a kernel log record on the console, as its own line.
@@ -68,18 +89,30 @@ pub fn log_record(level: log::Level, args: &fmt::Arguments) {
 /// line or part of one. It starts a fresh row unless it continues the kernel's
 /// own open line, and each line it ends returns to the first column (kernel
 /// records end lines with LF alone). Kernel output carries no level, so it is
-/// drawn as INFO.
+/// drawn according to the default printk severity.
 #[cfg(target_arch = "aarch64")]
 pub fn log_bytes(bytes: &[u8]) {
-    log_bytes_at(log::Level::Info, bytes);
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    let level = crate::log_buffer::printk();
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    let level = [7, 4, 1, 7];
+    if !SESSION.load(Ordering::Acquire) && level[1] < level[0] {
+        draw_bytes(bytes);
+    }
 }
 
 /// A serial record with a known severity, drawn by the same rule as
-/// `log_record`. Untyped serial output is INFO; diagnostics
-/// (`diag_println!`) are DEBUG and stay on serial.
+/// `log_record`. Diagnostics are DEBUG and hidden at the default threshold.
 #[cfg(target_arch = "aarch64")]
 pub fn log_bytes_at(level: log::Level, bytes: &[u8]) {
-    if bytes.is_empty() || !drawn(level) {
+    if drawn(level) {
+        draw_bytes(bytes);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn draw_bytes(bytes: &[u8]) {
+    if bytes.is_empty() {
         return;
     }
     with_grid(|console| {

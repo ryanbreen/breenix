@@ -12,7 +12,7 @@ pub enum DeviceType {
     Uinput,
     /// User filesystem daemon endpoint; each open starts unbound.
     Ufs,
-    /// /dev/kmsg - bounded, root-only audit messages to the kernel log
+    /// /dev/kmsg - root-only kernel log records and bounded audit writes
     Kmsg,
     /// Root-only suite records sent solely to the evidence UART.
     ScreenEvidence,

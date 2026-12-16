@@ -50,6 +50,9 @@ pub(crate) use holds::{authorize, follow_fd, held_node, list_fds, HeldFd};
 mod maps;
 pub use pid_path::Hold;
 mod system;
+pub mod sysctl;
+mod sysctl_values;
+use sysctl::Sys;
 pub use pid_path::TaskFile;
 mod receive_counters;
 mod status_memory;
@@ -66,9 +69,26 @@ mod xhci;
 pub use receive_counters::receive_counters_attrs;
 pub use report::Content;
 
+/// Breenix permissions for the P3 K4 catalog. Root owns the tree.
+pub fn sysctl_attrs(path: &str) -> Option<crate::fs::attrs::InodeAttrs> {
+    if !path.starts_with("/proc/sys") {
+        return None;
+    }
+    let node = Sys::ALL.iter().find(|node| node.path() == path)?;
+    let mode = if node.directory() {
+        0o040555
+    } else if node.writable() {
+        0o100644
+    } else {
+        0o100444
+    };
+    Some(crate::fs::attrs::InodeAttrs::new(mode, 0, 0))
+}
+
 /// Procfs entry types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcEntryType {
+    Sysctl(Sys),
     /// /proc/uptime - system uptime
     Uptime,
     /// /proc/version - kernel version
@@ -240,6 +260,7 @@ impl ProcEntryType {
     /// placeholder. Use `name_string()` for a dynamic name.
     pub fn name(&self) -> &'static str {
         match self {
+            ProcEntryType::Sysctl(node) => node.name(),
             ProcEntryType::Uptime => "uptime",
             ProcEntryType::Version => "version",
             ProcEntryType::MemInfo => "meminfo",
@@ -349,6 +370,7 @@ impl ProcEntryType {
     /// placeholder since the real path depends on the PID.
     pub fn path(&self) -> &'static str {
         match self {
+            ProcEntryType::Sysctl(node) => node.path(),
             ProcEntryType::Uptime => "/proc/uptime",
             ProcEntryType::Version => "/proc/version",
             ProcEntryType::MemInfo => "/proc/meminfo",
@@ -459,6 +481,8 @@ impl ProcEntryType {
     /// per PID, so no two entries share a number whatever the PID.
     pub fn inode(&self) -> u64 {
         match self {
+            // Breenix static proc inode range following /proc/block (600).
+            ProcEntryType::Sysctl(node) => 700 + *node as u64,
             ProcEntryType::Uptime => 1,
             ProcEntryType::Version => 2,
             ProcEntryType::MemInfo => 3,
@@ -565,6 +589,9 @@ impl ProcEntryType {
 
     /// Check if this is a directory
     pub fn is_directory(&self) -> bool {
+        if let Self::Sysctl(node) = self {
+            return node.directory();
+        }
         if matches!(self, ProcEntryType::ConsoleDir) {
             return true;
         }
@@ -747,8 +774,9 @@ pub fn init() {
         TraceProviders,
         TraceTeardownDir,
     ];
-    procfs.entries.try_reserve_exact(entries.len()).expect("boot: procfs entries");
+    procfs.entries.try_reserve_exact(entries.len() + Sys::ALL.len()).expect("boot: procfs entries");
     procfs.entries.extend(entries.into_iter().map(ProcEntry::new));
+    procfs.entries.extend(Sys::ALL.iter().map(|&node| ProcEntry::new(Sysctl(node))));
 
     procfs.initialized = true;
     log::info!("procfs: initialized with {} entries", procfs.entries.len());
@@ -772,6 +800,7 @@ pub fn lookup(name: &str) -> Option<ProcEntry> {
             // The receive counters' open permissions apply at their registered path.
             if relative == normalized
                 || (entry.entry_type != ProcEntryType::TraceReceiveCounters
+                    && !matches!(entry.entry_type, ProcEntryType::Sysctl(_))
                     && entry.entry_type.name() == normalized)
             {
                 return Some(entry.clone());
@@ -831,6 +860,9 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
     {
         let procfs = PROCFS.lock();
         for e in procfs.entries.iter().filter(|e| {
+            if let ProcEntryType::Sysctl(node) = e.entry_type {
+                return node == Sys::Root;
+            }
             if breenix_counter_file(&e.entry_type) {
                 return false;
             }
@@ -1103,6 +1135,7 @@ pub fn is_initialized() -> bool {
 /// The content as a String, or an error code
 pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
     match entry_type {
+        ProcEntryType::Sysctl(node) => sysctl_values::read(node),
         ProcEntryType::CompositorStatus => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
             crate::window::status::text(&caller).map(|s| s.into_bytes()).map_err(|e| -e)

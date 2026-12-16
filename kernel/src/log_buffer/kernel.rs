@@ -1,0 +1,115 @@
+//! Kernel dependencies of the K6 ring, kept out of standalone legacy
+//! snapshot tests. The host record test substitutes only these boundaries.
+use super::records;
+use crate::syscall::SyscallResult;
+
+pub(super) fn micros() -> u64 {
+    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+    seconds
+        .saturating_mul(1_000_000)
+        .saturating_add(nanos / 1000)
+}
+
+pub(super) fn privileged() -> bool {
+    use crate::process::privilege::{require, Operation};
+    require(Operation::KernelLog).is_ok()
+}
+
+pub(super) fn copy_out(addr: u64, bytes: &[u8]) -> Result<(), u64> {
+    crate::syscall::userptr::write_user_bytes(addr, bytes.as_ptr(), bytes.len())
+}
+
+pub(super) fn wait_read() -> Result<(), u64> {
+    use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
+    use crate::task::waitqueue::WaitQueueHead;
+    static WAIT: WaitQueueHead = WaitQueueHead::new();
+    // Use a 10 ms timeout so producers can publish from interrupt context
+    // without entering the scheduler to wake readers.
+    let deadline = IpcDeadline::Monotonic(micros().saturating_add(10_000).saturating_mul(1000));
+    match wait_on(&WAIT, &deadline, || true) {
+        WaitEnd::Interrupted(e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+pub fn sys_syslog(action: u64, buf: u64, len: u64) -> SyscallResult {
+    match records::syslog(action, buf, len) {
+        Ok(n) => SyscallResult::Ok(n),
+        Err(e) => SyscallResult::Err(e),
+    }
+}
+
+// Keep devfs's former log::info!(target: "audit", ...) spelling in the
+// legacy byte stream. Re-entering the logger would also create a second,
+// incorrectly kernel-attributed structured record.
+pub(super) fn audit(line: &str) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        crate::output_accounting::count("[ INFO] audit: \n".len() + line.len(), true);
+        crate::serial::SerialLogger::_log_print(None, format_args!("[ INFO] audit: {line}\n"));
+    }
+    #[cfg(target_arch = "aarch64")]
+    crate::serial_line::audit(line);
+}
+
+/// Map Rust levels by name to syslog(2) Log levels. TRACE shares DEBUG.
+pub(crate) fn severity(level: log::Level) -> u8 {
+    match level {
+        log::Level::Error => 3,
+        log::Level::Warn => 4,
+        log::Level::Info => 6,
+        log::Level::Debug | log::Level::Trace => 7,
+    }
+}
+
+pub(crate) fn kernel_record(level: u8, line: &[u8]) {
+    if !super::is_ready() {
+        return;
+    }
+    let text = line
+        .strip_suffix(b"\r\n")
+        .or_else(|| line.strip_suffix(b"\n"))
+        .unwrap_or(line);
+    records::publish(level.into(), text);
+}
+
+/// Mirror formatted records without allocating or formatting a second time.
+pub(crate) fn formatted_record(level: u8, args: core::fmt::Arguments) -> usize {
+    use core::fmt::{self, Write};
+    struct Message {
+        bytes: [u8; records::MAX_USER_WRITE],
+        used: usize,
+        total: usize,
+        level: u8,
+    }
+    impl Message {
+        fn finish(&mut self) {
+            if self.used != 0 {
+                kernel_record(self.level, &self.bytes[..self.used]);
+                self.used = 0;
+            }
+        }
+    }
+    impl Write for Message {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.total += s.len();
+            for b in s.bytes() {
+                self.bytes[self.used] = b;
+                self.used += 1;
+                if b == b'\n' || self.used == self.bytes.len() {
+                    self.finish()
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut msg = Message {
+        bytes: [0; records::MAX_USER_WRITE],
+        used: 0,
+        total: 0,
+        level,
+    };
+    let _ = msg.write_fmt(args);
+    msg.finish();
+    msg.total
+}

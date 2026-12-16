@@ -59,6 +59,8 @@ pub use records::log_record;
 #[cfg(target_arch = "aarch64")]
 pub use records::{log_bytes, log_bytes_at};
 pub use records::{console_session, panic_began, write_tty};
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub(crate) use records::console_audit;
 pub mod keymap;
 pub mod keys;
 pub mod raster;

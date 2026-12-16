@@ -65,6 +65,7 @@ mod multiplex;
 pub mod pipe;
 mod close_range;
 pub mod priority;
+mod ioprio;
 pub mod prctl;
 pub mod pty;
 pub mod random;
@@ -1002,6 +1003,29 @@ const STATX_SYSCALL_NUMBER: u64 = 332;
 #[cfg(target_arch = "aarch64")]
 const STATX_SYSCALL_NUMBER: u64 = 291;
 
+// Rust libc 0.2.191, Linux SYS_sethostname, SYS_setdomainname and SYS_syslog.
+#[cfg(target_arch = "x86_64")]
+const SETHOSTNAME_SYSCALL_NUMBER: u64 = 170;
+#[cfg(target_arch = "aarch64")]
+const SETHOSTNAME_SYSCALL_NUMBER: u64 = 161;
+#[cfg(target_arch = "x86_64")]
+const SETDOMAINNAME_SYSCALL_NUMBER: u64 = 171;
+#[cfg(target_arch = "aarch64")]
+const SETDOMAINNAME_SYSCALL_NUMBER: u64 = 162;
+#[cfg(target_arch = "x86_64")]
+const SYSLOG_SYSCALL_NUMBER: u64 = 103;
+#[cfg(target_arch = "aarch64")]
+const SYSLOG_SYSCALL_NUMBER: u64 = 116;
+// Rust libc 0.2.191 Linux SYS_ioprio_set / SYS_ioprio_get.
+#[cfg(target_arch = "x86_64")]
+const IOPRIO_SET_SYSCALL_NUMBER: u64 = 251;
+#[cfg(target_arch = "x86_64")]
+const IOPRIO_GET_SYSCALL_NUMBER: u64 = 252;
+#[cfg(target_arch = "aarch64")]
+const IOPRIO_SET_SYSCALL_NUMBER: u64 = 30;
+#[cfg(target_arch = "aarch64")]
+const IOPRIO_GET_SYSCALL_NUMBER: u64 = 31;
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);
@@ -1056,6 +1080,11 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         RECVMSG_SYSCALL_NUMBER => socket::sys_recvmsg(a[0], a[1], a[2]),
         ACCEPT4_SYSCALL_NUMBER => socket::sys_accept4(a[0], a[1], a[2], a[3]),
         CHROOT_SYSCALL_NUMBER => chroot::sys_chroot(a[0]),
+        SETHOSTNAME_SYSCALL_NUMBER => sysinfo::sys_sethostname(a[0], a[1]),
+        SETDOMAINNAME_SYSCALL_NUMBER => sysinfo::sys_setdomainname(a[0], a[1]),
+        SYSLOG_SYSCALL_NUMBER => crate::log_buffer::sys_syslog(a[0], a[1], a[2]),
+        IOPRIO_SET_SYSCALL_NUMBER => ioprio::sys_ioprio_set(a[0], a[1], a[2]),
+        IOPRIO_GET_SYSCALL_NUMBER => ioprio::sys_ioprio_get(a[0], a[1]),
         SYSINFO_SYSCALL_NUMBER => sysinfo::sys_sysinfo(a[0]),
         SETRESUID_SYSCALL_NUMBER => handlers::sys_setresuid(a[0] as u32, a[1] as u32, a[2] as u32),
         GETRESUID_SYSCALL_NUMBER => handlers::sys_getresuid(a[0], a[1], a[2]),

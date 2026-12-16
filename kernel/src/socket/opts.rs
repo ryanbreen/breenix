@@ -41,7 +41,7 @@ const SOCK_STREAM: u16 = 1;
 
 /// Linux's net.core.rmem_max and wmem_max: the largest size a caller may ask
 /// for before doubling.
-const BUF_MAX: usize = 212_992;
+pub(crate) const BUF_MAX: usize = 212_992;
 /// Linux's SOCK_MIN_RCVBUF and SOCK_MIN_SNDBUF on a 64-bit kernel.
 const RCVBUF_MIN: usize = 2_304;
 const SNDBUF_MIN: usize = 4_608;

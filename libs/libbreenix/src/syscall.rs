@@ -197,6 +197,12 @@ pub mod nr {
     pub const GETRLIMIT: u64 = 97;
     pub const PRLIMIT64: u64 = 302;
     pub const UNAME: u64 = 63;
+    // Rust libc 0.2.191, Linux x86_64 SYS_*.
+    pub const SETHOSTNAME: u64 = 170;
+    pub const SETDOMAINNAME: u64 = 171;
+    pub const SYSLOG: u64 = 103;
+    pub const IOPRIO_SET: u64 = 251;
+    pub const IOPRIO_GET: u64 = 252;
     // epoll
     pub const EPOLL_WAIT: u64 = 232;
     pub const EPOLL_CTL: u64 = 233;
@@ -404,6 +410,12 @@ pub mod nr {
     // Resource limits and system info (ARM64 has no getrlimit; use prlimit64)
     pub const PRLIMIT64: u64 = 261;
     pub const UNAME: u64 = 160;
+    // Rust libc 0.2.191, Linux aarch64 SYS_*.
+    pub const SETHOSTNAME: u64 = 161;
+    pub const SETDOMAINNAME: u64 = 162;
+    pub const SYSLOG: u64 = 116;
+    pub const IOPRIO_SET: u64 = 30;
+    pub const IOPRIO_GET: u64 = 31;
     // epoll
     pub const EPOLL_CREATE1: u64 = 20;
     pub const EPOLL_CTL: u64 = 21;

@@ -1,0 +1,85 @@
+//! The limits are the values used by their Breenix producers. See the
+//! sysctl catalog for the documented path and unit references.
+use super::sysctl::{Sys, OSTYPE, RELEASE, VERSION};
+use super::{oom, render};
+use crate::ipc::sysv::state;
+use alloc::vec::Vec;
+
+pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
+    macro_rules! line {
+        ($value:expr) => {
+            render(format_args!("{}\n", $value))
+        };
+    }
+    let value = match node {
+        Sys::Ostype => line!(OSTYPE),
+        Sys::Osrelease => line!(RELEASE),
+        Sys::Version => line!(VERSION),
+        Sys::Hostname | Sys::Domainname => {
+            // Counted UTS bytes need not be UTF-8.
+            let name = node.name_bytes();
+            let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len + 1).map_err(oom)?;
+            bytes.extend_from_slice(&name[..len]);
+            bytes.push(b'\n');
+            return Ok(bytes);
+        }
+        // proc_sys_kernel(5), including the four ordered sem limits and
+        // shmall in pages (shmmax in bytes).
+        Sys::Msgmax => line!(state::MSGMAX),
+        Sys::Msgmnb => line!(state::MSGMNB),
+        Sys::Msgmni => line!(state::MSGMNI),
+        Sys::Sem => render(format_args!(
+            "{}\t{}\t{}\t{}\n",
+            state::SEMMSL,
+            state::SEMMNS,
+            state::SEMOPM,
+            state::SEMMNI
+        )),
+        Sys::Shmmax => line!(state::SHMMAX),
+        Sys::Shmall => line!(state::SHMALL),
+        Sys::Shmmni => line!(state::SHMMNI),
+        Sys::Ngroups => line!(crate::process::credentials::NGROUPS_MAX),
+        // sched_rr_get_interval(2), nanoseconds to milliseconds.
+        Sys::Timeslice => line!(crate::syscall::sched::RR_INTERVAL_NS / 1_000_000),
+        Sys::Printk => {
+            let [console, message, minimum, default] = crate::log_buffer::printk();
+            render(format_args!("{console}\t{message}\t{minimum}\t{default}\n"))
+        }
+        Sys::Uuid | Sys::BootId => {
+            let id = node.uuid(|| {
+                let mut bytes = [0; 16];
+                crate::random::fill(&mut bytes);
+                bytes
+            });
+            // RFC 9562 §4 hex-and-dash representation.
+            let n = u128::from_be_bytes(id);
+            render(format_args!(
+                "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}\n",
+                n >> 96,
+                (n >> 80) as u16,
+                (n >> 64) as u16,
+                (n >> 48) as u16,
+                n & ((1 << 48) - 1)
+            ))
+        }
+        // proc_sys_fs(5), socket(7), tcp(7), listen(2).
+        Sys::NrOpen => line!(crate::ipc::fd::MAX_FDS),
+        Sys::Somaxconn => line!(crate::syscall::socket::SOMAXCONN),
+        Sys::Rmem | Sys::Wmem => line!(crate::socket::opts::BUF_MAX),
+        Sys::SynRetries => line!(crate::net::tcp::MAX_SYN_RETRIES),
+        Sys::Retries2 => line!(crate::net::tcp::MAX_RETRIES),
+        // admin-guide/sysctl/vm: percentage of dirtyable memory.
+        Sys::DirtyRatio => line!(crate::memory::dirty_limit::Limits::from_dirtyable(100, 0).limit),
+        Sys::Root
+        | Sys::Kernel
+        | Sys::Random
+        | Sys::Fs
+        | Sys::Net
+        | Sys::Core
+        | Sys::Ipv4
+        | Sys::Vm => return super::listing(Sys::children(node.path()).map(Sys::name)),
+    }?;
+    Ok(value.into_bytes())
+}

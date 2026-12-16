@@ -346,6 +346,9 @@ pub struct Process {
     /// Nice value, -20 (most favoured) to 19. Reported and inherited; the
     /// scheduler does not yet weigh it.
     pub nice: i8,
+    /// One row per thread, including CLONE_THREAD. A value of 0 follows nice.
+    /// K19 reports this value without weighting block requests yet.
+    pub ioprio: u16,
     /// CPU time charged by this process's threads and by the children it has
     /// waited for, shared by a thread group.
     pub cpu: alloc::sync::Arc<crate::task::thread::CpuAccount>,
@@ -601,6 +604,7 @@ impl Process {
             ctty: Some(crate::tty::ctty::TtyId::CONSOLE),
             cred: super::credentials::ProcessCredentials::try_root()?,
             nice: 0,
+            ioprio: 0,
             cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             // Default working directory is root
             cwd: crate::fs::namei::SharedWorkingDir::try_new()?,
@@ -659,6 +663,7 @@ impl Process {
     ) -> Result<Self, alloc::alloc::AllocError> {
         let mut child = Self::try_with_fd_table(id, name, entry_point, fd_table)?;
         child.limits = parent.limits.try_inherit()?;
+        child.ioprio = parent.ioprio;
         child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
         Ok(child)

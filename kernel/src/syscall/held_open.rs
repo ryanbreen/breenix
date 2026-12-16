@@ -124,7 +124,7 @@ pub(crate) fn open(
             check(InodeAttrs::new(mode, uid, gid), flags, cred)?;
         }
         FdKind::ProcfsFile { mode, owner, .. } => {
-            if flags & (3 | O_TRUNC) != O_RDONLY {
+            if flags & (3 | O_TRUNC) != O_RDONLY && mode & 0o200 == 0 {
                 return Err(EROFS as u64);
             }
             check(InodeAttrs::new(*mode, owner.0, owner.1), flags, cred)?;
