@@ -1,5 +1,5 @@
-//! statx(2) basic metadata. Both ABIs use the same layout. Leave optional
-//! fields zero and advertise only fields supplied by the stat path.
+//! statx(2) basic metadata for x86-64 and AArch64. Use the default value
+//! for optional fields outside STATX_BASIC_STATS.
 use super::Stat;
 
 #[repr(C)]

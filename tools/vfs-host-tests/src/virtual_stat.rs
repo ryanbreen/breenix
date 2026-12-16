@@ -20,8 +20,8 @@ fn diagnostics_need_no_content() {
         let mut st = Stat::zeroed();
         fill_proc(&mut st, path).unwrap();
         assert_eq!((st.st_ino, st.st_mode, st.st_uid, st.st_gid), (ino, mode, 42, 7));
-        // Both syscall ABIs have the same statx offsets. Every byte is
-        // initialized, including the explicit spare and extension fields.
+        // SAFETY: Statx uses explicit spare fields in place of padding.
+        // The conversion initializes those fields through Default.
         let bytes = unsafe { core::mem::transmute::<statx::Statx, [u8; 256]>(statx::Statx::from(&st)) };
         assert_eq!(bytes[28..30], (mode as u16).to_ne_bytes());
         assert_eq!(bytes[32..40], ino.to_ne_bytes());
