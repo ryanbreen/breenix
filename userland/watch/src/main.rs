@@ -40,9 +40,19 @@ fn execute(
         .spawn()?;
     drop(cmd);
     let mut data = Vec::new();
-    let result = reader.read_to_end(&mut data);
+    // Allow room for UTF-8 and styling, then drain without retaining the
+    // tail. Closing the pipe early would change the command's exit status.
+    let limit = (rows * cols * 32).max(65536);
+    let mut chunk = [0; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => data.extend_from_slice(&chunk[..n.min(limit - data.len())]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
     let status = child.wait()?;
-    result?;
     Ok((data, !status.success()))
 }
 
