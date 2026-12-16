@@ -50,7 +50,10 @@ impl Codec<'_> {
         };
         let mut lookup = [255; 256];
         for (i, b) in alphabet.iter().enumerate() {
-            lookup[*b as usize] = i as u8
+            lookup[*b as usize] = i as u8;
+            if self.name == "base16" {
+                lookup[b.to_ascii_lowercase() as usize] = i as u8;
+            }
         }
         let mut column = 0;
         let mut emit = |b: u8| -> io::Result<()> {

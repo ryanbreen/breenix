@@ -83,3 +83,7 @@ class Commands(unittest.TestCase):
             with self.subTest(flag=flag):
                 data = b"\1" + "hello".encode(encoding)
                 self.assertEqual(self.invoke("strings -t d -e " + flag, data), b"      1 hello\n")
+
+    def test_lowercase(self):
+        for flags in ["-d", "-di"]:
+            self.assertEqual(self.invoke("basenc --base16 " + flags, b"6a6b"), b"jk")
