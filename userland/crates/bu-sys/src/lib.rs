@@ -1,9 +1,12 @@
 //! Process and I/O support for Breenix userland commands.
 
 pub use libbreenix::accounts;
-pub use libbreenix::fs::{access, O_DIRECTORY, R_OK, W_OK, X_OK};
+pub use libbreenix::crypto::rand::getrandom_bytes;
+pub use libbreenix::fs::{access, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, R_OK, W_OK, X_OK};
 pub use libbreenix::fs::{S_IFBLK, S_IFCHR, S_IFIFO};
 mod scratch;
+mod stdio;
+pub use stdio::{stderr, stdin, stdout_ready};
 mod system;
 pub use scratch::ScratchFile;
 mod pattern;
@@ -102,6 +105,19 @@ extern "C" {
     fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
 }
 
+/// Poll for a tail follow interval, with no descriptors.
+pub fn wait_interval(ns: u64) -> io::Result<()> {
+    libbreenix::io::poll_ns(&mut [], Some(ns))
+        .map(|_| ())
+        .map_err(os_error)
+}
+pub fn process_gone(pid: i32) -> bool {
+    matches!(
+        signals::kill(pid, 0),
+        Err(Error::Os(libbreenix::Errno::ESRCH))
+    )
+}
+
 /// Use the default SIGPIPE action so an output pipeline can stop its producer.
 pub fn default_sigpipe() -> io::Result<()> {
     // SAFETY: SIGPIPE and SIG_DFL are valid for the supported Unix ABIs,
@@ -112,11 +128,21 @@ pub fn default_sigpipe() -> io::Result<()> {
     Ok(())
 }
 
+/// Let a filter parent handle EPIPE while its children retain normal SIGPIPE.
+pub fn ignore_sigpipe() -> io::Result<()> {
+    // SAFETY: signal takes a process-wide disposition, with no borrowed data.
+    if unsafe { signal(SIGPIPE, signals::SIG_IGN as usize) } == SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Write to fd 1 and propagate descriptor errors to the command.
 pub struct Stdout;
 
 impl Write for Stdout {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        stdout_ready()?;
         // SAFETY: bytes is readable for count bytes for the duration of write.
         let count = unsafe { write(STDOUT_FILENO, bytes.as_ptr(), bytes.len()) };
         if count < 0 {
@@ -135,10 +161,11 @@ pub fn finish(name: impl AsRef<std::ffi::OsStr>, result: io::Result<()>) -> Exit
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let mut out = io::stderr().lock();
-            let _ = out
-                .write_all(name.as_ref().as_encoded_bytes())
-                .and_then(|()| writeln!(out, ": {error}"));
+            if let Ok(mut out) = stderr() {
+                let _ = out
+                    .write_all(name.as_ref().as_encoded_bytes())
+                    .and_then(|()| writeln!(out, ": {error}"));
+            }
             ExitCode::FAILURE
         }
     }

@@ -130,14 +130,14 @@ pub fn run(
         last: None,
     };
     let mut hold = Record::new(ByteString::default());
-    let mut queue = Vec::new();
+    let mut queue = crate::streams::AppendQueue::default();
     let sep = config.sep;
     side.reset();
     while let Some(mut space) = input.read()? {
         let mut pc = 0;
         let mut success = false;
         let mut print = !config.quiet;
-        let mut empty_append = false;
+        let mut start = 0;
         let mut quit = None;
         if config.debug {
             let name = if input.name == b"-" {
@@ -154,7 +154,7 @@ pub fn run(
         while let Some(cmd) = program.code.get(pc) {
             let index = pc;
             pc += 1;
-            let selected = ranges[index].select(cmd, input, &space.text, &mut patterns)?;
+            let selected = ranges[index].select(cmd, input, &space.text[start..], &mut patterns)?;
             if config.debug {
                 writeln!(out.dest, "COMMAND: {}", cmd.display)?
             }
@@ -163,6 +163,17 @@ pub fn run(
                     pc = target - 1
                 }
                 continue;
+            }
+            // D restarts the script on a suffix. Leave the bytes in place
+            // through branches, addresses and prints until a mutation needs them.
+            if start != 0
+                && !matches!(
+                    cmd.action,
+                    Action::Jump(..) | Action::Simple('p' | 'P' | 'd' | 'D' | '}' | ':' | 'v')
+                )
+            {
+                space.text.drain(..start);
+                start = 0;
             }
             match &cmd.action {
                 Action::Jump('{', _) | Action::Simple('}' | ':' | 'v') => continue,
@@ -208,8 +219,8 @@ pub fn run(
                 }
                 Action::Simple('d' | 'D') => {
                     if matches!(cmd.action, Action::Simple('D')) {
-                        if let Some(i) = space.text.iter().position(|&b| b == sep) {
-                            space.text.drain(..=i);
+                        if let Some(i) = space.text[start..].iter().position(|&b| b == sep) {
+                            start += i + 1;
                             pc = 0;
                             continue;
                         }
@@ -221,10 +232,9 @@ pub fn run(
                     if *kind == 'n' && print {
                         out.print(&space, false)?
                     }
-                    if empty_append || !queue.is_empty() {
-                        out.raw(&queue)?;
-                        empty_append = false;
-                        queue.clear()
+                    // At EOF, N ends this cycle. Its auto-print precedes queued text.
+                    if *kind == 'n' || !input.last()? {
+                        queue.flush(out)?;
                     }
                     let Some(next) = input.read()? else {
                         if *kind == 'n'
@@ -242,7 +252,9 @@ pub fn run(
                     }
                     success = false;
                 }
-                Action::Simple(kind @ ('p' | 'P')) => out.print(&space, *kind == 'P')?,
+                Action::Simple(kind @ ('p' | 'P')) => {
+                    out.print_slice(&space.text[start..], space.terminated, *kind == 'P')?
+                }
                 Action::Simple('h') => hold = space.clone(),
                 Action::Simple('H') => hold.append(&space, sep),
                 Action::Simple('g') => space = hold.clone(),
@@ -265,32 +277,40 @@ pub fn run(
                 Action::Number(kind, status) => {
                     if *kind == 'Q' {
                         print = false;
-                        queue.clear();
-                        empty_append = false;
+                        queue = Default::default();
                     }
                     quit = Some(status.unwrap_or_default() as u8);
                     break;
                 }
                 // Even an empty write supplies a pending record separator.
-                Action::Simple('a') => empty_append = true,
+                Action::Simple('a') => queue.empty = true,
                 Action::Text('a', text) => {
-                    queue.extend_from_slice(text);
-                    queue.push(b'\n');
+                    queue.text.extend_from_slice(text);
+                    queue.text.push(b'\n');
                 }
                 Action::Text('i', text) => {
                     out.raw(text)?;
-                    out.raw(b"\n")?
+                    out.raw(&[sep])?
                 }
                 Action::Text('c', text) => {
                     if ranges[index].active.is_none() {
                         out.raw(text)?;
-                        out.raw(b"\n")?
+                        out.raw(&[sep])?
                     }
                     print = false;
                     break;
                 }
+                Action::Before(name) => {
+                    if let Ok(mut reader) = bu_io::input(name.as_os_str()) {
+                        io::copy(&mut reader, &mut out.dest)?;
+                    }
+                }
                 Action::Text(kind @ ('r' | 'R'), name) => {
-                    side.queue(name, (*kind == 'R').then_some(index), sep, &mut queue)
+                    if *kind == 'R' {
+                        side.queue_line(name, sep, &mut queue.text)?;
+                    } else {
+                        queue.files.push((queue.text.len(), name));
+                    }
                 }
                 Action::Text(kind @ ('w' | 'W'), name) => {
                     out.dest.flush()?;
@@ -300,7 +320,14 @@ pub fn run(
                     if command.is_empty() {
                         evaluate(&mut space)?
                     } else {
-                        out.raw(&shell(command)?)?
+                        let mut child = Command::new("/bin/sh")
+                            .arg("-c")
+                            .arg(command.as_os_str())
+                            .stdout(Stdio::piped())
+                            .spawn()?;
+                        let copied = io::copy(&mut child.stdout.take().unwrap(), &mut out.dest);
+                        child.wait()?;
+                        copied?;
                     }
                 }
                 _ => unreachable!("compiler emitted unsupported instruction"),
@@ -323,12 +350,9 @@ pub fn run(
             writeln!(out.dest, "END-OF-CYCLE:")?
         }
         if print {
-            out.print(&space, false)?
+            out.print_slice(&space.text[start..], space.terminated, false)?
         }
-        if empty_append || !queue.is_empty() {
-            out.raw(&queue)?;
-            queue.clear()
-        }
+        queue.flush(out)?;
         if quit.is_some() {
             return Ok(quit);
         }

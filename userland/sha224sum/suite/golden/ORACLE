@@ -1,3 +1,6 @@
 binary	Homebrew gsha224sum	sha224sum (GNU coreutils) 9.12
 tag	Homebrew gsha224sum	sha224sum (GNU coreutils) 9.12
 verify	Homebrew gsha224sum	sha224sum (GNU coreutils) 9.12
+byte-operand	Homebrew gsha224sum	sha224sum (GNU coreutils) 9.12
+byte-file	Homebrew gsha224sum	sha224sum (GNU coreutils) 9.12
+byte-input	Homebrew gsha224sum	sha224sum (GNU coreutils) 9.12

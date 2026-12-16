@@ -2,3 +2,11 @@ mixed	LC_ALL=C Homebrew god	od (GNU coreutils) 9.12
 squeeze	Homebrew god	od (GNU coreutils) 9.12
 chars	LC_ALL=C Homebrew god	od (GNU coreutils) 9.12
 sizes	Homebrew god	od (GNU coreutils) 9.12
+raw-argument	Homebrew god	od (GNU coreutils) 9.12
+raw-name	Homebrew god	od (GNU coreutils) 9.12
+raw-input	Homebrew god	od (GNU coreutils) 9.12
+zero-width	Homebrew god	od (GNU coreutils) 9.12
+suffix	Homebrew god	od (GNU coreutils) 9.12
+round-even	Homebrew god	od (GNU coreutils) 9.12
+traditional	Homebrew god	od (GNU coreutils) 9.12
+raw-option-value	Homebrew god	od (GNU coreutils) 9.12

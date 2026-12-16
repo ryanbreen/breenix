@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "hex": "ffe9"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "text": "old"
+    },
+    {
+      "kind": "directory",
+      "path": "empty"
+    }
+  ]
+}

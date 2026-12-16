@@ -1,0 +1,2 @@
+{prog}: when translating, the only character classes that may appear in
+string2 are 'upper' and 'lower'

@@ -23,17 +23,24 @@ pub fn file_error(error: &io::Error) -> String {
         Some(1) => "Operation not permitted",
         Some(2) => "No such file or directory",
         Some(5) => "Input/output error",
+        Some(6) => "No such device or address",
+        Some(9) => "Bad file descriptor",
         Some(13) => "Permission denied",
+        Some(16) => "Device or resource busy",
         Some(17) => "File exists",
         Some(18) => "Invalid cross-device link",
+        Some(19) => "No such device",
         Some(20) => "Not a directory",
         Some(21) => "Is a directory",
         Some(22) => "Invalid argument",
+        Some(27) => "File too large",
         Some(28) => "No space left on device",
         Some(30) => "Read-only file system",
         Some(31) => "Too many links",
         Some(36) => "File name too long",
+        Some(39) => "Directory not empty",
         Some(40) => "Too many levels of symbolic links",
+        Some(95) => "Operation not supported",
         _ => return error.to_string(),
     }
     .to_owned()
@@ -43,7 +50,7 @@ fn operand_message(name: &OsStr, reason: impl Display) -> String {
     format!("{}: {reason}", bu_quote::diagnostic(name))
 }
 
-fn input_name(file: &OsStr) -> String {
+pub fn input_name(file: &OsStr) -> String {
     if file.as_bytes().contains(&b':') {
         return bu_quote::diagnostic(file);
     }
@@ -51,10 +58,49 @@ fn input_name(file: &OsStr) -> String {
         .expect("shell-escape encodes every malformed byte")
 }
 
+/// Render an option value in an error without losing malformed bytes.
+pub fn option_value(value: &OsStr) -> bu_bytes::DisplayBytes<'_> {
+    use bu_bytes::ByteSlice;
+    value.as_bytes().diagnostic()
+}
+
+/// Tag descriptor failures so a filter can continue on input errors only.
+#[derive(Debug)]
+struct WriteError(io::Error);
+impl Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "write error: {}", file_error(&self.0))
+    }
+}
+impl std::error::Error for WriteError {}
+pub fn is_write_error(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<WriteError>())
+}
+pub struct FilterOutput;
+impl Write for FilterOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        bu_sys::Stdout
+            .write(bytes)
+            .map_err(|e| io::Error::new(e.kind(), WriteError(e)))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn stdout(
+    f: impl FnOnce(&mut io::BufWriter<FilterOutput>) -> io::Result<()>,
+) -> io::Result<()> {
+    let _lock = io::stdout().lock();
+    bu_io::buffered(FilterOutput, f)
+}
+
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {
-        let _ = writeln!(io::stderr().lock(), "{}: {reason}", self.0);
+        if let Ok(mut err) = bu_io::stderr() {
+            let _ = writeln!(err, "{}: {reason}", self.0);
+        }
         status.into()
     }
     /// Report an operand failure without ending a multi-file command.
@@ -120,6 +166,13 @@ impl Diagnostics<'_> {
         }
     }
 
+    pub fn usage_os(&self, reason: &OsStr, status: u8) -> ExitCode {
+        let mut stderr = io::stderr().lock();
+        let _ = write!(stderr, "{}: ", self.0)
+            .and_then(|_| stderr.write_all(reason.as_bytes()))
+            .and_then(|_| writeln!(stderr, "\nTry '{} --help' for more information.", self.0));
+        status.into()
+    }
     pub fn usage(&self, reason: impl Display, status: u8) -> ExitCode {
         self.error(
             format_args!("{reason}\nTry '{} --help' for more information.", self.0),
@@ -131,6 +184,9 @@ impl Diagnostics<'_> {
         match result {
             Ok(()) => status.into(),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+            Err(e) if e.raw_os_error() == Some(9) => {
+                self.error(format_args!("write error: {}", file_error(&e)), FAILURE)
+            }
             Err(e) => self.error(e, FAILURE),
         }
     }
@@ -154,4 +210,27 @@ fn operand_diagnostic_quotes_bad_bytes() {
         operand_message(name, "missing"),
         r"'a'$'\377\376''b': missing"
     );
+}
+
+/// Verbose file operations must still finish after a failed report.
+#[derive(Default)]
+pub struct Reports(Option<io::Error>);
+impl Reports {
+    pub fn line(&mut self, message: std::fmt::Arguments<'_>) {
+        if self.0.is_none() {
+            self.0 = bu_io::stdout(|out| writeln!(out, "{message}")).err();
+        }
+    }
+    pub fn bytes(&mut self, pieces: &[&[u8]]) {
+        if self.0.is_none() {
+            self.0 =
+                bu_io::stdout(|out| pieces.iter().try_for_each(|bytes| out.write_all(bytes))).err();
+        }
+    }
+    pub fn finish(self, diag: &Diagnostics<'_>, status: ExitCode) -> ExitCode {
+        match self.0 {
+            None => status,
+            Some(e) => diag.error(format_args!("write error: {}", file_error(&e)), FAILURE),
+        }
+    }
 }

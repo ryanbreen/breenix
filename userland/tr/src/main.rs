@@ -13,7 +13,7 @@ Use [:lower:] [:upper:] to capitalize, or [x*] to fill with x.
 "#;
 const OPTIONS: &[Spec] = &[
     Spec::new("complement", Some('c'), Arg::Flag),
-    Spec::new("complement", Some('C'), Arg::Flag),
+    Spec::new("", Some('C'), Arg::Flag),
     Spec::new("delete", Some('d'), Arg::Flag),
     Spec::new("squeeze-repeats", Some('s'), Arg::Flag),
     Spec::new("truncate-set1", Some('t'), Arg::Flag),
@@ -21,6 +21,14 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
+#[derive(Debug)]
+struct Reported;
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid range")
+    }
+}
+impl std::error::Error for Reported {}
 fn main() -> ExitCode {
     let diag = Diagnostics("tr");
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -41,10 +49,12 @@ fn main() -> ExitCode {
     }
     match run(parsed) {
         Ok(status) => status.into(),
+        Err(e) if e.get_ref().is_some_and(|e| e.is::<Reported>()) => ExitCode::FAILURE,
         Err(e) => diag.error(e, 1),
     }
 }
 
+use bu_bytes::ByteSlice;
 use bu_locale::Class::*;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -83,14 +93,20 @@ fn byte(s: &mut &[u8]) -> u8 {
     }
 }
 
-fn expand(mut s: &[u8], target: Option<usize>) -> io::Result<Vec<u8>> {
+fn expand(
+    mut s: &[u8],
+    target: Option<usize>,
+    translate: bool,
+    classes: &mut Vec<(usize, bool)>,
+) -> io::Result<Vec<u8>> {
     let mut v = Vec::new();
     let mut fill = None;
     while !s.is_empty() {
         if let Some(rest) = s.strip_prefix(b"[:") {
             if let Some(end) = rest.windows(2).position(|w| w == b":]") {
-                let name = String::from_utf8_lossy(&rest[..end]);
-                let class = match name.as_ref() {
+                let name = std::str::from_utf8(&rest[..end])
+                    .map_err(|_| io::Error::other("invalid character class"))?;
+                let class = match name {
                     "alnum" => Alnum,
                     "alpha" => Alpha,
                     "blank" => Blank,
@@ -109,12 +125,35 @@ fn expand(mut s: &[u8], target: Option<usize>) -> io::Result<Vec<u8>> {
                         )))
                     }
                 };
+                if translate && target.is_some() && !matches!(name, "lower" | "upper") {
+                    return Err(io::Error::other("when translating, the only character classes that may appear in\nstring2 are 'upper' and 'lower'"));
+                }
+                if matches!(name, "lower" | "upper") {
+                    classes.push((v.len(), name == "upper"));
+                }
                 v.extend((0..=127u8).filter(|&b| class.matches(char::from(b))));
                 s = &rest[end + 2..];
                 continue;
             }
         }
         if let Some(mut rest) = s.strip_prefix(b"[=") {
+            if let Some(end) = rest.windows(2).position(|w| w == b"=]") {
+                if translate && target.is_some() {
+                    return Err(io::Error::other(
+                        "[=c=] expressions may not appear in string2 when translating",
+                    ));
+                }
+                let mut item = &rest[..end];
+                if !item.is_empty() {
+                    byte(&mut item);
+                }
+                if end == 0 || !item.is_empty() {
+                    return Err(io::Error::other(format!(
+                        "{}: equivalence class operand must be a single character",
+                        rest[..end].diagnostic()
+                    )));
+                }
+            }
             if !rest.is_empty() {
                 let b = byte(&mut rest);
                 if let Some(tail) = rest.strip_prefix(b"=]") {
@@ -129,12 +168,13 @@ fn expand(mut s: &[u8], target: Option<usize>) -> io::Result<Vec<u8>> {
                 let b = byte(&mut rest);
                 if let Some(count) = rest.strip_prefix(b"*") {
                     if let Some(end) = count.iter().position(|&c| c == b']') {
-                        let digits = String::from_utf8_lossy(&count[..end]);
+                        let digits = std::str::from_utf8(&count[..end])
+                            .map_err(|_| io::Error::other("invalid repeat count"))?;
                         let n = if digits.is_empty() {
                             0
                         } else {
                             usize::from_str_radix(
-                                &digits,
+                                digits,
                                 if digits.starts_with('0') { 8 } else { 10 },
                             )
                             .map_err(|_| io::Error::other("invalid repeat count"))?
@@ -158,11 +198,11 @@ fn expand(mut s: &[u8], target: Option<usize>) -> io::Result<Vec<u8>> {
             s = &s[1..];
             let b = byte(&mut s);
             if b < a {
-                return Err(io::Error::other(format!(
-                    "range-endpoints of '{}-{}' are in reverse collating sequence order",
-                    char::from(a),
-                    char::from(b)
-                )));
+                let mut err = io::stderr().lock();
+                err.write_all(b"tr: range-endpoints of '")?;
+                err.write_all(&[a, b'-', b])?;
+                err.write_all(b"' are in reverse collating sequence order\n")?;
+                return Err(io::Error::other(Reported));
             }
             v.extend(a..=b);
         } else {
@@ -185,12 +225,16 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             if p.operands.len() < need {
                 "missing operand".to_owned()
             } else {
-                format!("extra operand ‘{}’", p.operands[need].to_string_lossy())
+                format!(
+                    "extra operand ‘{}’",
+                    p.operands[need].as_bytes().diagnostic()
+                )
             } + "\nTry 'tr --help' for more information.",
         ));
     }
-    let mut a = expand(p.operands[0].as_bytes(), None)?;
-    if has("complement") {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut a = expand(p.operands[0].as_bytes(), None, translate, &mut left)?;
+    if has("complement") || has("") {
         let mut set = [false; 256];
         for b in a {
             set[b as usize] = true
@@ -198,10 +242,28 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
         a = (0..=255u8).filter(|&b| !set[b as usize]).collect()
     }
     let b = if need == 2 {
-        expand(p.operands[1].as_bytes(), Some(a.len()))?
+        expand(
+            p.operands[1].as_bytes(),
+            Some(a.len()),
+            translate,
+            &mut right,
+        )?
     } else {
         Vec::new()
     };
+    if translate && !right.is_empty() {
+        if !has("truncate-set1")
+            && a.len() > b.len()
+            && right.last().is_some_and(|(i, _)| i + 26 == b.len())
+        {
+            return Err(io::Error::other("when translating with string1 longer than string2,\nthe latter string must not end with a character class"));
+        }
+        if right.iter().any(|&(i, upper)| !left.contains(&(i, !upper))) {
+            return Err(io::Error::other(
+                "misaligned [:upper:] and/or [:lower:] construct",
+            ));
+        }
+    }
     let mut map: [Option<u8>; 256] = std::array::from_fn(|i| Some(i as u8));
     let mut squash = [false; 256];
     if squeeze {

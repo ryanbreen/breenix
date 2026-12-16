@@ -472,6 +472,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     Ok(Goldens { out, err, status })
 }
 
+mod revisions;
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (debian, dir) = match args.as_slice() {
@@ -502,9 +503,21 @@ fn run() -> Result<()> {
         Ok(())
     };
     let mut records = String::new();
+    let mut batch = if debian
+        && suite.binary == "diff"
+        && std::env::var_os("BCAPTURE_DIFF_HISTORY").is_some()
+    {
+        Some(revisions::capture(dir, &cases)?.into_iter())
+    } else {
+        None
+    };
     for case in cases {
         let id = &case.id;
-        let result = capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?;
+        let result = if let Some(results) = &mut batch {
+            results.next().ok_or("missing revision")?
+        } else {
+            capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?
+        };
         stage(format!("{id}.out"), &result.out)?;
         stage(format!("{id}.err"), &result.err)?;
         stage(

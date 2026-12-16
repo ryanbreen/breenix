@@ -69,21 +69,47 @@ class StreamTests(unittest.TestCase):
                 self.assertEqual(child.stdout.read(), b"one\n")
                 self.assertEqual(list(root.glob("sort-*")), [])
 
-    def test_term_during_second_spill(self):
+    def test_signal_during_second_spill(self):
+        for sig in (signal.SIGTERM, signal.SIGQUIT, signal.SIGALRM, signal.SIGXCPU, signal.SIGXFSZ):
+            with self.subTest(signal=sig):
+                self.signal_during_spill(sig)
+
+    def signal_during_spill(self, sig):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             os.mkfifo(root / "release")
             with subprocess.Popen(
                 [binary / "sort", "-S1b", "-T.", f"--compress-program={Path(__file__).resolve()}"],
                 cwd=root, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={**os.environ,"BREENIX_SPILL_COMPRESSOR":"1"},
             ) as child:
                 child.stdin.write(b"b\na\n")
                 child.stdin.close()
                 self.assertEqual(child.stderr.readline(), b"spilling\n")
                 with (root / "release").open("wb"):
-                    child.send_signal(signal.SIGTERM)
-                    self.assertEqual(child.wait(), -signal.SIGTERM)
+                    child.send_signal(sig)
+                    self.assertEqual(child.wait(), -sig)
                 self.assertEqual(list(root.glob("sort-*")), [])
+
+    def test_failed_draw_preserves_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = b"a\nb\nc\n"
+            (root / "data").write_bytes(data)
+            (root / "seed").write_bytes(b"")
+            result = subprocess.run([binary / "shuf", "--random-source=seed", "-o", "data", "data"],
+                                    cwd=root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((root / "data").read_bytes(), data)
+
+    def test_missing_compressor_uses_plain_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([binary / "sort", "-S1b", "-T.", "--compress-program=./missing"],
+                                    cwd=directory, input=b"b\na\n", capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"a\nb\n")
+            self.assertIn(b"missing", result.stderr)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_short_seed_for_regular_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -115,7 +141,7 @@ class StreamTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
+    if os.environ.get("BREENIX_SPILL_COMPRESSOR") == "1":
         # As sort's compressor, hold the second run open until the test reaps sort.
         if len(list(Path.cwd().glob("sort-*"))) == 2:
             print("spilling", file=sys.stderr, flush=True)
@@ -124,5 +150,5 @@ if __name__ == "__main__":
         else:
             sys.stdout.buffer.write(sys.stdin.buffer.read())
     else:
-        binary = Path(sys.argv.pop(1)).resolve()
+        binary = Path(sys.argv.pop(1) if len(sys.argv)>1 else os.environ.get("BREENIX_BIN","userland/target/debug")).resolve()
         unittest.main()

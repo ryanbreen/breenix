@@ -170,6 +170,189 @@
       ],
       "fixture": "tree",
       "source": "gnu"
+    },
+    {
+      "id": "byte-arg",
+      "argv": [
+        "-u",
+        "-L",
+        {
+          "hex": "ff2de9"
+        },
+        "-L",
+        "b",
+        "a",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "byte-arg"
+    },
+    {
+      "id": "byte-name",
+      "argv": [
+        {
+          "hex": "66696c652dff2de9"
+        },
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [
+        "-I",
+        {
+          "hex": "ff2de9"
+        },
+        "a",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "byte-input"
+    },
+    {
+      "id": "condition",
+      "argv": [
+        "--changed-group-format=%(n=N?equal:other) %5.3dn",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "condition"
+    },
+    {
+      "id": "old-group",
+      "argv": [
+        "--old-group-format=old:%<",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "old-group"
+    },
+    {
+      "id": "palette",
+      "argv": [
+        "--color=always",
+        "--palette=ad=35:de=36",
+        "-t",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "palette"
+    },
+    {
+      "id": "forward-bytes",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "forward-bytes"
+    },
+    {
+      "id": "conflict-bytes",
+      "argv": [
+        "-uy",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "conflict-bytes"
+    },
+    {
+      "id": "legacy",
+      "argv": [
+        "-u5",
+        "-L",
+        "a",
+        "-L",
+        "b",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "legacy"
+    },
+    {
+      "id": "ascii-fold",
+      "argv": [
+        "-i",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "ascii-fold"
+    },
+    {
+      "id": "color-function",
+      "argv": [
+        "--color=always",
+        "-t",
+        "-U0",
+        "-F",
+        "^fn",
+        "-L",
+        "a",
+        "-L",
+        "b",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "color-function"
+    },
+    {
+      "id": "expanded-side",
+      "argv": [
+        "-ytW25",
+        "a",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "expanded-side"
+    },
+    {
+      "id": "forward",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "fixture": "forward",
+      "source": "gnu"
+    },
+    {
+      "id": "ranges",
+      "argv": [
+        "--forward-ed",
+        "a",
+        "b"
+      ],
+      "fixture": "ranges",
+      "source": "gnu"
+    },
+    {
+      "id": "incomplete",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "fixture": "incomplete",
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-ef",
+        "a",
+        "b"
+      ],
+      "fixture": "forward",
+      "source": "gnu"
     }
   ]
 }

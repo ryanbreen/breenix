@@ -1,3 +1,8 @@
 append	Homebrew gtee	tee (GNU coreutils) 9.12
 pipe	Homebrew gtee	tee (GNU coreutils) 9.12
 error	Homebrew gtee	tee (GNU coreutils) 9.12
+raw-argument	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tee	tee (GNU coreutils) 9.1
+raw-name	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tee	tee (GNU coreutils) 9.1
+raw-input	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tee	tee (GNU coreutils) 9.1
+space-name	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tee	tee (GNU coreutils) 9.1
+raw-option-value	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e tee	tee (GNU coreutils) 9.1

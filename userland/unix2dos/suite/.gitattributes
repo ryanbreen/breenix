@@ -1,0 +1,3 @@
+# Spaces and line endings in these captures are payload bytes.
+golden/raw-input.out binary
+golden/wide-input.out binary

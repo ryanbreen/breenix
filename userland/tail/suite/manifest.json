@@ -63,6 +63,17 @@
       ],
       "source": "gnu",
       "fixture": "sample"
-    }
+    },
+    {"id": "raw-argument", "argv": [{"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "old-count", "argv": ["-1c"], "source": "gnu"},
+    {"id": "zero-size", "argv": ["-n", "0K"], "source": "gnu"},
+    {"id": "review-rotation", "argv": ["--rotation"], "source": "gnu"},
+    {"id": "bad-pid", "argv": ["--pid=x"], "source": "gnu"},
+    {"id": "bad-sleep", "argv": ["-s", "x"], "source": "gnu"},
+    {"id": "directory-first", "argv": [".", "-"], "source": "gnu"},
+    {"id": "last-block", "argv": ["-n2"], "source": "gnu"},
+    {"id": "last-partial", "argv": ["-n1"], "source": "gnu"}
   ]
 }

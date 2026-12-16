@@ -144,7 +144,7 @@ mv "$HOME/bin/.btest-new" "$HOME/bin/btest"
 A suite lives at `userland/<prog>/suite/manifest.json`. Supply `program`,
 `binary`, `format: 1` and a nonempty `cases` array. Both names match the
 Cargo package. Each case supplies a
-unique kebab-case `id`, `argv` (strings), and `source` (`manual` or `gnu`).
+unique kebab-case `id`, `argv`, and `source` (`manual` or `gnu`).
 For an argument, environment value, fixture path or symlink target, use
 a JSON string or an object such as `{"hex":"61ff62e9"}` for literal bytes.
 NUL is invalid in these fields. The fixture path checks apply after decoding.

@@ -1,0 +1,3 @@
+{prog}: an input delimiter makes sense
+	only when operating on fields
+Try '{prog} --help' for more information.

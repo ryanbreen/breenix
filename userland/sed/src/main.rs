@@ -106,6 +106,7 @@ fn process(config: &Config, program: &script::Program, files: &[ByteString]) -> 
             }
             failed |= input.failed;
             if let Some(code) = quit {
+                input.finish()?;
                 status = code;
                 break;
             }
@@ -118,6 +119,13 @@ fn process(config: &Config, program: &script::Program, files: &[ByteString]) -> 
     Ok(status)
 }
 
+fn file_error(prefix: &[u8], file: &[u8], e: &io::Error) -> io::Result<()> {
+    let mut err = io::stderr().lock();
+    err.write_all(b"sed: ")?;
+    err.write_all(prefix)?;
+    err.write_all(file)?;
+    writeln!(err, ": {}", bu_diag::file_error(e))
+}
 fn main() -> ExitCode {
     let diag = Diagnostics("sed");
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -134,13 +142,17 @@ fn main() -> ExitCode {
         ..Default::default()
     };
     let mut scripts = Vec::new();
+    let mut sources = Vec::new();
     for option in parsed.options {
         let value = ByteString::from(option.value.unwrap_or_default());
         match option.name {
             "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
             "quiet" | "silent" => config.quiet = true,
-            "expression" => scripts.push(value),
+            "expression" => {
+                sources.push((value.len(), None));
+                scripts.push(value)
+            }
             "file" => {
                 let mut script = ByteString::default();
                 let path = if value.as_slice() == b"/dev/stdin" {
@@ -149,11 +161,10 @@ fn main() -> ExitCode {
                     value.as_os_str()
                 };
                 if let Err(e) = bu_io::input(path).and_then(|mut f| f.read_to_end(&mut script)) {
-                    return diag.error(
-                        format_args!("couldn't open file {value}: {}", bu_diag::file_error(&e)),
-                        4,
-                    );
+                    let _ = file_error(b"couldn't open file ", &value, &e);
+                    return 4.into();
                 }
+                sources.push((script.len(), Some(value)));
                 scripts.push(script)
             }
             "regexp-extended" | "" => config.extended = true,
@@ -187,6 +198,7 @@ fn main() -> ExitCode {
         if files.is_empty() {
             return diag.usage("missing script", 1);
         }
+        sources.push((files[0].len(), None));
         scripts.push(files.remove(0));
     }
     let source = scripts
@@ -195,9 +207,12 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .join(&b'\n');
     config.quiet |= source.starts_with(b"#n");
-    let program = match script::compile(&source, &config) {
+    let program = match script::compile(&source, &config, &sources) {
         Ok(p) => p,
-        Err(e) => return diag.error(e, 1),
+        Err((status, message)) => {
+            let _ = io::stderr().write_all(&[b"sed: ".as_slice(), &message, b"\n"].concat());
+            return status.into();
+        }
     };
     if files.is_empty() {
         if config.edit.is_some() {
@@ -207,6 +222,15 @@ fn main() -> ExitCode {
     }
     match process(&config, &program, &files) {
         Ok(code) => code.into(),
+        Err(e) if e.get_ref().is_some_and(|e| e.is::<streams::FileFailure>()) => {
+            let failure = e
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<streams::FileFailure>()
+                .unwrap();
+            let _ = io::stderr().write_all(&[b"sed: ".as_slice(), &failure.0, b"\n"].concat());
+            4.into()
+        }
         Err(e) => diag.error(
             &e,
             if e.kind() == io::ErrorKind::InvalidInput {

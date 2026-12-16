@@ -1,0 +1,3 @@
+{prog}: text ordering performed using ‘C.UTF-8’ sorting rules
+{prog}: key 1 is numeric and spans multiple fields
+{prog}: numbers use ‘.’ as a decimal point in this locale

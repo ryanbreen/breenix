@@ -48,7 +48,41 @@ impl Mode {
         out: &mut impl Write,
         file: bool,
     ) -> io::Result<Option<Binary>> {
-        let mut bytes = BufReader::new(input).bytes();
+        let mut reader = BufReader::new(input);
+        if !file {
+            use std::io::BufRead;
+            let prefix = reader.fill_buf()?;
+            if prefix.starts_with(b"\xff\xfe") || prefix.starts_with(b"\xfe\xff") {
+                let little = prefix[0] == 0xff;
+                reader.consume(2);
+                let mut data = Vec::new();
+                reader.read_to_end(&mut data)?;
+                if data.len() % 2 != 0 {
+                    return Err(io::Error::other("incomplete UTF-16 code unit"));
+                }
+                let units = data.chunks_exact(2).map(|pair| {
+                    if little {
+                        u16::from_le_bytes([pair[0], pair[1]])
+                    } else {
+                        u16::from_be_bytes([pair[0], pair[1]])
+                    }
+                });
+                let mut text = String::from("\u{feff}");
+                for scalar in char::decode_utf16(units) {
+                    text.push(scalar.map_err(io::Error::other)?);
+                }
+                return self.convert_bytes(text.as_bytes(), out, file);
+            }
+        }
+        self.convert_bytes(reader, out, file)
+    }
+    fn convert_bytes(
+        &self,
+        input: impl std::io::BufRead,
+        out: &mut impl Write,
+        file: bool,
+    ) -> io::Result<Option<Binary>> {
+        let mut bytes = input.bytes();
         let mut start = Vec::new();
         for &expected in b"\xef\xbb\xbf" {
             let Some(b) = bytes.next().transpose()? else {
@@ -250,31 +284,56 @@ Convert line endings in place, in file pairs (-n) or as a filter.
     let mut status = ExitCode::SUCCESS;
     for (src, dst, pair, mode) in files {
         let result = mode.file(src, dst);
-        if let Ok(Some(Binary { byte, line })) = result {
-            if !mode.quiet {
-                eprintln!("{name}: Binary symbol 0x{byte:02x} found at line {line}");
-                eprintln!("{name}: Skipping binary file {}", src.display());
-            }
+        if mode.quiet {
             continue;
         }
-        if !mode.quiet {
-            eprintln!(
-                "{name}: converting file {}{} to {} format...",
-                src.display(),
-                if pair {
-                    format!(" to file {}", dst.display())
-                } else {
-                    String::new()
-                },
-                if dos { "DOS" } else { "Unix" }
-            )
-        }
-        if let Err(e) = result {
-            if !mode.quiet {
-                status = d.operand(src, e)
-            } else {
-                status = ExitCode::FAILURE
+        let mut err = io::stderr().lock();
+        let report = || -> io::Result<()> {
+            let src = src.as_os_str().as_encoded_bytes();
+            match result {
+                Ok(Some(Binary { byte, line })) => {
+                    writeln!(
+                        err,
+                        "{name}: Binary symbol 0x{byte:02X} found at line {line}"
+                    )?;
+                    write!(err, "{name}: Skipping binary file ")?;
+                    err.write_all(src)?;
+                    writeln!(err)
+                }
+                Ok(None) => {
+                    write!(err, "{name}: converting file ")?;
+                    err.write_all(src)?;
+                    if pair {
+                        err.write_all(b" to file ")?;
+                        err.write_all(dst.as_os_str().as_encoded_bytes())?;
+                    }
+                    writeln!(
+                        err,
+                        " {} {} format...",
+                        if pair { "in" } else { "to" },
+                        if dos { "DOS" } else { "Unix" }
+                    )
+                }
+                Err(e) => {
+                    status = if e.kind() == io::ErrorKind::NotFound {
+                        2.into()
+                    } else {
+                        ExitCode::FAILURE
+                    };
+                    write!(err, "{name}: ")?;
+                    err.write_all(src)?;
+                    writeln!(err, ": {}", bu_diag::file_error(&e))?;
+                    if e.kind() == io::ErrorKind::NotFound {
+                        write!(err, "{name}: Skipping ")?;
+                        err.write_all(src)?;
+                        writeln!(err, ", not a regular file.")?;
+                    }
+                    Ok(())
+                }
             }
+        };
+        if report().is_err() {
+            return ExitCode::FAILURE;
         }
     }
     status

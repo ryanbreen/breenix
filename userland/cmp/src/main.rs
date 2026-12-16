@@ -23,7 +23,10 @@ fn main() -> ExitCode {
     }
     match run(parsed) {
         Ok(s) => ExitCode::from(s),
-        Err(e) => diag.error(e, 2),
+        Err(e) => {
+            let _ = io::stderr().write_all(&[b"cmp: ".as_slice(), &e, b"\n"].concat());
+            2.into()
+        }
     }
 }
 
@@ -36,15 +39,16 @@ Compare bytes, reading stdin for an omitted second file or a dash.
   -n, --bytes=N           compare at most N bytes
   --help                  show usage    -v, --version  show release
 ";
-fn count(s: &str) -> Result<u64, String> {
-    if let Ok(n) = s.parse() {
-        return Ok(n);
+fn usage(reason: &[u8]) -> Vec<u8> {
+    [reason, b"\ncmp: Try 'cmp --help' for more information."].concat()
+}
+fn count(raw: &[u8], option: &str) -> Result<u64, Vec<u8>> {
+    let invalid = || usage(&[format!("invalid {option} value '").as_bytes(), raw, b"'"].concat());
+    let s = std::str::from_utf8(raw).map_err(|_| invalid())?;
+    if s.ends_with('b') {
+        return Err(invalid());
     }
-    if let Some(n) = s
-        .strip_suffix('b')
-        .and_then(|x| x.parse::<u64>().ok())
-        .and_then(|x| x.checked_mul(512))
-    {
+    if let Ok(n) = s.parse() {
         return Ok(n);
     }
     if let Some(bu_human::BlockSize::Fixed(n, _)) = bu_human::parse(s) {
@@ -52,7 +56,7 @@ fn count(s: &str) -> Result<u64, String> {
             return Ok(n);
         }
     }
-    Err(format!("invalid byte count '{s}'"))
+    Err(invalid())
 }
 fn show(b: u8) -> String {
     let mut s = String::new();
@@ -69,32 +73,49 @@ fn show(b: u8) -> String {
     }
     s
 }
-fn run(p: bu_opt::Parsed) -> Result<u8, String> {
+fn position_unit(print_bytes: bool) -> &'static str {
+    // GNU uses the POSIX wording only in the plain first-difference message.
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    if !print_bytes && locale.is_none_or(|value| value == "C" || value == "POSIX") {
+        "char"
+    } else {
+        "byte"
+    }
+}
+fn run(p: bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     let (mut list, mut quiet, mut bytes, mut limit, mut skip) =
         (false, false, false, u64::MAX, [0, 0]);
     for o in p.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o.value.unwrap_or_default().as_encoded_bytes();
         match o.name {
             "verbose" => list = true,
             "quiet" | "silent" => quiet = true,
-            "print-bytes" => bytes = true,
+            "print-bytes" | "print-chars" => bytes = true,
             "ignore-initial" => {
-                let (a, b) = v.split_once(':').unwrap_or((&v, &v));
-                skip = [skip[0].max(count(a)?), skip[1].max(count(b)?)];
+                let mut parts = v.splitn(2, |&c| c == b':');
+                let a = parts.next().unwrap();
+                let b = parts.next().unwrap_or(a);
+                skip = [
+                    skip[0].max(count(a, "--ignore-initial")?),
+                    skip[1].max(count(b, "--ignore-initial")?),
+                ];
             }
-            "bytes" => limit = limit.min(count(&v)?),
+            "bytes" => limit = limit.min(count(v, "--bytes")?),
             _ => {}
         }
     }
     if list && quiet {
-        return Err("options -l and -s are incompatible".into());
+        return Err(usage(b"options -l and -s are incompatible"));
     }
     let args = p.operands;
     if args.is_empty() || args.len() > 4 {
         return Err("expected one or two files and optional skips".into());
     }
     for (i, s) in args.iter().skip(2).enumerate() {
-        skip[i] = skip[i].max(count(&s.to_string_lossy())?);
+        skip[i] = skip[i].max(count(s.as_encoded_bytes(), "skip")?);
     }
     let names = [
         args[0],
@@ -107,32 +128,51 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
     }
     let mut files = Vec::new();
     let mut length = limit;
+    let mut sizes = [None; 2];
     for (i, name) in names.iter().enumerate() {
         let mut f = match bu_io::input(name) {
             Ok(f) => f,
             Err(_) if quiet => return Ok(2),
             Err(e) => {
-                return Err(format!(
-                    "{}: {}",
-                    name.to_string_lossy(),
-                    bu_diag::file_error(&e)
-                ))
+                return Err([
+                    name.as_encoded_bytes(),
+                    b": ",
+                    bu_diag::file_error(&e).as_bytes(),
+                ]
+                .concat())
             }
         };
-        if let Ok(m) = std::fs::metadata(name) {
-            if m.is_file() {
-                length = length.min(m.len().saturating_sub(skip[i]));
+        if *name != "-" {
+            if let Ok(m) = std::fs::metadata(name) {
+                if m.is_dir() {
+                    if quiet {
+                        return Ok(2);
+                    }
+                    return Err([name.as_encoded_bytes(), b": Is a directory"].concat());
+                }
+                if m.is_file() {
+                    let size = m.len().saturating_sub(skip[i]).min(limit);
+                    sizes[i] = Some(size);
+                    length = length.min(size);
+                }
             }
         }
-        io::copy(&mut f.by_ref().take(skip[i]), &mut io::sink()).map_err(|e| e.to_string())?;
+        io::copy(&mut f.by_ref().take(skip[i]), &mut io::sink())
+            .map_err(|e| e.to_string().into_bytes())?;
         files.push(f);
     }
+    if quiet && matches!(sizes,[Some(x),Some(y)] if x != y) {
+        return Ok(1);
+    }
     let width = length.to_string().len();
-    let (a, b) = (names[0].to_string_lossy(), names[1].to_string_lossy());
+    let (a, b) = (names[0].as_encoded_bytes(), names[1].as_encoded_bytes());
     let (mut line, mut status) = (1u64, 0);
     let mut last_lf = false;
     let mut y = files.pop().unwrap().bytes();
     let mut x = files.pop().unwrap().bytes();
+    // GNU cmp keeps the comparison status when stdout was closed at exec.
+    // Still scan all of -l so later input errors and EOF reach stderr.
+    let stdout_open = bu_sys::stdout_ready().is_ok();
     bu_io::stdout(|out| {
         for i in 0..limit {
             let pair = (x.next().transpose()?, y.next().transpose()?);
@@ -143,15 +183,20 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
                     status = 1;
                     if !quiet {
                         let file = if pair.0.is_none() { &a } else { &b };
+                        let mut err = io::stderr().lock();
+                        err.write_all(b"cmp: EOF on ")?;
+                        err.write_all(file)?;
                         if i == 0 {
-                            eprintln!("cmp: EOF on {file} which is empty")
+                            writeln!(err, " which is empty")?
                         } else if list {
-                            eprintln!("cmp: EOF on {file} after byte {i}")
+                            writeln!(err, " after byte {i}")?
                         } else {
-                            eprintln!(
-                                "cmp: EOF on {file} after byte {i}, line {}",
+                            let prep = if last_lf { "" } else { "in " };
+                            writeln!(
+                                err,
+                                " after byte {i}, {prep}line {}",
                                 line - u64::from(last_lf)
-                            )
+                            )?
                         }
                     }
                     break;
@@ -159,18 +204,22 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
             };
             if l != r {
                 status = 1;
-                if quiet {
-                    break;
-                }
                 let n = i + 1;
-                if list {
+                if quiet || !stdout_open {
+                    if !list {
+                        break;
+                    }
+                } else if list {
                     if bytes {
                         writeln!(out, "{n:width$} {l:3o} {:4} {r:3o} {}", show(l), show(r))?
                     } else {
                         writeln!(out, "{n:width$} {l:3o} {r:3o}")?
                     }
                 } else {
-                    write!(out, "{a} {b} differ: byte {n}, line {line}")?;
+                    out.write_all(names[0].as_encoded_bytes())?;
+                    out.write_all(b" ")?;
+                    out.write_all(names[1].as_encoded_bytes())?;
+                    write!(out, " differ: {} {n}, line {line}", position_unit(bytes))?;
                     if bytes {
                         write!(out, " is {l:3o} {} {r:3o} {}", show(l), show(r))?
                     }
@@ -183,6 +232,6 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
         }
         Ok(())
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string().into_bytes())?;
     Ok(status)
 }

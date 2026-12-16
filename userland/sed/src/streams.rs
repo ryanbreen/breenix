@@ -15,9 +15,23 @@ use std::{
 };
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
+#[derive(Debug)]
+pub struct FileFailure(pub Vec<u8>);
+impl std::fmt::Display for FileFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("file error")
+    }
+}
+impl std::error::Error for FileFailure {}
+fn failure(action: &[u8], path: &[u8], error: io::Error) -> io::Error {
+    io::Error::other(FileFailure(
+        [action, path, b": ", bu_diag::file_error(&error).as_bytes()].concat(),
+    ))
+}
+
 pub struct Input<'a> {
     files: std::slice::Iter<'a, ByteString>,
-    current: Option<Box<dyn BufRead>>,
+    current: Option<BufReader<File>>,
     source: &'a [u8],
     pub name: &'a [u8],
     pub line: usize,
@@ -36,31 +50,44 @@ impl<'a> Input<'a> {
             config,
         }
     }
-    fn open(&self, path: &ByteString) -> io::Result<Box<dyn BufRead>> {
+    fn open(&self, path: &ByteString) -> io::Result<BufReader<File>> {
         let stdin = self.config.edit.is_none() && matches!(path.as_slice(), b"-" | b"/dev/stdin");
-        if self.config.unbuffered {
-            let file = if stdin {
-                File::from(io::stdin().as_fd().try_clone_to_owned()?)
-            } else {
-                File::open(path)?
-            };
-            return Ok(Box::new(BufReader::with_capacity(1, file)));
-        }
-        if self.config.edit.is_some() {
-            return Ok(Box::new(BufReader::new(File::open(path)?)));
-        }
-        bu_io::input(if stdin {
-            OsStr::new("-")
+        let file = if stdin {
+            File::from(io::stdin().as_fd().try_clone_to_owned()?)
         } else {
-            path.as_os_str()
+            File::open(path)?
+        };
+        Ok(if self.config.unbuffered {
+            BufReader::with_capacity(1, file)
+        } else {
+            BufReader::new(file)
         })
+    }
+
+    // A caller may keep reading a redirected regular file after q or Q.
+    // Synchronize the duplicated descriptor without seeking on pipes.
+    pub fn finish(&mut self) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        if self.config.edit.is_none() && matches!(self.source, b"-" | b"/dev/stdin") {
+            if let Some(reader) = self.current.as_mut() {
+                let unread = reader.buffer().len();
+                if unread != 0 && reader.get_ref().metadata()?.is_file() {
+                    reader.get_mut().seek(SeekFrom::Current(-(unread as i64)))?;
+                }
+            }
+        }
+        Ok(())
     }
     // Only '$' needs lookahead. Do not advance the visible filename or
     // line number until a record is actually consumed.
     pub fn last(&mut self) -> io::Result<bool> {
         loop {
             if let Some(input) = &mut self.current {
-                if !input.fill_buf()?.is_empty() {
+                if !input
+                    .fill_buf()
+                    .map_err(|e| failure(b"read error on ", self.source, e))?
+                    .is_empty()
+                {
                     return Ok(false);
                 }
                 self.current = None;
@@ -74,10 +101,7 @@ impl<'a> Input<'a> {
                     self.source = path;
                 }
                 Err(e) => {
-                    bu_diag::Diagnostics("sed").error(
-                        format_args!("can't read {path}: {}", bu_diag::file_error(&e)),
-                        2,
-                    );
+                    crate::file_error(b"can't read ", path, &e)?;
                     self.failed = true;
                 }
             }
@@ -156,13 +180,15 @@ impl<W: Write> Output<W> {
         Ok(())
     }
     pub fn print(&mut self, r: &Record, first: bool) -> io::Result<()> {
+        self.print_slice(&r.text, r.terminated, first)
+    }
+    pub fn print_slice(&mut self, text: &[u8], terminated: bool, first: bool) -> io::Result<()> {
         self.begin()?;
         let part = first
-            .then(|| r.text.iter().position(|&b| b == self.sep))
+            .then(|| text.iter().position(|&b| b == self.sep))
             .flatten();
-        self.dest
-            .write_all(&r.text[..part.unwrap_or(r.text.len())])?;
-        if part.is_some() || r.terminated {
+        self.dest.write_all(&text[..part.unwrap_or(text.len())])?;
+        if part.is_some() || terminated {
             self.dest.write_all(&[self.sep])?
         } else {
             self.pending = true
@@ -177,7 +203,7 @@ impl<W: Write> Output<W> {
 #[derive(Default)]
 pub struct SideFiles {
     writers: HashMap<ByteString, Output<Box<dyn Write>>>,
-    readers: HashMap<usize, Box<dyn BufRead>>,
+    readers: HashMap<ByteString, Box<dyn BufRead>>,
 }
 impl SideFiles {
     pub fn prepare(program: &Program, config: &Config) -> io::Result<Self> {
@@ -195,7 +221,10 @@ impl SideFiles {
                 let file: Box<dyn Write> = match path.as_slice() {
                     b"/dev/stdout" => Box::new(bu_sys::Stdout),
                     b"/dev/stderr" => Box::new(io::stderr()),
-                    _ => Box::new(File::create(path)?),
+                    _ => Box::new(
+                        File::create(path)
+                            .map_err(|e| failure(b"couldn\x27t open file ", path, e))?,
+                    ),
                 };
                 side.writers.insert(path.clone(), Output::new(file, config));
             }
@@ -208,23 +237,59 @@ impl SideFiles {
     pub fn write(&mut self, name: &ByteString, r: &Record, first: bool) -> io::Result<()> {
         self.writers.get_mut(name).unwrap().print(r, first)
     }
-    pub fn queue(&mut self, name: &ByteString, one: Option<usize>, sep: u8, data: &mut Vec<u8>) {
-        let open = || {
-            bu_io::input(if name.as_slice() == b"/dev/stdin" {
-                OsStr::new("-")
-            } else {
-                name.as_os_str()
-            })
-        };
-        if let Some(index) = one {
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.readers.entry(index) {
-                let Ok(reader) = open() else { return };
-                slot.insert(reader);
-            }
-            let _ = self.readers.get_mut(&index).unwrap().read_until(sep, data);
-        } else if let Ok(mut reader) = open() {
-            let _ = io::copy(&mut reader, data);
+    pub fn queue_line(&mut self, name: &ByteString, sep: u8, data: &mut Vec<u8>) -> io::Result<()> {
+        if !self.readers.contains_key(name) {
+            let Ok(reader) = side_input(name) else {
+                return Ok(());
+            };
+            self.readers.insert(name.clone(), reader);
         }
+        self.readers
+            .get_mut(name)
+            .unwrap()
+            .read_until(sep, data)
+            .map_err(|e| failure(b"read error on ", name, e))?;
+        Ok(())
+    }
+}
+
+fn side_input(name: &ByteString) -> io::Result<Box<dyn BufRead>> {
+    bu_io::input(if name.as_slice() == b"/dev/stdin" {
+        OsStr::new("-")
+    } else {
+        name.as_os_str()
+    })
+}
+
+// An r command schedules a file at the current end of the text queue.
+// Open it only at flush time so that Q can discard it without reading.
+#[derive(Default)]
+pub struct AppendQueue<'a> {
+    pub text: Vec<u8>,
+    pub files: Vec<(usize, &'a ByteString)>,
+    pub empty: bool,
+}
+impl AppendQueue<'_> {
+    pub fn flush(&mut self, out: &mut Output<impl Write>) -> io::Result<()> {
+        let mut pos = 0;
+        for (end, path) in self.files.drain(..) {
+            if end > pos {
+                out.raw(&self.text[pos..end])?;
+            }
+            pos = end;
+            if let Ok(mut reader) = side_input(path) {
+                out.begin()?;
+                out.dest.flush()?;
+                io::copy(&mut reader, &mut out.dest)
+                    .map_err(|e| failure(b"read error on ", path, e))?;
+            }
+        }
+        if self.empty || pos < self.text.len() {
+            out.raw(&self.text[pos..])?;
+        }
+        self.text.clear();
+        self.empty = false;
+        Ok(())
     }
 }
 
@@ -277,7 +342,8 @@ pub fn edit(
             [name, suffix].concat()
         };
         let backup = PathBuf::from(OsStr::from_bytes(&bytes));
-        fs::rename(path, &backup)?;
+        fs::rename(path, &backup)
+            .map_err(|e| failure(b"cannot rename ", backup.as_os_str().as_bytes(), e))?;
         Some(backup)
     };
     if let Err(e) = fs::rename(guard.path(), path) {

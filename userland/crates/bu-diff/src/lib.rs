@@ -123,11 +123,7 @@ fn key<'a>(line: &'a [u8], o: &Options) -> Line<'a> {
         out.push(b'\n');
     }
     if o.ignore_case {
-        if let Ok(s) = std::str::from_utf8(&out) {
-            out = s.to_lowercase().into_bytes();
-        } else {
-            out.make_ascii_lowercase();
-        }
+        out.make_ascii_lowercase();
     }
     Cow::Owned(out)
 }
@@ -164,7 +160,7 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
             *table.entry(key(line, options)).or_insert(next)
         })
         .collect();
-    let mut present = vec![[false; 2]; table.len()];
+    let mut counts = vec![[0usize; 2]; table.len()];
     drop(table);
     let (a, b) = ids.split_at(a.len());
     // Keep one context window for sliding edits. tests/history.py checks
@@ -187,14 +183,17 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
     let (a, b) = (&a[start..a.len() - tail], &b[start..b.len() - tail]);
 
     for &id in a {
-        present[id][0] = true;
+        counts[id][0] += 1;
     }
     for &id in b {
-        present[id][1] = true;
+        counts[id][1] += 1;
     }
-    let (x, ix) = candidates(a, &present, 1);
-    let (y, iy) = candidates(b, &present, 0);
-    drop(present);
+    // A single shared symbol is the only possible alignment. Even if
+    // frequent, every occurrence up to the shorter count can be retained.
+    let exact = options.minimal || counts.iter().filter(|c| !c.contains(&0)).take(2).count() < 2;
+    let (x, ix) = candidates(a, &counts, 1, exact);
+    let (y, iy) = candidates(b, &counts, 0, exact);
+    drop(counts);
     let mut deleted = vec![true; a.len()];
     let mut inserted = vec![true; b.len()];
     // Start with every original row changed. Only matched pairs survive.
@@ -228,14 +227,54 @@ fn edits(a: &[Line], b: &[Line], options: &Options) -> Vec<Change> {
     changes
 }
 
-// Only discard rows absent from the other input. A repeated line can
-// still anchor a match, regardless of its frequency or neighbors.
-fn candidates(rows: &[usize], present: &[[bool; 2]], side: usize) -> (Vec<usize>, Vec<usize>) {
+// Return the keys that can anchor a match and their original line numbers.
+// Absent keys never match. In heuristic modes, also ignore isolated common
+// rows (e.g. blank lines) inside a mostly unrelated replacement. Scale the
+// frequency threshold by roughly the square root of the number of lines.
+fn candidates(
+    rows: &[usize],
+    counts: &[[usize; 2]],
+    side: usize,
+    minimal: bool,
+) -> (Vec<usize>, Vec<usize>) {
+    let freq = |i: usize| counts[rows[i]][side];
+    // The #3815 frequency filter scored 598/600 on the fixed
+    // revision corpus, versus 590 without it. See tests/history.py.
+    let threshold = 5 << ((rows.len() / 64).max(1).ilog2() / 2);
+    let mut keep: Vec<_> = (0..rows.len()).map(|i| freq(i) > 0).collect();
+    if !minimal {
+        let mut i = 0;
+        while i < rows.len() {
+            if keep[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut end = i;
+            while i < rows.len() && (freq(i) == 0 || freq(i) > threshold) {
+                if !keep[i] {
+                    end = i + 1;
+                }
+                i += 1;
+            }
+            // Require at least three absent lines on either side, and
+            // at most one shared row per four lines in the run.
+            if end - start >= 7
+                && keep[start..end].iter().filter(|&&k| k).count() * 4 <= end - start
+            {
+                let solid = |j: &usize| !keep[*j..*j + 3].contains(&true);
+                let mut blocks = (start..=end - 3).filter(solid);
+                if let (Some(left), Some(right)) = (blocks.next(), blocks.next_back()) {
+                    keep[left..right].fill(false);
+                }
+            }
+        }
+    }
     rows.iter()
         .enumerate()
-        .filter(|(_, id)| present[**id][side])
+        .filter(|(i, _)| keep[*i])
         .map(|(i, &id)| (id, i))
-        .unzip()
+        .unzip::<_, _, Vec<_>, Vec<_>>()
 }
 
 // A depth d explores O(d²) diagonal positions per split.

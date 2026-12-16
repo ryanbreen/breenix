@@ -29,6 +29,9 @@ const OPTIONS: &[Spec] = &[
 ];
 use std::io::{BufRead, Read};
 fn parse_ranges(list: &str, mode: &str) -> Result<Vec<(usize, usize)>, String> {
+    if list.is_empty() && mode == "fields" {
+        return Err("fields are numbered from 1".into());
+    }
     let number = |s: &str| match s.parse::<usize>() {
         Ok(0) => Err(if mode == "fields" {
             "fields are numbered from 1"
@@ -37,6 +40,7 @@ fn parse_ranges(list: &str, mode: &str) -> Result<Vec<(usize, usize)>, String> {
         }
         .to_owned()),
         Ok(n) => Ok(n),
+        Err(_) if mode == "fields" => Err(format!("invalid field value ‘{s}’")),
         Err(_) => Err(format!("invalid range: ‘{s}’")),
     };
     let mut ranges = Vec::new();
@@ -104,7 +108,7 @@ fn main() -> ExitCode {
                 }
                 mode = if o.name == "blank-fields" {
                     blanks = true;
-                    outsep = Some(" ");
+                    outsep = Some(b" ".as_slice());
                     "fields"
                 } else {
                     o.name
@@ -115,12 +119,22 @@ fn main() -> ExitCode {
                 }
             }
             "delimiter" => {
-                if s.chars().count() > 1 {
+                if s.chars().count() > 1 || s.is_empty() && o.value.unwrap().len() > 1 {
                     return diag.usage("the delimiter must be a single character", 1);
                 }
-                delim = Some(if s.is_empty() { "\0" } else { s })
+                delim = Some(if o.value.unwrap().is_empty() {
+                    b"\0"
+                } else {
+                    o.value.unwrap().as_encoded_bytes()
+                })
             }
-            "output-delimiter" => outsep = Some(if s.is_empty() { "\0" } else { s }),
+            "output-delimiter" => {
+                outsep = Some(if o.value.unwrap().is_empty() {
+                    b"\0"
+                } else {
+                    o.value.unwrap().as_encoded_bytes()
+                })
+            }
             "complement" => invert = true,
             "only-delimited" => only = true,
             "no-partial" => whole = true,
@@ -140,17 +154,20 @@ fn main() -> ExitCode {
     }
     if mode != "fields" && (delim.is_some() || blanks || only) {
         return diag.usage(
-            "a delimiter may be specified only when operating on fields",
+            "an input delimiter makes sense\n\tonly when operating on fields",
             1,
         );
     }
     if blanks && delim.is_some() {
         return diag.usage("only one delimiter may be specified", 1);
     }
-    let delim = delim.unwrap_or("\t").as_bytes();
-    let sep = outsep
-        .map(str::as_bytes)
-        .unwrap_or(if mode == "fields" { delim } else { b"" });
+    let delim = delim.unwrap_or(b"\t");
+    let sep = outsep.unwrap_or(if mode == "fields" { delim } else { b"" });
+    // A complemented list covering every field selects nothing on any row.
+    let empty_selection = invert
+        && ranges.first().is_some_and(|r| r.0 == 1)
+        && ranges.last().is_some_and(|r| r.1 == usize::MAX)
+        && ranges.windows(2).all(|w| w[0].1 + 1 == w[1].0);
     let selected = |n: usize| {
         let i = ranges.partition_point(|&(_, end)| end < n);
         (ranges.get(i).is_some_and(|&(start, _)| start <= n)) ^ invert
@@ -208,7 +225,7 @@ fn main() -> ExitCode {
                         if only {
                             continue;
                         }
-                        out.write_all(&row)?
+                        out.write_all(text)?
                     } else {
                         fields.push(text);
                         for (i, field) in fields.iter().enumerate() {
@@ -220,6 +237,9 @@ fn main() -> ExitCode {
                                 printed = true
                             }
                         }
+                    }
+                    if only && empty_selection {
+                        continue;
                     }
                 } else {
                     let mut pos = 0;

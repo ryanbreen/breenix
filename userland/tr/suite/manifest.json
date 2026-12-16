@@ -52,6 +52,16 @@
         "a"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": [{"hex": "ff"}, {"hex": "e9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "78ff2de9"}, "y"], "source": "gnu"},
+    {"id": "raw-input", "argv": ["x", "y"], "source": "gnu"},
+    {"id": "sets-0", "argv": ["-c", "[:alpha:]", "[:upper:]"], "source": "gnu"},
+    {"id": "sets-1", "argv": ["[:upper:]", "[:digit:]"], "source": "gnu"},
+    {"id": "sets-2", "argv": ["a[:upper:]", "[:lower:]x"], "source": "gnu"},
+    {"id": "sets-3", "argv": ["a", "[=b=]"], "source": "gnu"},
+    {"id": "sets-4", "argv": ["[=ab=]", "x"], "source": "gnu"},
+    {"id": "sets-5", "argv": ["--c", "a", "b"], "source": "gnu"},
+    {"id": "invalid-literal", "argv": [{"hex": "ffe9"}, "12"], "source": "gnu"}
   ]
 }

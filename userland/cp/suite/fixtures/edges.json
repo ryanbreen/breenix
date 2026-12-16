@@ -1,0 +1,32 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "abc"
+    },
+    {
+      "kind": "file",
+      "path": "x",
+      "text": "abc"
+    },
+    {
+      "kind": "file",
+      "path": "dir2/a",
+      "text": "abc"
+    },
+    {
+      "kind": "directory",
+      "path": "dir"
+    },
+    {
+      "kind": "directory",
+      "path": "dir2"
+    },
+    {
+      "kind": "symlink",
+      "path": "alink",
+      "target": "a"
+    }
+  ]
+}

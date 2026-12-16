@@ -328,6 +328,136 @@
         "/\\<(caf|ERROR|ller)\\>/{print NR}"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "byte-arg",
+      "argv": [
+        "-v",
+        {
+          "hex": "783dff2de9"
+        },
+        "BEGIN{print x}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-name",
+      "argv": [
+        "{print}",
+        {
+          "hex": "66696c652dff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [
+        "{print $0}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "order",
+      "argv": [
+        "-v",
+        "x=\\u00e9",
+        "-b",
+        "BEGIN{print length(x),x}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "record-format",
+      "argv": [
+        "{$2=3.14159265; OFS=\":\"; CONVFMT=\"%.2f\"; print}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "field-sub",
+      "argv": [
+        "{sub(/zz/,\"\",$9);print NF}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "numeric-fields",
+      "argv": [
+        "{print ($1<-50),$1+0}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "paragraph",
+      "argv": [
+        "BEGIN{RS=\"\"}{print length(RT);print $0 > \"-\"}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "numeric-char",
+      "argv": [
+        "BEGIN{printf \"%c%c\",4294967295,2000000}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "case-map",
+      "argv": [
+        "BEGIN{print toupper(\"stra\u00dfe\"),strtonum(\"-0x10\"),typeof(x)}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "width",
+      "argv": [
+        "BEGIN{print length(sprintf(\"%70000s\",\"a\"))}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "random-seed",
+      "argv": [
+        "BEGIN{srand(0);print (rand()>0)}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "special",
+      "argv": [
+        "BEGIN{print 0*-1,log(0),sqrt(-1)}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "posix-hex",
+      "argv": [
+        "--posix",
+        "BEGIN{print \"0x10\"+0}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid-unicode",
+      "argv": [
+        "BEGIN{print \"\\ud800\"}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "begin-next",
+      "argv": [
+        "BEGIN{next}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "indirect",
+      "argv": [
+        "BEGIN{print mkbool(1),dcgettext(\"ok\")}"
+      ],
+      "source": "gnu"
     }
   ]
 }

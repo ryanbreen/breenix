@@ -44,9 +44,13 @@ fn case(s: &[u8], upper: bool, bytes: bool) -> Vec<u8> {
     for unit in s.units() {
         match unit {
             Unit::Scalar(c) if upper => {
-                for ch in c.to_uppercase() {
-                    out.push_unit(Unit::Scalar(ch));
-                }
+                let mut mapped = c.to_uppercase();
+                let first = mapped.next().unwrap();
+                out.push_unit(Unit::Scalar(if mapped.next().is_none() {
+                    first
+                } else {
+                    c
+                }));
             }
             Unit::Scalar(c) => {
                 for ch in c.to_lowercase() {
@@ -136,9 +140,17 @@ enum Value {
     Arr(Array),
 }
 
+fn signed_special(s: &str) -> bool {
+    s.len() == 4
+        && s.starts_with(['+', '-'])
+        && (s[1..].eq_ignore_ascii_case("inf") || s[1..].eq_ignore_ascii_case("nan"))
+}
 fn prefix(s: &[u8]) -> f64 {
     let s = s.utf8_chunks().next().map_or("", |c| c.valid());
-    let s = s.trim_start();
+    let s = s.trim_ascii_start();
+    if signed_special(s.trim_ascii_end()) {
+        return s.trim_ascii_end().parse().unwrap_or(0.);
+    }
     let mut i = usize::from(s.starts_with(['+', '-']));
     let b = s.as_bytes();
     while b.get(i).is_some_and(u8::is_ascii_digit) {
@@ -176,6 +188,9 @@ impl Value {
     fn text(&self) -> Vec<u8> {
         match self {
             // Shortest round-trip decimal can change the low integer digits.
+            Num(n) if *n == 0. => b"0".to_vec(),
+            Num(n) if n.is_nan() => b"+nan".to_vec(),
+            Num(n) if n.is_infinite() => format!("{n:+}").into_bytes(),
             Num(n) if n.abs() >= (1u64 << 53) as f64 => format!("{n:.0}").into_bytes(),
             Num(n) => n.to_string().into_bytes(),
             Str(s) | Input(s) => s.clone(),
@@ -189,8 +204,9 @@ impl Value {
                 let Ok(s) = std::str::from_utf8(s) else {
                     return false;
                 };
-                let s = s.trim();
-                s.contains(|c: char| c.is_ascii_digit()) && s.parse::<f64>().is_ok()
+                let s = s.trim_ascii();
+                signed_special(s)
+                    || s.contains(|c: char| c.is_ascii_digit()) && s.parse::<f64>().is_ok()
             }
             Num(_) | Big(_) | Unset => true,
             _ => false,
@@ -234,6 +250,7 @@ enum Flow {
     Return(Value),
     Exit,
     Error(String),
+    Open(Vec<u8>, String),
 }
 impl From<String> for Flow {
     fn from(s: String) -> Self {
@@ -428,7 +445,7 @@ impl Vm {
                     Ok(x.text())
                 })
             }
-            Num(n) if n.fract() != 0. => {
+            Num(n) if n.is_finite() && n.fract() != 0. => {
                 self.format_with(&self.get(fmt).text(), std::slice::from_ref(v), |x| {
                     Ok(x.text())
                 })
@@ -486,6 +503,9 @@ impl Vm {
                 self.fields.resize(n as usize, Unset)
             }
             Place::Var(k) => {
+                if k == "OFS" && self.pending_ofs.is_some() {
+                    self.whole_record()?;
+                }
                 self.set(&k, v);
                 return Ok(());
             }
@@ -609,10 +629,10 @@ pub fn run() -> ExitCode {
     let cfg = match cli::parse() {
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
-        Err(e) => {
+        Err((status, e)) => {
             use std::io::Write;
             let _ = std::io::stderr().write_all(&e);
-            return 2.into();
+            return status.into();
         }
     };
     let name = cfg.args[0].diagnostic().to_string();
@@ -627,6 +647,22 @@ pub fn run() -> ExitCode {
     let finish = vm.streams.finish();
     if let Err(f) = result.and(finish) {
         let msg = match f {
+            Flow::Open(path, why) => {
+                use std::io::Write;
+                let mut err = std::io::stderr().lock();
+                let _ = err.write_all(
+                    &[
+                        name.as_bytes(),
+                        b": fatal: cannot open file \x60",
+                        &path,
+                        b"' for reading: ",
+                        why.as_bytes(),
+                        b"\n",
+                    ]
+                    .concat(),
+                );
+                return 2.into();
+            }
             Flow::Error(e) => e,
             _ => "invalid control transfer".into(),
         };

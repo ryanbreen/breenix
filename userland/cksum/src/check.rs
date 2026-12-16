@@ -7,6 +7,22 @@ use std::{
     os::unix::ffi::OsStrExt,
 };
 
+fn quoted(name: &OsStr) -> String {
+    String::from_utf8(Style::ShellEscape.quote_bytes(name.as_bytes()))
+        .expect("shell escapes nonprinting bytes")
+}
+
+fn length(s: &str) -> Option<usize> {
+    if !s
+        .as_bytes()
+        .first()
+        .is_some_and(|b| matches!(b, b'1'..=b'9'))
+    {
+        return None;
+    }
+    s.parse().ok()
+}
+
 impl Algorithm {
     fn tagged(label: &str, cksum: bool) -> Option<Self> {
         Some(match label {
@@ -14,7 +30,7 @@ impl Algorithm {
             "SHA1" => Self::Sha1,
             "BLAKE2b" => Self::Blake(512),
             _ if label.starts_with("BLAKE2b-") => {
-                let n = label[8..].parse::<usize>().ok()?;
+                let n = length(&label[8..])?;
                 if !(8..=512).contains(&n) || !n.is_multiple_of(8) {
                     return None;
                 }
@@ -28,7 +44,7 @@ impl Algorithm {
                 } else {
                     (false, label.strip_prefix("SHA")?)
                 };
-                let n = bits.parse().ok()?;
+                let n = length(bits)?;
                 if !matches!(n, 224 | 256 | 384 | 512) {
                     return None;
                 }
@@ -109,7 +125,13 @@ fn decode(s: &[u8], allow_base64: bool) -> Option<Vec<u8>> {
     }
 }
 
-fn parse(line: &[u8], selected: Option<Algorithm>, cksum: bool) -> Option<Record> {
+fn parse(
+    line: &[u8],
+    selected: Option<Algorithm>,
+    cksum: bool,
+    reversed: &mut Option<bool>,
+    current: &mut Algorithm,
+) -> Option<Record> {
     let line = line
         .iter()
         .position(|b| !matches!(b, b' ' | b'\t'))
@@ -125,7 +147,9 @@ fn parse(line: &[u8], selected: Option<Algorithm>, cksum: bool) -> Option<Record
         if selected.is_some_and(|a| !a.accepts(alg)) {
             return None;
         }
-        let rest = line[end..].trim_ascii_start().strip_prefix(b"(")?;
+        *current = alg;
+        let rest = &line[end..];
+        let rest = rest.strip_prefix(b" ").unwrap_or(rest).strip_prefix(b"(")?;
         // Names may themselves contain parentheses and equals signs.
         let close = rest.iter().rposition(|&b| b == b')')?;
         let digest = rest[close + 1..]
@@ -138,17 +162,19 @@ fn parse(line: &[u8], selected: Option<Algorithm>, cksum: bool) -> Option<Record
             return None;
         }
         let rest = &line[end + 1..];
-        let name = rest
-            .strip_prefix(b"*")
-            .or_else(|| rest.strip_prefix(b" "))
-            .unwrap_or(rest);
+        let marked = rest.strip_prefix(b"*").or_else(|| rest.strip_prefix(b" "));
+        let name = match *reversed {
+            Some(true) => rest,
+            Some(false) => marked?,
+            None => marked.unwrap_or(rest),
+        };
+        if name.is_empty() {
+            return None;
+        }
         (selected?, first, name)
     };
-    if name.is_empty() || name.contains(&0) {
-        return None;
-    }
     let expected = decode(hash, cksum)?;
-    Some(Record {
+    let record = Record {
         algorithm: algorithm.with_size(expected.len() * 8)?,
         expected,
         name: if escaped {
@@ -156,7 +182,11 @@ fn parse(line: &[u8], selected: Option<Algorithm>, cksum: bool) -> Option<Record
         } else {
             name.to_vec()
         },
-    })
+    };
+    if tag.is_none() {
+        reversed.get_or_insert(!matches!(line.get(end + 1), Some(b' ' | b'*')));
+    }
+    Some(record)
 }
 
 #[derive(Default)]
@@ -178,7 +208,7 @@ impl Options {
         let label = if list == "-" {
             "'standard input'".into()
         } else {
-            Style::Shell.quote(&list.to_string_lossy())
+            quoted(list)
         };
         let input = match bu_io::input(list) {
             Ok(input) => input,
@@ -187,24 +217,31 @@ impl Options {
                 return Ok(false);
             }
         };
+        let mut reversed = None;
         let mut report = Report::default();
         let mut current = self.algorithm.unwrap_or(Algorithm::Crc);
         for (index, line) in input.split(b'\n').enumerate() {
             let line = match line {
                 Ok(l) => l,
-                Err(e) => {
-                    diag.error(format!("{label}: {}", bu_diag::file_error(&e)), 1);
+                Err(_) => {
+                    diag.error(format!("{label}: read error"), 1);
                     return Ok(false);
                 }
             };
-            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            let line = line.split(|&b| b == 0).next().unwrap();
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.is_empty() || line.starts_with(b"#") {
                 continue;
             }
             // A list on stdin already holds the lock that digest("-") would need.
-            let Some(record) = parse(line, self.algorithm, diag.0 == "cksum")
-                .filter(|record| list != "-" || record.name != b"-")
-            else {
+            let Some(record) = parse(
+                line,
+                self.algorithm,
+                diag.0 == "cksum",
+                &mut reversed,
+                &mut current,
+            )
+            .filter(|record| list != "-" || record.name != b"-") else {
                 report.malformed += 1;
                 if self.warn {
                     let alg = current.label();
@@ -221,7 +258,7 @@ impl Options {
             report.valid += 1;
             current = record.algorithm;
             let path = OsStr::from_bytes(&record.name);
-            let quoted = Style::ShellEscape.quote(&path.to_string_lossy());
+            let quoted = quoted(path);
             if self.debug {
                 diag.error(
                     format_args!("{}: portable Rust implementation", record.algorithm.label()),
@@ -249,6 +286,7 @@ impl Options {
             };
             if !self.status {
                 writeln!(out, "{quoted}: {status}")?;
+                out.flush()?;
             }
         }
         if report.valid == 0 {
