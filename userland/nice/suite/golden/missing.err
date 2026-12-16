@@ -1,0 +1,2 @@
+{prog}: a command must be given with an adjustment
+Try '{prog} --help' for more information.

@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "program": "kill",
+  "binary": "kill",
+  "cases": [
+    {
+      "id": "list",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "table",
+      "argv": [
+        "-L"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "number",
+      "argv": [
+        "-l",
+        "9"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "name",
+      "argv": [
+        "-l",
+        "TERM"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "status",
+      "argv": [
+        "-l",
+        "143"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "probe",
+      "argv": [
+        "-s",
+        "0",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "send",
+      "argv": [
+        "-9",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
+    }
+  ]
+}

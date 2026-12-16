@@ -1,4 +1,5 @@
 mod cases;
+mod fixture;
 mod install;
 mod selection;
 
@@ -20,6 +21,7 @@ const CURRENT: &str = "/opt/breenix/rust/CURRENT";
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [action] if action == "__fixture" => ExitCode::from(u8::from(fixture::worker().is_err())),
         [action, args @ ..] if matches!(action.as_str(), "install" | "rollback" | "__publish") => {
             match install::command(action, args) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -524,12 +526,16 @@ fn run_suite(
     let current = env::current_exe().map_err(|e| format!("current executable: {e}"))?;
     copy(&current, &supervisor, 0o555)?;
     copy(binary, &staged_bin.join(&suite.binary), 0o555)?;
-    // Stock wheel policy permits root. The second sudo uses that policy's
-    // root path to drop every credential before executing the supervisor.
     let mut command = Command::new("/usr/bin/sudo");
+    command.current_dir("/").arg("-n");
+    if fixture::privileged(suite)? {
+        if env::var("BTEST_ALLOW_ROOT").as_deref() != Ok(suite.program.as_str()) {
+            return Err("privileged suite requires BTEST_ALLOW_ROOT matching its package".into());
+        }
+    } else {
+        command.args(["/usr/bin/sudo", "-n", "-u", "btest"]);
+    }
     command
-        .current_dir("/")
-        .args(["-n", "/usr/bin/sudo", "-n", "-u", "btest"])
         .arg(supervisor)
         .arg("__case-supervisor")
         .arg(&stage.0)

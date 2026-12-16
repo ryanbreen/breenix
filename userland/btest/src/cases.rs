@@ -1,3 +1,4 @@
+use crate::fixture::{self, Tree};
 use bu_case::{
     first_difference, json::Json, normalize_stderr, Case, Fixture, Goldens, Stdout, MAX_OUTPUT,
 };
@@ -10,6 +11,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt};
 
 const WORK: &str = "/var/lib/btest/work";
 const RESOURCE_CAPS: &[(bu_sys::Resource, u64)] = &[
@@ -27,12 +29,17 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
         .find_map(|line| line.split(':').nth(1)?.parse::<u32>().ok())
         .filter(|&uid| uid != 0)
         .ok_or("no unprivileged btest account")?;
-    if bu_sys::user_ids() != (uid, uid) {
-        return Err("case supervisor must run as the btest account".into());
-    }
+
     let suite_dir = stage.join("suite");
     let suite = super::load_suite(&suite_dir)?;
-    let root = Path::new(WORK).join(id).with_extension(&suite.program);
+    let privileged = fixture::privileged(&suite)?;
+    let expected = if privileged { 0 } else { uid };
+    if bu_sys::user_ids() != (expected, expected) {
+        return Err("wrong supervisor credentials".into());
+    }
+    let root = Path::new(if privileged { super::STATE } else { WORK })
+        .join(id)
+        .with_extension(&suite.program);
     DirBuilder::new()
         .mode(0o700)
         .create(&root)
@@ -118,7 +125,7 @@ fn run_case(
     case: &Case,
 ) -> Result<Option<String>, String> {
     let deadline = deadline.min(Instant::now() + case.timeout);
-    let goldens = Goldens::load(suite, &case.id)?;
+    let mut goldens = Goldens::load(suite, &case.id)?;
     fs::create_dir(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     if let Some(fixture) = &case.fixture {
         let path = suite.join("fixtures").join(format!("{fixture}.json"));
@@ -128,6 +135,15 @@ fn run_case(
             .map_err(|e| format!("materialize {fixture}: {e}"))?;
     }
     let input = suite.join("inputs").join(format!("{}.in", case.id));
+    let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
+    let mut args = case.argv.clone();
+    if let Some(t) = &tree {
+        goldens.out = t.expand(&goldens.out);
+        goldens.err = t.expand(&goldens.err);
+        for arg in &mut args {
+            *arg = OsString::from_vec(t.expand(arg.as_encoded_bytes()));
+        }
+    }
     let stdin = match File::open(&input) {
         Ok(file) => Stdio::from(file),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Stdio::null(),
@@ -150,14 +166,35 @@ fn run_case(
         .env("HOME", scratch)
         .env("TZ", "UTC")
         .env("LC_ALL", "C.UTF-8")
-        .envs(&case.env)
-        .args(&case.argv)
+        .envs(case.env.iter().filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "BTEST_ROOT" | "BTEST_PROCESS" | "BTEST_TIME" | "BTEST_TERMINAL"
+            )
+        }))
+        .args(args)
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped());
     bu_sys::prepare_case_child(&mut command, RESOURCE_CAPS);
-    let (status, out, err) = execute(&mut command, deadline, case.stdout)?;
+    let terminal = if case.env.contains_key("BTEST_TERMINAL") {
+        if matches!(case.stdout, Stdout::Closed) {
+            return Err("terminal requires open stdout".into());
+        }
+        command.env("TERM", "xterm");
+        Some(input.as_path())
+    } else {
+        None
+    };
+    let (status, out, err) = execute(&mut command, deadline, case.stdout, terminal)?;
+    if let Some(t) = tree {
+        t.finish().map_err(|e| e.to_string())?
+    }
     let err = normalize_stderr(&err, binary);
+    if case.env.contains_key("BTEST_TIME") {
+        goldens.out = fixture::times(&goldens.out, &out)?;
+        goldens.err = fixture::times(&goldens.err, &err)?;
+    }
     let status = match status.code() {
         Some(code) => code.to_string(),
         None => format!("signal:{}", status.signal().ok_or("unknown exit status")?),
@@ -249,10 +286,28 @@ fn execute(
     command: &mut Command,
     deadline: Instant,
     stdout: Stdout,
+    terminal: Option<&Path>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
         return Err("case or suite timeout before spawn".into());
     }
+    let pty = terminal
+        .map(|input| -> io::Result<_> {
+            let (mut master, slave) = bu_sys::process::terminal_pair()?;
+            let mut attrs = bu_sys::tcgetattr(slave.as_fd())
+                .map_err(|_| io::Error::other("terminal attributes"))?;
+            bu_sys::termios::cfmakeraw(&mut attrs);
+            bu_sys::tcsetattr(slave.as_fd(), bu_sys::termios::TCSANOW, &attrs)
+                .map_err(|_| io::Error::other("raw terminal"))?;
+            command.stdin(slave.try_clone()?).stdout(slave);
+            bu_sys::nonblocking(master.as_fd())?;
+            if input.try_exists()? {
+                master.write_all(&fs::read(input)?)?
+            }
+            Ok(master)
+        })
+        .transpose()
+        .map_err(|e| format!("terminal: {e}"))?;
     let mut group = ChildGroup {
         child: command.spawn().map_err(|e| format!("spawn case: {e}"))?,
         closed: false,
@@ -262,8 +317,16 @@ fn execute(
     } else {
         None
     };
-    let mut out =
-        Stream::new(group.child.stdout.take(), prefix).map_err(|e| format!("stdout: {e}"))?;
+    // Release the parent's slave copies so the master can observe hangup.
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let output = pty.or_else(|| {
+        group
+            .child
+            .stdout
+            .take()
+            .map(|p| File::from(OwnedFd::from(p)))
+    });
+    let mut out = Stream::new(output, prefix).map_err(|e| format!("stdout: {e}"))?;
     let mut err =
         Stream::new(group.child.stderr.take(), None).map_err(|e| format!("stderr: {e}"))?;
     let mut status = None;
@@ -274,7 +337,12 @@ fn execute(
                 .map_err(|e| format!("case timed out, group cleanup failed: {e}"))?;
             return Err("case timed out, process group terminated".into());
         }
-        out.drain().map_err(|e| format!("stdout: {e}"))?;
+        match out.drain() {
+            // read(2) on a PTY master can report EIO at slave close (libc crate EIO).
+            Err(e) if terminal.is_some() && e.raw_os_error() == Some(5) => out.reader = None,
+            Err(e) => return Err(format!("stdout: {e}")),
+            Ok(()) => (),
+        }
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
             status = group
