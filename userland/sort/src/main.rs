@@ -300,9 +300,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     if store.spilled() && !rows.is_empty() {
         store.spill(&mut rows, &order, merge)?
     }
-    let mut send = |w: &mut dyn Write| {
-        if store.spilled() {
-            store.drain(&order, w)
+    // Finish all scratch writes before -o can truncate an input.
+    let drain = store.spilled().then(|| store.prepare(&order)).transpose()?;
+    let send = |w: &mut dyn Write| {
+        if let Some(drain) = drain {
+            drain(w)
         } else {
             runs::write_rows(&mut rows, &order, end, merge, w, true)
         }

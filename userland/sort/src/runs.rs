@@ -154,16 +154,23 @@ impl Storage {
     pub fn spilled(&self) -> bool {
         !self.levels.is_empty()
     }
-    pub fn drain(&mut self, order: &Order, out: &mut dyn Write) -> io::Result<()> {
+    pub fn prepare<'a>(
+        &mut self,
+        order: &'a Order,
+    ) -> io::Result<impl FnOnce(&mut dyn Write) -> io::Result<()> + 'a> {
         let mut batch = vec![];
         for run in std::mem::take(&mut self.levels).into_iter().rev().flatten() {
-            batch.push(run);
             if batch.len() == self.fan {
                 let one = self.combine(batch, order)?;
                 batch = vec![one]
             }
+            batch.push(run);
         }
-        merge(self.readers(&batch)?, self.end, order, out, true)
+        // The open descriptors keep the data alive. Drop the names before
+        // writing stdout, where a closed pipe can terminate the process.
+        let inputs = self.readers(&batch)?;
+        let end = self.end;
+        Ok(move |out: &mut dyn Write| merge(inputs, end, order, out, true))
     }
 }
 
