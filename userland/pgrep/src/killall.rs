@@ -81,7 +81,7 @@ fn full_name(proc: &Proc, row: &Stat) -> Option<Vec<u8>> {
 fn confirm(row: &Stat) -> io::Result<bool> {
     let mut err = io::stderr().lock();
     err.write_all(b"Kill ")?;
-    err.write_all(&row.comm)?;
+    err.write_all(printable(&row.comm, false).as_bytes())?;
     writeln!(err, "({}) ? (y/N)", row.pid)?;
     err.flush()?;
     let mut response = Vec::new();
@@ -146,7 +146,7 @@ pub fn run(proc: &Proc, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
         if has("verbose") {
             let mut err = io::stderr().lock();
             err.write_all(b"Killed ")?;
-            err.write_all(&row.comm)?;
+            err.write_all(printable(&row.comm, false).as_bytes())?;
             writeln!(err, "({pid}) with signal {sig}")?;
         }
         for i in matched {

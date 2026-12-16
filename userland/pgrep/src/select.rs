@@ -305,10 +305,9 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             }
             write!(out, "{}", row.pid)?;
             if has("list-full") || has("shell-quote") {
-                write_args(&mut out, &row.comm, &argv, has("shell-quote"))?;
+                write_listing(&mut out, &row.comm, Some(&argv), has("shell-quote"))?;
             } else if has("list-name") {
-                out.write_all(b" ")?;
-                out.write_all(&row.comm)?
+                write_listing(&mut out, &row.comm, None, false)?;
             }
         }
         success = true;
@@ -339,7 +338,7 @@ fn deliver(
     });
     if echo {
         for (row, _) in &rows {
-            out.write_all(&row.comm)?;
+            out.write_all(printable(&row.comm, false).as_bytes())?;
             writeln!(out, " killed (pid {})", row.pid)?;
         }
     }
@@ -360,4 +359,35 @@ fn broken_echo_does_not_interrupt_delivery() {
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
     assert_eq!(sent, [42, 43]);
     fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
+}
+
+fn write_listing(
+    out: &mut impl Write,
+    comm: &[u8],
+    argv: Option<&[Vec<u8>]>,
+    quote: bool,
+) -> io::Result<()> {
+    if let Some(args) = argv {
+        let mut raw = Vec::new();
+        write_args(&mut raw, comm, args, quote)?;
+        out.write_all(printable(&raw, !args.is_empty()).as_bytes())
+    } else {
+        out.write_all(b" ")?;
+        out.write_all(printable(comm, false).as_bytes())
+    }
+}
+
+#[test]
+fn listing_keeps_one_line_and_printable_utf8() {
+    let mut output = Vec::new();
+    let comm = b"nl\nnm";
+    let args = vec![
+        "café".as_bytes().to_vec(),
+        vec![],
+        b"a\nb\x1b[31m\xff".to_vec(),
+    ];
+    write_listing(&mut output, comm, Some(&args), false).unwrap();
+    write_listing(&mut output, comm, None, false).unwrap();
+    write_listing(&mut output, comm, Some(&[]), false).unwrap();
+    assert_eq!(output, " café  a b?[31m? nl?nm [nl?nm]".as_bytes());
 }

@@ -263,3 +263,20 @@ fn signal_position_respects_values_and_terminator() {
         );
     }
 }
+
+fn printable(bytes: &[u8], command_line: bool) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            text.push(match ch {
+                '\n' if command_line => ' ',
+                c if c.is_control() => '?',
+                c => c,
+            });
+        }
+        if !chunk.invalid().is_empty() {
+            text.push('?');
+        }
+    }
+    text
+}
