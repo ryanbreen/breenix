@@ -50,12 +50,49 @@ fn operand_message(name: &OsStr, reason: impl Display) -> String {
     format!("{}: {reason}", bu_quote::diagnostic(name))
 }
 
-fn input_name(file: &OsStr) -> String {
+pub fn input_name(file: &OsStr) -> String {
     if file.as_bytes().contains(&b':') {
         return bu_quote::diagnostic(file);
     }
     String::from_utf8(bu_quote::Style::ShellEscape.quote_bytes(file.as_bytes()))
         .expect("shell-escape encodes every malformed byte")
+}
+
+/// Render an option value in an error without losing malformed bytes.
+pub fn option_value(value: &OsStr) -> bu_bytes::DisplayBytes<'_> {
+    use bu_bytes::ByteSlice;
+    value.as_bytes().diagnostic()
+}
+
+/// Tag descriptor failures so a filter can continue on input errors only.
+#[derive(Debug)]
+struct WriteError(io::Error);
+impl Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "write error: {}", file_error(&self.0))
+    }
+}
+impl std::error::Error for WriteError {}
+pub fn is_write_error(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<WriteError>())
+}
+pub struct FilterOutput;
+impl Write for FilterOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        bu_sys::Stdout
+            .write(bytes)
+            .map_err(|e| io::Error::new(e.kind(), WriteError(e)))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn stdout(
+    f: impl FnOnce(&mut io::BufWriter<FilterOutput>) -> io::Result<()>,
+) -> io::Result<()> {
+    let _lock = io::stdout().lock();
+    bu_io::buffered(FilterOutput, f)
 }
 
 pub struct Diagnostics<'a>(pub &'a str);

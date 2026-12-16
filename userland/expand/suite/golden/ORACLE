@@ -1,3 +1,9 @@
 initial	Homebrew gexpand	expand (GNU coreutils) 9.12
 stops	Homebrew gexpand	expand (GNU coreutils) 9.12
 bad	Homebrew gexpand	expand (GNU coreutils) 9.12
+raw-argument	Homebrew gexpand	expand (GNU coreutils) 9.12
+raw-name	Homebrew gexpand	expand (GNU coreutils) 9.12
+raw-input	Homebrew gexpand	expand (GNU coreutils) 9.12
+old-tabs	Homebrew gexpand	expand (GNU coreutils) 9.12
+bad-tabs	Homebrew gexpand	expand (GNU coreutils) 9.12
+raw-option-value	Homebrew gexpand	expand (GNU coreutils) 9.12

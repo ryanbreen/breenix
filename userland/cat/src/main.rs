@@ -18,9 +18,9 @@ const OPTIONS: &[Spec] = &[
     Spec::new("show-ends", Some('E'), Arg::Flag),
     Spec::new("number", Some('n'), Arg::Flag),
     Spec::new("squeeze-blank", Some('s'), Arg::Flag),
-    Spec::new("tabs", Some('t'), Arg::Flag),
+    Spec::short_only("tabs", 't'),
     Spec::new("show-tabs", Some('T'), Arg::Flag),
-    Spec::new("unbuffered", Some('u'), Arg::Flag),
+    Spec::short_only("unbuffered", 'u'),
     Spec::new("show-nonprinting", Some('v'), Arg::Flag),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     let mut closed_input = false;
     // Refuse to feed an append redirection from another name for the same file.
     let output = identity(io::stdout());
-    let result = bu_io::stdout(|out| {
+    let result = bu_diag::stdout(|out| {
         let mut buf = [0; 32768];
         for path in files {
             let mut input: Box<dyn Read> = if path == "-" {
@@ -91,9 +91,13 @@ fn main() -> ExitCode {
                 }
             } else {
                 match File::open(path) {
-                    Ok(f) if output.is_some() && identity(&f) == output => {
+                    Ok(f)
+                        if output.is_some()
+                            && identity(&f) == output
+                            && f.metadata()?.len() != 0 =>
+                    {
                         diag.error(
-                            format!("{}: input file is output file", path.to_string_lossy()),
+                            format!("{}: input file is output file", bu_diag::input_name(path)),
                             1,
                         );
                         failed = true;
@@ -102,7 +106,7 @@ fn main() -> ExitCode {
                     Ok(f) => Box::new(f),
                     Err(e) => {
                         diag.error(
-                            format!("{}: {}", path.to_string_lossy(), bu_diag::file_error(&e)),
+                            format!("{}: {}", bu_diag::input_name(path), bu_diag::file_error(&e)),
                             1,
                         );
                         failed = true;
@@ -117,7 +121,7 @@ fn main() -> ExitCode {
                     Ok(n) => n,
                     Err(e) => {
                         diag.error(
-                            format!("{}: {}", path.to_string_lossy(), bu_diag::file_error(&e)),
+                            format!("{}: {}", bu_diag::input_name(path), bu_diag::file_error(&e)),
                             1,
                         );
                         failed = true;

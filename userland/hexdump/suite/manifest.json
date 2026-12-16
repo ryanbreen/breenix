@@ -29,6 +29,10 @@
       "id": "words",
       "argv": [],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-argument", "argv": [{"hex": "78ff2de9"}], "source": "gnu"},
+    {"id": "raw-name", "argv": [{"hex": "642f78ff2de9"}], "source": "gnu"},
+    {"id": "raw-input", "argv": [], "source": "gnu"},
+    {"id": "float-value", "argv": ["-e", "2/4 \"%e \" \"\\n\""], "source": "gnu"}
   ]
 }

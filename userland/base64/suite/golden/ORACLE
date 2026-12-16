@@ -1,3 +1,8 @@
 wrap	Homebrew gbase64	base64 (GNU coreutils) 9.12
 noise	Homebrew gbase64	base64 (GNU coreutils) 9.12
 bad	Homebrew gbase64	base64 (GNU coreutils) 9.12
+raw-argument	Homebrew gbase64	base64 (GNU coreutils) 9.12
+raw-name	Homebrew gbase64	base64 (GNU coreutils) 9.12
+raw-input	Homebrew gbase64	base64 (GNU coreutils) 9.12
+padding-bits	Homebrew gbase64	base64 (GNU coreutils) 9.12
+raw-option-value	Homebrew gbase64	base64 (GNU coreutils) 9.12

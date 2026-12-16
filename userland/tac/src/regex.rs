@@ -25,7 +25,7 @@ pub fn run(
     out: &mut impl Write,
 ) -> io::Result<()> {
     let meta = input.metadata()?;
-    if meta.is_file() && meta.len() != 0 && input.stream_position()? == 0 {
+    if meta.is_file() && meta.len() != 0 {
         reverse(&mut input, pattern, before, out)?;
         if stdin {
             // The duplicate shares its offset with subsequent dash operands.
@@ -41,7 +41,9 @@ pub fn run(
     if data.len() <= BLOCK {
         return reverse(&mut Cursor::new(data), pattern, before, out);
     }
-    let path = std::env::temp_dir().join(format!("tac-{}", std::process::id()));
+    use std::hash::{BuildHasher, RandomState};
+    let nonce = RandomState::new().hash_one(std::process::id());
+    let path = std::path::Path::new("/tmp").join(format!("tac-{nonce:016x}"));
     let mut spool = File::options()
         .read(true)
         .write(true)
@@ -55,16 +57,10 @@ pub fn run(
 }
 
 // Input is never re-encoded. Even a malformed byte occupies its own span.
-fn scalar(data: &[u8]) -> (char, usize) {
-    if data[0].is_ascii() {
-        return (char::from(data[0]), 1);
-    }
-    let chunk = data[..data.len().min(4)].utf8_chunks().next().unwrap();
-    chunk
-        .valid()
-        .chars()
-        .next()
-        .map_or(('\u{fffd}', 1), |c| (c, c.len_utf8()))
+fn scalar(data: &[u8]) -> (bu_bytes::Unit, usize) {
+    use bu_bytes::ByteSlice;
+    let unit = data.units().next().unwrap();
+    (unit, unit.width())
 }
 
 fn reverse(
@@ -157,7 +153,7 @@ mod tests {
     use super::*;
 
     fn reversed(input: &[u8], pattern: &str, before: bool) -> Vec<u8> {
-        let mut pattern = Separator::new(pattern).unwrap();
+        let mut pattern = Separator::new(pattern.as_bytes()).unwrap();
         let mut out = Vec::new();
         reverse(&mut Cursor::new(input), &mut pattern, before, &mut out).unwrap();
         out

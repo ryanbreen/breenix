@@ -23,7 +23,10 @@ fn main() -> ExitCode {
     }
     match run(parsed) {
         Ok(s) => ExitCode::from(s),
-        Err(e) => diag.error(e, 2),
+        Err(e) => {
+            let _ = io::stderr().write_all(&[b"cmp: ".as_slice(), &e, b"\n"].concat());
+            2.into()
+        }
     }
 }
 
@@ -36,15 +39,16 @@ Compare bytes, reading stdin for an omitted second file or a dash.
   -n, --bytes=N           compare at most N bytes
   --help                  show usage    -v, --version  show release
 ";
-fn count(s: &str) -> Result<u64, String> {
-    if let Ok(n) = s.parse() {
-        return Ok(n);
+fn usage(reason: &[u8]) -> Vec<u8> {
+    [reason, b"\ncmp: Try 'cmp --help' for more information."].concat()
+}
+fn count(raw: &[u8], option: &str) -> Result<u64, Vec<u8>> {
+    let invalid = || usage(&[format!("invalid {option} value '").as_bytes(), raw, b"'"].concat());
+    let s = std::str::from_utf8(raw).map_err(|_| invalid())?;
+    if s.ends_with('b') {
+        return Err(invalid());
     }
-    if let Some(n) = s
-        .strip_suffix('b')
-        .and_then(|x| x.parse::<u64>().ok())
-        .and_then(|x| x.checked_mul(512))
-    {
+    if let Ok(n) = s.parse() {
         return Ok(n);
     }
     if let Some(bu_human::BlockSize::Fixed(n, _)) = bu_human::parse(s) {
@@ -52,7 +56,7 @@ fn count(s: &str) -> Result<u64, String> {
             return Ok(n);
         }
     }
-    Err(format!("invalid byte count '{s}'"))
+    Err(invalid())
 }
 fn show(b: u8) -> String {
     let mut s = String::new();
@@ -81,32 +85,37 @@ fn position_unit(print_bytes: bool) -> &'static str {
         "byte"
     }
 }
-fn run(p: bu_opt::Parsed) -> Result<u8, String> {
+fn run(p: bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     let (mut list, mut quiet, mut bytes, mut limit, mut skip) =
         (false, false, false, u64::MAX, [0, 0]);
     for o in p.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o.value.unwrap_or_default().as_encoded_bytes();
         match o.name {
             "verbose" => list = true,
             "quiet" | "silent" => quiet = true,
-            "print-bytes" => bytes = true,
+            "print-bytes" | "print-chars" => bytes = true,
             "ignore-initial" => {
-                let (a, b) = v.split_once(':').unwrap_or((&v, &v));
-                skip = [skip[0].max(count(a)?), skip[1].max(count(b)?)];
+                let mut parts = v.splitn(2, |&c| c == b':');
+                let a = parts.next().unwrap();
+                let b = parts.next().unwrap_or(a);
+                skip = [
+                    skip[0].max(count(a, "--ignore-initial")?),
+                    skip[1].max(count(b, "--ignore-initial")?),
+                ];
             }
-            "bytes" => limit = limit.min(count(&v)?),
+            "bytes" => limit = limit.min(count(v, "--bytes")?),
             _ => {}
         }
     }
     if list && quiet {
-        return Err("options -l and -s are incompatible".into());
+        return Err(usage(b"options -l and -s are incompatible"));
     }
     let args = p.operands;
     if args.is_empty() || args.len() > 4 {
         return Err("expected one or two files and optional skips".into());
     }
     for (i, s) in args.iter().skip(2).enumerate() {
-        skip[i] = skip[i].max(count(&s.to_string_lossy())?);
+        skip[i] = skip[i].max(count(s.as_encoded_bytes(), "skip")?);
     }
     let names = [
         args[0],
@@ -119,27 +128,44 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
     }
     let mut files = Vec::new();
     let mut length = limit;
+    let mut sizes = [None; 2];
     for (i, name) in names.iter().enumerate() {
         let mut f = match bu_io::input(name) {
             Ok(f) => f,
             Err(_) if quiet => return Ok(2),
             Err(e) => {
-                return Err(format!(
-                    "{}: {}",
-                    name.to_string_lossy(),
-                    bu_diag::file_error(&e)
-                ))
+                return Err([
+                    name.as_encoded_bytes(),
+                    b": ",
+                    bu_diag::file_error(&e).as_bytes(),
+                ]
+                .concat())
             }
         };
-        if let Ok(m) = std::fs::metadata(name) {
-            if m.is_file() {
-                length = length.min(m.len().saturating_sub(skip[i]));
+        if *name != "-" {
+            if let Ok(m) = std::fs::metadata(name) {
+                if m.is_dir() {
+                    if quiet {
+                        return Ok(2);
+                    }
+                    return Err([name.as_encoded_bytes(), b": Is a directory"].concat());
+                }
+                if m.is_file() {
+                    let size = m.len().saturating_sub(skip[i]).min(limit);
+                    sizes[i] = Some(size);
+                    length = length.min(size);
+                }
             }
         }
-        io::copy(&mut f.by_ref().take(skip[i]), &mut io::sink()).map_err(|e| e.to_string())?;
+        io::copy(&mut f.by_ref().take(skip[i]), &mut io::sink())
+            .map_err(|e| e.to_string().into_bytes())?;
         files.push(f);
     }
+    if quiet && matches!(sizes,[Some(x),Some(y)] if x != y) {
+        return Ok(1);
+    }
     let width = length.to_string().len();
+    let (a, b) = (names[0].as_encoded_bytes(), names[1].as_encoded_bytes());
     let (mut line, mut status) = (1u64, 0);
     let mut last_lf = false;
     let mut y = files.pop().unwrap().bytes();
@@ -156,18 +182,19 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
                 _ => {
                     status = 1;
                     if !quiet {
-                        let file = names[usize::from(pair.0.is_some())];
-                        let mut stderr = io::stderr().lock();
-                        stderr.write_all(b"cmp: EOF on ")?;
-                        stderr.write_all(file.as_encoded_bytes())?;
+                        let file = if pair.0.is_none() { &a } else { &b };
+                        let mut err = io::stderr().lock();
+                        err.write_all(b"cmp: EOF on ")?;
+                        err.write_all(file)?;
                         if i == 0 {
-                            writeln!(stderr, " which is empty")?
+                            writeln!(err, " which is empty")?
                         } else if list {
-                            writeln!(stderr, " after byte {i}")?
+                            writeln!(err, " after byte {i}")?
                         } else {
+                            let prep = if last_lf { "" } else { "in " };
                             writeln!(
-                                stderr,
-                                " after byte {i}, line {}",
+                                err,
+                                " after byte {i}, {prep}line {}",
                                 line - u64::from(last_lf)
                             )?
                         }
@@ -205,6 +232,6 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
         }
         Ok(())
     })
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string().into_bytes())?;
     Ok(status)
 }

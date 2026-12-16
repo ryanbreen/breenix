@@ -22,7 +22,15 @@ fn main() -> ExitCode {
         return diag.error(e, 1);
     }
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some(arg) = args.first_mut() {
+    for arg in args.iter_mut().take_while(|a| *a != "--") {
+        if let Some(s) = arg.to_str().and_then(|s| s.strip_prefix('-')) {
+            let flags = s.trim_end_matches(|c: char| c.is_ascii_digit());
+            if !flags.is_empty() && flags.len() < s.len() && flags.chars().all(|c| "bs".contains(c))
+            {
+                *arg = format!("-{flags}w{}", &s[flags.len()..]).into();
+                continue;
+            }
+        }
         if let Some(t) = arg
             .to_str()
             .and_then(|s| s.strip_prefix('-'))
@@ -55,10 +63,18 @@ fn main() -> ExitCode {
             "bytes" | "characters" => mode = o.name,
             "spaces" => spaces = true,
             "width" => {
-                let s = o.value.unwrap().to_string_lossy();
+                let s = o.value.unwrap().to_str().unwrap_or_default();
                 width = match s.parse::<usize>() {
                     Ok(n) if n > 0 => n,
-                    _ => return diag.error(format!("invalid number of columns: ‘{s}’"), 1),
+                    _ => {
+                        return diag.error(
+                            format!(
+                                "invalid number of columns: ‘{}’",
+                                bu_diag::option_value(o.value.unwrap())
+                            ),
+                            1,
+                        )
+                    }
                 }
             }
             _ => {}

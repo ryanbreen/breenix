@@ -2,3 +2,13 @@ fields	Homebrew gcut	cut (GNU coreutils) 9.12
 ranges	Homebrew gcut	cut (GNU coreutils) 9.12
 characters	Homebrew gcut	cut (GNU coreutils) 9.12
 invalid	Homebrew gcut	cut (GNU coreutils) 9.12
+raw-argument	Homebrew gcut	cut (GNU coreutils) 9.12
+raw-name	Homebrew gcut	cut (GNU coreutils) 9.12
+raw-input	Homebrew gcut	cut (GNU coreutils) 9.12
+empty-selection	Homebrew gcut	cut (GNU coreutils) 9.12
+trim	Homebrew gcut	cut (GNU coreutils) 9.12
+bad-list	Homebrew gcut	cut (GNU coreutils) 9.12
+wrong-delimiter	Homebrew gcut	cut (GNU coreutils) 9.12
+empty-list	Homebrew gcut	cut (GNU coreutils) 9.12
+whole-range	Homebrew gcut	cut (GNU coreutils) 9.12
+raw-output	Homebrew gcut	cut (GNU coreutils) 9.12

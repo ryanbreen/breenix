@@ -117,6 +117,119 @@
       ],
       "fixture": "tree",
       "source": "gnu"
+    },
+    {
+      "id": "byte-name",
+      "argv": [
+        "--dry-run"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-arg",
+      "argv": [
+        "--dry-run",
+        {
+          "hex": "66696c652dff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [
+        "-so",
+        "-",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "byte-input"
+    },
+    {
+      "id": "trailing",
+      "argv": [
+        "-p1"
+      ],
+      "source": "gnu",
+      "fixture": "trailing"
+    },
+    {
+      "id": "merge",
+      "argv": [
+        "--merge",
+        "-o",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "merge"
+    },
+    {
+      "id": "reverse-query",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "reverse-query"
+    },
+    {
+      "id": "offset",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "offset"
+    },
+    {
+      "id": "git-mode",
+      "argv": [
+        "-p1"
+      ],
+      "source": "gnu",
+      "fixture": "git-mode"
+    },
+    {
+      "id": "git-create",
+      "argv": [
+        "-p1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "silent-fail",
+      "argv": [
+        "-sf",
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "silent-fail"
+    },
+    {
+      "id": "negative-offset",
+      "argv": [
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "negative-offset"
+    },
+    {
+      "id": "kept-delete",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "kept-delete"
+    },
+    {
+      "id": "empty-create",
+      "argv": [],
+      "source": "gnu",
+      "fixture": "empty-create"
+    },
+    {
+      "id": "bad-backup",
+      "argv": [
+        "-bV",
+        {
+          "hex": "ff2de9"
+        },
+        "a"
+      ],
+      "source": "gnu",
+      "fixture": "bad-backup"
     }
   ]
 }

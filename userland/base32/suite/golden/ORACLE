@@ -1,2 +1,7 @@
 pad	Homebrew gbase32	base32 (GNU coreutils) 9.12
 decode	Homebrew gbase32	base32 (GNU coreutils) 9.12
+raw-argument	Homebrew gbase32	base32 (GNU coreutils) 9.12
+raw-name	Homebrew gbase32	base32 (GNU coreutils) 9.12
+raw-input	Homebrew gbase32	base32 (GNU coreutils) 9.12
+padding-bits	Homebrew gbase32	base32 (GNU coreutils) 9.12
+raw-option-value	Homebrew gbase32	base32 (GNU coreutils) 9.12

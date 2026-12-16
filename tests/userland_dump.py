@@ -27,6 +27,16 @@ class Commands(unittest.TestCase):
             self.assertIn(error, p.stderr)
         return p.stdout
 
+    def test_reverse_rejects_incompatible_modes(self):
+        for mode in ["-b", "-e", "-i"]:
+            with self.subTest(mode=mode):
+                self.invoke(f"xxd -r {mode}", data=b"00000000: 01000001\n", status=255,
+                            errors=(b"cannot revert this type of hexdump",))
+
+    def test_reverse_preserves_prefix(self):
+        self.assertEqual(self.invoke("xxd -r", data=b"00000000: 61\n00000000: 62\n",
+                                     status=5), b"a")
+
     def test_mixed(self):
         for name in "abcd":
             Path(name).write_bytes(name.encode() + b"\r\n")
@@ -89,6 +99,16 @@ class Commands(unittest.TestCase):
     def test_high_bytes(self):
         self.assertEqual(self.invoke("od -An -w2 -tcz", b"\xc3\xa9"), b" 303 251  >..<\n")
 
+    def test_trailing_open_error(self):
+        data = b"0123456789abcdef5678\n"
+        Path("a").write_bytes(data)
+        for cmd in ["hexdump -C", "hd"]:
+            with self.subTest(cmd=cmd):
+                expected = self.invoke(cmd, data)
+                self.assertIn(b"|5678.|", expected)
+                self.assertEqual(self.invoke(cmd + " a missing", status=1,
+                                             errors=[b"missing"]), expected)
+
     def test_read_errors(self):
         Path("a").write_bytes(b"hello\n")
         Path("z").write_bytes(b"world\n")
@@ -125,3 +145,7 @@ class Commands(unittest.TestCase):
     def test_lowercase(self):
         for flags in ["-d", "-di"]:
             self.assertEqual(self.invoke("basenc --base16 " + flags, b"6a6b"), b"jk")
+
+
+if __name__ == "__main__":
+    unittest.main()

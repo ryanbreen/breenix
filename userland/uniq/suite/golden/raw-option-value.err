@@ -1,0 +1,7 @@
+{prog}: invalid argument ‘\377\351’ for ‘--group’
+Valid arguments are:
+  - ‘prepend’
+  - ‘append’
+  - ‘separate’
+  - ‘both’
+Try '{prog} --help' for more information.

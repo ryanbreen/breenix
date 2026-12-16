@@ -1,3 +1,10 @@
 counts	Homebrew gwc	wc (GNU coreutils) 9.12
 list	Homebrew gwc	wc (GNU coreutils) 9.12
 lines	Homebrew gwc	wc (GNU coreutils) 9.12
+raw-argument	Homebrew gwc	wc (GNU coreutils) 9.12
+raw-name	Homebrew gwc	wc (GNU coreutils) 9.12
+raw-input	Homebrew gwc	wc (GNU coreutils) 9.12
+from-missing	Homebrew gwc	wc (GNU coreutils) 9.12
+space-name	Homebrew gwc	wc (GNU coreutils) 9.12
+dir-row	Homebrew gwc	wc (GNU coreutils) 9.12
+raw-option-value	Homebrew gwc	wc (GNU coreutils) 9.12

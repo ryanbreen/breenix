@@ -22,10 +22,10 @@ const OPT: &[Spec] = &[
     Spec::new("version", Some('V'), Arg::Flag),
 ];
 
-fn arity(s: &str) -> Arg {
-    if s.starts_with("::") {
+fn arity(s: &[u8]) -> Arg {
+    if s.starts_with(b"::") {
         Arg::Optional
-    } else if s.starts_with(':') {
+    } else if s.starts_with(b":") {
         Arg::Required
     } else {
         Arg::Flag
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
     let mut words = args.iter().map(|s| s.as_bytes()).collect::<Vec<_>>();
     let mut short = None;
     let mut long = Vec::new();
-    let mut name = String::from("getopt");
+    let mut name = b"getopt".as_slice();
     let (mut raw, mut quiet, mut silent, mut csh, mut alt) = (legacy, false, false, false, false);
     if !legacy {
         let parsed = match bu_opt::parse(OPT, &args, true) {
@@ -73,26 +73,29 @@ fn main() -> ExitCode {
             Err(e) => return diag.usage(e, 2),
         };
         for o in parsed.options {
-            let v = o.value.unwrap_or_default().to_string_lossy();
+            let v = o.value.unwrap_or_default().as_bytes();
             match o.name {
                 "help" => return diag.help(HELP, 0),
                 "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
                 "test" => return 4.into(),
-                "options" => short = Some(v.into_owned()),
-                "name" => name = v.into_owned(),
+                "options" => short = Some(v),
+                "name" => name = v,
                 "longoptions" => {
-                    for s in v.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
-                        let key = s.trim_end_matches(':');
+                    for s in v
+                        .split(|b| matches!(b, b',' | b' ' | b'\t'))
+                        .filter(|s| !s.is_empty())
+                    {
+                        let key = &s[..s.iter().rposition(|&b| b != b':').map_or(0, |i| i + 1)];
                         if key.is_empty() {
                             return diag.usage("empty long option", 2);
                         }
-                        long.push((key.to_string(), arity(&s[key.len()..])))
+                        long.push((key, arity(&s[key.len()..])))
                     }
                 }
                 "shell" => {
-                    csh = match v.as_ref() {
-                        "sh" | "bash" => false,
-                        "csh" | "tcsh" => true,
+                    csh = match v {
+                        b"sh" | b"bash" => false,
+                        b"csh" | b"tcsh" => true,
                         _ => return diag.usage("unknown shell after -s or --shell argument", 2),
                     }
                 }
@@ -107,25 +110,35 @@ fn main() -> ExitCode {
     }
     let mut it = words.into_iter();
     let Some(mut short) = short
-        .or_else(|| it.next().map(|s| String::from_utf8_lossy(s).into_owned()))
-        .or_else(|| compat.then(String::new))
+        .or_else(|| it.next())
+        .or_else(|| compat.then_some(b"".as_slice()))
     else {
         return diag.usage("missing optstring argument", 2);
     };
     if legacy {
-        short = short.trim_start_matches(['+', '-']).into()
+        while matches!(short.first(), Some(b'+' | b'-')) {
+            short = &short[1..];
+        }
     }
-    let stop = short.starts_with('+') || std::env::var_os("POSIXLY_CORRECT").is_some();
-    let inline = short.starts_with('-');
-    let short = short.strip_prefix(['+', '-']).unwrap_or(&short);
+    let stop = short.starts_with(b"+") || std::env::var_os("POSIXLY_CORRECT").is_some();
+    let inline = short.starts_with(b"-");
+    let short = short
+        .strip_prefix(b"+")
+        .or_else(|| short.strip_prefix(b"-"))
+        .unwrap_or(short);
     let quote = |out: &mut Vec<u8>, s: &[u8]| quoted(out, s, raw, csh);
     let mut output = Vec::new();
     let mut operands = Vec::new();
     let mut status = 0;
-    let mut error = |s: String| {
+    let mut error = |s: &[u8]| {
         status = 1;
-        if !quiet && !short.starts_with(':') {
-            Diagnostics(&name).error(s, 1);
+        if !quiet && !short.starts_with(b":") {
+            let mut err = std::io::stderr().lock();
+            let _ = err
+                .write_all(name)
+                .and_then(|()| err.write_all(b": "))
+                .and_then(|()| err.write_all(s))
+                .and_then(|()| writeln!(err));
         }
     };
     while let Some(word) = it.next() {
@@ -145,31 +158,34 @@ fn main() -> ExitCode {
         }
         let double = word.starts_with(b"--");
         let body = &word[if double { 2 } else { 1 }..];
-        let declared_short = body.len() == 1 && short.as_bytes().contains(&body[0]);
+        let declared_short = body.len() == 1 && short.contains(&body[0]);
         if double || (alt && !declared_short) {
             let mut parts = body.splitn(2, |&b| b == b'=');
             let key = parts.next().unwrap();
             let value = parts.next();
             let candidates = long
                 .iter()
-                .filter(|(k, _)| k.as_bytes().starts_with(key))
+                .filter(|(k, _)| k.starts_with(key))
                 .collect::<Vec<_>>();
-            let exact = long.iter().find(|(k, _)| k.as_bytes() == key);
+            let exact = long.iter().find(|(k, _)| *k == key);
             if exact.is_none() && candidates.len() > 1 {
-                error(format!(
-                    "option '{}' is ambiguous; possibilities: {}",
-                    String::from_utf8_lossy(word),
-                    candidates
-                        .iter()
-                        .map(|(k, _)| format!("'--{k}'"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ));
+                let mut message = [
+                    b"option '".as_slice(),
+                    word,
+                    b"' is ambiguous; possibilities:",
+                ]
+                .concat();
+                for (k, _) in candidates {
+                    message.extend_from_slice(b" '--");
+                    message.extend_from_slice(k);
+                    message.push(b'\'');
+                }
+                error(&message);
                 continue;
             }
             if let Some((k, a)) = exact.or_else(|| candidates.first().copied()) {
                 if *a == Arg::Flag && value.is_some() {
-                    error(format!("option '--{k}' doesn't allow an argument"));
+                    error(&[b"option '--".as_slice(), k, b"' doesn't allow an argument"].concat());
                     continue;
                 }
                 let val = match a {
@@ -178,35 +194,33 @@ fn main() -> ExitCode {
                     Arg::Required => match value.or_else(|| it.next()) {
                         Some(v) => v,
                         None => {
-                            error(format!("option '--{k}' requires an argument"));
+                            error(
+                                &[b"option '--".as_slice(), k, b"' requires an argument"].concat(),
+                            );
                             continue;
                         }
                     },
                 };
                 output.extend_from_slice(b" --");
-                output.extend_from_slice(k.as_bytes());
+                output.extend_from_slice(k);
                 if *a != Arg::Flag {
                     quote(&mut output, val)
                 }
                 continue;
             }
-            if double || !short.as_bytes().contains(&body[0]) {
-                error(format!(
-                    "unrecognized option '{}'",
-                    String::from_utf8_lossy(word)
-                ));
+            if double || !short.contains(&body[0]) {
+                error(&[b"unrecognized option '".as_slice(), word, b"'"].concat());
                 continue;
             }
         }
         let mut cluster = body;
         while let Some((&byte, tail)) = cluster.split_first() {
             cluster = tail;
-            let ch = char::from(byte);
-            let Some((_, rest)) = short.split_once(ch).filter(|_| ch != ':') else {
-                error(format!("invalid option -- '{ch}'"));
+            let Some(index) = short.iter().position(|&b| b == byte && b != b':') else {
+                error(&[b"invalid option -- '".as_slice(), &[byte], b"'"].concat());
                 continue;
             };
-            let a = arity(rest);
+            let a = arity(&short[index + 1..]);
             if a == Arg::Flag {
                 output.extend([b' ', b'-', byte]);
                 continue;
@@ -216,7 +230,14 @@ fn main() -> ExitCode {
             } else if let Some(v) = it.next() {
                 v
             } else {
-                error(format!("option requires an argument -- '{ch}'"));
+                error(
+                    &[
+                        b"option requires an argument -- '".as_slice(),
+                        &[byte],
+                        b"'",
+                    ]
+                    .concat(),
+                );
                 break;
             };
             output.extend([b' ', b'-', byte]);

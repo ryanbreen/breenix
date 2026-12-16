@@ -33,8 +33,17 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
 
+    for word in args.iter_mut().take_while(|a| *a != "--") {
+        if let Some(n) = word
+            .to_str()
+            .and_then(|s| s.strip_prefix('-'))
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            *word = format!("-f{n}").into();
+        }
+    }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage(e, 1),
@@ -65,7 +74,7 @@ struct Compare {
 impl Compare {
     fn key<'a>(&self, mut s: &'a [u8]) -> &'a [u8] {
         for _ in 0..self.fields {
-            while matches!(s.first(), Some(b' ' | b'\t')) {
+            while matches!(s.first(), Some(b' ' | b'\t' | b'\n')) {
                 s = &s[1..]
             }
             if s.is_empty() {
@@ -73,7 +82,7 @@ impl Compare {
             }
             let end = s
                 .iter()
-                .position(|b| matches!(b, b' ' | b'\t'))
+                .position(|b| matches!(b, b' ' | b'\t' | b'\n'))
                 .unwrap_or(s.len());
             s = &s[end..]
         }
@@ -95,12 +104,16 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let (mut count, mut repeated, mut single, mut all, mut group) =
         (false, false, false, false, false);
     let mut method = "none";
+    let mut method_arg = None;
     let mut end = b'\n';
     for o in p.options {
-        let val = o.value.and_then(|x| x.to_str());
+        let val = o.value.map(|x| x.to_str().unwrap_or_default());
         let number = || {
             val.unwrap_or_default().parse::<usize>().map_err(|_| {
-                io::Error::other(format!("invalid number: ‘{}’", val.unwrap_or_default()))
+                io::Error::other(format!(
+                    "invalid number: ‘{}’",
+                    bu_diag::option_value(o.value.unwrap())
+                ))
             })
         };
         match o.name {
@@ -109,10 +122,12 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             "repeated" => repeated = true,
             "duplicates" | "all-repeated" => {
                 all = true;
+                method_arg = o.value;
                 method = val.unwrap_or("none")
             }
             "group" => {
                 group = true;
+                method_arg = o.value;
                 method = val.unwrap_or("separate")
             }
             "ignore-case" => cmp.fold = true,
@@ -131,20 +146,49 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             "printing all duplicated lines and repeat counts is meaningless",
         ));
     }
+    if !method.is_empty() {
+        if let Some(full) = ["prepend", "separate", "append", "both", "none"]
+            .into_iter()
+            .find(|v| v.starts_with(method))
+        {
+            method = full;
+        }
+    }
     if !(matches!(method, "prepend" | "separate")
         || group && matches!(method, "both" | "append")
         || !group && method == "none")
     {
-        return Err(io::Error::other("invalid grouping method"));
+        let (name, choices) = if group {
+            (
+                "group",
+                "  - ‘prepend’\n  - ‘append’\n  - ‘separate’\n  - ‘both’",
+            )
+        } else {
+            ("all-repeated", "  - ‘none’\n  - ‘prepend’\n  - ‘separate’")
+        };
+        Diagnostics("uniq").usage(
+            format!(
+                "invalid argument ‘{}’ for ‘--{name}’\nValid arguments are:\n{choices}",
+                bu_diag::option_value(method_arg.unwrap_or_default())
+            ),
+            1,
+        );
+        return Ok(1);
     }
     if p.operands.len() > 2 {
         return Err(io::Error::other(format!(
             "extra operand ‘{}’",
-            p.operands[2].to_string_lossy()
+            bu_quote::diagnostic(p.operands[2])
         )));
     }
     let input: Box<dyn BufRead> = match p.operands.first() {
-        Some(&path) if path != "-" => Box::new(BufReader::new(File::open(path)?)),
+        Some(&path) if path != "-" => Box::new(BufReader::new(File::open(path).map_err(|e| {
+            io::Error::other(format!(
+                "{}: {}",
+                bu_diag::input_name(path),
+                bu_diag::file_error(&e)
+            ))
+        })?)),
         _ => Box::new(io::stdin().lock()),
     };
     let emit = |out: &mut dyn Write| -> io::Result<()> {
@@ -159,7 +203,10 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 if let Some(next) = &current {
                     if cmp.same(prev, next) {
                         n += 1;
-                        if group || all && !single {
+                        if all && single {
+                            line(out, prev)?;
+                            first = current;
+                        } else if group || all {
                             if all && n == 2 {
                                 if method == "prepend" || method == "separate" && printed {
                                     line(out, &[])?

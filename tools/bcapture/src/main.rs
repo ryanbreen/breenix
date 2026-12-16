@@ -138,6 +138,9 @@ impl Oracle {
                             (subpath (param "TMP")) (literal "/dev/null"))"#,
                     )
                     .arg(path);
+                if let Some(case) = case {
+                    cmd.args(&case.argv);
+                }
                 Ok(cmd)
             }
             Self::Debian(path) => {
@@ -165,7 +168,11 @@ impl Oracle {
                     self.image(),
                     "/bin/sh",
                     "-c",
-                    r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#,
+                    if case.is_some_and(|c| c.argv.iter().any(|a| a.to_str().is_none())) {
+                        include_str!("byte-args.sh")
+                    } else {
+                        r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#
+                    },
                     "bcapture",
                 ])
                 .args(env);
@@ -177,6 +184,21 @@ impl Oracle {
                         .arg(format!("{}s", case.timeout.as_secs_f64()));
                 }
                 cmd.arg(path);
+                if let Some(case) = case.filter(|c| c.argv.iter().any(|a| a.to_str().is_none())) {
+                    // Docker transports argv as JSON. Encode every operand so
+                    // literal backslashes cannot be confused with escapes.
+                    cmd.arg(case.argv.len().to_string());
+                    for arg in &case.argv {
+                        use std::fmt::Write;
+                        let mut encoded = String::new();
+                        for b in arg.as_encoded_bytes() {
+                            write!(encoded, "\\0{b:03o}")?;
+                        }
+                        cmd.arg(encoded);
+                    }
+                } else if let Some(case) = case {
+                    cmd.args(&case.argv);
+                }
                 Ok(cmd)
             }
         }
@@ -318,7 +340,6 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     };
     let mut child = oracle
         .command(&root, Some(case))?
-        .args(&case.argv)
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped())
@@ -374,6 +395,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     Ok(Goldens { out, err, status })
 }
 
+mod revisions;
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (debian, dir) = match args.as_slice() {
@@ -404,9 +426,21 @@ fn run() -> Result<()> {
         Ok(())
     };
     let mut records = String::new();
+    let mut batch = if debian
+        && suite.binary == "diff"
+        && std::env::var_os("BCAPTURE_DIFF_HISTORY").is_some()
+    {
+        Some(revisions::capture(dir, &cases)?.into_iter())
+    } else {
+        None
+    };
     for case in cases {
         let id = &case.id;
-        let result = capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?;
+        let result = if let Some(results) = &mut batch {
+            results.next().ok_or("missing revision")?
+        } else {
+            capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?
+        };
         stage(format!("{id}.out"), &result.out)?;
         stage(format!("{id}.err"), &result.err)?;
         stage(

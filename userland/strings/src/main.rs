@@ -30,11 +30,11 @@ struct Search {
     encoding: String,
     filename: bool,
     space: bool,
-    sep: String,
+    sep: Vec<u8>,
 }
 
 impl Search {
-    fn scan(&self, reader: impl Read, name: &str, out: &mut impl Write) -> io::Result<()> {
+    fn scan(&self, reader: impl Read, name: &[u8], out: &mut impl Write) -> io::Result<()> {
         let width = match self.encoding.as_str() {
             "l" | "b" => 2,
             "L" | "B" => 4,
@@ -73,7 +73,8 @@ impl Search {
                     pending.push(n as u8);
                     if pending.len() == self.min {
                         if self.filename {
-                            write!(out, "{name}: ")?
+                            out.write_all(name)?;
+                            out.write_all(b": ")?
                         }
                         let start = off - (self.min - 1) * width;
                         match self.radix.as_str() {
@@ -89,7 +90,7 @@ impl Search {
                 }
             } else {
                 if pending.len() == self.min {
-                    out.write_all(self.sep.as_bytes())?
+                    out.write_all(&self.sep)?
                 }
                 pending.clear();
                 if end {
@@ -112,7 +113,7 @@ fn main() -> ExitCode {
         if a == "--" {
             break;
         }
-        let s = a.to_string_lossy();
+        let Some(s) = a.to_str() else { continue };
         if let Some(n) = s
             .strip_prefix('-')
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -130,17 +131,22 @@ fn main() -> ExitCode {
         encoding: "s".into(),
         filename: false,
         space: false,
-        sep: "\n".into(),
+        sep: b"\n".to_vec(),
     };
     for o in parsed.options {
-        let v = o.value.unwrap_or_default().to_string_lossy().into_owned();
+        let v = o
+            .value
+            .unwrap_or_default()
+            .to_str()
+            .unwrap_or_default()
+            .to_owned();
         match o.name {
             "help" => return d.help(HELP, 0),
             "version" => return d.version(env!("CARGO_PKG_VERSION"), 0),
             "all" => (),
             "print-file-name" => s.filename = true,
             "include-all-whitespace" => s.space = true,
-            "output-separator" => s.sep = v,
+            "output-separator" => s.sep = o.value.unwrap().as_encoded_bytes().to_vec(),
             "octal" => s.radix = "o".into(),
             "radix" if matches!(v.as_str(), "x" | "o" | "d") => s.radix = v,
             "encoding" if matches!(v.as_str(), "s" | "S" | "b" | "B" | "l" | "L") => s.encoding = v,
@@ -156,15 +162,37 @@ fn main() -> ExitCode {
     let status = std::cell::Cell::new(0);
     d.finish(
         bu_sys::default_sigpipe().and_then(|()| {
-            bu_io::stdout(|out| {
+            bu_diag::stdout(|out| {
                 if parsed.operands.is_empty() {
-                    return s.scan(io::stdin().lock(), "{standard input}", out);
+                    return s.scan(io::stdin().lock(), b"{standard input}", out);
                 }
                 for f in parsed.operands {
                     if f == "-" {
                         continue;
                     }
-                    s.scan(d.input(f, &status), &f.to_string_lossy(), out)?
+                    match std::fs::File::open(f) {
+                        Ok(file) => {
+                            if let Err(e) = s.scan(file, f.as_encoded_bytes(), out) {
+                                if bu_diag::is_write_error(&e) {
+                                    return Err(e);
+                                }
+                                d.operand(f, bu_diag::file_error(&e));
+                                status.set(1);
+                            }
+                        }
+                        Err(e) => {
+                            status.set(1);
+                            let mut err = io::stderr().lock();
+                            err.write_all(b"strings: '")?;
+                            err.write_all(f.as_encoded_bytes())?;
+                            let reason = if e.kind() == io::ErrorKind::NotFound {
+                                "No such file".to_owned()
+                            } else {
+                                bu_diag::file_error(&e)
+                            };
+                            writeln!(err, "': {reason}")?;
+                        }
+                    }
                 }
                 Ok(())
             })

@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         return diag.error(e, 1);
     }
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some(arg) = args.first_mut() {
+    for arg in args.iter_mut().take_while(|a| *a != "--") {
         if let Some(t) = arg
             .to_str()
             .and_then(|s| s.strip_prefix('-'))
@@ -52,7 +52,17 @@ fn main() -> ExitCode {
     for o in parsed.options {
         match o.name {
             "tabs" => {
-                tabs.push(o.value.unwrap().to_string_lossy());
+                let value = o.value.unwrap();
+                let Some(text) = value.to_str() else {
+                    return diag.error(
+                        format!(
+                            "tab size contains invalid character(s): ‘{}’",
+                            bu_diag::option_value(value)
+                        ),
+                        1,
+                    );
+                };
+                tabs.push(text);
             }
             "initial" => initial = true,
             _ => {}
@@ -61,7 +71,16 @@ fn main() -> ExitCode {
 
     let stops = match bu_fmt::tabs::Stops::parse(&tabs.join(",")) {
         Ok(v) => v,
-        Err(e) => return diag.error(e, 1),
+        Err(e) => {
+            return diag.error(
+                e.replacen(
+                    "invalid tab size:",
+                    "tab size contains invalid character(s):",
+                    1,
+                ),
+                1,
+            )
+        }
     };
     let mut col = 0usize;
     let mut leading = true;

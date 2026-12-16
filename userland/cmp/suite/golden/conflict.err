@@ -1,0 +1,2 @@
+{prog}: options -l and -s are incompatible
+{prog}: Try '{prog} --help' for more information.

@@ -4,3 +4,14 @@ zero	Homebrew gtail	tail (GNU coreutils) 9.12
 follow	Homebrew gtail	tail (GNU coreutils) 9.12
 rotation	Homebrew gtail	tail (GNU coreutils) 9.12
 directory	Homebrew gtail	tail (GNU coreutils) 9.12
+raw-argument	Homebrew gtail	tail (GNU coreutils) 9.12
+raw-name	Homebrew gtail	tail (GNU coreutils) 9.12
+raw-input	Homebrew gtail	tail (GNU coreutils) 9.12
+old-count	Homebrew gtail	tail (GNU coreutils) 9.12
+zero-size	Homebrew gtail	tail (GNU coreutils) 9.12
+review-rotation	Homebrew gtail	tail (GNU coreutils) 9.12
+bad-pid	Homebrew gtail	tail (GNU coreutils) 9.12
+bad-sleep	Homebrew gtail	tail (GNU coreutils) 9.12
+directory-first	Homebrew gtail	tail (GNU coreutils) 9.12
+last-block	Homebrew gtail	tail (GNU coreutils) 9.12
+last-partial	Homebrew gtail	tail (GNU coreutils) 9.12

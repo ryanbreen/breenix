@@ -1,5 +1,6 @@
 mod options;
 use bu_diag::Diagnostics;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::{
     io::{self, BufRead, Read, Write},
     process::ExitCode,
@@ -23,7 +24,10 @@ fn main() -> ExitCode {
     }
     match run(parsed, &args) {
         Ok(s) => ExitCode::from(s),
-        Err(e) => diag.error(e, 2),
+        Err(e) => {
+            report_error(&e);
+            2.into()
+        }
     }
 }
 
@@ -51,26 +55,38 @@ Compare two files or directory trees. A dash reads standard input.
   -p -F RE -L LABEL -t -T --color[=WHEN]   annotate and align output
   --line-format=FMT --changed-group-format=FMT    customize edits
   --from-file=FILE --to-file=FILE    compare several operands
+  -l --palette=SPEC    paginate output or set terminal colors
   -d --speed-large-files --horizon-lines=N    tune matching
   --help    show usage    -v, --version    show release
 ";
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, Vec<u8>>;
+fn file_error(name: &Path, e: io::Error) -> Vec<u8> {
+    [
+        name.as_os_str().as_bytes(),
+        b": ",
+        bu_diag::file_error(&e).as_bytes(),
+    ]
+    .concat()
+}
+fn report_error(e: &[u8]) {
+    let _ = io::stderr().write_all(&[b"diff: ".as_slice(), e, b"\n"].concat());
+}
 struct Job<'a> {
     p: bu_opt::Parsed<'a>,
-    exclude: Vec<String>,
+    exclude: Vec<OsString>,
     ignore: Vec<Regex>,
     functions: Vec<Regex>,
     format: Format,
     tab: usize,
     color: bool,
-    active: HashSet<(u64, u64)>,
-    header: String,
+    active: HashSet<(usize, u64, u64)>,
+    header: Vec<u8>,
 }
 fn input(name: &Path) -> Result<Vec<u8>> {
     let mut data = vec![];
     bu_io::input(name)
         .and_then(|mut f| f.read_to_end(&mut data))
-        .map_err(|e| format!("{}: {}", name.display(), bu_diag::file_error(&e)))?;
+        .map_err(|e| file_error(name, e))?;
     Ok(data)
 }
 fn differ(a: &mut dyn BufRead, b: &mut dyn BufRead) -> io::Result<bool> {
@@ -97,29 +113,41 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
         tab: 8,
         color: false,
         active: HashSet::new(),
-        header: "diff".into(),
+        header: b"diff".to_vec(),
     };
     let mut width = 130;
     let mut style = None;
+    // Traditional digits set the context length independently of the style.
+    // Let getopt consume values first so e.g. --label -1 remains a label.
+    let mut legacy = None::<usize>;
+    let mut in_digits = false;
     for o in &job.p.options {
+        if let [d @ b'0'..=b'9'] = o.name.as_bytes() {
+            let prev = if in_digits { legacy.unwrap_or(0) } else { 0 };
+            legacy = Some(
+                prev.checked_mul(10)
+                    .and_then(|n| n.checked_add(usize::from(*d - b'0')))
+                    .ok_or("invalid context length")?,
+            );
+            in_digits = true;
+            continue;
+        }
+        in_digits = false;
         if matches!(o.name, "from-file" | "to-file" | "starting-file") {
             continue;
         }
-        let v = o
-            .value
-            .unwrap_or_default()
-            .to_str()
-            .ok_or("invalid argument")?;
+        let raw = o.value.unwrap_or_default();
+        let v = || raw.to_str().ok_or("invalid argument");
         let num = || {
-            v.parse::<usize>()
-                .map_err(|_| format!("invalid number '{v}'"))
+            v()?.parse::<usize>()
+                .map_err(|_| [b"invalid number '".as_slice(), raw.as_bytes(), b"'"].concat())
         };
         let kind = match o.name {
             "short-unified" | "unified" | "unified-lines" => {
-                Some(Format::Unified(if v.is_empty() { 3 } else { num()? }))
+                Some(Format::Unified(if raw.is_empty() { 3 } else { num()? }))
             }
             "short-context" | "context" | "context-lines" => {
-                Some(Format::Context(if v.is_empty() { 3 } else { num()? }))
+                Some(Format::Context(if raw.is_empty() { 3 } else { num()? }))
             }
             "ed" => Some(Format::Ed),
             "forward-ed" => Some(Format::ForwardEd),
@@ -146,26 +174,33 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
         match o.name {
             "width" => width = num()?,
             "tabsize" => job.tab = num()?,
-            "exclude" => job.exclude.push(v.to_owned()),
+            "exclude" => job.exclude.push(raw.to_owned()),
             "exclude-from" => job.exclude.extend(
-                String::from_utf8(input(Path::new(v))?)
-                    .map_err(|_| "invalid pattern file")?
-                    .lines()
-                    .map(str::to_owned),
+                input(Path::new(raw))?
+                    .split(|&c| c == b'\n')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| OsString::from_vec(s.to_vec())),
             ),
             "show-c-function" | "show-function-line" | "ignore-matching-lines" => {
-                let re = Regex::new(
+                let re = Regex::new_bytes(
                     if o.name == "show-c-function" {
-                        "^[a-zA-Z_$]"
+                        b"^[a-zA-Z_$]"
                     } else {
-                        v
+                        raw.as_bytes()
                     },
                     bu_regex::Options {
                         extended: false,
                         ..Default::default()
                     },
                 )
-                .map_err(|_| format!("invalid regular expression '{v}'"))?;
+                .map_err(|_| {
+                    [
+                        b"invalid regular expression '".as_slice(),
+                        raw.as_bytes(),
+                        b"'",
+                    ]
+                    .concat()
+                })?;
                 if o.name == "ignore-matching-lines" {
                     job.ignore.push(re)
                 } else {
@@ -173,9 +208,9 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
                 }
             }
             "color" => {
-                job.color = bu_color::When::parse(if v.is_empty() { "auto" } else { v })
+                job.color = bu_color::When::parse(if raw.is_empty() { "auto" } else { v()? })
                     .ok_or("invalid color policy")?
-                    .enabled(bu_sys::isatty_fd(1))
+                    .enabled(std::io::IsTerminal::is_terminal(&io::stdout()))
             }
             "horizon-lines" => {
                 num()?;
@@ -191,6 +226,13 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
     }
     if style.is_none() && !job.functions.is_empty() {
         job.format = Format::Context(3)
+    }
+    if let Some(n) = legacy {
+        job.format = match job.format {
+            Format::Unified(_) => Format::Unified(n),
+            Format::Context(_) => Format::Context(n),
+            other => other,
+        };
     }
     let mut names = job.p.operands.iter().map(PathBuf::from).collect::<Vec<_>>();
     let from = job.raw("from-file").map(PathBuf::from);
@@ -218,9 +260,9 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
         {
             continue;
         }
-        job.header.push(' ');
+        job.header.push(b' ');
         job.header
-            .push_str(&bu_quote::Style::Shell.quote(&s.to_string_lossy()));
+            .extend(bu_quote::Style::Shell.quote_bytes(s.as_bytes()));
     }
     let mut status = 0;
     bu_io::stdout(|out| {
@@ -231,14 +273,19 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
                 } else {
                     (&mut b, &a)
                 };
-                if let Some(name) = Path::new(file).file_name() {
-                    dir.push(name);
+                if !(job.has("new-file")
+                    && file != Path::new("-")
+                    && matches!(fs::metadata(file), Err(e) if e.kind() == io::ErrorKind::NotFound))
+                {
+                    if let Some(name) = Path::new(file).file_name() {
+                        dir.push(name);
+                    }
                 }
             }
             match job.compare(&a, &b, true, out) {
                 Ok(n) => status = status.max(n),
                 Err(e) => {
-                    eprintln!("diff: {e}");
+                    report_error(&e);
                     status = 2;
                 }
             }
@@ -269,7 +316,7 @@ impl Job<'_> {
         root: bool,
         out: &mut impl Write,
     ) -> Result<u8> {
-        let (a, b) = (left.to_string_lossy(), right.to_string_lossy());
+        let (a, b) = (left.as_os_str().as_bytes(), right.as_os_str().as_bytes());
         let meta = |s: &Path| {
             if self.has("no-dereference") {
                 fs::symlink_metadata(s)
@@ -277,29 +324,46 @@ impl Job<'_> {
                 fs::metadata(s)
             }
         };
-        let ma = meta(left).ok();
-        let mb = meta(right).ok();
+        let (ma, mb) = match (meta(left), meta(right)) {
+            (Err(l), Err(r)) if root && self.has("new-file") && a != b"-" && b != b"-" => {
+                report_error(&file_error(left, l));
+                return Err(file_error(right, r));
+            }
+            (ma, mb) => (ma.ok(), mb.ok()),
+        };
         let da = ma.as_ref().is_some_and(fs::Metadata::is_dir);
         let db = mb.as_ref().is_some_and(fs::Metadata::is_dir);
-        let emit =
-            |out: &mut dyn Write, s: String| out.write_all(s.as_bytes()).map_err(output_error);
+        let emit = |out: &mut dyn Write, parts: &[&[u8]]| {
+            out.write_all(&parts.concat())
+                .map_err(|e| e.to_string().into_bytes())
+        };
         if da || db {
             if da && mb.is_some() && !db || db && ma.is_some() && !da {
-                let (d, f) = if da { (&a, &b) } else { (&b, &a) };
+                let kind = |dir| if dir { "a directory" } else { "a regular file" };
                 emit(
                     out,
-                    format!("File {d} is a directory while file {f} is a regular file\n"),
+                    &[
+                        b"File ",
+                        a,
+                        b" is ",
+                        kind(da).as_bytes(),
+                        b" while file ",
+                        b,
+                        b" is ",
+                        kind(db).as_bytes(),
+                        b"\n",
+                    ],
                 )?;
                 return Ok(1);
             }
             if !root && !self.has("recursive") {
-                emit(out, format!("Common subdirectories: {a} and {b}\n"))?;
+                emit(out, &[b"Common subdirectories: ", a, b" and ", b, b"\n"])?;
                 return Ok(0);
             }
             let ids: HashSet<_> = [&ma, &mb]
                 .into_iter()
-                .flatten()
-                .map(|m| (m.dev(), m.ino()))
+                .enumerate()
+                .filter_map(|(i, m)| m.as_ref().map(|m| (i, m.dev(), m.ino())))
                 .collect();
             if !ids.is_disjoint(&self.active) {
                 return Err("recursive directory loop".into());
@@ -325,6 +389,8 @@ impl Job<'_> {
                     "a character special file"
                 } else if t.is_block_device() {
                     "a block special file"
+                } else if m.is_some_and(|m| m.is_file() && m.len() == 0) {
+                    "a regular empty file"
                 } else {
                     "a regular file"
                 }
@@ -336,11 +402,17 @@ impl Job<'_> {
             {
                 emit(
                     out,
-                    format!(
-                        "File {a} is {} while file {b} is {}\n",
-                        kind(ma.as_ref()),
-                        kind(mb.as_ref())
-                    ),
+                    &[
+                        b"File ",
+                        a,
+                        b" is ",
+                        kind(ma.as_ref()).as_bytes(),
+                        b" while file ",
+                        b,
+                        b" is ",
+                        kind(mb.as_ref()).as_bytes(),
+                        b"\n",
+                    ],
                 )?;
                 return Ok(1);
             }
@@ -353,17 +425,17 @@ impl Job<'_> {
                             Box::new(io::Cursor::new(v.as_os_str().as_encoded_bytes().to_vec()))
                                 as Box<dyn BufRead>
                         })
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| e.to_string().into_bytes());
                 }
                 if m.is_none()
                     && name != Path::new("-")
+                    && !name.is_symlink()
                     && (self.has("new-file") || left && self.has("unidirectional-new-file"))
                     && matches!(meta(name),Err(e) if e.kind()==io::ErrorKind::NotFound)
                 {
                     return Ok(Box::new(io::empty()));
                 }
-                bu_io::input(name.as_os_str())
-                    .map_err(|e| format!("{}: {}", name.display(), bu_diag::file_error(&e)))
+                bu_io::input(name.as_os_str()).map_err(|e| file_error(name, e))
             };
         let brief = self.has("brief");
         let exact = !self.p.options.iter().any(|o| {
@@ -386,10 +458,21 @@ impl Job<'_> {
                 || self.p.options.iter().any(|o| o.name.ends_with("-format")));
         let report = |out: &mut dyn Write, different: bool| -> Result<u8> {
             if different {
-                let prefix = if brief { "Files" } else { "Binary files" };
-                emit(out, format!("{prefix} {a} and {b} differ\n"))?;
+                let prefix = if ma.as_ref().is_some_and(fs::Metadata::is_symlink)
+                    && mb.as_ref().is_some_and(fs::Metadata::is_symlink)
+                {
+                    "Symbolic links"
+                } else if brief {
+                    "Files"
+                } else {
+                    "Binary files"
+                };
+                emit(
+                    out,
+                    &[prefix.as_bytes(), b" ", a, b" and ", b, b" differ\n"],
+                )?;
             } else if self.has("report-identical-files") {
-                emit(out, format!("Files {a} and {b} are identical\n"))?;
+                emit(out, &[b"Files ", a, b" and ", b, b" are identical\n"])?;
             }
             Ok(different.into())
         };
@@ -402,15 +485,18 @@ impl Job<'_> {
         } else {
             Some(open(right, mb.as_ref(), false)?)
         };
-        let err = |e: io::Error| e.to_string();
+        let err = |e: io::Error| e.to_string().into_bytes();
         let mut x = vec![];
         let mut y = vec![];
         if let Some(other) = second.as_mut() {
-            if brief && exact {
+            if brief && exact
+                || ma.as_ref().is_some_and(fs::Metadata::is_symlink)
+                    && mb.as_ref().is_some_and(fs::Metadata::is_symlink)
+            {
                 return report(out, differ(&mut first, other).map_err(err)?);
             }
-            first.by_ref().take(8192).read_to_end(&mut x).map_err(err)?;
-            other.by_ref().take(8192).read_to_end(&mut y).map_err(err)?;
+            first.by_ref().take(4096).read_to_end(&mut x).map_err(err)?;
+            other.by_ref().take(4096).read_to_end(&mut y).map_err(err)?;
             if !self.has("text") && (x.contains(&0) || y.contains(&0)) {
                 return report(out, x != y || differ(&mut first, other).map_err(err)?);
             }
@@ -435,7 +521,7 @@ impl Job<'_> {
         }
         first.read_to_end(&mut x).map_err(err)?;
         if second.is_none() {
-            if !self.has("text") && x.iter().take(8192).any(|&c| c == 0) {
+            if !self.has("text") && x.iter().take(4096).any(|&c| c == 0) {
                 return report(out, false);
             }
             y.clone_from(&x);
@@ -464,7 +550,7 @@ impl Job<'_> {
         let ignored = |s: &[u8]| {
             self.ignore
                 .iter()
-                .any(|re| re.is_match(&String::from_utf8_lossy(s)).unwrap_or(false))
+                .any(|re| re.is_match_bytes(s).unwrap_or(false))
         };
         let d = bu_diff::compare(
             &x,
@@ -495,22 +581,25 @@ impl Job<'_> {
             return report(out, different);
         }
         {
-            let bytes = self.render(&d, left, right)?;
-            if !root && !bytes.is_empty() {
+            let mut bytes = self.render(&d, left, right)?;
+            if self.has("paginate") {
+                bytes = self.paginate(&bytes, a, b)?;
+            }
+            if !root && !self.has("paginate") && !bytes.is_empty() {
                 let mut labels = self
                     .p
                     .options
                     .iter()
                     .filter(|o| o.name == "label")
-                    .filter_map(|o| o.value?.to_str());
-                let left = bu_quote::Style::Shell.quote(labels.next().unwrap_or(&a));
-                let right = bu_quote::Style::Shell.quote(labels.next().unwrap_or(&b));
-                emit(out, format!("{} {left} {right}\n", self.header))?;
+                    .filter_map(|o| o.value.map(OsStrExt::as_bytes));
+                let left = bu_quote::Style::Shell.quote_bytes(labels.next().unwrap_or(a));
+                let right = bu_quote::Style::Shell.quote_bytes(labels.next().unwrap_or(b));
+                emit(out, &[&self.header, b" ", &left, b" ", &right, b"\n"])?;
             }
             out.write_all(&bytes).map_err(output_error)?;
         }
         if !different && self.has("report-identical-files") {
-            emit(out, format!("Files {a} and {b} are identical\n"))?
+            emit(out, &[b"Files ", a, b" and ", b, b" are identical\n"])?
         }
         Ok(if incomplete { 2 } else { different.into() })
     }
@@ -526,8 +615,12 @@ impl Job<'_> {
         for (i, dir) in [a, b].into_iter().enumerate() {
             let list = match fs::read_dir(dir) {
                 Ok(l) => l,
-                Err(e) if !root && e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(format!("{}: {}", dir.display(), bu_diag::file_error(&e))),
+                Err(e)
+                    if (!root || self.has("new-file")) && e.kind() == io::ErrorKind::NotFound =>
+                {
+                    continue
+                }
+                Err(e) => return Err(file_error(dir, e)),
             };
             for item in list {
                 let name = item.map_err(|e| e.to_string())?.file_name();
@@ -552,13 +645,25 @@ impl Job<'_> {
         let mut status = 0;
         for [l, r] in entries.into_values() {
             let name = l.as_ref().or(r.as_ref()).unwrap();
+            let dir = if l.is_some() { a } else { b };
+            let assume_empty =
+                self.has("new-file") || l.is_none() && self.has("unidirectional-new-file");
             if (l.is_none() || r.is_none())
-                && !self.has("new-file")
-                && !(l.is_none() && self.has("unidirectional-new-file"))
+                && (!assume_empty
+                    || fs::symlink_metadata(dir.join(name))
+                        .is_ok_and(|m| !m.is_file() && !m.is_dir() && !m.is_symlink()))
             {
-                let dir = if l.is_some() { a } else { b };
-                writeln!(out, "Only in {}: {}", dir.display(), name.to_string_lossy())
-                    .map_err(output_error)?;
+                out.write_all(
+                    &[
+                        b"Only in ".as_slice(),
+                        dir.as_os_str().as_bytes(),
+                        b": ",
+                        name.as_bytes(),
+                        b"\n",
+                    ]
+                    .concat(),
+                )
+                .map_err(|e| e.to_string())?;
                 status = status.max(1);
                 continue;
             }
@@ -567,7 +672,7 @@ impl Job<'_> {
             match self.compare(&left, &right, false, out) {
                 Ok(n) => status = status.max(n),
                 Err(e) => {
-                    eprintln!("diff: {e}");
+                    report_error(&e);
                     status = 2;
                 }
             }
