@@ -53,6 +53,12 @@ struct Grid {
     reform: i32,
 }
 
+// util-linux gives an odd spare column to the left margin.
+fn centered(title: &str, width: usize) -> String {
+    let left = width.saturating_sub(title.len()).div_ceil(2);
+    format!("{:left$}{title:<rest$}", "", rest = width - left)
+}
+
 impl Grid {
     fn month(&self, index: i32) -> Vec<String> {
         let y = index / 12;
@@ -69,7 +75,7 @@ impl Grid {
             .map(|i| &days[(self.first + i) % 7][..w])
             .collect::<Vec<_>>()
             .join(" ");
-        let mut lines = vec![format!("{title:^width$}"), header];
+        let mut lines = vec![centered(&title, width), header];
         // September 1752 jumps from the 2nd to the 14th in the British calendar.
         let julian = y < self.reform || (y == self.reform && m < 9);
         let leap = y % 4 == 0 && (julian || y % 100 != 0 || y % 400 == 0);
@@ -219,7 +225,7 @@ fn display(parsed: bu_opt::Parsed<'_>, out: &mut impl Write) -> io::Result<()> {
     let gap = if g.ordinal { "  " } else { "   " };
     if g.year {
         let width = cols as usize * (if g.ordinal { 27 } else { 20 } + gap.len()) - gap.len();
-        writeln!(out, "{y:^width$}\n")?
+        writeln!(out, "{}\n", centered(&y.to_string(), width))?
     }
     for base in (start.max(12)..(start + n).min(120000)).step_by(cols as usize) {
         let months = (base..(base + cols).min(start + n).min(120000))
