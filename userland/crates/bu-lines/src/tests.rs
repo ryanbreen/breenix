@@ -207,3 +207,21 @@ fn ex_filename_expands_only_unquoted_percent() {
         .unwrap();
     assert_eq!(e.name, b"my doc.%.bak");
 }
+
+#[test]
+fn ex_replacement_reuses_captures_and_applies_case_escapes() {
+    let mut e = Editor::new(Options {
+        ex: true,
+        ..Default::default()
+    });
+    e.buffer.load(b"one\nTwo\nthree\n", false);
+    for cmd in [
+        r"1s/one/[\U&\e]/",
+        r"2s/Two/~/",
+        r"3s/\(th\)ree/\u\1\LREE\E-\lX-\~/",
+    ] {
+        e.command(cmd.as_bytes(), &mut io::empty(), &mut io::sink())
+            .unwrap();
+    }
+    assert_eq!(e.buffer.bytes(), b"[ONE]\n[TWO]\nThree-x-~\n");
+}

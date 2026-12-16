@@ -5,49 +5,62 @@ use super::{
     buffer::Text,
     read_line, Editor, Result,
 };
-use bu_bytes::ByteSlice;
+use bu_bytes::{ByteSlice, ByteString, Unit::Scalar};
 use bu_regex::{Captures, Regex};
 
 #[derive(Clone, Default)]
 pub(crate) struct Substitution {
     pattern: Vec<u8>,
     replacement: Vec<u8>,
+    ex: bool,
     global: bool,
     which: usize,
     icase: bool,
     print: Option<u8>,
 }
 impl Substitution {
-    fn expand(&self, data: &[u8], groups: &Captures, out: &mut Vec<u8>) {
-        let mut iter = self.replacement.iter().copied();
-        while let Some(c) = iter.next() {
-            let index = match c {
-                b'&' => 0,
-                b'\\' => match iter.next() {
-                    Some(n @ b'1'..=b'9') => usize::from(n - b'0'),
-                    Some(literal) => {
-                        out.push(literal);
+    fn expand(&self, data: &[u8], groups: &Captures, out: &mut ByteString) {
+        let mut case = None;
+        let mut once = None;
+        let mut units = self.replacement.units();
+        while let Some(mut literal) = units.next() {
+            let mut group = None;
+            if literal == Scalar('&') {
+                group = Some(0);
+            } else if literal == Scalar('\\') {
+                match units.next() {
+                    Some(Scalar(n @ '1'..='9')) => group = Some(n as usize - '0' as usize),
+                    Some(Scalar(c @ ('l' | 'u'))) if self.ex => {
+                        once = Some(c == 'u');
                         continue;
                     }
-                    None => {
-                        out.push(c);
-                        break;
+                    Some(Scalar(c @ ('L' | 'U' | 'e' | 'E'))) if self.ex => {
+                        case = matches!(c, 'L' | 'U').then_some(c == 'U');
+                        once = None;
+                        continue;
                     }
-                },
-                _ => {
-                    out.push(c);
-                    continue;
+                    Some(c) => literal = c,
+                    None => {}
                 }
+            }
+            let mut emit = |unit| match (unit, once.take().or(case)) {
+                (Scalar(c), Some(true)) => c.to_uppercase().for_each(|x| out.push_unit(Scalar(x))),
+                (Scalar(c), Some(false)) => c.to_lowercase().for_each(|x| out.push_unit(Scalar(x))),
+                _ => out.push_unit(unit),
             };
-            if let Some(Some(span)) = groups.get(index) {
-                out.extend_from_slice(&data[span.clone()])
+            if let Some(index) = group {
+                if let Some(Some(span)) = groups.get(index) {
+                    data[span.clone()].units().for_each(emit)
+                }
+            } else {
+                emit(literal)
             }
         }
     }
     fn apply(&self, re: &Regex, data: &[u8]) -> Result<Option<Vec<u8>>> {
         let (mut pos, mut copied, mut count) = (0, 0, 0);
         let mut previous = None;
-        let mut out = Vec::new();
+        let mut out = ByteString::default();
         let mut changed = false;
         while let Some(groups) = re
             .captures_at_bytes(data, pos)
@@ -79,7 +92,7 @@ impl Substitution {
             return Ok(None);
         }
         out.extend_from_slice(&data[copied..]);
-        Ok(Some(out))
+        Ok(Some(out.0))
     }
 }
 impl Editor {
@@ -121,7 +134,22 @@ impl Editor {
                     .replacement
                     .clone()
             }
+            // Resolve unescaped ~ once, before recording this substitution.
+            // The previous template's captures refer to the new match.
+            if self.options.ex && replacement.contains(&b'~') {
+                let mut quoted = false;
+                for b in std::mem::take(&mut replacement) {
+                    if b == b'~' && !quoted {
+                        let previous = self.last_sub.as_ref().ok_or("No previous substitution")?;
+                        replacement.extend_from_slice(&previous.replacement);
+                    } else {
+                        replacement.push(b);
+                    }
+                    quoted = !quoted && b == b'\\';
+                }
+            }
             Substitution {
+                ex: self.options.ex,
                 pattern,
                 replacement,
                 which: 1,
