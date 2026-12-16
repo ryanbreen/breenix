@@ -131,6 +131,14 @@ impl Number {
         if self.negative {
             return Err(Error::NegativeRoot);
         }
+        // GNU bc returns integer roots for zero and one at any scale.
+        if self.is_zero() {
+            return Ok(Self::default());
+        }
+        let one = Self::new(false, Nat::small(1), 0);
+        if self == &one {
+            return Ok(one);
+        }
         let keep = scale.max(self.scale);
         let places = keep
             .checked_add(keep - self.scale)

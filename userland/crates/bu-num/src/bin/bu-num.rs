@@ -28,6 +28,10 @@ fn main() {
                     n("-1000000000000000000000000000000.1") < n("-999999999999999999999999999999")
                 )
             );
+            for value in ["0.00", "1.00"] {
+                let root = n(value).sqrt(3).unwrap();
+                println!("{root}\n{}", root.scale());
+            }
         }
         include_str!("../../suite/inputs/wrap.in") => {
             show(n("2").pow(1024, 0).unwrap(), 10);
