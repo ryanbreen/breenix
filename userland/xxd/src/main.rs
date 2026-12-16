@@ -93,22 +93,27 @@ impl Config {
         let mut reader = BufReader::new(input);
         if self.plain {
             let mut high = None;
-            let mut skip_digit = false;
-            for b in reader.bytes() {
+            let mut after_pair = false;
+            let mut junk = false;
+            while let Some(b) = reader.by_ref().bytes().next() {
                 let b = b?;
-                if skip_digit {
-                    skip_digit = false;
-                    continue;
-                }
                 if let Some(x) = (b as char).to_digit(16) {
+                    junk = false;
+                    after_pair = high.is_some();
                     if let Some(a) = high.take() {
                         out.write_all(&[(a * 16 + x) as u8])?
                     } else {
                         high = Some(x)
                     }
                 } else if !b.is_ascii_whitespace() {
-                    skip_digit = high.is_some();
+                    // A broken pair (including 0x) discards only its high digit.
+                    // Two junk characters after a pair end the line's data.
                     high = None;
+                    if junk {
+                        reader.skip_until(b'\n')?;
+                        after_pair = false;
+                    }
+                    junk = after_pair;
                 }
             }
             return Ok(());
