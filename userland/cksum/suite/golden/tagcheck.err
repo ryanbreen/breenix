@@ -1,0 +1,2 @@
+{prog}: the --tag option is meaningless when verifying checksums
+Try '{prog} --help' for more information.
