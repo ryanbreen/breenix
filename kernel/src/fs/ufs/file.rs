@@ -57,7 +57,8 @@ impl UfsFile {
         mode: u32,
         cred: &crate::fs::permissions::Credentials,
     ) -> Result<Arc<Self>, u64> {
-        Self::open_with_access(mount, node, parent, name, flags, mode, cred, None)
+        let access = (flags & crate::ipc::fd_flags::O_PATH != 0).then_some(0);
+        Self::open_with_access(mount, node, parent, name, flags, mode, cred, access)
     }
 
     pub fn working_directory(

@@ -102,8 +102,7 @@ pub const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 #[cfg(target_arch = "aarch64")]
 const AT_FDCWD: u64 = (-100i64) as u64;
 /// AT_REMOVEDIR flag for unlinkat (behave like rmdir)
-#[cfg(target_arch = "aarch64")]
-const AT_REMOVEDIR: u64 = 0x200;
+pub const AT_REMOVEDIR: u32 = 0x200;
 
 /// Open flags (POSIX compatible)
 pub const O_RDONLY: u32 = 0;
@@ -115,6 +114,13 @@ pub const O_TRUNC: u32 = 0x200;
 pub const O_APPEND: u32 = 0x400;
 /// O_NONBLOCK - non-blocking I/O (important for FIFOs)
 pub const O_NONBLOCK: u32 = 0x800;
+/// Resolve a path without opening its contents.
+pub const O_PATH: u32 = 0x200000;
+#[cfg(target_arch = "x86_64")]
+pub const O_NOFOLLOW: u32 = 0x20000;
+#[cfg(target_arch = "aarch64")]
+pub const O_NOFOLLOW: u32 = 0x8000;
+pub const AT_EMPTY_PATH: u32 = 0x1000;
 /// O_DIRECTORY - must be a directory
 #[cfg(target_arch = "x86_64")]
 pub const O_DIRECTORY: u32 = 0x10000;
@@ -300,6 +306,31 @@ pub fn open_with_mode(path: &str, flags: u32, mode: u32) -> Result<Fd, Error> {
         { raw::syscall4(nr::OPENAT, AT_FDCWD, cpath.as_u64(), flags as u64, mode as u64) as i64 }
     };
     Error::from_syscall(ret).map(Fd::from_raw)
+}
+
+/// Resolve a name relative to a held directory. Mode applies with O_CREAT.
+pub fn openat(dir: Fd, path: &str, flags: u32, mode: u32) -> Result<Fd, Error> {
+    let path = CPath::new(path)?;
+    let ret = unsafe { raw::syscall4(nr::OPENAT, dir.raw(), path.as_u64(), flags as u64, mode as u64) };
+    Error::from_syscall(ret as i64).map(Fd::from_raw)
+}
+
+/// Inspect a name relative to a held directory.
+pub fn fstatat(dir: Fd, path: &str, flags: u32) -> Result<Stat, Error> {
+    let path = CPath::new(path)?;
+    let mut stat = Stat::new();
+    let ret = unsafe {
+        raw::syscall4(nr::NEWFSTATAT, dir.raw(), path.as_u64(), &mut stat as *mut Stat as u64, flags as u64)
+    };
+    Error::from_syscall(ret as i64)?;
+    Ok(stat)
+}
+
+/// Remove a name relative to a held directory. Use AT_REMOVEDIR for directories.
+pub fn unlinkat(dir: Fd, path: &str, flags: u32) -> Result<(), Error> {
+    let path = CPath::new(path)?;
+    let ret = unsafe { raw::syscall3(nr::UNLINKAT, dir.raw(), path.as_u64(), flags as u64) };
+    Error::from_syscall(ret as i64).map(|_| ())
 }
 
 /// Check user's permissions for a file.
@@ -749,7 +780,7 @@ pub fn rmdir(path: &str) -> Result<(), Error> {
         #[cfg(target_arch = "x86_64")]
         { raw::syscall1(nr::RMDIR, cpath.as_u64()) as i64 }
         #[cfg(target_arch = "aarch64")]
-        { raw::syscall3(nr::UNLINKAT, AT_FDCWD, cpath.as_u64(), AT_REMOVEDIR) as i64 }
+        { raw::syscall3(nr::UNLINKAT, AT_FDCWD, cpath.as_u64(), AT_REMOVEDIR as u64) as i64 }
     };
     Error::from_syscall(ret).map(|_| ())
 }

@@ -2,8 +2,12 @@
 //!
 //! Implements: open, lseek, fstat, getdents64
 
+mod statx;
+mod virtual_node;
+
 use alloc::string::String;
 use super::open_directory::{self, check_open_access, DirectoryOpen};
+use crate::ipc::fd_flags::{O_CLOEXEC, O_PATH};
 use super::SyscallResult;
 use crate::fs::vfs::RenameMode;
 use crate::ipc::fd::FdKind;
@@ -418,6 +422,13 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     use crate::ipc::fd::FileDescriptor;
     use crate::fs::{errno::Errno, vfs::{names, FileSystem, NodeKind, file::OpenFile}};
 
+    // Discard creation, truncation and access modes before choosing the
+    // lookup strategy. O_PATH | O_NOFOLLOW retains the link itself.
+    let flags = if flags & O_PATH != 0 {
+        flags & (O_PATH | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+    } else {
+        flags
+    };
     let want_creat = (flags & O_CREAT) != 0;
     let want_excl = (flags & O_EXCL) != 0;
     // O_NOFOLLOW, and O_CREAT with O_EXCL, act on a final symlink itself.
@@ -508,6 +519,27 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         );
 
         if resolved.target == Target::Virtual {
+            if flags & (O_PATH | O_DIRECTORY) != 0 {
+                let stat = match virtual_node::stat(path) {
+                    Ok(stat) => stat,
+                    Err(e) => return SyscallResult::Err(e),
+                };
+                let directory = stat.st_mode & S_IFMT == S_IFDIR;
+                if !directory && flags & O_DIRECTORY != 0 {
+                    return SyscallResult::Err(ENOTDIR as u64);
+                }
+                if flags & O_PATH != 0 {
+                    let Ok(path) = String::from_utf8(resolved.path) else {
+                        return SyscallResult::Err(ENOENT as u64);
+                    };
+                    return install_path(PathFile { stat, path }, flags, None);
+                }
+            }
+            if flags & O_NOFOLLOW != 0 && path.starts_with("/proc/")
+                && crate::fs::procfs::link_owner(path).is_some()
+            {
+                return SyscallResult::Err(ELOOP as u64);
+            }
             if let Some(result) = crate::ipc::mqueue::dev::open_path(path, flags, mode) {
                 return result;
             }
@@ -584,6 +616,11 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         };
         let is_dir = attrs.kind == NodeKind::Directory;
         let is_reg = attrs.kind == NodeKind::Regular;
+        if flags & O_PATH != 0 && !is_dir {
+            if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
+            // Keep the VNode for live fstat without opening a FIFO or device.
+            return install_path(PathFile { stat: Stat::zeroed(), path: String::new() }, flags, Some((node, mount_flags)));
+        }
         if attrs.kind == NodeKind::Symlink { return SyscallResult::Err(ELOOP as u64); }
         if is_dir && flags & 3 != O_RDONLY { return SyscallResult::Err(EISDIR as u64); }
         if !is_dir && flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
@@ -641,6 +678,37 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     }
 }
 
+// A metadata-only description. Native files use the descriptor's namespace
+// inode, synthetic files retain the identity seen during lookup.
+struct PathFile {
+    stat: Stat,
+    path: String,
+}
+
+impl core::fmt::Debug for PathFile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PathFile")
+    }
+}
+
+impl crate::ipc::object::IpcFile for PathFile {
+    fn as_any(&self) -> &dyn core::any::Any { self }
+    fn fill_stat(&self, stat: &mut Stat) { *stat = self.stat; }
+    fn virtual_directory(&self) -> Option<&str> {
+        (self.stat.st_mode & S_IFMT == S_IFDIR).then_some(self.path.as_str())
+    }
+}
+
+fn install_path(file: PathFile, flags: u32, node: Option<crate::ipc::fd::MountedNode>) -> SyscallResult {
+    let Ok(file) = alloc::sync::Arc::try_new(file) else {
+        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    };
+    match crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags) {
+        Ok(entry) => sys_open_install(None, entry.with_inode(node)),
+        Err(e) => SyscallResult::Err(e),
+    }
+}
+
 /// A modifying open holds its descriptor slot before entering the filesystem.
 fn sys_open_install(reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileDescriptor) -> SyscallResult {
     let tid = match &reserved {
@@ -690,6 +758,9 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
         return SyscallResult::Err(9); // EBADF
     };
 
+    if entry.status_flags() & O_PATH != 0 {
+        return SyscallResult::Err(super::errno::EBADF as u64);
+    }
     match &entry.kind {
         FdKind::Ipc(file) => {
             let file = file.clone();
@@ -756,11 +827,12 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
 /// # Returns
 /// 0 on success, negative errno on failure
 pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
-    use super::errno::{EBADF, EFAULT};
-    use super::userptr::copy_to_user;
+    fstat_into(fd, StatOutput::Native(statbuf))
+}
 
-    // Validate statbuf pointer
-    if statbuf == 0 {
+fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
+    use super::errno::{EBADF, EFAULT};
+    if out.address() == 0 {
         return SyscallResult::Err(EFAULT as u64);
     }
 
@@ -794,6 +866,7 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
         PtySlave(alloc::sync::Arc<crate::tty::pty::PtyPair>),
         Fifo(alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>),
         ProcfsFile {
+            inode: u64,
             mode: u32,
             size: i64,
             owner: (u32, u32),
@@ -880,7 +953,8 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
                 FdKind::FifoRead(_, _, entry)
                 | FdKind::FifoWrite(_, _, entry)
                 | FdKind::FifoReadWrite(_, _, entry) => FstatKind::Fifo(entry.clone()),
-                FdKind::ProcfsFile { ref content, owner, mode, .. } => FstatKind::ProcfsFile {
+                FdKind::ProcfsFile { ref content, inode, owner, mode, .. } => FstatKind::ProcfsFile {
+                    inode: *inode,
                     mode: *mode,
                     size: content.len() as i64,
                     owner: *owner,
@@ -975,9 +1049,9 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
                 return SyscallResult::Err(e);
             }
         }
-        FstatKind::ProcfsFile { size, owner, mode } => {
+        FstatKind::ProcfsFile { inode, size, owner, mode } => {
             stat.st_dev = 0xffff0004;
-            stat.st_ino = 0;
+            stat.st_ino = inode;
             stat.st_mode = S_IFREG | mode;
             stat.st_nlink = 1;
             stat.st_size = size;
@@ -999,11 +1073,7 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
         }
     }
 
-    if let Err(errno) = copy_to_user(statbuf as *mut Stat, &stat) {
-        return SyscallResult::Err(errno);
-    }
-
-    SyscallResult::Ok(0)
+    out.write(&stat)
 }
 
 /// A FIFO descriptor keeps the inode open, even after its name is removed.
@@ -1146,6 +1216,9 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         None => return SyscallResult::Err(EBADF as u64),
     };
 
+    if fd_entry.status_flags() & O_PATH != 0 {
+        return SyscallResult::Err(EBADF as u64);
+    }
     if let FdKind::Ipc(object) = &fd_entry.kind {
         let object = object.clone();
         drop(manager_guard);
@@ -1920,9 +1993,7 @@ pub fn sys_readlink(pathname: u64, buf: u64, bufsize: u64) -> SyscallResult {
     sys_readlink_from(AT_FDCWD, pathname, buf, bufsize)
 }
 fn sys_readlink_from(dirfd: i32, pathname: u64, buf: u64, bufsize: u64) -> SyscallResult {
-    use super::errno::{EFAULT, EINVAL, ENOENT};
-    use crate::fs::vfs::NodeKind;
-    use crate::fs::namei::Target;
+    use super::errno::{EFAULT, EINVAL};
 
     // A buffer of no bytes is EINVAL, as on Linux; a null one EFAULT.
     if bufsize == 0 {
@@ -1932,62 +2003,54 @@ fn sys_readlink_from(dirfd: i32, pathname: u64, buf: u64, bufsize: u64) -> Sysca
         return SyscallResult::Err(EFAULT as u64);
     }
 
-    // readlink reads the final symlink itself.
-    let resolved = match resolve_user_at(dirfd, pathname, false) {
-        Ok(r) => r,
-        Err(e) => return e,
+    let path = match super::userptr::copy_path_bytes_from_user(pathname) {
+        Ok(path) => path,
+        Err(e) => return SyscallResult::Err(e),
     };
-
-    log::debug!(
-        "sys_readlink: pathname={}, bufsize={}",
-        String::from_utf8_lossy(&resolved.path),
-        bufsize
-    );
-
-    if resolved.path.starts_with(b"/proc/") {
-        let target = match crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or("")) {
-            Ok(target) => target,
-            Err(errno) => return SyscallResult::Err(errno),
-        };
-        let len = target.len().min(bufsize as usize);
-        return match super::userptr::write_user_bytes(buf, target.as_ptr(), len) {
-            Ok(()) => SyscallResult::Ok(len as u64),
-            Err(errno) => SyscallResult::Err(errno),
-        };
-    }
-
-    let (mount, ino) = match resolved.target {
-        Target::Inode {
-            mount,
-            ino,
-            file_type: NodeKind::Symlink,
-        } => (mount, ino),
-        Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
-        Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
-        Target::User { .. } | Target::Inode { .. } | Target::Virtual => return SyscallResult::Err(EINVAL as u64),
-    };
-    let target = match crate::fs::vfs::mount::filesystem(mount.0)
-        .and_then(|fs| fs.readlink(ino)) {
+    let target = match readlink_target(dirfd, &path) {
         Ok(target) => target,
-        Err(error) => return SyscallResult::Err(error.into()),
+        Err(e) => return SyscallResult::Err(e),
     };
-
-    // Calculate how many bytes to copy (capped by buffer size)
-    let target_bytes = target.as_slice();
-    let bytes_to_copy = core::cmp::min(target_bytes.len(), bufsize as usize);
-
-    // Copy to user buffer (NOT null-terminated, per readlink semantics)
-    if let Err(errno) = super::userptr::write_user_bytes(buf, target_bytes.as_ptr(), bytes_to_copy)
-    {
-        return SyscallResult::Err(errno);
+    let len = target.len().min(bufsize as usize);
+    match super::userptr::write_user_bytes(buf, target.as_ptr(), len) {
+        Ok(()) => SyscallResult::Ok(len as u64),
+        Err(e) => SyscallResult::Err(e),
     }
+}
 
-    log::debug!(
-        "sys_readlink: returning {} bytes: {}",
-        bytes_to_copy,
-        String::from_utf8_lossy(&target[..bytes_to_copy])
-    );
-    SyscallResult::Ok(bytes_to_copy as u64)
+fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> {
+    use super::errno::{EINVAL, ENOENT};
+    use crate::fs::{namei::Target, vfs::NodeKind};
+
+    // An empty readlinkat name addresses the held link, even if its old
+    // directory entry now points elsewhere.
+    if path.is_empty() && dirfd != AT_FDCWD {
+        let entry = super::metadata::descriptor_entry(dirfd)?;
+        if entry.status_flags() & O_PATH != 0 {
+            if let Some(node) = entry.namespace_node {
+                return node.filesystem.readlink(node.ino).map_err(u64::from);
+            }
+            if let FdKind::Ipc(object) = entry.kind {
+                if let Some(file) = object.as_any().downcast_ref::<PathFile>()
+                    .filter(|file| file.stat.st_mode & S_IFMT == S_IFLNK)
+                {
+                    return crate::fs::procfs::readlink(&file.path);
+                }
+            }
+        }
+        return Err(ENOENT as u64);
+    }
+    let resolved = super::metadata::resolve_at(dirfd, path, false, &current_file_credentials()?)?;
+    match resolved.target {
+        Target::Virtual if resolved.path.starts_with(b"/proc/") => {
+            crate::fs::procfs::readlink(resolved.virtual_path().unwrap_or(""))
+        }
+        Target::Inode { mount, ino, file_type: NodeKind::Symlink } => {
+            Ok(crate::fs::vfs::mount::filesystem(mount.0)?.readlink(ino)?)
+        }
+        Target::Absent { .. } | Target::User { node: 0, .. } => Err(ENOENT as u64),
+        _ => Err(EINVAL as u64),
+    }
 }
 
 /// sys_access - Check user's permissions for a file
@@ -2169,16 +2232,19 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
     }
 
     // Regular file open
-    let content = match crate::fs::procfs::read_file(path) {
+    let Some(entry) = crate::fs::procfs::file_entry(path) else {
+        return SyscallResult::Err(super::errno::ENOENT as u64);
+    };
+    let content = match crate::fs::procfs::open_entry(entry.entry_type) {
         Ok(c) => c,
         Err(errno) => return SyscallResult::Err(errno.unsigned_abs() as u64),
     };
 
     let fd_kind = FdKind::ProcfsFile {
+        inode: entry.entry_type.inode(),
         mode: match attrs {
             Some(attrs) => attrs.permissions(),
-            None if matches!(normalized, "/proc/console/check" | "/proc/fbcon/check" | "/proc/kmsg") => 0o400,
-            None => 0o444,
+            None => virtual_node::proc_mode(normalized),
         },
         content,
         position: 0,
@@ -3226,18 +3292,7 @@ pub fn sys_chdir(pathname: u64) -> SyscallResult {
 /// * ENOTDIR - `fd` does not refer to a directory
 /// * EACCES - The caller may not search the directory
 pub fn sys_fchdir(fd: u64) -> SyscallResult {
-    use crate::fs::namei::WorkingDir;
-    let kind = match super::metadata::descriptor(fd as i32) {
-        Ok(kind) => kind,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
-    let dir = match kind {
-        FdKind::DevfsDirectory { .. } => super::exec::copy_string("/dev").map(WorkingDir::Virtual),
-        FdKind::DevptsDirectory { .. } => super::exec::copy_string("/dev/pts").map(WorkingDir::Virtual),
-        FdKind::ProcfsDirectory { path, .. } => Ok(WorkingDir::Virtual(path)),
-        kind => super::metadata::directory_of(kind),
-    };
-    match dir {
+    match super::metadata::directory(fd as i32) {
         Ok(dir) => enter_working_dir(dir),
         Err(errno) => SyscallResult::Err(errno),
     }
@@ -3728,34 +3783,81 @@ pub(crate) mod stat_measurement {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StatOutput {
+    Native(u64),
+    Extended(u64),
+}
+
+impl StatOutput {
+    fn address(self) -> u64 {
+        match self {
+            Self::Native(addr) | Self::Extended(addr) => addr,
+        }
+    }
+
+    fn write(self, stat: &Stat) -> SyscallResult {
+        use super::userptr::copy_to_user;
+        ufs_status(match self {
+            Self::Native(addr) => copy_to_user(addr as *mut Stat, stat),
+            Self::Extended(addr) => copy_to_user(addr as *mut statx::Statx, &statx::Statx::from(stat)),
+        })
+    }
+}
+
+pub fn sys_statx(dirfd: i32, path: u64, flags: u32, mask: u32, buf: u64) -> SyscallResult {
+    const SYNC_TYPE: u32 = 0x6000;
+    if flags & !(AT_SYMLINK_NOFOLLOW | 0x800 | AT_EMPTY_PATH | SYNC_TYPE) != 0
+        || flags & SYNC_TYPE == SYNC_TYPE || mask & 0x8000_0000 != 0
+    {
+        return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
+    stat_at(dirfd, path, flags, StatOutput::Extended(buf))
+}
+
+const AT_EMPTY_PATH: u32 = 0x1000;
+
 /// newfstatat(dirfd, pathname, statbuf, flags) - Get file status by path
 ///
 /// Linux syscall 262. Supports AT_FDCWD (-100) as dirfd to stat relative
 /// to the current working directory. Required by musl libc.
 pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> SyscallResult {
+    stat_at(dirfd, pathname, flags, StatOutput::Native(statbuf))
+}
+
+fn stat_at(dirfd: i32, pathname: u64, flags: u32, out: StatOutput) -> SyscallResult {
     use super::errno::{EFAULT, ENOENT};
     use super::metadata::StatTarget;
-    use super::userptr::{copy_path_inline_from_user, copy_to_user};
+    use super::userptr::copy_path_inline_from_user;
     use crate::fs::namei::Target;
 
     #[cfg(feature = "profile")]
     let mut measurement = stat_measurement::StatMeasurement::start();
 
-    if statbuf == 0 {
-        return SyscallResult::Err(EFAULT as u64);
-    }
-    if pathname == 0 {
+    let allow_empty = flags & AT_EMPTY_PATH != 0;
+    if out.address() == 0 || (pathname == 0 && !allow_empty) {
         return SyscallResult::Err(EFAULT as u64);
     }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     crate::profile::stat_mark(0);
 
-    // Read pathname from userspace
     let mut inline = [0; super::user_path::RUN];
-    let path = match copy_path_inline_from_user(pathname, &mut inline) {
-        Ok(s) => s,
-        Err(e) => return SyscallResult::Err(e as u64),
+    let copied;
+    let mut path: &[u8] = if pathname == 0 {
+        b""
+    } else {
+        copied = match copy_path_inline_from_user(pathname, &mut inline) {
+            Ok(s) => s,
+            Err(e) => return SyscallResult::Err(e as u64),
+        };
+        &copied
     };
+    if path.is_empty() && allow_empty {
+        if dirfd != AT_FDCWD {
+            return fstat_into(dirfd, out);
+        }
+        path = b".";
+    }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     crate::profile::stat_mark(1);
 
@@ -3767,7 +3869,7 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
     crate::profile::stat_mark(2);
     let resolved = match super::metadata::resolve_stat_at(
         dirfd,
-        &path,
+        path,
         flags & AT_SYMLINK_NOFOLLOW == 0,
         &cred,
     ) {
@@ -3776,7 +3878,7 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
             crate::profile::stat_mark(3);
             #[cfg(feature = "profile")]
             measurement.cache_only();
-            let result = copy_native_stat(statbuf, device, &attrs);
+            let result = copy_native_stat(out, device, &attrs);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             crate::profile::stat_mark(4);
             return result;
@@ -3786,99 +3888,30 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
     };
     let full_path = resolved.virtual_path().unwrap_or("");
 
-    if let Some(result) = crate::ipc::mqueue::dev::stat_path(full_path, statbuf) {
-        return result;
-    }
-    if let Some(result) = crate::ipc::shmem::stat_path(full_path, statbuf) {
-        return result;
-    }
-    // A /dev/pts entry is stat'ed from its pair: opening it to fstat would
-    // need the access its mode grants and could acquire it as a
-    // controlling terminal.
-    if let Some(pair) = full_path
-        .strip_prefix("/dev/pts/")
-        .and_then(crate::fs::devptsfs::lookup)
-        .and_then(crate::tty::pty::get)
-    {
-        let mut stat = Stat::zeroed();
-        stat.st_blksize = 4096;
-        fill_pty_slave_stat(&mut stat, &pair);
-        return match copy_to_user(statbuf as *mut Stat, &stat) {
-            Ok(()) => SyscallResult::Ok(0),
-            Err(errno) => SyscallResult::Err(errno),
-        };
-    }
-
     match resolved.target {
         Target::User { mount, node, .. } => {
             let mut stat = Stat::zeroed();
             if let Err(e) = fill_user_stat(mount, node, &mut stat) { return SyscallResult::Err(e); }
-            return ufs_status(copy_to_user(statbuf as *mut Stat, &stat));
+            return out.write(&stat);
         }
-        Target::Inode { .. } => {},
+        Target::Inode { .. } => {}
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
-        Target::Virtual => {
-            // A procfs link not followed (lstat) is reported as the link.
-            if let Some((ino, uid, gid)) = crate::fs::procfs::link_owner(full_path) {
-                let mut stat = Stat::zeroed();
-                stat.st_ino = ino;
-                stat.st_mode = S_IFLNK | 0o777;
-                stat.st_nlink = 1;
-                stat.st_uid = uid;
-                stat.st_gid = gid;
-                stat.st_blksize = 4096;
-                return match copy_to_user(statbuf as *mut Stat, &stat) {
-                    Ok(()) => SyscallResult::Ok(0),
-                    Err(errno) => SyscallResult::Err(errno),
-                };
-            }
-            // A device is stat'ed from its node: opening it would need the
-            // access its mode grants, and could acquire a controlling terminal.
-            if let Some(device) = full_path.strip_prefix("/dev/").and_then(crate::fs::devfs::lookup) {
-                let mut stat = Stat::zeroed();
-                stat.st_blksize = 4096;
-                let attrs = device.device_type.attrs();
-                fill_device_stat(&mut stat, device.device_type.inode(), device.rdev(), attrs);
-                return match copy_to_user(statbuf as *mut Stat, &stat) {
-                    Ok(()) => SyscallResult::Ok(0),
-                    Err(errno) => SyscallResult::Err(errno),
-                };
-            }
-            if let Some(attrs) = crate::fs::procfs::receive_counters_attrs(full_path) {
-                let mut stat = Stat::zeroed();
-                stat.st_dev = 0xffff0004;
-                stat.st_mode = attrs.mode;
-                stat.st_uid = attrs.uid;
-                stat.st_gid = attrs.gid;
-                stat.st_nlink = 1;
-                stat.st_blksize = 4096;
-                return ufs_status(copy_to_user(statbuf as *mut Stat, &stat));
-            }
-            let fd = match sys_open_from(dirfd, pathname, O_RDONLY, 0) {
-                SyscallResult::Ok(fd) => fd as i32,
-                error => return error,
-            };
-            let result = sys_fstat(fd, statbuf);
-            let _ = super::pipe::sys_close(fd);
-            return result;
-        }
-    };
+        Target::Virtual => return match virtual_node::stat(full_path) {
+            Ok(stat) => out.write(&stat),
+            Err(e) => SyscallResult::Err(e),
+        },
+    }
     let Some((device, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    copy_native_stat(statbuf, device, &attrs)
+    copy_native_stat(out, device, &attrs)
 }
 
-fn copy_native_stat(statbuf: u64, device: usize, attrs: &crate::fs::vfs::NodeAttrs) -> SyscallResult {
+fn copy_native_stat(out: StatOutput, device: usize, attrs: &crate::fs::vfs::NodeAttrs) -> SyscallResult {
     let mut stat = Stat::zeroed();
     stat.st_blksize = 4096;
     fill_node_stat(&mut stat, attrs, device);
-
-    if let Err(errno) = super::userptr::copy_to_user(statbuf as *mut Stat, &stat) {
-        return SyscallResult::Err(errno);
-    }
-
-    SyscallResult::Ok(0)
+    out.write(&stat)
 }
 
 // =============================================================================
@@ -4296,18 +4329,22 @@ fn resolved_statfs(resolved: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>) -
         Target::Virtual if resolved.virtual_absent => Err(super::errno::ENOENT as u64),
         Target::Virtual => mounted_virtual_statfs(
             core::str::from_utf8(&resolved.path).map_err(|_| super::errno::ENOENT as u64)?,
-            if resolved.path == b"/proc" || resolved.path.starts_with(b"/proc/") {
-                0x9fa0
-            } else if resolved.path == b"/dev/pts" || resolved.path.starts_with(b"/dev/pts/") {
-                0x1cd1
-            } else if resolved.path == b"/dev/mqueue" || resolved.path.starts_with(b"/dev/mqueue/") {
-                0x19800202
-            } else if resolved.path == b"/dev/shm" || resolved.path.starts_with(b"/dev/shm/") {
-                0x01021994
-            } else {
-                0x1373
-            },
+            virtual_magic(&resolved.path),
         ),
+    }
+}
+
+fn virtual_magic(path: &[u8]) -> u64 {
+    if path == b"/proc" || path.starts_with(b"/proc/") {
+        0x9fa0
+    } else if path == b"/dev/pts" || path.starts_with(b"/dev/pts/") {
+        0x1cd1
+    } else if path == b"/dev/mqueue" || path.starts_with(b"/dev/mqueue/") {
+        0x19800202
+    } else if path == b"/dev/shm" || path.starts_with(b"/dev/shm/") {
+        0x01021994
+    } else {
+        0x1373
     }
 }
 
@@ -4357,6 +4394,8 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
             FdKind::Ipc(object) => {
                 if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
                     user_statfs(file.mount, file.node)
+                } else if let Some(file) = object.as_any().downcast_ref::<PathFile>() {
+                    mounted_virtual_statfs(&file.path, virtual_magic(file.path.as_bytes()))
                 } else {
                     let kind = object.statfs_magic();
                     let path = if kind == 0x19800202 { "/dev/mqueue" } else { "/dev/shm" };
@@ -4512,6 +4551,9 @@ pub fn sys_ftruncate(fd: i32, length: i64) -> SyscallResult {
         Ok(entry) => entry,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    if entry.status_flags() & O_PATH != 0 {
+        return SyscallResult::Err(super::errno::EBADF as u64);
+    }
     if let FdKind::Ipc(object) = &entry.kind {
         if !entry.writable() {
             return SyscallResult::Err(super::errno::EINVAL as u64);

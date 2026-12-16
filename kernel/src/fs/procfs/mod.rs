@@ -1338,32 +1338,16 @@ fn report_errno(error: crate::fs::errno::Errno) -> i32 {
     if error.0 == crate::syscall::errno::ENOMEM { OUT_OF_MEMORY } else { -5 }
 }
 
-/// Read from a procfs file by path
-///
-/// # Arguments
-/// * `path` - Full path like "/proc/uptime" or relative like "uptime"
-///
-/// # Returns
-/// The content an open descriptor reads, or an error code
-pub fn read_file(path: &str) -> Result<Content, i32> {
-    // Try full path first
-    if let Some(entry) = lookup_by_path(path) {
-        return open_entry(entry.entry_type);
-    }
-
-    // Try relative path
-    let relative = path.trim_start_matches("/proc/").trim_start_matches('/');
-    if let Some(entry) = lookup(relative) {
-        return open_entry(entry.entry_type);
-    }
-
-    Err(-2) // ENOENT
+/// Resolve the same name for metadata and content. The root listing also
+/// exposes short names for some reports registered under /proc/breenix.
+pub fn file_entry(path: &str) -> Option<ProcEntry> {
+    lookup_by_path(path).or_else(|| lookup(path.strip_prefix("/proc/")?))
 }
 
 /// An entry's content as an open descriptor reads it. The frames and kmem
 /// reports render into the reports' room (`report.rs`); the others are their
 /// bytes.
-fn open_entry(entry_type: ProcEntryType) -> Result<Content, i32> {
+pub fn open_entry(entry_type: ProcEntryType) -> Result<Content, i32> {
     match entry_type {
         ProcEntryType::Frames => REPORTS.open(report::Report::Frames, require(Operation::ReportSlot).is_ok(), generate_frames),
         ProcEntryType::Kmem => REPORTS.open(report::Report::Kmem, require(Operation::ReportSlot).is_ok(), generate_kmem),
