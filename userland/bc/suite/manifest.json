@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "program": "bc",
+  "binary": "bc",
+  "cases": [
+    {
+      "id": "corpus",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "function",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "math",
+      "argv": [
+        "-l"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "extensions",
+      "argv": [
+        "commands"
+      ],
+      "source": "gnu",
+      "fixture": "read"
+    },
+    {
+      "id": "bases",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "BC_ENV_ARGS": "-q",
+        "BC_LINE_LENGTH": "10"
+      }
+    },
+    {
+      "id": "strict",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "warn",
+      "argv": [
+        "-w"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "warnings",
+      "argv": [
+        "-w"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "loop",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "condition",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "range",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "posix-loop",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "array",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "comments",
+      "argv": [
+        "-s"
+      ],
+      "source": "gnu"
+    }
+  ],
+  "provenance": "GNU via bcapture. Corpus uses Python Random(4173), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."
+}

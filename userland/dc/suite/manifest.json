@@ -1,0 +1,78 @@
+{
+  "format": 1,
+  "program": "dc",
+  "binary": "dc",
+  "cases": [
+    {
+      "id": "corpus",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "stack",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "registers",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "bases",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "read",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "files",
+      "argv": [
+        "-e",
+        "7",
+        "-f",
+        "calc"
+      ],
+      "source": "gnu",
+      "fixture": "script"
+    },
+    {
+      "id": "modular",
+      "argv": [
+        "-e",
+        "2 100 17|p 3k 2 100 17|p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ask",
+      "argv": [
+        "-e",
+        "?"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "macro",
+      "argv": [
+        "-e",
+        "[3 4 *p]sa lax 7 0:a 1Sa 2 0:a La n 0;a p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "underflow",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "divide",
+      "argv": [],
+      "source": "gnu"
+    }
+  ],
+  "provenance": "GNU via bcapture. Corpus uses Python Random(417), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."
+}

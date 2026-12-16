@@ -1,0 +1,12 @@
+reverse	Homebrew gseq	seq (GNU coreutils) 9.12
+format	Homebrew gseq	seq (GNU coreutils) 9.12
+hex	Homebrew gseq	seq (GNU coreutils) 9.12
+large	Homebrew gseq	seq (GNU coreutils) 9.12
+zero	Homebrew gseq	seq (GNU coreutils) 9.12
+empty	Homebrew gseq	seq (GNU coreutils) 9.12
+exp	Homebrew gseq	seq (GNU coreutils) 9.12
+bad-format	Homebrew gseq	seq (GNU coreutils) 9.12
+conflict	Homebrew gseq	seq (GNU coreutils) 9.12
+precision	Homebrew gseq	seq (GNU coreutils) 9.12
+hex-default	Homebrew gseq	seq (GNU coreutils) 9.12
+missing-field	Homebrew gseq	seq (GNU coreutils) 9.12
