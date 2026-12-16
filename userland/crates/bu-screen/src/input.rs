@@ -6,21 +6,77 @@ use libbreenix::{
     Errno, Fd,
 };
 use std::{
+    fs::File,
     io,
-    sync::atomic::{AtomicBool, AtomicI32, Ordering},
+    os::fd::AsRawFd,
+    sync::{
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering},
+        OnceLock,
+    },
     time::{Duration, Instant},
 };
 
 static RESIZED: AtomicBool = AtomicBool::new(false);
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicI32 = AtomicI32::new(0);
+// Single owner. Publish a complete TCGETS snapshot before entering raw
+// mode. No locks, allocation or borrowed Rust pointers in signal context.
+static OWNED: AtomicBool = AtomicBool::new(false);
+static FD: AtomicI32 = AtomicI32::new(-1);
+static FLAGS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static LINE: AtomicU8 = AtomicU8::new(0);
+static CC: [AtomicU8; cc::NCCS] = [const { AtomicU8::new(0) }; cc::NCCS];
+static EXIT: OnceLock<bool> = OnceLock::new();
+
+fn publish(fd: Fd, t: Termios) {
+    for (word, value) in FLAGS
+        .iter()
+        .zip([t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag])
+    {
+        word.store(value, Ordering::Relaxed);
+    }
+    LINE.store(t.c_line, Ordering::Relaxed);
+    for (slot, c) in CC.iter().zip(t.c_cc) {
+        slot.store(c, Ordering::Relaxed);
+    }
+    FD.store(fd.raw() as i32, Ordering::Release);
+}
+
+extern "C" fn restore() {
+    let fd = FD.load(Ordering::Acquire);
+    if fd < 0 {
+        return;
+    }
+    let [c_iflag, c_oflag, c_cflag, c_lflag] = FLAGS.each_ref().map(|a| a.load(Ordering::Relaxed));
+    let t = Termios {
+        c_iflag,
+        c_oflag,
+        c_cflag,
+        c_lflag,
+        c_line: LINE.load(Ordering::Relaxed),
+        c_cc: CC.each_ref().map(|a| a.load(Ordering::Relaxed)),
+        ..Termios::default()
+    };
+    let _ = tcsetattr(Fd::from_raw(fd as u64), TCSANOW, &t);
+}
+
 extern "C" fn notify(sig: i32) {
     if sig == SIGWINCH {
         RESIZED.store(true, Ordering::Relaxed)
-    } else if sig == SIGTSTP {
-        SUSPEND.store(true, Ordering::Relaxed)
     } else {
-        STOP.store(sig, Ordering::Relaxed)
+        restore();
+        match sig {
+            SIGTSTP | SIGTTIN | SIGTTOU => SUSPEND.store(true, Ordering::Relaxed),
+            SIGINT | SIGTERM | SIGHUP | SIGQUIT => STOP.store(sig, Ordering::Relaxed),
+            _ => {
+                // A synchronous fault cannot safely return to the event loop.
+                // The signal is blocked until sigreturn, then takes its default action.
+                let _ = sigaction(sig, Some(&Sigaction::default_action()), None);
+                if let Ok(pid) = libbreenix::process::getpid() {
+                    let _ = kill(pid.raw() as i32, sig);
+                }
+            }
+        }
     }
 }
 fn error(Error::Os(e): Error) -> io::Error {
@@ -38,56 +94,102 @@ pub enum Event {
 }
 
 pub struct Terminal {
-    saved: Option<Termios>,
+    input: Option<File>,
+    saved: Termios,
     actions: Vec<(i32, Sigaction)>,
     eof: bool,
 }
 impl Terminal {
     pub fn open() -> io::Result<Self> {
+        if std::env::var_os("TERM").is_some_and(|term| {
+            term.to_str()
+                .and_then(super::entry)
+                .is_none_or(|entry| entry.init.is_empty())
+        }) {
+            return Err(io::Error::other(
+                "dumb terminal: cursor addressing unavailable",
+            ));
+        }
+        let input = if isatty(Fd::STDIN) {
+            None
+        } else {
+            Some(File::options().read(true).write(true).open("/dev/tty")?)
+        };
+        if OWNED.swap(true, Ordering::AcqRel) {
+            return Err(io::Error::other("terminal already in use"));
+        }
         let mut tty = Self {
-            saved: None,
+            input,
+            saved: Termios::default(),
             actions: Vec::new(),
             eof: false,
         };
         RESIZED.store(false, Ordering::Relaxed);
         SUSPEND.store(false, Ordering::Relaxed);
         STOP.store(0, Ordering::Relaxed);
-        for sig in [SIGWINCH, SIGTSTP, SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+        let fd = tty.fd();
+        tcgetattr(fd, &mut tty.saved).map_err(error)?;
+        if !*EXIT.get_or_init(|| bu_sys::launch::on_exit(restore).is_ok()) {
+            return Err(io::Error::other("cannot register terminal cleanup"));
+        }
+        // signal(7), Breenix NSIG. Leave ignored notifications and
+        // continuation alone. No handler can catch SIGSTOP or SIGKILL.
+        let action = Sigaction {
+            mask: u64::MAX,
+            ..Sigaction::new(notify)
+        };
+        for sig in 1..=64 {
+            if matches!(sig, SIGKILL | SIGSTOP | SIGCONT | SIGCHLD | SIGURG) {
+                continue;
+            }
             let mut old = Sigaction::default();
-            sigaction(sig, Some(&Sigaction::new(notify)), Some(&mut old)).map_err(error)?;
+            sigaction(sig, Some(&action), Some(&mut old)).map_err(error)?;
             tty.actions.push((sig, old));
         }
-        // termios(3), noncanonical MIN > 0, TIME = 0. poll(2) owns the deadline.
-        let mut attrs = Termios::default();
-        if isatty(Fd::STDIN) {
-            tcgetattr(Fd::STDIN, &mut attrs).map_err(error)?;
-            tty.saved = Some(attrs);
-        }
+        publish(fd, tty.saved);
         tty.raw()?;
         Ok(tty)
     }
+    fn fd(&self) -> Fd {
+        self.input
+            .as_ref()
+            .map_or(Fd::STDIN, |f| Fd::from_raw(f.as_raw_fd() as u64))
+    }
     fn raw(&self) -> io::Result<()> {
-        if let Some(mut attrs) = self.saved {
-            attrs.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::ECHONL);
-            attrs.c_cc[cc::VMIN] = 1;
-            attrs.c_cc[cc::VTIME] = 0;
-            tcsetattr(Fd::STDIN, TCSANOW, &attrs).map_err(error)?;
-        }
-        Ok(())
+        let mut attrs = self.saved;
+        // cfmakeraw(3), including parity, break and character-size flags
+        // not covered by libbreenix's convenience wrapper. Bit assignments
+        // follow the TCGETS ABI (libc crate, Linux termios constants).
+        cfmakeraw(&mut attrs);
+        const IGNBRK_BRKINT_PARMRK: u32 = 1 | 2 | 8;
+        const CSIZE_PARENB: u32 = 0x30 | 0x100;
+        attrs.c_iflag &= !(IGNBRK_BRKINT_PARMRK | iflag::ISTRIP | iflag::INLCR | iflag::IGNCR);
+        attrs.c_cflag = (attrs.c_cflag & !CSIZE_PARENB) | 0x30;
+        // A stop between the last check and TCSETS must not re-arm raw
+        // mode behind the handler's back.
+        let mut mask = 0;
+        sigprocmask(SIG_BLOCK, Some(&u64::MAX), Some(&mut mask)).map_err(error)?;
+        let result = if self.stopping() || SUSPEND.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            tcsetattr(self.fd(), TCSANOW, &attrs).map_err(error)
+        };
+        sigprocmask(SIG_SETMASK, Some(&mask), None).map_err(error)?;
+        result
     }
     pub fn suspend_requested(&self) -> bool {
         SUSPEND.swap(false, Ordering::Relaxed)
     }
     pub(super) fn suspend(&self) -> io::Result<()> {
-        if let Some(attrs) = self.saved {
-            tcsetattr(Fd::STDIN, TCSANOW, &attrs).map_err(error)?;
-        }
+        tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)?;
         // SIGCONT resumes execution here, outside the signal handler.
         kill(std::process::id() as i32, SIGSTOP).map_err(error)?;
         self.raw()
     }
     pub fn window(&self) -> (usize, usize) {
-        let w = get_winsize(Fd::STDOUT).unwrap_or_default();
+        let w = get_winsize(Fd::STDOUT)
+            .or_else(|_| get_winsize(self.fd()))
+            .unwrap_or_default();
         (
             if w.ws_row == 0 { 24 } else { w.ws_row as usize },
             if w.ws_col == 0 { 80 } else { w.ws_col as usize },
@@ -136,7 +238,7 @@ impl Terminal {
             if RESIZED.swap(false, Ordering::Relaxed) {
                 return Ok(Event::Resize);
             }
-            let mut fds = [PollFd::new(Fd::STDIN, POLLIN)];
+            let mut fds = [PollFd::new(self.fd(), POLLIN)];
             let active = if self.eof {
                 &mut fds[..0]
             } else {
@@ -153,7 +255,7 @@ impl Terminal {
                 Ok(_) => {}
             }
             let mut byte = [0];
-            match read(Fd::STDIN, &mut byte) {
+            match read(self.fd(), &mut byte) {
                 Ok(0) => {
                     self.eof = true;
                     return Ok(Event::Eof);
@@ -167,11 +269,11 @@ impl Terminal {
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if let Some(attrs) = self.saved.take() {
-            let _ = tcsetattr(Fd::STDIN, TCSANOW, &attrs);
-        }
+        restore();
+        FD.store(-1, Ordering::Release);
         for (sig, old) in &self.actions {
             let _ = sigaction(*sig, Some(old), None);
         }
+        OWNED.store(false, Ordering::Release);
     }
 }

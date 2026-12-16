@@ -146,51 +146,11 @@ impl Terminal {
                 }
                 "am" => {}
                 _ => {
-                    let (index, count, default): (_, usize, &[u8]) = match code {
-                        "clear" => (5, 0, clear::sequence(self.keep)),
-                        "bel" => (1, 0, b"\x07"),
-                        "cuu1" => (19, 0, b"\x1b[A"),
-                        "dl1" => (22, 0, b"\x1b[M"),
-                        "smcup" => (28, 0, b"\x1b[?1049h\x1b[22;0;0t"),
-                        "dim" => (30, 0, b"\x1b[2m"),
-                        "smso" => (35, 0, b"\x1b[7m"),
-                        "rmcup" => (40, 0, b"\x1b[?1049l\x1b[23;0;0t"),
-                        "rmso" => (43, 0, b"\x1b[27m"),
-                        "il1" => (53, 0, b"\x1b[L"),
-                        "cud" => (107, 1, b"\x1b[%p1%dB"),
-                        "cub" => (111, 1, b"\x1b[%p1%dD"),
-                        "cuf" => (112, 1, b"\x1b[%p1%dC"),
-                        "cuu" => (114, 1, b"\x1b[%p1%dA"),
-                        "rc" => (126, 0, b"\x1b8"),
-                        "sc" => (128, 0, b"\x1b7"),
-                        "el1" => (269, 0, b"\x1b[1K"),
-                        "op" => (297, 0, b"\x1b[39;49m"),
-                        "sitm" => (311, 0, b"\x1b[3m"),
-                        "bold" => (27, 0, b"\x1b[1m"),
-                        "sgr0" => (39, 0, b"\x1b(B\x1b[m"),
-                        "smul" => (36, 0, b"\x1b[4m"),
-                        "rmul" => (44, 0, b"\x1b[24m"),
-                        "rev" => (34, 0, b"\x1b[7m"),
-                        "el" => (6, 0, b"\x1b[K"),
-                        "ed" => (7, 0, b"\x1b[J"),
-                        "home" => (12, 0, b"\x1b[H"),
-                        "civis" => (13, 0, b"\x1b[?25l"),
-                        "cnorm" => (16, 0, b"\x1b[?12l\x1b[?25h"),
-                        "cup" => (10, 2, b"\x1b[%i%p1%d;%p2%dH"),
-                        "setaf" => (
-                            359,
-                            1,
-                            b"\x1b[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m",
-                        ),
-                        "setab" => (
-                            360,
-                            1,
-                            b"\x1b[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m",
-                        ),
-                        _ => {
-                            eprintln!("tput: unknown terminfo capability '{code}'");
-                            return Ok(4);
-                        }
+                    let Some((index, count, default)) =
+                        bu_screen::capability(code, clear::sequence(self.keep))
+                    else {
+                        eprintln!("tput: unknown terminfo capability '{code}'");
+                        return Ok(4);
                     };
                     let mut args = [0; 2];
                     for arg in &mut args[..count] {
@@ -218,18 +178,10 @@ impl Terminal {
                         };
                         bytes
                     } else {
-                        if self.dumb
-                            || (matches!(code, "setaf" | "setab" | "op")
-                                && self.number(13).is_none())
-                        {
+                        let Some(bytes) = bu_screen::template(&self.term, code, default) else {
                             return Ok(1);
-                        }
-                        match (self.term.as_str(), code) {
-                            ("vt100", "clear") => b"\x1b[H\x1b[J".as_slice(),
-                            ("vt100" | "ansi", "civis" | "cnorm") => return Ok(1),
-                            ("screen" | "screen-256color", "sgr0") => b"\x1b[m\x0f",
-                            _ => default,
-                        }
+                        };
+                        bytes
                     };
                     if count == 0 {
                         emit(out, template)?;

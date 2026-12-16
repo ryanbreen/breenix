@@ -103,3 +103,33 @@ words inside the container. Use Debian for regular files whose names the
 host filesystem rejects. The temporary names are replaced inside the
 writable fixture copy. `--linux` also transports non-UTF-8 environment
 values as octal bytes, preserving trailing newlines.
+
+## Scripted PTY captures
+
+Use the steps format in userland/btest/README.md. Build the static
+driver for the Linux image architecture and point BCAPTURE_PTY to it.
+For an ARM64 image, from the checkout root, use
+
+```sh
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld nice -n 15 cargo build -j 8 \
+  --manifest-path userland/Cargo.toml --locked -p btest --example bcapture-pty \
+  --target aarch64-unknown-linux-musl
+export BCAPTURE_PTY="$PWD/userland/target/aarch64-unknown-linux-musl/debug/examples/bcapture-pty"
+bcapture --linux userland/stty/suite
+```
+
+The driver mounts read-only in the container and uses the same step
+parser, PTY loop and libvt as btest. The image records additional package
+versions in /usr/share/bcapture-versions. The image used for the stty
+captures contains the following binary packages.
+
+| Package | Debian version |
+| --- | --- |
+| ed | 1.21.1-1 |
+| fbset | 2.1-34 |
+| groff-base | 1.23.0-9 |
+| kbd | 2.7.1-2 |
+| less | 668-1 |
+| man-db | 2.13.1-1 |
+| vim | 2:9.1.1230-2+deb13u2 |
+| xterm | 398-1 |

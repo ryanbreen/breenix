@@ -69,7 +69,7 @@ const WIN_HEIGHT: u32 = 550;
 
 struct TermEmu { vt: libvt::TermEmu, selection: selection::Selection, dirty: bool, paint: paint::Paint }
 impl TermEmu {
-    fn new(cols: usize, rows: usize) -> Self { Self { vt: libvt::TermEmu::new(cols, rows), selection: selection::Selection::default(), dirty: true, paint: paint::Paint::default() } }
+    fn new(cols: usize, rows: usize) -> Self { Self { vt: libvt::TermEmu::new_wide(cols, rows), selection: selection::Selection::default(), dirty: true, paint: paint::Paint::default() } }
     fn invalidate(&mut self) { self.paint.invalidate(); self.dirty = true; }
     fn resize(&mut self, cols: usize, rows: usize) { self.vt.resize(cols, rows); self.selection.clear(); self.invalidate(); }
     fn feed(&mut self, bytes: &[u8], master_fd: Fd) {
@@ -342,6 +342,7 @@ fn make_static_label(s: &str) -> &'static [u8] {
 // ─── Main ───────────────────────────────────────────────────────────────────
 
 fn main() {
+    std::env::set_var("TERM", "bterm");
     print!("[bterm] starting\n");
     // Create window (loads system font automatically from /etc/fonts.conf)
     let scale = libbreenix::gpu::current_mode().expect("Terminal display mode").scale.max(1);

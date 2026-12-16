@@ -218,3 +218,43 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   distinct `{frequency}`, `{tick}` and `{offset}` arguments, checks the
   kernel settings and shared clock page, then restores the original rate
   and elapsed wall time before the final readback.
+
+## Scripted terminals
+
+A case with `steps` runs in a new session with a controlling PTY.
+Use this instead of BTEST_TERMINAL. Set TERM in the case environment.
+The initial window is 24 rows by 80 columns with the same cooked settings
+on both systems. The slave supplies standard input and output. An
+`inputs/<id>.in` file supplies a separate stdin pipe, even when empty.
+Standard error still has its own golden. For example, a case can use
+
+```json
+{
+  "id": "prompt",
+  "source": "gnu",
+  "argv": [],
+  "env": {"TERM": "xterm"},
+  "steps": [
+    {"wait": "Ready", "row": 1, "col": 1},
+    {"screen": true, "colors": true},
+    {"send": {"hex": "1b5b42"}},
+    {"resize": true, "rows": 30, "cols": 100},
+    {"wait": "Next", "row": 2, "col": 1},
+    {"send": "q"},
+    {"exit": true}
+  ]
+}
+```
+
+Coordinates start at one. Wait for stable text before sending input.
+Use `{"signal":15}` or `{"signal":1}` for termination or hangup.
+Finish with exit. A missed wait reports the current display. The case
+deadline covers the entire script. libvt answers terminal queries on the
+master and processes output, including alternate-screen changes.
+
+The output golden records window size and all TCGETS fields before
+launch, at each matched wait, and after exit. Screen steps record text,
+cursor position and visibility, with optional color and attribute runs.
+An undecodable byte has a separate hex record at its cell. Exit also
+records the final screen. Capture an alternate screen before quitting.
+See tools/bcapture for generating these records with the Linux driver.

@@ -400,6 +400,8 @@ const COMBINING: &[(u32, u32)] = &[
 #[derive(Clone, Copy)]
 pub struct Cell {
     pub ch: char,
+    /// An undecodable byte, distinct from a valid scalar of the same value.
+    pub raw_byte: Option<u8>,
     pub fg: Color,
     pub bg: Color,
     pub bold: bool,
@@ -409,7 +411,7 @@ pub struct Cell {
 
 impl Cell {
     const fn blank() -> Self {
-        Self { ch: ' ', fg: FG_COLOR, bg: BG_COLOR, bold: false, underline: false, inverse: false }
+        Self { ch: ' ', raw_byte: None, fg: FG_COLOR, bg: BG_COLOR, bold: false, underline: false, inverse: false }
     }
 }
 
@@ -463,6 +465,7 @@ pub struct TermEmu {
     cursor_x: usize,
     cursor_y: usize,
     fg: Color,
+    wide_cells: bool,
     bg: Color,
     bold: bool,
     underline: bool,
@@ -497,12 +500,19 @@ pub struct TermEmu {
 }
 
 impl TermEmu {
+    /// Use Unicode display widths on graphical terminals. Fixed-cell
+    /// consoles keep one cell per graphic with the ordinary constructor.
+    pub fn new_wide(cols: usize, rows: usize) -> Self {
+        Self { wide_cells: true, ..Self::new(cols, rows) }
+    }
+
     pub fn new(cols: usize, rows: usize) -> Self {
         let cols = cols.max(1);
         let rows = rows.max(1);
         Self {
             cols, rows,
             cells: vec![Cell::blank(); cols * rows],
+            wide_cells: false,
             cursor_x: 0, cursor_y: 0,
             fg: FG_COLOR, bg: BG_COLOR, bold: false, underline: false, inverse: false,
             bracketed_paste: false, application_cursor_keys: false, autowrap: true, pending_wrap: false, saved_cursor: SavedCursor::default(),
@@ -627,7 +637,7 @@ impl TermEmu {
     }
 
     fn erase_cell(&self) -> Cell {
-        Cell { ch: ' ', fg: self.fg, bg: self.bg, bold: self.bold, underline: self.underline, inverse: self.inverse }
+        Cell { ch: ' ', raw_byte: None, fg: self.fg, bg: self.bg, bold: self.bold, underline: self.underline, inverse: self.inverse }
     }
 
     fn scroll_region(&mut self, top: usize, bottom: usize, count: usize, down: bool) {
@@ -681,18 +691,42 @@ impl TermEmu {
     }
 
     fn put_char(&mut self, ch: char) {
+        self.put_graphic(ch, None);
+    }
+
+    /// End of stream or interruption of a partial UTF-8 character.
+    pub fn finish_utf8(&mut self) {
+        let len = core::mem::take(&mut self.utf8_len);
+        if len == 0 { return; }
+        if self.wide_cells {
+            for i in 0..len {
+                let b = self.utf8[i];
+                self.put_graphic(char::from(b), Some(b));
+            }
+        } else {
+            self.put_char('\u{fffd}');
+        }
+    }
+
+    fn put_graphic(&mut self, ch: char, raw_byte: Option<u8>) {
         if COMBINING.binary_search_by(|&(start, end)| {
             if (ch as u32) < start { core::cmp::Ordering::Greater }
             else if (ch as u32) > end { core::cmp::Ordering::Less }
             else { core::cmp::Ordering::Equal }
         }).is_ok() { return; }
-        if self.pending_wrap {
+        // A double-width graphic must start on a row with two free cells.
+        let wide = self.wide_cells && self.cols > 1 && bu_locale::wcwidth(ch) == 2;
+        if self.pending_wrap || (wide && self.cursor_x == self.cols - 1 && self.autowrap) {
             self.cursor_x = 0;
             self.index(false);
         }
         let fg = self.fg; let bg = self.bg; let bold = self.bold;
         let idx = self.cursor_y * self.cols + self.cursor_x;
-        self.cells[idx] = Cell { ch, fg, bg, bold, underline: self.underline, inverse: self.inverse };
+        self.cells[idx] = Cell { ch, raw_byte, fg, bg, bold, underline: self.underline, inverse: self.inverse };
+        if wide && self.cursor_x + 1 < self.cols {
+            self.cells[idx + 1] = Cell { ch: ' ', ..self.cells[idx] };
+            self.cursor_x += 1;
+        }
         if self.cursor_x == self.cols - 1 { self.pending_wrap = self.autowrap; }
         else { self.cursor_x += 1; }
     }
@@ -707,15 +741,17 @@ impl TermEmu {
                 self.utf8[self.utf8_len] = byte;
                 self.utf8_len += 1;
                 if self.utf8_len == self.utf8_expected {
-                    let ch = core::str::from_utf8(&self.utf8[..self.utf8_len])
-                        .ok().and_then(|s| s.chars().next()).unwrap_or('\u{fffd}');
-                    self.utf8_len = 0;
-                    self.put_char(ch);
+                    if let Some(ch) = core::str::from_utf8(&self.utf8[..self.utf8_len])
+                        .ok().and_then(|s| s.chars().next()) {
+                        self.utf8_len = 0;
+                        self.put_char(ch);
+                    } else {
+                        self.finish_utf8();
+                    }
                 }
                 return;
             }
-            self.utf8_len = 0;
-            self.put_char('\u{fffd}');
+            self.finish_utf8();
         }
         match self.ansi_state {
             AnsiState::Normal => match byte {
@@ -733,6 +769,7 @@ impl TermEmu {
                     self.utf8[0] = byte; self.utf8_len = 1;
                     self.utf8_expected = if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 };
                 }
+                0x80..=0xff if self.wide_cells => self.put_graphic(char::from(byte), Some(byte)),
                 0x80..=0xff => self.put_char('\u{fffd}'),
                 _ => {}
             },
@@ -901,6 +938,8 @@ impl TermEmu {
                 _ => {}
             },
             b'c' if p0 == 0 => self.replies.extend(b"\x1b[?1;2c"),
+            // XTerm Control Sequences, XTWINOPS, report text area in characters.
+            b't' if p0 == 18 => self.replies.extend(format!("\x1b[8;{};{}t", self.rows, self.cols).bytes()),
             b'm' => {
                 let mut i = 0;
                 while i < nparams {
