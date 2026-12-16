@@ -1,17 +1,13 @@
 mod mode;
-// Stage 2 removes this boundary when the command's formatter accepts bytes.
-fn legacy_text(value: std::ffi::OsString) -> String {
-    value
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
-}
-
 use bu_diag::{file_error, Diagnostics};
 use bu_opt::{Arg, Spec};
-use bu_quote::Style;
-use bu_sys::accounts::parse::{id, Group, Passwd};
+use bu_sys::accounts::parse::id;
 use bu_walk::{Event, Follow};
 pub use mode::mode;
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::ffi::OsStrExt,
+};
 use std::{
     fs,
     io::{self, Write},
@@ -32,34 +28,48 @@ const OPTIONS: &[Spec] = &[
     Spec::new("no-preserve-root", None, Arg::Flag),
     Spec::new("no-dereference", Some('h'), Arg::Flag),
     Spec::new("dereference", None, Arg::Flag),
-    Spec::new("H", Some('H'), Arg::Flag),
-    Spec::new("L", Some('L'), Arg::Flag),
-    Spec::new("P", Some('P'), Arg::Flag),
+    Spec::short_only("H", 'H'),
+    Spec::short_only("L", 'L'),
+    Spec::short_only("P", 'P'),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
 ];
 
-pub fn user(s: &str) -> Option<(u32, Option<u32>)> {
-    let number = id(s.strip_prefix('+').unwrap_or(s).as_bytes());
+pub fn user(name: impl AsRef<OsStr>) -> Option<(u32, Option<u32>)> {
+    let name = name.as_ref().as_bytes();
+    let number = id(name.strip_prefix(b"+").unwrap_or(name));
     if let Ok(bytes) = fs::read("/etc/passwd") {
-        for p in bytes.split(|b| *b == b'\n').filter_map(Passwd::parse) {
-            if p.fields[0] == s.as_bytes() || Some(p.uid) == number {
-                return Some((p.uid, Some(p.gid)));
+        for line in bytes.split(|&b| b == b'\n') {
+            let mut f = line.split(|&b| b == b':');
+            let Some(login) = f.next() else { continue };
+            let Some(uid) = f.nth(1).and_then(id) else {
+                continue;
+            };
+            let Some(gid) = f.next().and_then(id) else {
+                continue;
+            };
+            if !login.is_empty() && (login == name || Some(uid) == number) && f.count() == 3 {
+                return Some((uid, Some(gid)));
             }
         }
     }
     Some((number?, None))
 }
-pub fn group(s: &str) -> Option<u32> {
-    if let Some(n) = id(s.strip_prefix('+').unwrap_or(s).as_bytes()) {
-        return Some(n);
-    }
-    fs::read("/etc/group")
-        .ok()?
-        .split(|b| *b == b'\n')
-        .filter_map(Group::parse)
-        .find(|p| p.fields[0] == s.as_bytes())
-        .map(|p| p.gid)
+pub fn group(name: impl AsRef<OsStr>) -> Option<u32> {
+    let name = name.as_ref().as_bytes();
+    id(name.strip_prefix(b"+").unwrap_or(name)).or_else(|| {
+        fs::read("/etc/group")
+            .ok()?
+            .split(|&b| b == b'\n')
+            .find_map(|line| {
+                let mut f = line.split(|&b| b == b':');
+                if name.is_empty() || f.next()? != name {
+                    return None;
+                }
+                let gid = id(f.nth(1)?)?;
+                (f.count() == 1).then_some(gid)
+            })
+    })
 }
 
 #[derive(Default, Clone, Copy)]
@@ -68,57 +78,70 @@ struct Owner {
     gid: Option<u32>,
 }
 impl Owner {
-    fn parse(s: &str, group_only: bool) -> Result<Self, String> {
+    fn parse(spec: &OsStr, group_only: bool) -> Result<Self, String> {
+        let s = spec.as_bytes();
         let (u, g) = if group_only {
-            ("", Some(s))
+            (&b""[..], Some(s))
         } else {
-            s.split_once(':').map_or((s, None), |(a, b)| (a, Some(b)))
+            let mut fields = s.splitn(2, |&b| b == b':');
+            let u = fields.next().unwrap();
+            if let Some(g) = fields.next() {
+                (u, Some(g))
+            } else if let Some(i) = s
+                .iter()
+                .position(|&b| b == b'.')
+                .filter(|_| user(spec).is_none())
+            {
+                Diagnostics("chown").error(
+                    format!("warning: {} should be ':'", bu_quote::diagnostic(spec)),
+                    0,
+                );
+                (&s[..i], Some(&s[i + 1..]))
+            } else {
+                (s, None)
+            }
         };
-        let invalid = |what: &str| format!("invalid {what}: {}", Style::ShellAlways.quote(s));
+        let invalid = |what: &str| format!("invalid {what}: {}", bu_quote::diagnostic(spec));
         let mut out = Self::default();
         if !u.is_empty() {
-            let (uid, primary) =
-                user(u).ok_or_else(|| invalid(if g == Some("") { "spec" } else { "user" }))?;
+            let trailing = g == Some(&b""[..]);
+            let (uid, primary) = user(OsStr::from_bytes(u))
+                .ok_or_else(|| invalid(if trailing { "spec" } else { "user" }))?;
             out.uid = Some(uid);
-            if g == Some("") {
-                out.gid = Some(primary.ok_or_else(|| invalid("spec"))?)
+            if trailing {
+                if id(u.strip_prefix(b"+").unwrap_or(u)).is_some() {
+                    return Err(invalid("spec"));
+                }
+                out.gid = Some(primary.ok_or_else(|| invalid("spec"))?);
             }
         }
-        if let Some(g) = g.filter(|g| !g.is_empty() || group_only) {
-            out.gid = Some(group(g).ok_or_else(|| invalid("group"))?)
-        }
-        if s.is_empty() {
-            return Err(invalid("spec"));
+        if let Some(g) = g.filter(|g| !g.is_empty()) {
+            out.gid = Some(group(OsStr::from_bytes(g)).ok_or_else(|| invalid("group"))?)
         }
         Ok(out)
     }
     fn matches(self, m: &fs::Metadata) -> bool {
         self.uid.is_none_or(|n| n == m.uid()) && self.gid.is_none_or(|n| n == m.gid())
     }
-    fn describe(self, m: &fs::Metadata, group_only: bool) -> String {
-        let uid = self.uid.unwrap_or(m.uid());
-        let gid = self.gid.unwrap_or(m.gid());
-        let g = bu_sys::group_name(gid)
-            .map(crate::legacy_text)
-            .unwrap_or_else(|| gid.to_string());
-        if group_only {
-            return g;
+    fn describe(self, group_only: bool) -> OsString {
+        let mut label = OsString::new();
+        if let Some(uid) = self.uid {
+            label.push(bu_sys::owner_name(uid).unwrap_or_else(|| uid.to_string().into()))
         }
-        let u = bu_sys::owner_name(uid)
-            .map(crate::legacy_text)
-            .unwrap_or_else(|| uid.to_string());
-        if self.gid.is_some() {
-            format!("{u}:{g}")
-        } else {
-            u
+        if let Some(gid) = self.gid {
+            if !group_only {
+                label.push(":")
+            }
+            label.push(bu_sys::group_name(gid).unwrap_or_else(|| gid.to_string().into()))
         }
+        label
     }
 }
 
 enum Change<'a> {
     Mode(&'a str, u32),
     Reference(u32),
-    Owner(Owner, Owner, bool),
+    Owner(Owner, Owner, bool, Option<&'a OsStr>),
 }
 impl Change<'_> {
     fn apply(
@@ -129,41 +152,67 @@ impl Change<'_> {
         changes: bool,
         out: &mut impl Write,
     ) -> Result<(), String> {
-        let q = Style::ShellAlways.quote(&path.to_string_lossy());
+        let q = bu_quote::diagnostic(path);
         let m = if deref {
             fs::metadata(path)
         } else {
             fs::symlink_metadata(path)
         }
         .map_err(|e| format!("cannot access {q}: {}", file_error(&e)))?;
-        if let Self::Owner(to, from, group_only) = self {
+        if let Self::Owner(to, from, group_only, spec) = self {
+            let what = if *group_only { "group" } else { "ownership" };
+            let old = Owner {
+                uid: (!group_only).then(|| m.uid()),
+                gid: to.gid.map(|_| m.gid()),
+            };
             if !from.matches(&m) {
+                if verbose {
+                    let mut line = OsString::from(format!("{what} of {q} retained as "));
+                    line.push(old.describe(*group_only));
+                    line.push("\n");
+                    out.write_all(line.as_bytes()).map_err(|e| file_error(&e))?;
+                }
                 return Ok(());
             }
-            let what = if *group_only { "group" } else { "ownership" };
-            let result = if deref {
+            let result = if to.uid.is_none() && to.gid.is_none() {
+                Ok(())
+            } else if deref {
                 unix::chown(path, to.uid, to.gid)
             } else {
                 unix::lchown(path, to.uid, to.gid)
             };
-            result.map_err(|e| format!("changing {what} of {q}: {}", file_error(&e)))?;
             let same = to.matches(&m);
-            if verbose || changes && !same {
-                let old = Owner {
-                    uid: None,
-                    gid: to.gid.map(|_| m.gid()),
-                }
-                .describe(&m, *group_only);
-                let new = to.describe(&m, *group_only);
-                if same {
-                    writeln!(out, "{what} of {q} retained as {old}")
+            if verbose || changes && !same && result.is_ok() {
+                let old = old.describe(*group_only);
+                let new = spec.map_or_else(|| to.describe(*group_only), OsStr::to_owned);
+                let mut line = if same {
+                    OsString::from(format!("{what} of {q} retained as "))
                 } else {
-                    writeln!(out, "changed {what} of {q} from {old} to {new}")
+                    let verb = if result.is_err() {
+                        "failed to change"
+                    } else {
+                        "changed"
+                    };
+                    OsString::from(format!("{verb} {what} of {q} from "))
+                };
+                line.push(old);
+                if !same {
+                    line.push(" to ");
+                    line.push(new)
                 }
-                .map_err(|e| file_error(&e))?;
+                line.push("\n");
+                out.write_all(line.as_bytes()).map_err(|e| file_error(&e))?;
             }
+            result.map_err(|e| format!("changing {what} of {q}: {}", file_error(&e)))?;
         } else {
             if m.is_symlink() {
+                if verbose {
+                    writeln!(
+                        out,
+                        "neither symbolic link {q} nor referent has been changed"
+                    )
+                    .map_err(|e| file_error(&e))?
+                }
                 return Ok(());
             }
             let old = m.mode() & 0o7777;
@@ -172,16 +221,30 @@ impl Change<'_> {
                 Self::Reference(bits) => *bits,
                 _ => unreachable!(),
             };
-            fs::set_permissions(path, fs::Permissions::from_mode(new))
-                .map_err(|e| format!("changing permissions of {q}: {}", file_error(&e)))?;
+            let changed = fs::set_permissions(path, fs::Permissions::from_mode(new));
             if verbose || changes && old != new {
                 let show = |n| format!("{n:04o} ({})", &bu_sys::mode_string(n)[1..]);
-                let msg = if old == new {
+                let msg = if changed.is_err() {
+                    format!("failed to change from {} to {}", show(old), show(new))
+                } else if old == new {
                     format!("retained as {}", show(old))
                 } else {
                     format!("changed from {} to {}", show(old), show(new))
                 };
                 writeln!(out, "mode of {q} {msg}").map_err(|e| file_error(&e))?;
+            }
+            changed.map_err(|e| format!("changing permissions of {q}: {}", file_error(&e)))?;
+            if let Self::Mode(text, mask) = self {
+                if text.starts_with('-') && *mask != 0 {
+                    let expected = mode(text, old, m.is_dir(), 0).unwrap();
+                    if new & !expected != 0 {
+                        return Err(format!(
+                            "{q}: new permissions are {}, not {}",
+                            &bu_sys::mode_string(new)[1..],
+                            &bu_sys::mode_string(expected)[1..]
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -195,26 +258,34 @@ pub fn run(name: &str) -> ExitCode {
     }
     let chmod = name == "chmod";
     let grp = name == "chgrp";
-    let mut minus_mode = None;
+    let mut minus_modes = Vec::new();
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     // Minus can start a symbolic or numeric mode, even after a flag.
     if chmod {
-        for word in &mut args {
+        let mut scanning = true;
+        let mut reference = false;
+        args.retain(|word| {
+            if !scanning || std::mem::take(&mut reference) {
+                return true;
+            }
             if word == "--" {
-                break;
+                scanning = false
             }
-            if let Some(s) = word.to_str() {
-                if s.starts_with('-') && mode(s, 0, false, 0).is_some() {
-                    minus_mode = Some(s.to_owned());
-                    *word = "".into();
-                    break;
-                }
+            reference = word == "--reference";
+            if let Some(s) = word
+                .to_str()
+                .filter(|s| s.starts_with('-') && mode(s, 0, false, 0).is_some())
+            {
+                minus_modes.push(s.to_owned());
+                return false;
             }
-        }
+            true
+        });
     }
-    let parsed = match bu_opt::getopt_long(if !chmod { OPTIONS } else { &OPTIONS[1..] }, &args) {
+    let minus_mode = minus_modes.join(",");
+    let parsed = match bu_opt::getopt_native(if !chmod { OPTIONS } else { &OPTIONS[1..] }, &args) {
         Ok(p) => p,
-        Err(e) => return d.usage(e, 1),
+        Err(e) => return d.usage_os(&e, 1),
     };
     let (mut recursive, mut verbose, mut changes, mut quiet) = (false, false, false, false);
     let mut walk = bu_walk::Options {
@@ -258,7 +329,7 @@ pub fn run(name: &str) -> ExitCode {
             "silent" | "quiet" => quiet = true,
             "reference" => reference = o.value,
             "from" => {
-                from = match Owner::parse(&o.value.unwrap().to_string_lossy(), grp) {
+                from = match Owner::parse(o.value.unwrap(), grp) {
                     Ok(v) => v,
                     Err(e) => return d.error(e, 1),
                 }
@@ -281,8 +352,8 @@ pub fn run(name: &str) -> ExitCode {
             Err(e) => {
                 return d.error(
                     format!(
-                        "failed to get attributes of '{}': {}",
-                        path.to_string_lossy(),
+                        "failed to get attributes of {}: {}",
+                        bu_quote::diagnostic(path),
                         file_error(&e)
                     ),
                     1,
@@ -299,27 +370,31 @@ pub fn run(name: &str) -> ExitCode {
                 },
                 from,
                 grp,
+                None,
             )
         }
     } else {
-        let Some((spec, rest)) = files.split_first() else {
-            return d.usage("missing operand", 1);
-        };
-        files = rest;
-        let s = if spec.is_empty() {
-            minus_mode.as_deref().unwrap_or("")
+        let spec = if minus_mode.is_empty() {
+            let Some((spec, rest)) = files.split_first() else {
+                return d.usage("missing operand", 1);
+            };
+            files = rest;
+            *spec
         } else {
-            spec.to_str().unwrap_or("")
+            OsStr::new(&minus_mode)
         };
         if chmod {
+            let Some(s) = spec.to_str() else {
+                return d.usage(format!("invalid mode: {}", bu_quote::diagnostic(spec)), 1);
+            };
             let mask = bu_sys::replace_umask(0);
             if mode(s, 0, false, mask).is_none() {
                 return d.usage(format!("invalid mode: '{s}'"), 1);
             }
             Change::Mode(s, mask)
         } else {
-            match Owner::parse(s, grp) {
-                Ok(v) => Change::Owner(v, from, grp),
+            match Owner::parse(spec, grp) {
+                Ok(v) => Change::Owner(v, from, grp, Some(spec)),
                 Err(e) => return d.error(e, 1),
             }
         }
@@ -335,7 +410,7 @@ pub fn run(name: &str) -> ExitCode {
                 let follow = deref.unwrap_or(
                     !recursive
                         || walk.follow == Follow::Logical
-                        || walk.follow == Follow::Arguments && root == path,
+                        || walk.follow == Follow::Arguments && (!chmod || root == path),
                 );
                 let r = match event {
                     // chmod may grant the access needed to read the children.
@@ -346,11 +421,11 @@ pub fn run(name: &str) -> ExitCode {
                         Err("it is dangerous to operate recursively on '/'".into())
                     }
                     Ok(Event::Cycle | Event::Boundary) => {
-                        Err(format!("cannot traverse '{}'", path.display()))
+                        Err(format!("cannot traverse {}", bu_quote::diagnostic(path)))
                     }
                     Err(e) => Err(format!(
-                        "cannot access '{}': {}",
-                        path.display(),
+                        "cannot access {}: {}",
+                        bu_quote::diagnostic(path),
                         file_error(&e)
                     )),
                     _ => change.apply(path, follow, verbose, changes, out),

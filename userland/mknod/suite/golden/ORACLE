@@ -6,3 +6,13 @@ extra	Homebrew gmknod	mknod (GNU coreutils) 9.12
 kind	Homebrew gmknod	mknod (GNU coreutils) 9.12
 mode	Homebrew gmknod	mknod (GNU coreutils) 9.12
 missing-path	Homebrew gmknod	mknod (GNU coreutils) 9.12
+byte-ff	Homebrew gmknod	mknod (GNU coreutils) 9.12
+byte-latin	Homebrew gmknod	mknod (GNU coreutils) 9.12
+fifo-numbers	Homebrew gmknod	mknod (GNU coreutils) 9.12
+missing-minor	Homebrew gmknod	mknod (GNU coreutils) 9.12
+mode-first	Homebrew gmknod	mknod (GNU coreutils) 9.12
+argument-ff	Homebrew gmknod	mknod (GNU coreutils) 9.12
+input-ff	Homebrew gmknod	mknod (GNU coreutils) 9.12
+argument-latin	Homebrew gmknod	mknod (GNU coreutils) 9.12
+input-latin	Homebrew gmknod	mknod (GNU coreutils) 9.12
+pipe-node	Homebrew gmknod	mknod (GNU coreutils) 9.12

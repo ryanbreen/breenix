@@ -1,6 +1,5 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
-use bu_quote::Style;
 use std::process::ExitCode;
 
 const HELP: &str = "Usage: link FILE NAME
@@ -20,9 +19,9 @@ fn main() -> ExitCode {
         return diag.error(e, 1);
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(parsed) => parsed,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for option in &parsed.options {
         match option.name {
@@ -37,26 +36,17 @@ fn main() -> ExitCode {
     }
     if operands.len() == 1 {
         return diag.usage(
-            format!(
-                "missing operand after {}",
-                Style::Locale.quote(&operands[0].to_string_lossy())
-            ),
+            format!("missing operand after {}", bu_quote::locale(operands[0])),
             1,
         );
     }
     if let Some(arg) = operands.get(2) {
-        return diag.usage(
-            format!(
-                "extra operand {}",
-                Style::Locale.quote(&arg.to_string_lossy())
-            ),
-            1,
-        );
+        return diag.usage(format!("extra operand {}", bu_quote::locale(arg)), 1);
     }
     match std::fs::hard_link(operands[0], operands[1]) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            let quote = |i: usize| Style::ShellAlways.quote(&operands[i].to_string_lossy());
+            let quote = |i: usize| bu_quote::diagnostic(operands[i]);
             let reason = bu_diag::file_error(&e);
             diag.error(
                 format!("cannot create link {} to {}: {reason}", quote(1), quote(0)),

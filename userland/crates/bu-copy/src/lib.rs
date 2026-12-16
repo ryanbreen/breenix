@@ -62,6 +62,13 @@ pub enum Operation {
         group: Option<u32>,
     },
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Copy,
+    Rename,
+    CrossDevice,
+    Parent,
+}
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Compare contents and requested attributes before installing.
@@ -70,7 +77,7 @@ pub struct Options {
     pub remove_destination: bool,
     pub one_file_system: bool,
     pub copy_contents: bool,
-    pub report: Option<fn(&Path, &Path, Option<&Path>)>,
+    pub report: Option<Report>,
     pub parents: bool,
     pub operation: Operation,
     pub recursive: bool,
@@ -171,6 +178,7 @@ pub struct Engine {
     // destination still names the inode we created before linking to it.
     links: HashMap<Id, (PathBuf, Id)>,
 }
+type Report = fn(&Path, &Path, Option<&Path>, Action);
 type Prompt<'a> = dyn FnMut(&Path) -> io::Result<bool> + 'a;
 
 fn identical(src: &Path, dst: &Path, len: u64) -> io::Result<bool> {
@@ -209,6 +217,11 @@ impl Engine {
         }
         let mut dirs = Vec::new();
         for (from, to) in src.ancestors().skip(1).zip(dst.ancestors().skip(1)) {
+            // The preceding directory must exist for a later ".." to resolve.
+            // Never apply source metadata to the destination's parent.
+            if from.ends_with("..") {
+                continue;
+            }
             if from.file_name().is_none() {
                 break;
             }
@@ -226,7 +239,7 @@ impl Engine {
                 let mode = if to.is_dir() {
                     None
                 } else {
-                    let bits = meta.mode() & 0o777;
+                    let bits = meta.mode() & 0o1777;
                     fs::DirBuilder::new()
                         .mode(if self.options.preserve.mode {
                             0o700
@@ -234,14 +247,10 @@ impl Engine {
                             bits | 0o700
                         })
                         .create(to)?;
-                    if self.options.report.is_some() {
-                        let mut out = io::stdout().lock();
-                        out.write_all(from.as_os_str().as_encoded_bytes())?;
-                        out.write_all(b" -> ")?;
-                        out.write_all(to.as_os_str().as_encoded_bytes())?;
-                        out.write_all(b"\n")?;
+                    if let Some(report) = self.options.report {
+                        report(from, to, None, Action::Parent)
                     }
-                    Some(fs::metadata(to)?.mode() & bits)
+                    Some((fs::metadata(to)?.mode() | 0o1000) & bits)
                 };
                 restore.push((to, meta, mode));
             }
@@ -307,14 +316,20 @@ impl Engine {
         let opts = &self.options;
         let moving = opts.operation == Operation::Move;
         let old = lookup(dst)?;
-        if opts.operation == Operation::SymbolicLink
-            && src.is_relative()
-            && id(&fs::metadata(tree::parent(dst))?) != id(&fs::metadata(".")?)
-        {
-            return Err(invalid(&format!(
-                "{}: can make relative symbolic links only in current directory",
-                bu_quote::diagnostic(dst)
-            )));
+        let validate_link = || -> io::Result<()> {
+            if opts.operation == Operation::SymbolicLink
+                && src.is_relative()
+                && id(&fs::metadata(tree::parent(dst))?) != id(&fs::metadata(".")?)
+            {
+                return Err(invalid(&format!(
+                    "{}: can make relative symbolic links only in current directory",
+                    bu_quote::diagnostic(dst)
+                )));
+            }
+            Ok(())
+        };
+        if old.is_none() {
+            validate_link()?
         }
         let mut first = if opts.preserve.links {
             match self.links.get(&id(m)) {
@@ -384,7 +399,11 @@ impl Engine {
             if m.is_symlink()
                 && matches!(opts.backup, Backup::None)
                 && fs::metadata(src).is_ok_and(|referent| id(&referent) == id(target))
+                && !(moving && target.nlink() > 1)
             {
+                if opts.operation == Operation::HardLink {
+                    return Ok(Outcome::Skipped);
+                }
                 return Err(invalid("source and destination are the same file"));
             }
             let source = fs::symlink_metadata(src)?;
@@ -418,6 +437,7 @@ impl Engine {
             {
                 return Ok(Outcome::Skipped);
             }
+            validate_link()?;
             let protected = moving
                 && opts.overwrite == Overwrite::Replace
                 && !opts.force
@@ -499,7 +519,18 @@ impl Engine {
             self.links.insert(id(m), (dst.to_owned(), id(&out)));
         }
         if let Some(report) = self.options.report {
-            report(src, dst, backup.as_deref());
+            report(
+                src,
+                dst,
+                backup.as_deref(),
+                if remove_source {
+                    Action::CrossDevice
+                } else if moving {
+                    Action::Rename
+                } else {
+                    Action::Copy
+                },
+            );
         }
         Ok(Outcome::Done { backup })
     }
@@ -533,7 +564,10 @@ impl Engine {
             };
         }
         if operation == Operation::AttributesOnly && m.is_file() {
-            if !exists {
+            if exists && self.options.remove_destination {
+                fs::remove_file(dst)?
+            }
+            if !exists || self.options.remove_destination {
                 OpenOptions::new()
                     .create_new(true)
                     .write(true)

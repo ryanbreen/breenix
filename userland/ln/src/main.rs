@@ -1,5 +1,6 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
+use std::io::BufRead;
 use std::process::ExitCode;
 const HELP: &str = "Usage: ln [OPTION]... TARGET... [DESTINATION]
 Make hard links, or symbolic links with -s.
@@ -29,7 +30,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("directory", Some('d'), Arg::Flag),
     Spec::new("", Some('F'), Arg::Flag),
     Spec::new("backup", None, Arg::Optional),
-    Spec::new("short-backup", Some('b'), Arg::Flag),
+    Spec::short_only("short-backup", 'b'),
     Spec::new("suffix", Some('S'), Arg::Required),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
@@ -42,9 +43,9 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
 
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for opt in &parsed.options {
         match opt.name {
@@ -137,11 +138,12 @@ fn main() -> ExitCode {
     let backups = if backup {
         match Backup::from_env(method, suffix) {
             Ok(v) => v,
-            Err(e) => return diag.error(e, 1),
+            Err(e) => return diag.usage(e, 1),
         }
     } else {
         Backup::None
     };
+    let mut reports = bu_diag::Reports::default();
     let mut status = ExitCode::SUCCESS;
     for arg in files {
         let src = Path::new(arg);
@@ -186,15 +188,18 @@ fn main() -> ExitCode {
                 && src
                     .metadata()
                     .is_ok_and(|m| (m.dev(), m.ino()) == (old.dev(), old.ino()));
-            if last_name || same_entry(src, &dst) {
+            if (last_name || same_entry(src, &dst))
+                && (!symbolic || matches!(backups, Backup::None))
+            {
                 same = true;
                 return Ok(false);
             }
             if overwrite == "interactive" {
                 eprint!("ln: replace {}? ", q(&dst));
-                let mut line = String::new();
-                io::stdin().read_line(&mut line)?;
-                if !line.starts_with(['Y', 'y']) {
+                let mut line = Vec::new();
+                io::stdin().lock().read_until(b'\n', &mut line)?;
+                if !matches!(line.first(), Some(b'y' | b'Y')) {
+                    status = ExitCode::FAILURE;
                     return Ok(false);
                 }
             }
@@ -203,7 +208,12 @@ fn main() -> ExitCode {
             create(&temp)?;
             let change = (|| -> io::Result<()> {
                 if let Some(path) = backups.name(&dst)? {
-                    if same_entry(&path, src) {
+                    if same_entry(&path, src)
+                        || same_entry(&path, &dst)
+                        || path
+                            .symlink_metadata()
+                            .is_ok_and(|m| (m.dev(), m.ino()) == (old.dev(), old.ino()))
+                    {
                         return Err(io::Error::from_raw_os_error(17));
                     }
                     fs::rename(&dst, &path)?;
@@ -227,12 +237,29 @@ fn main() -> ExitCode {
         match result {
             Ok(true) if verbose => {
                 let arrow = if symbolic { "->" } else { "=>" };
-                if let Some(path) = saved {
-                    print!("{} ~ ", q(&path))
-                }
-                println!("{} {arrow} {}", q(&dst), q(&source))
+                let prefix = saved.map(|p| format!("{} ~ ", q(&p))).unwrap_or_default();
+                reports.line(format_args!("{prefix}{} {arrow} {}", q(&dst), q(&source)))
             }
             Err(e) => {
+                if !symbolic
+                    && e.kind() == io::ErrorKind::NotFound
+                    && source.symlink_metadata().is_err()
+                {
+                    status = diag.error(
+                        format!("failed to access {}: {}", q(src), bu_diag::file_error(&e)),
+                        1,
+                    );
+                    continue;
+                }
+                if !symbolic && !directory && source.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    let label = String::from_utf8(
+                        bu_quote::Style::ShellEscape
+                            .quote_bytes(src.as_os_str().as_encoded_bytes()),
+                    )
+                    .expect("shell escape quotes malformed bytes");
+                    status = diag.error(format!("{label}: hard link not allowed for directory"), 1);
+                    continue;
+                }
                 let kind = if symbolic { "symbolic" } else { "hard" };
                 let detail = if symbolic || e.kind() == io::ErrorKind::AlreadyExists {
                     String::new()
@@ -251,7 +278,7 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
-    status
+    reports.finish(&diag, status)
 }
 use bu_copy::Backup;
 use std::{fs, io, os::unix::fs::MetadataExt, path::Path};

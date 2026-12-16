@@ -1,5 +1,6 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
+use std::io::BufRead;
 use std::process::ExitCode;
 const HELP: &str = "Usage: rm [OPTION]... FILE...
 Remove directory entries. Links are removed without traversing their targets.
@@ -16,8 +17,8 @@ Remove directory entries. Links are removed without traversing their targets.
 const OPTIONS: &[Spec] = &[
     Spec::new("force", Some('f'), Arg::Flag),
     Spec::new("interactive", None, Arg::Optional),
-    Spec::new("always", Some('i'), Arg::Flag),
-    Spec::new("once", Some('I'), Arg::Flag),
+    Spec::short_only("always", 'i'),
+    Spec::short_only("once", 'I'),
     Spec::new("recursive", Some('r'), Arg::Flag),
     Spec::new("", Some('R'), Arg::Flag),
     Spec::new("dir", Some('d'), Arg::Flag),
@@ -36,9 +37,9 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
 
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for opt in &parsed.options {
         match opt.name {
@@ -62,12 +63,14 @@ fn main() -> ExitCode {
             "always" => ask = "always",
             "once" => ask = "once",
             "interactive" => {
-                ask = match o.value.map(|v| v.to_string_lossy()).as_deref() {
-                    None | Some("always" | "yes") => "always",
-                    Some("once") => "once",
-                    Some("never" | "no" | "none") => "never",
+                ask = match o.value.map(OsStr::as_encoded_bytes) {
+                    None | Some(b"always" | b"yes") => "always",
+                    Some(b"once") => "once",
+                    Some(b"never" | b"no" | b"none") if ask == "force" => "force",
+                    Some(b"never" | b"no" | b"none") => "never",
                     Some(s) => {
-                        return diag.usage(format!("invalid argument ‘{s}’ for ‘--interactive’"), 1)
+                        let s = bu_quote::locale(OsStr::from_bytes(s));
+                        return diag.usage(format!("invalid argument {s} for ‘--interactive’"), 1);
                     }
                 }
             }
@@ -125,6 +128,7 @@ fn main() -> ExitCode {
         one_file_system,
         root,
         failed: false,
+        reports: Default::default(),
     };
     let mut status = ExitCode::SUCCESS;
     for arg in files {
@@ -174,11 +178,14 @@ fn main() -> ExitCode {
         }
         remover.operand(path);
     }
-    if remover.failed {
-        ExitCode::FAILURE
-    } else {
-        status
-    }
+    remover.reports.finish(
+        &diag,
+        if remover.failed {
+            ExitCode::FAILURE
+        } else {
+            status
+        },
+    )
 }
 use bu_sys::{directory_names, Entry, Stat};
 use std::{
@@ -186,16 +193,16 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    path::{Path, PathBuf},
+    path::Path,
 };
 fn quote(p: &Path) -> String {
     bu_quote::diagnostic(p)
 }
 fn confirm(question: String) -> bool {
-    let mut answer = String::new();
+    let mut answer = Vec::new();
     write!(io::stderr().lock(), "rm: {question}? ").is_ok()
-        && io::stdin().read_line(&mut answer).is_ok()
-        && answer.starts_with(['y', 'Y'])
+        && io::stdin().lock().read_until(b'\n', &mut answer).is_ok()
+        && matches!(answer.first(), Some(b'y' | b'Y'))
 }
 struct Remover<'a> {
     diag: Diagnostics<'a>,
@@ -208,10 +215,11 @@ struct Remover<'a> {
     one_file_system: bool,
     root: Option<(u64, u64)>,
     failed: bool,
+    reports: bu_diag::Reports,
 }
 /// A directory whose entries are being removed.
 struct Level {
-    path: PathBuf,
+    path_len: usize,
     status: Stat,
     names: std::vec::IntoIter<OsString>,
     /// An entry stays, so the directory must too.
@@ -246,16 +254,18 @@ impl Remover<'_> {
     /// open. Its parent is reached through dot-dot and must be the directory
     /// that was read before, or the rest of the operand is left alone.
     fn operand(&mut self, operand: &Path) {
+        let mut ancestors = std::collections::HashSet::new();
         let mut levels: Vec<Level> = Vec::new();
         let mut open = None;
         let mut path = operand.to_owned();
         loop {
-            let visit = self.visit(entry(open.as_ref(), &path), &path, &levels);
+            let visit = self.visit(entry(open.as_ref(), &path), &path, &levels, &ancestors);
             let mut kept = match visit {
                 Ok(Visit::Removed) => false,
                 Ok(Visit::Kept) => true,
                 Ok(Visit::Descend(dir, level)) => {
                     open = Some(dir);
+                    ancestors.insert(id(&level.status));
                     levels.push(*level);
                     false
                 }
@@ -264,15 +274,20 @@ impl Remover<'_> {
                     true
                 }
             };
-            path = loop {
+            loop {
                 let Some(level) = levels.last_mut() else {
                     return;
                 };
+                if path.as_os_str().len() > level.path_len {
+                    path.pop();
+                }
                 level.kept |= kept;
                 if let Some(name) = level.names.next() {
-                    break level.path.join(name);
+                    path.push(name);
+                    break;
                 }
                 let Some(done) = levels.pop() else { return };
+                ancestors.remove(&id(&done.status));
                 if let Some(parent) = levels.last() {
                     let up = Entry {
                         parent: open.as_ref(),
@@ -283,26 +298,30 @@ impl Remover<'_> {
                     });
                     match reached {
                         Ok(dir) => open = Some(dir),
-                        Err(e) => return self.report(failure(&done.path, &e)),
+                        Err(e) => return self.report(failure(&path, &e)),
                     }
                 } else {
                     open = None;
                 }
                 kept = done.kept
-                    || match self.remove(entry(open.as_ref(), &done.path), &done.path, &done.status)
-                    {
+                    || match self.remove(entry(open.as_ref(), &path), &path, &done.status) {
                         Ok(removed) => !removed,
                         Err(message) => {
                             self.report(message);
                             true
                         }
                     };
-            };
+            }
         }
     }
 
-    fn visit(&mut self, at: Entry, path: &Path, levels: &[Level]) -> Result<Visit, String> {
-        let q = quote(path);
+    fn visit(
+        &mut self,
+        at: Entry,
+        path: &Path,
+        levels: &[Level],
+        ancestors: &std::collections::HashSet<(u64, u64)>,
+    ) -> Result<Visit, String> {
         let error = |e: io::Error| failure(path, &e);
         let status = match at.status() {
             Ok(status) => status,
@@ -312,6 +331,7 @@ impl Remover<'_> {
             Err(e) => return Err(error(e)),
         };
         if Some(id(&status)) == self.root {
+            let q = quote(path);
             let hint = "use --no-preserve-root to override this failsafe";
             return Err(format!(
                 "it is dangerous to operate recursively on {q}\nrm: {hint}"
@@ -322,18 +342,33 @@ impl Remover<'_> {
                 .first()
                 .is_some_and(|top| top.status.st_dev != status.st_dev)
         {
+            let q = quote(path);
             return Err(format!("skipping {q}, since it's on a different device"));
         }
         let mut contents = None;
         if status.is_dir() {
-            if levels.iter().any(|level| id(&level.status) == id(&status)) {
+            if ancestors.contains(&id(&status)) {
+                let q = quote(path);
                 return Err(format!("cannot remove {q}: directory cycle"));
             }
             if !self.recursive && !self.dir {
+                let q = quote(path);
                 return Err(format!("cannot remove {q}: Is a directory"));
             }
             if self.recursive {
-                let dir = at.open_directory().map_err(error)?;
+                let dir = match at.open_directory() {
+                    Ok(dir) => dir,
+                    Err(e)
+                        if e.kind() == io::ErrorKind::PermissionDenied && self.ask == "force" =>
+                    {
+                        // rmdir itself checks emptiness without reading children.
+                        return self
+                            .remove(at, path, &status)
+                            .map(|_| Visit::Removed)
+                            .map_err(|_| error(e));
+                    }
+                    Err(e) => return Err(error(e)),
+                };
                 bu_walk::verify_directory(&dir, id(&status)).map_err(error)?;
                 let names = directory_names(&dir).map_err(error)?;
                 contents = (!names.is_empty()).then_some((dir, names));
@@ -343,7 +378,7 @@ impl Remover<'_> {
             let removed = self.remove(at, path, &status)?;
             return Ok(if removed { Visit::Removed } else { Visit::Kept });
         };
-        if self.ask == "always" && !confirm(format!("descend into directory {q}")) {
+        if self.ask == "always" && !confirm(format!("descend into directory {}", quote(path))) {
             return Ok(Visit::Kept);
         }
         names.sort_unstable();
@@ -359,7 +394,7 @@ impl Remover<'_> {
             return Ok(Visit::Kept);
         }
         let level = Level {
-            path: path.to_owned(),
+            path_len: path.as_os_str().len(),
             status,
             names: names.into_iter(),
             kept: false,
@@ -368,8 +403,7 @@ impl Remover<'_> {
     }
 
     /// Returns false if the user declined.
-    fn remove(&self, at: Entry, path: &Path, status: &Stat) -> Result<bool, String> {
-        let q = quote(path);
+    fn remove(&mut self, at: Entry, path: &Path, status: &Stat) -> Result<bool, String> {
         let directory = status.is_dir();
         if self.ask == "always" || self.guard {
             let protected = !status.is_symlink() && !at.is_writable();
@@ -378,13 +412,15 @@ impl Remover<'_> {
                     "directory"
                 } else if status.is_symlink() {
                     "symbolic link"
+                } else if status.st_mode & 0o170000 == bu_sys::S_IFIFO {
+                    "fifo"
                 } else if status.st_size == 0 {
                     "regular empty file"
                 } else {
                     "regular file"
                 };
                 let prefix = if protected { "write-protected " } else { "" };
-                if !confirm(format!("remove {prefix}{kind} {q}")) {
+                if !confirm(format!("remove {prefix}{kind} {}", quote(path))) {
                     return Ok(false);
                 }
             }
@@ -396,8 +432,9 @@ impl Remover<'_> {
             result => result.map_err(|e| failure(path, &e))?,
         }
         if self.verbose {
+            let q = quote(path);
             let kind = if directory { "directory " } else { "" };
-            println!("removed {kind}{q}")
+            self.reports.line(format_args!("removed {kind}{q}"))
         }
         Ok(true)
     }

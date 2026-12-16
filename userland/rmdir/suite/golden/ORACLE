@@ -1,3 +1,11 @@
 parents	Homebrew grmdir	rmdir (GNU coreutils) 9.12
 nonempty	Homebrew grmdir	rmdir (GNU coreutils) 9.12
 file	Homebrew grmdir	rmdir (GNU coreutils) 9.12
+byte-ff	Homebrew grmdir	rmdir (GNU coreutils) 9.12
+byte-latin	Homebrew grmdir	rmdir (GNU coreutils) 9.12
+parent-removal	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e rmdir	rmdir (GNU coreutils) 9.1
+link-slash	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e rmdir	rmdir (GNU coreutils) 9.1
+argument-ff	Homebrew grmdir	rmdir (GNU coreutils) 9.12
+input-ff	Homebrew grmdir	rmdir (GNU coreutils) 9.12
+argument-latin	Homebrew grmdir	rmdir (GNU coreutils) 9.12
+input-latin	Homebrew grmdir	rmdir (GNU coreutils) 9.12

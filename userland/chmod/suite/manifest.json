@@ -92,6 +92,14 @@
       "env": {
         "LC_ALL": "C"
       }
-    }
+    },
+    {"id": "byte-ff", "argv": ["600", {"hex": "6d697373696e672f66ff"}], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "byte-latin", "argv": ["600", {"hex": "6d697373696e672f66e9"}], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "minus-modes", "argv": ["-r", "-w", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "long-h", "argv": ["--H", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "argument-ff", "argv": [{"hex": "2d2d626164ff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-ff", "argv": ["600", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-latin", "argv": ["600", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"}
   ]
 }
