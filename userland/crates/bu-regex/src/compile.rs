@@ -82,6 +82,23 @@ const PENDING: u32 = u32::MAX;
 const DUP_MAX: u32 = 32767;
 const MAX_INSTS: usize = 1 << 18;
 
+#[test]
+fn ere_braces_require_a_complete_interval() {
+    for pattern in ["a{1", "a{1,", "a{1,x}", "foo{1 bar", "a{99999x"] {
+        let re = crate::Regex::new(pattern, Options::default()).unwrap();
+        assert_eq!(
+            re.find(&format!("x{pattern}")),
+            Ok(Some(1..1 + pattern.len()))
+        );
+    }
+    for pattern in ["a{2,1}", "a{32768}"] {
+        assert!(matches!(
+            compile(pattern, Options::default()),
+            Err(Error::Bounds)
+        ));
+    }
+}
+
 fn targets(inst: &mut Inst, f: impl Fn(u32) -> u32) {
     match inst {
         Inst::Split(a, b) => {
@@ -221,12 +238,7 @@ impl Parser<'_> {
             } else if self.ere && c == Some(b'?') {
                 self.i += 1;
                 (0, Some(1))
-            } else if self.ere
-                && c == Some(b'{')
-                && self
-                    .peek2()
-                    .is_some_and(|d| d.is_ascii_digit() || d == b',')
-            {
+            } else if self.ere && c == Some(b'{') && self.ere_interval() {
                 self.i += 1;
                 self.interval()?
             } else if !self.ere && c == Some(b'\\') && self.peek2() == Some(b'{') {
@@ -252,6 +264,19 @@ impl Parser<'_> {
                 self.insert(start, Inst::Mark(tag))?;
                 self.emit(Inst::Mark(tag + 1))?;
             }
+        }
+    }
+
+    // GNU grep treats an incomplete ERE interval as literal text. Check
+    // syntax before converting numbers so only complete forms can overflow.
+    fn ere_interval(&self) -> bool {
+        let input = &self.pattern[self.i + 1..];
+        let digit = |c: char| c.is_ascii_digit();
+        let rest = input.trim_start_matches(digit);
+        if let Some(upper) = rest.strip_prefix(',') {
+            upper.trim_start_matches(digit).starts_with('}')
+        } else {
+            rest.len() < input.len() && rest.starts_with('}')
         }
     }
 
