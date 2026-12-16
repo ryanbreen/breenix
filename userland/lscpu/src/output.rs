@@ -75,20 +75,27 @@ pub fn summary(out: &mut Reports, fields: Vec<Row>, tree: bool, as_json: bool) {
             children.clear()
         }
     };
+    let is_child = |row: &Row| {
+        tree && !matches!(
+            row[0].as_slice(),
+            b"Architecture:"
+                | b"CPU(s):"
+                | b"Vendor ID:"
+                | b"Model name:"
+                | b"Caches (sum of all):"
+        )
+    };
+    let width = fields
+        .iter()
+        .map(|row| row[0].len() + 2 * usize::from(is_child(row)) + 1)
+        .max()
+        .unwrap_or_default();
     for row in fields {
-        let child = tree
-            && !matches!(
-                row[0].as_slice(),
-                b"Architecture:"
-                    | b"CPU(s):"
-                    | b"Vendor ID:"
-                    | b"Model name:"
-                    | b"Caches (sum of all):"
-            );
+        let child = is_child(&row);
         if !as_json {
             let mut label = if child { b"  ".to_vec() } else { vec![] };
             label.extend(&row[0]);
-            label.resize(label.len().max(21), b' ');
+            label.resize(width, b' ');
             out.bytes(&[&label, &row[1], b"\n"])
         } else if child {
             children.push(row)
