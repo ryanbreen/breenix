@@ -439,8 +439,8 @@ fn bisect(a: &[usize], b: &[usize], options: &Options) -> (usize, usize) {
         .into_values()
         .filter_map(|pair| pair.and_then(|(i, j)| Some((i, j?))))
         .min_by_key(|&(i, j)| (i.abs_diff(mid.0) + j.abs_diff(mid.1), i))
-        // A displacement of d rows costs at most one search budget
-        // of insertions and deletions from the midpoint.
-        .filter(|&(i, j)| i.abs_diff(mid.0) + j.abs_diff(mid.1) <= depth as usize)
+        // tests/history.py calibrate rotates historical files. The largest
+        // nearest unique-pair offset was 1/4 of the combined row count.
+        .filter(|&(i, j)| i.abs_diff(mid.0) + j.abs_diff(mid.1) <= (a.len() + b.len()) / 4)
         .unwrap_or(mid)
 }

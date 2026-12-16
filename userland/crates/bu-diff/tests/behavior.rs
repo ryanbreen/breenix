@@ -1,6 +1,27 @@
 use bu_diff::*;
 
 #[test]
+fn moved_block_keeps_the_longer_run() {
+    for (n, moved, speed_large_files) in [
+        (312, 156, false),
+        (600, 200, false),
+        (10_000, 2500, false),
+        (106, 53, true),
+    ] {
+        let mut rows: Vec<_> = (1..=n).map(|i| format!("{i}\n")).collect();
+        let old = rows.concat();
+        rows.rotate_left(moved);
+        let options = Options {
+            speed_large_files,
+            ..Default::default()
+        };
+        let new = rows.concat();
+        let diff = compare(old.as_bytes(), new.as_bytes(), &options);
+        assert_eq!(diff.distance(), 2 * moved, "moving {moved} of {n}");
+    }
+}
+
+#[test]
 fn inserted_block_preserves_unchanged_lines() {
     let body = |tag: &str, n: usize| -> Vec<String> {
         (0..n)

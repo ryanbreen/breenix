@@ -12,7 +12,7 @@ and linear scratch space. It skips lines absent from the other input.
 Repeated lines remain eligible. If the frontiers do not meet within
 the search budget, use the endpoint with the most matches when it
 matched at least as many rows as the depth searched. Otherwise use a
-unique shared line within that distance of the midpoint or split at
+unique shared line within a quarter of the combined length of the midpoint or split at
 the midpoint. This can produce a longer script. `--speed-large-files`
 lowers the depth limit. `--minimal` searches to overlap.
 Equal-cost paths and heuristic splits can differ from GNU diff.
@@ -58,7 +58,11 @@ The test takes 600 modified Rust file pairs from the paths listed in
 `revisions()` at 758cc80290de. It computes shortest distances independently
 of bu-diff. With two frontiers, the required depth is half the distance
 rounded up. The raw 99th percentile is 155. After excluding absent rows
-the maximum is 51. The comparison uses fixed labels so timestamps cannot
+the maximum is 51. Moving the first half, third or quarter of each old
+file to its end gives 634 moves longer than the default budget with a
+unique anchor. The largest distance from the midpoint to the nearest
+unique pair was a quarter of the combined length, reached on half swaps.
+The comparison uses fixed labels so timestamps cannot
 affect the byte comparison.
 
 Seed 3830 generates 3,990 two-hunk patches in batches of 30 files.
