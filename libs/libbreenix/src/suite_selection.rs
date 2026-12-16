@@ -1,4 +1,20 @@
 //! A named list of exact case IDs for a single selected boot.
+/// Like the named case allowances, this only selects from the suite's
+/// declared table. The runner keeps the original order, deadlines and verdicts.
+pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'static str]> {
+    if suite != "console" || only != Some("text-acceptance") { return None; }
+    Some(&[
+        "vt-devices/eight-terminals", "vt-devices/tty1-is-console",
+        "vt-devices/tty0-is-foreground", "emulation/cursor-report",
+        "text/raw-min", "text/vtime", "text/paste", "text/redirect-root",
+        "text/redirect-user", "text/log-console", "text/spares",
+        "vt-switch/openqry", "vt-switch/activate-enxio",
+        "getty/prompt-each-vt", "getty/login-on-vt", "getty/root-login-on-vt",
+        "getty/held-screen-only-prompt", "keys/foreground-owns-input",
+        "keys/report-joins-typed-line",
+    ])
+}
+
 pub(crate) fn validate(names: &[String], list: &[&str]) -> Result<(), String> {
     if list.is_empty() { return Err("empty selection".into()); }
     for (index, name) in list.iter().enumerate() {
@@ -22,6 +38,9 @@ mod tests {
 
     #[test]
     fn a_selection_is_exact_and_rejects_stale_names() {
+        assert!(named("console", None).is_none());
+        assert!(named("other", Some("text-acceptance")).is_none());
+        assert!(named("console", Some("text-acceptance")).is_some());
         let names = ["a/x".to_string(), "a/y".to_string(), "b/x".to_string()];
         let selected = ["a/y", "b/x"];
         assert!(validate(&names, &selected).is_ok());

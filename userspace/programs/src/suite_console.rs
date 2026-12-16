@@ -1366,7 +1366,7 @@ fn prepare() -> Result<(), String> {
     }
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
-    if selected.is_none_or(|case| matches!(case, "getty" | "text-acceptance") || case.starts_with("getty/")) {
+    if selected.is_none_or(|case| case == "getty" || case == "text-acceptance" || case.starts_with("getty/")) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }
     Ok(())
@@ -1379,16 +1379,5 @@ fn final_upload() {
 
 fn main() {
     SUITE.setup(prepare);
-    // metal-run accepts one selector. Keep separate case processes and
-    // deadlines, including the original console, serial and login witnesses.
-    SUITE.run_with_selection("text-acceptance", &[
-        "vt-devices/eight-terminals", "vt-devices/tty1-is-console",
-        "vt-devices/tty0-is-foreground", "emulation/cursor-report",
-        "text/raw-min", "text/vtime", "text/paste", "text/redirect-root",
-        "text/redirect-user", "text/log-console", "text/spares",
-        "vt-switch/openqry", "vt-switch/activate-enxio",
-        "getty/prompt-each-vt", "getty/login-on-vt", "getty/root-login-on-vt",
-        "getty/held-screen-only-prompt", "keys/foreground-owns-input",
-        "keys/report-joins-typed-line",
-    ])
+    SUITE.run()
 }

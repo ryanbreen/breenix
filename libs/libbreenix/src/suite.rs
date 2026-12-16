@@ -1308,19 +1308,7 @@ impl Suite {
     /// Finish a suite-owned evidence producer after the cases and memory verdict,
     /// before publishing readiness to the boot driver or replacing this process.
     pub fn run_with_finalizer(&self, finalize: impl FnOnce()) -> ! {
-        self.run_selected(None, finalize)
-    }
-
-    /// Accept one additional --case selector naming an explicit list. Keep
-    /// manifest order, isolation, original case deadlines and individual verdicts.
-    pub fn run_with_selection(&self, selector: &str, cases: &[&str]) -> ! {
-        self.run_selected(Some((selector, cases)), || {
-            if let Some(finalize) = self.finalizer { finalize(); }
-        })
-    }
-
-    fn run_selected(&self, selection: Option<(&str, &[&str])>, finalize: impl FnOnce()) -> ! {
-        use super::suite_selection::{includes, validate};
+        use super::suite_selection::{includes, named, validate};
         let scoped = scoped_gui(self.gui);
         let mut result_table_error = None;
         if scoped { result_table_error = start_scoped_runner().err(); }
@@ -1353,7 +1341,7 @@ impl Suite {
         let names: Vec<String> = self.categories.iter().flat_map(|category| {
             category.cases.iter().map(move |case| std::format!("{}/{}", category.id, case.id))
         }).collect();
-        let list = selection.and_then(|(id, cases)| (only == Some(id)).then_some(cases));
+        let list = named(self.id, only);
         let error = if !usable_args {
             Some(std::format!("expected [--case <category>[/<case>]] [--hostkeys <method>], found {:?}", args))
         } else if result_table_error.is_some() {
