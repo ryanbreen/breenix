@@ -5,6 +5,10 @@ use crate::syscall::errno::EINVAL;
 pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn as_any(&self) -> &dyn core::any::Any;
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat);
+    /// Synthetic directory used as the starting point of a relative lookup.
+    fn virtual_directory(&self) -> Option<&str> {
+        None
+    }
     fn truncate(&self, _len: u64) -> Result<(), u64> {
         Err(EINVAL as u64)
     }

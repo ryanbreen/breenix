@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicU32,Ordering};
 
 pub const FD_CLOEXEC: u32 = 1;
 pub const FD_CLOFORK: u32 = 2;
+pub const O_PATH: u32 = 0x0020_0000;
 pub const O_CLOEXEC: u32 = 0x0008_0000;
 pub const O_CLOFORK: u32 = 0x0200_0000;
 

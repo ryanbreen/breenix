@@ -145,6 +145,7 @@ mod boot_namespace_tests;
 
 pub mod statfs_support;
 mod namei_support;
+mod virtual_stat;
 pub use namei_support::ipc;
 #[path = "native_namei.rs"]
 mod native_namei_wrapper;

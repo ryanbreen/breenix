@@ -387,6 +387,9 @@ pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Resul
             return Ok(());
         };
         match process.fd_table.get(fd) {
+            Some(entry) if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => {
+                Err(super::errno::EBADF as u64)
+            }
             Some(entry)
                 if matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))
                     && !(if write {
@@ -534,6 +537,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                     unprivileged: !process?.cred.privileged(),
                     size_limit: process?.limits.get(crate::process::limits::FSIZE).soft,
                 },
+                FdKind::Directory(_) if fd_entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => WriteOperation::Ebadf,
                 FdKind::Directory(_) => WriteOperation::Eisdir,
                 FdKind::Device(device_type) => WriteOperation::Device {
                     device_type: device_type.clone(),
@@ -1392,6 +1396,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             );
             SyscallResult::Ok(bytes_read as u64)
         }
+        FdKind::Directory(_) if fd_entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => SyscallResult::Err(9),
         FdKind::Directory(_) => {
             // Cannot read from directory with read() - must use getdents
             log::debug!("sys_read: Cannot read from directory, use getdents instead");
@@ -2877,6 +2882,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
 
     if cmd == F_SETFL {
         let entry = match process.fd_table.get(fd) {
+            Some(entry) if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 => return SyscallResult::Err(9),
             Some(entry) => match entry.try_snapshot() {
                 Ok(snapshot) => snapshot,
                 Err(error) => return SyscallResult::Err(error as u64),

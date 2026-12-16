@@ -996,6 +996,11 @@ const RENAMEAT2_SYSCALL_NUMBER: u64 = 316;
 #[cfg(target_arch = "aarch64")]
 const RENAMEAT2_SYSCALL_NUMBER: u64 = 276;
 
+#[cfg(target_arch = "x86_64")]
+const STATX_SYSCALL_NUMBER: u64 = 332;
+#[cfg(target_arch = "aarch64")]
+const STATX_SYSCALL_NUMBER: u64 = 291;
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);
@@ -1009,6 +1014,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         return Some(crate::profile::sys_profile(a));
     }
     Some(match number {
+        STATX_SYSCALL_NUMBER => fs::sys_statx(a[0] as i32, a[1], a[2] as u32, a[3] as u32, a[4]),
         436 => close_range::sys_close_range(a[0] as u32, a[1] as u32, a[2] as u32),
         // The older faccessat numbers have no flags argument. Hosted libc's
         // faccessat uses this entry so AT_EACCESS reaches the credential check.
