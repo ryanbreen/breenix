@@ -86,6 +86,15 @@ fn snapshot() {
         b"pe abcdefghijklmnopqrstuvwxyz012345\n"
     );
     fs::write(
+        proc.process(4).join("stat"),
+        "4 (persistent-inst) S 2 1 1 0",
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["-C", "persistent-install", "-o", "comm="]),
+        b"persistent-inst\n"
+    );
+    fs::write(
         proc.process(2).join("status"),
         b"Name:\tevil\nx\nPid:\t2\nUid:\t2 2\nGid:\t1 1\n",
     )

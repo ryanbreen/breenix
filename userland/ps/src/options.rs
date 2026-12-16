@@ -93,6 +93,16 @@ impl Options {
                     .to_string()
                     .into_bytes();
             }
+            if kind == b'C' && v.len() > 15 {
+                // Match Breenix pid_path::command_name at a UTF-8 boundary.
+                let mut end = 15;
+                if let Ok(name) = std::str::from_utf8(&v) {
+                    while !name.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                }
+                v.truncate(end);
+            }
             self.filters.push((kind, v));
         }
         Ok(())
