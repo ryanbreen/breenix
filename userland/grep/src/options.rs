@@ -155,6 +155,17 @@ fn lines(file: &OsStr) -> Result<Vec<Vec<u8>>, String> {
         .collect())
 }
 
+pub enum ParseError {
+    Trouble(String),
+    Directory(OsString),
+}
+
+impl<T: Into<String>> From<T> for ParseError {
+    fn from(message: T) -> Self {
+        Self::Trouble(message.into())
+    }
+}
+
 impl Options {
     pub fn accepts(&self, path: &Path, dir: bool, operand: bool) -> bool {
         let matches = |glob: &str| {
@@ -181,7 +192,7 @@ impl Options {
             .map_or_else(|| !self.filters.first().is_some_and(|p| p.0), |p| p.0)
     }
 
-    pub fn parse(name: &str, args: &[OsString]) -> Result<Self, String> {
+    pub fn parse(name: &str, args: &[OsString]) -> Result<Self, ParseError> {
         let mut o = Self {
             flush: std::io::IsTerminal::is_terminal(&std::io::stdout()),
             label: "(standard input)".into(),
@@ -294,10 +305,7 @@ impl Options {
                         "read" => Dirs::Read,
                         "skip" => Dirs::Skip,
                         "recurse" => Dirs::Recurse,
-                        _ => return Err(
-                            "unknown directories method\nTry 'grep --help' for more information."
-                                .into(),
-                        ),
+                        _ => return Err(ParseError::Directory(raw.to_owned())),
                     }
                 }
                 "recursive" | "dereference-recursive" => {

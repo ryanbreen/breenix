@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "total.awk",
+      "kind": "file",
+      "text": "{print FILENAME,FNR,NF,$NF}\n"
+    },
+    {
+      "path": "rows",
+      "kind": "file",
+      "text": "a b\nx y z\n"
+    }
+  ]
+}

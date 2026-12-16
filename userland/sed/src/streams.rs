@@ -2,6 +2,7 @@ use crate::{
     script::{Action, Program},
     Config,
 };
+use bu_bytes::ByteString;
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -12,30 +13,31 @@ use std::{
     },
     path::{Path, PathBuf},
 };
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 pub struct Input<'a> {
-    files: std::slice::Iter<'a, String>,
+    files: std::slice::Iter<'a, ByteString>,
     current: Option<Box<dyn BufRead>>,
-    source: &'a str,
-    pub name: &'a str,
+    source: &'a [u8],
+    pub name: &'a [u8],
     pub line: usize,
     pub failed: bool,
     config: &'a Config,
 }
 impl<'a> Input<'a> {
-    pub fn new(files: &'a [String], config: &'a Config) -> Self {
+    pub fn new(files: &'a [ByteString], config: &'a Config) -> Self {
         Self {
             files: files.iter(),
             current: None,
-            source: "",
-            name: "",
+            source: b"",
+            name: b"",
             line: 0,
             failed: false,
             config,
         }
     }
-    fn open(&self, path: &str) -> io::Result<Box<dyn BufRead>> {
-        let stdin = self.config.edit.is_none() && matches!(path, "-" | "/dev/stdin");
+    fn open(&self, path: &ByteString) -> io::Result<Box<dyn BufRead>> {
+        let stdin = self.config.edit.is_none() && matches!(path.as_slice(), b"-" | b"/dev/stdin");
         if self.config.unbuffered {
             let file = if stdin {
                 File::from(io::stdin().as_fd().try_clone_to_owned()?)
@@ -47,7 +49,11 @@ impl<'a> Input<'a> {
         if self.config.edit.is_some() {
             return Ok(Box::new(BufReader::new(File::open(path)?)));
         }
-        bu_io::input(if stdin { "-" } else { path }.as_ref())
+        bu_io::input(if stdin {
+            OsStr::new("-")
+        } else {
+            path.as_os_str()
+        })
     }
     // Only '$' needs lookahead. Do not advance the visible filename or
     // line number until a record is actually consumed.
@@ -92,26 +98,25 @@ impl<'a> Input<'a> {
         if terminated {
             bytes.pop();
         }
-        let text = String::from_utf8(bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 input"))?;
+        let text = ByteString(bytes);
         Ok(Some(Record { text, terminated }))
     }
 }
 #[derive(Clone)]
 pub struct Record {
-    pub text: String,
+    pub text: ByteString,
     pub terminated: bool,
 }
 impl Record {
-    pub fn new(text: String) -> Self {
+    pub fn new(text: ByteString) -> Self {
         Self {
             text,
             terminated: true,
         }
     }
     pub fn append(&mut self, other: &Self, sep: u8) {
-        self.text.push(char::from(sep));
-        self.text.push_str(&other.text);
+        self.text.push(sep);
+        self.text.extend_from_slice(&other.text);
         self.terminated = other.terminated;
     }
 }
@@ -153,10 +158,10 @@ impl<W: Write> Output<W> {
     pub fn print(&mut self, r: &Record, first: bool) -> io::Result<()> {
         self.begin()?;
         let part = first
-            .then(|| r.text.split_once(char::from(self.sep)))
+            .then(|| r.text.iter().position(|&b| b == self.sep))
             .flatten();
         self.dest
-            .write_all(part.map_or(r.text.as_str(), |p| p.0).as_bytes())?;
+            .write_all(&r.text[..part.unwrap_or(r.text.len())])?;
         if part.is_some() || r.terminated {
             self.dest.write_all(&[self.sep])?
         } else {
@@ -171,7 +176,7 @@ impl<W: Write> Output<W> {
 
 #[derive(Default)]
 pub struct SideFiles {
-    writers: HashMap<String, Output<Box<dyn Write>>>,
+    writers: HashMap<ByteString, Output<Box<dyn Write>>>,
     readers: HashMap<usize, Box<dyn BufRead>>,
 }
 impl SideFiles {
@@ -187,9 +192,9 @@ impl SideFiles {
                 if side.writers.contains_key(path) {
                     continue;
                 }
-                let file: Box<dyn Write> = match path.as_str() {
-                    "/dev/stdout" => Box::new(bu_sys::Stdout),
-                    "/dev/stderr" => Box::new(io::stderr()),
+                let file: Box<dyn Write> = match path.as_slice() {
+                    b"/dev/stdout" => Box::new(bu_sys::Stdout),
+                    b"/dev/stderr" => Box::new(io::stderr()),
                     _ => Box::new(File::create(path)?),
                 };
                 side.writers.insert(path.clone(), Output::new(file, config));
@@ -200,11 +205,17 @@ impl SideFiles {
     pub fn reset(&mut self) {
         self.readers.clear()
     }
-    pub fn write(&mut self, name: &str, r: &Record, first: bool) -> io::Result<()> {
+    pub fn write(&mut self, name: &ByteString, r: &Record, first: bool) -> io::Result<()> {
         self.writers.get_mut(name).unwrap().print(r, first)
     }
-    pub fn queue(&mut self, name: &str, one: Option<usize>, sep: u8, data: &mut Vec<u8>) {
-        let open = || bu_io::input(if name == "/dev/stdin" { "-" } else { name }.as_ref());
+    pub fn queue(&mut self, name: &ByteString, one: Option<usize>, sep: u8, data: &mut Vec<u8>) {
+        let open = || {
+            bu_io::input(if name.as_slice() == b"/dev/stdin" {
+                OsStr::new("-")
+            } else {
+                name.as_os_str()
+            })
+        };
         if let Some(index) = one {
             if let std::collections::hash_map::Entry::Vacant(slot) = self.readers.entry(index) {
                 let Ok(reader) = open() else { return };
@@ -217,8 +228,8 @@ impl SideFiles {
     }
 }
 
-pub fn target(name: &str, follow: bool) -> io::Result<PathBuf> {
-    let mut path = PathBuf::from(name);
+pub fn target(name: &ByteString, follow: bool) -> io::Result<PathBuf> {
+    let mut path = PathBuf::from(name.as_os_str());
     if follow {
         let mut seen = std::collections::HashSet::new();
         while fs::symlink_metadata(&path)?.is_symlink() {
@@ -234,7 +245,7 @@ pub fn target(name: &str, follow: bool) -> io::Result<PathBuf> {
 
 pub fn edit(
     path: &Path,
-    suffix: &str,
+    suffix: &[u8],
     index: usize,
     run: impl FnOnce(&mut io::BufWriter<File>) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -256,15 +267,16 @@ pub fn edit(
         }
         file.set_permissions(metadata.permissions())
     })?;
-    let backup = if suffix.is_empty() || suffix == "*" {
+    let backup = if suffix.is_empty() || suffix == b"*" {
         None
     } else {
-        let name = path.to_string_lossy();
-        let backup = if suffix.contains('*') {
-            suffix.replace('*', &name)
+        let name = path.as_os_str().as_bytes();
+        let bytes = if suffix.contains(&b'*') {
+            suffix.split(|&b| b == b'*').collect::<Vec<_>>().join(name)
         } else {
-            format!("{name}{suffix}")
+            [name, suffix].concat()
         };
+        let backup = PathBuf::from(OsStr::from_bytes(&bytes));
         fs::rename(path, &backup)?;
         Some(backup)
     };

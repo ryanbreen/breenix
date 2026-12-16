@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "awk"
+version = "0.1.0"
+dependencies = [
+ "gawk",
+]
+
+[[package]]
 name = "b2sum"
 version = "0.1.0"
 dependencies = [
@@ -97,6 +104,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-bytes"
+version = "0.1.0"
+
+[[package]]
 name = "bu-case"
 version = "0.1.0"
 
@@ -167,10 +178,16 @@ version = "0.1.0"
 [[package]]
 name = "bu-opt"
 version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+]
 
 [[package]]
 name = "bu-pcre"
 version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+]
 
 [[package]]
 name = "bu-quote"
@@ -183,6 +200,7 @@ dependencies = [
 name = "bu-regex"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-locale",
 ]
 
@@ -536,6 +554,21 @@ dependencies = [
  "bu-locale",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "gawk"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]
@@ -903,6 +936,7 @@ dependencies = [
 name = "sed"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-io",
  "bu-opt",

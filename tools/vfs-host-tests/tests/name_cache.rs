@@ -141,6 +141,24 @@ fn fixture() -> (MutexGuard<'static, ()>, Mount) {
     (registry, root)
 }
 
+#[test]
+fn virtual_dirfd_walks_children_without_native_inodes() {
+    use crate::open_directory::{self, DirectoryOpen, O_NOFOLLOW};
+    let (_registry, _root) = fixture();
+    let cred = Credentials::kernel();
+    for (base, child, expected) in [("/proc", "1", "/proc/1"), ("/dev", "pts", "/dev/pts")] {
+        let start = WorkingDir::Virtual(base.into());
+        let result = open_directory::resolve(child.as_bytes(), O_NOFOLLOW, Some(start), &cred,
+            crate::vfs::path_cache::topology());
+        assert!(matches!(result, Ok(DirectoryOpen::Walked(node))
+            if node.virtual_path() == Some(expected) && !node.virtual_absent));
+    }
+    let start = WorkingDir::Virtual("/proc/1".into());
+    let status = resolve_attrs_from(b"status", false, Some(start), &cred).unwrap();
+    assert_eq!(status.virtual_path(), Some("/proc/1/status"));
+    assert!(!status.virtual_absent);
+}
+
 /// `unlinkat(dirfd, name, 0)` from a held directory: one unlink in `held`
 /// through the production walk and BreenFS's own unlink.
 fn unlink_held(root: &Mount, held: &Arc<crate::vfs::VNode>, name: &[u8], cred: &Credentials) -> Result<Option<Resolved<Vec<u8>>>, u64> {
@@ -1952,8 +1970,11 @@ fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
     let (result, acquisitions) = mount::acquisition_test::count(|| open(b"child", O_RDONLY));
     assert!(matches!(result, Err(error) if error == EACCES as u64));
     assert_eq!(acquisitions, 1, "child access failed after a full walk");
+    const O_PATH: u32 = 0x200000;
+    assert!(matches!(open(b"child", O_PATH), Ok(DirectoryOpen::FromDescriptor { node, .. }) if node.ino == child));
     chmod(child, 0o755);
     chmod(parent, 0o744);
+    assert!(matches!(open(b"child", O_PATH), Err(error) if error == EACCES as u64));
     assert!(matches!(open(b"child", O_RDONLY), Err(error) if error == EACCES as u64));
     chmod(parent, 0o755);
 

@@ -1,0 +1,74 @@
+//! Synthetic nodes can be inspected even when generating their contents
+//! would fail, block or consume a reserved diagnostic buffer.
+use super::{fill_device_stat, fill_pty_slave_stat, Stat, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::fs::{devfs, devptsfs, procfs};
+use crate::syscall::errno::ENOENT;
+
+pub(super) fn stat(path: &str) -> Result<Stat, u64> {
+    if let Some(result) = crate::ipc::mqueue::dev::stat_path(path) {
+        return result;
+    }
+    if let Some(result) = crate::ipc::shmem::stat_path(path) {
+        return result;
+    }
+    let mut st = Stat::zeroed();
+    st.st_blksize = 4096;
+    match path {
+        "/dev" | "/dev/pts" | "/dev/input" => {
+            st.st_dev = if path == "/dev/pts" { 0xffff0003 } else { 0xffff0002 };
+            st.st_ino = if path == "/dev/input" { devfs::input::INODE } else { 1 };
+            st.st_mode = S_IFDIR | if path == "/dev/input" { 0o555 } else { 0o755 };
+            st.st_nlink = 2;
+        }
+        _ if path.starts_with("/dev/pts/") => {
+            let pair = devptsfs::lookup(&path[9..]).and_then(crate::tty::pty::get)
+                .ok_or(ENOENT as u64)?;
+            fill_pty_slave_stat(&mut st, &pair);
+        }
+        _ if path.starts_with("/dev/") => {
+            let device = devfs::lookup(&path[5..]).ok_or(ENOENT as u64)?;
+            fill_device_stat(&mut st, device.device_type.inode(), device.rdev(), device.device_type.attrs());
+        }
+        _ => fill_proc(&mut st, path)?,
+    }
+    Ok(st)
+}
+
+pub(super) fn proc_mode(path: &str) -> u32 {
+    match path {
+        "/proc/console/check" | "/proc/fbcon/check" | "/proc/kmsg" => 0o400,
+        "/proc/breenix/input-replay" => 0o600,
+        _ => 0o444,
+    }
+}
+
+fn fill_proc(st: &mut Stat, path: &str) -> Result<(), u64> {
+    st.st_dev = 0xffff0004;
+    st.st_nlink = 1;
+    if let Some((ino, uid, gid)) = procfs::link_owner(path) {
+        st.st_ino = ino;
+        st.st_mode = S_IFLNK | 0o777;
+        st.st_uid = uid;
+        st.st_gid = gid;
+        return Ok(());
+    }
+    let directory = if path == "/proc" {
+        true
+    } else {
+        let entry = procfs::file_entry(path).ok_or(ENOENT as u64)?;
+        st.st_ino = entry.entry_type.inode();
+        entry.entry_type.is_directory()
+    };
+    (st.st_uid, st.st_gid) = procfs::owner(path);
+    if directory {
+        st.st_mode = S_IFDIR | 0o555;
+        st.st_nlink = 2;
+    } else if let Some(attrs) = procfs::receive_counters_attrs(path) {
+        st.st_mode = attrs.mode;
+        st.st_uid = attrs.uid;
+        st.st_gid = attrs.gid;
+    } else {
+        st.st_mode = S_IFREG | proc_mode(path);
+    }
+    Ok(())
+}

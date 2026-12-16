@@ -6,8 +6,11 @@ mod capture;
 mod compile;
 mod dfa;
 mod separator;
+mod union;
 pub use separator::Separator;
+pub use union::Union;
 
+use bu_bytes::{ByteSlice, Unit};
 use bu_locale::Class;
 use compile::{Assert, Inst, Item, Prog};
 use std::ops::Range;
@@ -78,9 +81,26 @@ pub type Captures = Vec<Option<Range<usize>>>;
 
 pub struct Regex(Prog);
 
+#[test]
+fn separator_retains_only_live_prefixes() {
+    for (pattern, text, live) in [
+        ("^$", "abc", 3),
+        ("Z+", "éé", 4),
+        ("abcde|b", "éabc", 2),
+        (r"(ab)\1", "éaba", 2),
+        ("a*", "xyzaa", 3),
+    ] {
+        let re = Regex::new(pattern, Options::default()).unwrap();
+        assert_eq!(re.separator_at(text, 0).unwrap().1, live, "{pattern}");
+    }
+}
+
 impl Regex {
     pub fn new(pattern: &str, options: Options) -> Result<Self, Error> {
-        compile::compile(pattern, options).map(Self)
+        Self::new_bytes(pattern.as_bytes(), options)
+    }
+    pub fn new_bytes(pattern: &[u8], options: Options) -> Result<Self, Error> {
+        compile::parse(pattern, options, false).map(Self)
     }
 
     pub fn group_count(&self) -> usize {
@@ -88,18 +108,52 @@ impl Regex {
     }
 
     pub fn is_match(&self, text: &str) -> Result<bool, Error> {
-        Ok(self.find(text)?.is_some())
+        self.is_match_bytes(text.as_bytes())
+    }
+    pub fn is_match_bytes(&self, text: &[u8]) -> Result<bool, Error> {
+        Ok(self.find_bytes(text)?.is_some())
     }
 
     pub fn find(&self, text: &str) -> Result<Option<Range<usize>>, Error> {
-        self.find_at(text, 0)
+        self.find_bytes(text.as_bytes())
+    }
+    pub fn find_bytes(&self, text: &[u8]) -> Result<Option<Range<usize>>, Error> {
+        self.find_at_bytes(text, 0)
+    }
+
+    /// Leftmost nonempty separator and earliest start still live at the
+    /// buffer boundary (text.len() if none). A match starting at or after
+    /// that offset is provisional until more input arrives or EOF is known.
+    pub fn separator_at(
+        &self,
+        text: &str,
+        from: usize,
+    ) -> Result<(Option<Range<usize>>, usize), Error> {
+        self.separator_at_bytes(text.as_bytes(), from)
+    }
+
+    /// As in separator_at, with byte offsets and malformed units preserved.
+    pub fn separator_at_bytes(
+        &self,
+        text: &[u8],
+        from: usize,
+    ) -> Result<(Option<Range<usize>>, usize), Error> {
+        if !text.is_boundary(from) {
+            return Err(Error::Offset);
+        }
+        if self.0.backrefs || self.0.minimal != 0 {
+            return capture::separator(&self.0, text, from);
+        }
+        Ok(dfa::scan(&self.0, text, from, true, (true, true)))
     }
 
     /// Skip earlier starts without creating a new anchor or word boundary.
     pub fn find_at(&self, text: &str, from: usize) -> Result<Option<Range<usize>>, Error> {
-        self.find_in_chunk(text, from, (true, true))
+        self.find_at_bytes(text.as_bytes(), from)
     }
-
+    pub fn find_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Range<usize>>, Error> {
+        self.find_chunk_bytes(text, from, (true, true))
+    }
     /// Search valid UTF-8 within a record. Only real record edges admit anchors.
     /// The pair indicates whether the chunk includes the start and end respectively.
     pub fn find_in_chunk(
@@ -108,7 +162,15 @@ impl Regex {
         from: usize,
         edges: (bool, bool),
     ) -> Result<Option<Range<usize>>, Error> {
-        if !text.is_char_boundary(from) {
+        self.find_chunk_bytes(text.as_bytes(), from, edges)
+    }
+    fn find_chunk_bytes(
+        &self,
+        text: &[u8],
+        from: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, Error> {
+        if !text.is_boundary(from) {
             return Err(Error::Offset);
         }
         if !self.0.backrefs && self.0.minimal == 0 {
@@ -118,17 +180,30 @@ impl Regex {
     }
 
     pub fn captures(&self, text: &str) -> Result<Option<Captures>, Error> {
-        self.captures_at(text, 0)
+        self.captures_bytes(text.as_bytes())
+    }
+    pub fn captures_bytes(&self, text: &[u8]) -> Result<Option<Captures>, Error> {
+        self.captures_at_bytes(text, 0)
     }
 
     /// Break equal whole-match ties by subexpression length in group order.
     pub fn captures_at(&self, text: &str, from: usize) -> Result<Option<Captures>, Error> {
+        self.captures_at_bytes(text.as_bytes(), from)
+    }
+    pub fn captures_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Captures>, Error> {
         capture::search(&self.0, text, from, false, (true, true))
     }
 
     /// For sed replacements, prefer the first successful alternative on
     /// a whole-match tie, as observed with GNU sed.
     pub fn gnu_captures_at(&self, text: &str, from: usize) -> Result<Option<Captures>, Error> {
+        self.gnu_captures_at_bytes(text.as_bytes(), from)
+    }
+    pub fn gnu_captures_at_bytes(
+        &self,
+        text: &[u8],
+        from: usize,
+    ) -> Result<Option<Captures>, Error> {
         capture::search(&self.0, text, from, true, (true, true))
     }
 }
@@ -142,31 +217,44 @@ struct Context {
     start: bool,
     after_lf: bool,
     after_word: bool,
-    next: Option<char>,
+    next: Option<Unit>,
+}
+
+// GNU sed tests word edges using the byte value for malformed units.
+// Consuming atoms (including \w) still require a scalar.
+fn boundary_word(unit: Unit) -> bool {
+    word(match unit {
+        Unit::Scalar(c) => c,
+        Unit::Invalid(b) => char::from(b),
+    })
 }
 
 impl Context {
-    fn at(text: &str, pos: usize) -> Self {
-        let prev = text[..pos].chars().next_back();
+    fn at(text: &[u8], pos: usize) -> Self {
+        let prev = text[..pos].units().next_back();
         Self {
             start: pos == 0,
-            after_lf: prev == Some('\n'),
-            after_word: prev.is_some_and(word),
-            next: text[pos..].chars().next(),
+            after_lf: prev == Some(Unit::Scalar('\n')),
+            after_word: prev.is_some_and(boundary_word),
+            next: text[pos..].units().next(),
         }
     }
 
     fn holds(self, a: Assert, newline: bool, edges: (bool, bool)) -> bool {
-        let right = self.next.is_some_and(word);
+        let right = self.next.is_some_and(boundary_word);
         match a {
             Assert::LineStart => edges.0 && self.start || newline && self.after_lf,
-            Assert::LineEnd => edges.1 && self.next.is_none() || newline && self.next == Some('\n'),
+            Assert::LineEnd => {
+                edges.1 && self.next.is_none() || newline && self.next == Some(Unit::Scalar('\n'))
+            }
             Assert::WordBoundary => self.after_word != right,
             Assert::NotWordBoundary => self.after_word == right,
             Assert::WordStart => !self.after_word && right,
             Assert::WordEnd => self.after_word && !right,
             Assert::TextStart => edges.0 && self.start,
             Assert::TextEnd => edges.1 && self.next.is_none(),
+            Assert::AfterNonWord => !self.after_word,
+            Assert::BeforeNonWord => !right,
         }
     }
 }
@@ -182,7 +270,8 @@ fn single(mut chars: impl Iterator<Item = char>, original: char) -> char {
     }
 }
 
-fn fold(c: char) -> char {
+/// One-scalar case mapping used by case-insensitive literal transitions.
+pub fn fold(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
     }
@@ -196,9 +285,12 @@ impl Prog {
         a == b || self.icase && fold(a) == fold(b)
     }
 
-    fn takes(&self, inst: Inst, c: char) -> bool {
+    fn takes(&self, inst: Inst, unit: Unit) -> bool {
+        let Unit::Scalar(c) = unit else {
+            return matches!(inst, Inst::Rune(r) if r == unit);
+        };
         match inst {
-            Inst::Rune(r) => self.same(r, c),
+            Inst::Rune(r) => r.scalar().is_some_and(|a| self.same(a, c)),
             Inst::Word(negate) => word(c) != negate,
             Inst::Space(negate) => Class::Space.matches(c) != negate,
             Inst::Any => true,
@@ -210,6 +302,7 @@ impl Prog {
                 }
                 let hit = b.items.iter().any(|item| {
                     let test = |ch| match *item {
+                        Item::Invalid(_) => false,
                         Item::Class(class) => class.matches(ch),
                         Item::Scalar(s) | Item::Equivalent(s) => self.same(s, ch),
                         // bu-locale collation is scalar order.

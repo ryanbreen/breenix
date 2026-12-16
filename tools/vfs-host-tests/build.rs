@@ -34,6 +34,20 @@ fn main() {
     let source = "../../kernel/src/syscall/fs.rs";
     println!("cargo:rerun-if-changed={source}");
     let text = fs::read_to_string(source).unwrap();
+    // Run the metadata path with a proc registry that has no content backend.
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let stat = &text[text.find("/// stat structure (Linux").unwrap()
+        ..text.find("use crate::fs::permissions::Credentials as FileCredentials").unwrap()];
+    let source = "../../kernel/src/syscall/fs/virtual_node.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let nodes = fs::read_to_string(source).unwrap();
+    let fill = &nodes[nodes.find("pub(super) fn proc_mode").unwrap()..];
+    fs::write(out.join("proc_stat.rs"), format!("{stat}\n{fill}")).unwrap();
+    let source = "../../kernel/src/fs/procfs/mod.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let procfs = fs::read_to_string(source).unwrap();
+    let lookup = &procfs[procfs.find("pub fn file_entry(").unwrap()..];
+    fs::write(out.join("file_entry.rs"), &lookup[..lookup.find("\n}").unwrap()+2]).unwrap();
     let start = text
         .find("#[repr(C)]\n#[derive(Clone, Copy, Default)]\nstruct Statfs")
         .unwrap();

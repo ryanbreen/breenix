@@ -43,7 +43,7 @@ def key(repo):
     paths = subprocess.check_output(['git', '-C', str(repo), 'ls-files', '-z', '--',
         'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'vendor/busybox', 'xtask',
         'rust-fork.toml', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh', 'scripts/install-libc-busybox.sh',
-        'scripts/install-layout.sh', 'scripts/check-layout.py',
+        'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py',

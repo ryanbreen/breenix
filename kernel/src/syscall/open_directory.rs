@@ -18,6 +18,10 @@ use crate::DirectoryFile;
 use crate::syscall::errno::{EACCES, ENOMEM};
 use namei::{Mount, Resolved, WorkingDir};
 
+#[cfg(not(test))]
+pub use crate::ipc::fd_flags::O_PATH;
+#[cfg(test)]
+pub const O_PATH: u32 = 0x200000;
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
@@ -81,7 +85,9 @@ pub(crate) fn mount_flags(directory_mount: Option<usize>, path: &[u8]) -> MountF
 
 /// The caller needs read/write access as requested, including write for truncation.
 pub(super) fn check_open_access(attrs: InodeAttrs, flags: u32, cred: &Credentials) -> Result<(), u64> {
-    if cred.euid == 0 {
+    // O_PATH requires search on the prefix (checked by namei). Search on
+    // the held directory itself is checked at fchdir or relative lookup.
+    if flags & O_PATH != 0 || cred.euid == 0 {
         return Ok(());
     }
     let mut wanted = match flags & 3 {

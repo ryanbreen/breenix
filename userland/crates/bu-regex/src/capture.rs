@@ -1,6 +1,7 @@
 //! Capture slots and back-reference execution derived from Breenix libc
 //! regex/exec.rs. Only a back-reference needs to explore losing histories.
 use super::{dfa, Captures, Context, Error, Inst, Prog};
+use bu_bytes::ByteSlice;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, HashMap, VecDeque},
@@ -57,19 +58,20 @@ fn subset_and_tags_agree_with_exhaustive_paths() {
         "a.*b|b",
         "(a?)(b?)$",
     ] {
-        let p = crate::compile::compile(pattern, crate::Options::default()).unwrap();
+        let p =
+            crate::compile::parse(pattern.as_bytes(), crate::Options::default(), false).unwrap();
         for bits in 1u32..64 {
             let text: String = (0..bits.ilog2())
                 .map(|i| if bits & (1 << i) == 0 { 'a' } else { 'b' })
                 .collect();
-            let expected = backtrack(&p, &text, 0, false, false, (true, true)).unwrap();
+            let expected = backtrack(&p, text.as_bytes(), 0, false, false, (true, true)).unwrap();
             assert_eq!(
-                dfa::find(&p, &text, 0, (true, true)),
+                dfa::find(&p, text.as_bytes(), 0, (true, true)),
                 expected.as_ref().and_then(|caps| caps[0].clone()),
                 "{pattern} {text:?}"
             );
             assert_eq!(
-                search(&p, &text, 0, false, (true, true)).unwrap(),
+                search(&p, text.as_bytes(), 0, false, (true, true)).unwrap(),
                 expected,
                 "{pattern} {text:?}"
             );
@@ -80,11 +82,12 @@ fn subset_and_tags_agree_with_exhaustive_paths() {
 #[test]
 fn relaxed_search_agrees_with_exhaustive_paths() {
     for pattern in [r"(.+);\1;", r"(.*)\1$", r"^(a?)\1|b", r"(.)\1.*a"] {
-        let p = crate::compile::compile(pattern, crate::Options::default()).unwrap();
+        let p =
+            crate::compile::parse(pattern.as_bytes(), crate::Options::default(), false).unwrap();
         for text in ["", "aa", "aba", "x;é;é;", "aabbba", "éé\nba", "ba;ba;a;"] {
             assert_eq!(
-                search(&p, text, 0, false, (true, true)).unwrap(),
-                backtrack(&p, text, 0, false, false, (true, true)).unwrap(),
+                search(&p, text.as_bytes(), 0, false, (true, true)).unwrap(),
+                backtrack(&p, text.as_bytes(), 0, false, false, (true, true)).unwrap(),
                 "{pattern} {text:?}"
             );
         }
@@ -115,10 +118,10 @@ fn update(p: &Prog, inst: Inst, slots: &mut [usize], pos: usize) {
 }
 
 // Both histories are at the same position. An open group extends to here.
-fn better(p: &Prog, text: &str, pos: usize, new: &[usize], old: &[usize], gnu: bool) -> bool {
+fn better(p: &Prog, text: &[u8], pos: usize, new: &[usize], old: &[usize], gnu: bool) -> bool {
     let length = |s: &[usize], i: usize| {
         let start = s[i];
-        (start != NONE).then(|| text[start..s[i + 1].min(pos)].chars().count())
+        (start != NONE).then(|| text[start..s[i + 1].min(pos)].units().count())
     };
     for i in (2 * (p.nsub + 1)..new.len()).step_by(2) {
         if new[i..i + 2] != old[i..i + 2] {
@@ -149,12 +152,12 @@ fn better(p: &Prog, text: &str, pos: usize, new: &[usize], old: &[usize], gnu: b
 
 pub(super) fn search(
     p: &Prog,
-    text: &str,
+    text: &[u8],
     from: usize,
     gnu: bool,
     edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
-    if !text.is_char_boundary(from) {
+    if !text.is_boundary(from) {
         return Err(Error::Offset);
     }
     if p.backrefs {
@@ -241,7 +244,7 @@ pub(super) fn search(
             break;
         }
         current = next;
-        pos += cx.next.unwrap().len_utf8();
+        pos += cx.next.unwrap().width();
     }
     Ok(Some(public(p, best.ok_or(Error::Pattern)?)))
 }
@@ -256,36 +259,48 @@ pub(super) fn charge(steps: &mut usize) -> Result<(), Error> {
 
 #[test]
 fn reference_charges_matching_and_mismatching_scalars() {
-    let p = crate::compile::compile(r"(..)\1", crate::Options::default()).unwrap();
+    let p = crate::compile::parse(br"(..)\1", crate::Options::default(), false).unwrap();
     let mut steps = 49_999_999;
     assert_eq!(
-        reference(&p, "éaéb", 3, &[0, NONE, 0, 3], 1, &mut steps),
+        reference(
+            &p,
+            "éaéb".as_bytes(),
+            3,
+            &[0, NONE, 0, 3],
+            1,
+            &mut steps,
+            None
+        ),
         Err(Error::Limit)
     );
 }
 
 fn reference(
     p: &Prog,
-    text: &str,
+    text: &[u8],
     pos: usize,
     slots: &[usize],
     n: usize,
     steps: &mut usize,
+    partial: Option<&mut usize>,
 ) -> Result<Option<usize>, Error> {
     let (a, b) = (slots[2 * n], slots[2 * n + 1]);
-    if b == NONE || (!p.icase && b - a > text.len() - pos) {
+    if b == NONE || (partial.is_none() && !p.icase && b - a > text.len() - pos) {
         return Ok(None);
     }
     let mut right = pos;
-    for x in text[a..b].chars() {
-        let Some(y) = text[right..].chars().next() else {
+    for x in text[a..b].units() {
+        let Some(y) = text[right..].units().next() else {
+            if let Some(first) = partial {
+                *first = (*first).min(slots[0]);
+            }
             return Ok(None);
         };
         charge(steps)?;
-        if !p.same(x, y) {
+        if !x.equal(y, |a, b| p.same(a, b)) {
             return Ok(None);
         }
-        right += y.len_utf8();
+        right += y.width();
     }
     Ok(Some(right))
 }
@@ -301,10 +316,34 @@ enum Step {
 // Exhaustion is an error even if a shorter match was already found.
 fn backtrack(
     p: &Prog,
-    text: &str,
+    text: &[u8],
     from: usize,
     gnu: bool,
     filter: bool,
+    edges: (bool, bool),
+) -> Result<Option<Captures>, Error> {
+    paths(p, text, from, gnu, filter, None, edges)
+}
+
+pub(super) fn separator(
+    p: &Prog,
+    text: &[u8],
+    from: usize,
+) -> Result<(Option<std::ops::Range<usize>>, usize), Error> {
+    let mut live = text.len();
+    // Candidate filtering discards incomplete paths, exactly the ones
+    // needed here. Keep the normal backtracking work limit.
+    let caps = paths(p, text, from, false, false, Some(&mut live), (true, true))?;
+    Ok((caps.and_then(|mut v| v[0].take()), live))
+}
+
+fn paths(
+    p: &Prog,
+    text: &[u8],
+    from: usize,
+    gnu: bool,
+    filter: bool,
+    mut live: Option<&mut usize>,
     edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
     let mut work = blank(p);
@@ -329,7 +368,7 @@ fn backtrack(
     };
     let mut starts = candidates.starts.into_iter().rev();
     let mut boundaries = text[from..]
-        .char_indices()
+        .unit_indices()
         .map(|(i, _)| from + i)
         .chain(std::iter::once(text.len()));
     while let Some(start) = if filter {
@@ -352,10 +391,10 @@ fn backtrack(
                 Step::Try(pc, pos) => (pc, pos),
                 Step::Exit(pc, index, min) => {
                     let exits = candidates.exits[pc as usize].as_ref().unwrap();
-                    if exits.get(index + 1).is_some_and(|&pos| pos >= min) {
+                    if exits.get(index + 1).is_some_and(|span| span.end >= min) {
                         stack.push(Step::Exit(pc, index + 1, min));
                     }
-                    (pc, exits[index])
+                    (pc, exits[index].end)
                 }
             };
             loop {
@@ -364,8 +403,16 @@ fn backtrack(
                     return Err(Error::Limit);
                 }
                 let inst = p.insts[pc as usize];
+                if let Some(first) = live.as_deref_mut() {
+                    if pos == text.len() {
+                        *first = (*first).min(start);
+                    }
+                }
                 match inst {
                     Inst::Match => {
+                        if live.is_some() && start == pos {
+                            break;
+                        }
                         if best
                             .as_ref()
                             .is_none_or(|old| better(p, text, pos.max(old[1]), &work, old, gnu))
@@ -403,8 +450,9 @@ fn backtrack(
                             .as_ref()
                             .filter(|_| b == pc + 3)
                         {
-                            if exits.first().is_some_and(|&end| end >= pos) {
-                                stack.push(Step::Exit(b, 0, pos));
+                            let index = exits.partition_point(|span| span.start > pos);
+                            if exits.get(index).is_some_and(|span| span.end >= pos) {
+                                stack.push(Step::Exit(b, index, pos));
                             }
                             break;
                         }
@@ -433,18 +481,26 @@ fn backtrack(
                         }
                     }
                     Inst::Backref(n) => {
-                        let Some(end) = reference(p, text, pos, &work, n as usize, &mut steps)?
+                        let Some(end) = reference(
+                            p,
+                            text,
+                            pos,
+                            &work,
+                            n as usize,
+                            &mut steps,
+                            live.as_deref_mut(),
+                        )?
                         else {
                             break;
                         };
                         pos = end;
                     }
                     _ => {
-                        let Some(c) = text[pos..].chars().next().filter(|&c| p.takes(inst, c))
+                        let Some(c) = text[pos..].units().next().filter(|&c| p.takes(inst, c))
                         else {
                             break;
                         };
-                        pos += c.len_utf8();
+                        pos += c.width();
                     }
                 }
                 pc += 1;

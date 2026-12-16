@@ -197,6 +197,30 @@
       ],
       "source": "gnu",
       "timeout_ms": 250
+    },
+    {
+      "id": "bytes-dot",
+      "argv": [
+        "-aPo",
+        ".+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes-negated",
+      "argv": [
+        "-aPo",
+        "[^z]+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes-class",
+      "argv": [
+        "-aPo",
+        "[[:alpha:]]+|[0-9]+"
+      ],
+      "source": "gnu"
     }
   ]
 }
