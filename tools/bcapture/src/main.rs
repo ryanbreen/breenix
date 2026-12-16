@@ -88,17 +88,17 @@ impl Oracle {
     }
 
     fn linux(binary: &str) -> Result<Self> {
+        let pinned = std::env::var_os("BCAPTURE_LINUX_IMAGE");
+        let reference = pinned
+            .as_deref()
+            .unwrap_or_else(|| std::ffi::OsStr::new("breenix-bcapture-linux"));
         let output = Command::new("docker")
-            .args([
-                "image",
-                "inspect",
-                "--format",
-                "{{.Id}}",
-                "breenix-bcapture-linux",
-            ])
+            .args(["image", "inspect", "--format", "{{.Id}}"])
+            .arg(reference)
             .output()?;
         let image = std::str::from_utf8(&output.stdout)?.trim();
         if !output.status.success()
+            || (pinned.is_some() && reference != image)
             || !image
                 .strip_prefix("sha256:")
                 .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))

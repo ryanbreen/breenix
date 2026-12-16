@@ -14,6 +14,10 @@ reference from the repository root and select it with
 The Dockerfile pins Debian stable (trixie) by digest and installs binary
 packages only. Package updates can change the result of a fresh build.
 bcapture resolves the local tag once and runs by immutable image ID.
+For a shared Docker daemon, build under a private tag and set
+`BCAPTURE_LINUX_IMAGE` to its complete `sha256:` image ID. This also
+allows replay of an ORACLE entry without moving the default tag.
+The build checks that util-linux-extra installed hwclock.
 Each Linux ORACLE row records that SHA-256 ID, command and installed
 package version (including the Debian revision), even for commands
 without a version flag. Keep the built image to replay that exact build.
