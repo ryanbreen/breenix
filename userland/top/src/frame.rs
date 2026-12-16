@@ -283,6 +283,19 @@ pub fn clip(raw: &[u8], limit: usize) -> Vec<u8> {
     cells(raw, limit).0
 }
 
+fn memory_field(kib: u64, width: usize) -> String {
+    let mut text = kib.to_string();
+    let mut value = kib as f64;
+    for suffix in ['m', 'g', 't', 'p', 'e'] {
+        if text.len() <= width {
+            break;
+        }
+        value /= 1024.;
+        text = format!("{value:.1}{suffix}");
+    }
+    text
+}
+
 impl Frame {
     pub fn first(&self) -> Option<i32> {
         self.rows.first()?.stat.pid.try_into().ok()
@@ -328,7 +341,7 @@ impl Frame {
             line.extend(std::iter::repeat_n(b' ', 8 - n));
             let shared = r
                 .shared
-                .map(|v| v.to_string())
+                .map(|v| memory_field(v, 6))
                 .unwrap_or_else(|| "-".into());
             // Breenix pid_stat::USER_HZ = 100, TIME+ in hundredths.
             let time = format!(
@@ -339,11 +352,15 @@ impl Frame {
             );
             line.extend(
                 format!(
-                    " {:3} {:3} {:7} {:6} {shared:>6} {} {:5.1} {:5.1} {time:>9} ",
-                    r.field(18),
+                    " {:>3} {:3} {:>7} {:>6} {shared:>6} {} {:5.1} {:5.1} {time:>9} ",
+                    if r.field(18) == -100 {
+                        "rt".into()
+                    } else {
+                        r.field(18).to_string()
+                    },
                     r.field(19),
-                    r.field(23) / 1024,
-                    r.rss(),
+                    memory_field((r.field(23) / 1024) as u64, 7),
+                    memory_field(r.rss() as u64, 6),
                     r.stat.state as char,
                     r.cpu,
                     percent(r.rss() as u64, self.total)

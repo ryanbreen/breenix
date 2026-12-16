@@ -181,3 +181,21 @@ fn first_frame_uses_recent_activity() {
     assert!(lines[7].windows(4).any(|s| s == b"40.0"));
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
+
+#[test]
+fn large_memory_and_fifo_keep_columns_aligned() {
+    let p = fixture("wide");
+    let dir = p.process(7);
+    fs::write(
+        dir.join("stat"),
+        "7 (big) R 1 1 1 0 0 0 0 0 0 0 10 0 0 0 -100 0 1 0 1 12884901888 602931\n",
+    )
+    .unwrap();
+    fs::write(dir.join("statm"), "3145728 602931 262144\n").unwrap();
+    fs::write(p.procfs().join("meminfo"), "MemTotal: 8000000 kB\n").unwrap();
+    let o = options(&[b"-p7"]);
+    let lines = History::default().read(&p, &o).unwrap().lines(&o, 160);
+    let row = std::str::from_utf8(&lines[7]).unwrap();
+    assert_eq!(&row[17..48], " rt   0   12.0g   2.3g   1.0g R");
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}
