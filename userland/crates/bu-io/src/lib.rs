@@ -1,5 +1,6 @@
 //! Byte-oriented standard streams. Finish explicitly so a deferred I/O
 //! error (including EPIPE) reaches the command before it chooses its status.
+pub use bu_sys::{stderr, stdin};
 use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsFd;
 
@@ -7,7 +8,7 @@ use std::os::fd::AsFd;
 pub fn input(path: impl AsRef<std::path::Path>) -> io::Result<Box<dyn io::BufRead>> {
     let path = path.as_ref().as_os_str();
     if path == "-" {
-        Ok(Box::new(io::stdin().lock()))
+        Ok(Box::new(stdin()?))
     } else {
         Ok(Box::new(io::BufReader::new(std::fs::File::open(path)?)))
     }
@@ -44,7 +45,7 @@ pub fn stdout(f: impl FnOnce(&mut BufWriter<bu_sys::Stdout>) -> io::Result<()>) 
 
 /// StdinLock is already buffered. Flush prompts before blocking on a tty.
 pub fn copy_stdin(out: &mut impl Write) -> io::Result<()> {
-    let mut input = io::stdin().lock();
+    let mut input = stdin()?;
     let interactive = bu_sys::isatty(input.as_fd());
     let mut buf = [0; 8192];
     loop {

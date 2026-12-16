@@ -1345,6 +1345,20 @@ impl FdTableInner {
         self.fds[fd as usize].as_ref()
     }
 
+    /// Path handles remain visible to metadata and descriptor operations,
+    /// but have no I/O endpoint, even when they hold a directory open.
+    pub fn get_io(&self, fd: i32) -> Option<&FileDescriptor> {
+        self.get(fd).filter(|entry| entry.status_flags() & super::fd_flags::O_PATH == 0)
+    }
+
+    /// A missing entry gives poll POLLNVAL and select EBADF before parking.
+    pub(crate) fn poll_snapshots(
+        &self,
+        fds: impl ExactSizeIterator<Item = i32>,
+    ) -> Result<Vec<Option<FileDescriptor>>, i32> {
+        FileDescriptor::try_snapshots(fds.map(|fd| self.get_io(fd)))
+    }
+
     /// Get a mutable reference to a file descriptor (used by fcntl)
     #[allow(dead_code)]
     pub fn get_mut(&mut self, fd: i32) -> Option<&mut FileDescriptor> {

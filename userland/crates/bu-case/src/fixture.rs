@@ -139,7 +139,7 @@ impl Fixture {
     }
 }
 
-fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
+pub(super) fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid fixture hex".into());
     }

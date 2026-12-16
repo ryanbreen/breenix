@@ -3,3 +3,16 @@ hard	Homebrew gln	ln (GNU coreutils) 9.12
 replace	Homebrew gln	ln (GNU coreutils) 9.12
 exists	Homebrew gln	ln (GNU coreutils) 9.12
 same	Homebrew gln	ln (GNU coreutils) 9.12
+byte-ff	Homebrew gln	ln (GNU coreutils) 9.12
+byte-latin	Homebrew gln	ln (GNU coreutils) 9.12
+long-backup	Homebrew gln	ln (GNU coreutils) 9.12
+backup-alias	Homebrew gln	ln (GNU coreutils) 9.12
+absent	Homebrew gln	ln (GNU coreutils) 9.12
+directory	Homebrew gln	ln (GNU coreutils) 9.12
+self	Homebrew gln	ln (GNU coreutils) 9.12
+numbered-overflow	Homebrew gln	ln (GNU coreutils) 9.12
+bad-backup	Homebrew gln	ln (GNU coreutils) 9.12
+argument-ff	Homebrew gln	ln (GNU coreutils) 9.12
+input-ff	Homebrew gln	ln (GNU coreutils) 9.12
+argument-latin	Homebrew gln	ln (GNU coreutils) 9.12
+input-latin	Homebrew gln	ln (GNU coreutils) 9.12

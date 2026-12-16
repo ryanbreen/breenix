@@ -2,3 +2,10 @@ create	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
 bad	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
 context	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
 exists	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+byte-ff	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+byte-latin	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+operator-mode	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+argument-ff	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+input-ff	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+argument-latin	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12
+input-latin	Homebrew gmkfifo	mkfifo (GNU coreutils) 9.12

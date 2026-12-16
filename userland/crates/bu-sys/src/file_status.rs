@@ -88,7 +88,7 @@ impl Table {
         }
         let mut fields = line.split(|&b| b == b':');
         let name = fields.next()?;
-        fields.next()?; // Display lookup is independent of the password field.
+        fields.next()?; // Password data is irrelevant to display names.
         if name.is_empty() {
             return None;
         }
@@ -167,13 +167,6 @@ pub fn mode_string(mode: u32) -> String {
 }
 
 #[test]
-fn display_names_do_not_require_login_fields() {
-    for line in [b"Bob:*:42:1::relative:".as_slice(), b"Bob:x:42:1:::/bin/sh"] {
-        assert_eq!(Table::Users.entry(line), Some((42, b"Bob".as_slice())));
-    }
-}
-
-#[test]
 fn account_bytes_do_not_discard_the_table() {
     use std::os::unix::ffi::OsStrExt;
     let path = std::env::temp_dir().join(format!("bu-accounts-{}", std::process::id()));
@@ -183,4 +176,13 @@ fn account_bytes_do_not_discard_the_table() {
     fs::remove_file(path).unwrap();
     assert_eq!(names[&42].as_bytes(), b"a\xff");
     assert_eq!(names[&43].as_bytes(), b"b");
+}
+
+#[test]
+fn display_names_do_not_require_login_credentials() {
+    assert_eq!(
+        Table::Users.entry(b"n\xff:*:12:5::relative:"),
+        Some((12, &b"n\xff"[..]))
+    );
+    assert_eq!(Table::Groups.entry(b"g\xe9::5:"), Some((5, &b"g\xe9"[..])));
 }

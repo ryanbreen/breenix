@@ -36,6 +36,8 @@ fn main() {
     let text = fs::read_to_string(source).unwrap();
     // Run the metadata path with a proc registry that has no content backend.
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("path_file.rs"), &text[text.find("struct PathFile {").unwrap()
+        ..text.find("impl core::fmt::Debug for PathFile").unwrap()]).unwrap();
     let stat = &text[text.find("/// stat structure (Linux").unwrap()
         ..text.find("use crate::fs::permissions::Credentials as FileCredentials").unwrap()];
     let source = "../../kernel/src/syscall/fs/virtual_node.rs";

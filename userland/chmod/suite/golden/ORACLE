@@ -5,3 +5,12 @@ numeric	Homebrew gchmod	chmod (GNU coreutils) 9.12
 minus	Homebrew gchmod	chmod (GNU coreutils) 9.12
 invalid	Homebrew gchmod	chmod (GNU coreutils) 9.12
 recursive-change	Homebrew gchmod	chmod (GNU coreutils) 9.12
+byte-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
+byte-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
+minus-modes	Homebrew gchmod	chmod (GNU coreutils) 9.12
+long-h	Homebrew gchmod	chmod (GNU coreutils) 9.12
+argument-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
+input-ff	Homebrew gchmod	chmod (GNU coreutils) 9.12
+argument-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
+input-latin	Homebrew gchmod	chmod (GNU coreutils) 9.12
+conflict-0	Homebrew gchmod	chmod (GNU coreutils) 9.12

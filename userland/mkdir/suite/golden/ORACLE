@@ -2,3 +2,10 @@ parents	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
 exists	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
 bad	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
 label	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+byte-ff	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+byte-latin	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+parent-file	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+argument-ff	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+input-ff	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+argument-latin	Homebrew gmkdir	mkdir (GNU coreutils) 9.12
+input-latin	Homebrew gmkdir	mkdir (GNU coreutils) 9.12

@@ -3,11 +3,62 @@ use crate::syscall_errno::ENOENT;
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
 const S_IFLNK: u32 = 0o120000;
+const S_IFMT: u32 = 0o170000;
 include!(concat!(env!("OUT_DIR"), "/proc_stat.rs"));
 #[path = "../../../kernel/src/syscall/fs/statx.rs"]
 mod statx;
 
 use crate::fs::procfs;
+
+mod virtual_node {
+    use super::Stat;
+    use std::rc::Rc;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub static NAME: Cell<Rc<Cell<i64>>> = Cell::new(Rc::new(Cell::new(0)));
+    }
+
+    pub struct Held(Rc<Cell<i64>>);
+
+    impl Held {
+        pub fn current_stat(&self, _: &str) -> Result<Stat, u64> {
+            let mut st = Stat::zeroed();
+            st.st_mode = super::S_IFREG | 0o600;
+            st.st_size = self.0.get();
+            Ok(st)
+        }
+    }
+
+    pub fn lookup(path: &str) -> Result<(Stat, Held), u64> {
+        let file = NAME.take();
+        NAME.set(file.clone());
+        let held = Held(file);
+        Ok((held.current_stat(path)?, held))
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/path_file.rs"));
+
+#[test]
+fn path_file_follows_size_changes_across_name_replacement() {
+    let original = std::rc::Rc::new(std::cell::Cell::new(5));
+    virtual_node::NAME.set(original.clone());
+    let held = PathFile::lookup("/dev/shm/x".into()).unwrap();
+    assert_eq!(held.kind, S_IFREG);
+    assert_eq!(held.current_stat().unwrap().st_size, 5);
+    virtual_node::NAME.set(Default::default());
+    original.set(37);
+    assert_eq!(held.current_stat().unwrap().st_size, 37);
+}
+
+#[test]
+fn teardown_directory_has_no_short_alias() {
+    let mut st = Stat::zeroed();
+    fill_proc(&mut st, "/proc/trace/teardown").unwrap();
+    assert_eq!(st.st_mode, S_IFDIR | 0o555);
+    assert_eq!(fill_proc(&mut st, "/proc/teardown"), Err(ENOENT as u64));
+}
 
 #[test]
 fn diagnostics_need_no_content() {

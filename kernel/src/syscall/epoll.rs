@@ -352,7 +352,7 @@ fn current_entry(fd: i32) -> Result<FileDescriptor, i32> {
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(errno::ESRCH)?;
     let (_, process) = manager.find_process_by_thread(tid).ok_or(errno::ESRCH)?;
-    process.fd_table.get(fd).ok_or(errno::EBADF)?.try_snapshot()
+    process.fd_table.get_io(fd).ok_or(errno::EBADF)?.try_snapshot()
 }
 
 /// The epoll instance `epfd` refers to: EBADF for no descriptor, EINVAL for
