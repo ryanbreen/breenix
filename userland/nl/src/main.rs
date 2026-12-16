@@ -146,7 +146,7 @@ fn main() -> ExitCode {
                 if !delim.is_empty() {
                     if let Some(i) = sections.iter().position(|s| s.as_bytes() == line) {
                         section = i;
-                        if i == 2 && reset {
+                        if reset {
                             number = Some(first)
                         }
                         blanks = 0;

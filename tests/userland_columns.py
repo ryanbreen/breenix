@@ -42,5 +42,7 @@ with tempfile.TemporaryDirectory() as directory:
     right.write_bytes(b"abd y\na_b x\n")
     check("join -i left right", b"", b"aBd 3 y\na_b 1 x\n")
 
+    check("nl -fa -w1", b"a\n\\:\\:\nb\n\\:\nc\n", b"1\ta\n\n1\tb\n\n1\tc\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")
