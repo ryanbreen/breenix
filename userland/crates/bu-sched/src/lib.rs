@@ -28,20 +28,33 @@ pub fn execute(program: &str, argv: &[&OsStr]) -> Result<(), OsString> {
         126
     })
 }
-// Breenix scheduler calls take thread IDs. Resolve the process leader
-// through proc_pid_task(5) before changing any policy or affinity.
+// Breenix allocates PIDs and TIDs separately. Never redirect a live
+// thread ID to the first member of a different process.
 pub fn threads(pid: u32, all: bool) -> Result<Vec<u32>, OsString> {
-    if pid == 0 && !all {
+    let proc = bu_proc::Proc::new("/");
+    if all {
+        let tids = proc
+            .tasks(if pid == 0 { std::process::id() } else { pid })
+            .map_err(|e| e.to_string())?;
+        if tids.is_empty() {
+            return Err(format!("no threads for pid {pid}").into());
+        }
+        return Ok(tids);
+    }
+    if pid == 0 {
         return Ok(vec![0]);
     }
-    let mut tids = bu_proc::Proc::new("/")
-        .tasks(if pid == 0 { std::process::id() } else { pid })
-        .map_err(|e| e.to_string())?;
-    if tids.is_empty() {
-        return Err(format!("no threads for pid {pid}").into());
+    let tids = match proc.tasks(pid) {
+        Ok(ids) => ids,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.to_string().into()),
+    };
+    if tids.is_empty() || tids.contains(&pid) {
+        return Ok(vec![pid]);
     }
-    if !all {
-        tids.truncate(1)
+    match bu_sys::process::sched_getscheduler(pid) {
+        Err(e) if e.raw_os_error() == Some(3) => Ok(vec![tids[0]]), // ESRCH: PID only
+        Err(e) => Err(e.to_string().into()),
+        Ok(_) => Err(format!("ambiguous process and thread id {pid}").into()),
     }
-    Ok(tids)
 }
