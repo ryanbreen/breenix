@@ -38,5 +38,9 @@ with tempfile.TemporaryDirectory() as directory:
     right.write_bytes(b"k v\n\xe9 right\n")
     check("join left right", b"", b"k caf\xe9 v\n")
 
+    left.write_bytes(b"abc 2\naBd 3\na_b 1\n")
+    right.write_bytes(b"abd y\na_b x\n")
+    check("join -i left right", b"", b"aBd 3 y\na_b 1 x\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")

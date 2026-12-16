@@ -87,7 +87,7 @@ impl Source<'_> {
         if self.insensitive {
             let mut folded = Vec::with_capacity(key.len());
             for chunk in key.utf8_chunks() {
-                folded.extend_from_slice(chunk.valid().to_lowercase().as_bytes());
+                folded.extend_from_slice(chunk.valid().to_uppercase().as_bytes());
                 folded.extend_from_slice(chunk.invalid());
             }
             key = folded;
