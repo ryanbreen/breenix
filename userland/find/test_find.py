@@ -19,6 +19,23 @@ class Find(unittest.TestCase):
         return subprocess.run([FIND, *args], cwd=self.root, check=True,
                               stdout=options.get("stdout", subprocess.PIPE)).stdout
 
+    def test_parent(self):
+        (self.root / "real/sub").mkdir(parents=True)
+        (self.root / "real/sub/x").touch()
+        (self.root / "link").symlink_to("real")
+        for flag in ("-P", "-L"):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.find(flag, "link/sub"), b"link/sub\nlink/sub/x\n")
+
+    def test_search_only(self):
+        (self.root / "q").touch()
+        self.root.chmod(0o111)
+        try:
+            self.assertEqual(self.find("q"), b"q\n")
+            self.assertEqual(self.find(self.root / "q"), os.fsencode(self.root / "q") + b"\n")
+        finally:
+            self.root.chmod(0o700)
+
     def test_swap(self):
         swap = ("-exec", "sh", "-c", 'mv top/d moved && ln -s "$PWD/victim" top/d', ";")
         for action in [("-delete",), ("-execdir", "cat", "{}", ";"),

@@ -438,6 +438,19 @@ enum Step {
     Leave(Visit, Metadata, (u64, u64)),
 }
 
+fn pin(path: &Path) -> io::Result<File> {
+    // A parent or the original cwd only needs search permission. Linux
+    // supports O_PATH for these handles. Breenix requires a readable fd.
+    #[cfg(target_os = "linux")]
+    const FLAGS: i32 = bu_sys::O_DIRECTORY as i32 | 0x200000;
+    #[cfg(not(target_os = "linux"))]
+    const FLAGS: i32 = bu_sys::O_DIRECTORY as i32;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FLAGS)
+        .open(path)
+}
+
 fn start(root: &Path) -> io::Result<Visit> {
     let bytes = root.as_os_str().as_bytes();
     let end = bytes.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
@@ -455,21 +468,9 @@ fn start(root: &Path) -> io::Result<Visit> {
         };
         (parent, Path::new(OsStr::from_bytes(&bytes[split..end])))
     };
-    let mut dir = File::open(if parent.is_absolute() { "/" } else { "." })?;
-    for component in parent.components() {
-        use std::path::Component;
-        if matches!(component, Component::RootDir | Component::CurDir) {
-            continue;
-        }
-        let at = bu_sys::Entry {
-            parent: Some(&dir),
-            name: Path::new(component.as_os_str()),
-        };
-        let expected = at.status()?;
-        let next = at.open_directory()?;
-        bu_walk::verify_directory(&next, (expected.st_dev, expected.st_ino))?;
-        dir = next;
-    }
+    // Pathname resolution follows intermediate links in a supplied operand.
+    // Pin its parent before inspecting the final component.
+    let dir = pin(parent)?;
     Ok(Visit {
         path: root.to_owned(),
         leaf: leaf.to_owned(),
@@ -482,7 +483,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
     let mut s = State {
         plan,
         out,
-        origin: File::open(".")?,
+        origin: pin(Path::new("."))?,
         failed: false,
         prune: false,
         quit: false,
