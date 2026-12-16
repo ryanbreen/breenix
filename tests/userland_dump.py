@@ -61,3 +61,6 @@ class Commands(unittest.TestCase):
                 self.assertIn(b"world", expected)
                 self.assertEqual(self.invoke(cmd + " a sub z missing", status=1,
                                             errors=[b"sub", b"missing"]), expected)
+
+    def test_string_length(self):
+        self.assertEqual(self.invoke("od -S 3", b"ab\0hello\0"), b"0000003 hello\n")

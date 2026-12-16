@@ -1,7 +1,7 @@
 const HELP: &str = "Usage: od [OPTION]... [FILE]...
 Show input in blocks. -A d|o|x|n selects offsets. -t acdfoux accepts numeric sizes and z adds text.
 -j N skips bytes, -N N limits bytes, -w[N] sets row size, -v keeps duplicates.
--c shows escapes, -x hex words, -S[N] terminated strings. --endian=big|little sets byte order.
+-c shows escapes, -x hex words, -S N or --strings[=N] terminated strings. --endian=big|little sets byte order.
 ";
 
 use bu_diag::Diagnostics;
@@ -19,7 +19,8 @@ const OPT: &[Spec] = &[
     Spec::new("width", Some('w'), Arg::Optional),
     Spec::new("output-duplicates", Some('v'), Arg::Flag),
     Spec::new("endian", None, Arg::Required),
-    Spec::new("strings", Some('S'), Arg::Optional),
+    Spec::new("strings", None, Arg::Optional),
+    Spec::new("S", Some('S'), Arg::Required),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
     Spec::new("a", Some('a'), Arg::Flag),
@@ -246,7 +247,7 @@ fn dump(
                     _ => return Err(io::Error::other("invalid byte order")),
                 }
             }
-            "strings" => {
+            "strings" | "S" => {
                 strings = Some(if v.is_empty() {
                     3
                 } else {
