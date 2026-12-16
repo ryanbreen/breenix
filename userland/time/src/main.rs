@@ -141,7 +141,10 @@ fn run(parsed: bu_opt::Parsed<'_>) -> io::Result<u8> {
     for opt in parsed.options {
         match opt.name {
             "format" => fmt = opt.value.unwrap().as_bytes().to_vec(),
-            "portability" => fmt = b"real %e\nuser %U\nsys %S".to_vec(),
+            "portability" => {
+                quiet = true;
+                fmt = b"real %e\nuser %U\nsys %S".to_vec();
+            }
             "verbose" => fmt = VERBOSE.to_vec(),
             "quiet" => quiet = true,
             "output" => path = opt.value,
