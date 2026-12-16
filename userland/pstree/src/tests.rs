@@ -42,10 +42,11 @@ fn snapshot() {
     assert_eq!(run(&["-Asp", "3"]), b"init(1)---parent(2)---leaf(3)\n");
     assert_eq!(
         run(&["-Aau", "2"]),
-        b"parent \\033\\012\\377\n  |-leaf \\033\\012\\377\n  `-peer(3) \\033\\012\\377\n"
+        b"parent(2) \\033\\012\\377\n  |-leaf \\033\\012\\377\n  `-peer(3) \\033\\012\\377\n"
     );
     fs::create_dir(root.join("etc")).unwrap();
     fs::write(root.join("etc/passwd"), "alice:x:2:2::/:/\n").unwrap();
     assert_eq!(run(&["-A", "alice"]), b"parent-+-leaf\n       `-peer\n");
+    assert_eq!(run(&["-Apu", "3"]), b"leaf(3,alice)\n");
     fs::remove_dir_all(root).unwrap();
 }

@@ -267,9 +267,16 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
             if opt.pgids {
                 attrs.push(s.field(5).unwrap().to_string().into_bytes())
             } // proc_pid_stat(5)
-            if opt.uid && pid != root && users.get(&pid) != users.get(&s.ppid) {
+            if opt.uid {
                 if let Some(id) = users.get(&pid) {
-                    attrs.push(username(id))
+                    let changed = if pid == root {
+                        id != b"0"
+                    } else {
+                        Some(id) != users.get(&s.ppid)
+                    };
+                    if changed {
+                        attrs.push(username(id))
+                    }
                 }
             }
             if !attrs.is_empty() {
