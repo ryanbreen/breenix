@@ -12,7 +12,6 @@ pub(super) struct Exec {
     batch: bool,
     dir: Option<Rc<File>>,
     pending: Vec<OsString>,
-    identities: Vec<(u64, u64)>,
     bytes: usize,
     budget: usize,
 }
@@ -43,7 +42,6 @@ impl Exec {
             batch,
             dir: None,
             pending: vec![],
-            identities: vec![],
             bytes: 0,
             budget: 131072usize.saturating_sub(fixed),
         })
@@ -73,32 +71,14 @@ impl Exec {
     pub fn flush(&mut self, s: &mut State) -> io::Result<()> {
         if !self.pending.is_empty() {
             let mut args: Vec<_> = self.words.iter().map(OsString::from).collect();
-            if let Some(dir) = &self.dir {
-                for (name, expected) in self.pending.drain(..).zip(self.identities.drain(..)) {
-                    let path = Path::new(&name);
-                    let at = bu_sys::Entry {
-                        parent: Some(dir),
-                        name: path,
-                    };
-                    match at.status() {
-                        Ok(st) if (st.st_dev, st.st_ino) == expected => args.push(name),
-                        Ok(_) => s.error(path, io::Error::other("file changed before execution")),
-                        Err(err) => s.error(path, err),
-                    }
-                }
-            } else {
-                args.append(&mut self.pending);
-            }
+            args.append(&mut self.pending);
             self.bytes = 0;
-            if args.len() > self.words.len() {
-                self.invoke(&args, s)?;
-            }
+            self.invoke(&args, s)?;
         }
         Ok(())
     }
     pub fn run(&mut self, e: &Entry, s: &mut State) -> io::Result<bool> {
         let name = if self.local {
-            e.checked()?;
             if !self
                 .dir
                 .as_ref()
@@ -117,9 +97,6 @@ impl Exec {
             }
             self.bytes += name.len() + 1;
             self.pending.push(name);
-            if self.local {
-                self.identities.push(e.identity);
-            }
             return Ok(true);
         }
         if self.ask {

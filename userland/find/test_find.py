@@ -36,6 +36,17 @@ class Find(unittest.TestCase):
         finally:
             self.root.chmod(0o700)
 
+    def test_replace(self):
+        replace = ("-execdir", "sh", "-c", 'echo new > tmp && mv tmp "$1"', "sh", "{}", ";")
+        for action in [("-execdir", "cat", "{}", ";"), ("-execdir", "cat", "{}", "+"),
+                       ("-delete",)]:
+            with self.subTest(action=action):
+                path = self.root / "a.txt"
+                path.write_text("old")
+                result = self.find(".", "-name", "a.txt", *replace, *action)
+                self.assertEqual(result, b"new\n" if "cat" in action else b"")
+                self.assertEqual(path.exists(), "cat" in action)
+
     def test_swap(self):
         swap = ("-exec", "sh", "-c", 'mv top/d moved && ln -s "$PWD/victim" top/d', ";")
         for action in [("-delete",), ("-execdir", "cat", "{}", ";"),

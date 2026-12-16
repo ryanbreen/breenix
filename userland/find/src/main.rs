@@ -390,7 +390,8 @@ impl Expr {
                     return Ok(true);
                 }
                 let result = e
-                    .checked()
+                    .relative()
+                    .status()
                     .and_then(|status| e.at().remove(status.is_dir()));
                 match result {
                     Ok(()) => true,
@@ -518,7 +519,6 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                 let follow = plan.follow(v.depth) || trailing;
                 let entering = previous.is_none();
                 // Postorder visits still describe the original directory.
-                // Only an action using its name needs to revalidate that name.
                 let (meta, identity) = if let Some(saved) = previous {
                     saved
                 } else {
