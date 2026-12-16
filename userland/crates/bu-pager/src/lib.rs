@@ -184,7 +184,7 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
                 changed = true;
             }
         }
-        let page = layout.page(&mut src, top, height)?;
+        let mut page = layout.page(&mut src, top, height)?;
         let pending = (!src.eof
             && (src.len == 0
                 || skip > 0
@@ -240,7 +240,17 @@ fn page_file(opt: &Options, name: &OsStr, mut src: Source) -> io::Result<Action>
         } else {
             Duration::MAX
         };
-        let key = match decoder.read(&mut display.tty, timeout)? {
+        let input = decoder.read(&mut display.tty, timeout)?;
+        // The file can be truncated while we wait for a command. Refresh
+        // both ends of the displayed page before using its offsets again.
+        if !src.pipe && !following && src.update()? {
+            if top.byte >= src.len {
+                top = layout.last(&mut src)?;
+            }
+            page = layout.page(&mut src, top, height)?;
+            changed = true;
+        }
+        let key = match input {
             Input::Key(key) => key,
             Input::Eof => return Ok(Action::Quit),
             Input::Signal(SIGINT) if !opt.more => {

@@ -76,6 +76,21 @@ class Pager(unittest.TestCase):
         output = self.until(b"two")
         self.assertIn(b"\x1b[31mone", output)
 
+    def test_truncate_while_paging(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            path.write_bytes(b"before\n" * 32000)
+            self.launch(path)
+            self.until(b"before")
+            path.write_bytes(b"")
+            os.write(self.master, b"G")
+            self.until(b"~")
+            path.write_bytes(b"replacement\n")
+            os.write(self.master, b"G")
+            self.until(b"replacement")
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sparse"
