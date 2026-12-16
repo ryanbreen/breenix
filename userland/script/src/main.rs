@@ -242,6 +242,12 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or_default());
     logs.finish(code)?;
     if !o.quiet {
+        if let Some(limit) = o.limit.filter(|_| logs.exceeded()) {
+            writeln!(
+                io::stdout(),
+                "Script terminated, max output files size {limit} exceeded."
+            )?;
+        }
         writeln!(io::stdout(), "Script done.")?;
     }
     Ok(if logs.exceeded() || STOP.load(Ordering::Relaxed) {

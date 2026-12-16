@@ -80,3 +80,22 @@ fn hidden_input_and_output_share_one_timeline() {
     assert!(body.starts_with(b"\nScript done on "));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn output_limit_reports_why_recording_ended() {
+    let dir = std::env::temp_dir().join(format!("limit-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_script"))
+        .current_dir(&dir)
+        .env("SHELL", "/bin/sh")
+        .args(["-o", "2", "-c", "echo over", "out"])
+        .output()
+        .unwrap();
+    let log = fs::read_to_string(dir.join("out")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.ends_with(
+        b"over\r\nScript terminated, max output files size 2 exceeded.\nScript done.\n"
+    ));
+    assert!(log.ends_with(" [<max output size exceeded>]\n"));
+}

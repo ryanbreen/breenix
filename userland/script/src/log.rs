@@ -261,11 +261,13 @@ impl Logs {
     }
     pub fn finish(&mut self, status: i32) -> io::Result<()> {
         let now = stamp()?;
+        let reason = if self.exceeded() {
+            "<max output size exceeded>".to_owned()
+        } else {
+            format!("COMMAND_EXIT_CODE=\"{status}\"")
+        };
         for log in &mut self.files {
-            writeln!(
-                log.file,
-                "\nScript done on {now} [COMMAND_EXIT_CODE=\"{status}\"]"
-            )?;
+            writeln!(log.file, "\nScript done on {now} [{reason}]")?;
         }
         self.header(
             "DURATION",
