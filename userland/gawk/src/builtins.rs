@@ -215,7 +215,7 @@ impl Vm {
     }
 
     fn split_call(&mut self, args: &[Expr], by_field: bool) -> Res<Value> {
-        let s = self.eval(&args[0])?.text();
+        let s = self.eval_string(&args[0])?;
         let dest = self.array(&args[1])?;
         let parts = if !by_field && args.len() == 2 && self.cfg.csv {
             Pieces {
@@ -258,7 +258,7 @@ impl Vm {
     }
 
     fn match_call(&mut self, args: &[Expr]) -> Res<Value> {
-        let s = self.eval(&args[0])?.text();
+        let s = self.eval_string(&args[0])?;
         let pat = self.pattern(&args[1])?;
         let caps = self
             .regex(&pat)?
@@ -297,7 +297,7 @@ impl Vm {
     fn substitute(&mut self, name: &str, args: &[Expr]) -> Res<Value> {
         let pat = self.pattern(&args[0])?;
         let re = self.regex(&pat)?;
-        let replacement = self.eval(&args[1])?.text();
+        let replacement = self.eval_string(&args[1])?;
         let gensub = name == "gensub";
         let nth = match name {
             "sub" => 1,
@@ -321,7 +321,7 @@ impl Vm {
             (None, Some(t)) => self.eval(t)?,
             _ => self.get("$0"),
         };
-        let s = original.text();
+        let s = self.as_string(&original)?;
         let mut out = String::new();
         let (mut from, mut end, mut count) = (0, 0, 0);
         while let Some(caps) = re.captures_at(&s, from).map_err(|e| e.to_string())? {
@@ -510,25 +510,25 @@ impl Vm {
             } as f64),
             "typeof" => Str(kind(&x).to_owned()),
             "isarray" => Value::from(matches!(x, Arr(_))),
-            "sprintf" => Str(self.format(&x.text(), &values[1..])?),
-            "substr" => Str(x
-                .text()
+            "sprintf" => Str(self.format(&self.as_string(&x)?, &values[1..])?),
+            "substr" => Str(self
+                .as_string(&x)?
                 .chars()
                 .skip((second() as usize).saturating_sub(1))
                 .take(values.get(2).map_or(usize::MAX, |v| v.num() as usize))
                 .collect()),
             "tolower" => Str(if self.cfg.bytes {
-                x.text().to_ascii_lowercase()
+                self.as_string(&x)?.to_ascii_lowercase()
             } else {
-                x.text().to_lowercase()
+                self.as_string(&x)?.to_lowercase()
             }),
             "toupper" => Str(if self.cfg.bytes {
-                x.text().to_ascii_uppercase()
+                self.as_string(&x)?.to_ascii_uppercase()
             } else {
-                x.text().to_uppercase()
+                self.as_string(&x)?.to_uppercase()
             }),
             "index" => {
-                let (mut s, mut needle) = (x.text(), values[1].text());
+                let (mut s, mut needle) = (self.as_string(&x)?, self.as_string(&values[1])?);
                 if self.get("IGNORECASE").num() != 0.0 {
                     s = s.to_lowercase();
                     needle = needle.to_lowercase();
@@ -618,6 +618,15 @@ impl Vm {
     }
 
     pub(super) fn format(&self, fmt: &str, args: &[Value]) -> Res<String> {
+        self.format_with(fmt, args, |v| self.as_string(v))
+    }
+    // Formatting CONVFMT itself must not recursively expand a %s.
+    pub(super) fn format_with(
+        &self,
+        fmt: &str,
+        args: &[Value],
+        stringify: impl Fn(&Value) -> Res<String>,
+    ) -> Res<String> {
         let mut out = String::new();
         let mut input = fmt;
         let mut index = 0;
@@ -705,8 +714,7 @@ impl Vm {
                         };
                         c.unwrap_or('\0').to_string()
                     } else {
-                        value
-                            .text()
+                        stringify(value)?
                             .chars()
                             .take(precision.unwrap_or(usize::MAX))
                             .collect()

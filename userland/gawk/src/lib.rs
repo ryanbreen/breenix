@@ -283,10 +283,14 @@ impl Vm {
     fn string(&self, v: &Value, fmt: &str) -> Res<String> {
         match v {
             Big(s) if s.contains('.') => {
-                self.format(&self.get(fmt).text(), std::slice::from_ref(v))
+                self.format_with(&self.get(fmt).text(), std::slice::from_ref(v), |x| {
+                    Ok(x.text())
+                })
             }
             Num(n) if n.fract() != 0. => {
-                self.format(&self.get(fmt).text(), std::slice::from_ref(v))
+                self.format_with(&self.get(fmt).text(), std::slice::from_ref(v), |x| {
+                    Ok(x.text())
+                })
             }
             Arr(_) => Err("attempt to use array in a scalar context".into()),
             _ => Ok(v.text()),
@@ -387,11 +391,18 @@ impl Vm {
             _ => Err("attempt to use scalar as array".into()),
         }
     }
+    fn as_string(&self, v: &Value) -> Res<String> {
+        self.string(v, "CONVFMT")
+    }
+    fn eval_string(&mut self, e: &Expr) -> Res<String> {
+        let v = self.eval(e)?;
+        self.as_string(&v)
+    }
     fn pattern(&mut self, e: &Expr) -> Res<String> {
         if let Expr::Regex(s) = e {
             Ok(s.clone())
         } else {
-            Ok(self.eval(e)?.text())
+            self.eval_string(e)
         }
     }
 }

@@ -90,7 +90,7 @@ impl Vm {
             if self.cfg.sandbox {
                 return Err("redirection not allowed in sandbox mode".into());
             }
-            let path = self.eval(e)?.text();
+            let path = self.eval_string(e)?;
             let mut streams = std::mem::take(&mut self.streams);
             let record = streams.reader(op, &path).and_then(|r| r.next(self));
             self.streams = streams;

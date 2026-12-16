@@ -152,13 +152,15 @@ impl Vm {
                 self.string(&l, "CONVFMT")? + &self.string(&r, "CONVFMT")?
             )),
             "==" | "!=" | "<" | ">" | "<=" | ">=" => {
-                let cmp = if !self.cfg.traditional
-                    && self.get("IGNORECASE").truth()
-                    && !(l.numeric() && r.numeric())
-                {
-                    l.text().to_lowercase().cmp(&r.text().to_lowercase())
-                } else {
+                let cmp = if l.numeric() && r.numeric() {
                     l.cmp_value(&r)
+                } else {
+                    let (a, b) = (self.as_string(&l)?, self.as_string(&r)?);
+                    if !self.cfg.traditional && self.get("IGNORECASE").truth() {
+                        a.to_lowercase().cmp(&b.to_lowercase())
+                    } else {
+                        a.cmp(&b)
+                    }
                 };
                 Ok(match op {
                     "==" => cmp.is_eq(),
@@ -205,11 +207,7 @@ impl Vm {
             if self.cfg.sandbox && name == "system" {
                 return Err("system: not allowed in sandbox mode".into());
             }
-            let mut arg = |i: usize| {
-                args.get(i)
-                    .map(|x| self.eval(x).map(|v| v.text()))
-                    .transpose()
-            };
+            let mut arg = |i: usize| args.get(i).map(|x| self.eval_string(x)).transpose();
             let path = arg(0)?.unwrap_or_default();
             let direction = arg(1)?.unwrap_or_default();
             let code = match name {
@@ -276,7 +274,7 @@ impl Vm {
         let values = args.iter().map(|a| self.eval(a)).collect::<Res<Vec<_>>>()?;
         let text = if formatted {
             let (fmt, rest) = values.split_first().ok_or("printf requires a format")?;
-            self.format(&fmt.text(), rest)?
+            self.format(&self.as_string(fmt)?, rest)?
         } else {
             let line = if values.is_empty() {
                 self.get("$0").text()
@@ -293,7 +291,7 @@ impl Vm {
             if self.cfg.sandbox {
                 return Err("redirection not allowed in sandbox mode".into());
             }
-            let path = self.eval(x)?.text();
+            let path = self.eval_string(x)?;
             self.streams
                 .output(Some((op, &path)), &text, self.cfg.bytes)
         } else {
@@ -370,8 +368,15 @@ impl Vm {
                                 start = Some(i);
                                 false
                             }
-                            Some(re @ Expr::Regex(_)) => self.matches(&v.text(), re)?,
-                            Some(x) => v.cmp_value(&self.eval(x)?).is_eq(),
+                            Some(re @ Expr::Regex(_)) => self.matches(&self.as_string(&v)?, re)?,
+                            Some(x) => {
+                                let w = self.eval(x)?;
+                                if v.numeric() && w.numeric() {
+                                    v.cmp_value(&w).is_eq()
+                                } else {
+                                    self.as_string(&v)? == self.as_string(&w)?
+                                }
+                            }
                         };
                         if hit {
                             start = Some(i);
