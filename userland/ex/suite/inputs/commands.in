@@ -1,0 +1,7 @@
+2yank
+$put
+1,2join
+%p
+undo
+%p
+q!
