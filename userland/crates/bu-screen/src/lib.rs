@@ -42,6 +42,9 @@ impl<W: Write> Screen<W> {
     }
     fn leave(&mut self) -> io::Result<()> {
         if !self.alternate {
+            // LINES may have restricted scrolling to part of the terminal.
+            // Reset margins before positioning the cursor since DECSTBM homes it.
+            self.out.write_all(b"\x1b[r")?;
             if !self.previous.is_empty() {
                 write!(self.out, "\x1b[{};1H\r\n", self.previous.len())?;
             }
@@ -179,9 +182,10 @@ mod tests {
         let mut out = Vec::new();
         {
             let mut screen = Screen::primary(&mut out, false);
-            screen.draw(24, 80, &[b"frame".to_vec()], false).unwrap();
+            screen.draw(10, 80, &[b"frame".to_vec()], false).unwrap();
         }
         assert!(!out.windows(4).any(|s| s == b"1049"));
+        assert!(out.ends_with(b"\x1b[r\x1b[1;1H\r\n"));
         assert!(out.ends_with(b"\x1b[1;1H\r\n"));
     }
     #[test]
