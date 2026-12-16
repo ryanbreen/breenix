@@ -353,7 +353,7 @@ impl Vm {
                     let a = self.array(e)?;
                     let order = self.item("PROCINFO", "sorted_in").text();
                     for key in self.keys(&a, &order)? {
-                        self.set(k, Input(key));
+                        self.set(k, Str(key));
                         if !self.loop_body(b)? {
                             break;
                         }
