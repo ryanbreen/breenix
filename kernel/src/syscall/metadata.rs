@@ -35,6 +35,9 @@ pub(crate) fn directory_of(kind: FdKind) -> Result<namei::WorkingDir, u64> {
 }
 
 fn directory_with_cache(kind: FdKind, cache: vfs::path_cache::OpenCache) -> Result<namei::WorkingDir, u64> {
+    if let Some(path) = kind.virtual_directory() {
+        return super::exec::copy_string(path).map(namei::WorkingDir::Virtual);
+    }
     if let FdKind::Ipc(ref object) = kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !file.directory { return Err(ENOTDIR as u64); }
@@ -210,6 +213,9 @@ fn by_fd(fd: i32, change: Change) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     let entry = match descriptor_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
+    if entry.status_flags() & crate::ipc::fd_flags::O_PATH != 0 {
+        return SyscallResult::Err(EBADF as u64);
+    }
     // A terminal revoked from this description changes through it no more.
     if entry.terminal_revoked() {
         return SyscallResult::Err(EIO as u64);

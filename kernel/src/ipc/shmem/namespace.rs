@@ -52,6 +52,9 @@ impl core::fmt::Debug for ShmDirectory {
     }
 }
 impl IpcFile for ShmDirectory {
+    fn virtual_directory(&self) -> Option<&str> {
+        Some("/dev/shm")
+    }
     fn as_any(&self) -> &dyn core::any::Any {
         self
     }
@@ -442,12 +445,12 @@ pub fn virtual_entry(path: &str) -> Option<Option<bool>> {
         Err(_) => None,
     })
 }
-pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
+pub fn stat_path(path: &str) -> Option<Result<Stat, u64>> {
     let name = match component(path)? {
         Ok(name) => name,
-        Err(e) => return Some(SyscallResult::Err(e)),
+        Err(e) => return Some(Err(e)),
     };
-    Some(result((|| {
+    Some((|| {
         let mut st = Stat::zeroed();
         if name.is_empty() {
             fill_directory(&mut st);
@@ -466,10 +469,8 @@ pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
             }
             .fill_stat(&mut st);
         }
-        crate::syscall::userptr::copy_to_user(statbuf as *mut Stat, &st)
-            .map_err(|_| errno::EFAULT as u64)?;
-        Ok(0)
-    })()))
+        Ok(st)
+    })())
 }
 pub(crate) fn mmap_source(
     descriptor: &FileDescriptor,

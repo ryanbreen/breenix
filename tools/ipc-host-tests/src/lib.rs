@@ -2,6 +2,32 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 extern crate alloc;
+
+#[test]
+fn virtual_directory_survives_descriptor_snapshot() {
+    use fd::{FdKind, FileDescriptor};
+    let proc = FdKind::ProcfsDirectory {
+        path: "/proc/1".into(), position: 3, inode: 10, owner: (1, 2),
+    };
+    for (kind, path) in [
+        (proc, "/proc/1"),
+        (FdKind::DevfsDirectory { position: 1 }, "/dev"),
+        (FdKind::DevptsDirectory { position: 0 }, "/dev/pts"),
+    ] {
+        let entry = FileDescriptor::try_opened(kind, 0).unwrap();
+        assert_eq!(entry.try_snapshot().unwrap().kind.virtual_directory(), Some(path));
+    }
+}
+
+#[test]
+fn path_descriptor_has_no_data_access() {
+    let entry = fd::FileDescriptor::try_opened(
+        fd::FdKind::DevfsDirectory { position: 0 }, 0x200000 | fd_flags::O_CLOEXEC,
+    ).unwrap();
+    assert!(!entry.readable() && !entry.writable());
+    assert_eq!(entry.status_flags(), 0x200000);
+    assert_eq!(entry.flags, fd_flags::FD_CLOEXEC);
+}
 // The block fixture only uses the storage-ready boot intent.
 #[allow(dead_code)]
 #[path = "../../../kernel/src/boot/intent.rs"]

@@ -1,4 +1,4 @@
-//! Virtual namespaces are empty in the native pathname fixture.
+//! Minimal virtual namespaces for the native pathname fixture.
 pub mod ipc {
     pub mod object {
         pub trait IpcFile: std::fmt::Debug + Send + Sync {}
@@ -32,24 +32,33 @@ pub mod devptsfs {
 }
 
 pub mod procfs {
-    pub struct Entry {
-        pub entry_type: EntryType,
+    include!(concat!(env!("OUT_DIR"), "/file_entry.rs"));
+    pub struct ProcEntry {
+        pub entry_type: Node,
     }
-    pub struct EntryType;
-
-    impl EntryType {
-        pub fn is_directory(&self) -> bool {
-            false
-        }
+    pub struct Node(u64);
+    impl Node {
+        pub fn inode(&self) -> u64 { self.0 }
+        pub fn is_directory(&self) -> bool { self.0 == 1 }
     }
-
-    pub fn lookup_by_path(_: &str) -> Option<Entry> {
-        None
+    pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
+        let ino = match path {
+            "/proc/1" => 1,
+            "/proc/1/status" => 5,
+            "/proc/kmsg" => 2,
+            "/proc/breenix/boot-serial" => 3,
+            "/proc/breenix/display-crc" => 4,
+            _ => return None,
+        };
+        Some(ProcEntry { entry_type: Node(ino) })
     }
-
-    pub fn link_target(_: &str) -> Option<Result<Vec<u8>, u64>> {
-        None
+    pub fn link_target(_: &str) -> Option<Result<Vec<u8>, u64>> { None }
+    fn lookup(name: &str) -> Option<ProcEntry> {
+        lookup_by_path(&format!("/proc/breenix/{name}"))
     }
+    pub fn owner(_: &str) -> (u32, u32) { (42, 7) }
+    pub fn link_owner(_: &str) -> Option<(u64, u32, u32)> { None }
+    pub fn receive_counters_attrs(_: &str) -> Option<crate::attrs::InodeAttrs> { None }
 }
 
 pub mod ufs {
