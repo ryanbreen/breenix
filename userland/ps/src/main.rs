@@ -1,10 +1,13 @@
 //! Process snapshots per ps(1), proc_pid_stat(5) and proc_pid_status(5).
 mod columns;
+mod details;
 mod options;
 use bu_proc::{Proc, Stat};
 use bu_time::{Timestamp, Zone};
 use columns::Column;
+use details::Details;
 use options::Options;
+use std::rc::Rc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -30,7 +33,13 @@ struct Row {
     pcpu: f64,
     pmem: f64,
     short: String,
-    long: String,
+    long: Vec<u8>,
+    started: String,
+    bsdstart: String,
+    details: Rc<Details>,
+    summary: bool,
+    task: bool,
+    cumulative: bool,
 }
 impl Row {
     fn field(&self, n: usize) -> i64 {
@@ -86,7 +95,27 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
         .copied()
         .unwrap_or_default();
     let mut rows = Vec::new();
-    for stat in proc.select(|_| true)? {
+    let stats = if opt.quick.is_empty() {
+        proc.select(|_| true)?
+    } else {
+        let mut selected = vec![];
+        for &pid in &opt.quick {
+            match proc.stat(pid) {
+                Ok(s) if s.pid == pid => selected.push(s),
+                Ok(_) => (),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        selected
+    };
+    let mut statuses = BTreeMap::new();
+    let empty = Rc::new(Details::default());
+    for stat in stats {
         let status = match proc.status(stat.pid) {
             Ok(status) => status,
             Err(e)
@@ -115,6 +144,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
         };
         let pid = stat.pid;
         let process_name = stat.comm.clone();
+        statuses.insert(pid, status);
         let cmdline = proc.cmdline(pid).unwrap_or_default().join(&b' ');
         let mut tids = if opt.threads {
             match proc.tasks(pid) {
@@ -125,7 +155,11 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
                         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
                     ) =>
                 {
-                    continue
+                    if opt.mixed {
+                        vec![]
+                    } else {
+                        continue;
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -135,12 +169,17 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
         // procfs omits terminated tasks. Keep the zombie visible under
         // its PID when there is no longer an LWP to read.
         let read_tasks = opt.threads && !tids.is_empty();
-        if tids.is_empty() && stat.state == b'Z' {
+        if tids.is_empty() && (opt.mixed || stat.state == b'Z') {
             tids.push(pid);
+        }
+        if opt.mixed && read_tasks {
+            tids.insert(0, pid)
         }
         let mut leader = Some(stat);
         for (index, tid) in tids.into_iter().enumerate() {
-            let mut stat = if read_tasks {
+            let summary = opt.mixed && index == 0;
+            let task = read_tasks && !summary;
+            let mut stat = if task {
                 match proc.task_stat(pid, tid) {
                     Ok(v) => v,
                     Err(e)
@@ -161,7 +200,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             // Breenix allocates TIDs monotonically and bu-proc sorts them.
             // The leader's scheduler name can predate exec. Use the process
             // command for it, keeping the task's own accounting and LWP.
-            if read_tasks && index == 0 {
+            if task && index == usize::from(opt.mixed) {
                 stat.comm.clone_from(&process_name);
             }
             // PID filters refer to the thread group, even on a task row.
@@ -185,7 +224,26 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
                     "%Y"
                 },
             );
-            let long = date(start, "%a %b %e %T %Y");
+            let started = date(start, if elapsed / 100 < 86400 { "%T" } else { "%b %e" });
+            let bsdstart = date(
+                start,
+                if elapsed / 100 < 86400 {
+                    "%H:%M"
+                } else {
+                    "%b%d"
+                },
+            );
+            // Only feed valid format spans to bu-time. Preserve literal non-UTF-8 bytes.
+            let mut long = Vec::new();
+            for chunk in opt
+                .date
+                .as_deref()
+                .unwrap_or(b"%a %b %e %T %Y")
+                .utf8_chunks()
+            {
+                long.extend(date(start, chunk.valid()).bytes());
+                long.extend(chunk.invalid());
+            }
             let mut args = cmdline.clone();
             if args.is_empty() {
                 args = [b"[".as_slice(), &stat.comm, b"]"].concat();
@@ -211,16 +269,61 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
                 pmem,
                 short,
                 long,
+                started,
+                bsdstart,
+                summary,
+                task,
+                details: empty.clone(),
+                cumulative: opt.cumulative,
                 args,
             });
         }
     }
-    let caller = rows
-        .iter()
-        .find(|r| r.stat.pid == me)
-        .ok_or_else(|| io::Error::other("missing caller status"))?;
-    let (uid, tty) = (caller.uid, caller.stat.tty);
-    rows.retain(|r| opt.matches(r, uid, tty));
+    if opt.quick.is_empty() {
+        let caller = rows
+            .iter()
+            .find(|r| r.stat.pid == me)
+            .ok_or_else(|| io::Error::other("missing caller status"))?;
+        let (uid, tty) = (caller.uid, caller.stat.tty);
+        // In mixed mode select the process once, including differently named tasks.
+        let mut selected = false;
+        rows.retain(|r| {
+            if !opt.mixed || r.summary {
+                selected = opt.matches(r, uid, tty);
+            }
+            selected
+        });
+    }
+    // Read optional files only for selected processes, before sorting.
+    let mut details = BTreeMap::new();
+    for row in &mut rows {
+        let pid = row.stat.pid;
+        row.details = details
+            .entry(pid)
+            .or_insert_with(|| {
+                Rc::new(Details::read(
+                    proc,
+                    pid,
+                    opt,
+                    &statuses[&pid],
+                    &users,
+                    &groups,
+                ))
+            })
+            .clone();
+    }
+    if !opt.quick.is_empty() {
+        return Ok(rows);
+    }
+    // A mixed listing sorts process summaries and keeps their tasks adjacent.
+    let mut tasks = BTreeMap::<u32, Vec<Row>>::new();
+    if opt.mixed {
+        let (processes, threads): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| !r.task);
+        rows = processes;
+        for r in threads {
+            tasks.entry(r.stat.pid).or_default().push(r)
+        }
+    }
     rows.sort_by(|a, b| {
         for (col, desc) in &opt.sort {
             let order = col.compare(a, b);
@@ -234,6 +337,15 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             std::cmp::Ordering::Equal
         }
     });
+    if opt.mixed {
+        rows = rows
+            .into_iter()
+            .flat_map(|r| {
+                let children = tasks.remove(&r.stat.pid).unwrap_or_default();
+                std::iter::once(r).chain(children)
+            })
+            .collect();
+    }
     Ok(rows)
 }
 
@@ -271,6 +383,12 @@ fn execute(
     out: &mut dyn Write,
 ) -> io::Result<bool> {
     let opt = Options::parse(args, width)?;
+    if opt.list_fields {
+        for &(key, header, _, _) in columns::FIELDS {
+            writeln!(out, "{key:13}{header}")?;
+        }
+        return Ok(true);
+    }
     if let Some(info) = opt.info {
         writeln!(out, "{info}")?;
         return Ok(true);
