@@ -4,7 +4,6 @@ use bu_sys::{launch, process::kill, signals::*};
 use std::{
     ffi::OsStr,
     io::{self, Write},
-    os::unix::process::CommandExt,
     process::exit,
     time::{Duration, Instant},
 };
@@ -71,24 +70,26 @@ fn run() -> io::Result<i32> {
     };
     let mut limit = duration(time);
     let mut cmd = command("timeout", words);
-    if !foreground {
-        cmd.process_group(0);
-    }
     bu_sys::default_sigchld()?;
     let mask = [SIGCHLD, SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGALRM, sig]
         .into_iter()
         .filter(|&n| n != 0 && n != SIGKILL && n != SIGSTOP)
         .fold(0u64, |m, n| m | (1u64 << (n - 1)));
-    launch::monitor(&mut cmd, mask)?;
-    let mut child = cmd
-        .spawn()
-        .unwrap_or_else(|e| launch_error("timeout", &cmd, e));
+    let restore = launch::monitor(&mut cmd, mask, foreground)?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            restore();
+            launch_error("timeout", &cmd, e)
+        }
+    };
     let pid = child.id() as i32;
     let target = if foreground { pid } else { -pid };
     let mut start = Instant::now();
     let mut expired = false;
     loop {
         if let Some(result) = child.try_wait()? {
+            restore();
             let code = status(result);
             return Ok(if expired && !preserve && code != 128 + SIGKILL {
                 124
@@ -108,6 +109,7 @@ fn run() -> io::Result<i32> {
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                restore();
                 return Err(e);
             }
         };

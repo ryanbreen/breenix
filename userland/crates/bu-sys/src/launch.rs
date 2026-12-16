@@ -56,14 +56,42 @@ pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
     }
 }
 /// Block before spawn so even an immediately exiting child is observable.
-pub fn monitor(cmd: &mut Command, mask: u64) -> io::Result<()> {
+pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<impl FnOnce()> {
+    use super::termios::{tcgetpgrp, tcsetpgrp};
+    let group = libbreenix::process::getpgrp().map_err(os_error)?.raw() as i32;
+    let tty = if foreground {
+        None
+    } else {
+        cmd.process_group(0);
+        // Never take the terminal from a different foreground job.
+        (0..3)
+            .map(Fd::from_raw)
+            .find(|&fd| tcgetpgrp(fd).ok() == Some(group))
+    };
+    // Both the child taking the terminal and the parent reclaiming it
+    // call tcsetpgrp from a background group.
+    let blocked = if tty.is_some() {
+        mask | (1 << (SIGTTOU - 1))
+    } else {
+        mask
+    };
     let mut old = 0;
-    sigprocmask(SIG_BLOCK, Some(&mask), Some(&mut old)).map_err(os_error)?;
-    // SAFETY: only the signal mask syscall, using the captured scalar.
+    sigprocmask(SIG_BLOCK, Some(&blocked), Some(&mut old)).map_err(os_error)?;
+    // SAFETY: only process, terminal and signal syscalls before exec.
     unsafe {
-        cmd.pre_exec(move || sigprocmask(SIG_SETMASK, Some(&old), None).map_err(os_error));
+        cmd.pre_exec(move || {
+            if let Some(fd) = tty {
+                let child = libbreenix::process::getpid().map_err(os_error)?;
+                tcsetpgrp(fd, child.raw() as i32).map_err(os_error)?;
+            }
+            sigprocmask(SIG_SETMASK, Some(&old), None).map_err(os_error)
+        });
     }
-    Ok(())
+    Ok(move || {
+        if let Some(fd) = tty {
+            let _ = tcsetpgrp(fd, group);
+        }
+    })
 }
 pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<i32>> {
     use libbreenix::{
