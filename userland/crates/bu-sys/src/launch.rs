@@ -29,7 +29,14 @@ pub fn group_leader() -> io::Result<bool> {
 pub fn session(ctty: bool) -> io::Result<()> {
     process::setsid()?;
     if ctty {
-        super::termios::set_controlling_terminal(Fd::from_raw(0)).map_err(os_error)?;
+        use libbreenix::{
+            error::Error,
+            syscall::{nr, raw},
+        };
+        // SAFETY: TIOCSCTTY takes a scalar. Request takeover for setsid -c,
+        // leaving permission and ownership checks to the kernel.
+        let result = unsafe { raw::syscall3(nr::IOCTL, 0, super::termios::request::TIOCSCTTY, 1) };
+        Error::from_syscall(result as i64).map_err(os_error)?;
     }
     Ok(())
 }
