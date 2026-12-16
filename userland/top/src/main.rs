@@ -6,6 +6,7 @@ use bu_sys::{
 };
 use std::{
     io::{self, IsTerminal, Write},
+    os::fd::AsFd,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -32,11 +33,10 @@ fn signal(raw: &[u8]) -> io::Result<i32> {
 
 fn batch(p: &Proc, o: &Options) -> io::Result<()> {
     // top(1) batch fallback width, same as bu-screen's PTY default.
-    let width = std::env::var("COLUMNS")
+    let columns = std::env::var("COLUMNS")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(80);
+        .filter(|&n| n > 0);
     let mut history = History::start(p, o, bu_sys::wait_interval)?;
     let mut out = io::stdout().lock();
     let mut count = 0u64;
@@ -45,6 +45,9 @@ fn batch(p: &Proc, o: &Options) -> io::Result<()> {
         if count > 0 {
             writeln!(out)?
         }
+        let width = columns
+            .or_else(|| bu_sys::terminal_columns(out.as_fd()).filter(|&n| n > 0))
+            .unwrap_or(80);
         for line in frame.lines(o, width.into()) {
             out.write_all(&line)?;
             writeln!(out)?;
