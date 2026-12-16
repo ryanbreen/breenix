@@ -133,6 +133,7 @@ pub fn run(
         let mut pc = 0;
         let mut success = false;
         let mut print = !config.quiet;
+        let mut empty_append = false;
         let mut quit = None;
         if config.debug {
             let name = if input.name == "-" {
@@ -216,8 +217,9 @@ pub fn run(
                     if *kind == 'n' && print {
                         out.print(&space, false)?
                     }
-                    if !queue.is_empty() {
+                    if empty_append || !queue.is_empty() {
                         out.raw(&queue)?;
+                        empty_append = false;
                         queue.clear()
                     }
                     let Some(next) = input.read()? else {
@@ -252,11 +254,14 @@ pub fn run(
                 Action::Number(kind, status) => {
                     if *kind == 'Q' {
                         print = false;
-                        queue.clear()
+                        queue.clear();
+                        empty_append = false;
                     }
                     quit = Some(status.unwrap_or_default() as u8);
                     break;
                 }
+                // Even an empty write supplies a pending record separator.
+                Action::Simple('a') => empty_append = true,
                 Action::Text('a', text) => {
                     queue.extend_from_slice(text.as_bytes());
                     queue.push(b'\n');
@@ -305,7 +310,7 @@ pub fn run(
         if print {
             out.print(&space, false)?
         }
-        if !queue.is_empty() {
+        if empty_append || !queue.is_empty() {
             out.raw(&queue)?;
             queue.clear()
         }

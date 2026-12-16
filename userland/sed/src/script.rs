@@ -429,7 +429,13 @@ impl Parser<'_> {
                 if c == 'e' {
                     self.external()?
                 }
-                Action::Text(c, self.line(true)?)
+                self.space();
+                if c == 'a' && self.src[self.pos..] == ['\\'] {
+                    self.pos += 1;
+                    Action::Simple('a')
+                } else {
+                    Action::Text(c, self.line(true)?)
+                }
             }
             'r' | 'R' | 'w' | 'W' => Action::Text(c, self.filename()?),
             'l' | 'q' | 'Q' => {
