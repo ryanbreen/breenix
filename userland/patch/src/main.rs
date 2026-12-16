@@ -495,6 +495,7 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
     let mut start = None;
     let mut parts = vec![];
     let mut after_separator = false;
+    let mut unified = false;
     while let Some(line) = rows.next() {
         if old > 0 || new > 0 {
             if line[0] != b'+' && line[0] != b'\\' {
@@ -504,6 +505,7 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
                 new = new.saturating_sub(1)
             }
         } else if line.starts_with(b"@@ ") {
+            unified = true;
             let mut counts = line.split(|&c| c == b' ').skip(1).map(|s| {
                 std::str::from_utf8(s)
                     .ok()
@@ -512,7 +514,16 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
             });
             old = counts.next().unwrap_or(0);
             new = counts.next().unwrap_or(0);
-        } else if line.starts_with(b"diff ") || line.starts_with(b"Index: ") {
+        } else if line.starts_with(b"diff ")
+            || line.starts_with(b"Index: ")
+            || unified
+                && (line == b"\n"
+                    || line == b"\r\n"
+                    || line == b"-- \n"
+                    || line.starts_with(b"commit ")
+                    || line.starts_with(b"From "))
+        {
+            unified = false;
             if let Some(begin) = start.take() {
                 parts.push(&data[begin..pos]);
             }
@@ -520,6 +531,7 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
             line.starts_with(b"--- ") && next.starts_with(b"+++ ")
                 || !after_separator && line.starts_with(b"*** ") && next.starts_with(b"--- ")
         }) {
+            unified = false;
             if let Some(begin) = start.replace(pos) {
                 parts.push(&data[begin..pos]);
             }
