@@ -45,12 +45,19 @@ fn records(o: &Options, clock: Clock, mut out: impl Write) -> io::Result<()> {
                 output.record(r)?;
             }
         }
-    } else if o.syslog || o.clear || o.size.is_some() && o.follow == Follow::Off {
-        let data = klog::snapshot(o.clear, o.size)?;
+    } else if o.syslog || o.clear {
+        // K6 stream() can start mid-record. Request one preceding byte
+        // so a full buffer also reveals the first complete record boundary.
+        let bytes = klog::snapshot(o.clear, o.size.map(|n| n + 1))?;
+        let data = if o.size.is_some_and(|n| bytes.len() > n) {
+            record::split_first(&bytes).1
+        } else {
+            &bytes
+        };
         if o.raw && !o.json {
-            return output::raw(&mut out, &data, o.noescape);
+            return output::raw(&mut out, data, o.noescape);
         }
-        for r in record::classic(&data) {
+        for r in record::classic(data) {
             output.record(r)?;
         }
     } else {

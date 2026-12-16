@@ -63,7 +63,7 @@ Read the kernel log or change its console settings.
   -F --file FILE         read a saved syslog stream
   -K --kmsg-file FILE    read NUL-separated device records
   -S --syslog            query the kernel with syslog(2)
-  -s --buffer-size SIZE  limit a syslog snapshot in bytes
+  -s --buffer-size SIZE  limit -S reads in bytes (minimum 4096, ignored with -c)
   -k --kernel            select kernel records
   -u --userspace         select records from other facilities
   -f --facility LIST     select comma-separated facilities
@@ -252,7 +252,13 @@ impl<'a> Options<'a> {
                 "file" | "kmsg-file" => o.file = Some(Path::new(v)),
                 "follow" => o.follow = Follow::All,
                 "follow-new" => o.follow = Follow::New,
-                "buffer-size" => o.size = Some(buffer_size(v)?),
+                "buffer-size" => {
+                    // Action 4 clears the entire snapshot, even for a short buffer.
+                    let size = buffer_size(v)?;
+                    if o.syslog && !o.clear {
+                        o.size = Some(size.max(4096));
+                    }
+                }
                 "since" => o.since = Some(v),
                 "until" => o.until = Some(v),
                 "level" | "facility" => {
@@ -346,4 +352,13 @@ fn colors_disabled() -> bool {
         }
     }
     false
+}
+
+#[test]
+fn size_only_limits_explicit_nonclearing_syslog_reads() {
+    let limits = ["-s10", "-cs10", "-cSs10", "-Ss10", "-Ss16392"].map(|arg| {
+        let args = [OsString::from(arg)];
+        Options::parse(&args, false).unwrap().unwrap().size
+    });
+    assert_eq!(limits, [None, None, None, Some(4096), Some(16392)]);
 }

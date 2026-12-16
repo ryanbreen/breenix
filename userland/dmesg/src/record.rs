@@ -36,17 +36,21 @@ fn timestamp(line: &[u8]) -> Option<(u64, &[u8])> {
 
 /// A newline alone can be embedded in the message. Only a following
 /// priority starts the next record.
+pub fn split_first(data: &[u8]) -> (&[u8], &[u8]) {
+    let end = data
+        .iter()
+        .enumerate()
+        .find(|&(i, c)| *c == b'\n' && priority(&data[i + 1..]).is_some())
+        .map_or(data.len(), |(i, _)| i + 1);
+    data.split_at(end)
+}
+
 pub fn classic(mut data: &[u8]) -> impl Iterator<Item = Record<'_>> {
     std::iter::from_fn(move || {
         if data.is_empty() {
             return None;
         }
-        let end = data
-            .iter()
-            .enumerate()
-            .find(|&(i, c)| *c == b'\n' && priority(&data[i + 1..]).is_some())
-            .map_or(data.len(), |(i, _)| i + 1);
-        let (line, tail) = data.split_at(end);
+        let (line, tail) = split_first(data);
         data = tail;
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         let (pri, line) = priority(line).unwrap_or((0, line));
@@ -91,4 +95,11 @@ pub fn device(data: &[u8]) -> Option<Record<'_>> {
         Cow::Borrowed(text)
     };
     Some(Record { pri, us, text })
+}
+
+#[test]
+fn short_snapshot_skips_only_the_incomplete_record() {
+    for tail in [b"end\ncontinued\n<3>msg\n".as_slice(), b"\n<3>msg\n"] {
+        assert_eq!(split_first(tail).1, b"<3>msg\n");
+    }
 }
