@@ -1,0 +1,20 @@
+[1m*** a[0m
+[1m--- b[0m
+***************
+[36m*** 1,7 ****[0m
+[31m- gone[0m
+[31m  one[0m
+[31m  two[0m
+[31m! old[0m
+[31m  three[0m
+[31m  four[0m
+[31m  five[0m
+[36m--- 1,8 ----[0m
+[32m  one[0m
+[32m  two[0m
+[32m! new[0m
+[32m! extra[0m
+[32m  three[0m
+[32m  four[0m
+[32m  five[0m
+[32m+ last[0m

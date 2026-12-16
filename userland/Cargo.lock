@@ -86,6 +86,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-diff"
+version = "0.1.0"
+dependencies = [
+ "bu-locale",
+]
+
+[[package]]
 name = "bu-fmt"
 version = "0.1.0"
 
