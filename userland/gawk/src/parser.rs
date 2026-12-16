@@ -114,6 +114,8 @@ fn escapes(s: &str, ere: bool) -> String {
 // bu-regex uses POSIX bracket syntax. Quote escaped members as
 // single collating elements so even ']' and '-' retain literal meaning.
 pub(super) fn regex_pattern(s: &str) -> String {
+    // Both computed patterns and slash literals get one ERE escape pass.
+    let s = escapes(s, true);
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     let mut class = false;
@@ -276,7 +278,11 @@ impl<'a> Parser<'a> {
                 first = true
             } else if c == if ere { '/' } else { '"' } {
                 self.scan(&body[i + 1..]);
-                return Ok(escapes(&body[..i], ere));
+                return Ok(if ere {
+                    body[..i].to_owned()
+                } else {
+                    unescape(&body[..i])
+                });
             }
         }
         Err(if ere {
