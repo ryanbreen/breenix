@@ -161,6 +161,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 exists = false;
                 vec![]
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                message(format!("Skipping missing file {name}."))?;
+                status = 1;
+                continue;
+            }
             Err(e) => return Err(e),
         };
         let ed = has("ed");
