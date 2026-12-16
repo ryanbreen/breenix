@@ -33,3 +33,15 @@ CPU activity and the largest resident set on different tasks, with a FIFO
 priority, a long name and unequal thread counts. Its terminal cases use the
 runner's 80-column window with a stale COLUMNS value. The expected terminal
 bytes follow the bu-screen protocol and include the final carriage return.
+
+In `workers`, PID 7 starts after the baseline and earns 15 of the next
+60 ticks (25.0%). PID 9 keeps its 20 lifetime ticks (0.0% this interval).
+`geometry` sorts PID 9 first by nTH and checks that rt, 12.0g, 2.3g and
+1.0g fit before the state and CPU columns. `nlwp` checks the rejected
+spelling. `no-tty` supplies TERM without a terminal to reach the tty check.
+
+`broken-pipe` reads the first five bytes of `top -b -d0 -p0 -o nMin`,
+then closes the pipe. The prefix and empty stderr come from the same
+Linux image as `no-tty`, with -n1 added for capture. The case uses
+btest's signal:13 status because bcapture --linux cannot close the
+reader after a prefix.
