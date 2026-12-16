@@ -1,0 +1,122 @@
+{
+  "program": "patch",
+  "binary": "patch",
+  "format": 1,
+  "cases": [
+    {
+      "id": "unified",
+      "argv": [
+        "-p1",
+        "-o",
+        "-"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "dry",
+      "argv": [
+        "--dry-run",
+        "-p1",
+        "-b"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "reverse",
+      "argv": [
+        "-R",
+        "-o",
+        "-",
+        "right"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "normal",
+      "argv": [
+        "-n",
+        "-o",
+        "-",
+        "left"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "reject",
+      "argv": [
+        "-f",
+        "-p1",
+        "-r",
+        "rejected",
+        "short"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-t",
+        "left"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "context",
+      "argv": [
+        "-c",
+        "-o",
+        "-",
+        "left"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "ed",
+      "argv": [
+        "-e",
+        "-o",
+        "-",
+        "left"
+      ],
+      "fixture": "pair",
+      "source": "gnu"
+    },
+    {
+      "id": "forward",
+      "argv": [
+        "-N",
+        "-p1"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    },
+    {
+      "id": "fuzz",
+      "argv": [
+        "-F1",
+        "-p1",
+        "-o",
+        "-"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    },
+    {
+      "id": "remove",
+      "argv": [
+        "-p1",
+        "-E",
+        "--dry-run"
+      ],
+      "fixture": "tree",
+      "source": "gnu"
+    }
+  ]
+}
