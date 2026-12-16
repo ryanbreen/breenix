@@ -684,8 +684,21 @@ impl Vm {
             } else {
                 None
             };
-            let kind = input.chars().next().ok_or("incomplete format")?;
+            input = input.trim_start_matches(['h', 'l', 'L', 'z', 'j', 't']);
+            let kind = input.chars().next();
+            if !kind.is_some_and(|c| "diouxXfFeEgGaAcs%".contains(c)) {
+                // Unknown and incomplete directives are literal text. Leave
+                // the next character for the outer scan and consume no value.
+                out.push('%');
+                out.push_str(&rest[..rest.len() - input.len()]);
+                continue;
+            }
+            let kind = kind.unwrap();
             input = &input[kind.len_utf8()..];
+            if kind == '%' {
+                out.push('%');
+                continue;
+            }
             let value = get(position)?;
             match kind {
                 'f' | 'F' if matches!(value, Big(_)) => {
