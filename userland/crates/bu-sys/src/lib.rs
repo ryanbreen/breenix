@@ -1,10 +1,10 @@
 //! Process and I/O support for Breenix userland commands.
 
 pub use libbreenix::accounts;
-pub use libbreenix::fs::{access, R_OK, W_OK, X_OK};
+pub use libbreenix::fs::{access, O_DIRECTORY, R_OK, W_OK, X_OK};
 pub use libbreenix::fs::{S_IFBLK, S_IFCHR, S_IFIFO};
-mod system;
 mod scratch;
+mod system;
 pub use scratch::ScratchFile;
 mod pattern;
 pub use pattern::BasicPattern;
@@ -272,3 +272,57 @@ mod file_status;
 pub use file_status::{
     fstatfs, group_name, mode_string, mounts, owner_name, statfs, Mount, Statfs,
 };
+
+/// Restore waitable child exits even if the invoking shell ignored SIGCHLD.
+pub fn default_sigchld() -> io::Result<()> {
+    // SAFETY: SIG_DFL is a valid disposition for SIGCHLD.
+    if unsafe { signal(signals::SIGCHLD, SIG_DFL) } == SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn os_error(Error::Os(errno): Error) -> io::Error {
+    io::Error::from_raw_os_error(errno as i32)
+}
+
+/// Block SIGCHLD before inspecting the children so an exit between the scan
+/// and the wait remains pending. A notification is only a hint, never a reap.
+pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    use libbreenix::syscall::{nr, raw};
+    let mask = 1u64 << (signals::SIGCHLD - 1);
+    let mut old = 0;
+    signals::sigprocmask(signals::SIG_BLOCK, Some(&mask), Some(&mut old)).map_err(os_error)?;
+    let result = loop {
+        match scan() {
+            Ok(Some(done)) => break Ok(done),
+            Err(e) => break Err(e),
+            Ok(None) => {}
+        }
+        // SAFETY: the kernel reads one live signal mask, with no output or timeout.
+        let ret = unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask as *const u64 as u64, 0, 0, 8) };
+        if let Err(e) = Error::from_syscall(ret as i64).map_err(os_error) {
+            if e.kind() != io::ErrorKind::Interrupted {
+                break Err(e);
+            }
+        }
+    };
+    signals::sigprocmask(signals::SIG_SETMASK, Some(&old), None).map_err(os_error)?;
+    result
+}
+
+/// Use an already opened directory in the child, including after a rename.
+pub fn child_directory(cmd: &mut std::process::Command, dir: std::fs::File) {
+    use std::os::{fd::AsFd, unix::process::CommandExt};
+    // SAFETY: the closure owns the descriptor and only runs fchdir and
+    // converts a raw errno between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            libbreenix::process::fchdir(descriptor(dir.as_fd())).map_err(os_error)
+        });
+    }
+}
+
+pub fn change_directory(dir: BorrowedFd<'_>) -> io::Result<()> {
+    libbreenix::process::fchdir(descriptor(dir)).map_err(os_error)
+}
