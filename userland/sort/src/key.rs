@@ -245,11 +245,11 @@ impl Order {
                 };
                 hash(&a).cmp(&hash(&b)).then_with(|| a.cmp(&b))
             }
+            Some('V') => bu_collate::version_bytes(&a, &b),
             Some(mode) => {
                 let (x, y) = (String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
                 match mode {
                     'h' => bu_collate::human_numeric(&x, &y),
-                    'V' => bu_collate::version(&x, &y),
                     'g' => bu_collate::general_numeric(&x, &y),
                     'M' => bu_collate::month(&x).cmp(&bu_collate::month(&y)),
                     _ => unreachable!(),
