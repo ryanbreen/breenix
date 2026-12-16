@@ -31,33 +31,51 @@ enum Target<'a> {
 
 impl Target<'_> {
     fn accepts(&self, proc: &Proc, row: &Stat, icase: bool, exact: bool) -> io::Result<bool> {
-        match self {
-            Self::Pattern(re) => matches(re, &row.comm, false),
-            Self::File(dev, ino) => Ok(fs::metadata(proc.process(row.pid).join("exe"))
-                .is_ok_and(|m| m.dev() == *dev && m.ino() == *ino)),
-            Self::Name(name) => {
-                let equal = |a: &[u8], b: &[u8]| {
-                    if icase {
-                        a.eq_ignore_ascii_case(b)
-                    } else {
-                        a == b
-                    }
-                };
-                // killall(1), --exact: comm is limited to 15 bytes.
-                if name.len() < 15 || row.comm.len() != 15 {
-                    return Ok(equal(name, &row.comm));
-                }
-                if !equal(&name[..15], &row.comm) {
-                    return Ok(false);
-                }
-                let argv = proc.cmdline(row.pid).unwrap_or_default();
-                let Some(program) = argv.first().filter(|arg| !arg.is_empty()) else {
-                    return Ok(!exact);
-                };
-                Ok(equal(name, program.rsplit(|&b| b == b'/').next().unwrap()))
+        if let Self::File(dev, ino) = self {
+            return Ok(fs::metadata(proc.process(row.pid).join("exe"))
+                .is_ok_and(|m| m.dev() == *dev && m.ino() == *ino));
+        }
+        let equal = |a: &[u8], b: &[u8]| {
+            if icase {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
             }
+        };
+        let full = (row.comm.len() == 15)
+            .then(|| full_name(proc, row))
+            .flatten();
+        let subject = full.as_deref().unwrap_or(&row.comm);
+        match self {
+            Self::Pattern(re) => matches(re, subject, false),
+            Self::Name(name) if full.is_none() && row.comm.len() == 15 && name.len() >= 15 => {
+                Ok(!exact && equal(&name[..15], subject))
+            }
+            Self::Name(name) => Ok(equal(name, subject)),
+            Self::File(..) => unreachable!(),
         }
     }
+}
+
+// Prefer the executable when argv has been rewritten. For an interpreter,
+// the script is the first operand. Only expand a matching comm prefix.
+fn full_name(proc: &Proc, row: &Stat) -> Option<Vec<u8>> {
+    if let Ok(path) = fs::read_link(proc.process(row.pid).join("exe")) {
+        if let Some(name) = path
+            .file_name()
+            .filter(|n| n.as_bytes().starts_with(&row.comm))
+        {
+            return Some(name.as_bytes().to_vec());
+        }
+    }
+    let argv = proc.cmdline(row.pid).ok()?;
+    let program = argv.first()?;
+    let script = argv.iter().skip(1).find(|arg| !arg.starts_with(b"-"));
+    std::iter::once(program).chain(script).find_map(|arg| {
+        let base = arg.rsplit(|&b| b == b'/').next()?;
+        let name = base.strip_prefix(b"-").unwrap_or(base);
+        name.starts_with(&row.comm).then(|| name.to_vec())
+    })
 }
 
 fn confirm(row: &Stat) -> io::Result<bool> {
@@ -163,4 +181,29 @@ fn truncated_prefix_is_not_the_program() {
         assert!(target.accepts(&proc, &row, false, exact).unwrap());
     }
     fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
+}
+
+#[test]
+fn long_script_and_executable_match_literals_and_patterns() {
+    for (case, name, args) in [
+        (
+            "script",
+            "long-running-backup.sh",
+            "/bin/sh\0./long-running-backup.sh\0",
+        ),
+        ("login", "gnome-terminal-server", "-gnome-terminal-server\0"),
+        ("title", "gnome-terminal-server", "changed title\0"),
+    ] {
+        let (proc, row) = fixture(case, &name[..15]);
+        fs::write(proc.process(42).join("cmdline"), args).unwrap();
+        if case == "title" {
+            std::os::unix::fs::symlink(format!("/bin/{name}"), proc.process(42).join("exe"))
+                .unwrap();
+        }
+        let pattern = regex(format!("^{name}$").as_bytes(), false).unwrap();
+        for target in [Target::Name(name.as_bytes()), Target::Pattern(pattern)] {
+            assert!(target.accepts(&proc, &row, false, true).unwrap(), "{case}");
+        }
+        fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
+    }
 }
