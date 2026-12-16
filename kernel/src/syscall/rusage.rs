@@ -9,6 +9,7 @@
 use super::errno::{EINVAL, ESRCH};
 use super::SyscallResult;
 
+/// getrusage(2) selectors from the libc crate.
 const RUSAGE_SELF: i64 = 0;
 const RUSAGE_CHILDREN: i64 = -1;
 const RUSAGE_THREAD: i64 = 1;
@@ -42,13 +43,29 @@ fn cpu_split() -> Result<(Split, Split, Split), u64> {
     ))
 }
 
-/// A struct timeval's seconds and microseconds.
-fn timeval(ns: u64) -> [i64; 2] {
-    [(ns / 1_000_000_000) as i64, ((ns % 1_000_000_000) / 1000) as i64]
+/// getrusage(2). Sample the address space outside the process manager.
+fn resources(who: i64) -> Result<crate::task::accounting::Usage, u64> {
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let (mut usage, space) = {
+        let guard = crate::process::manager();
+        let m = guard.as_ref().ok_or(ESRCH as u64)?;
+        let (_, p) = m.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
+        let result = match who {
+            RUSAGE_THREAD => crate::task::usage::thread(&p.signals.thread),
+            RUSAGE_SELF => crate::task::usage::group(m, &p.cpu),
+            RUSAGE_CHILDREN => return Ok(p.cpu.waited.read()),
+            _ => return Err(EINVAL as u64),
+        };
+        (result, p.address_space.clone())
+    };
+    if let Some(space) = space {
+        if let Some(table) = space.tables().table.as_ref() {
+            usage.maxrss = usage.maxrss.max(table.resident.peak * 4);
+        }
+    }
+    Ok(usage)
 }
 
-/// getrusage: ru_utime and ru_stime hold the user and system time of `who`;
-/// every other field of the struct rusage is zero.
 pub fn sys_getrusage(who: u64, usage_ptr: u64) -> SyscallResult {
     let (thread, own, children) = match cpu_split() {
         Ok(split) => split,
@@ -60,10 +77,10 @@ pub fn sys_getrusage(who: u64, usage_ptr: u64) -> SyscallResult {
         RUSAGE_THREAD => thread,
         _ => return SyscallResult::Err(EINVAL as u64),
     };
-    // ru_utime, ru_stime, then fourteen longs.
-    let mut usage = [0i64; 18];
-    usage[..2].copy_from_slice(&timeval(user));
-    usage[2..4].copy_from_slice(&timeval(system));
+    let usage = match resources(who as i64) {
+        Ok(u) => u.abi((user, system)),
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     match super::userptr::copy_to_user(usage_ptr as *mut [i64; 18], &usage) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno),

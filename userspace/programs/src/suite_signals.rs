@@ -544,7 +544,7 @@ fn handoffs_show_parallel(slot: &AtomicU64) -> Checked {
 /// Whether every thread of `pid` is blocked, as /proc reports it.
 fn is_parked(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .is_ok_and(|status| status.lines().any(|line| line == "State:\tBlocked"))
+        .is_ok_and(|status| status.lines().any(|line| line == "State:\tS (sleeping)"))
 }
 
 /// Wait up to `ms` for every thread of `pid` to block.

@@ -203,6 +203,7 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
         }
 
         space.mapping.heap_end = addr;
+        space.mapping.note_size();
         space.mapping.memory_usage.heap_size = (addr - heap_start) as usize;
         drop(space);
         free_prepared(prepared);

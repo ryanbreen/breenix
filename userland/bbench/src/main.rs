@@ -39,7 +39,7 @@ impl Phases {
     }
 
     fn cpu_snapshot() -> Rc<String> {
-        Rc::new(fs::read_to_string("/proc/stat").unwrap_or_default())
+        Rc::new(read_counter("/proc/stat").unwrap_or_default())
     }
 
     fn mark() -> PhaseMark {
@@ -93,6 +93,17 @@ fn json_string(value: &str) -> String {
     quoted
 }
 
+// Keep the receipt key stable for old kernels and Linux.
+fn read_counter(path: &str) -> io::Result<String> {
+    if path == "/proc/stat" {
+        match fs::read_to_string("/proc/breenix/stat") {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            result => return result,
+        }
+    }
+    fs::read_to_string(path)
+}
+
 fn counters() -> BTreeMap<&'static str, String> {
     [
         "/proc/stat",
@@ -111,7 +122,7 @@ fn counters() -> BTreeMap<&'static str, String> {
         "/proc/vmstat",
     ]
     .into_iter()
-    .filter_map(|path| fs::read_to_string(path).ok().map(|value| (path, value)))
+    .filter_map(|path| read_counter(path).ok().map(|value| (path, value)))
     .collect()
 }
 

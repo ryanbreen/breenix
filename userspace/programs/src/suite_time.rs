@@ -707,7 +707,7 @@ fn read_up_to(fd: Fd, want: usize, ms: u64) -> Result<Vec<u8>, String> {
 /// Whether every thread of `pid` is blocked, as /proc reports it.
 fn is_parked(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .is_ok_and(|status| status.lines().any(|line| line == "State:\tBlocked"))
+        .is_ok_and(|status| status.lines().any(|line| line == "State:\tS (sleeping)"))
 }
 
 /// A child that runs `f` and sends back the two numbers it returns, or a message.

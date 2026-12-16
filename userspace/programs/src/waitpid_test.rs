@@ -86,11 +86,12 @@ fn main() {
             println!("[PARENT] Phase 3: Testing WNOHANG with no children...");
             let mut status2: i32 = 0;
             let wnohang_result = unsafe {
-                raw::syscall3(
+                raw::syscall4(
                     nr::WAIT4,
                     (-1i32) as u64,
                     &mut status2 as *mut i32 as u64,
                     WNOHANG as u64,
+                    0,
                 ) as i64
             };
 

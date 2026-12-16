@@ -274,7 +274,7 @@ pub const WUNTRACED: i32 = 2;
 #[inline]
 pub fn waitpid(pid: i32, status: *mut i32, options: i32) -> Result<Pid, Error> {
     let ret = unsafe {
-        raw::syscall3(nr::WAIT4, pid as u64, status as u64, options as u64)
+        raw::syscall4(nr::WAIT4, pid as u64, status as u64, options as u64, 0)
     };
     Error::from_syscall(ret as i64).map(Pid::from_raw)
 }

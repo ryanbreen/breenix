@@ -674,6 +674,7 @@ impl Process {
     pub fn set_main_thread(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
+        self.signals.thread.usage.niced.store(self.nice > 0,core::sync::atomic::Ordering::Relaxed);
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
@@ -688,6 +689,7 @@ impl Process {
     pub fn attach_main_thread_unpublished(&mut self, mut thread: Thread) {
         thread.resource_limits = Some(self.limits.clone());
         thread.cpu_account = Some(self.cpu.clone());
+        self.signals.thread.usage.niced.store(self.nice > 0,core::sync::atomic::Ordering::Relaxed);
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
         // Before the thread first runs (E2.8): only its own exec replaces it.
@@ -804,6 +806,7 @@ impl Process {
             self.cleanup_cow_frames();
         }
 
+        self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.
@@ -844,6 +847,7 @@ impl Process {
             return;
         }
         self.leave_record_locks();
+        self.cpu.finished.add(crate::task::usage::thread(&self.signals.thread));
         self.state = ProcessState::Terminated(exit_code);
         self.exit_code = Some(exit_code);
         // An exited row's queued realtime signals are never delivered.

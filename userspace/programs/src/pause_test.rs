@@ -28,7 +28,7 @@ extern "C" fn sigusr1_handler(_sig: i32) {
 /// Whether every thread of process `pid` is blocked, as /proc reports it.
 fn parent_blocked(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .is_ok_and(|status| status.lines().any(|line| line == "State:\tBlocked"))
+        .is_ok_and(|status| status.lines().any(|line| line == "State:\tS (sleeping)"))
 }
 
 fn main() {

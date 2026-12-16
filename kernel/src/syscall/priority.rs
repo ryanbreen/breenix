@@ -113,6 +113,7 @@ pub fn sys_setpriority(which: u64, who: u64, nice: u64) -> SyscallResult {
                 outcome = Err(EACCES as u64);
             } else {
                 process.nice = nice;
+                process.signals.thread.usage.niced.store(nice > 0,core::sync::atomic::Ordering::Relaxed);
                 if outcome == Err(ESRCH as u64) {
                     outcome = Ok(0);
                 }

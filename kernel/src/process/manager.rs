@@ -1343,6 +1343,12 @@ impl ProcessManager {
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
                 process
+                    .signals
+                    .thread
+                    .usage
+                    .niced
+                    .store(process.nice > 0, core::sync::atomic::Ordering::Relaxed);
+                process
                     .fd_table
                     .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);
                 let limits = process.limits.clone();
@@ -2287,7 +2293,12 @@ impl ProcessManager {
         } else {
             (0, 0)
         };
+        let mut usage = row.cpu.finished.read();
+        usage.merge(row.cpu.waited.read());
         if let Some(reaper_row) = self.processes.live_row(&reaper) {
+            if leader {
+                reaper_row.cpu.waited.add(usage);
+            }
             reaper_row.cpu.add_children(child_ticks);
             reaper_row.cpu.add_children_ns(child_user, child_system);
         }
@@ -4722,6 +4733,9 @@ impl ProcessManager {
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(table) = &old_page_table {
+            process.cpu.finished.peak(table.resident.peak * 4);
+        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }
@@ -5219,6 +5233,9 @@ impl ProcessManager {
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(table) = &old_page_table {
+            process.cpu.finished.peak(table.resident.peak * 4);
+        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }
@@ -5671,6 +5688,9 @@ impl ProcessManager {
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(table) = &old_page_table {
+            process.cpu.finished.peak(table.resident.peak * 4);
+        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }
@@ -6037,6 +6057,9 @@ impl ProcessManager {
             .address_space
             .replace(new_space.clone())
             .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(table) = &old_page_table {
+            process.cpu.finished.peak(table.resident.peak * 4);
+        }
         if let Some(thread) = process.main_thread.as_mut() {
             thread.address_space = Some(new_space.clone());
         }

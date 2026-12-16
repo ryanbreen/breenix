@@ -1854,6 +1854,7 @@ pub(super) fn schedule(local: &mut Held) -> Option<(u64, u64)> {
     local.state().current_thread = Some(next);
     set_owner(next, cpu);
     LEAVING_STACK[cpu].store(old, Ordering::Release);
+    crate::task::usage::switched_out();
     CONTEXT_SWITCH_COUNT.fetch_add(1, Ordering::Relaxed);
     if let Some(thread) = local.thread(next) {
         Scheduler::set_selected_running(thread, cpu);
@@ -2105,7 +2106,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
         thread.charge_cpu(crate::time::get_cpu_ticks());
         match block {
             Block::Plain { in_syscall } => {
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::Blocked;
                 if in_syscall {
                     thread.blocked_in_syscall = true;
@@ -2121,7 +2122,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
                         && record.deadline_ns == wake_time_ns
                         && record.own_entry == crate::task::thread::TimerPop::NotPopped
                 });
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnTimer;
                 thread.wake_time_ns = Some(wake_time_ns);
                 if !already_armed {
@@ -2131,7 +2132,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
                 thread.blocked_in_syscall = thread.owner_pid.is_some();
             }
             Block::Io { wake_time_ns } => {
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnIO;
                 thread.wake_time_ns = wake_time_ns;
                 thread.timer_pop = wake_time_ns.map(crate::task::thread::TimerPopRecord::armed);
@@ -2142,12 +2143,12 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
                 if let Some(context) = context {
                     thread.saved_userspace_context = Some(context);
                 }
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnSignal;
                 thread.blocked_in_syscall = true;
             }
             Block::ChildExit => {
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnChildExit;
                 thread.blocked_in_syscall = true;
             }
@@ -2411,6 +2412,7 @@ pub(super) fn spawn(
         None => super::placement::Spot { cpu: least_loaded(me), announce: true },
     };
     let target = spot.cpu;
+    crate::task::usage::admit(&thread);
     let node = Box::into_raw(Box::write(node, Spawned { thread, room, next: core::ptr::null_mut() }));
     // SAFETY: the node is ours until it is pushed below.
     let thread: &mut Thread = unsafe { &mut *(*node).thread };
@@ -3131,7 +3133,7 @@ pub(super) fn block_ready_user_thread(held: &mut Held, tid: u64) -> bool {
     {
         return false;
     }
-    thread.stop_timer_cpu();
+    thread.block_timer_cpu();
     thread.state = ThreadState::Blocked;
     held.remove_from_ready_queue(tid);
     true
@@ -3220,4 +3222,13 @@ pub(super) fn charge_group(group: usize) {
             }
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn count_tasks(idle: &[u64], counts: &mut crate::task::usage::Tasks) {
+    each_live(|tid| {
+        if !idle.contains(&tid) {
+            let _ = try_with_thread(tid, |_, t| counts.count(t));
+        }
+    });
 }
