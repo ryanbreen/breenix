@@ -1,0 +1,1 @@
+{"entries": [{"path": "lib", "kind": "file", "text": "define f(x){\nreturn(2*x)\n}"}]}

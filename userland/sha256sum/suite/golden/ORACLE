@@ -4,3 +4,6 @@ verify	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
 ignored	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
 silent	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
 stdinlist	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+byte-operand	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+byte-file	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+byte-input	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12

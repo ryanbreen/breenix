@@ -1,0 +1,2 @@
+{prog}: invalid floating point argument: ‘file\377-\351’
+Try '{prog} --help' for more information.

@@ -12,3 +12,16 @@ range	Homebrew bc	bc 1.08.2
 posix-loop	Homebrew bc	bc 1.08.2
 array	Homebrew bc	bc 1.08.2
 comments	Homebrew bc	bc 1.08.2
+byte-operand	Homebrew bc	bc 1.08.2
+byte-file	Homebrew bc	bc 1.08.2
+byte-input	Homebrew bc	bc 1.08.2
+column	Homebrew bc	bc 1.08.2
+domain	Homebrew bc	bc 1.08.2
+no-newline	Homebrew bc	bc 1.08.2
+syntax-context	Homebrew bc	bc 1.08.2
+runtime	Homebrew bc	bc 1.08.2
+return-s	Homebrew bc	bc 1.08.2
+return-w	Homebrew bc	bc 1.08.2
+negative-exp	Homebrew bc	bc 1.08.2
+stray	Homebrew bc	bc 1.08.2
+random-range	Homebrew bc	bc 1.08.2

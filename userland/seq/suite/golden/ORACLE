@@ -10,3 +10,16 @@ conflict	Homebrew gseq	seq (GNU coreutils) 9.12
 precision	Homebrew gseq	seq (GNU coreutils) 9.12
 hex-default	Homebrew gseq	seq (GNU coreutils) 9.12
 missing-field	Homebrew gseq	seq (GNU coreutils) 9.12
+byte-operand	Homebrew gseq	seq (GNU coreutils) 9.12
+byte-file	Homebrew gseq	seq (GNU coreutils) 9.12
+byte-input	Homebrew gseq	seq (GNU coreutils) 9.12
+inf-start	Homebrew gseq	seq (GNU coreutils) 9.12
+inf-step	Homebrew gseq	seq (GNU coreutils) 9.12
+minus-zero	Homebrew gseq	seq (GNU coreutils) 9.12
+large-integer	Homebrew gseq	seq (GNU coreutils) 9.12
+rounded-end	Homebrew gseq	seq (GNU coreutils) 9.12
+byte-option	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-first	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-last	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-decimal	Homebrew gseq	seq (GNU coreutils) 9.12
+pad-zero	Homebrew gseq	seq (GNU coreutils) 9.12

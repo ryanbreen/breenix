@@ -94,18 +94,25 @@ pub fn parse<'a>(
     args: &'a [OsString],
     stop_at_operand: bool,
 ) -> Result<Parsed<'a>, String> {
-    parse_native(table, args, stop_at_operand).map_err(|e| e.as_bytes().diagnostic().to_string())
+    parse_native(table, args, stop_at_operand, |_| false)
+        .map_err(|e| e.as_bytes().diagnostic().to_string())
 }
 
 /// File commands write getopt diagnostics verbatim, including the offending byte.
 pub fn getopt_native<'a>(table: &[Spec], args: &'a [OsString]) -> Result<Parsed<'a>, OsString> {
-    parse_native(table, args, std::env::var_os("POSIXLY_CORRECT").is_some())
+    parse_native(
+        table,
+        args,
+        std::env::var_os("POSIXLY_CORRECT").is_some(),
+        |_| false,
+    )
 }
 
-fn parse_native<'a>(
+pub fn parse_native<'a>(
     table: &[Spec],
     args: &'a [OsString],
     stop_at_operand: bool,
+    operand: impl Fn(&[u8]) -> bool,
 ) -> Result<Parsed<'a>, OsString> {
     let mut result = Parsed::default();
     let mut words = args.iter().map(OsString::as_os_str);
@@ -113,7 +120,7 @@ fn parse_native<'a>(
         if word == "--" {
             break;
         }
-        if word == "-" || !word.as_bytes().starts_with(b"-") {
+        if word == "-" || !word.as_bytes().starts_with(b"-") || operand(word.as_bytes()) {
             result.operands.push(word);
             if stop_at_operand {
                 break;
