@@ -14,6 +14,29 @@ fn blank(p: &Prog) -> Slots {
 }
 
 #[test]
+fn successive_backrefs() {
+    let re = crate::Regex::new(r"(.)\1", crate::Options::default()).unwrap();
+    let text = "a".repeat(65_536);
+    let start = std::time::Instant::now();
+    let mut from = 0;
+    let mut count = 0;
+    while let Some(span) = re.find_at(&text, from).unwrap() {
+        assert_eq!(span, from..from + 2);
+        from = span.end;
+        count += 1;
+        assert!(start.elapsed().as_secs() < 5, "{count} matches in 5 s");
+    }
+    assert_eq!(count, 32_768);
+}
+
+#[test]
+fn early_backref_in_large_record() {
+    let re = crate::Regex::new(r"(.)\1", crate::Options::default()).unwrap();
+    let text = format!("aa{}", "xy".repeat(4 << 20));
+    assert_eq!(re.find(&text), Ok(Some(0..2)));
+}
+
+#[test]
 fn backref_with_long_greedy_tail() {
     let re = crate::Regex::new(r"(.)\1.*", crate::Options::default()).unwrap();
     let text = format!("aa{}", "xy".repeat(150_000));
@@ -286,19 +309,32 @@ fn backtrack(
     let mut last = vec![NONE; p.insts.len()];
     let mut stack = Vec::new();
     let mut steps = 0;
-    // The host comparison also uses this executor as an exhaustive
-    // oracle with filtering disabled.
+    // Without a loop, each path has a pattern-bounded reach. Try starts
+    // lazily so an early match never pays for the rest of the record.
+    // Only unbounded repeats emit backward jumps.
+    let filter = filter
+        && p.insts
+            .iter()
+            .enumerate()
+            .any(|(pc, inst)| matches!(inst, Inst::Jmp(to) if *to as usize <= pc));
     let candidates = if filter {
         super::candidates::search(p, text, from, &mut steps)?
     } else {
         super::candidates::Candidates {
-            starts: std::iter::once(text.len())
-                .chain(text[from..].char_indices().rev().map(|(i, _)| from + i))
-                .collect(),
+            starts: Vec::new(),
             exits: vec![None; p.insts.len()],
         }
     };
-    for start in candidates.starts.into_iter().rev() {
+    let mut starts = candidates.starts.into_iter().rev();
+    let mut boundaries = text[from..]
+        .char_indices()
+        .map(|(i, _)| from + i)
+        .chain(std::iter::once(text.len()));
+    while let Some(start) = if filter {
+        starts.next()
+    } else {
+        boundaries.next()
+    } {
         let mut best: Option<Slots> = None;
         stack.push(Step::Try(0, start));
         while let Some(step) = stack.pop() {

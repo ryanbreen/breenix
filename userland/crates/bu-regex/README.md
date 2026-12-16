@@ -25,10 +25,13 @@ Without references the search builds DFA transitions on demand. For a
 fixed pattern the number of transitions computed is at most linear in
 the record length, even when the cache fills. Capture requests and XBD
 minimal repetitions replay the selected region with tagged states.
-For back-references a reverse automaton first allows each reference to
+For back-references without unbounded repetition, the undo stack tries
+starts in order and stops at the first successful start. With unbounded
+repetition, a reverse automaton first allows each reference to
 consume any string. It records possible starts and viable exits from
 unrestricted dot-star loops. The undo stack verifies candidates in
 leftmost order. Dense candidates can still require quadratic work.
+Each filtered search scans the remaining record, even for an early match.
 Reverse visits, verification instructions and individual reference
 comparisons share the step budget. Exhaustion returns `Error::Limit`.
 
