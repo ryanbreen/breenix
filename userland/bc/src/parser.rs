@@ -42,6 +42,7 @@ pub struct Lexer {
     comment: bool,
     string: Option<String>,
     depth: i32,
+    continued_number: bool,
 }
 impl Lexer {
     pub fn line(&mut self, line: &str, strict: bool) -> bool {
@@ -61,6 +62,7 @@ impl Lexer {
                 }
                 continue;
             }
+            let resume = std::mem::take(&mut self.continued_number);
             let mut token = c.to_string();
             match c {
                 '/' if chars.next_if_eq(&'*').is_some() => {
@@ -84,10 +86,19 @@ impl Lexer {
                     }
                 }
                 '0'..='9' | 'A'..='Z' | '.' => {
+                    if resume {
+                        token = self.tokens.pop().unwrap();
+                        token.push(c);
+                    }
                     while let Some(x) =
                         chars.next_if(|x| x.is_ascii_digit() || x.is_ascii_uppercase() || *x == '.')
                     {
                         token.push(x)
+                    }
+                    self.continued_number = chars.clone().eq("\\\n".chars());
+                    if self.continued_number {
+                        self.tokens.push(token);
+                        return false;
                     }
                 }
                 _ => {
