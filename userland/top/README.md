@@ -11,7 +11,7 @@ Field spelling and the default column widths come from the Linux captures
 recorded in `suite/golden/ORACLE`. The reference image predates -A. As in
 the current manual, -A must stand alone. The 200 ms first sample interval
 comes from the comparison on #3872. CPU ticks use Breenix USER_HZ and memory
-uses proc_meminfo(5) units. The kernel reports zero for iowait, irq, softirq
+uses proc_meminfo(5) units. The kernel reports 0 for iowait, irq, softirq
 and steal. Fields dependent on absent status, io, statm or smaps records
 have no value. Some fields listed by -O, including namespaces and autogroups,
 have no Breenix producer and give an unsupported-field diagnostic.

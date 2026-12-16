@@ -413,7 +413,7 @@ impl Options {
         Ok(())
     }
 
-    /// top(1) -w. Zero denotes a bare -w, which consults the environment.
+    /// top(1) -w. Some(0) denotes a bare -w, which consults the environment.
     pub fn dimensions(&self, height: usize, width: usize) -> (usize, usize) {
         let env = |key| {
             std::env::var(key)

@@ -97,7 +97,7 @@ pub struct Frame {
 }
 
 // Additional sort counters follow proc_pid_status(5), proc_pid_io(5)
-// and proc_pid_smaps(5). Unavailable data sorts as None, never as CPU.
+// and proc_pid_smaps(5). Missing values sort before measured ones in ascending order.
 fn counter(p: &Proc, pid: u32, fields: &bu_proc::Fields, key: &[u8]) -> Option<u64> {
     let get = |map: &bu_proc::Fields, k: &[u8]| {
         super::number::<u64>(
