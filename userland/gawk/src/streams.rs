@@ -31,8 +31,14 @@ impl Reader {
     }
     fn refill(&mut self, bytes: bool) -> Res<()> {
         if self.start > 0 {
-            self.buf.drain(..self.start);
-            self.start = 0;
+            // Keep the preceding scalar for ^ and word assertions.
+            let keep = self.buf[..self.start]
+                .chars()
+                .next_back()
+                .unwrap()
+                .len_utf8();
+            self.buf.drain(..self.start - keep);
+            self.start = keep;
         }
         // A prompt may have no newline when getline blocks on a tty.
         if io::stdout().is_terminal() {
@@ -83,19 +89,12 @@ impl Reader {
                 text.find("\n\n")
                     .map(|i| i..text.len() - text[i..].trim_start_matches('\n').len())
             } else if let Some(rx) = &regex {
-                let mut pos = self.start;
-                loop {
-                    let Some(span) = rx.find_at(&self.buf, pos).map_err(|e| e.to_string())? else {
-                        break None;
-                    };
-                    if !span.is_empty() {
-                        break Some(span.start - self.start..span.end - self.start);
-                    }
-                    let Some(ch) = self.buf[span.end..].chars().next() else {
-                        break None;
-                    };
-                    pos = span.end + ch.len_utf8();
-                }
+                let (span, live) = rx
+                    .separator_at(&self.buf, self.start + scanned)
+                    .map_err(|e| e.to_string())?;
+                scanned = live - self.start;
+                span.filter(|m| self.eof || m.start < live)
+                    .map(|m| m.start - self.start..m.end - self.start)
             } else {
                 let ch = rs.chars().next().unwrap_or('\n');
                 text.find(ch).map(|i| i..i + ch.len_utf8())
@@ -133,6 +132,14 @@ impl Reader {
             self.refill(vm.cfg.bytes)?;
         }
     }
+}
+
+#[test]
+fn earlier_separator_can_win_after_refill() {
+    let mut vm = Vm::new(Default::default(), Program::default());
+    vm.set("RS", Str("abcde|b".into()));
+    let mut r = Reader::new(Box::new(BufReader::with_capacity(4, &b"xabcde!"[..])));
+    assert_eq!(r.next(&vm).unwrap(), Some(("x".into(), "abcde".into())));
 }
 
 fn csv_end(
