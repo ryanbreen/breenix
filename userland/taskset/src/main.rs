@@ -4,15 +4,19 @@ use bu_sched::{execute, number, threads};
 use bu_sys::process::*;
 use std::ffi::OsStr;
 use std::{ffi::OsString, io::Write};
-fn main() {
-    if let Err(e) = run() {
+fn main() -> std::process::ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
             .lock()
             .write_all(&[b"taskset: " as &[u8], e.as_encoded_bytes(), b"\n"].concat());
-        std::process::exit(1)
-    }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    };
+    out.finish(&bu_diag::Diagnostics(env!("CARGO_PKG_NAME")), status)
 }
-fn run() -> Result<(), OsString> {
+fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = bu_opt::parse_native(
         &[
@@ -29,11 +33,11 @@ fn run() -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                println!("Usage: taskset [-c] MASK COMMAND [ARG...]\n       taskset [-ac] -p [MASK] PID\nUse -c for CPU ranges with optional strides, -a for every thread.");
+                out.line(format_args!("Usage: taskset [-c] MASK COMMAND [ARG...]\n       taskset [-ac] -p [MASK] PID\nUse -c for CPU ranges with optional strides, -a for every thread."));
                 return Ok(());
             }
             "version" => {
-                println!("taskset {}", env!("CARGO_PKG_VERSION"));
+                out.line(format_args!("taskset {}", env!("CARGO_PKG_VERSION")));
                 return Ok(());
             }
             _ => {}
@@ -55,10 +59,10 @@ fn run() -> Result<(), OsString> {
         };
         for tid in threads(pid, all)? {
             let id = if all { tid } else { pid };
-            report(id, tid, list, "current")?;
+            report(out, id, tid, list, "current")?;
             if let Some(m) = mask {
                 sched_setaffinity(tid, &m.to_ne_bytes()).map_err(|e| e.to_string())?;
-                report(id, tid, list, "new")?
+                report(out, id, tid, list, "new")?
             }
         }
         Ok(())
@@ -114,7 +118,13 @@ fn parse(arg: &OsStr, list: bool) -> Result<u64, OsString> {
     }
     Ok(mask)
 }
-fn report(id: u32, tid: u32, list: bool, when: &str) -> Result<(), OsString> {
+fn report(
+    out: &mut bu_diag::Reports,
+    id: u32,
+    tid: u32,
+    list: bool,
+    when: &str,
+) -> Result<(), OsString> {
     let mut bytes = [0; 8];
     sched_getaffinity(tid, &mut bytes).map_err(|e| e.to_string())?;
     let mask = u64::from_ne_bytes(bytes);
@@ -133,9 +143,12 @@ fn report(id: u32, tid: u32, list: bool, when: &str) -> Result<(), OsString> {
                 format!("{start}-{end}")
             })
         }
-        println!("pid {id}'s {when} affinity list: {}", spans.join(","));
+        out.line(format_args!(
+            "pid {id}'s {when} affinity list: {}",
+            spans.join(",")
+        ));
     } else {
-        println!("pid {id}'s {when} affinity mask: {mask:x}")
+        out.line(format_args!("pid {id}'s {when} affinity mask: {mask:x}"))
     }
     Ok(())
 }

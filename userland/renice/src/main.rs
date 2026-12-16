@@ -14,15 +14,20 @@ fn user_id(s: &OsStr) -> Option<u32> {
         })
 }
 fn main() -> ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = run(&mut out);
+    out.finish(&bu_diag::Diagnostics("renice"), status)
+}
+fn run(out: &mut bu_diag::Reports) -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
     let mut relative = false;
     match args.peek().map(|a| a.as_encoded_bytes()) {
         Some(b"-h" | b"--help") => {
-            println!("Usage: renice [-n | --priority | --relative] N [-p PID | -g GROUP | -u USER]...\nReport and set nice values. Breenix does not yet weight CPU time by nice.\nWith POSIXLY_CORRECT, -n adds N to the old value.");
+            out.line(format_args!("Usage: renice [-n | --priority | --relative] N [-p PID | -g GROUP | -u USER]...\nReport and set nice values. Breenix does not yet weight CPU time by nice.\nWith POSIXLY_CORRECT, -n adds N to the old value."));
             return ExitCode::SUCCESS;
         }
         Some(b"-V" | b"--version") => {
-            println!("renice {}", env!("CARGO_PKG_VERSION"));
+            out.line(format_args!("renice {}", env!("CARGO_PKG_VERSION")));
             return ExitCode::SUCCESS;
         }
         Some(b"-n" | b"--relative" | b"--priority") => {
@@ -81,11 +86,13 @@ fn main() -> ExitCode {
                     Scope::Group => "process group ID",
                     Scope::User => "user ID",
                 };
-                let change = || -> std::io::Result<()> {
+                let mut change = || -> std::io::Result<()> {
                     let old = getpriority(scope, id)?;
                     setpriority(scope, id, if relative { old.saturating_add(n) } else { n })?;
                     let new = getpriority(scope, id)?;
-                    println!("{id} ({kind}) old priority {old}, new priority {new}");
+                    out.line(format_args!(
+                        "{id} ({kind}) old priority {old}, new priority {new}"
+                    ));
                     Ok(())
                 };
                 if let Err(e) = change() {

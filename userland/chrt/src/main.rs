@@ -12,15 +12,19 @@ const POLICIES: [(&str, u32, &str); 5] = [
 const RESET: u32 = 0x40000000;
 use bu_opt::{Arg::*, Spec};
 use std::{ffi::OsString, io::Write};
-fn main() {
-    if let Err(e) = run() {
+fn main() -> std::process::ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
             .lock()
             .write_all(&[b"chrt: " as &[u8], e.as_encoded_bytes(), b"\n"].concat());
-        std::process::exit(1)
-    }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    };
+    out.finish(&bu_diag::Diagnostics(env!("CARGO_PKG_NAME")), status)
 }
-fn run() -> Result<(), OsString> {
+fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = bu_opt::parse_native(
         &[
@@ -53,11 +57,11 @@ fn run() -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                println!("Usage: chrt [-frobi] [-Rav] PRIORITY COMMAND [ARG...]\n       chrt -p [PRIORITY] PID\nSelect FIFO, round robin, normal, batch or idle. Use -m for priority ranges.");
+                out.line(format_args!("Usage: chrt [-frobi] [-Rav] PRIORITY COMMAND [ARG...]\n       chrt -p [PRIORITY] PID\nSelect FIFO, round robin, normal, batch or idle. Use -m for priority ranges."));
                 return Ok(());
             }
             "version" => {
-                println!("chrt {}", env!("CARGO_PKG_VERSION"));
+                out.line(format_args!("chrt {}", env!("CARGO_PKG_VERSION")));
                 return Ok(());
             }
             _ => {}
@@ -82,7 +86,7 @@ fn run() -> Result<(), OsString> {
     if has("max") {
         for (_, p, name) in POLICIES {
             let (lo, hi) = sched_priority_range(p).map_err(|e| e.to_string())?;
-            println!("SCHED_{name} min/max priority : {lo}/{hi}")
+            out.line(format_args!("SCHED_{name} min/max priority : {lo}/{hi}"))
         }
         return Ok(());
     }
@@ -117,7 +121,7 @@ fn run() -> Result<(), OsString> {
     for tid in threads(pid, all)? {
         let id = if all { tid } else { pid };
         if query || verbose {
-            report(id, tid, "current")?
+            report(out, id, tid, "current")?
         }
         if !query {
             sched_setscheduler(
@@ -127,7 +131,7 @@ fn run() -> Result<(), OsString> {
             )
             .map_err(|e| format!("failed to set pid {id}'s policy: {e}"))?;
             if verbose {
-                report(id, tid, "new")?
+                report(out, id, tid, "new")?
             }
         }
     }
@@ -137,7 +141,7 @@ fn run() -> Result<(), OsString> {
         execute(env!("CARGO_PKG_NAME"), &args[usize::from(!implicit)..])
     }
 }
-fn report(id: u32, tid: u32, when: &str) -> Result<(), OsString> {
+fn report(out: &mut bu_diag::Reports, id: u32, tid: u32, when: &str) -> Result<(), OsString> {
     let p = sched_getscheduler(tid).map_err(|e| e.to_string())?;
     let priority = sched_getparam(tid).map_err(|e| e.to_string())?;
     let name = POLICIES
@@ -150,6 +154,6 @@ fn report(id: u32, tid: u32, when: &str) -> Result<(), OsString> {
     } else {
         "|SCHED_RESET_ON_FORK"
     };
-    println!("pid {id}'s {when} scheduling policy: SCHED_{name}{reset}\npid {id}'s {when} scheduling priority: {priority}");
+    out.line(format_args!("pid {id}'s {when} scheduling policy: SCHED_{name}{reset}\npid {id}'s {when} scheduling priority: {priority}"));
     Ok(())
 }

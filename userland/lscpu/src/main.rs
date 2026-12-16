@@ -12,15 +12,19 @@ struct Cpu {
 mod intel;
 use bu_opt::{Arg::*, Spec};
 use std::{ffi::OsString, io::Write};
-fn main() {
-    if let Err(e) = run() {
+fn main() -> std::process::ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
             .lock()
             .write_all(&[b"lscpu: " as &[u8], e.as_encoded_bytes(), b"\n"].concat());
-        std::process::exit(1)
-    }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    };
+    out.finish(&bu_diag::Diagnostics(env!("CARGO_PKG_NAME")), status)
 }
-fn run() -> Result<(), OsString> {
+fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = bu_opt::parse_native(
         &[
@@ -46,11 +50,11 @@ fn run() -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                println!("Usage: lscpu [-e[=COLUMNS] | -p[=COLUMNS]] [-abc] [-rxy] [-s ROOT]\nList CPU, CORE, SOCKET, NODE, ONLINE, CACHE or MODELNAME. Use -C for cache geometry.");
+                out.line(format_args!("Usage: lscpu [-e[=COLUMNS] | -p[=COLUMNS]] [-abc] [-rxy] [-s ROOT]\nList CPU, CORE, SOCKET, NODE, ONLINE, CACHE or MODELNAME. Use -C for cache geometry."));
                 return Ok(());
             }
             "version" => {
-                println!("lscpu {}", env!("CARGO_PKG_VERSION"));
+                out.line(format_args!("lscpu {}", env!("CARGO_PKG_VERSION")));
                 return Ok(());
             }
             _ => {}
@@ -111,11 +115,11 @@ fn run() -> Result<(), OsString> {
     }
     let names = caches.keys().map(String::as_str).collect::<Vec<_>>();
     if mode == "summary" {
-        println!(
+        out.line(format_args!(
             "Architecture:          {}\nCPU(s):                {}",
             std::env::consts::ARCH,
             cpus.len()
-        );
+        ));
         let list = if has("hex") {
             let mut mask = 0u64;
             for c in &cpus {
@@ -130,27 +134,25 @@ fn run() -> Result<(), OsString> {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        println!("On-line CPU(s) {}:     {list}\nThread(s) per core:    {}\nCore(s) per socket:    {}\nSocket(s):             {}",if has("hex"){"mask"}else{"list"},cpus.len()/cores.len(),cores.len()/sockets.len(),sockets.len());
-        std::io::stdout()
-            .write_all(&[b"Model name:            " as &[u8], &cpus[0].model, b"\n"].concat())
-            .map_err(|e| e.to_string())?;
+        out.line(format_args!("On-line CPU(s) {}:     {list}\nThread(s) per core:    {}\nCore(s) per socket:    {}\nSocket(s):             {}",if has("hex"){"mask"}else{"list"},cpus.len()/cores.len(),cores.len()/sockets.len(),sockets.len()));
+        out.bytes(&[b"Model name:            " as &[u8], &cpus[0].model, b"\n"]);
         for (name, instances) in caches {
-            println!(
+            out.line(format_args!(
                 "{name} cache: {} ({} instances)",
                 size_text(instances.values().copied().sum(), has("bytes")),
                 instances.len()
-            )
+            ))
         }
         return Ok(());
     }
     if mode == "caches" {
-        println!("NAME ONE-SIZE ALL-SIZE");
+        out.line(format_args!("NAME ONE-SIZE ALL-SIZE"));
         for (name, instances) in caches {
-            println!(
+            out.line(format_args!(
                 "{name} {} {}",
                 size_text(*instances.values().next().unwrap(), has("bytes")),
                 size_text(instances.values().copied().sum(), has("bytes"))
-            )
+            ))
         }
         return Ok(());
     }
@@ -198,8 +200,8 @@ fn run() -> Result<(), OsString> {
     }
     let legacy = csv && columns.is_none() && !has("output-all");
     if csv {
-        println!("# The following is the parsable format, which can be fed to other\n# programs. Each different item in every column has an unique ID\n# starting usually from zero.");
-        print!("# ")
+        out.line(format_args!("# The following is the parsable format, which can be fed to other\n# programs. Each different item in every column has an unique ID\n# starting usually from zero."));
+        out.bytes(&[b"# "])
     }
     let mut rows = vec![header
         .iter()
@@ -255,7 +257,6 @@ fn run() -> Result<(), OsString> {
     let widths: Vec<_> = (0..header.len())
         .map(|i| rows.iter().map(|row| row[i].len()).max().unwrap())
         .collect();
-    let mut out = std::io::stdout().lock();
     for row in rows {
         let mut line = vec![];
         for (i, cell) in row.iter().enumerate() {
@@ -268,7 +269,7 @@ fn run() -> Result<(), OsString> {
             line.extend(cell)
         }
         line.push(b'\n');
-        out.write_all(&line).map_err(|e| e.to_string())?
+        out.bytes(&[&line])
     }
     Ok(())
 }

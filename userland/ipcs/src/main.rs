@@ -10,15 +10,19 @@ fn kind(tag: &str) -> Ipc {
 }
 use bu_opt::{Arg::*, Spec};
 use std::{ffi::OsString, io::Write};
-fn main() {
-    if let Err(e) = run() {
+fn main() -> std::process::ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
             .lock()
             .write_all(&[b"ipcs: " as &[u8], e.as_encoded_bytes(), b"\n"].concat());
-        std::process::exit(1)
-    }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    };
+    out.finish(&bu_diag::Diagnostics(env!("CARGO_PKG_NAME")), status)
 }
-fn run() -> Result<(), OsString> {
+fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = bu_opt::parse_native(
         &[
@@ -44,11 +48,11 @@ fn run() -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                println!("Usage: ipcs [-amqs] [-i ID] [-clptu] [-b | --human]\nInspect System V queues, shared memory and semaphore sets. Show owners, limits, process IDs or usage.");
+                out.line(format_args!("Usage: ipcs [-amqs] [-i ID] [-clptu] [-b | --human]\nInspect System V queues, shared memory and semaphore sets. Show owners, limits, process IDs or usage."));
                 return Ok(());
             }
             "version" => {
-                println!("ipcs {}", env!("CARGO_PKG_VERSION"));
+                out.line(format_args!("ipcs {}", env!("CARGO_PKG_VERSION")));
                 return Ok(());
             }
             _ => {}
@@ -94,15 +98,15 @@ fn run() -> Result<(), OsString> {
         }
         if let Some(n) = id {
             let (_, r) = ipc_ctl(kind(tag), n, Query::ById).map_err(|e| e.to_string())?;
-            detail(tag, n, &r);
+            detail(out, tag, n, &r);
             continue;
         }
         if matches!(mode, "limits" | "summary") {
-            info(tag, mode == "limits", bytes, human).map_err(|e| e.to_string())?;
+            info(out, tag, mode == "limits", bytes, human).map_err(|e| e.to_string())?;
             continue;
         }
         if mode == "pid" && tag == "sem" {
-            println!();
+            out.line(format_args!(""));
             continue;
         }
         let title = match tag {
@@ -122,8 +126,10 @@ fn run() -> Result<(), OsString> {
                 } else {
                     title
                 };
-                println!("\n------ {title} Creators/Owners --------");
-                println!("{label:<10} perms      cuid       cgid       uid        gid       ");
+                out.line(format_args!("\n------ {title} Creators/Owners --------"));
+                out.line(format_args!(
+                    "{label:<10} perms      cuid       cgid       uid        gid       "
+                ));
             }
             "pid" => {
                 let (name, fields) = if tag == "msg" {
@@ -131,8 +137,8 @@ fn run() -> Result<(), OsString> {
                 } else {
                     ("Shared Memory Creator/Last-op", "cpid       lpid      ")
                 };
-                println!("\n------ {name} PIDs --------");
-                println!("{label:<10} owner      {fields}");
+                out.line(format_args!("\n------ {name} PIDs --------"));
+                out.line(format_args!("{label:<10} owner      {fields}"));
             }
             "time" => {
                 let (name,fields)=match tag {
@@ -140,7 +146,7 @@ fn run() -> Result<(), OsString> {
                     "shm"=>("Shared Memory Attach/Detach/Change","shmid      owner      attached             detached             changed             "),
                     _=>("Semaphore Operation/Change","semid    owner      last-op                    last-changed              ")
                 };
-                println!("\n------ {name} Times --------\n{fields}");
+                out.line(format_args!("\n------ {name} Times --------\n{fields}"));
             }
             _ => {
                 let fields = match (tag, human) {
@@ -150,8 +156,10 @@ fn run() -> Result<(), OsString> {
                     ("shm", false) => "bytes      nattch     status      ",
                     _ => "nsems     ",
                 };
-                println!("\n------ {title} --------");
-                println!("key        {label:<10} owner      perms      {fields}");
+                out.line(format_args!("\n------ {title} --------"));
+                out.line(format_args!(
+                    "key        {label:<10} owner      perms      {fields}"
+                ));
             }
         }
         for (n, r) in ipc_entries(kind(tag)).map_err(|e| e.to_string())? {
@@ -159,59 +167,67 @@ fn run() -> Result<(), OsString> {
             let owner = (r[0] >> 32) as u32;
             let mode_bits = (r[2] >> 32) & 0o777;
             if mode == "creator" {
-                println!(
+                out.line(format_args!(
                     "{n:<10} {mode_bits:<10o} {:<10} {:<10} {owner:<10} {:<10}",
                     r[1] >> 32,
                     r[2] as u32,
                     r[1] as u32
-                );
+                ));
                 continue;
             }
             if mode == "time" && tag != "shm" {
-                print!("{n:<8} ")
+                out.bytes(&[format!("{n:<8} ").as_bytes()])
             } else if mode == "pid" || mode == "time" {
-                print!("{n:<10} ")
+                out.bytes(&[format!("{n:<10} ").as_bytes()])
             } else {
-                print!("0x{key:08x} {n:<10} ")
+                out.bytes(&[format!("0x{key:08x} {n:<10} ").as_bytes()])
             }
             let name = bu_proc::Proc::new("/")
                 .user(owner)
                 .unwrap_or_else(|_| owner.to_string().into_bytes());
-            std::io::stdout()
-                .write_all(&name)
-                .map_err(|e| e.to_string())?;
-            print!("{} ", " ".repeat(10usize.saturating_sub(name.len())));
+            out.bytes(&[&name]);
+            out.bytes(&[format!("{} ", " ".repeat(10usize.saturating_sub(name.len()))).as_bytes()]);
             if mode == "pid" {
                 let pair = r[if tag == "msg" { 12 } else { 10 }];
-                println!("{:<10} {:<10}", pair as u32, pair >> 32);
+                out.line(format_args!("{:<10} {:<10}", pair as u32, pair >> 32));
                 continue;
             }
             if mode == "time" {
                 match tag {
-                    "msg" => println!("{:<20} {:<20} {:<20}", date(r[6]), date(r[7]), date(r[8])),
-                    "shm" => println!("{:<20} {:<20} {:<20}", date(r[7]), date(r[8]), date(r[9])),
-                    _ => println!(
+                    "msg" => out.line(format_args!(
+                        "{:<20} {:<20} {:<20}",
+                        date(r[6]),
+                        date(r[7]),
+                        date(r[8])
+                    )),
+                    "shm" => out.line(format_args!(
+                        "{:<20} {:<20} {:<20}",
+                        date(r[7]),
+                        date(r[8]),
+                        date(r[9])
+                    )),
+                    _ => out.line(format_args!(
                         "{:<26} {:<26}",
                         date(r[6]),
                         date(r[if cfg!(target_arch = "x86_64") { 8 } else { 7 }])
-                    ),
+                    )),
                 }
                 continue;
             }
-            print!("{mode_bits:<10o} ");
+            out.bytes(&[format!("{mode_bits:<10o} ").as_bytes()]);
             match tag {
-                "msg" => println!("{:<12} {:<12}", size(r[9], human), r[10]),
-                "shm" => println!(
+                "msg" => out.line(format_args!("{:<12} {:<12}", size(r[9], human), r[10])),
+                "shm" => out.line(format_args!(
                     "{:<10} {:<10} {:<12}",
                     size(r[6], human),
                     r[11],
                     if r[2] >> 32 & 0o1000 != 0 { "dest" } else { "" }
-                ),
-                _ => println!("{:<10}", sems(&r)),
+                )),
+                _ => out.line(format_args!("{:<10}", sems(&r))),
             }
         }
     }
-    println!();
+    out.line(format_args!(""));
     Ok(())
 }
 // libc crate ipc_perm, msqid_ds, shmid_ds and semid_ds on the two
@@ -219,35 +235,41 @@ fn run() -> Result<(), OsString> {
 fn sems(r: &[u64; 16]) -> u64 {
     r[if cfg!(target_arch = "x86_64") { 10 } else { 8 }]
 }
-fn detail(tag: &str, id: i32, r: &[u64; 16]) {
-    println!(
+fn detail(out: &mut bu_diag::Reports, tag: &str, id: i32, r: &[u64; 16]) {
+    out.line(format_args!(
         "\n{tag}id={id}\nuid={} gid={} cuid={} cgid={}\nmode={:o}",
         r[0] >> 32,
         r[1] as u32,
         r[1] >> 32,
         r[2] as u32,
         r[2] >> 32
-    );
+    ));
     match tag {
-        "msg" => println!(
+        "msg" => out.line(format_args!(
             "cbytes={} qbytes={} qnum={} lspid={} lrpid={}",
             r[9],
             r[11],
             r[10],
             r[12] as u32,
             r[12] >> 32
-        ),
-        "shm" => println!(
+        )),
+        "shm" => out.line(format_args!(
             "bytes={} lpid={} cpid={} nattch={}",
             r[6],
             r[10] >> 32,
             r[10] as u32,
             r[11]
-        ),
-        _ => println!("nsems = {}", sems(r)),
+        )),
+        _ => out.line(format_args!("nsems = {}", sems(r))),
     }
 }
-fn info(tag: &str, limits: bool, bytes: bool, human: bool) -> std::io::Result<()> {
+fn info(
+    out: &mut bu_diag::Reports,
+    tag: &str,
+    limits: bool,
+    bytes: bool,
+    human: bool,
+) -> std::io::Result<()> {
     let (_, r) = ipc_ctl(
         kind(tag),
         0,
@@ -256,24 +278,24 @@ fn info(tag: &str, limits: bool, bytes: bool, human: bool) -> std::io::Result<()
     // msgctl(2), semctl(2) pack pairs of int fields in each word.
     match (tag, limits) {
         ("msg", true) => {
-            println!("\n------ Messages Limits --------");
-            println!("max queues system wide = {}", r[2] as u32);
-            println!(
+            out.line(format_args!("\n------ Messages Limits --------"));
+            out.line(format_args!("max queues system wide = {}", r[2] as u32));
+            out.line(format_args!(
                 "max size of message (bytes) = {}",
                 size(r[1] & 0xffff_ffff, human)
-            );
-            println!(
+            ));
+            out.line(format_args!(
                 "default max size of queue (bytes) = {}",
                 size(r[1] >> 32, human)
-            );
+            ));
         }
         ("sem", true) => {
-            println!("\n------ Semaphore Limits --------");
-            println!("max number of arrays = {}", r[0] >> 32);
-            println!("max semaphores per array = {}", r[2] as u32);
-            println!("max semaphores system wide = {}", r[1] as u32);
-            println!("max ops per semop call = {}", r[2] >> 32);
-            println!("semaphore max value = {}", r[4] as u32);
+            out.line(format_args!("\n------ Semaphore Limits --------"));
+            out.line(format_args!("max number of arrays = {}", r[0] >> 32));
+            out.line(format_args!("max semaphores per array = {}", r[2] as u32));
+            out.line(format_args!("max semaphores system wide = {}", r[1] as u32));
+            out.line(format_args!("max ops per semop call = {}", r[2] >> 32));
+            out.line(format_args!("semaphore max value = {}", r[4] as u32));
         }
         ("shm", true) => {
             let (unit, scale) = if bytes || human {
@@ -281,34 +303,49 @@ fn info(tag: &str, limits: bool, bytes: bool, human: bool) -> std::io::Result<()
             } else {
                 ("kbytes", 1024)
             };
-            println!("\n------ Shared Memory Limits --------");
-            println!("max number of segments = {}", r[2]);
-            println!("max seg size ({unit}) = {}", size(r[0] / scale, human));
-            println!("max total shared memory (pages) = {}", r[4]);
-            println!("min seg size (bytes) = {}", r[1]);
+            out.line(format_args!("\n------ Shared Memory Limits --------"));
+            out.line(format_args!("max number of segments = {}", r[2]));
+            out.line(format_args!(
+                "max seg size ({unit}) = {}",
+                size(r[0] / scale, human)
+            ));
+            out.line(format_args!("max total shared memory (pages) = {}", r[4]));
+            out.line(format_args!("min seg size (bytes) = {}", r[1]));
         }
         ("msg", false) => {
-            println!("\n------ Messages Status --------");
-            println!(
+            out.line(format_args!("\n------ Messages Status --------"));
+            out.line(format_args!(
                 "allocated queues = {}\nused headers = {}",
                 r[0] as u32,
                 r[0] >> 32
-            );
-            println!("used space = {} bytes", size(r[3] & 0xffff_ffff, human));
+            ));
+            out.line(format_args!(
+                "used space = {} bytes",
+                size(r[3] & 0xffff_ffff, human)
+            ));
         }
         ("sem", false) => {
-            println!("\n------ Semaphore Status --------");
-            println!(
+            out.line(format_args!("\n------ Semaphore Status --------"));
+            out.line(format_args!(
                 "used arrays = {}\nallocated semaphores = {}",
                 r[3] >> 32,
                 r[4] >> 32
-            );
+            ));
         }
         _ => {
-            println!("\n------ Shared Memory Status --------");
-            println!("segments allocated {}\npages allocated {}", r[0], r[1]);
-            println!("pages resident  {}\npages swapped   {}", r[2], r[3]);
-            println!("Swap performance: {} attempts\t {} successes", r[4], r[5]);
+            out.line(format_args!("\n------ Shared Memory Status --------"));
+            out.line(format_args!(
+                "segments allocated {}\npages allocated {}",
+                r[0], r[1]
+            ));
+            out.line(format_args!(
+                "pages resident  {}\npages swapped   {}",
+                r[2], r[3]
+            ));
+            out.line(format_args!(
+                "Swap performance: {} attempts\t {} successes",
+                r[4], r[5]
+            ));
         }
     }
     Ok(())

@@ -294,6 +294,7 @@ dependencies = [
 name = "chrt"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sched",
  "bu-sys",
@@ -685,6 +686,7 @@ dependencies = [
 name = "hwclock"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
  "bu-time",
@@ -716,6 +718,7 @@ dependencies = [
 name = "ipcrm"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -724,6 +727,7 @@ dependencies = [
 name = "ipcs"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-proc",
  "bu-sys",
@@ -815,6 +819,7 @@ dependencies = [
 name = "lscpu"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sys",
 ]
@@ -1021,6 +1026,7 @@ dependencies = [
 name = "renice"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-sys",
 ]
 
@@ -1237,6 +1243,7 @@ dependencies = [
 name = "taskset"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-opt",
  "bu-sched",
  "bu-sys",

@@ -8,15 +8,19 @@ use std::{
     os::fd::AsFd,
     time::{SystemTime, UNIX_EPOCH},
 };
-fn main() {
-    if let Err(e) = run() {
+fn main() -> std::process::ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
             .lock()
             .write_all(&[b"hwclock: " as &[u8], e.as_encoded_bytes(), b"\n"].concat());
-        std::process::exit(1)
-    }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    };
+    out.finish(&bu_diag::Diagnostics(env!("CARGO_PKG_NAME")), status)
 }
-fn run() -> Result<(), OsString> {
+fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = bu_opt::parse_native(
         &[
@@ -37,11 +41,11 @@ fn run() -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                println!("Usage: hwclock [-r | -s | -w] [-u] [-f DEVICE] [--test]\nRead the UTC clock, copy it to system time, or copy system time to it.\n--test computes the transfer without setting a clock.");
+                out.line(format_args!("Usage: hwclock [-r | -s | -w] [-u] [-f DEVICE] [--test]\nRead the UTC clock, copy it to system time, or copy system time to it.\n--test computes the transfer without setting a clock."));
                 return Ok(());
             }
             "version" => {
-                println!("hwclock {}", env!("CARGO_PKG_VERSION"));
+                out.line(format_args!("hwclock {}", env!("CARGO_PKG_VERSION")));
                 return Ok(());
             }
             _ => {}
@@ -108,7 +112,7 @@ fn run() -> Result<(), OsString> {
                 .map_err(|e| format!("clock_settime: {e:?}"))?
             }
         } else {
-            println!("{date}.000000+00:00")
+            out.line(format_args!("{date}.000000+00:00"))
         }
     }
     Ok(())

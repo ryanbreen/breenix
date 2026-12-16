@@ -92,3 +92,33 @@ rustflags = ["-Zon-broken-pipe=inherit"]
 
 [profile.release.package.chrt]
 rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.dev.package.renice]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.renice]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.dev.package.ipcs]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.ipcs]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.dev.package.ipcrm]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.ipcrm]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.dev.package.hwclock]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.hwclock]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.dev.package.lscpu]
+rustflags = ["-Zon-broken-pipe=inherit"]
+
+[profile.release.package.lscpu]
+rustflags = ["-Zon-broken-pipe=inherit"]

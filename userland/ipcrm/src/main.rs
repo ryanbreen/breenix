@@ -10,15 +10,19 @@ fn kind(tag: &str) -> Ipc {
 }
 use bu_opt::{Arg::*, Spec};
 use std::{ffi::OsString, io::Write};
-fn main() {
-    if let Err(e) = run() {
+fn main() -> std::process::ExitCode {
+    let mut out = bu_diag::Reports::default();
+    let status = if let Err(e) = run(&mut out) {
         let _ = std::io::stderr()
             .lock()
             .write_all(&[b"ipcrm: " as &[u8], e.as_encoded_bytes(), b"\n"].concat());
-        std::process::exit(1)
-    }
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    };
+    out.finish(&bu_diag::Diagnostics(env!("CARGO_PKG_NAME")), status)
 }
-fn run() -> Result<(), OsString> {
+fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let parsed = bu_opt::parse_native(
         &[
@@ -40,11 +44,11 @@ fn run() -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                println!("Usage: ipcrm [-v] [-m ID] [-q ID] [-s ID] [-M KEY] [-Q KEY] [-S KEY] [-a[=shm|msg|sem]]\nRemove System V shared memory, queues or semaphore sets.");
+                out.line(format_args!("Usage: ipcrm [-v] [-m ID] [-q ID] [-s ID] [-M KEY] [-Q KEY] [-S KEY] [-a[=shm|msg|sem]]\nRemove System V shared memory, queues or semaphore sets."));
                 return Ok(());
             }
             "version" => {
-                println!("ipcrm {}", env!("CARGO_PKG_VERSION"));
+                out.line(format_args!("ipcrm {}", env!("CARGO_PKG_VERSION")));
                 return Ok(());
             }
             _ => {}
@@ -110,7 +114,7 @@ fn run() -> Result<(), OsString> {
     let mut failed = false;
     for (tag, id) in targets {
         if verbose {
-            println!("removing {tag} id `{id}'")
+            out.line(format_args!("removing {tag} id `{id}'"))
         }
         if let Err(e) = ipc_ctl(kind(tag), id, Query::Remove) {
             failed = true;
