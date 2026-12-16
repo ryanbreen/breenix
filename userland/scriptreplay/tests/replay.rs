@@ -46,3 +46,11 @@ fn interrupt_ends_replay_by_signal() {
     );
     assert!(result.stdout.is_empty() && result.stderr.is_empty());
 }
+
+#[test]
+fn suspend_in_an_orphaned_group_resumes_replay() {
+    let result = replay_key(26);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"B\n");
+    assert!(result.stderr.is_empty());
+}

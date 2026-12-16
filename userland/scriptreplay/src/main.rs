@@ -81,6 +81,15 @@ struct Playback {
     tty: Option<Terminal>,
 }
 impl Playback {
+    fn reraise(&mut self, sig: i32) -> io::Result<()> {
+        // Drop restores both termios and the inherited signal action.
+        self.tty = None;
+        bu_sys::process::kill(std::process::id() as i32, sig)?;
+        // Continue after SIGCONT or an ignored signal.
+        self.tty = Some(Terminal::open_in(InputMode::Cbreak)?);
+        Ok(())
+    }
+
     fn wait(&mut self, delay: f64) -> io::Result<()> {
         let mut remaining = delay;
         let mut budget = if self.cap == 0.0 {
@@ -117,15 +126,9 @@ impl Playback {
                 Input::Key(Key::Right) | Input::Timeout => return Ok(()),
                 Input::Key(Key::Up) => self.speed += 0.1,
                 Input::Key(Key::Down) => self.speed = (self.speed - 0.1).max(0.1),
-                Input::Signal(sig) => {
-                    // Drop restores both termios and the inherited signal action.
-                    self.tty = None;
-                    bu_sys::process::kill(std::process::id() as i32, sig)?;
-                    self.tty = Some(Terminal::open_in(InputMode::Cbreak)?);
-                }
-                Input::Suspend => {
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"))
-                }
+                Input::Signal(sig) => self.reraise(sig)?,
+                // Unlike SIGSTOP, SIGTSTP lets an orphaned group keep running.
+                Input::Suspend => self.reraise(bu_sys::signals::SIGTSTP)?,
                 Input::Eof => {
                     self.tty = None;
                     self.paused = false;
