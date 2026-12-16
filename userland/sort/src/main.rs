@@ -1,0 +1,316 @@
+use bu_diag::Diagnostics;
+use bu_opt::{Arg, Spec};
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+const HELP: &str = r#"Usage: sort [OPTION]... [FILE]...
+Order records from files or stdin. Use -z for NUL records and -t SEP for fields.
+  -k F[.C][OPTS][,F[.C][OPTS]] compare a key (fields and bytes start at 1)
+  -b skip blanks   -d dictionary   -f fold case   -i printable only   -r reverse
+  -g floating point   -h scaled sizes   -M months   -n decimals   -V versions
+  -R random key order   --random-source=FILE supply seed bytes
+  -s preserve ties   -u keep first equal key   -m merge sorted inputs
+  -c report first disorder   -C only set status   -o FILE write results
+  -S SIZE buffer budget   -T DIR scratch area   --batch-size=N merge fan-in
+  --compress-program=PROG pack runs   --parallel=N accept a worker limit
+  --files0-from=FILE read NUL-separated paths   --debug mark key spans
+  --help  Show usage     --version  Show release
+"#;
+const OPTIONS: &[Spec] = &[
+    Spec::new("ignore-leading-blanks", Some('b'), Arg::Flag),
+    Spec::new("dictionary-order", Some('d'), Arg::Flag),
+    Spec::new("ignore-case", Some('f'), Arg::Flag),
+    Spec::new("general-numeric-sort", Some('g'), Arg::Flag),
+    Spec::new("ignore-nonprinting", Some('i'), Arg::Flag),
+    Spec::new("month-sort", Some('M'), Arg::Flag),
+    Spec::new("human-numeric-sort", Some('h'), Arg::Flag),
+    Spec::new("numeric-sort", Some('n'), Arg::Flag),
+    Spec::new("random-sort", Some('R'), Arg::Flag),
+    Spec::new("random-source", None, Arg::Required),
+    Spec::new("reverse", Some('r'), Arg::Flag),
+    Spec::new("sort", None, Arg::Required),
+    Spec::new("version-sort", Some('V'), Arg::Flag),
+    Spec::new("batch-size", None, Arg::Required),
+    // Only the long form takes a method. In -cu the u is a second flag.
+    Spec::new("check", None, Arg::Optional),
+    Spec::new("", Some('c'), Arg::Flag),
+    Spec::new("quiet-check", Some('C'), Arg::Flag),
+    Spec::new("compress-program", None, Arg::Required),
+    Spec::new("debug", None, Arg::Flag),
+    Spec::new("files0-from", None, Arg::Required),
+    Spec::new("key", Some('k'), Arg::Required),
+    Spec::new("merge", Some('m'), Arg::Flag),
+    Spec::new("output", Some('o'), Arg::Required),
+    Spec::new("stable", Some('s'), Arg::Flag),
+    Spec::new("buffer-size", Some('S'), Arg::Required),
+    Spec::new("field-separator", Some('t'), Arg::Required),
+    Spec::new("temporary-directory", Some('T'), Arg::Required),
+    Spec::new("parallel", None, Arg::Required),
+    Spec::new("unique", Some('u'), Arg::Flag),
+    Spec::new("zero-terminated", Some('z'), Arg::Flag),
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
+];
+
+fn main() -> ExitCode {
+    let diag = Diagnostics("sort");
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return diag.error(e, 2);
+    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+
+    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+        Ok(p) => p,
+        Err(e) => return diag.usage(e, 2),
+    };
+    for o in &parsed.options {
+        match o.name {
+            "help" => return diag.help(HELP, 0),
+            "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
+            _ => {}
+        }
+    }
+    match run(parsed) {
+        Ok(status) => status.into(),
+        Err(e) => diag.error(e, 2),
+    }
+}
+
+mod key;
+mod runs;
+use bu_quote::Style;
+use key::{Key, Order};
+use runs::Storage;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::ffi::OsStringExt;
+
+fn input(name: &OsStr) -> io::Result<Box<dyn BufRead>> {
+    if name == "-" {
+        Ok(Box::new(io::stdin().lock()))
+    } else {
+        let f = File::open(name).map_err(|e| {
+            io::Error::other(format!(
+                "cannot read: {}: {}",
+                Style::ShellAlways.quote(&name.to_string_lossy()),
+                bu_diag::file_error(&e)
+            ))
+        })?;
+        Ok(Box::new(BufReader::new(f)))
+    }
+}
+fn budget(s: &str) -> io::Result<usize> {
+    let bad = || io::Error::other(format!("invalid --buffer-size argument ‘{s}’"));
+    if let Some(percent) = s.strip_suffix('%') {
+        let mem = std::fs::read_to_string("/proc/meminfo")?;
+        let kb = mem
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("MemTotal:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<usize>()
+                    .ok()
+            })
+            .ok_or_else(bad)?;
+        let pct = percent.parse::<usize>().map_err(|_| bad())?;
+        return Ok(kb.saturating_mul(1024).saturating_mul(pct) / 100);
+    }
+    if let Some(n) = s.strip_suffix('b') {
+        return n.parse().map_err(|_| bad());
+    }
+    if let Ok(n) = s.parse::<usize>() {
+        return n.checked_mul(1024).ok_or_else(bad);
+    }
+    match bu_human::parse(s) {
+        Some(bu_human::BlockSize::Fixed(n, _)) => n.get().try_into().map_err(|_| bad()),
+        _ => Err(bad()),
+    }
+}
+fn check(file: &OsStr, order: &Order, end: u8, quiet: bool) -> io::Result<u8> {
+    let mut prev = None::<Vec<u8>>;
+    for (i, line) in input(file)?.split(end).enumerate() {
+        let line = line?;
+        if let Some(a) = &prev {
+            let cmp = order.cmp(a, &line);
+            if cmp.is_gt() || order.unique && cmp.is_eq() {
+                if !quiet {
+                    let mut err = io::stderr().lock();
+                    write!(
+                        err,
+                        "sort: {}:{}: disorder: ",
+                        file.to_string_lossy(),
+                        i + 1
+                    )?;
+                    err.write_all(&line)?;
+                    err.write_all(&[end])?
+                }
+                return Ok(1);
+            }
+        }
+        prev = Some(line)
+    }
+    Ok(0)
+}
+
+fn run(p: bu_opt::Parsed) -> io::Result<u8> {
+    let mut order = Order::default();
+    let mut store = Storage::default();
+    let mut max = 8 * 1024 * 1024;
+    let mut quiet = None;
+    let mut merge = false;
+    let mut output = None;
+    let mut list = None;
+    let mut source = None;
+    for o in p.options {
+        let s = o.value.and_then(OsStr::to_str).unwrap_or("");
+        let number = || {
+            s.parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| io::Error::other(format!("invalid --{} argument ‘{s}’", o.name)))
+        };
+        match o.name {
+            "stable" => order.stable = true,
+            "unique" => order.unique = true,
+            "merge" => merge = true,
+            "key" => order.keys.push(Key::parse(s)?),
+            "field-separator" => {
+                order.sep = Some(match s.as_bytes() {
+                    b"\\0" => 0,
+                    [c] => *c,
+                    _ => return Err(io::Error::other(format!("multi-character tab ‘{s}’"))),
+                })
+            }
+            "check" | "" => {
+                quiet = Some(match s {
+                    "" | "diagnose-first" => false,
+                    "quiet" | "silent" => true,
+                    _ => return Err(io::Error::other("invalid argument for ‘--check’")),
+                })
+            }
+            "quiet-check" => quiet = Some(true),
+            "output" => output = o.value,
+            "files0-from" => list = o.value,
+            "zero-terminated" => store.end = 0,
+            "temporary-directory" => store.dirs.push(o.value.unwrap().into()),
+            "buffer-size" => max = budget(s)?,
+            "parallel" => {
+                number()?;
+            }
+            "batch-size" => {
+                store.fan = number()?.min(32);
+                if store.fan < 2 {
+                    return Err(io::Error::other("minimum --batch-size argument is ‘2’"));
+                }
+            }
+            "compress-program" => store.compressor = Some(s.into()),
+            "random-source" => source = o.value,
+            "debug" => order.debug = true,
+            "sort" => order.flags.set(match s {
+                "numeric" => 'n',
+                "human-numeric" => 'h',
+                "general-numeric" => 'g',
+                "month" => 'M',
+                "version" => 'V',
+                "random" => 'R',
+                _ => return Err(io::Error::other("invalid argument for ‘--sort’")),
+            })?,
+            name => order.flags.set(match name {
+                "ignore-leading-blanks" => 'b',
+                "dictionary-order" => 'd',
+                "ignore-case" => 'f',
+                "ignore-nonprinting" => 'i',
+                "reverse" => 'r',
+                "month-sort" => 'M',
+                "version-sort" => 'V',
+                "human-numeric-sort" => 'h',
+                "numeric-sort" => 'n',
+                "general-numeric-sort" => 'g',
+                "random-sort" => 'R',
+                _ => unreachable!(),
+            })?,
+        }
+    }
+    if order.random() {
+        order.seed.resize(16, 0);
+        if let Some(path) = source {
+            File::open(path)?.read_exact(&mut order.seed)?
+        } else if !matches!(
+            libbreenix::crypto::rand::getrandom_bytes(&mut order.seed),
+            Ok(16)
+        ) {
+            return Err(io::Error::other("cannot obtain random bytes"));
+        }
+    }
+    if store.dirs.is_empty() {
+        store.dirs.push(std::env::temp_dir())
+    }
+    let mut files: Vec<OsString> = p.operands.into_iter().map(OsStr::to_owned).collect();
+    if let Some(path) = list {
+        if !files.is_empty() {
+            return Err(io::Error::other("extra operand with --files0-from"));
+        }
+        for item in input(path)?.split(0) {
+            let name = item?;
+            if name.is_empty() || path == "-" && name == b"-" {
+                return Err(io::Error::other("invalid file name in --files0-from"));
+            }
+            files.push(OsString::from_vec(name))
+        }
+        if files.is_empty() {
+            return Err(io::Error::other("no input from --files0-from"));
+        }
+    } else if files.is_empty() {
+        files.push("-".into())
+    }
+    if let Some(q) = quiet {
+        if files.len() != 1 || merge || output.is_some() || order.debug {
+            return Err(io::Error::other("incompatible options with --check"));
+        }
+        return check(&files[0], &order, store.end, q);
+    }
+    if order.debug {
+        if output.is_some() {
+            return Err(io::Error::other("options '-o --debug' are incompatible"));
+        }
+        eprintln!("sort: text ordering performed using simple byte comparison");
+    }
+    let mut rows = Vec::new();
+    let mut used = 0usize;
+    let end = store.end;
+    let many = files.len() > 1;
+    for file in files {
+        for line in input(&file)?.split(end) {
+            let line = line?;
+            used = used.saturating_add(line.capacity() + std::mem::size_of::<Vec<u8>>());
+            rows.push(line);
+            if used >= max {
+                store.spill(&mut rows, &order, merge)?;
+                used = 0
+            }
+        }
+        if merge && many && !rows.is_empty() {
+            store.spill(&mut rows, &order, true)?;
+            used = 0
+        }
+    }
+    // No input descriptor is still being read, even for hard-linked output.
+    if store.spilled() && !rows.is_empty() {
+        store.spill(&mut rows, &order, merge)?
+    }
+    let mut send = |w: &mut dyn Write| {
+        if store.spilled() {
+            store.drain(&order, w)
+        } else {
+            runs::write_rows(&mut rows, &order, end, merge, w, true)
+        }
+    };
+    if let Some(path) = output {
+        bu_io::buffered(File::create(path)?, |w| send(w))?
+    } else {
+        bu_io::stdout(|w| send(w))?
+    }
+    Ok(0)
+}

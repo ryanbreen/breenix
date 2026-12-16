@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "program": "shuf",
+  "binary": "shuf",
+  "cases": [
+    {
+      "id": "echo",
+      "argv": [
+        "-ern4",
+        "one"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "range",
+      "argv": [
+        "-i",
+        "7-7",
+        "-n",
+        "5"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "source",
+      "argv": [
+        "--random-source=zeros",
+        "-n3",
+        "-e",
+        "a",
+        "b",
+        "c",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "files"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-r",
+        "-n1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
