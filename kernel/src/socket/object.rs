@@ -269,7 +269,7 @@ pub fn socket_from_fd(fd: i32) -> Result<(Arc<Socket>, u32), i32> {
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(ESRCH)?;
     let (_, process) = manager.find_process_by_thread(tid).ok_or(ESRCH)?;
-    let entry = process.fd_table.get(fd).ok_or(EBADF)?;
+    let entry = process.fd_table.get_io(fd).ok_or(EBADF)?;
     match &entry.kind {
         FdKind::Socket(socket) => Ok((socket.clone(), entry.status_flags())),
         _ => Err(ENOTSOCK),

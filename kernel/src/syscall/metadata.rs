@@ -3,7 +3,7 @@
 use super::{errno::*, SyscallResult};
 use crate::fs::{namei, permissions::Credentials};
 use crate::fs::vfs::{self, FileSystem, attributes::{attribute_change, AttributeChange as Change}};
-use crate::ipc::FdKind;
+use crate::ipc::{fd::{FdTableInner, FileDescriptor}, FdKind};
 
 use super::at_path::AT_FDCWD;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -13,13 +13,24 @@ pub(crate) fn descriptor(fd: i32) -> Result<FdKind, u64> {
     descriptor_entry(fd).map(|entry| entry.kind)
 }
 
-pub(crate) fn descriptor_entry(fd: i32) -> Result<crate::ipc::fd::FileDescriptor, u64> {
+pub(crate) fn descriptor_entry(fd: i32) -> Result<FileDescriptor, u64> {
+    snapshot(fd, FdTableInner::get)
+}
+
+pub(crate) fn io_entry(fd: i32) -> Result<FileDescriptor, u64> {
+    snapshot(fd, FdTableInner::get_io)
+}
+
+fn snapshot(
+    fd: i32,
+    lookup: fn(&FdTableInner, i32) -> Option<&FileDescriptor>,
+) -> Result<FileDescriptor, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     let guard = crate::process::manager();
     guard
         .as_ref()
         .and_then(|m| m.find_process_by_thread(tid))
-        .and_then(|(_, p)| p.fd_table.get(fd))
+        .and_then(|(_, p)| lookup(&p.fd_table, fd))
         .ok_or(EBADF as u64)?
         .try_snapshot()
         .map_err(|error| error as u64)

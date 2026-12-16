@@ -311,6 +311,7 @@ pub fn open_with_mode(path: &str, flags: u32, mode: u32) -> Result<Fd, Error> {
 /// Resolve a name relative to a held directory. Mode applies with O_CREAT.
 pub fn openat(dir: Fd, path: &str, flags: u32, mode: u32) -> Result<Fd, Error> {
     let path = CPath::new(path)?;
+    // SAFETY: CPath keeps the NUL-terminated name alive through OPENAT.
     let ret = unsafe { raw::syscall4(nr::OPENAT, dir.raw(), path.as_u64(), flags as u64, mode as u64) };
     Error::from_syscall(ret as i64).map(Fd::from_raw)
 }
@@ -319,6 +320,8 @@ pub fn openat(dir: Fd, path: &str, flags: u32, mode: u32) -> Result<Fd, Error> {
 pub fn fstatat(dir: Fd, path: &str, flags: u32) -> Result<Stat, Error> {
     let path = CPath::new(path)?;
     let mut stat = Stat::new();
+    // SAFETY: CPath supplies a NUL-terminated name and &mut stat supplies
+    // a writable, aligned Stat buffer for the duration of NEWFSTATAT.
     let ret = unsafe {
         raw::syscall4(nr::NEWFSTATAT, dir.raw(), path.as_u64(), &mut stat as *mut Stat as u64, flags as u64)
     };
@@ -329,6 +332,7 @@ pub fn fstatat(dir: Fd, path: &str, flags: u32) -> Result<Stat, Error> {
 /// Remove a name relative to a held directory. Use AT_REMOVEDIR for directories.
 pub fn unlinkat(dir: Fd, path: &str, flags: u32) -> Result<(), Error> {
     let path = CPath::new(path)?;
+    // SAFETY: CPath keeps the NUL-terminated name alive through UNLINKAT.
     let ret = unsafe { raw::syscall3(nr::UNLINKAT, dir.raw(), path.as_u64(), flags as u64) };
     Error::from_syscall(ret as i64).map(|_| ())
 }
