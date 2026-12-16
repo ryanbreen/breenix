@@ -343,10 +343,16 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
 // Write beside the destination. A short write must leave the old file intact.
 fn publish(path: &Path, bytes: &[u8], original: Option<&Path>) -> io::Result<()> {
     let tmp = path.with_file_name(format!(".patch-{}", std::process::id()));
-    let mut f = fs::File::create_new(&tmp)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    // Keep even new outputs and rejects private while writing.
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
     let result = (|| {
         f.write_all(bytes)?;
-        if let Some(old) = original {
+        if let Some(old) = original.or_else(|| path.is_file().then_some(path)) {
             f.set_permissions(fs::metadata(old)?.permissions())?
         }
         drop(f);
