@@ -4,6 +4,8 @@ pub use libbreenix::accounts;
 pub use libbreenix::fs::{access, R_OK, W_OK, X_OK};
 pub use libbreenix::fs::{S_IFBLK, S_IFCHR, S_IFIFO};
 mod system;
+mod pattern;
+pub use pattern::BasicPattern;
 pub mod configuration;
 pub use libbreenix::signal as signals;
 pub use libbreenix::termios::{self, Termios};

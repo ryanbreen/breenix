@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "program": "join",
+  "binary": "join",
+  "cases": [
+    {
+      "id": "product",
+      "argv": [
+        "-t:",
+        "-12",
+        "-21",
+        "-a1",
+        "-a2",
+        "-o0,1.1,2.2",
+        "-e?",
+        "--header",
+        "left",
+        "right"
+      ],
+      "source": "gnu",
+      "fixture": "product"
+    },
+    {
+      "id": "exclude",
+      "argv": [
+        "-i",
+        "-v2",
+        "left",
+        "right"
+      ],
+      "source": "gnu",
+      "fixture": "exclude"
+    },
+    {
+      "id": "strict",
+      "argv": [
+        "--check-order",
+        "left",
+        "right"
+      ],
+      "source": "gnu",
+      "fixture": "strict"
+    },
+    {
+      "id": "unchecked",
+      "argv": [
+        "--nocheck-order",
+        "-a1",
+        "left",
+        "right"
+      ],
+      "source": "gnu",
+      "fixture": "unchecked"
+    },
+    {
+      "id": "unsorted",
+      "argv": [
+        "left",
+        "right"
+      ],
+      "source": "gnu",
+      "fixture": "unsorted"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "program": "rev",
+  "binary": "rev",
+  "cases": [
+    {
+      "id": "unicode",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "nul",
+      "argv": [
+        "-0"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

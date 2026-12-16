@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "program": "column",
+  "binary": "column",
+  "cases": [
+    {
+      "id": "table",
+      "argv": [
+        "-t",
+        "-s:",
+        "-o|",
+        "-Nname,id"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "json",
+      "argv": [
+        "-tJ",
+        "-NName,Id",
+        "-nrows"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-ts:",
+        "-R2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "grid",
+      "argv": [
+        "-c16",
+        "-x"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

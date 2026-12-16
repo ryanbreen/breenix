@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "left",
+      "text": "b\na\n"
+    },
+    {
+      "kind": "file",
+      "path": "right",
+      "text": "z\n"
+    }
+  ]
+}

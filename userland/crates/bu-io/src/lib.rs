@@ -3,12 +3,33 @@
 use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsFd;
 
+/// Each dash borrows the same buffered stdin, including interleaved paste operands.
+pub fn input(path: &std::ffi::OsStr) -> io::Result<Box<dyn io::BufRead>> {
+    if path == "-" {
+        Ok(Box::new(io::stdin().lock()))
+    } else {
+        Ok(Box::new(io::BufReader::new(std::fs::File::open(path)?)))
+    }
+}
+
+/// Write padding without the format machinery's 16-bit width limit.
+pub fn pad(out: &mut impl Write, byte: u8, mut count: usize) -> io::Result<()> {
+    let block = [byte; 256];
+    while count != 0 {
+        let n = count.min(block.len());
+        out.write_all(&block[..n])?;
+        count -= n;
+    }
+    Ok(())
+}
+
 pub fn buffered<W: Write>(
     sink: W,
     f: impl FnOnce(&mut BufWriter<W>) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut output = BufWriter::new(sink);
-    let result = f(&mut output).and_then(|()| output.flush());
+    // Keep completed rows on input errors and preserve the original error.
+    let result = f(&mut output).and(output.flush());
     // Never let Drop issue another write after a failed flush.
     let _ = output.into_parts();
     result

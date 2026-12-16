@@ -18,6 +18,16 @@ enum Oracle {
 }
 
 impl Oracle {
+    fn image(&self) -> &'static str {
+        // bookworm-slim omits bsdextrautils. Pin the locally augmented
+        // image at build time so ORACLE identifies the actual image.
+        if self.name() == "column" {
+            option_env!("BCAPTURE_COLUMN_IMAGE").unwrap_or(DEBIAN)
+        } else {
+            DEBIAN
+        }
+    }
+
     fn new(binary: &str, debian: bool) -> Result<Self> {
         let name = match binary {
             "gawk" => "awk",
@@ -149,7 +159,7 @@ impl Oracle {
                 .args([
                     "-w",
                     "/work",
-                    DEBIAN,
+                    self.image(),
                     "/bin/sh",
                     "-c",
                     r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#,
@@ -193,6 +203,8 @@ impl Oracle {
         } else if matches!(self.name(), "bc" | "dc") {
             version.starts_with(&format!("{} ", self.name()))
                 && banner.contains("Free Software Foundation")
+        } else if matches!(self, Self::Debian(_)) && matches!(self.name(), "column" | "rev") {
+            version.starts_with(&format!("{} from util-linux ", self.name()))
         } else if self.name() == "getconf" {
             version.starts_with("getconf (Debian GLIBC ")
                 || version.starts_with("getconf (GNU libc) ")
@@ -229,7 +241,7 @@ impl Oracle {
         }
         let source = match self {
             Self::Brew(_) => "Homebrew",
-            Self::Debian(_) => DEBIAN,
+            Self::Debian(_) => self.image(),
         };
         Ok(format!("{source} {}\t{version}", self.name()))
     }
