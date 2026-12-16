@@ -21,6 +21,7 @@ class BasicLinks(unittest.TestCase):
             names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
             names.extend('mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath'.split())
             names.extend('cut paste comm expand unexpand fold nl tac rev'.split())
+            names.extend('sort uniq tr shuf split'.split())
             required = bins / 'required'
             required.write_text('\n'.join([*names, '[', 'vi']) + '\n')
             (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
