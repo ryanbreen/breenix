@@ -1,0 +1,1 @@
+{prog}: missing /proc/net/tcp and /proc/net/udp socket tables with inode numbers

@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "pmap",
+  "binary": "pmap",
+  "cases": [
+    {
+      "id": "range",
+      "argv": ["-x", "-A", "0,0", "{pid}"],
+      "source": "manual",
+      "env": {"BTEST_PROCESS": "alive"}
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-x",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-detail",
+      "argv": [
+        "-XX",
+        "99999999"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

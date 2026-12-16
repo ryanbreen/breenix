@@ -160,6 +160,13 @@ name = "bu-hash"
 version = "0.1.0"
 
 [[package]]
+name = "bu-holds"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+]
+
+[[package]]
 name = "bu-human"
 version = "0.1.0"
 dependencies = [
@@ -633,6 +640,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuser"
+version = "0.1.0"
+dependencies = [
+ "bu-holds",
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "gawk"
 version = "0.1.0"
 dependencies = [
@@ -867,6 +883,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsof"
+version = "0.1.0"
+dependencies = [
+ "bu-holds",
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "md5sum"
 version = "0.1.0"
 dependencies = [
@@ -1023,6 +1048,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pmap"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "printenv"
 version = "0.1.0"
 dependencies = [
@@ -1068,6 +1101,14 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "pwdx"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
  "bu-sys",
 ]
 
