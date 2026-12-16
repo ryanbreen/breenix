@@ -13,6 +13,8 @@ use std::{
 };
 
 struct Row {
+    tid: u32,
+    process_name: Vec<u8>,
     stat: Stat,
     uid: u32,
     ruid: u32,
@@ -112,52 +114,96 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
         let (Some((ruid, uid)), Some((rgid, gid))) = (ids(b"Uid"), ids(b"Gid")) else {
             continue;
         };
-        let f = |n| stat.field(n).unwrap_or_default() as i64;
-        let elapsed = (ticks - f(22)).max(0);
-        let cpu = f(14) + f(15) + if opt.cumulative { f(16) + f(17) } else { 0 };
-        let pcpu = cpu as f64 * 100. / elapsed.max(1) as f64;
-        // proc_pid_stat(5) RSS is pages. Breenix uses 4 KiB user pages on both targets.
-        let rss = f(24) * 4;
-        let pmem = rss as f64 * 100. / total.max(1) as f64;
-        let start = now - elapsed / 100;
-        let day = date(start, "%Y%m%d");
-        let short = date(
-            start,
-            if today == day {
-                "%H:%M"
-            } else if today.get(..4) == day.get(..4) {
-                "%b%d"
-            } else {
-                "%Y"
-            },
-        );
-        let long = date(start, "%a %b %e %T %Y");
-        let mut args = proc.cmdline(stat.pid).unwrap_or_default().join(&b' ');
-        if args.is_empty() {
-            args = [b"[".as_slice(), &stat.comm, b"]"].concat();
-            if stat.state == b'Z' {
-                args.extend(b" <defunct>")
+        let pid = stat.pid;
+        let process_name = stat.comm.clone();
+        let cmdline = proc.cmdline(pid).unwrap_or_default().join(&b' ');
+        let tids = if opt.threads {
+            match proc.tasks(pid) {
+                Ok(v) => v,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e),
             }
+        } else {
+            vec![pid]
+        };
+        let mut leader = Some(stat);
+        for tid in tids {
+            let mut stat = if opt.threads {
+                match proc.task_stat(pid, tid) {
+                    Ok(v) => v,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound
+                                | io::ErrorKind::PermissionDenied
+                                | io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                leader.take().unwrap()
+            };
+            // Selection and PID refer to the thread group, even on a task row.
+            stat.pid = pid;
+            let f = |n| stat.field(n).unwrap_or_default() as i64;
+            let elapsed = (ticks - f(22)).max(0);
+            let cpu = f(14) + f(15) + if opt.cumulative { f(16) + f(17) } else { 0 };
+            let pcpu = cpu as f64 * 100. / elapsed.max(1) as f64;
+            // proc_pid_stat(5) RSS is pages. Breenix uses 4 KiB user pages on both targets.
+            let rss = f(24) * 4;
+            let pmem = rss as f64 * 100. / total.max(1) as f64;
+            let start = now - elapsed / 100;
+            let day = date(start, "%Y%m%d");
+            let short = date(
+                start,
+                if today == day {
+                    "%H:%M"
+                } else if today.get(..4) == day.get(..4) {
+                    "%b%d"
+                } else {
+                    "%Y"
+                },
+            );
+            let long = date(start, "%a %b %e %T %Y");
+            let mut args = cmdline.clone();
+            if args.is_empty() {
+                args = [b"[".as_slice(), &stat.comm, b"]"].concat();
+                if stat.state == b'Z' {
+                    args.extend(b" <defunct>")
+                }
+            }
+            rows.push(Row {
+                tid,
+                process_name: process_name.clone(),
+                stat,
+                uid,
+                ruid,
+                gid,
+                rgid,
+                user: name(&users, uid),
+                ruser: name(&users, ruid),
+                group: name(&groups, gid),
+                rgroup: name(&groups, rgid),
+                cpu,
+                elapsed,
+                rss,
+                pcpu,
+                pmem,
+                short,
+                long,
+                args,
+            });
         }
-        rows.push(Row {
-            stat,
-            uid,
-            ruid,
-            gid,
-            rgid,
-            user: name(&users, uid),
-            ruser: name(&users, ruid),
-            group: name(&groups, gid),
-            rgroup: name(&groups, rgid),
-            cpu,
-            elapsed,
-            rss,
-            pcpu,
-            pmem,
-            short,
-            long,
-            args,
-        });
     }
     let caller = rows
         .iter()
@@ -253,7 +299,7 @@ fn execute(
     {
         let mut stack = vec![(root, Vec::new(), false, false)];
         while let Some((r, mut indent, child, more)) = stack.pop() {
-            if !seen.insert(r.stat.pid) {
+            if !seen.insert(r.tid) {
                 continue;
             }
             if child && opt.indent {
@@ -266,6 +312,9 @@ fn execute(
                 indent.extend(if more { b" |  " } else { b"    " });
             } else {
                 emit(r, b"")?
+            }
+            if r.tid != r.stat.pid {
+                continue;
             }
             if let Some(kids) = children.get(&r.stat.pid) {
                 for (i, &kid) in kids.iter().enumerate().rev() {

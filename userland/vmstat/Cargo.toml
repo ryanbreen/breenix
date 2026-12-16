@@ -1,0 +1,13 @@
+[package]
+name = "vmstat"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-opt = { path = "../crates/bu-opt" }
+bu-proc = { path = "../crates/bu-proc" }
+bu-time = { path = "../crates/bu-time" }
+
+[lints]
+workspace = true

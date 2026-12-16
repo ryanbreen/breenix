@@ -89,13 +89,6 @@
       }
     },
     {
-      "id": "threads",
-      "argv": [
-        "-L"
-      ],
-      "source": "manual"
-    },
-    {
       "id": "security",
       "argv": [
         "-Z"
@@ -117,6 +110,20 @@
         "pidns"
       ],
       "source": "manual"
+    },
+    {
+      "id": "threads",
+      "argv": [
+        "-L",
+        "-p",
+        "{pid}",
+        "-o",
+        "comm="
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
     }
   ]
 }

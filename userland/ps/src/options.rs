@@ -5,6 +5,7 @@ use std::io::{self, Error};
 pub struct Options {
     pub columns: Vec<Column>,
     pub sort: Vec<(Column, bool)>,
+    pub threads: bool,
     pub forest: bool,
     pub indent: bool,
     pub repeat: bool,
@@ -29,6 +30,7 @@ pub struct Options {
 }
 
 const HELP: &str = "Usage: ps [aux | -ef | -eo FIELDS] [SELECTION] [--sort KEY,...]
+-L list threads
 -e all processes    -p PID,...     -u effective user    -U real user
 -C command names    --ppid parents  -t terminals         -s sessions
 -o fields with optional =heading   --no-headers         --forest
@@ -115,7 +117,7 @@ impl Options {
             || (self.attached && !leader && s.tty != 0)
             || (self.terminal && s.tty == tty)
             || self.filters.iter().any(|(kind, v)| match *kind {
-                b'C' => *v == s.comm,
+                b'C' => *v == row.process_name,
                 b'p' => *v == s.pid.to_string().as_bytes(),
                 b'P' => *v == s.ppid.to_string().as_bytes(),
                 b'g' => *v == row.field(5).to_string().as_bytes(),
@@ -283,7 +285,8 @@ impl Options {
                         break;
                     }
                     (_, b'V') => opt.info = Some(concat!("ps ", env!("CARGO_PKG_VERSION"))),
-                    (true, b'L' | b'T') | (_, b'm') | (false, b'H') => {
+                    (true, b'L') => opt.threads = true,
+                    (true, b'T') | (_, b'm') | (false, b'H') => {
                         return Err(Error::other("thread data unavailable (/proc/PID/task)"))
                     }
                     (_, b'Z') | (true, b'M') => return Err(Error::other("SELinux unavailable")),
@@ -295,12 +298,24 @@ impl Options {
             }
         }
         if opt.columns.is_empty() {
-            let default = if opt.bsd {
+            let default = if opt.threads {
+                "pid,lwp,tty,time,ucmd"
+            } else if opt.bsd {
                 "pid,tty,stat,bsdtime,args"
             } else {
                 "pid,tty,time,ucmd"
             };
-            opt.columns = Column::list(format.unwrap_or(default).as_bytes())?;
+            let fields = format.unwrap_or(default);
+            opt.columns = Column::list(fields.as_bytes())?;
+            if opt.threads && format.is_some() {
+                let keys = fields.split(',').collect::<Vec<_>>();
+                if let Some(c) = keys.iter().position(|&k| k == "c") {
+                    opt.columns.insert(c + 1, Column::new(b"nlwp")?);
+                    opt.columns.insert(c, Column::new(b"lwp")?);
+                } else if let Some(pid) = keys.iter().position(|&k| k == "pid") {
+                    opt.columns.insert(pid + 1, Column::new(b"lwp")?);
+                }
+            }
         }
         Ok(opt)
     }

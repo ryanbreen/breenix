@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "program": "vmstat",
+  "binary": "vmstat",
+  "cases": [
+    {
+      "id": "unit",
+      "argv": [
+        "-S",
+        "q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "delay",
+      "argv": [
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "active",
+      "argv": [
+        "-a"
+      ],
+      "source": "manual",
+      "stdout_prefix_bytes": 168
+    },
+    {
+      "id": "disk",
+      "argv": [
+        "-d"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "disk-sum",
+      "argv": [
+        "-D"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "partition",
+      "argv": [
+        "-p",
+        "missing"
+      ],
+      "source": "manual"
+    }
+  ]
+}

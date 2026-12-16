@@ -76,9 +76,9 @@ impl Column {
             "lstart" => ("STARTED", 24, false),
             "label" | "context" => return Err(Error::other("SELinux unavailable")),
             "cgroup" | "cgroupns" | "cgname" => return Err(Error::other("cgroups unavailable")),
-            "lwp" | "tid" | "spid" => {
-                return Err(Error::other("thread data unavailable (/proc/PID/task)"))
-            }
+            "lwp" => ("LWP", 7, false),
+            "tid" => ("TID", 7, false),
+            "spid" => ("SPID", 7, false),
             s if s.ends_with("ns") => return Err(Error::other("namespaces unavailable")),
             _ => return Err(Error::other("unknown format")),
         };
@@ -101,6 +101,7 @@ impl Column {
     fn number(&self, r: &Row) -> Option<i64> {
         Some(match self.key.as_str() {
             "pid" | "tgid" => r.stat.pid.into(),
+            "lwp" | "tid" | "spid" => r.tid.into(),
             "ppid" => r.stat.ppid.into(),
             "pgrp" | "pgid" => r.field(5),
             "sess" | "session" | "sid" => r.field(6),
