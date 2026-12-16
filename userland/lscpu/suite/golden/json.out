@@ -1,0 +1,11 @@
+{
+   "cpus": [
+      {
+         "cpu": 0,
+         "online": true
+      },{
+         "cpu": 1,
+         "online": true
+      }
+   ]
+}
