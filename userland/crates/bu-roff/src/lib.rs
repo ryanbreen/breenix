@@ -151,19 +151,29 @@ impl Layout {
             self.end();
             return;
         }
+        // A sentence ending at an input line boundary gets an extra space.
+        // A short tag still to the left of the indent is not body text.
+        let mut gap =
+            if self.col > self.indent && matches!(self.out.last(), Some(b'.' | b'?' | b'!')) {
+                2
+            } else {
+                1
+            };
         for word in text
             .split(u8::is_ascii_whitespace)
             .filter(|w| !w.is_empty())
         {
-            if self.col != 0 && self.indent.max(self.col + 1) + columns(word) > self.width {
-                self.end();
+            let mut start = self.indent;
+            if self.col != 0 {
+                let next = self.indent.max(self.col + gap);
+                if next + columns(word) > self.width {
+                    self.end();
+                } else {
+                    start = next;
+                }
             }
-            let start = if self.col == 0 {
-                self.indent
-            } else {
-                self.indent.max(self.col + 1)
-            };
             self.put(word, start);
+            gap = 1;
         }
     }
     fn title(&mut self, left: &[u8], center: &[u8], right: &[u8]) {

@@ -1,6 +1,14 @@
 use bu_roff::render;
 
 #[test]
+fn wrapped_prose_keeps_whole_words_and_sentence_spacing() {
+    assert_eq!(
+        render(b"Read it.\nThen choose a page. Go on.", 24, true),
+        b"       Read it.  Then\n       choose a page. Go\n       on.\n"
+    );
+}
+
+#[test]
 fn hanging_tags_insets_and_preformatted_lines() {
     let page = br#".SH OPTIONS
 .TP 5
