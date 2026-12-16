@@ -83,3 +83,25 @@ fn mounted_directory_selects_children() {
         b"27\n"
     );
 }
+
+#[test]
+fn unreadable_subtree_keeps_siblings() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("denied");
+    let tree = f.1.join("tree");
+    let denied = tree.join("private");
+    std::fs::create_dir(&denied).unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0)).unwrap();
+    let mut out = vec![];
+    let mut err = vec![];
+    let result = run(
+        &f.0,
+        &[b"-t", b"+D", tree.as_os_str().as_bytes()],
+        &mut out,
+        &mut err,
+    );
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result.unwrap(), 0);
+    assert_eq!(out, b"27\n");
+    assert!(err.windows(7).any(|w| w == b"private"));
+}

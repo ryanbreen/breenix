@@ -21,10 +21,15 @@ struct Selection {
     devices: HashSet<(u64, u64)>,
     terse: bool,
 }
+fn warn(err: &mut dyn Write, path: &Path, error: io::Error) -> io::Result<()> {
+    write!(err, "lsof: WARNING: ")?;
+    err.write_all(&escaped(path.as_os_str().as_bytes()))?;
+    writeln!(err, ": {error}")
+}
 impl Selection {
     // +D follows neither descendant symlinks nor mount points. Collect
     // identities, not strings: the same object may be held under an alias.
-    fn add(&mut self, p: &Proc, path: &Path, recurse: bool) -> io::Result<()> {
+    fn add(&mut self, p: &Proc, path: &Path, recurse: bool, err: &mut dyn Write) -> io::Result<()> {
         let meta = fs::metadata(path)?;
         let id = Id::of(&meta);
         let block = meta.file_type().is_block_device();
@@ -53,23 +58,41 @@ impl Selection {
         if !meta.is_dir() {
             return Err(io::Error::other("+D requires a directory"));
         }
-        let mut dirs = vec![path.to_owned()];
+        let mut dirs = vec![(path.to_owned(), id)];
         let mut visited = HashSet::new();
-        while let Some(dir) = dirs.pop() {
-            let id = Id::of(&fs::symlink_metadata(&dir)?);
+        while let Some((dir, id)) = dirs.pop() {
             if !visited.insert(id) {
                 continue;
             }
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
-                let m = entry.metadata()?;
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    warn(err, &dir, e)?;
+                    continue;
+                }
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        warn(err, &dir, e)?;
+                        continue;
+                    }
+                };
+                let m = match entry.metadata() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        warn(err, &entry.path(), e)?;
+                        continue;
+                    }
+                };
                 let key = Id::of(&m);
                 if m.is_symlink() || key.device != id.device {
                     continue;
                 }
                 self.objects.insert(key);
                 if m.is_dir() {
-                    dirs.push(entry.path())
+                    dirs.push((entry.path(), key))
                 }
             }
         }
@@ -149,7 +172,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
     let mut literal = false;
     while let Some(arg) = words.next() {
         if literal || !matches!(arg.first(), Some(b'-' | b'+')) {
-            select.add(p, Path::new(OsStr::from_bytes(arg)), false)?;
+            select.add(p, Path::new(OsStr::from_bytes(arg)), false, err)?;
             continue;
         }
         match arg {
@@ -185,7 +208,7 @@ fn run(p: &Proc, args: &[&[u8]], out: &mut dyn Write, err: &mut dyn Write) -> io
                             .ok_or_else(|| io::Error::other("missing option value"))?
                     };
                     if flag == b'D' {
-                        select.add(p, Path::new(OsStr::from_bytes(value)), true)?;
+                        select.add(p, Path::new(OsStr::from_bytes(value)), true, err)?;
                         break;
                     }
                     for item in value.split(|&b| b == b',') {
