@@ -15,7 +15,7 @@ doctest = false
 
 # These kernel-only feature names occur in the included discipline source.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("boot_tests", "btrt"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("boot_tests", "btrt"))'] }
 
 # A harness for `cargo run --bin input`: under cfg(test) keymap.rs swaps in its own event types.
 [[bin]]

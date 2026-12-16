@@ -1,0 +1,14 @@
+.TH FGCONSOLE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+fgconsole \- print the foreground virtual terminal number
+.SH SYNOPSIS
+.B fgconsole [\-n]
+.SH DESCRIPTION
+Print the number of the virtual terminal currently on the display.
+This can differ from the terminal attached to the calling shell.
+.TP
+.B \-n
+Report an available terminal number instead. The query does not
+reserve the terminal. Another program can claim it before you do.
+.SH SEE ALSO
+.BR chvt (1), " " openvt (1)

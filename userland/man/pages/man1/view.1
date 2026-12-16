@@ -1,0 +1,15 @@
+.TH VIEW 1 "December 2026" Breenix "User Commands"
+.SH NAME
+view \- open a file in the editor for reading
+.SH SYNOPSIS
+.B view FILE
+.SH DESCRIPTION
+Start vi with its read-only setting enabled. You can still move, search,
+select text and change the editing buffer. An ordinary write back to
+FILE is refused.
+.PP
+Type / and a pattern to search. Return starts the search and n repeats it.
+Leave with :q. If you changed the buffer and want to discard the changes,
+use :q! instead.
+.SH SEE ALSO
+.BR vi (1)

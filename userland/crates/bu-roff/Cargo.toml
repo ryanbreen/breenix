@@ -1,0 +1,12 @@
+[package]
+name = "bu-roff"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-bytes = { path = "../bu-bytes" }
+bu-locale = { path = "../bu-locale" }
+
+[lints]
+workspace = true

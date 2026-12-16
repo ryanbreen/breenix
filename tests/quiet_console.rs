@@ -156,9 +156,12 @@ static SESSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 static REPLY_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct Console {
     vts: [vt::Vt; 1],
-    kernel_line_open: bool,
+    kernel_line_open: Option<usize>,
 }
+#[path = "../kernel/src/console/routing.rs"]
+mod routing;
 mod vt {
+    pub fn foreground() -> usize { 1 }
     pub struct Vt {
         pub grid: super::grid::Grid,
         pub replies: Replies,
@@ -176,7 +179,7 @@ static GRID: std::sync::Mutex<Console> = std::sync::Mutex::new(Console {
         grid: grid::Grid::new(),
         replies: vt::Replies,
     }],
-    kernel_line_open: false,
+    kernel_line_open: None,
 });
 fn with_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
     Some(f(&mut GRID.lock().unwrap()))

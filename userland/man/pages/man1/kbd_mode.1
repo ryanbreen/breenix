@@ -1,0 +1,25 @@
+.TH KBD_MODE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+kbd_mode \- inspect or select how the console reports keys
+.SH SYNOPSIS
+.B kbd_mode [\-a | \-u | \-k | \-s]
+.SH DESCRIPTION
+Without an option, report the current keyboard mode. A program
+reading individual key events may need a different mode from a shell.
+.TP
+.B \-a
+Translate keys to single-byte characters.
+.TP
+.B \-u
+Translate keys to Unicode and deliver the text as UTF-8.
+.TP
+.B \-k
+Report key codes for presses and releases.
+.TP
+.B \-s
+Report scan codes before character translation.
+.PP
+A shell expecting text cannot interpret a stream of key codes.
+Arrange to restore text mode before changing a working console.
+.SH SEE ALSO
+.BR showkey (1)

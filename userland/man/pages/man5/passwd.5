@@ -1,0 +1,37 @@
+.TH PASSWD 5 "December 2026" Breenix "File Formats"
+.SH NAME
+passwd \- account names and login settings
+.SH DESCRIPTION
+Each line in /etc/passwd describes a local account. Read the fields
+from left to right, keeping empty fields between adjacent colons.
+.EX
+name:x:uid:gid:gecos:home:shell
+.EE
+.SH FIELDS
+.TP 9
+.B name
+Login name. Commands such as id use it to look up the numeric identity.
+.TP
+.B x
+The password record lives in /etc/shadow. This field carries a marker
+because other programs need to read the public account list.
+.TP
+.B uid
+Numeric owner used for files and processes.
+.TP
+.B gid
+Primary group number. Check /etc/group for additional memberships.
+.TP
+.B gecos
+Descriptive text, often the account holder's full name.
+.TP
+.B home
+Directory where a login session normally starts.
+.TP
+.B shell
+Program started for an interactive login.
+.SH EXAMPLE
+Show the login name and home directory of each account.
+.EX
+cut -d: -f1,6 /etc/passwd
+.EE
