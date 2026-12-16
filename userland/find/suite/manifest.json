@@ -4,6 +4,48 @@
   "binary": "find",
   "cases": [
     {
+      "id": "leading",
+      "argv": [
+        "link/sub",
+        "-name",
+        "x"
+      ],
+      "fixture": "starts",
+      "source": "gnu"
+    },
+    {
+      "id": "selfstatus",
+      "argv": [
+        "/proc/self/status"
+      ],
+      "fixture": "starts",
+      "source": "gnu"
+    },
+    {
+      "id": "bracket",
+      "argv": [
+        "=eq",
+        "[br",
+        ".dot",
+        "-name",
+        "[[=]*"
+      ],
+      "fixture": "starts",
+      "source": "gnu"
+    },
+    {
+      "id": "dots",
+      "argv": [
+        "=eq",
+        "[br",
+        ".dot",
+        "-name",
+        "[[=.]*"
+      ],
+      "fixture": "starts",
+      "source": "gnu"
+    },
+    {
       "id": "proc-status",
       "argv": [
         "/proc",

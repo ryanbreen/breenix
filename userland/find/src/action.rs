@@ -6,7 +6,7 @@ use std::{
 };
 
 pub(super) struct Exec {
-    words: Vec<String>,
+    words: Vec<OsString>,
     local: bool,
     ask: bool,
     batch: bool,
@@ -16,10 +16,13 @@ pub(super) struct Exec {
     budget: usize,
 }
 impl Exec {
-    pub fn new(mut words: Vec<String>, local: bool, ask: bool, batch: bool) -> Result<Self> {
+    pub fn new(mut words: Vec<OsString>, local: bool, ask: bool, batch: bool) -> Result<Self> {
         if batch {
             words.pop();
-            if words.iter().any(|w| w.contains("{}")) {
+            if words
+                .iter()
+                .any(|w| w.as_bytes().windows(2).any(|w| w == b"{}"))
+            {
                 return Err("Only one instance of {} is supported with -exec ... +".into());
             }
         }
@@ -27,7 +30,7 @@ impl Exec {
             return Err("missing argument to ‘-exec’".into());
         }
         if local {
-            if words[0].contains("{}") {
+            if words[0].as_bytes().windows(2).any(|w| w == b"{}") {
                 return Err("The command name in -execdir may not contain ‘{}’".into());
             }
             if env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|x| !x.is_absolute())) {
@@ -50,7 +53,10 @@ impl Exec {
         s.out.flush()?;
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]);
-        let dir = self.dir.as_deref().unwrap_or(&s.origin);
+        let dir = match self.dir.as_deref() {
+            Some(dir) => dir,
+            None => s.origin()?,
+        };
         bu_sys::child_directory(&mut cmd, dir.try_clone()?);
         if self.ask {
             cmd.stdin(Stdio::null());
@@ -70,7 +76,7 @@ impl Exec {
     }
     pub fn flush(&mut self, s: &mut State) -> io::Result<()> {
         if !self.pending.is_empty() {
-            let mut args: Vec<_> = self.words.iter().map(OsString::from).collect();
+            let mut args: Vec<_> = self.words.clone();
             args.append(&mut self.pending);
             self.bytes = 0;
             self.invoke(&args, s)?;
@@ -101,7 +107,11 @@ impl Exec {
         }
         if self.ask {
             s.out.flush()?;
-            eprint!("< {} ... {} > ? ", self.words[0], e.path.display());
+            eprint!(
+                "< {} ... {} > ? ",
+                self.words[0].as_bytes().diagnostic(),
+                e.path.as_os_str().as_bytes().diagnostic()
+            );
             io::stderr().flush()?;
             let mut reply = String::new();
             io::stdin().read_line(&mut reply)?;
@@ -114,12 +124,13 @@ impl Exec {
             .iter()
             .map(|w| {
                 let mut bytes = vec![];
-                for (i, part) in w.split("{}").enumerate() {
-                    if i != 0 {
-                        bytes.extend(name.as_bytes())
-                    }
-                    bytes.extend(part.as_bytes())
+                let mut rest = w.as_bytes();
+                while let Some(i) = rest.windows(2).position(|part| part == b"{}") {
+                    bytes.extend_from_slice(&rest[..i]);
+                    bytes.extend_from_slice(name.as_bytes());
+                    rest = &rest[i + 2..];
                 }
+                bytes.extend_from_slice(rest);
                 OsString::from_vec(bytes)
             })
             .collect();

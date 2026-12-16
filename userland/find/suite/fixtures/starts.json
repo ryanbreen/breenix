@@ -1,0 +1,37 @@
+{
+  "entries": [
+    {
+      "path": "real",
+      "kind": "directory"
+    },
+    {
+      "path": "real/sub",
+      "kind": "directory"
+    },
+    {
+      "path": "link",
+      "kind": "symlink",
+      "target": "real"
+    },
+    {
+      "path": "real/sub/x",
+      "kind": "file",
+      "text": "a\n"
+    },
+    {
+      "path": "=eq",
+      "kind": "file",
+      "text": "a\n"
+    },
+    {
+      "path": "[br",
+      "kind": "file",
+      "text": "a\n"
+    },
+    {
+      "path": ".dot",
+      "kind": "file",
+      "text": "a\n"
+    }
+  ]
+}
