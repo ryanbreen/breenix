@@ -391,10 +391,10 @@ fn paths(
                 Step::Try(pc, pos) => (pc, pos),
                 Step::Exit(pc, index, min) => {
                     let exits = candidates.exits[pc as usize].as_ref().unwrap();
-                    if exits.get(index + 1).is_some_and(|&pos| pos >= min) {
+                    if exits.get(index + 1).is_some_and(|span| span.end >= min) {
                         stack.push(Step::Exit(pc, index + 1, min));
                     }
-                    (pc, exits[index])
+                    (pc, exits[index].end)
                 }
             };
             loop {
@@ -450,8 +450,9 @@ fn paths(
                             .as_ref()
                             .filter(|_| b == pc + 3)
                         {
-                            if exits.first().is_some_and(|&end| end >= pos) {
-                                stack.push(Step::Exit(b, 0, pos));
+                            let index = exits.partition_point(|span| span.start > pos);
+                            if exits.get(index).is_some_and(|span| span.end >= pos) {
+                                stack.push(Step::Exit(b, index, pos));
                             }
                             break;
                         }

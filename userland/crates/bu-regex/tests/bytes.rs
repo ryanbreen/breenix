@@ -40,3 +40,16 @@ fn assertions_count_latin1_letters_without_consuming_them() {
     assert_eq!(find(r"\Bsum\B"), Some(2..5));
     assert_eq!(find(r"\w+"), Some(0..1));
 }
+
+#[test]
+fn indexed_dot_star_stays_within_each_valid_run() {
+    let re = Regex::new("(.*)\n\\1\n", Options::default()).unwrap();
+    let mut text = vec![0xe9];
+    for i in 0..500 {
+        text.extend_from_slice(format!("aaa,bbb,{i:03}\n").as_bytes());
+    }
+    let start = text.len();
+    text.extend_from_slice(b"end\nend\n");
+    assert_eq!(re.find_bytes(&text), Ok(Some(start..text.len())));
+    assert_eq!(re.find_bytes(b"a\xffb\na\xffb\n"), Ok(None));
+}
