@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "program": "nohup",
+  "binary": "nohup",
+  "cases": [
+    {
+      "id": "hangup",
+      "argv": [
+        "sh",
+        "-c",
+        "kill -HUP $$; echo survived"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "echo",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "terminal",
+      "argv": [
+        "echo",
+        "saved"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_TERMINAL": "1"
+      }
+    }
+  ]
+}

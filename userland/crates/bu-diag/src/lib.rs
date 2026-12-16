@@ -89,10 +89,9 @@ impl Write for FilterOutput {
 }
 
 pub fn stdout(
-    f: impl FnOnce(&mut io::BufWriter<FilterOutput>) -> io::Result<()>,
+    f: impl FnOnce(&mut bu_io::Output<FilterOutput>) -> io::Result<()>,
 ) -> io::Result<()> {
-    let _lock = io::stdout().lock();
-    bu_io::buffered(FilterOutput, f)
+    bu_io::standard_output(FilterOutput, f)
 }
 
 pub struct Diagnostics<'a>(pub &'a str);

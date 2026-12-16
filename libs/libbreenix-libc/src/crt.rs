@@ -134,6 +134,7 @@ extern "C" fn _start_rust(sp: *const u64) -> ! {
         environ = envp as *mut *mut u8;
         startup_auxv::initialize(envp);
         pthread::startup(envp);
+        crate::stdio::file::configure_standard_streams();
 
         extern "C" {
             fn main(argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32;

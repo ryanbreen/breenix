@@ -1,14 +1,15 @@
 //! Byte-oriented standard streams. Finish explicitly so a deferred I/O
 //! error (including EPIPE) reaches the command before it chooses its status.
-pub use bu_sys::{stderr, stdin};
+mod streams;
 use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsFd;
+pub use streams::{standard_output, stderr, stdin, stdout, Output};
 
 /// Each dash borrows the same buffered stdin, including interleaved paste operands.
 pub fn input(path: impl AsRef<std::path::Path>) -> io::Result<Box<dyn io::BufRead>> {
     let path = path.as_ref().as_os_str();
     if path == "-" {
-        Ok(Box::new(stdin()?))
+        stdin()
     } else {
         Ok(Box::new(io::BufReader::new(std::fs::File::open(path)?)))
     }
@@ -37,16 +38,10 @@ pub fn buffered<W: Write>(
     result
 }
 
-pub fn stdout(f: impl FnOnce(&mut BufWriter<bu_sys::Stdout>) -> io::Result<()>) -> io::Result<()> {
-    // Serialize with std while keeping descriptor errors visible on fd 1.
-    let _lock = io::stdout().lock();
-    buffered(bu_sys::Stdout, f)
-}
-
 /// StdinLock is already buffered. Flush prompts before blocking on a tty.
 pub fn copy_stdin(out: &mut impl Write) -> io::Result<()> {
     let mut input = stdin()?;
-    let interactive = bu_sys::isatty(input.as_fd());
+    let interactive = bu_sys::isatty(io::stdin().as_fd());
     let mut buf = [0; 8192];
     loop {
         if interactive {

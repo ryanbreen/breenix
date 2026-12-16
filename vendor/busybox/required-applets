@@ -27,15 +27,12 @@ head
 hexdump
 hostname
 id
-kill
 ln
 ls
 md5sum
 mkdir
 more
 mv
-nice
-nohup
 od
 paste
 patch
@@ -55,7 +52,6 @@ tar
 tee
 test
 time
-timeout
 touch
 tr
 tty

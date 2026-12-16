@@ -40,9 +40,26 @@ file etc/shells 0644 0 0
 file var/log/auth.log 0640 0 4
 file var/log/kernel.log 0640 0 4
 # First matching placement rule. BusyBox and its applets are installed separately.
+bin nohup usr/bin 0755 0
+bin timeout usr/bin 0755 0
+bin chroot usr/bin 0755 0
+bin stdbuf usr/bin 0755 0
+bin setsid usr/bin 0755 0
+bin flock usr/bin 0755 0
 bin nice bin 0755 0
 bin kill bin 0755 0
 bin pidof bin 0755 0
+bin renice bin 0755 0
+bin taskset bin 0755 0
+bin chrt bin 0755 0
+bin ipcs bin 0755 0
+bin ipcrm bin 0755 0
+bin hwclock bin 0755 0
+bin lscpu bin 0755 0
+bin pgrep usr/bin 0755 0
+bin pkill usr/bin 0755 0
+bin pidwait usr/bin 0755 0
+bin killall usr/bin 0755 0
 bin sh bin 0755 0
 bin awk bin 0755 0
 bin gawk usr/bin 0755 0

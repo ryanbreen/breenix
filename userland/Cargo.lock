@@ -217,6 +217,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-run"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+]
+
+[[package]]
+name = "bu-sched"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-sys",
+]
+
+[[package]]
 name = "bu-sys"
 version = "0.1.0"
 dependencies = [
@@ -281,6 +297,24 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "bu-walk",
+]
+
+[[package]]
+name = "chroot"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
+name = "chrt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sched",
+ "bu-sys",
 ]
 
 [[package]]
@@ -563,6 +597,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flock"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "fold"
 version = "0.1.0"
 dependencies = [
@@ -666,6 +708,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hwclock"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "id"
 version = "0.1.0"
 dependencies = [
@@ -688,6 +740,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipcrm"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "ipcs"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-proc",
+ "bu-sys",
+ "bu-time",
+]
+
+[[package]]
 name = "join"
 version = "0.1.0"
 dependencies = [
@@ -703,6 +775,13 @@ name = "kill"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
+]
+
+[[package]]
+name = "killall"
+version = "0.1.0"
+dependencies = [
+ "pgrep",
 ]
 
 [[package]]
@@ -759,6 +838,15 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "bu-walk",
+]
+
+[[package]]
+name = "lscpu"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -832,6 +920,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nohup"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "nproc"
 version = "0.1.0"
 dependencies = [
@@ -877,11 +973,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pgrep"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
 name = "pidof"
 version = "0.1.0"
 dependencies = [
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "pidwait"
+version = "0.1.0"
+dependencies = [
+ "pgrep",
+]
+
+[[package]]
+name = "pkill"
+version = "0.1.0"
+dependencies = [
+ "pgrep",
 ]
 
 [[package]]
@@ -950,6 +1071,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "renice"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+]
+
+[[package]]
 name = "reset"
 version = "0.1.0"
 dependencies = [
@@ -1013,6 +1142,14 @@ dependencies = [
  "bu-num",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "setsid"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
  "bu-sys",
 ]
 
@@ -1115,6 +1252,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "stdbuf"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+]
+
+[[package]]
 name = "strings"
 version = "0.1.0"
 dependencies = [
@@ -1159,6 +1304,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "taskset"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sched",
+ "bu-sys",
+]
+
+[[package]]
 name = "tee"
 version = "0.1.0"
 dependencies = [
@@ -1174,6 +1329,14 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "timeout"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
  "bu-sys",
 ]
 

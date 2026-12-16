@@ -1,0 +1,6 @@
+conflict	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
+shared	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
+shell	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
+exec	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
+descriptor	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
+deadline	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 flock	util-linux 2.41.5-0+deb13u1
