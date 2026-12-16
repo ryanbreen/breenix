@@ -163,6 +163,11 @@ fn main() -> ExitCode {
     }
     let delim = delim.unwrap_or(b"\t");
     let sep = outsep.unwrap_or(if mode == "fields" { delim } else { b"" });
+    // A complemented list covering every field selects nothing on any row.
+    let empty_selection = invert
+        && ranges.first().is_some_and(|r| r.0 == 1)
+        && ranges.last().is_some_and(|r| r.1 == usize::MAX)
+        && ranges.windows(2).all(|w| w[0].1 + 1 == w[1].0);
     let selected = |n: usize| {
         let i = ranges.partition_point(|&(_, end)| end < n);
         (ranges.get(i).is_some_and(|&(start, _)| start <= n)) ^ invert
@@ -233,7 +238,7 @@ fn main() -> ExitCode {
                             }
                         }
                     }
-                    if only && !printed {
+                    if only && empty_selection {
                         continue;
                     }
                 } else {
