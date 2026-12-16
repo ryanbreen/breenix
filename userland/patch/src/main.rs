@@ -100,7 +100,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let chunks = if has("ed") {
         vec![data.as_slice()]
     } else {
-        sections(&data)
+        sections(&data)?
     };
     if file.is_some() && chunks.len() > 1 {
         return Err(invalid("multiple patches for one explicit target"));
@@ -489,7 +489,8 @@ fn hunks(data: &[u8]) -> Vec<usize> {
 }
 // A removed line beginning "-- " followed by an insertion beginning "++ "
 // resembles file headers. Only recognize headers outside counted hunks.
-fn sections(data: &[u8]) -> Vec<&[u8]> {
+fn sections(data: &[u8]) -> io::Result<Vec<&[u8]>> {
+    let mut git_header = false;
     let mut rows = data.split_inclusive(|&c| c == b'\n').peekable();
     let (mut old, mut new, mut pos) = (0usize, 0usize, 0);
     let mut start = None;
@@ -523,14 +524,33 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
                     || line.starts_with(b"commit ")
                     || line.starts_with(b"From "))
         {
+            git_header = line.starts_with(b"diff --git ");
             unified = false;
             if let Some(begin) = start.take() {
                 parts.push(&data[begin..pos]);
             }
+        } else if git_header
+            && [
+                "rename from ",
+                "rename to ",
+                "copy from ",
+                "copy to ",
+                "old mode ",
+                "new mode ",
+                "new file mode ",
+                "deleted file mode ",
+                "GIT binary patch",
+                "Binary files ",
+            ]
+            .iter()
+            .any(|s| line.starts_with(s.as_bytes()))
+        {
+            return Err(invalid("unsupported Git metadata or binary patch"));
         } else if rows.peek().is_some_and(|next| {
             line.starts_with(b"--- ") && next.starts_with(b"+++ ")
                 || !after_separator && line.starts_with(b"*** ") && next.starts_with(b"--- ")
         }) {
+            git_header = false;
             unified = false;
             if let Some(begin) = start.replace(pos) {
                 parts.push(&data[begin..pos]);
@@ -545,5 +565,5 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
     if parts.is_empty() {
         parts.push(data)
     }
-    parts
+    Ok(parts)
 }
