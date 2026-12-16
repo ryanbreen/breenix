@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "dos2unix",
+  "binary": "dos2unix",
+  "cases": [
+    {
+      "id": "strip",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pair",
+      "argv": [
+        "-n",
+        "-k",
+        "-q",
+        "file",
+        "out"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

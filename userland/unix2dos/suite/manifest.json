@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "unix2dos",
+  "binary": "unix2dos",
+  "cases": [
+    {
+      "id": "expand",
+      "argv": [
+        "-q"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pair",
+      "argv": [
+        "-k",
+        "-q",
+        "-n",
+        "file",
+        "out"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

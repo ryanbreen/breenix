@@ -41,6 +41,18 @@ file var/log/auth.log 0640 0 4
 file var/log/kernel.log 0640 0 4
 # First matching placement rule. BusyBox and its applets are installed separately.
 bin sh bin 0755 0
+bin od bin 0755 0
+bin hexdump bin 0755 0
+bin hd usr/bin 0755 0
+bin xxd usr/bin 0755 0
+bin strings usr/bin 0755 0
+bin basenc usr/bin 0755 0
+bin base64 usr/bin 0755 0
+bin base32 usr/bin 0755 0
+bin dos2unix usr/bin 0755 0
+bin unix2dos usr/bin 0755 0
+bin getopt usr/bin 0755 0
+bin cal usr/bin 0755 0
 bin cp bin 0755 0
 bin mv bin 0755 0
 bin install bin 0755 0

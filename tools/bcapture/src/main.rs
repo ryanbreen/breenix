@@ -61,6 +61,16 @@ impl Oracle {
         Err(format!("install Homebrew {formula} for {executable}").into())
     }
 
+    fn image(&self) -> &'static str {
+        match self.name() {
+            "cal" => "breenix-p2c-util",
+            "hexdump" | "hd" | "xxd" | "dos2unix" | "unix2dos" | "strings" | "getopt" => {
+                "breenix-p2c-oracle"
+            }
+            _ => DEBIAN,
+        }
+    }
+
     fn name(&self) -> &str {
         self.path().rsplit('/').next().unwrap()
     }
@@ -148,7 +158,7 @@ impl Oracle {
                 .args([
                     "-w",
                     "/work",
-                    DEBIAN,
+                    self.image(),
                     "/bin/sh",
                     "-c",
                     r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#,
@@ -182,14 +192,30 @@ impl Oracle {
         };
         let output = reporter
             .command(&scratch_tree(scratch.path())?, None)?
-            .arg(if ncurses { "-V" } else { "--version" })
+            .arg(if ncurses {
+                "-V"
+            } else if self.name() == "xxd" {
+                "-v"
+            } else {
+                "--version"
+            })
             .output()?;
-        let version = std::str::from_utf8(&output.stdout)?
-            .lines()
-            .next()
-            .unwrap_or("");
+        let version = std::str::from_utf8(
+            if matches!(self.name(), "xxd" | "dos2unix" | "unix2dos") && output.stdout.is_empty() {
+                &output.stderr
+            } else {
+                &output.stdout
+            },
+        )?
+        .lines()
+        .next()
+        .unwrap_or("");
         let dd_prefix = "dd (coreutils) ";
-        let verified = if ncurses {
+        let verified = if matches!(self.name(), "cal" | "hexdump" | "hd" | "getopt") {
+            version.contains("util-linux")
+        } else if matches!(self.name(), "dos2unix" | "unix2dos" | "xxd") {
+            version.starts_with(&format!("{} ", self.name()))
+        } else if ncurses {
             version.starts_with("ncurses ")
         } else if self.name() == "getconf" {
             version.starts_with("getconf (Debian GLIBC ")
@@ -227,7 +253,7 @@ impl Oracle {
         }
         let source = match self {
             Self::Brew(_) => "Homebrew",
-            Self::Debian(_) => DEBIAN,
+            Self::Debian(_) => self.image(),
         };
         Ok(format!("{source} {}\t{version}", self.name()))
     }
