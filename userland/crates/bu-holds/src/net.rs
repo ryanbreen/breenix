@@ -1,5 +1,5 @@
-//! proc_pid_net(5) and proc_pid_fd(5). The tables are system-wide. Only
-//! resolve a row starting from a readable descriptor, never from its UID.
+//! proc_pid_net(5) and proc_pid_fd(5). The tables are system-wide.
+//! A readable descriptor links a row to a process. The UID can be shared.
 use super::{number, split, File};
 use bu_proc::Proc;
 use std::{collections::HashMap, fs, io, net::Ipv4Addr};
@@ -72,7 +72,7 @@ fn inet(line: &[u8], protocol: Protocol) -> Option<(u64, Socket)> {
     ))
 }
 fn unix(mut line: &[u8]) -> Option<(u64, Socket)> {
-    // K23 inserts exactly one separator after Inode. Preserve all name
+    // K23 inserts one separator after Inode. Preserve the remaining name
     // bytes after it, including spaces and the abstract namespace marker.
     let mut field = || {
         line = line.trim_ascii_start();
