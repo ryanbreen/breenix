@@ -107,7 +107,11 @@ fn run() -> io::Result<bool> {
             continue;
         };
         let exe = fs::read_link(proc.process(stat.pid).join("exe")).ok();
-        let script_name = if scripts { script(&argv) } else { None };
+        let script_name = if scripts {
+            script(&argv, &stat.comm)
+        } else {
+            None
+        };
         if let Some(i) = names.iter().position(|name| {
             matches_name(name, program)
                 || exe
