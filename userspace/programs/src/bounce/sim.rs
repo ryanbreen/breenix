@@ -15,6 +15,13 @@ fn isqrt_i64(n: i64) -> i64 {
 pub const NUM_SPHERES: usize = 6;
 const FRAME_MS: u64 = 16;
 pub const MAX_CATCH_UP_MS: u64 = 4 * FRAME_MS;
+const MAX_SPEED_MULTIPLIER: i64 = 4;
+// Match the fastest launch in make_spheres (red and blue) at the 400% setting.
+// Limit the vector length so diagonal kicks get the same ceiling as axial ones.
+const MAX_IMPEL_SPEED: i128 = {
+    let scale = (MAX_SPEED_MULTIPLIER as i128) << 10;
+    ((300 * scale).pow(2) + (250 * scale).pow(2)).isqrt()
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sphere {
@@ -77,21 +84,34 @@ impl Sphere {
         dx * dx + dy * dy <= self.radius * self.radius
     }
 
-    /// Impel: boost velocity by 50% in current direction of travel.
+    /// Boost speed by up to 50% in the current direction of travel.
     /// If nearly stationary, give a random-ish kick based on position.
     pub fn impel(&mut self) {
-        let speed_sq = self.vx * self.vx + self.vy * self.vy;
-        if speed_sq > (50 << 10) {
-            self.vx = self.vx * 3 / 2;
-            self.vy = self.vy * 3 / 2;
-        } else {
+        // Even two i64::MIN components have a sum of squares that fits in u128.
+        let speed_sq =
+            u128::from(self.vx.unsigned_abs()).pow(2) + u128::from(self.vy.unsigned_abs()).pow(2);
+        if speed_sq <= (50 << 10) {
             let kick = 300i64 << 10;
             let hash = (self.x ^ self.y) >> 10;
             self.vx = if hash & 1 == 0 { kick } else { -kick };
             self.vy = if hash & 2 == 0 { kick } else { -kick };
+            return;
+        }
+
+        // Round the divisor up so truncating both components stays inside the cap.
+        let speed = (speed_sq - 1).isqrt() as i128 + 1;
+        // A collision or the speed control can already have taken us past the cap.
+        if speed >= MAX_IMPEL_SPEED {
+            return;
+        }
+        if speed * 3 > MAX_IMPEL_SPEED * 2 {
+            self.vx = (i128::from(self.vx) * MAX_IMPEL_SPEED / speed) as i64;
+            self.vy = (i128::from(self.vy) * MAX_IMPEL_SPEED / speed) as i64;
+        } else {
+            self.vx = self.vx * 3 / 2;
+            self.vy = self.vy * 3 / 2;
         }
     }
-
 }
 
 /// Elastic collision between two spheres. Modifies velocities in-place.
@@ -201,7 +221,11 @@ impl Simulation {
     }
     pub fn speed_pct(&self) -> i32 { (self.speed / 100) as i32 }
     pub fn change_speed(&mut self, faster: bool) {
-        let next = if faster { (self.speed * 23 / 20).min(40_000) } else { (self.speed * 20 / 23).max(2_500) };
+        let next = if faster {
+            (self.speed * 23 / 20).min(MAX_SPEED_MULTIPLIER * 10_000)
+        } else {
+            (self.speed * 20 / 23).max(2_500)
+        };
         if next != self.speed {
             for sphere in &mut self.spheres {
                 sphere.vx = sphere.vx * next / self.speed;
