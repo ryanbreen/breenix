@@ -197,7 +197,9 @@ fn wave_four() {
         fs::create_dir_all(&d).unwrap();
         fs::write(
             d.join("stat"),
-            format!("{pid} (job) R 1 5 5 0 -1 0 7 2 3 4 100 0 200 0 20 0 2 0 100 12288 2"),
+            format!(
+                "{pid} (job) R 1 5 5 0 -1 0 7 2 3 4 100 0 200 0 20 0 2 0 100 12288 2 0 4096 8192"
+            ),
         )
         .unwrap();
         fs::write(
@@ -352,6 +354,24 @@ fn wave_four() {
             eprintln!("{args:?} {:?}", std::str::from_utf8(&output));
             failed.push(args);
         }
+    }
+    // No smaps. Subtract in bytes before rounding each size to KiB.
+    for (bounds, expected) in [("4096 7681", "3|8\n"), ("0 0", "0|12\n")] {
+        fs::write(
+            proc.process(6).join("stat"),
+            format!("6 (job) R 1 5 5 0 -1 0 7 2 3 4 100 0 200 0 20 0 2 0 100 12288 2 0 {bounds}"),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        assert!(execute(
+            &proc,
+            5,
+            vec![b"-p6", b"--delimiter=|", b"-otrs=,drs="],
+            None,
+            &mut output
+        )
+        .unwrap());
+        assert_eq!(output, expected.as_bytes());
     }
     fs::remove_dir_all(root).unwrap();
     assert!(failed.is_empty(), "{failed:?}");

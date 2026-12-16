@@ -24,9 +24,10 @@ the separate procps help topics. SELinux (`-M`, `Z`, `-Z`, `--context`,
 Field names, presets and selection rules follow [ps(1)](https://man7.org/linux/man-pages/man1/ps.1.html).
 The pinned reference predates `fds` and `environ`. The host fixture checks
 those directly. It counts numeric directory entries, including dangling
-links. Memory sizes use writable ranges for `size`, private writable
-ranges for `drs`, executable RSS for `trs`, and smaps counters for
-`pss` and `uss`. Listing multiple tasks reads these files once per selected PID.
+links. Memory sizes use writable ranges for `size`, smaps counters for
+`pss` and `uss`, and stat code bounds for `trs`. `drs` subtracts the code
+span from virtual size before conversion to KiB. Breenix currently reports
+zero for both bounds, so `trs` is zero and `drs` equals VSZ. Listing multiple tasks reads these files once per selected PID.
 
 A missing value prints `-`. In particular, Breenix reserves the stat slots
 for flags, registers, stack address and wait channel. It lacks autogroup,

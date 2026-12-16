@@ -265,6 +265,16 @@ impl Column {
         match self.key.as_str() {
             "svuid" => return extra("suid"),
             "svgid" => return extra("sgid"),
+            "trs" | "drs" => {
+                // proc_pid_stat(5) gives byte offsets. Hidden bounds are both zero.
+                let text = stat(27)? - stat(26)?;
+                let bytes = if self.key == "trs" {
+                    text
+                } else {
+                    stat(23)? - text
+                };
+                return Some(bytes / 1024);
+            }
             "sz" => return Some(stat(23)? / 4096), // Breenix 4 KiB user pages
             "cpu" | "cpuid" | "lastcpu" | "psr" => return stat(39),
             "sched" => return stat(41),

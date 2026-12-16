@@ -144,7 +144,7 @@ impl Details {
                 }
             }
         }
-        if opt.needs(&["size", "drs", "trs", "uss", "pss", "share"]) {
+        if opt.needs(&["size", "uss", "pss", "share"]) {
             d.memory(proc, pid);
         }
         d
@@ -155,29 +155,20 @@ impl Details {
             return;
         };
         let mut writable = 0;
-        let mut private = 0;
         for m in &maps {
             let kb = (m.end - m.start) / 1024;
             if m.permissions.get(1) == Some(&b'w') {
                 writable += kb;
-                if m.permissions.get(3) == Some(&b'p') {
-                    private += kb
-                }
             }
         }
         self.numbers.insert("size", writable);
-        self.numbers.insert("drs", private);
         for (key, fields) in [
             ("pss", &["Pss"][..]),
             ("uss", &["Private_Clean", "Private_Dirty"]),
-            ("trs", &["Rss"]),
             ("share", &["Shared_Clean", "Shared_Dirty"]),
         ] {
             let mut total = Some(0u64);
             for m in &maps {
-                if key == "trs" && m.permissions.get(2) != Some(&b'x') {
-                    continue;
-                }
                 for field in fields {
                     total = total.and_then(|sum| {
                         sum.checked_add(decimal(m.details.get(field.as_bytes())?)?)
