@@ -22,6 +22,7 @@ class BasicLinks(unittest.TestCase):
             names.extend('mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath'.split())
             names.extend('cut paste comm expand unexpand fold nl tac rev'.split())
             names.extend('sort uniq tr shuf split'.split())
+            names.extend('bc dc expr seq cksum md5sum sha1sum sha256sum sha512sum'.split())
             required = bins / 'required'
             required.write_text('\n'.join([*names, '[', 'vi']) + '\n')
             (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
@@ -30,6 +31,7 @@ class BasicLinks(unittest.TestCase):
                 (bins / f'userland-{name}.elf').write_text(name)
             (bins / 'bracket.elf').write_text('bracket')
             extra = 'tput tset getconf join column hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal'.split()
+            extra.extend('sha224sum sha384sum b2sum'.split())
             for name in extra:
                 (bins / f'{name}.elf').write_text(name)
             subprocess.run(['sh', ROOT / 'scripts/install-libc-busybox.sh',

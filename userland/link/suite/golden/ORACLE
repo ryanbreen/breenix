@@ -1,3 +1,9 @@
 create	Homebrew glink	link (GNU coreutils) 9.12
 missing	Homebrew glink	link (GNU coreutils) 9.12
 exists	Homebrew glink	link (GNU coreutils) 9.12
+byte-ff	Homebrew glink	link (GNU coreutils) 9.12
+byte-latin	Homebrew glink	link (GNU coreutils) 9.12
+argument-ff	Homebrew glink	link (GNU coreutils) 9.12
+input-ff	Homebrew glink	link (GNU coreutils) 9.12
+argument-latin	Homebrew glink	link (GNU coreutils) 9.12
+input-latin	Homebrew glink	link (GNU coreutils) 9.12

@@ -117,6 +117,128 @@
         "3"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "byte-operand",
+      "argv": [
+        "-s",
+        {
+          "hex": "ff2de9"
+        },
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-file",
+      "argv": [
+        {
+          "hex": "66696c65ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [
+        "-f",
+        {
+          "hex": "ff2de92567"
+        },
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "inf-start",
+      "argv": [
+        "inf",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "inf-step",
+      "argv": [
+        "1",
+        "inf",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "minus-zero",
+      "argv": [
+        "-0",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "large-integer",
+      "argv": [
+        "-f",
+        "%.0f",
+        "9007199254740993",
+        "9007199254740993"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "rounded-end",
+      "argv": [
+        "-f",
+        "%.1f",
+        "0",
+        ".1",
+        ".3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-option",
+      "argv": [
+        {
+          "hex": "2d2d78ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-first",
+      "argv": [
+        "-w",
+        "001",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-last",
+      "argv": [
+        "-w",
+        "1",
+        "005"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-decimal",
+      "argv": [
+        "-w",
+        "01.0",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pad-zero",
+      "argv": [
+        "-w",
+        "-0",
+        "2"
+      ],
+      "source": "gnu"
     }
   ]
 }

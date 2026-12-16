@@ -209,3 +209,21 @@ fn shell_nonprinting_boundaries() {
         assert_eq!(style.quote_bytes(name), expected, "{style:?} {name:?}");
     }
 }
+
+/// Locale-style diagnostics escape malformed bytes in octal.
+pub fn locale(value: impl AsRef<OsStr>) -> String {
+    let quoted = String::from_utf8(Style::Locale.quote_bytes(value.as_ref().as_bytes()))
+        .expect("locale quoting escapes malformed bytes");
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty());
+    if locale.is_some_and(|v| v == "C" || v == "POSIX") {
+        format!(
+            "'{}'",
+            quoted['‘'.len_utf8()..quoted.len() - '’'.len_utf8()].replace('\'', "\\'")
+        )
+    } else {
+        quoted
+    }
+}

@@ -5,3 +5,12 @@ force	Homebrew grm	rm (GNU coreutils) 9.12
 dot	Homebrew grm	rm (GNU coreutils) 9.12
 linkdir	Homebrew grm	rm (GNU coreutils) 9.12
 tree	Homebrew grm	rm (GNU coreutils) 9.12
+byte-ff	Homebrew grm	rm (GNU coreutils) 9.12
+byte-latin	Homebrew grm	rm (GNU coreutils) 9.12
+force-never	Homebrew grm	rm (GNU coreutils) 9.12
+long-always	Homebrew grm	rm (GNU coreutils) 9.12
+nonempty	Homebrew grm	rm (GNU coreutils) 9.12
+argument-ff	Homebrew grm	rm (GNU coreutils) 9.12
+input-ff	Homebrew grm	rm (GNU coreutils) 9.12
+argument-latin	Homebrew grm	rm (GNU coreutils) 9.12
+input-latin	Homebrew grm	rm (GNU coreutils) 9.12

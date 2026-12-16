@@ -92,11 +92,11 @@ impl Case {
             .map(|value| {
                 use std::os::unix::ffi::OsStringExt;
                 if let Json::Object(_) = value {
-                    let mut arg = Fields::new(value)?;
-                    let bytes = fixture::decode_hex(&arg.required_string("hex")?)?;
-                    arg.finish()?;
+                    let mut entry = Fields::new(value)?;
+                    let bytes = fixture::decode_hex(&entry.required_string("hex")?)?;
+                    entry.finish()?;
                     if bytes.contains(&0) {
-                        return Err(String::from("NUL in argv"));
+                        return Err("NUL in argv entry".to_owned());
                     }
                     Ok(std::ffi::OsString::from_vec(bytes))
                 } else {

@@ -2,3 +2,10 @@ extend	Homebrew gtruncate	truncate (GNU coreutils) 9.12
 missing	Homebrew gtruncate	truncate (GNU coreutils) 9.12
 reference	Homebrew gtruncate	truncate (GNU coreutils) 9.12
 bad	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+byte-ff	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+byte-latin	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+scaled-zero	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+argument-ff	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+input-ff	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+argument-latin	Homebrew gtruncate	truncate (GNU coreutils) 9.12
+input-latin	Homebrew gtruncate	truncate (GNU coreutils) 9.12

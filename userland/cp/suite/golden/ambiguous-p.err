@@ -1,0 +1,2 @@
+{prog}: option '--p' is ambiguous; possibilities: '--parents' '--preserve'
+Try '{prog} --help' for more information.

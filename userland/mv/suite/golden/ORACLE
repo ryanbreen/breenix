@@ -4,3 +4,11 @@ skip	Homebrew gmv	mv (GNU coreutils) 9.12
 update	Homebrew gmv	mv (GNU coreutils) 9.12
 decline	Homebrew gmv	mv (GNU coreutils) 9.12
 missing	Homebrew gmv	mv (GNU coreutils) 9.12
+byte-ff	Homebrew gmv	mv (GNU coreutils) 9.12
+byte-latin	Homebrew gmv	mv (GNU coreutils) 9.12
+argument-ff	Homebrew gmv	mv (GNU coreutils) 9.12
+input-ff	Homebrew gmv	mv (GNU coreutils) 9.12
+argument-latin	Homebrew gmv	mv (GNU coreutils) 9.12
+input-latin	Homebrew gmv	mv (GNU coreutils) 9.12
+conflict-0	Homebrew gmv	mv (GNU coreutils) 9.12
+conflict-1	Homebrew gmv	mv (GNU coreutils) 9.12

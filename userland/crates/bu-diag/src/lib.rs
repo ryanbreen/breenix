@@ -22,22 +22,25 @@ pub fn file_error(error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(1) => "Operation not permitted",
         Some(2) => "No such file or directory",
-        Some(9) => "Bad file descriptor",
         Some(5) => "Input/output error",
+        Some(6) => "No such device or address",
+        Some(9) => "Bad file descriptor",
         Some(13) => "Permission denied",
         Some(16) => "Device or resource busy",
-        Some(27) => "File too large",
-        Some(39) => "Directory not empty",
         Some(17) => "File exists",
         Some(18) => "Invalid cross-device link",
+        Some(19) => "No such device",
         Some(20) => "Not a directory",
         Some(21) => "Is a directory",
         Some(22) => "Invalid argument",
+        Some(27) => "File too large",
         Some(28) => "No space left on device",
         Some(30) => "Read-only file system",
         Some(31) => "Too many links",
         Some(36) => "File name too long",
+        Some(39) => "Directory not empty",
         Some(40) => "Too many levels of symbolic links",
+        Some(95) => "Operation not supported",
         _ => return error.to_string(),
     }
     .to_owned()
@@ -95,7 +98,9 @@ pub fn stdout(
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {
-        let _ = writeln!(io::stderr().lock(), "{}: {reason}", self.0);
+        if let Ok(mut err) = bu_io::stderr() {
+            let _ = writeln!(err, "{}: {reason}", self.0);
+        }
         status.into()
     }
     /// Report an operand failure without ending a multi-file command.
@@ -161,6 +166,13 @@ impl Diagnostics<'_> {
         }
     }
 
+    pub fn usage_os(&self, reason: &OsStr, status: u8) -> ExitCode {
+        let mut stderr = io::stderr().lock();
+        let _ = write!(stderr, "{}: ", self.0)
+            .and_then(|_| stderr.write_all(reason.as_bytes()))
+            .and_then(|_| writeln!(stderr, "\nTry '{} --help' for more information.", self.0));
+        status.into()
+    }
     pub fn usage(&self, reason: impl Display, status: u8) -> ExitCode {
         self.error(
             format_args!("{reason}\nTry '{} --help' for more information.", self.0),
@@ -172,6 +184,9 @@ impl Diagnostics<'_> {
         match result {
             Ok(()) => status.into(),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+            Err(e) if e.raw_os_error() == Some(9) => {
+                self.error(format_args!("write error: {}", file_error(&e)), FAILURE)
+            }
             Err(e) => self.error(e, FAILURE),
         }
     }
@@ -195,4 +210,27 @@ fn operand_diagnostic_quotes_bad_bytes() {
         operand_message(name, "missing"),
         r"'a'$'\377\376''b': missing"
     );
+}
+
+/// Verbose file operations must still finish after a failed report.
+#[derive(Default)]
+pub struct Reports(Option<io::Error>);
+impl Reports {
+    pub fn line(&mut self, message: std::fmt::Arguments<'_>) {
+        if self.0.is_none() {
+            self.0 = bu_io::stdout(|out| writeln!(out, "{message}")).err();
+        }
+    }
+    pub fn bytes(&mut self, pieces: &[&[u8]]) {
+        if self.0.is_none() {
+            self.0 =
+                bu_io::stdout(|out| pieces.iter().try_for_each(|bytes| out.write_all(bytes))).err();
+        }
+    }
+    pub fn finish(self, diag: &Diagnostics<'_>, status: ExitCode) -> ExitCode {
+        match self.0 {
+            None => status,
+            Some(e) => diag.error(format_args!("write error: {}", file_error(&e)), FAILURE),
+        }
+    }
 }

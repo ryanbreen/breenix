@@ -1,0 +1,7 @@
+define f(a,a){return (a)}
+define g(){auto scale;scale=5}
+read
+a+b=3
+break
+continue
+return 1

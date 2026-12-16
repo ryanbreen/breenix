@@ -98,7 +98,7 @@ fn failure(action: &str, path: &OsStr, e: io::Error) -> io::Error {
 }
 fn input(name: &OsStr) -> io::Result<Box<dyn BufRead>> {
     if name == "-" {
-        Ok(Box::new(io::stdin().lock()))
+        bu_io::input(name)
     } else {
         let f = File::open(name).map_err(|e| {
             io::Error::other(format!(
@@ -369,8 +369,18 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             File::create(path).map_err(|e| failure("open", path, e))?,
             |w| send(w),
         )?
-    } else {
-        bu_io::stdout(|w| send(w))?
+    } else if let Err(e) = bu_io::stdout(|w| send(w)) {
+        if e.raw_os_error() == Some(9) {
+            Diagnostics("sort").error(
+                format_args!(
+                    "fflush failed: 'standard output': {}",
+                    bu_diag::file_error(&e)
+                ),
+                2,
+            );
+            return Err(io::Error::other("write error"));
+        }
+        return Err(e);
     }
     Ok(0)
 }

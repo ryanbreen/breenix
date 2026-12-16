@@ -23,7 +23,7 @@ const OPTIONS: &[Spec] = &[
     Spec::new("zero-terminated", Some('z'), Arg::Flag),
     Spec::new("follow", None, Arg::Optional),
     Spec::new("", Some('f'), Arg::Flag),
-    Spec::short("rotation", 'F', Arg::Flag),
+    Spec::short_only("rotation", 'F'),
     Spec::new("retry", None, Arg::Flag),
     Spec::new("pid", None, Arg::Required),
     Spec::new("sleep-interval", Some('s'), Arg::Required),

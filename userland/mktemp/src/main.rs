@@ -1,5 +1,6 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
+use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 const HELP: &str = "Usage: mktemp [OPTION]... [TEMPLATE]
 Create a private file by replacing the final run of at least three Xs.
@@ -29,9 +30,9 @@ fn main() -> ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
 
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for opt in &parsed.options {
         match opt.name {
@@ -69,30 +70,36 @@ fn main() -> ExitCode {
     }
     let template = files
         .first()
-        .map_or("tmp.XXXXXXXXXX".into(), |v| v.to_string_lossy());
-    let q = bu_quote::Style::Locale.quote(&template);
-    if suffix.is_some() && !template.ends_with('X') {
+        .map_or(b"tmp.XXXXXXXXXX".as_slice(), |v| v.as_bytes());
+    let q = bu_quote::locale(std::ffi::OsStr::from_bytes(template));
+    if suffix.is_some() && !template.ends_with(b"X") {
         return diag.error(format!("with --suffix, template {q} must end in X"), 1);
     }
-    let end = template.rfind('X').map_or(0, |i| i + 1);
-    let prefix = template[..end].trim_end_matches('X');
+    let end = template
+        .iter()
+        .rposition(|&v| v == b'X')
+        .map_or(0, |i| i + 1);
+    let prefix = &template[..template[..end]
+        .iter()
+        .rposition(|&v| v != b'X')
+        .map_or(0, |i| i + 1)];
     let count = end - prefix.len();
     if count < 3 {
         return diag.error(format!("too few X's in template {q}"), 1);
     }
-    let suffix = suffix.map_or_else(|| template[end..].into(), |s| s.to_string_lossy());
-    if suffix.contains('/') {
+    let suffix = suffix.map_or(&template[end..], OsStrExt::as_bytes);
+    if suffix.contains(&b'/') {
         return diag.error("invalid suffix, contains directory separator", 1);
     }
     let mut base = PathBuf::new();
     if legacy || parent.is_some() || files.is_empty() {
-        if legacy && template.contains('/') {
+        if legacy && template.contains(&b'/') {
             return diag.error(
                 format!("invalid template, {q}, contains directory separator"),
                 1,
             );
         }
-        if template.starts_with('/') {
+        if template.starts_with(b"/") {
             return diag.error(
                 format!("invalid template, {q}; with --tmpdir, it may not be absolute"),
                 1,
@@ -112,7 +119,7 @@ fn main() -> ExitCode {
     let mut token = String::with_capacity(count);
     let mut random = [0u8; 64];
     while token.len() < count {
-        let n = match libbreenix::crypto::rand::getrandom_bytes(&mut random) {
+        let n = match bu_sys::getrandom_bytes(&mut random) {
             Ok(0) | Err(_) => return diag.error("cannot obtain random bytes", 1),
             Ok(n) => n,
         };
@@ -126,7 +133,9 @@ fn main() -> ExitCode {
             }
         }
     }
-    let path = base.join(format!("{prefix}{token}{suffix}"));
+    let path = base.join(std::ffi::OsStr::from_bytes(
+        &[prefix, token.as_bytes(), suffix].concat(),
+    ));
     let result = if dry {
         if path.symlink_metadata().is_ok() {
             Err(std::io::ErrorKind::AlreadyExists.into())
@@ -147,7 +156,8 @@ fn main() -> ExitCode {
         Ok(()) => diag.finish(
             bu_io::stdout(|out| {
                 use std::io::Write;
-                writeln!(out, "{}", path.display())
+                out.write_all(path.as_os_str().as_bytes())?;
+                out.write_all(b"\n")
             }),
             0,
         ),

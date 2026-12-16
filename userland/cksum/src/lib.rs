@@ -33,9 +33,11 @@ impl Algorithm {
             Self::Crc32b => "CRC32B".into(),
             Self::Md5 => "MD5".into(),
             Self::Sha1 => "SHA1".into(),
+            Self::Sha2(0) => "SHA2".into(),
+            Self::Sha3(0) => "SHA3".into(),
             Self::Sha2(n) => format!("SHA{n}"),
             Self::Sha3(n) => format!("SHA3-{n}"),
-            Self::Blake(512) => "BLAKE2b".into(),
+            Self::Blake(0 | 512) => "BLAKE2b".into(),
             Self::Blake(n) => format!("BLAKE2b-{n}"),
         }
     }
@@ -212,6 +214,7 @@ pub fn run(name: &str) -> ExitCode {
                 if let Some((bytes, count)) = diag.input_result(path, alg.digest(path), &mut failed)
                 {
                     opts.print(out, path, implicit, &bytes, count)?;
+                    out.flush()?;
                 }
             }
         }

@@ -4,7 +4,7 @@ use bu_diag::Diagnostics;
 use bu_num::Number;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style::Locale;
-use std::{io::Write, process::ExitCode};
+use std::{io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
 const OPTIONS: &[Spec] = &[
     Spec::new("format", Some('f'), Arg::Required),
     Spec::new("separator", Some('s'), Arg::Required),
@@ -32,23 +32,26 @@ fn decimal(s: &str) -> Option<Number> {
     s.parse().ok()
 }
 struct Format {
-    left: String,
+    left: Vec<u8>,
     spec: String,
-    right: String,
+    right: Vec<u8>,
+}
+fn quote(s: &[u8]) -> String {
+    String::from_utf8(Locale.quote_bytes(s)).expect("locale quoting escapes malformed bytes")
 }
 impl Format {
-    fn parse(s: &str) -> Result<Self, String> {
-        let mut left = String::new();
-        let mut part = String::new();
+    fn parse(s: &[u8]) -> Result<Self, String> {
+        let mut left = Vec::new();
+        let mut part = Vec::new();
         let mut spec = None;
-        let mut it = s.chars().peekable();
+        let mut it = s.iter().copied().peekable();
         while let Some(c) = it.next() {
-            if c != '%' {
+            if c != b'%' {
                 part.push(c);
                 continue;
             }
-            if it.next_if_eq(&'%').is_some() {
-                part.push('%');
+            if it.next_if_eq(&b'%').is_some() {
+                part.push(b'%');
                 continue;
             }
             if spec.is_some() {
@@ -56,23 +59,20 @@ impl Format {
             }
             left = std::mem::take(&mut part);
             let mut field = "%".to_owned();
-            while let Some(c) = it.next_if(|c| "-+ #0'.123456789".contains(*c)) {
-                field.push(c)
+            while let Some(c) = it.next_if(|c| b"-+ #0'.123456789".contains(c)) {
+                field.push(char::from(c))
             }
-            it.next_if_eq(&'L');
-            let kind = it.next().ok_or("format string ends in %")?;
+            it.next_if_eq(&b'L');
+            let kind = char::from(it.next().ok_or("format string ends in %")?);
             field.push(kind);
             if !"aAeEfFgG".contains(kind) || bu_fmt::number(&field, "0").is_none() {
-                return Err(format!(
-                    "format {} has unknown %{kind} directive",
-                    Locale.quote(s)
-                ));
+                return Err(format!("format {} has unknown %{kind} directive", quote(s)));
             }
             spec = Some(field);
         }
         Ok(Self {
             left,
-            spec: spec.ok_or_else(|| format!("format {} has no % directive", Locale.quote(s)))?,
+            spec: spec.ok_or_else(|| format!("format {} has no % directive", quote(s)))?,
             right: part,
         })
     }
@@ -92,47 +92,29 @@ fn fixed(n: &Number, scale: usize) -> String {
 }
 fn run() -> Result<ExitCode, String> {
     let d = Diagnostics("seq");
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-    // Stop option scanning at a negative operand, including -.5.
-    let mut value = false;
-    for i in 0..args.len() {
-        if value {
-            value = false;
-            continue;
-        }
-        let s = args[i].to_string_lossy();
-        if !s.starts_with('-') || s == "--" {
-            break;
-        }
-        if s.as_bytes()
-            .get(1)
-            .is_some_and(|b| b.is_ascii_digit() || *b == b'.')
-            || s.eq_ignore_ascii_case("-inf")
-        {
-            args.insert(i, "--".into());
-            break;
-        }
-        value = if let Some(long) = s.strip_prefix("--") {
-            "format".starts_with(long) || "separator".starts_with(long)
-        } else {
-            matches!(s.trim_start_matches('-').trim_start_matches('w'), "f" | "s")
-        };
-    }
-    let parsed = bu_opt::parse(OPTIONS, &args, true)?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let parsed = match bu_opt::parse_native(OPTIONS, &args, true, |s| {
+        s.get(1).is_some_and(|b| b.is_ascii_digit() || *b == b'.')
+            || s.eq_ignore_ascii_case(b"-inf")
+            || s.eq_ignore_ascii_case(b"-infinity")
+    }) {
+        Ok(p) => p,
+        Err(e) => return Ok(d.usage_os(&e, 1)),
+    };
     let mut fmt = None;
-    let mut sep = "\n".to_owned();
+    let mut sep: &[u8] = b"\n";
     let mut equal = false;
     for o in parsed.options {
         match o.name {
             "help" => return Ok(d.help(HELP, 0)),
             "version" => return Ok(d.version(env!("CARGO_PKG_VERSION"), 0)),
             "format" => {
-                fmt = Some(match Format::parse(&o.value.unwrap().to_string_lossy()) {
+                fmt = Some(match Format::parse(o.value.unwrap().as_bytes()) {
                     Ok(f) => f,
                     Err(msg) => return Ok(d.error(msg, 1)),
                 })
             }
-            "separator" => sep = o.value.unwrap().to_string_lossy().into_owned(),
+            "separator" => sep = o.value.unwrap().as_bytes(),
             _ => equal = true,
         }
     }
@@ -142,31 +124,43 @@ fn run() -> Result<ExitCode, String> {
     let words: Vec<_> = parsed
         .operands
         .iter()
-        .map(|s| s.to_string_lossy())
-        .collect();
+        .map(|s| {
+            s.to_str()
+                .ok_or_else(|| format!("invalid floating point argument: {}", quote(s.as_bytes())))
+        })
+        .collect::<Result<_, _>>()?;
     let (first, step, last): (&str, &str, &str) = match &words[..] {
         [] => return Err("missing operand".into()),
         [end] => ("1", "1", end),
         [a, end] => (a, "1", end),
         [a, b, end] => (a, b, end),
-        _ => return Err(format!("extra operand {}", Locale.quote(&words[3]))),
+        _ => return Err(format!("extra operand {}", Locale.quote(words[3]))),
     };
     let parse = |s: &str| {
         decimal(s.trim_start())
             .ok_or_else(|| format!("invalid floating point argument: {}", Locale.quote(s)))
     };
-    let mut x = parse(first)?;
-    let by = parse(step)?;
+    let infinite = |s: &str| {
+        matches!(
+            s.trim_start_matches(['+', '-'])
+                .to_ascii_lowercase()
+                .as_str(),
+            "inf" | "infinity"
+        )
+    };
+    let single = infinite(step);
+    let by = if single {
+        parse(if step.starts_with('-') { "-1" } else { "1" })?
+    } else {
+        parse(step)?
+    };
     if by.is_zero() {
         return Err(format!(
             "invalid Zero increment value: {}",
             Locale.quote(step)
         ));
     }
-    let end = if matches!(
-        last.to_ascii_lowercase().as_str(),
-        "inf" | "+inf" | "infinity" | "+infinity" | "-inf" | "-infinity"
-    ) {
+    let end = if infinite(last) {
         if last.starts_with('-') != by.is_negative() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -174,38 +168,130 @@ fn run() -> Result<ExitCode, String> {
     } else {
         Some(parse(last)?)
     };
+    if infinite(first) {
+        if first.starts_with('-') == by.is_negative() && end.is_some() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        return Err(format!(
+            "invalid floating point argument: {}",
+            Locale.quote(first)
+        ));
+    }
+    let mut x = parse(first)?;
     if fmt.is_none()
         && [first, step, last]
             .iter()
             .any(|s| bu_fmt::hex_prefix(s).is_some())
     {
-        fmt = Some(Format::parse("%g")?);
+        fmt = Some(Format::parse(b"%g")?);
     }
     let scale = x.scale().max(by.scale());
     let width = if equal {
-        fixed(&x, scale)
-            .len()
-            .max(end.as_ref().map_or(0, |n| fixed(n, scale).len()))
+        // Parsing loses leading zeroes and the sign of negative zero.
+        // Move the decimal point before counting the output columns.
+        let columns = |word: &str, value: &Number| {
+            let word = word.trim_start();
+            let sign = usize::from(word.starts_with('-'));
+            let digits = word.trim_start_matches(['+', '-']);
+            let (mantissa, exponent) = digits
+                .split_once(['e', 'E'])
+                .map_or((digits, 0), |(m, e)| (m, e.parse::<isize>().unwrap_or(0)));
+            let whole = mantissa.find('.').unwrap_or(mantissa.len());
+            let fraction = scale + usize::from(scale != 0);
+            fixed(value, scale)
+                .len()
+                .max(sign + whole.saturating_add_signed(exponent).max(1) + fraction)
+        };
+        columns(first, &x).max(end.as_ref().map_or(0, |n| columns(last, n)))
     } else {
         0
     };
+    // Explicit floating formats use the oracle's binary64 progression.
+    // Keep decimal iteration exact everywhere else, including large integers.
+    let floating = fmt.as_ref().and_then(|_| {
+        let as_float = |n: &Number| n.to_string().parse::<f64>().ok().filter(|v| v.is_finite());
+        let (a, b, z) = (as_float(&x)?, as_float(&by)?, as_float(end.as_ref()?)?);
+        (b != 0.0).then_some((a, b, z))
+    });
     Ok(d.finish(
         bu_io::stdout(|out| {
-            let mut started = false;
-            while end
-                .as_ref()
-                .is_none_or(|n| if by.is_negative() { x >= *n } else { x <= *n })
-            {
-                if started {
-                    out.write_all(sep.as_bytes())?
+            // Common positive integer sequences need no big-number allocations.
+            if fmt.is_none() && !single && scale == 0 && !first.starts_with('-') {
+                if let (Ok(a), Ok(b), Ok(z)) = (
+                    first.parse::<u64>(),
+                    step.parse::<u64>(),
+                    last.parse::<u64>(),
+                ) {
+                    let mut n = a;
+                    while n <= z {
+                        if n != a {
+                            out.write_all(sep)?;
+                        }
+                        write!(out, "{n:0width$}")?;
+                        let Some(next) = n.checked_add(b) else {
+                            break;
+                        };
+                        n = next;
+                    }
+                    if a <= z {
+                        out.write_all(b"\n")?;
+                    }
+                    return Ok(());
                 }
-                started = true;
-                if let Some(f) = &fmt {
-                    let field = bu_fmt::number(&f.spec, &x.to_string())
-                        .ok_or_else(|| std::io::Error::other("invalid conversion"))?;
-                    write!(out, "{}{}{}", f.left, field, f.right)?;
+            }
+            let mut index = 0u64;
+            let mut previous = String::new();
+            loop {
+                let negative_zero = index == 0 && x.is_zero() && first.starts_with('-');
+                let mut final_field = false;
+                let value = if let Some((a, b, z)) = floating {
+                    let v = if index == 0 { a } else { a + b * index as f64 };
+                    if (b < 0.0 && v < z) || (b > 0.0 && v > z) {
+                        if index == 0 {
+                            break;
+                        }
+                        final_field = true;
+                    }
+                    Some(v)
                 } else {
-                    let s = fixed(&x, scale);
+                    if end
+                        .as_ref()
+                        .is_some_and(|n| if by.is_negative() { x < *n } else { x > *n })
+                    {
+                        break;
+                    }
+                    None
+                };
+                if let Some(f) = &fmt {
+                    let input = if negative_zero {
+                        "-0".into()
+                    } else {
+                        value.map_or_else(|| x.to_string(), |v| v.to_string())
+                    };
+                    let field = bu_fmt::number(&f.spec, &input)
+                        .ok_or_else(|| std::io::Error::other("invalid conversion"))?;
+                    if final_field {
+                        // One rounded step can overshoot a decimal endpoint.
+                        let z = floating.unwrap().2;
+                        if previous == field || field.parse::<f64>().ok() != Some(z) {
+                            break;
+                        }
+                    }
+                    if index != 0 {
+                        out.write_all(sep)?;
+                    }
+                    out.write_all(&f.left)?;
+                    out.write_all(field.as_bytes())?;
+                    out.write_all(&f.right)?;
+                    previous = field;
+                } else {
+                    if index != 0 {
+                        out.write_all(sep)?;
+                    }
+                    let mut s = fixed(&x, scale);
+                    if negative_zero {
+                        s.insert(0, '-');
+                    }
                     let body = s.strip_prefix('-').unwrap_or(&s);
                     if body.len() != s.len() {
                         out.write_all(b"-")?
@@ -213,9 +299,15 @@ fn run() -> Result<ExitCode, String> {
                     bu_io::pad(out, b'0', width.saturating_sub(s.len()))?;
                     out.write_all(body.as_bytes())?;
                 }
-                x = x.add(&by);
+                index += 1;
+                if single || final_field {
+                    break;
+                }
+                if floating.is_none() {
+                    x = x.add(&by);
+                }
             }
-            if started {
+            if index != 0 {
                 out.write_all(b"\n")?
             }
             Ok(())

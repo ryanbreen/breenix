@@ -71,13 +71,15 @@ impl Precision {
     }
     // The sine, cosine and integer-order Bessel series all advance
     // two powers at a time, with different pairs of denominator factors.
-    fn series(&self, kind: &str, x: &N, order: i64) -> N {
+    fn series(&self, kind: &str, x: &N, order: i64, cache: &mut Option<(usize, N)>) -> N {
         let n = order.unsigned_abs();
         let t = if kind == "j" {
             self.div(x, &num(2))
         } else {
-            let period = self.mul(&num(8), &self.atan(&num(1)));
-            x.rem(&period, 0).unwrap()
+            if cache.as_ref().is_none_or(|(digits, _)| *digits < self.0) {
+                *cache = Some((self.0, self.mul(&num(8), &self.atan(&num(1)))));
+            }
+            x.rem(&cache.as_ref().unwrap().1, 0).unwrap()
         };
         let mut term = if kind == "s" { t.clone() } else { num(1) };
         if kind == "j" {
@@ -108,7 +110,7 @@ impl Precision {
         sum
     }
 }
-pub fn evaluate(name: &str, args: &[N], scale: usize) -> Result<N> {
+pub fn evaluate(name: &str, args: &[N], scale: usize, cache: &mut Option<(usize, N)>) -> Result<N> {
     let (order, x) = match (name, args) {
         ("j", [n, x]) => (integer(n)?, x),
         ("s" | "c" | "a" | "e" | "l", [x]) => (0, x),
@@ -117,18 +119,21 @@ pub fn evaluate(name: &str, args: &[N], scale: usize) -> Result<N> {
     let mut guard = 12 + x.to_string().len().saturating_sub(x.scale());
     if matches!(name, "e" | "j") {
         let magnitude = integer(x)?.unsigned_abs() as usize;
-        if magnitude > 100000 {
-            return Err("argument too large".into());
+        // e^-3 < 0.1. Beyond this bound truncation is certainly zero.
+        if name == "e" && x.is_negative() && magnitude > scale.saturating_mul(3) {
+            return Ok(N::default().rescale(scale));
         }
-        guard += magnitude;
+        // log10(e) < 0.435. Allow for digits of the result or, for
+        // alternating Bessel terms, digits lost through cancellation.
+        guard += magnitude.saturating_mul(435).div_ceil(1000);
     }
     let p = Precision(scale + guard);
     Ok(match name {
         "a" => p.atan(x),
         "e" => p.exp(x),
-        "l" if x <= &N::default() => num(-10).mul(&num(10).pow(scale as i64, 0).unwrap(), 0),
+        "l" if x <= &N::default() => num(1).sub(&num(10).pow(scale as i64, 0).unwrap()),
         "l" => p.log(x),
-        _ => p.series(name, x, order),
+        _ => p.series(name, x, order, cache),
     }
     .rescale(scale))
 }

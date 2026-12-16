@@ -322,6 +322,193 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "byte-operand",
+      "argv": [
+        {
+          "hex": "ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-file",
+      "argv": [
+        "-c",
+        {
+          "hex": "66696c65ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "tag-spaces",
+      "argv": [
+        "-c",
+        "--strict"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "reverse-0",
+      "argv": [
+        "-a",
+        "md5",
+        "-c",
+        "--strict"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "reverse-1",
+      "argv": [
+        "-a",
+        "md5",
+        "-c",
+        "--strict"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "ignore-length",
+      "argv": [
+        "-a",
+        "sha2",
+        "-l256",
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "binary-mode",
+      "argv": [
+        "-a",
+        "md5",
+        "--untagged",
+        "-b",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "text-mode",
+      "argv": [
+        "-a",
+        "md5",
+        "--untagged",
+        "-t",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "warn-tag",
+      "argv": [
+        "-cw"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "warn-family",
+      "argv": [
+        "-a",
+        "sha2",
+        "-cw"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-record",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty-nul",
+      "argv": [
+        "-c",
+        "-a",
+        "md5"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "zero-length",
+      "argv": [
+        "-a",
+        "md5",
+        "-l0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-length",
+      "argv": [
+        "-a",
+        "sha2",
+        "-l08"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "huge-length",
+      "argv": [
+        "-a",
+        "blake2b",
+        "-l9999999999999999999999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "blank-length",
+      "argv": [
+        "-a",
+        "blake2b",
+        "-l",
+        " 8"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-algorithm",
+      "argv": [
+        "-a",
+        {
+          "hex": "ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "-c",
+        "."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tagged-text",
+      "argv": [
+        "-a",
+        "md5",
+        "-t"
+      ],
+      "source": "gnu"
     }
   ]
 }

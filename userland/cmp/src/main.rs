@@ -144,6 +144,9 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
     let mut last_lf = false;
     let mut y = files.pop().unwrap().bytes();
     let mut x = files.pop().unwrap().bytes();
+    // GNU cmp keeps the comparison status when stdout was closed at exec.
+    // Still scan all of -l so later input errors and EOF reach stderr.
+    let stdout_open = bu_sys::stdout_ready().is_ok();
     bu_io::stdout(|out| {
         for i in 0..limit {
             let pair = (x.next().transpose()?, y.next().transpose()?);
@@ -174,11 +177,12 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
             };
             if l != r {
                 status = 1;
-                if quiet {
-                    break;
-                }
                 let n = i + 1;
-                if list {
+                if quiet || !stdout_open {
+                    if !list {
+                        break;
+                    }
+                } else if list {
                     if bytes {
                         writeln!(out, "{n:width$} {l:3o} {:4} {r:3o} {}", show(l), show(r))?
                     } else {

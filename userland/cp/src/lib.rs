@@ -1,6 +1,7 @@
 use bu_copy::{Backup, Engine, Follow, Operation, Options, Overwrite, Preserve, Sparse};
 use bu_diag::{file_error, Diagnostics};
 use bu_opt::{Arg, Spec};
+use std::io::BufRead;
 use std::{
     fs,
     io::{self, Write},
@@ -11,13 +12,13 @@ use std::{
 
 const COMMON: [Spec; 10] = [
     Spec::new("backup", None, Arg::Optional),
-    Spec::new("b", Some('b'), Arg::Flag),
+    Spec::short_only("b", 'b'),
     Spec::new("suffix", Some('S'), Arg::Required),
     Spec::new("target-directory", Some('t'), Arg::Required),
     Spec::new("no-target-directory", Some('T'), Arg::Flag),
     Spec::new("verbose", Some('v'), Arg::Flag),
     Spec::new("context", None, Arg::Optional),
-    Spec::new("Z", Some('Z'), Arg::Flag),
+    Spec::short_only("Z", 'Z'),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
 ];
@@ -26,7 +27,7 @@ const REPLACE: [Spec; 6] = [
     Spec::new("force", Some('f'), Arg::Flag),
     Spec::new("no-clobber", Some('n'), Arg::Flag),
     Spec::new("update", None, Arg::Optional),
-    Spec::new("u", Some('u'), Arg::Flag),
+    Spec::short_only("u", 'u'),
     Spec::new("strip-trailing-slashes", None, Arg::Flag),
 ];
 const COPY: [Spec; 19] = [
@@ -36,43 +37,64 @@ const COPY: [Spec; 19] = [
     Spec::new("symbolic-link", Some('s'), Arg::Flag),
     Spec::new("archive", Some('a'), Arg::Flag),
     Spec::new("recursive", Some('R'), Arg::Flag),
-    Spec::new("r", Some('r'), Arg::Flag),
+    Spec::short_only("r", 'r'),
+    Spec::new("parents", None, Arg::Flag),
     Spec::new("preserve", None, Arg::Optional),
-    Spec::new("p", Some('p'), Arg::Flag),
+    Spec::short_only("p", 'p'),
     Spec::new("no-preserve", None, Arg::Required),
     Spec::new("no-dereference", Some('P'), Arg::Flag),
     Spec::new("dereference", Some('L'), Arg::Flag),
-    Spec::new("H", Some('H'), Arg::Flag),
-    Spec::new("d", Some('d'), Arg::Flag),
-    Spec::new("parents", None, Arg::Flag),
+    Spec::short_only("H", 'H'),
+    Spec::short_only("d", 'd'),
     Spec::new("sparse", None, Arg::Required),
     Spec::new("reflink", None, Arg::Optional),
     Spec::new("remove-destination", None, Arg::Flag),
     Spec::new("one-file-system", Some('x'), Arg::Flag),
 ];
 const INSTALL: [Spec; 9] = [
-    Spec::new("c", Some('c'), Arg::Flag),
+    Spec::short_only("c", 'c'),
     Spec::new("preserve-context", None, Arg::Flag),
     Spec::new("directory", Some('d'), Arg::Flag),
     Spec::new("mode", Some('m'), Arg::Required),
     Spec::new("owner", Some('o'), Arg::Required),
     Spec::new("group", Some('g'), Arg::Required),
-    Spec::new("D", Some('D'), Arg::Flag),
+    Spec::short_only("D", 'D'),
     Spec::new("compare", Some('C'), Arg::Flag),
     Spec::new("preserve-timestamps", Some('p'), Arg::Flag),
 ];
 fn quote(p: &Path) -> String {
     bu_quote::diagnostic(p)
 }
-fn report(src: &Path, dst: &Path, backup: Option<&Path>) {
+thread_local! {
+    static REPORTS:std::cell::RefCell<bu_diag::Reports>=Default::default();
+}
+fn report(src: &Path, dst: &Path, backup: Option<&Path>, action: bu_copy::Action) {
     let suffix = backup
         .map(|p| format!(" (backup: {})", quote(p)))
         .unwrap_or_default();
-    println!("{} -> {}{suffix}", quote(src), quote(dst));
-}
-fn moved(src: &Path, dst: &Path, backup: Option<&Path>) {
-    print!("renamed ");
-    report(src, dst, backup)
+    REPORTS.with_borrow_mut(|reports| {
+        let prefix = match action {
+            bu_copy::Action::Rename => "renamed ",
+            bu_copy::Action::Copy => "",
+            bu_copy::Action::Parent => {
+                return reports.bytes(&[
+                    src.as_os_str().as_encoded_bytes(),
+                    b" -> ",
+                    dst.as_os_str().as_encoded_bytes(),
+                    b"\n",
+                ])
+            }
+            bu_copy::Action::CrossDevice => "copied ",
+        };
+        reports.line(format_args!(
+            "{prefix}{} -> {}{suffix}",
+            quote(src),
+            quote(dst)
+        ));
+        if action == bu_copy::Action::CrossDevice {
+            reports.line(format_args!("removed {}", quote(src)))
+        }
+    })
 }
 fn preserve(p: &mut Preserve, list: &str, enable: bool) -> Result<(), String> {
     for part in list.split(',') {
@@ -121,7 +143,9 @@ impl Install {
         for p in missing.into_iter().rev() {
             fs::DirBuilder::new().mode(0o700).create(p)?;
             if verbose {
-                println!("install: creating directory {}", quote(p))
+                REPORTS.with_borrow_mut(|reports| {
+                    reports.line(format_args!("install: creating directory {}", quote(p)))
+                })
             }
             if p != path || !self.directory {
                 fs::set_permissions(p, fs::Permissions::from_mode(0o755))?
@@ -193,6 +217,10 @@ fn help(name: &str) -> String {
 }
 
 pub fn run(name: &str) -> ExitCode {
+    let status = execute(name);
+    REPORTS.take().finish(&Diagnostics(name), status)
+}
+fn execute(name: &str) -> ExitCode {
     let d = Diagnostics(name);
     if let Err(e) = bu_sys::default_sigpipe() {
         return d.error(e, 1);
@@ -216,16 +244,34 @@ pub fn run(name: &str) -> ExitCode {
         table.extend(COPY)
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let parsed = match bu_opt::getopt_long(&table, &args) {
+    let parsed = match bu_opt::getopt_native(&table, &args) {
         Ok(p) => p,
-        Err(e) => return d.usage(e, 1),
+        Err(e) => return d.usage_os(&e, 1),
     };
     let mut install = Install::default();
     let (mut verbose, mut parents, mut literal, mut backup, mut strip, mut fail_skip) =
         (false, false, false, false, false, false);
     let (mut control, mut suffix, mut target, mut follow) = (None, None, None, None);
     for o in parsed.options {
-        let val = o.value.and_then(|s| s.to_str());
+        let val = match o.name {
+            "owner" | "group" | "backup" | "suffix" | "target-directory" | "context" => None,
+            _ => match o.value {
+                None => None,
+                Some(v) => match v.to_str() {
+                    Some(s) => Some(s),
+                    None => {
+                        return d.error(
+                            format!(
+                                "invalid argument {} for '--{}'",
+                                bu_quote::locale(v),
+                                o.name
+                            ),
+                            1,
+                        )
+                    }
+                },
+            },
+        };
         let s = val.unwrap_or("");
         match o.name {
             "help" => return d.help(&help(name), 0),
@@ -325,20 +371,30 @@ pub fn run(name: &str) -> ExitCode {
                 Some(n) => install.mode = Some(n),
                 None => return d.error(format!("invalid mode '{s}'"), 1),
             },
-            "owner" => match chown::user(s) {
+            "owner" => match chown::user(o.value.unwrap()) {
                 Some((n, _)) => install.owner = Some(n),
-                None => return d.error(format!("invalid user '{s}'"), 1),
+                None => {
+                    return d.error(
+                        format!("invalid user {}", bu_quote::diagnostic(o.value.unwrap())),
+                        1,
+                    )
+                }
             },
-            "group" => match chown::group(s) {
+            "group" => match chown::group(o.value.unwrap()) {
                 Some(n) => install.group = Some(n),
-                None => return d.error(format!("invalid group '{s}'"), 1),
+                None => {
+                    return d.error(
+                        format!("invalid group {}", bu_quote::diagnostic(o.value.unwrap())),
+                        1,
+                    )
+                }
             },
             "directory" => install.directory = true,
             "D" => install.leading = true,
             "compare" => opts.compare = true,
             "preserve-timestamps" => opts.preserve.timestamps = true,
             "Z" | "context" => {
-                if val.is_some() {
+                if o.value.is_some() {
                     d.error(
                         "warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel",
                         0,
@@ -396,11 +452,11 @@ pub fn run(name: &str) -> ExitCode {
         }
         opts.backup = match Backup::from_env(control, suffix) {
             Ok(b) => b,
-            Err(e) => return d.error(e, 1),
+            Err(e) => return d.usage(e, 1),
         };
     }
     if verbose {
-        opts.report = Some(if moving { moved } else { report })
+        opts.report = Some(report)
     }
     opts.follow = follow.unwrap_or(if opts.recursive {
         Follow::Physical
@@ -431,6 +487,7 @@ pub fn run(name: &str) -> ExitCode {
     }
     opts.parents = parents;
     let default_move = moving && opts.overwrite == Overwrite::Replace;
+    let operation = opts.operation;
     let mut engine = Engine::new(opts);
     let mut status = ExitCode::SUCCESS;
     for f in files {
@@ -486,9 +543,9 @@ pub fn run(name: &str) -> ExitCode {
                 eprint!("{name}: overwrite {}? ", quote(path));
             }
             io::stderr().flush()?;
-            let mut answer = String::new();
-            io::stdin().read_line(&mut answer)?;
-            let yes = answer.starts_with(['y', 'Y']);
+            let mut answer = Vec::new();
+            io::stdin().lock().read_until(b'\n', &mut answer)?;
+            let yes = matches!(answer.first(), Some(b'y' | b'Y'));
             declined |= !yes;
             Ok(yes)
         });
@@ -504,8 +561,37 @@ pub fn run(name: &str) -> ExitCode {
                     "source and destination are the same file" | "same directory" => {
                         format!("{} and {} are the same file", quote(src), quote(&dst))
                     }
-                    _ if e.kind() == io::ErrorKind::IsADirectory => {
-                        format!("-r not specified; omitting directory {}", quote(src))
+                    _ if !moving
+                        && dst.as_os_str().as_encoded_bytes().ends_with(b"/")
+                        && src.is_file()
+                        && !dst.exists() =>
+                    {
+                        format!(
+                            "cannot create regular file {}: No such file or directory",
+                            quote(&dst)
+                        )
+                    }
+                    _ if e.kind() == io::ErrorKind::AlreadyExists
+                        && e.get_ref().is_none()
+                        && matches!(operation, Operation::HardLink | Operation::SymbolicLink) =>
+                    {
+                        let kind = if operation == Operation::HardLink {
+                            "hard"
+                        } else {
+                            "symbolic"
+                        };
+                        format!(
+                            "cannot create {kind} link {} to {}: File exists",
+                            quote(&dst),
+                            quote(src)
+                        )
+                    }
+                    _ if e.kind() == io::ErrorKind::IsADirectory
+                        && e.get_ref().is_none()
+                        && src.is_dir() =>
+                    {
+                        let prefix = if installing { "" } else { "-r not specified; " };
+                        format!("{prefix}omitting directory {}", quote(src))
                     }
                     _ if e.kind() == io::ErrorKind::NotFound
                         && fs::symlink_metadata(src).is_err() =>
@@ -520,7 +606,9 @@ pub fn run(name: &str) -> ExitCode {
                     ),
                     _ => reason,
                 };
-                status = d.error(msg, 1)
+                for line in msg.lines() {
+                    status = d.error(line, 1)
+                }
             }
         }
     }

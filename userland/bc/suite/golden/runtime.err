@@ -1,0 +1,6 @@
+Runtime warning (func=(main), adr=4): negative scale, set to 0
+Runtime warning (func=(main), adr=3): obase too small, set to 2
+Runtime warning (func=(main), adr=3): ibase too small, set to 2
+Runtime warning (func=(main), adr=10): non-zero scale in exponent
+Runtime error (func=(main), adr=3): Divide by zero
+Runtime error (func=(main), adr=4): Square root of a negative number

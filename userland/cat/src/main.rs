@@ -18,9 +18,9 @@ const OPTIONS: &[Spec] = &[
     Spec::new("show-ends", Some('E'), Arg::Flag),
     Spec::new("number", Some('n'), Arg::Flag),
     Spec::new("squeeze-blank", Some('s'), Arg::Flag),
-    Spec::short("tabs", 't', Arg::Flag),
+    Spec::short_only("tabs", 't'),
     Spec::new("show-tabs", Some('T'), Arg::Flag),
-    Spec::short("unbuffered", 'u', Arg::Flag),
+    Spec::short_only("unbuffered", 'u'),
     Spec::new("show-nonprinting", Some('v'), Arg::Flag),
     Spec::new("help", None, Arg::Flag),
     Spec::new("version", None, Arg::Flag),
@@ -63,6 +63,13 @@ fn main() -> ExitCode {
     if files.is_empty() {
         files.push(OsStr::new("-"))
     }
+    if let Err(e) = bu_sys::stdout_ready() {
+        return diag.error(
+            format_args!("standard output: {}", bu_diag::file_error(&e)),
+            1,
+        );
+    }
+    let mut closed_input = false;
     // Refuse to feed an append redirection from another name for the same file.
     let output = identity(io::stdout());
     let result = bu_diag::stdout(|out| {
@@ -74,7 +81,14 @@ fn main() -> ExitCode {
                     failed = true;
                     continue;
                 }
-                Box::new(io::stdin().lock())
+                match bu_io::stdin() {
+                    Ok(input) => Box::new(input),
+                    Err(e) => {
+                        diag.error(format_args!("-: {}", bu_diag::file_error(&e)), 1);
+                        closed_input = true;
+                        continue;
+                    }
+                }
             } else {
                 match File::open(path) {
                     Ok(f)
@@ -158,6 +172,10 @@ fn main() -> ExitCode {
         }
         Ok(())
     });
+    if closed_input {
+        diag.error("closing standard input: Bad file descriptor", 1);
+        failed = true;
+    }
     diag.finish(result, failed.into())
 }
 use std::{

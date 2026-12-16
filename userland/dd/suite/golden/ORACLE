@@ -4,3 +4,16 @@ write	Homebrew gdd	dd (coreutils) 9.12
 pad	Homebrew gdd	dd (coreutils) 9.12
 invalid	Homebrew gdd	dd (coreutils) 9.12
 bytes	Homebrew gdd	dd (coreutils) 9.12
+byte-ff	Homebrew gdd	dd (coreutils) 9.12
+byte-latin	Homebrew gdd	dd (coreutils) 9.12
+binary	Homebrew gdd	dd (coreutils) 9.12
+separator	Homebrew gdd	dd (coreutils) 9.12
+read-directory	Homebrew gdd	dd (coreutils) 9.12
+conversion-size	Homebrew gdd	dd (coreutils) 9.12
+past-end	Homebrew gdd	dd (coreutils) 9.12
+noerror	Homebrew gdd	dd (coreutils) 9.12
+append	Homebrew gdd	dd (coreutils) 9.12
+argument-ff	Homebrew gdd	dd (coreutils) 9.12
+input-ff	Homebrew gdd	dd (coreutils) 9.12
+argument-latin	Homebrew gdd	dd (coreutils) 9.12
+input-latin	Homebrew gdd	dd (coreutils) 9.12
