@@ -78,13 +78,13 @@ impl Set {
     }
 }
 pub fn posix(name: &str, c: char, fold: bool) -> Option<bool> {
+    let alpha = matches!(category(c), Some(Category::L));
     let alnum = matches!(
         category(c),
         Some(Category::L | Category::N | Category::Digit)
     );
     Some(match name {
-        // The grep -P alpha capture excludes non-ASCII letters.
-        "alpha" => c.is_ascii_alphabetic(),
+        "alpha" => alpha,
         "alnum" => alnum,
         "ascii" => c.is_ascii(),
         "blank" => horizontal(c),
