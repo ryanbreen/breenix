@@ -199,9 +199,20 @@ impl Proc {
         Ok(list)
     }
     pub fn status(&self, pid: u32) -> Result<Fields> {
-        lines(&fs::read(self.process(pid).join("status"))?)
-            .map(property)
-            .collect()
+        let data = fs::read(self.process(pid).join("status"))?;
+        // Breenix writes Name verbatim, including newlines. Only the last
+        // Pid marker can end it, even if the name itself contains one.
+        let marker = b"\nPid:\t";
+        if let Some(rest) = data.strip_prefix(b"Name:\t") {
+            if let Some(end) = rest.windows(marker.len()).rposition(|w| w == marker) {
+                let mut fields = lines(&rest[end + 1..])
+                    .map(property)
+                    .collect::<Result<Fields>>()?;
+                fields.insert(b"Name".to_vec(), rest[..end].to_vec());
+                return Ok(fields);
+            }
+        }
+        lines(&data).map(property).collect()
     }
     pub fn cmdline(&self, pid: u32) -> Result<Vec<Vec<u8>>> {
         let data = fs::read(self.process(pid).join("cmdline"))?;

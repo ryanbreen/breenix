@@ -64,5 +64,12 @@ fn snapshot() {
         run(&["-p2", "-o", "comm=", "--width=3", "-ww"]),
         b"parent\n"
     );
+    fs::write(
+        proc.process(2).join("status"),
+        b"Name:\tevil\nx\nPid:\t2\nUid:\t2 2\nGid:\t1 1\n",
+    )
+    .unwrap();
+    fs::write(proc.process(4).join("status"), "Process 4 not found\n").unwrap();
+    assert_eq!(run(&["-eo", "comm="]), b"init\nparent\nleaf\n");
     fs::remove_dir_all(root).unwrap();
 }
