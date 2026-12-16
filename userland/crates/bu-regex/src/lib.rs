@@ -80,6 +80,20 @@ pub type Captures = Vec<Option<Range<usize>>>;
 
 pub struct Regex(Prog);
 
+#[test]
+fn separator_retains_only_live_prefixes() {
+    for (pattern, text, live) in [
+        ("^$", "abc", 3),
+        ("Z+", "éé", 4),
+        ("abcde|b", "éabc", 2),
+        (r"(ab)\1", "éaba", 2),
+        ("a*", "xyzaa", 3),
+    ] {
+        let re = Regex::new(pattern, Options::default()).unwrap();
+        assert_eq!(re.separator_at(text, 0).unwrap().1, live, "{pattern}");
+    }
+}
+
 impl Regex {
     pub fn new(pattern: &str, options: Options) -> Result<Self, Error> {
         compile::compile(pattern, options).map(Self)
@@ -95,6 +109,23 @@ impl Regex {
 
     pub fn find(&self, text: &str) -> Result<Option<Range<usize>>, Error> {
         self.find_at(text, 0)
+    }
+
+    /// Leftmost nonempty separator and earliest start still live at the
+    /// buffer boundary (text.len() if none). A match starting at or after
+    /// that offset is provisional until more input arrives or EOF is known.
+    pub fn separator_at(
+        &self,
+        text: &str,
+        from: usize,
+    ) -> Result<(Option<Range<usize>>, usize), Error> {
+        if !text.is_char_boundary(from) {
+            return Err(Error::Offset);
+        }
+        if self.0.backrefs || self.0.minimal != 0 {
+            return capture::separator(&self.0, text, from);
+        }
+        Ok(dfa::scan(&self.0, text, from, true, (true, true)))
     }
 
     /// Skip earlier starts without creating a new anchor or word boundary.

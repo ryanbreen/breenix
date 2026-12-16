@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "path": "main.awk",
+      "kind": "file",
+      "text": "@include \"lib.awk\"\n{print inc($1)}\n"
+    },
+    {
+      "path": "lib.awk",
+      "kind": "file",
+      "text": "function inc(n){return n+1}\n"
+    },
+    {
+      "path": "data",
+      "kind": "file",
+      "text": "7\n"
+    }
+  ]
+}

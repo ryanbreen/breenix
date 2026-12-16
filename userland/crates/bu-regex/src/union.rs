@@ -21,13 +21,7 @@ impl Union {
         if !text.is_char_boundary(from) {
             return Err(Error::Offset);
         }
-        Ok(dfa::cached(
-            p,
-            text,
-            from,
-            edges,
-            &mut self.cache.borrow_mut(),
-        ))
+        Ok(dfa::cached(p, text, from, false, edges, &mut self.cache.borrow_mut()).0)
     }
 }
 
