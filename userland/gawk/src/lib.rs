@@ -65,6 +65,8 @@ impl Value {
     }
     fn text(&self) -> String {
         match self {
+            // Shortest round-trip decimal can change the low integer digits.
+            Num(n) if n.abs() >= (1u64 << 53) as f64 => format!("{n:.0}"),
             Num(n) => n.to_string(),
             Str(s) | Input(s) | Big(s) => s.clone(),
             _ => String::new(),
