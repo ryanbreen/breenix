@@ -280,9 +280,11 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
                 }
             }
             if !attrs.is_empty() {
-                label.push(b'(');
+                label.push(if opt.args { b',' } else { b'(' });
                 label.extend(attrs.join(&b','));
-                label.push(b')')
+                if !opt.args {
+                    label.push(b')')
+                }
             }
             let width = label.len();
             if highlight.contains(&pid) {
