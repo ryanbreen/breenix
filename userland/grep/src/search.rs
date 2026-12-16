@@ -216,8 +216,8 @@ impl Search {
         }
     }
 
-    // None means no selection candidate. An empty vector can still mean a
-    // successful zero-width match, which counts but never emits an -o row.
+    // An empty vector inside Some can represent a
+    // zero-width match. It counts but emits no -o row.
     pub fn spans(&self, bytes: &[u8], all: bool) -> Result<Option<Vec<Range<usize>>>, String> {
         let mut spans = None;
         let mut pos = 0;
