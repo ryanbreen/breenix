@@ -232,7 +232,10 @@ pub fn run(
                     if *kind == 'n' && print {
                         out.print(&space, false)?
                     }
-                    queue.flush(out)?;
+                    // At EOF, N ends this cycle. Its auto-print precedes queued text.
+                    if *kind == 'n' || !input.last()? {
+                        queue.flush(out)?;
+                    }
                     let Some(next) = input.read()? else {
                         if *kind == 'n'
                             || config.posix

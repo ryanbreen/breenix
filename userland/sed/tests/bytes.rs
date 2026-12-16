@@ -41,3 +41,15 @@ fn byte_delimiters() {
         assert_eq!(child.wait_with_output().unwrap().stdout, b"b\n");
     }
 }
+
+#[test]
+fn append_at_eof() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sed"))
+        .args(["-e", "N;a foo", "-e", "P;D"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"a\nb\n").unwrap();
+    assert_eq!(child.wait_with_output().unwrap().stdout, b"a\nb\nfoo\n");
+}
