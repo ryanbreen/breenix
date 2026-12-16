@@ -176,6 +176,37 @@
       "source": "gnu"
     },
     {
+      "id": "nlwp",
+      "argv": [
+        "-bn1",
+        "-o",
+        "NLWP"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "no-tty",
+      "argv": [
+        "-n1"
+      ],
+      "env": {
+        "TERM": "xterm"
+      },
+      "source": "gnu"
+    },
+    {
+      "id": "broken-pipe",
+      "argv": [
+        "-b",
+        "-d0",
+        "-p0",
+        "-o",
+        "nMin"
+      ],
+      "source": "manual",
+      "stdout_prefix_bytes": 5
+    },
+    {
       "id": "help",
       "argv": [
         "-h"

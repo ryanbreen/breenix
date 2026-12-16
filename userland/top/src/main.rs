@@ -61,11 +61,12 @@ fn batch(p: &Proc, o: &Options) -> io::Result<()> {
 }
 
 fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !io::stdin().is_terminal() {
         return Err(io::Error::other("failed tty get"));
     }
     let mut tty = Terminal::open()?;
     o.monitor_pid = std::process::id().try_into().ok();
+    let redirected = !io::stdout().is_terminal();
     let mut screen = Screen::primary(io::stdout().lock(), false);
     let mut history = History::start(p, &o, bu_sys::wait_interval)?;
     let mut count = 0u64;
@@ -98,6 +99,12 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
                     .unwrap_or(lines.len() - 1)
                     .min(height - 1);
                 lines[index] = top::clip(text, width);
+            }
+            // Cursor moves alone don't separate rows for a pipe or file.
+            if redirected {
+                for line in &mut lines {
+                    line.push(b'\n');
+                }
             }
             screen.draw(height, width, &lines, prompt.is_some())?;
             if o.frames.map(u64::from) == Some(count) {
@@ -164,7 +171,8 @@ Keys: P CPU, M memory, N PID, T time, R reverse, < > change sort, q quit
 Nice values are recorded without changing scheduling weights.";
 
 fn main() -> ExitCode {
-    if let Err(e) = bu_sys::default_sigpipe() {
+    // A reader such as head closing the pipe ends top successfully.
+    if let Err(e) = bu_sys::ignore_sigpipe() {
         eprintln!("top: {e}");
         return ExitCode::FAILURE;
     }
@@ -176,7 +184,7 @@ fn main() -> ExitCode {
     let result = top::parse(&words).and_then(|mut o| {
         let snapshots = std::env::var_os("BREENIX_TOP_SNAPSHOTS").map(std::path::PathBuf::from);
         let p = Proc::new(snapshots.as_deref().unwrap_or(std::path::Path::new("/")));
-        if o.help {
+        let output = if o.help {
             writeln!(io::stdout(), "{HELP}")
         } else if o.list {
             writeln!(io::stdout(), "{}", top::FIELDS.replace(' ', "\n"))
@@ -191,8 +199,11 @@ fn main() -> ExitCode {
             } else {
                 interactive(&p, o)
             }
+        };
+        match output {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result.map_err(|e| e.to_string().into_bytes()),
         }
-        .map_err(|e| e.to_string().into_bytes())
     });
     if let Err(e) = result {
         let _ = io::stderr().write_all(&[b"top: ".as_slice(), &e, b"\n"].concat());

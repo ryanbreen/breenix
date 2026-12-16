@@ -24,9 +24,11 @@ def callback(name):
 
 class AttachProbe(unittest.TestCase):
     def test_motion_publishes_a_tree_without_advancing_simulation(self):
-        dependencies = rustc_dependencies('breengel')
+        dependencies = rustc_dependencies('breengel', 'libbreenix')
         setups = {
-            'bounce': '''let mut simulation=bounce_sim::Simulation::new(400,300);
+            'bounce': '''use bounce_sim as sim;
+let stepped=false; let mut focus_source=None;
+let mut simulation=bounce_sim::Simulation::new(400,300);
 let before=simulation.spheres.clone(); let mut last_tick=None; let mut handled_input=false;''',
             'particles': '''let mut sim=particle_sim::Simulation::new(400,300);
 let before=sim.particles.clone(); let mut last=None; let mut input=false;''',

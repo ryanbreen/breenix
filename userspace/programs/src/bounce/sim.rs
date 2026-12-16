@@ -13,12 +13,14 @@ fn isqrt_i64(n: i64) -> i64 {
 }
 
 pub const NUM_SPHERES: usize = 6;
+const FRAME_MS: u64 = 16;
+pub const MAX_CATCH_UP_MS: u64 = 4 * FRAME_MS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sphere {
     pub x: i64,   // fixed-point ×1024
     pub y: i64,
-    pub vx: i64,  // velocity ×1024
+    pub vx: i64,  // pixels per second ×1024
     pub vy: i64,
     pub radius: i32,
     pub mass: i64, // proportional to radius² for 2D collision
@@ -41,9 +43,9 @@ impl Sphere {
     pub fn px(&self) -> i32 { (self.x >> 10) as i32 }
     pub fn py(&self) -> i32 { (self.y >> 10) as i32 }
 
-    fn step_scaled(&mut self, substeps: i32, dt_scale: i64) {
-        self.x += self.vx * dt_scale / (substeps as i64 * 1024);
-        self.y += self.vy * dt_scale / (substeps as i64 * 1024);
+    fn step(&mut self, substeps: i64) {
+        self.x += self.vx * FRAME_MS as i64 / (substeps * 1000);
+        self.y += self.vy * FRAME_MS as i64 / (substeps * 1000);
     }
 
     fn bounce_walls(&mut self, w: i32, h: i32) {
@@ -118,21 +120,17 @@ fn collide_spheres(a: &mut Sphere, b: &mut Sphere) {
         return;
     }
 
-    // Mass factor: 2 * m_other / (m_a + m_b), in ×1024 fixed point
-    let total_mass = a.mass + b.mass;
-    let factor_a = 2 * b.mass * 1024 / total_mass;
-    let factor_b = 2 * a.mass * 1024 / total_mass;
-
-    // Velocity change = factor * dot(dv, dx) / |dx|² * dx
-    let impulse_a_x = factor_a * dot / dist_sq * dx / 1024;
-    let impulse_a_y = factor_a * dot / dist_sq * dy / 1024;
-    let impulse_b_x = factor_b * dot / dist_sq * dx / 1024;
-    let impulse_b_y = factor_b * dot / dist_sq * dy / 1024;
-
-    a.vx -= impulse_a_x;
-    a.vy -= impulse_a_y;
-    b.vx += impulse_b_x;
-    b.vy += impulse_b_y;
+    // Dividing before projecting onto each axis systematically dissipates
+    // energy. Keep the full product and round the signed component once.
+    let denominator = i128::from(a.mass + b.mass) * i128::from(dist_sq);
+    let impulse = |mass: i64, axis: i64| {
+        let n = 2 * i128::from(mass) * i128::from(dot) * i128::from(axis);
+        ((n + n.signum() * (denominator / 2)) / denominator) as i64
+    };
+    a.vx -= impulse(b.mass, dx);
+    a.vy -= impulse(b.mass, dy);
+    b.vx += impulse(a.mass, dx);
+    b.vy += impulse(a.mass, dy);
 
     // Separate overlapping spheres
     let dist = isqrt_i64(dist_sq);
@@ -167,11 +165,11 @@ fn make_spheres(w: i32, h: i32) -> [Sphere; NUM_SPHERES] {
 }
 
 /// Run one physics frame: substep movement, wall bounce, sphere-sphere collision.
-pub fn physics_step(spheres: &mut [Sphere; NUM_SPHERES], w: i32, h: i32, dt_scale: i64) {
-    const SUBSTEPS: i32 = 8;
+fn physics_step(spheres: &mut [Sphere; NUM_SPHERES], w: i32, h: i32) {
+    const SUBSTEPS: i64 = 8;
     for _ in 0..SUBSTEPS {
         for s in spheres.iter_mut() {
-            s.step_scaled(SUBSTEPS, dt_scale);
+            s.step(SUBSTEPS);
         }
         for s in spheres.iter_mut() {
             s.bounce_walls(w, h);
@@ -227,12 +225,12 @@ impl Simulation {
         for s in &mut self.spheres { s.bounce_walls(width, height); }
     }
     pub fn advance(&mut self, elapsed_ms: u64) {
-        let elapsed = self.remainder_ms.saturating_add(elapsed_ms);
-        let epochs = (elapsed / 16).min(1000);
-        self.remainder_ms = elapsed % 16;
+        let elapsed = self.remainder_ms + elapsed_ms.min(MAX_CATCH_UP_MS);
+        let epochs = elapsed / FRAME_MS;
+        self.remainder_ms = elapsed % FRAME_MS;
         self.epochs = self.epochs.saturating_add(epochs);
         for _ in 0..epochs {
-            physics_step(&mut self.spheres, self.width, self.height, 1024);
+            physics_step(&mut self.spheres, self.width, self.height);
             self.bounded &= self.spheres.iter().all(|s| s.px() - s.radius >= 0 && s.py() - s.radius >= 0 && s.px() + s.radius < self.width && s.py() + s.radius < self.height);
         }
     }
