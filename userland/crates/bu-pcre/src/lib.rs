@@ -49,6 +49,7 @@ struct Piece {
     min: usize,
     max: usize,
     lazy: bool,
+    memo: Option<usize>,
 }
 enum Atom {
     Char(class::Set),
@@ -69,6 +70,7 @@ enum Atom {
 pub struct Regex {
     branches: Branches,
     groups: usize,
+    required: Option<(char, bool)>,
 }
 pub const DEFAULT_LIMIT: usize = 10_000_000;
 impl Regex {

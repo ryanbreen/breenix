@@ -20,6 +20,14 @@ step limit. There is also a ceiling on saved frames, choices and capture
 history. Both limits return the same error. Only atomic groups (including
 possessive repeats) and lookaround need nested matcher calls.
 
+For a single alternative the search can reject a record missing a
+mandatory literal and skip starts outside the leading character set.
+A leading `.*` needs one attempt per line, or one per search in dotall
+mode. Without backreferences, the matcher remembers up to 500,000
+outer unbounded repeat states by loop and byte offset once the minimum
+is met. Nested loops can have different continuations at the same
+offset. They still use ordinary backtracking and the shared step limit.
+
 The binary adapts suite input to this API. To refresh the GNU fixtures,
 use bcapture on a suite copy with the manifest binary set to `grep`,
 then copy back the golden directory including ORACLE.

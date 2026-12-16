@@ -28,7 +28,7 @@ pub fn compile(pattern: &str) -> Result<Regex> {
         widths: vec![None],
         highest_ref: 0,
     };
-    let branches = p.branches()?;
+    let mut branches = p.branches()?;
     if !p.rest.is_empty() {
         return Err(Syntax("unmatched closing parenthesis"));
     }
@@ -36,7 +36,34 @@ pub fn compile(pattern: &str) -> Result<Regex> {
     if p.highest_ref > groups {
         return Err(Syntax("unknown capture"));
     }
-    Ok(Regex { branches, groups })
+    // Only outer loops have a fixed continuation. A nested loop may
+    // return to different counts of its enclosing repetition.
+    if p.highest_ref == 0 {
+        for (id, piece) in branches.iter_mut().flatten().enumerate() {
+            if piece.max == usize::MAX {
+                piece.memo = Some(id);
+            }
+        }
+    }
+    // A mandatory literal from one alternative need not occur in
+    // another. Leave the leading character to the start filter.
+    let required = match branches.as_slice() {
+        [seq] => seq.iter().skip(1).rev().find_map(|piece| {
+            let Atom::Char(set) = &piece.atom else {
+                return None;
+            };
+            match set.parts.as_slice() {
+                [Part::Literal(c)] if piece.min > 0 && !set.inverted => Some((*c, set.fold)),
+                _ => None,
+            }
+        }),
+        _ => None,
+    };
+    Ok(Regex {
+        branches,
+        groups,
+        required,
+    })
 }
 impl Piece {
     fn once(atom: Atom) -> Self {
@@ -45,6 +72,7 @@ impl Piece {
             min: 1,
             max: 1,
             lazy: false,
+            memo: None,
         }
     }
 }

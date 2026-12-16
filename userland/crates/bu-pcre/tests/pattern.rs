@@ -1,6 +1,25 @@
 use bu_pcre::{Error, Regex};
 
 #[test]
+fn search_skips_preserve_later_matches() {
+    for (pattern, text, offset, want) in [
+        (".*foo", "π\nxfoo", 0, 3..7),
+        ("(?s).*foo", "π\nxfoo", 2, 2..7),
+        ("(?i)a+k", "!AAK", 0, 1..6),
+        ("a*foo|b", "bfoo", 0, 0..1),
+        // Both starts reach b* at the same position with different captures.
+        (r"(a+)b*\1$", "aaabaa", 0, 1..6),
+        (r"\w+:", "abc : def:", 0, 6..10),
+    ] {
+        assert_eq!(
+            Regex::new(pattern).unwrap().find_at(text, offset),
+            Ok(Some(want)),
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
 fn budget_covers_search_assertions_and_empty_repeats() {
     for (pattern, subject) in [
         ("(a+)+$", "aaaaaaaaaaaaaaaaaaaa!"),
