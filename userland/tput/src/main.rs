@@ -117,6 +117,24 @@ impl Terminal {
                 _ => {
                     let (index, count, default): (_, usize, &[u8]) = match code {
                         "clear" => (5, 0, clear::sequence(self.keep)),
+                        "bel" => (1, 0, b"\x07"),
+                        "cuu1" => (19, 0, b"\x1b[A"),
+                        "dl1" => (22, 0, b"\x1b[M"),
+                        "smcup" => (28, 0, b"\x1b[?1049h\x1b[22;0;0t"),
+                        "dim" => (30, 0, b"\x1b[2m"),
+                        "smso" => (35, 0, b"\x1b[7m"),
+                        "rmcup" => (40, 0, b"\x1b[?1049l\x1b[23;0;0t"),
+                        "rmso" => (43, 0, b"\x1b[27m"),
+                        "il1" => (53, 0, b"\x1b[L"),
+                        "cud" => (107, 1, b"\x1b[%p1%dB"),
+                        "cub" => (111, 1, b"\x1b[%p1%dD"),
+                        "cuf" => (112, 1, b"\x1b[%p1%dC"),
+                        "cuu" => (114, 1, b"\x1b[%p1%dA"),
+                        "rc" => (126, 0, b"\x1b8"),
+                        "sc" => (128, 0, b"\x1b7"),
+                        "el1" => (269, 0, b"\x1b[1K"),
+                        "op" => (297, 0, b"\x1b[39;49m"),
+                        "sitm" => (311, 0, b"\x1b[3m"),
                         "bold" => (27, 0, b"\x1b[1m"),
                         "sgr0" => (39, 0, b"\x1b(B\x1b[m"),
                         "smul" => (36, 0, b"\x1b[4m"),
@@ -157,7 +175,10 @@ impl Terminal {
                         };
                         bytes
                     } else {
-                        if self.dumb || (count == 1 && self.number(13).is_none()) {
+                        if self.dumb
+                            || (matches!(code, "setaf" | "setab" | "op")
+                                && self.number(13).is_none())
+                        {
                             return Ok(1);
                         }
                         default

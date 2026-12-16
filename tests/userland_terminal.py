@@ -5,6 +5,7 @@ from pathlib import Path
 import pty
 import subprocess
 import sys
+import tempfile
 import termios
 
 BIN = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
@@ -41,6 +42,27 @@ def streams():
         assert (result.returncode, result.stdout) == (0, expected), result
     os.close(slave)
     os.close(master)
+
+
+def compiled(source, *args):
+    with tempfile.TemporaryDirectory() as root:
+        subprocess.run(["tic", "-x", "-o", root, "-"], input="sample|Test terminal, " + source + ",\n",
+                       text=True, check=True)
+        return subprocess.check_output([BIN / "tput", "-T", "sample", *args],
+                                       env={"TERMINFO": root})
+
+
+def capabilities():
+    codes = "smcup rmcup sc rc cuu1 cuu 3 cud 3 cuf 3 cub 3 el1 dim smso rmso sitm op bel il1 dl1"
+    args = codes.split()
+    # ncurses 6.5.20250216, xterm-256color
+    expected = (b"\x1b[?1049h\x1b[22;0;0t\x1b[?1049l\x1b[23;0;0t\x1b7\x1b8\x1b[A"
+                b"\x1b[3A\x1b[3B\x1b[3C\x1b[3D\x1b[1K\x1b[2m\x1b[7m\x1b[27m"
+                b"\x1b[3m\x1b[39;49m\a\x1b[L\x1b[M")
+    assert subprocess.check_output([BIN / "tput", "-T", "breenix", *args]) == expected
+    names = [s for s in args if s != "3"]
+    source = ", ".join(f"{name}={name}" for name in names)
+    assert compiled(source, *args) == "".join(names).encode()
 
 
 if __name__ == "__main__":
