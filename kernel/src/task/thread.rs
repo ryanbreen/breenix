@@ -516,6 +516,8 @@ pub enum TimerPop {
 /// the CPU-time clocks and timers, and ITIMER_VIRTUAL and ITIMER_PROF.
 #[derive(Default)]
 pub struct CpuAccount {
+    pub finished: super::usage::Totals,
+    pub waited: super::usage::Totals,
     /// Immutable thread-group identity, shared by every CLONE_THREAD member.
     pub process_id: u64,
     own: AtomicU64,
@@ -1178,6 +1180,20 @@ impl Thread {
         let Some((user, system)) = crate::arch_without_interrupts(|| self.signals.charge_run(stop)) else {
             return;
         };
+        let cpu = self.signals.usage.processor.load(Ordering::Relaxed) as usize;
+        if !self.signals.usage.idle.load(Ordering::Relaxed) {
+            if self.cpu_account.is_some() {
+                let counter = if self.signals.usage.niced.load(Ordering::Relaxed) {
+                    &super::usage::NICE
+                } else {
+                    &super::usage::USER
+                };
+                counter.add_cpu(cpu, user);
+                super::usage::SYSTEM.add_cpu(cpu, system);
+            } else {
+                super::usage::SYSTEM.add_cpu(cpu, user + system);
+            }
+        }
         self.signals.user_ns.fetch_add(user, Ordering::Relaxed);
         self.signals.system_ns.fetch_add(system, Ordering::Relaxed);
         if let Some(account) = &self.cpu_account {
@@ -1196,6 +1212,11 @@ impl Thread {
     pub fn charge_timer_cpu(&self) { self.update_timer_cpu(false); }
 
     pub fn stop_timer_cpu(&self) { self.update_timer_cpu(true); }
+
+    pub fn block_timer_cpu(&self) {
+        self.signals.usage.blocked_out.store(true, Ordering::Relaxed);
+        self.stop_timer_cpu();
+    }
 
     /// The running thread's own transition between user and system mode: a
     /// counter read and plain stores to this thread's words, no read-modify-
@@ -2166,6 +2187,11 @@ impl Thread {
     pub fn set_running(&mut self) {
         #[cfg(target_arch = "aarch64")]
         self.wait_site.clear();
+        self.signals.usage.blocked_out.store(false, Ordering::Relaxed);
+        self.signals
+            .usage
+            .processor
+            .store(super::scheduler::current_cpu() as u64, Ordering::Relaxed);
         self.state = ThreadState::Running;
         // The run interval opens; its split between user and system mode
         // comes from the kernel-mode ticks counted from here on

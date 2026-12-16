@@ -301,13 +301,13 @@ fn wait_status(event: Event) -> i32 {
     }
 }
 
-/// sys_waitpid - wait4(pid, status, options): wait for a child to change state
+/// sys_waitpid - wait4(pid, status, options, rusage): wait for a child to change state
 ///
 /// pid > 0 waits for that child, pid == -1 for any child, pid == 0 for any
 /// child in the caller's process group, and pid < -1 for any child in process
 /// group -pid. Returns the child's PID, or 0 under WNOHANG when no child has a
 /// state change to report.
-pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32) -> SyscallResult {
+pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32, usage_ptr: u64) -> SyscallResult {
     if options & !WAIT4_OPTIONS != 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
@@ -324,7 +324,24 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32) -> SyscallResult {
         Ok(None) => return SyscallResult::Ok(0),
         Err(e) => return SyscallResult::Err(e),
     };
-    match found.event {
+    // Snapshot before removal, copy only after the winning reap claim.
+    let usage = if usage_ptr != 0 {
+        let guard = crate::process::manager();
+        let Some(m) = guard.as_ref() else {
+            return SyscallResult::Err(ECHILD as u64);
+        };
+        let Some(p) = m.get_process(found.pid) else {
+            return SyscallResult::Err(ECHILD as u64);
+        };
+        let mut u = crate::task::usage::group(m, &p.cpu);
+        u.merge(p.cpu.waited.read());
+        let (user, sys) = p.cpu.split_ns();
+        let (cu, cs) = p.cpu.children_split_ns();
+        Some(u.abi((user + cu, sys + cs)))
+    } else {
+        None
+    };
+    let result = match found.event {
         Event::Exited(code) => complete_wait(found.pid, code, status_ptr, found.reaper),
         event => {
             if status_ptr != 0 {
@@ -335,7 +352,14 @@ pub fn sys_waitpid(pid: i64, status_ptr: u64, options: u32) -> SyscallResult {
             }
             SyscallResult::Ok(found.pid.as_u64())
         }
+    };
+    if let (SyscallResult::Ok(_), Some(data)) = (&result, usage) {
+        ensure_current_address_space();
+        if userptr::copy_to_user(usage_ptr as *mut [i64; 18], &data).is_err() {
+            return SyscallResult::Err(EFAULT as u64);
+        }
     }
+    result
 }
 
 /// waitid(idtype, id, infop, options, rusage): wait for a child to change

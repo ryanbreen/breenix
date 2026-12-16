@@ -206,6 +206,13 @@ static NEXT_BINDING: AtomicU64 = AtomicU64::new(1);
 /// (`absent_bound` in `/proc/breenix/pagecache`). Any count is a bug report.
 static ABSENT_BOUND: AtomicU64 = AtomicU64::new(0);
 
+static WRITING: AtomicU64 = AtomicU64::new(0);
+
+/// Pages currently being staged, proc_vmstat(5) nr_writeback.
+pub(crate) fn writeback_pages() -> u64 {
+    WRITING.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The `absent_bound` count of `/proc/breenix/pagecache`.
 pub(crate) fn absent_bound() -> u64 {
     ABSENT_BOUND.load(Ordering::Relaxed)
@@ -2798,6 +2805,15 @@ impl MapState {
             }
             (snapshot, writable)
         };
+        // proc_vmstat(5) nr_writeback. Drop balances the charge on early returns.
+        struct InFlight(u64);
+        impl Drop for InFlight {
+            fn drop(&mut self) {
+                WRITING.fetch_sub(self.0, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let inflight = InFlight(snapshot.iter().filter(|p| p.staged.is_none()).count() as u64);
+        WRITING.fetch_add(inflight.0, core::sync::atomic::Ordering::Relaxed);
         let size = file.size();
         let mut latest = None;
         let mut cursor = 0;

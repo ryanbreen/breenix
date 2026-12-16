@@ -140,6 +140,7 @@ pub struct ProcessPageTable {
     space: u64,
     /// Pages copy-on-write faults copied into this space (`cow_copies`).
     cow_copies: u64,
+    pub(crate) resident: crate::task::accounting::Resident,
     /// Superseded VMAs keep shared writer custody until this root retires.
     retired_vmas: super::vma_index::VmaIndex,
     /// x86_64: another row ran on the space this table served
@@ -1006,6 +1007,7 @@ impl ProcessPageTable {
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
             cow_copies: 0,
+            resident: Default::default(),
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
@@ -1156,6 +1158,7 @@ impl ProcessPageTable {
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
             cow_copies: 0,
+            resident: Default::default(),
             retired_vmas: super::vma_index::VmaIndex::new(),
             #[cfg(target_arch = "x86_64")]
             space_shared: true,
@@ -1797,6 +1800,7 @@ impl ProcessPageTable {
                     let _ = flush; // Explicitly ignore the flush
 
                     if leaf_insert.is_some() {
+                        self.resident.add();
                         self.leaves.released = false;
                         crate::trace_count!(
                             crate::tracing::providers::teardown::LEAF_MAPPINGS_RECORDED
@@ -1874,6 +1878,7 @@ impl ProcessPageTable {
         // The caller flushes, before releasing the leaf.
         let _ = flush;
         self.leaves.remove(page_addr);
+        self.resident.remove();
         Ok(ReleasedLeaf {
             record,
             frame,

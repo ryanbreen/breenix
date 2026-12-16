@@ -43,6 +43,7 @@ pub struct Mapping {
     /// Free space in the mmap window derived from `vmas` and `mmap_pending`.
     pub(crate) mmap_gaps: Option<crate::syscall::memory_common::MmapGaps>,
     pub image_size: u64,
+    peak_bytes: u64,
     pub image_data_size: u64,
     pub memory_usage: crate::process::process::MemoryUsage,
     /// Framebuffer mmap info, if the space has an mmap'd framebuffer.
@@ -63,6 +64,7 @@ impl Mapping {
             mmap_pending: Vec::new(),
             mmap_gaps: None,
             image_size: 0,
+            peak_bytes: 0,
             image_data_size: 0,
             memory_usage: Default::default(),
             fb_mmap: None,
@@ -87,6 +89,16 @@ impl Mapping {
             vma.end.as_u64(),
         );
         self.vmas.insert(vma);
+        self.note_size();
+    }
+
+    pub(crate) fn note_size(&mut self) {
+        let size = self
+            .image_size
+            .saturating_add(self.heap_end.saturating_sub(self.heap_start))
+            .saturating_add(self.memory_usage.stack_size as u64)
+            .saturating_add(self.vmas.bytes());
+        self.peak_bytes = self.peak_bytes.max(size);
     }
 }
 
@@ -115,7 +127,8 @@ pub type TablesGuard<'a> = crate::sync::SpinLockGuard<'a, Tables>;
 /// A new address space for `tables`, identified by its table's
 /// `address_space` (not reused), or a fresh identity when it has no table,
 /// with its root recorded.
-fn new_space(mapping: Mapping, tables: Tables) -> AddressSpace {
+fn new_space(mut mapping: Mapping, tables: Tables) -> AddressSpace {
+    mapping.note_size();
     static NEXT_EMPTY_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1 << 63);
     let id = tables.table.as_ref().map(|t| t.address_space()).unwrap_or_else(|| {
         NEXT_EMPTY_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
@@ -281,6 +294,8 @@ pub struct MemorySnapshot {
     pub virtual_size: u64,
     /// User pages present in the table.
     pub resident_pages: u64,
+    pub peak_pages: u64,
+    pub peak_bytes: u64,
     pub table_frames: usize,
     pub locked: u64,
     /// Pages copy-on-write faults copied into the space (`ProcessPageTable::cow_copies`).
@@ -289,31 +304,26 @@ pub struct MemorySnapshot {
 
 impl MemorySnapshot {
     pub fn of(space: &AddressSpace) -> Self {
-        #[cfg(not(target_arch = "x86_64"))]
-        use super::arch_stub::PageTableFlags;
-        #[cfg(target_arch = "x86_64")]
-        use x86_64::structures::paging::PageTableFlags;
         let mapping = space.read();
         let tables = space.tables();
         let usage = &mapping.memory_usage;
         let virtual_size = mapping.image_size
             .saturating_add((usage.heap_size + usage.stack_size) as u64)
             .saturating_add(mapping.vmas.bytes());
-        let mut resident_pages = 0u64;
-        if let Some(table) = tables.table.as_ref() {
-            let _ = table.walk_mapped_pages(|_, _, flags| {
-                if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
-                    resident_pages += 1;
-                }
-            });
-        }
+        let resident = tables
+            .table
+            .as_ref()
+            .map(|table| table.resident)
+            .unwrap_or_default();
         Self {
             mapped: crate::process::limits::mapped_bytes(&mapping, &tables),
             code: usage.code_size,
             heap: usage.heap_size,
             stack: usage.stack_size,
             virtual_size,
-            resident_pages,
+            resident_pages: resident.pages,
+            peak_pages: resident.peak,
+            peak_bytes: mapping.peak_bytes.max(virtual_size),
             table_frames: tables.table.as_ref().map_or(0, |table| table.table_frames()),
             locked: tables.memory_locks.bytes(),
             cow_copies: tables.table.as_ref().map_or(0, |table| table.cow_copies()),

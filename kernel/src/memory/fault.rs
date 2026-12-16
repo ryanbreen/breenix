@@ -149,7 +149,8 @@ pub(crate) fn mapping_fault(
             }
         })
     });
-    match fill {
+    let filled = fill.is_some();
+    let result = match fill {
         // No VM lock is held here (section 15 of the design).
         Some(fill) if resolution == Resolution::Resolved => match fill.run() {
             FaultOutcome::Resolved => Resolution::Resolved,
@@ -158,7 +159,11 @@ pub(crate) fn mapping_fault(
             FaultOutcome::NotFile => Resolution::Unhandled,
         },
         _ => resolution,
+    };
+    if result == Resolution::Resolved {
+        crate::task::usage::fault(filled);
     }
+    result
 }
 
 /// What a fault that would have had to wait and may not does: a user access

@@ -3055,6 +3055,8 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::me
         let resolved = page_table.resolve_cow_write(far, crate::memory::address_space::current_pid());
         lap.skip();
         if resolved {
+            // Entry and leaf lookup both trace this fault. Charge only the successful break.
+            crate::task::usage::fault(false);
             Lookup::Resolved
         } else {
             Lookup::Unhandled

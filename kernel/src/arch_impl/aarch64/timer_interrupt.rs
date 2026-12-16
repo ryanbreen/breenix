@@ -57,7 +57,7 @@ static CPU_LAST_TICK: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS
     [const { AtomicU64::new(NO_TICK_YET) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
 /// Ticks each CPU has been credited with, one share per timer interrupt: the
-/// ticks since its previous one. The per-CPU tick count in /proc/stat, which
+/// ticks since its previous one. The per-CPU tick count in /proc/breenix/stat, which
 /// its idle ticks are a part of.
 static CPU_ELAPSED_TICKS: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
@@ -882,11 +882,11 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     trace_timer_tick(tick);
 
     // Credit this CPU with the ticks since its previous interrupt, for the
-    // per-CPU lines of /proc/stat. Crediting one per interrupt undercounted a
+    // per-CPU lines of /proc/breenix/stat. Crediting one per interrupt undercounted a
     // CPU whose interrupts were late, against a global tick that no longer
     // does. Idle time is timed from the scheduler's idle transitions
     // (`note_cpu_idle_change`); this only credits an idle stretch still open,
-    // so /proc/stat keeps up with a CPU that stays idle.
+    // so /proc/breenix/stat keeps up with a CPU that stays idle.
     let elapsed_ticks = if cpu_id < crate::arch_impl::aarch64::constants::MAX_CPUS {
         let last = CPU_LAST_TICK[cpu_id].swap(tick, Ordering::Relaxed);
         let ticks = if last == NO_TICK_YET { 1 } else { tick.saturating_sub(last) };

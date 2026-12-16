@@ -69,6 +69,9 @@ impl BlockDevice for NvmeBlockDevice {
                 .map_err(BlockError::from)?;
             done += count;
         }
+        if len != 0 {
+            crate::task::usage::io(false, len);
+        }
         Ok(())
     }
 
@@ -82,7 +85,9 @@ impl BlockDevice for NvmeBlockDevice {
         }
         self.controller
             .write_sectors(block_num, &buf[..size])
-            .map_err(BlockError::from)
+            .map_err(BlockError::from)?;
+        crate::task::usage::io(true, size);
+        Ok(())
     }
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
@@ -104,6 +109,7 @@ impl BlockDevice for NvmeBlockDevice {
             let lba = start + (index * blocks_per_command) as u64;
             self.controller.write_sectors(lba, chunk).map_err(BlockError::from)?;
         }
+        crate::task::usage::io(true, bytes);
         Ok(())
     }
 

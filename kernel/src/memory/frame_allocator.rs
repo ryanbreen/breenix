@@ -738,7 +738,6 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
 }
 
 /// The census file of frame site `site`.
-#[cfg(feature = "boot_tests")]
 fn site_file(site: u16) -> Option<&'static str> {
     let index = (site as usize).checked_sub(1)?;
     // SAFETY: non-null site entries point to static source locations.
@@ -1494,4 +1493,33 @@ unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAllocator {
 pub(crate) fn heap_footprint() -> [usize; 3] {
     let stats = memory_stats();
     [stats.managed_frames.saturating_sub(stats.free_frames), 0, 0]
+}
+
+/// proc_meminfo(5). Count physical pages once even for shared mappings.
+/// Read the frame metadata on demand.
+pub(crate) fn mapped_page_counts() -> (u64, u64, u64) {
+    let (mut anon, mut mapped, mut shared) = (0, 0, 0);
+    if let Some(meta) = frame_meta() {
+        meta.for_each(|_, e| {
+            if e.state() != ST_ALLOCATED {
+                return;
+            }
+            let site = site_file(e.site());
+            if site == Some("ipc/shmem/object.rs") {
+                shared += 1;
+                return;
+            }
+            if matches!(e.leaf_refs(), 0 | LEAF_EXTERNAL) {
+                return;
+            }
+            let owner = FrameOwner::from_tag(e.owner())
+                .or_else(|| site.map(|s| FrameOwner::of_site(s, true)));
+            match owner {
+                Some(FrameOwner::PageCache) => mapped += 1,
+                Some(FrameOwner::UserPages | FrameOwner::UserStacks) => anon += 1,
+                _ => {}
+            }
+        });
+    }
+    (anon, mapped, shared)
 }

@@ -863,7 +863,7 @@ pub(crate) fn idle_poll_for_work(cpu: usize, has_work: impl Fn() -> bool) -> boo
     }
 }
 
-/// Reschedule-interrupt and idle-poll counters, by /proc/stat name. The
+/// Reschedule-interrupt and idle-poll counters, by /proc/breenix/stat name. The
 /// names keep ARM64's `sgi` on x86_64, where they count the reschedule vector,
 /// so one reader serves both.
 pub fn resched_sgi_counts() -> [(&'static str, u64); 7] {
@@ -3475,6 +3475,7 @@ impl Scheduler {
 
     /// Create a new scheduler with an idle thread for CPU 0.
     pub fn new(idle_thread: Box<Thread>) -> Self {
+        idle_thread.signals.usage.idle.store(true, Ordering::Relaxed);
         let idle_id = idle_thread.id();
 
         // Initialize all CPU states: CPU 0 gets the idle thread, rest are empty
@@ -3666,6 +3667,7 @@ impl Scheduler {
         if cpu_id >= MAX_CPUS {
             return;
         }
+        idle_thread.signals.usage.idle.store(true, Ordering::Relaxed);
         let idle_id = idle_thread.id();
         give_boot_wake(&mut idle_thread);
         self.admit_thread(idle_thread, AdmissionRoom::unreserved());
@@ -3758,6 +3760,7 @@ impl Scheduler {
             self.threads.len() < self.threads.capacity(),
             "thread admitted past its reserved room"
         );
+        super::usage::admit(&thread);
         self.threads.push(thread);
     }
 
@@ -4881,6 +4884,7 @@ impl Scheduler {
         #[cfg(target_arch = "x86_64")]
         LEAVING_STACK[current_cpu].store(old_thread_id, Ordering::Release);
 
+        super::usage::switched_out();
         // Track context switches for soft lockup detection
         CONTEXT_SWITCH_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 
@@ -5553,6 +5557,7 @@ impl Scheduler {
         // and skip the ready_queue addition (the CPU running the thread will handle it).
 
         self.assert_no_foreign_owner(next_thread_id, current_cpu);
+        super::usage::switched_out();
         if let Some(next) = self.get_thread_mut(next_thread_id) {
             Self::set_selected_running(next, current_cpu);
         }
@@ -5867,7 +5872,7 @@ impl Scheduler {
             // Charge elapsed CPU ticks before blocking
             current.charge_cpu(crate::time::get_cpu_ticks());
 
-            current.stop_timer_cpu();
+            current.block_timer_cpu();
             current.state = ThreadState::Blocked;
             #[cfg(target_arch = "aarch64")]
             current.publish_wait(super::lockup::site_pc(), 0);
@@ -6277,7 +6282,7 @@ impl Scheduler {
                 if let Some(ctx) = userspace_context {
                     thread.saved_userspace_context = Some(ctx);
                 }
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnSignal;
                 #[cfg(target_arch = "aarch64")]
                 thread.publish_wait(super::lockup::site_pc(), 0);
@@ -6430,7 +6435,7 @@ impl Scheduler {
                 // Charge elapsed CPU ticks before blocking
                 thread.charge_cpu(crate::time::get_cpu_ticks());
 
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnChildExit;
                 #[cfg(target_arch = "aarch64")]
                 thread.publish_wait(super::lockup::site_pc(), 0);
@@ -6529,7 +6534,7 @@ impl Scheduler {
         {
             return false;
         }
-        thread.stop_timer_cpu();
+        thread.block_timer_cpu();
         thread.state = ThreadState::Blocked;
         #[cfg(target_arch = "aarch64")]
         thread.publish_wait(super::lockup::site_pc(), 0);
@@ -6581,7 +6586,7 @@ impl Scheduler {
                 // Charge elapsed CPU ticks before blocking
                 thread.charge_cpu(crate::time::get_cpu_ticks());
 
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnTimer;
                 #[cfg(target_arch = "aarch64")]
                 thread.publish_wait(super::lockup::site_pc(), 0);
@@ -6671,7 +6676,7 @@ impl Scheduler {
             return None;
         }
         thread.charge_cpu(crate::time::get_cpu_ticks());
-        thread.stop_timer_cpu();
+        thread.block_timer_cpu();
         thread.state = ThreadState::BlockedOnIO;
         #[cfg(target_arch = "aarch64")]
         thread.publish_wait(super::lockup::site_pc(), queue);
@@ -6935,7 +6940,7 @@ impl Scheduler {
                 // including blocked/sleeping time — as CPU usage.
                 thread.charge_cpu(crate::time::get_cpu_ticks());
 
-                thread.stop_timer_cpu();
+                thread.block_timer_cpu();
                 thread.state = ThreadState::BlockedOnTimer;
                 #[cfg(target_arch = "aarch64")]
                 thread.publish_wait(super::lockup::site_pc(), 0);
@@ -11995,4 +12000,27 @@ pub fn nudge_retirement_grace_for_test() {
         }
     }
     set_need_resched();
+}
+
+/// proc_stat(5) and proc_loadavg(5) exclude the idle tasks.
+pub(crate) fn task_counts() -> super::usage::Tasks {
+    let mut counts = super::usage::Tasks::default();
+    #[cfg(target_arch = "x86_64")]
+    if rq_live() {
+        let mut idle = [0; MAX_CPUS];
+        let n = collect_idle_thread_ids(&mut idle);
+        without_interrupts(|| rq::count_tasks(&idle[..n], &mut counts));
+        return counts;
+    }
+    without_interrupts(|| {
+        let guard = lock_scheduler();
+        if let Some(s) = guard.as_ref() {
+            for t in s.threads.iter() {
+                if !(0..MAX_CPUS).any(|cpu| s.cpu_state[cpu].idle_thread == t.id) {
+                    counts.count(t);
+                }
+            }
+        }
+    });
+    counts
 }

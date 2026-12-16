@@ -1,0 +1,206 @@
+//! Unit conversions and reductions shared by the process and system interfaces.
+use core::fmt::{self, Write};
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Resident {
+    pub pages: u64,
+    pub peak: u64,
+}
+impl Resident {
+    pub fn add(&mut self) {
+        self.pages += 1;
+        self.peak = self.peak.max(self.pages);
+    }
+    pub fn remove(&mut self) {
+        self.pages -= 1;
+    }
+}
+
+/// getrusage(2). Block counts are operations. Only the largest RSS (KiB) survives a merge.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Usage {
+    pub maxrss: u64,
+    pub minor: u64,
+    pub major: u64,
+    pub input: u64,
+    pub output: u64,
+    pub voluntary: u64,
+    pub forced: u64,
+}
+impl Usage {
+    pub fn merge(&mut self, other: Self) {
+        self.maxrss = self.maxrss.max(other.maxrss);
+        self.minor += other.minor;
+        self.major += other.major;
+        self.input += other.input;
+        self.output += other.output;
+        self.voluntary += other.voluntary;
+        self.forced += other.forced;
+    }
+    /// struct rusage, libc crate LP64 layout, shared with wait4(2).
+    pub fn abi(self, (u, s): (u64, u64)) -> [i64; 18] {
+        [
+            u / 1_000_000_000,
+            u % 1_000_000_000 / 1000,
+            s / 1_000_000_000,
+            s % 1_000_000_000 / 1000,
+            self.maxrss,
+            0,
+            0,
+            0,
+            self.minor,
+            self.major,
+            0,
+            self.input,
+            self.output,
+            0,
+            0,
+            0,
+            self.voluntary,
+            self.forced,
+        ]
+        .map(|n| n as i64)
+    }
+}
+
+/// sysinfo(2), libc SI_LOAD_SHIFT.
+const ONE: u64 = 1 << 16;
+/// Five-second EWMA, weights round(2^32 * (1 - exp(-5 / seconds))).
+pub fn decay(old: [u64; 3], active: u64) -> [u64; 3] {
+    let weights = [343406624u64, 70989565, 23794772];
+    core::array::from_fn(|i| {
+        let w = weights[i];
+        ((old[i] as u128 * ((1u64 << 32) - w) as u128
+            + (active * ONE) as u128 * w as u128
+            + (1 << 31))
+            >> 32) as u64
+    })
+}
+pub fn hundredths(q: u64) -> u64 {
+    (q * 100 + ONE / 2) / ONE
+}
+/// proc_loadavg(5)
+pub fn load_line(
+    out: &mut impl Write,
+    loads: [u64; 3],
+    running: u64,
+    total: u64,
+    last: u64,
+) -> fmt::Result {
+    for q in loads {
+        let n = hundredths(q);
+        write!(out, "{}.{:02} ", n / 100, n % 100)?;
+    }
+    writeln!(out, "{running}/{total} {last}")
+}
+/// proc_stat(5), USER_HZ=100 as in times(2). The last six classes aren't accounted separately.
+pub fn cpu_line(
+    out: &mut impl Write,
+    label: impl fmt::Display,
+    ns: [u64; 3],
+    idle_ms: u64,
+) -> fmt::Result {
+    let [user, nice, system] = ns.map(|n| n / 10_000_000);
+    writeln!(
+        out,
+        "{label} {user} {nice} {system} {} 0 0 0 0 0 0",
+        idle_ms / 10
+    )
+}
+/// proc_uptime(5)
+pub fn uptime(out: &mut impl Write, secs: u64, nanos: u64, idle_ms: u64) -> fmt::Result {
+    writeln!(
+        out,
+        "{secs}.{:02} {}.{:02}",
+        nanos / 10_000_000,
+        idle_ms / 1000,
+        idle_ms % 1000 / 10
+    )
+}
+pub struct Vm {
+    pub input: u64,
+    pub output: u64,
+    pub minor: u64,
+    pub major: u64,
+    pub free: u64,
+    pub dirty: u64,
+    pub writing: u64,
+    pub shmem: u64,
+    pub anon: u64,
+    pub mapped: u64,
+    pub slab: u64,
+}
+impl Vm {
+    /// proc_vmstat(5). No swap device.
+    pub fn vmstat(&self, out: &mut impl Write) -> fmt::Result {
+        writeln!(
+            out,
+            "pgpgin {}\npgpgout {}",
+            self.input / 1024,
+            self.output / 1024
+        )?;
+        writeln!(out, "pswpin 0\npswpout 0")?;
+        writeln!(
+            out,
+            "pgfault {}\npgmajfault {}",
+            self.minor + self.major,
+            self.major
+        )?;
+        writeln!(
+            out,
+            "nr_free_pages {}\nnr_dirty {}\nnr_writeback {}",
+            self.free, self.dirty, self.writing
+        )
+    }
+    /// proc_meminfo(5). No slab shrinker. Breenix pages are 4 KiB.
+    pub fn meminfo(&self, out: &mut impl Write) -> fmt::Result {
+        writeln!(out, "Shmem: {} kB", self.shmem * 4)?;
+        writeln!(out, "SReclaimable: 0 kB\nSUnreclaim: {} kB", self.slab)?;
+        writeln!(
+            out,
+            "Dirty: {} kB\nWriteback: {} kB",
+            self.dirty * 4,
+            self.writing * 4
+        )?;
+        writeln!(
+            out,
+            "AnonPages: {} kB\nMapped: {} kB",
+            self.anon * 4,
+            self.mapped * 4
+        )
+    }
+}
+/// proc_pid_status(5)
+pub fn state_text(state: u8) -> &'static str {
+    match state {
+        b'R' => "R (running)",
+        b'T' => "T (stopped)",
+        b'Z' => "Z (zombie)",
+        b'D' => "D (disk sleep)",
+        _ => "S (sleeping)",
+    }
+}
+pub fn cpu_list(out: &mut impl Write, mask: u64) -> fmt::Result {
+    let mut first = true;
+    let mut i = 0;
+    while i < 64 {
+        if mask & (1 << i) == 0 {
+            i += 1;
+            continue;
+        }
+        if !first {
+            out.write_char(',')?;
+        }
+        first = false;
+        let start = i;
+        write!(out, "{start}")?;
+        while i < 63 && mask & (2 << i) != 0 {
+            i += 1;
+        }
+        if i != start {
+            write!(out, "-{i}")?;
+        }
+        i += 1;
+    }
+    Ok(())
+}

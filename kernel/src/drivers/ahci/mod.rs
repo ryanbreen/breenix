@@ -3862,6 +3862,7 @@ impl BlockDevice for AhciBlockDevice {
             offset += byte_count;
         }
 
+        crate::task::usage::io(false, offset);
         Ok(())
     }
 
@@ -3923,6 +3924,7 @@ impl BlockDevice for AhciBlockDevice {
             current_block += (byte_count / self.block_size()) as u64;
             offset += byte_count;
         }
+        crate::task::usage::io(true, total_bytes);
         Ok(())
     }
 

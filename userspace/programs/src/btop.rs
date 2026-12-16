@@ -6,7 +6,7 @@
 //! Reads:
 //!   /proc/uptime   — system uptime
 //!   /proc/meminfo  — memory usage
-//!   /proc/stat     — kernel counters (syscalls, IRQs, context switches, etc.)
+//!   /proc/breenix/stat     — kernel counters (syscalls, IRQs, context switches, etc.)
 //!   /proc/pids     — list of process IDs
 //!   /proc/<pid>/status — per-process info (name, state, memory, CPU ticks)
 
@@ -311,7 +311,7 @@ impl Drop for TerminalInput {
     }
 }
 
-/// Per-CPU tick data parsed from /proc/stat
+/// Per-CPU tick data parsed from /proc/breenix/stat
 #[derive(Clone, Copy, Default)]
 struct CpuTicks {
     total: u64,
@@ -468,7 +468,7 @@ fn get_pids() -> Vec<u64> {
     pids
 }
 
-/// Parse per-CPU tick lines from /proc/stat content.
+/// Parse per-CPU tick lines from /proc/breenix/stat content.
 /// Lines look like: "cpu0 12345 6789\n" where first number is total ticks, second is idle.
 fn parse_cpu_ticks(content: &[u8]) -> Vec<CpuTicks> {
     let mut cpus = Vec::new();
@@ -634,9 +634,7 @@ fn main() {
         let free_kb = parse_value(meminfo, b"MemFree:");
         let used_kb = total_kb.saturating_sub(free_kb);
 
-        // Process list. Read per-process ticks before /proc/stat so the
-        // aggregate CPU capacity snapshot below is at least as new as every
-        // process sample in this frame.
+        // Sample processes before reading aggregate capacity from /proc/breenix/stat.
         let pids = get_pids();
         let mut procs: Vec<ProcInfo> = Vec::new();
         for &pid in &pids {
@@ -647,7 +645,7 @@ fn main() {
 
         // Kernel counters
         let mut stat_buf = [0u8; 1024];
-        let stat_n = read_procfs("/proc/stat", &mut stat_buf);
+        let stat_n = read_procfs("/proc/breenix/stat", &mut stat_buf);
         let stat = &stat_buf[..stat_n];
         let syscalls = parse_value(stat, b"syscalls");
         let interrupts = parse_value(stat, b"interrupts");
@@ -814,9 +812,9 @@ fn main() {
                 .unwrap_or(0);
 
             // Color based on state
-            if state_bytes == b"Running" {
+            if state_bytes == b"R (running)" {
                 emit_str("\x1b[32m"); // Green
-            } else if state_bytes == b"Blocked" || state_bytes == b"Disk sleep" {
+            } else if state_bytes == b"S (sleeping)" || state_bytes == b"D (disk sleep)" {
                 emit_str("\x1b[33m"); // Yellow
             }
 

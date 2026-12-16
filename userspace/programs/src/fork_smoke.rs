@@ -83,7 +83,7 @@
 //! (#745 precheck C3), and a broken refcount/isolation check would silently
 //! corrupt parent/child memory rather than crash -- a child that only
 //! yields and exits proves nothing about that. The gate pins the fault's
-//! OCCURRENCE separately through /proc/stat's cow_faults counter, backed by
+//! OCCURRENCE separately through /proc/breenix/stat's cow_faults counter, backed by
 //! COW_FAULT_TOTAL; this program answers the other half, what the fault handler DID.
 //! claim-lint:ok: "had never executed in a zero-feature x86 build" is precheck
 //! C3's own census, docs/planning/745-x86-fork/precheck.md; the receipt's
@@ -209,7 +209,7 @@ fn main() {
                         );
                     }
 
-                    let faults = std::fs::read_to_string("/proc/stat").ok().and_then(|stat| {
+                    let faults = std::fs::read_to_string("/proc/breenix/stat").ok().and_then(|stat| {
                         stat.lines().find_map(|line| {
                             line.strip_prefix("cow_faults ")?.parse::<u64>().ok()
                         })

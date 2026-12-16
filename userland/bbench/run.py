@@ -261,7 +261,10 @@ def network_series(args, data, run, bsync_host):
             return {}
         values = {}
         for path in ("/proc/stat", "/proc/block/cache", "/proc/uptime", "/proc/trace/rx_counters"):
-            result = run(["/bin/cat", path], check=False, log=subprocess.DEVNULL)
+            source = "/proc/breenix/stat" if path == "/proc/stat" else path
+            result = run(["/bin/cat", source], check=False, log=subprocess.DEVNULL)
+            if source != path and result.returncode:
+                result = run(["/bin/cat", path], check=False, log=subprocess.DEVNULL)
             if result.returncode == 0:
                 values[path] = result.stdout.decode()
         return values

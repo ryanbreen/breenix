@@ -4917,7 +4917,7 @@ fn after_blocked(event: impl FnOnce() -> CaseResult) -> Result<(i32, Fd), CaseEr
                     io::close(d)?;
                     if std::str::from_utf8(&buf[..n])
                         .unwrap_or("")
-                        .contains("State:\tBlocked\n")
+                        .contains("State:\tS (sleeping)\n")
                     {
                         break;
                     }

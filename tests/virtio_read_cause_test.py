@@ -24,6 +24,8 @@ class VirtioReadCause(unittest.TestCase):
         wrapper = (ROOT / 'kernel/src/block/virtio.rs').read_text()
         arm = wrapper.index('// ARM64 version:')
         method = block(wrapper, wrapper.index('fn read_blocks(', arm))
+        write = block(wrapper, wrapper.index('fn write_blocks(', arm))
+        start = block(wrapper, wrapper.index('fn start_write(', arm))
         errors = (ROOT / 'kernel/src/block/mod.rs').read_text()
         enum = '#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n' + block(errors, errors.index('pub enum BlockError'))
         detail = ROOT / 'kernel/src/block/read_failure.rs'
@@ -44,18 +46,46 @@ class VirtioReadCause(unittest.TestCase):
         program = f'''
 {types}
 {enum}
+use std::sync::atomic::{{AtomicUsize, Ordering::Relaxed}};
+static INPUT: AtomicUsize = AtomicUsize::new(0);
+static OUTPUT: AtomicUsize = AtomicUsize::new(0);
+pub mod task {{ pub mod usage {{
+    pub fn io(write: bool, bytes: usize) {{
+        let counter = if write {{ &crate::OUTPUT }} else {{ &crate::INPUT }};
+        counter.fetch_add(bytes, crate::Relaxed);
+    }}
+}} }}
+mod block {{ pub type WriteTicket = (); }}
 mod block_driver {{
     {"use super::VirtioReadFailure;" if detail.exists() else ""}
-    pub fn read_sectors(_: usize, _: u64, _: &mut [u8]) -> Result<(), {error_type}> {{ Err({failure}) }}
+    pub fn read_sectors(_: usize, sector: u64, _: &mut [u8]) -> Result<(), {error_type}> {{
+        if sector == 0 {{ Ok(()) }} else {{ Err({failure}) }}
+    }}
+    pub fn write_sectors(_: usize, _: u64, _: &[u8]) -> Result<(), ()> {{ Ok(()) }}
+    pub fn start_write(_: usize, sector: u64, _: &[u8]) -> Result<Option<()>, ()> {{
+        Ok((sector == 0).then_some(()))
+    }}
 }}
 struct VirtioBlockWrapper {{ block_size: usize, device_index: usize }}
 impl VirtioBlockWrapper {{
     fn num_blocks(&self) -> u64 {{ 1_000_000 }}
     {method}
+    {write}
+    {start}
 }}
 fn main() {{
     let wrapper = VirtioBlockWrapper {{ block_size: 512, device_index: 0 }};
     let error = wrapper.read_blocks(444976, 32, &mut [0; 16384]).unwrap_err();
+    assert_eq!(INPUT.load(Relaxed), 0);
+    wrapper.read_blocks(0, 2, &mut [0; 4096]).unwrap();
+    wrapper.write_blocks(0, 4, &[0; 4096]).unwrap();
+    assert_eq!(INPUT.load(Relaxed), 1024);
+    assert_eq!(OUTPUT.load(Relaxed), 2048);
+    assert!(wrapper.start_write(1, &[0; 512]).unwrap().is_none());
+    // None means the driver completed the write synchronously.
+    assert_eq!(OUTPUT.load(Relaxed), 2560);
+    assert!(wrapper.start_write(0, &[0; 512]).unwrap().is_some());
+    assert_eq!(OUTPUT.load(Relaxed), 3072);
     let actual = format!("{{error:?}}");
     for expected in ["{REASON}", "gate-cannot-sleep", "preempt_count: 0",
         "pending_token: 17", "completed_desc: 4294967295", "completed_status: 4294967295",

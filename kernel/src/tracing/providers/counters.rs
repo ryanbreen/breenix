@@ -1040,6 +1040,7 @@ pub fn count_exec() {
 #[inline(always)]
 pub fn count_cow_fault() {
     COW_FAULT_TOTAL.increment();
+    crate::task::usage::fault(false);
 }
 
 /// Get all counter values as a summary.

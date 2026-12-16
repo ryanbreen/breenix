@@ -317,7 +317,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     };
     // Breenix exposes total and idle ticks per CPU. Sample across the sync.
     let ticks = || -> Result<(u64, u64)> {
-        let data = remote.run(&["/bin/cat", "/proc/stat"])?;
+        let data = remote.run(&["/bin/cat", "/proc/breenix/stat"])?;
         let mut ticks = (0, 0);
         for line in std::str::from_utf8(&data)?.lines() {
             let mut parts = line.split_whitespace();

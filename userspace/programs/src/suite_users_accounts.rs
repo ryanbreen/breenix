@@ -303,7 +303,7 @@ fn accounts_serializes() -> CaseResult {
     loop {
         let blocked = [first.id(), second.id()].iter().all(|pid| {
             fs::read_to_string(format!("/proc/{pid}/status"))
-                .is_ok_and(|s| s.lines().any(|l| l == "State:\tBlocked"))
+                .is_ok_and(|s| s.lines().any(|l| l == "State:\tS (sleeping)"))
         });
         if blocked {
             break;

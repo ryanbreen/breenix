@@ -84,21 +84,27 @@ impl BlockDevice for VirtioBlockWrapper {
         // VirtIO uses 512-byte sectors, which matches our block size
         self.device
             .read_sector(block_num, buf)
-            .map_err(BlockError::from)
+            .map_err(BlockError::from)?;
+        crate::task::usage::io(false, self.block_size);
+        Ok(())
     }
 
     fn read_blocks(&self, start_block: u64, block_count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         let bytes = block_count.checked_mul(self.block_size).ok_or(BlockError::IoError)?;
         if buf.len() < bytes { return Err(BlockError::IoError); }
         if bytes == 0 { return Ok(()); }
-        self.device.read_sectors(start_block, &mut buf[..bytes]).map_err(BlockError::from)
+        self.device.read_sectors(start_block, &mut buf[..bytes]).map_err(BlockError::from)?;
+        crate::task::usage::io(false, bytes);
+        Ok(())
     }
 
     fn write_blocks(&self, start_block: u64, block_count: usize, buf: &[u8]) -> Result<(), BlockError> {
         let bytes = block_count.checked_mul(self.block_size).ok_or(BlockError::IoError)?;
         if buf.len() < bytes { return Err(BlockError::IoError); }
         if bytes == 0 { return Ok(()); }
-        self.device.write_sectors(start_block, &buf[..bytes]).map_err(BlockError::from)
+        self.device.write_sectors(start_block, &buf[..bytes]).map_err(BlockError::from)?;
+        crate::task::usage::io(true, bytes);
+        Ok(())
     }
 
     fn max_single_write_bytes(&self) -> usize {
@@ -119,7 +125,9 @@ impl BlockDevice for VirtioBlockWrapper {
         // VirtIO uses 512-byte sectors, which matches our block size
         self.device
             .write_sector(block_num, buf)
-            .map_err(BlockError::from)
+            .map_err(BlockError::from)?;
+        crate::task::usage::io(true, self.block_size);
+        Ok(())
     }
 
     fn block_size(&self) -> usize {
@@ -206,6 +214,7 @@ impl BlockDevice for VirtioBlockWrapper {
         block_driver::read_sectors(self.device_index, block_num, &mut sector_buf)
             .map_err(BlockError::VirtioRead)?;
         buf[..512].copy_from_slice(&sector_buf);
+        crate::task::usage::io(false, self.block_size);
         Ok(())
     }
 
@@ -217,7 +226,9 @@ impl BlockDevice for VirtioBlockWrapper {
             return Err(BlockError::OutOfBounds);
         }
         block_driver::read_sectors(self.device_index, start_block, &mut buf[..bytes])
-            .map_err(BlockError::VirtioRead)
+            .map_err(BlockError::VirtioRead)?;
+        crate::task::usage::io(false, bytes);
+        Ok(())
     }
 
     fn write_block(&self, block_num: u64, buf: &[u8]) -> Result<(), BlockError> {
@@ -235,7 +246,9 @@ impl BlockDevice for VirtioBlockWrapper {
         let mut sector_buf = [0u8; 512];
         sector_buf.copy_from_slice(&buf[..512]);
         block_driver::write_sector(self.device_index, block_num, &sector_buf)
-            .map_err(|_| BlockError::IoError)
+            .map_err(|_| BlockError::IoError)?;
+        crate::task::usage::io(true, self.block_size);
+        Ok(())
     }
 
     /// One virtio request per driver transfer limit, instead of one per
@@ -248,7 +261,9 @@ impl BlockDevice for VirtioBlockWrapper {
             return Err(BlockError::OutOfBounds);
         }
         block_driver::write_sectors(self.device_index, start_block, &buf[..bytes])
-            .map_err(|_| BlockError::IoError)
+            .map_err(|_| BlockError::IoError)?;
+        crate::task::usage::io(true, bytes);
+        Ok(())
     }
 
     fn max_single_write_bytes(&self) -> usize {
@@ -265,7 +280,9 @@ impl BlockDevice for VirtioBlockWrapper {
         if start_block.checked_add(count).is_none_or(|end| end > self.num_blocks()) {
             return Err(BlockError::OutOfBounds);
         }
-        block_driver::start_write(self.device_index, start_block, buf).map_err(|_| BlockError::IoError)
+        let ticket = block_driver::start_write(self.device_index, start_block, buf).map_err(|_| BlockError::IoError)?;
+        crate::task::usage::io(true, buf.len());
+        Ok(ticket)
     }
 
     fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
