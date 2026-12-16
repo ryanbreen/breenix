@@ -20,8 +20,8 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
 
 pub(crate) fn save_recovery(dir: &Path, current: &Path, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join("ed.hup");
-    // POSIX ed, Asynchronous Events: never write the remembered file.
-    // Replace only stale regular copies, without following a destination link.
+    // POSIX ed, Asynchronous Events. Reject a destination that names
+    // the remembered file, even if the editor opened it through a symlink.
     match fs::symlink_metadata(&target) {
         Ok(old) if old.is_file() && !fs::metadata(current).is_ok_and(|m| same(&m, &old)) => {}
         Ok(_) => return Err(io::Error::other("Recovery path in use")),
