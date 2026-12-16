@@ -47,6 +47,14 @@
       ],
       "source": "gnu",
       "fixture": "sample"
+    },
+    {
+      "id": "stdinlist",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
     }
   ]
 }

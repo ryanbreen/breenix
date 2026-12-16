@@ -197,7 +197,10 @@ impl Options {
             if line.starts_with(b"#") {
                 continue;
             }
-            let Some(record) = parse(&line, self.algorithm, diag.0 == "cksum") else {
+            // A list on stdin already holds the lock that digest("-") would need.
+            let Some(record) = parse(&line, self.algorithm, diag.0 == "cksum")
+                .filter(|record| list != "-" || record.name != b"-")
+            else {
                 report.malformed += 1;
                 if self.warn {
                     let alg = current.label();
