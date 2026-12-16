@@ -84,13 +84,10 @@ struct Entry<'a> {
     follow: bool,
 }
 impl Entry<'_> {
-    fn name(&self) -> &str {
-        let s = self.path.to_str().unwrap_or_default().trim_end_matches('/');
-        if s.is_empty() {
-            "/"
-        } else {
-            s.rsplit('/').next().unwrap()
-        }
+    fn name(&self) -> &std::ffi::OsStr {
+        let bytes = self.path.as_os_str().as_bytes();
+        let name = bytes.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
+        std::ffi::OsStr::from_bytes(name.unwrap_or(b"/"))
     }
     fn kind(&self, follow: bool) -> char {
         if follow == self.follow {
@@ -248,7 +245,7 @@ impl Expr {
             Self::Const(b) => *b,
             Self::Glob(which, pat, fold) => {
                 let text = match which.as_str() {
-                    "name" => e.name().to_owned(),
+                    "name" => e.name().to_string_lossy().into_owned(),
                     "lname" if !m.is_symlink() => return Ok(false),
                     "lname" => e.link(),
                     _ => e.path.to_string_lossy().into_owned(),

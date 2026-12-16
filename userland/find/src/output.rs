@@ -202,7 +202,7 @@ fn value(e: &Entry, p: &Plan, k: char, time: Option<char>) -> String {
     let m = &e.meta;
     match k {
         'p' => e.path.to_string_lossy().into_owned(),
-        'f' => e.name().into(),
+        'f' => e.name().to_string_lossy().into_owned(),
         'h' => match e.path.parent() {
             Some(dir) if dir == Path::new("/") => String::new(),
             Some(dir) if !dir.as_os_str().is_empty() => dir.to_string_lossy().into_owned(),
