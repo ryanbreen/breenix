@@ -1,5 +1,5 @@
 //! lsof(8). Positive selectors form a union. Exclusions take priority.
-use bu_holds::{files, uid, user, Id};
+use bu_holds::{escaped, files, uid, user, Id};
 use bu_proc::Proc;
 use std::{
     collections::HashSet,
@@ -84,9 +84,9 @@ impl Selection<'_> {
                     writeln!(out, "{}", s.pid)?;
                     break;
                 }
-                out.write_all(&s.comm)?;
+                out.write_all(&escaped(&s.comm))?;
                 write!(out, " {} ", s.pid)?;
-                out.write_all(&login)?;
+                out.write_all(&escaped(&login))?;
                 write!(out, " {} {} ", f.fd, f.kind)?;
                 if let Some(id) = f.id {
                     write!(out, "{},{} ", id.device.0, id.device.1)?
@@ -105,7 +105,7 @@ impl Selection<'_> {
                 } else {
                     write!(out, "- ")?
                 }
-                out.write_all(f.path.as_os_str().as_bytes())?;
+                out.write_all(&escaped(f.path.as_os_str().as_bytes()))?;
                 writeln!(out)?
             }
         }

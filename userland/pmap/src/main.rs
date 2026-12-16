@@ -24,6 +24,16 @@ struct Options {
     low: u64,
     high: Option<u64>,
 }
+fn printable(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .map(|&b| match b {
+            b'\n' => b' ',
+            b if b.is_ascii_control() => b'.',
+            _ => b,
+        })
+        .collect()
+}
 fn address(s: &[u8]) -> io::Result<u64> {
     std::str::from_utf8(s.strip_prefix(b"0x").unwrap_or(s))
         .ok()
@@ -61,10 +71,10 @@ impl Options {
         write!(out, "{pid}:   ")?;
         if cmd.is_empty() {
             if let Ok(s) = p.stat(pid) {
-                out.write_all(&s.comm)?
+                out.write_all(&printable(&s.comm))?
             }
         } else {
-            out.write_all(&cmd)?
+            out.write_all(&printable(&cmd))?
         }
         writeln!(out)?;
         let detail = matches!(self.mode, Mode::Detail | Mode::All);
@@ -166,7 +176,7 @@ impl Options {
                     }
                 }
             }
-            out.write_all(self.name(m))?;
+            out.write_all(&printable(self.name(m)))?;
             writeln!(out)?;
         }
         if !self.quiet {

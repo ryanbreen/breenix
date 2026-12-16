@@ -56,3 +56,10 @@ fn single_address_and_open_range() {
     assert_eq!(rows(b"1fff,"), 3);
     assert_eq!(rows(b"4000"), 1);
 }
+
+#[test]
+fn command_cannot_insert_lines() {
+    let f = Fixture::new("command");
+    std::fs::write(f.0.process(27).join("cmdline"), b"\x1bhi\x07a\nb\0").unwrap();
+    assert!(check(&f.0, &[b"27"]).1.starts_with(b"27:   .hi.a b\n"));
+}

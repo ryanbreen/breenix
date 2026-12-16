@@ -49,3 +49,12 @@ fn effective_owner() {
     assert_eq!(check(&f.0, &[b"-tu13"]).1, b"27\n");
     assert_eq!(check(&f.0, &[b"-tu42"]).0, 1);
 }
+
+#[test]
+fn control_bytes_stay_in_one_row() {
+    let f = Fixture::new("escaped");
+    std::os::unix::fs::symlink("a\nb\x1b", f.0.process(27).join("fd/6")).unwrap();
+    let out = check(&f.0, &[b"-p27"]).1;
+    assert!(out.windows(4).any(|s| s == b"a\\nb"));
+    assert!(!out.contains(&27));
+}

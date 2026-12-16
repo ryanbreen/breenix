@@ -145,6 +145,18 @@ fn split(s: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
 fn number(s: &[u8], radix: u32) -> Option<u64> {
     u64::from_str_radix(std::str::from_utf8(s.trim_ascii()).ok()?, radix).ok()
 }
+/// Preserve path bytes, escaping controls that could change a terminal row.
+pub fn escaped(bytes: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        if b.is_ascii_control() {
+            result.extend(std::ascii::escape_default(b));
+        } else {
+            result.push(b);
+        }
+    }
+    result
+}
 pub fn uid(p: &Proc, pid: u32) -> Option<u32> {
     // proc_pid_status(5), second Uid entry is the effective ID.
     let fields = p.status(pid).ok()?;

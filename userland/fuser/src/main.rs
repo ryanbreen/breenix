@@ -1,5 +1,5 @@
 //! psmisc fuser(1). Only process IDs go to stdout.
-use bu_holds::{files, uid, user, Id};
+use bu_holds::{escaped, files, uid, user, Id};
 use bu_proc::Proc;
 use bu_sys::signals::SIGKILL;
 use std::{
@@ -90,13 +90,13 @@ fn run(
     for name in operands {
         match fs::metadata(OsStr::from_bytes(name)) {
             Ok(m) if opts.mount && m.file_type().is_block_device() => {
-                err.write_all(name)?;
+                err.write_all(&escaped(name))?;
                 writeln!(err, ": use a mount point instead of a block device")?;
                 return Ok(1);
             }
             Ok(m) => targets.push((name, Id::of(&m), false)),
             Err(e) => {
-                err.write_all(name)?;
+                err.write_all(&escaped(name))?;
                 writeln!(err, ": {e}")?
             }
         }
@@ -132,12 +132,12 @@ fn run(
                     header = true
                 }
                 if !*found {
-                    err.write_all(name)?;
+                    err.write_all(&escaped(name))?;
                     write!(err, ":")?
                 }
                 if opts.verbose {
                     write!(err, " ")?;
-                    err.write_all(&user(p, uid(p, s.pid)))?;
+                    err.write_all(&escaped(&user(p, uid(p, s.pid))))?;
                     write!(err, " ")?;
                 }
                 write!(out, "{:6}", s.pid)?;
@@ -161,7 +161,7 @@ fn run(
                 }
                 if opts.verbose {
                     write!(err, " ")?;
-                    err.write_all(&s.comm)?;
+                    err.write_all(&escaped(&s.comm))?;
                     writeln!(err)?
                 }
             }
