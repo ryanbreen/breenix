@@ -532,6 +532,7 @@ struct Visit {
 }
 struct Frame {
     visit: Visit,
+    display_len: usize,
     meta: Metadata,
     identity: (u64, u64),
     dir: Option<Rc<File>>,
@@ -691,6 +692,13 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
         let mut ancestors = HashSet::new();
         let mut device = None;
         while let Some(step) = stack.pop() {
+            // Restore the exact directory spelling before a sibling or a
+            // postorder visit. PathBuf::pop normalizes trailing /. and //.
+            if let Some(frame) = frames.last() {
+                let mut bytes = display.into_os_string().into_vec();
+                bytes.truncate(frame.display_len);
+                display = OsString::from_vec(bytes).into();
+            }
             let (v, previous) = match step {
                 Step::Enter(leaf) => {
                     if !frames.is_empty() {
@@ -710,6 +718,7 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         meta,
                         identity,
                         dir,
+                        ..
                     } = frames.pop().unwrap();
                     // Ascend through the child handle, even after a rename.
                     // A followed link can lead elsewhere. If the identity
@@ -732,9 +741,6 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                     }
                     ancestors.remove(&(meta.dev(), meta.ino()));
                     if !plan.depth {
-                        if v.depth > 0 {
-                            display.pop();
-                        }
                         continue;
                     }
                     (v, Some((meta, identity)))
@@ -742,7 +748,6 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
             };
             // find is single-threaded. Resolve std metadata, link and access
             // calls in the pinned parent. Ordinary -exec uses origin.
-            let mut pushed = false;
             if plan.trace("search") {
                 eprintln!(
                     "search: depth {} {}",
@@ -820,11 +825,11 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                         }
                         frames.push(Frame {
                             visit: v.clone(),
+                            display_len: display.as_os_str().len(),
                             meta: entry.meta,
                             identity,
                             dir: children.as_ref().ok().map(|(_, dir)| dir.clone()),
                         });
-                        pushed = true;
                         stack.push(Step::Leave);
                         let (mut names, _) = children?;
                         names.sort_unstable();
@@ -839,9 +844,6 @@ fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool>
                 if !(v.depth > 0 && plan.ignore_race && err.kind() == io::ErrorKind::NotFound) {
                     s.error(&display, err)
                 }
-            }
-            if !pushed && v.depth > 0 {
-                display.pop();
             }
             if s.quit {
                 break;

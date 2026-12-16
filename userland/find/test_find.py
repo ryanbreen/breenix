@@ -20,6 +20,19 @@ class Find(unittest.TestCase):
         return subprocess.run([FIND, *args], cwd=self.root, check=True,
                               stdout=options.get("stdout", subprocess.PIPE)).stdout
 
+    def test_guarded_delete(self):
+        for root in ("q/.", "q//"):
+            with self.subTest(root=root):
+                (self.root / "q/keep").mkdir(parents=True, exist_ok=True)
+                (self.root / "q/drop").touch()
+                keep = self.root / "q/keep/f"
+                keep.touch()
+                prefix = root if root.endswith("/") else root + "/"
+                self.assertEqual(self.find(root, "-type", "f", "!", "-path",
+                                           prefix + "keep/*", "-delete"), b"")
+                self.assertTrue(keep.exists())
+                self.assertFalse((self.root / "q/drop").exists())
+
     def test_debug(self):
         p = subprocess.run([FIND, "-D", "tree,opt,rates,search,stat,exec",
                             "-O3", ".", "-name", "*", "-name", "rare",
