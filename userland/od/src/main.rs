@@ -136,6 +136,22 @@ fn printable(b: u8) -> bool {
     bu_locale::Class::Print.matches(char::from(b))
 }
 
+// Use the shortest round-trippable digits with %g's fixed-point range.
+// Start at FLT_DIG or DBL_DIG and widen for values needing more digits.
+fn float(value: impl std::fmt::Display + std::fmt::LowerExp, precision: i32) -> Vec<u8> {
+    let scientific = format!("{value:e}");
+    let Some((digits, exponent)) = scientific.split_once('e') else {
+        return scientific.to_ascii_lowercase().into_bytes();
+    };
+    let exponent: i32 = exponent.parse().unwrap();
+    let significant = digits.bytes().filter(u8::is_ascii_digit).count() as i32;
+    if (-4..precision.max(significant)).contains(&exponent) {
+        value.to_string().into_bytes()
+    } else {
+        format!("{digits}e{exponent:+03}").into_bytes()
+    }
+}
+
 impl Field {
     fn width(&self) -> usize {
         let bits = self.size * 8;
@@ -186,8 +202,8 @@ impl Field {
                 let shift = 64 - 8 * self.size;
                 (((n << shift) as i64) >> shift).to_string().into_bytes()
             }
-            'f' if self.size == 4 => f32::from_bits(n as u32).to_string().into_bytes(),
-            'f' => f64::from_bits(n).to_string().into_bytes(),
+            'f' if self.size == 4 => float(f32::from_bits(n as u32), 6),
+            'f' => float(f64::from_bits(n), 15),
             _ => n.to_string().into_bytes(),
         }
     }

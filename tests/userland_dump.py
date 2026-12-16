@@ -1,6 +1,7 @@
 """Set BREENIX_BIN to the directory of host-built commands."""
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -39,3 +40,10 @@ class Commands(unittest.TestCase):
         Path("dst").touch()
         self.invoke("dos2unix -n src dst", umask=0o027)
         self.assertEqual(Path("dst").stat().st_mode & 0o777, 0o740)
+
+    def test_float(self):
+        data = struct.pack("<4f", 1.5, 1e-10, 3.4e38, 2)
+        self.assertEqual(self.invoke("od -An -f", data),
+                         b"             1.5           1e-10         3.4e+38               2\n")
+        data = struct.pack("<2d", -1e300, float("nan"))
+        self.assertEqual(self.invoke("od -An -F", data).split(), [b"-1e+300", b"nan"])
