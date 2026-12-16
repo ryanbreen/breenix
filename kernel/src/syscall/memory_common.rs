@@ -131,8 +131,8 @@ pub use mmap_placement::{place_below_hint, placement_pending, release_placement}
 /// Pages mapped per mapping-lock section by `map_prepared_frames`.
 const MAP_CHUNK_PAGES: usize = 64;
 
-/// Allocate and zero `count` frames with no lock held, for
-/// `map_prepared_frames`. On failure every frame already allocated is freed.
+/// Allocate `count` cleared frames for `map_prepared_frames` outside the lock.
+/// Release the partial allocation on failure.
 /// Attribute the frame to the caller so proc_meminfo(5) can distinguish
 /// shared object pages from heap and anonymous mappings.
 #[track_caller]
