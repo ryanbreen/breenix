@@ -2,22 +2,14 @@ use super::{Format, Job, Result};
 use bu_diff::Diff;
 use std::{io::Write, ops::Range, os::unix::fs::MetadataExt};
 
-use std::{os::unix::ffi::OsStrExt, path::Path};
-fn label(file: &Path) -> String {
+use std::{
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+};
+fn label(file: &Path) -> std::ffi::OsString {
     let m = std::fs::metadata(file).ok();
     let stdin = file == Path::new("-");
-    let file = file.to_str().map(str::to_owned).unwrap_or_else(|| {
-        let mut quoted = String::from("\"");
-        for &c in file.as_os_str().as_encoded_bytes() {
-            if c.is_ascii_graphic() && !matches!(c, b'"' | b'\\') {
-                quoted.push(c as char)
-            } else {
-                quoted.push_str(&format!("\\{c:03o}"))
-            }
-        }
-        quoted.push('"');
-        quoted
-    });
+    let mut file = file.as_os_str().to_owned();
     let now = if stdin {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -37,10 +29,10 @@ fn label(file: &Path) -> String {
     );
     let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
         .unwrap_or_else(|_| bu_time::Zone::utc());
-    match stamp.and_then(|t| zone.format(t, "%Y-%m-%d %H:%M:%S.%N %z")) {
-        Ok(s) => format!("{file}\t{s}"),
-        Err(_) => file,
+    if let Ok(s) = stamp.and_then(|t| zone.format(t, "%Y-%m-%d %H:%M:%S.%N %z")) {
+        file.push(format!("\t{s}"));
     }
+    file
 }
 fn color_prefix(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let rest = line.strip_prefix(b"\x1b[")?;
@@ -88,8 +80,8 @@ impl Job<'_> {
             .filter(|o| o.name == "label")
             .filter_map(|o| o.value)
             .map(|s| s.as_bytes().to_vec());
-        let x = labels.next().unwrap_or_else(|| label(a).into_bytes());
-        let y = labels.next().unwrap_or_else(|| label(b).into_bytes());
+        let x = labels.next().unwrap_or_else(|| label(a).into_vec());
+        let y = labels.next().unwrap_or_else(|| label(b).into_vec());
         if labels.next().is_some() {
             return Err("too many file labels".into());
         }
@@ -463,4 +455,10 @@ fn expand(
         }
     }
     Ok(())
+}
+
+#[test]
+fn header_name_bytes() {
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"a\xff"));
+    assert!(label(path).as_bytes().starts_with(b"a\xff\t"));
 }
