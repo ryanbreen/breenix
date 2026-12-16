@@ -83,7 +83,13 @@ impl Adj {
         self.last = self.calibration;
         Ok(())
     }
-    pub fn save(&self, path: &Path, written: Option<Timestamp>) -> Result<(), OsString> {
+    pub fn save(
+        &self,
+        path: &Path,
+        written: Option<Timestamp>,
+        dry: bool,
+        out: &mut bu_diag::Reports,
+    ) -> Result<(), OsString> {
         let scale = if self.local { "LOCAL" } else { "UTC" };
         let data = format!(
             "{:.6} {} 0.000000\n{}\n{scale}\n",
@@ -91,6 +97,11 @@ impl Adj {
             written.map_or(self.last, Timestamp::seconds),
             self.calibration
         );
+        if dry {
+            out.line(format_args!("hwclock: would write adjtime"));
+            out.bytes(&[data.as_bytes()]);
+            return Ok(());
+        }
         fs::write(path, data).map_err(|e| format!("--adjfile: {e}").into())
     }
 }

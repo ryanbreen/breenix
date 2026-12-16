@@ -108,7 +108,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     }
     let action = action.unwrap_or("show");
     let dry = has("test");
-    let verbose = has("verbose") || has("debug");
+    let verbose = dry || has("verbose") || has("debug");
     let update = has("update-drift");
     if has("localtime") && has("utc") {
         return Err("mutually exclusive arguments: --localtime --utc".into());
@@ -148,6 +148,9 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             "hwclock: RTC uses {}",
             if adj.local { "LOCAL" } else { "UTC" }
         ))
+    }
+    if dry {
+        out.line(format_args!("hwclock: test mode, no changes will be made"));
     }
     let now = || {
         let d = SystemTime::now()
@@ -246,7 +249,12 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         };
         match action {
             "hctosys" => {
-                if !dry {
+                if dry {
+                    out.line(format_args!(
+                        "hwclock: would set system clock to {}",
+                        display(corrected)?
+                    ));
+                } else {
                     // CLOCK_REALTIME, clock_settime(2).
                     bu_sys::clock_settime(
                         0,
@@ -261,14 +269,17 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             }
             "adjust" => {
                 if adj.correction(raw).abs() < 1. {
-                    if !dry && (has("localtime") || has("utc")) {
+                    if has("localtime") || has("utc") {
                         if let Some(path) = path {
                             // A scale declaration does not settle pending drift.
-                            adj.save(path, None)?;
+                            adj.save(path, None, dry, out)?;
                         }
                     }
                     if verbose {
                         out.line(format_args!("hwclock: no adjustment needed"))
+                    }
+                    if dry {
+                        out.line(format_args!("hwclock: would leave RTC unchanged"));
                     }
                     return Ok(());
                 }
@@ -283,26 +294,27 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     // rtc_ioctl accepts only years 2000 through 2099. Validate dry runs too.
     calendar(scale, target)?;
     if dry {
-        if verbose {
-            out.line(format_args!(
-                "hwclock: would set RTC to {}",
-                scale.format(target, "%F %T").map_err(|_| "invalid date")?
-            ))
-        }
-        return Ok(());
+        out.line(format_args!(
+            "hwclock: would set RTC to {}",
+            scale.format(target, "%F %T").map_err(|_| "invalid date")?
+        ));
     }
     // hwclock(8) --delay is the phase after the whole second at which
     // to set the RTC. Use the existing one-tick wait, without retries.
     let phase = Duration::from_secs_f64(delay);
-    let elapsed = Duration::from_nanos(target.nanoseconds().into()) + anchor.elapsed();
+    let fraction = Duration::from_nanos(target.nanoseconds().into());
+    let elapsed = fraction + anchor.elapsed();
     let tick = elapsed.saturating_sub(phase).as_secs() + u64::from(elapsed >= phase);
     let due = Duration::from_secs(tick) + phase;
-    std::thread::sleep(due.saturating_sub(elapsed));
     let target =
         Timestamp::new(target.seconds() + tick as i64, 0).map_err(|_| "date out of range")?;
-    rtc_set(file.as_fd(), &calendar(scale, target)?).map_err(|e| e.to_string())?;
+    let value = calendar(scale, target)?;
+    if !dry {
+        std::thread::sleep(due.saturating_sub(fraction + anchor.elapsed()));
+        rtc_set(file.as_fd(), &value).map_err(|e| e.to_string())?;
+    }
     if let Some(path) = path {
-        adj.save(path, Some(target))?
+        adj.save(path, Some(target), dry, out)?
     }
     Ok(())
 }

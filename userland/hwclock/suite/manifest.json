@@ -25,6 +25,10 @@
     },
     {
       "id": "system",
+      "env": {
+        "BTEST_TIME": "1",
+        "TZ": "UTC0"
+      },
       "argv": [
         "-s",
         "--utc",
@@ -34,6 +38,10 @@
     },
     {
       "id": "hardware",
+      "env": {
+        "BTEST_TIME": "1",
+        "TZ": "UTC0"
+      },
       "argv": [
         "--systohc",
         "--utc",
@@ -181,7 +189,8 @@
       ],
       "source": "manual",
       "env": {
-        "TZ": "UTC0"
+        "TZ": "UTC0",
+        "BTEST_TIME": "1"
       }
     },
     {
