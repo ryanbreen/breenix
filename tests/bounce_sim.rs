@@ -4,6 +4,23 @@ mod sim;
 use sim::Simulation;
 
 #[test]
+fn initial_velocity_is_in_pixels_per_second() {
+    let mut sim = Simulation::new(400, 300);
+    sim.advance(16);
+    // The red ball starts at (50, 40) with velocity (300, 250).
+    assert_eq!((sim.spheres[0].px(), sim.spheres[0].py()), (54, 44));
+}
+
+#[test]
+fn a_long_gap_advances_at_most_four_frames_without_debt() {
+    let mut sim = Simulation::new(400, 300);
+    sim.advance(16_000);
+    assert_eq!(sim.epochs(), 4);
+    sim.advance(16);
+    assert_eq!(sim.epochs(), 5);
+}
+
+#[test]
 fn speed_saturates_and_bound_presses_leave_velocities_unchanged() {
     let mut sim = Simulation::new(400, 300);
     for _ in 0..100 { sim.change_speed(true); }
