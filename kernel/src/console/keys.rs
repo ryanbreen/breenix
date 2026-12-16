@@ -48,6 +48,17 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
             word.fetch_or(bit, Ordering::Relaxed);
         }
     }
+    // The fixed map consumes F7/F8 chords. They act only while the
+    // corresponding spare is allocated (contract 9.1).
+    if value == PRESS && (reserved || (state.text && modifiers.alt() && !modifiers.ctrl()))
+        && (crate::input::event::KEY_F1 + 6..=crate::input::event::KEY_F1 + 7).contains(&code)
+    {
+        let n = usize::from(code - crate::input::event::KEY_F1) + 1;
+        if vt::allocated(n) {
+            vt::key_switch(n, (if reserved { 16 } else { 14 }) + (n - 7) as u8);
+        }
+        return 0;
+    }
     match keymap::action(code, value, modifiers, reserved, state) {
         Action::None => 0,
         Action::Bytes(bytes) => {
@@ -60,8 +71,11 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
             let from = vt::key_switch_pending().unwrap_or(fg);
             let to = match target {
                 Target::Vt(n) => n,
-                Target::Previous => (from + VT_COUNT - 2) % VT_COUNT + 1,
-                Target::Next => from % VT_COUNT + 1,
+                Target::Previous | Target::Next => {
+                    let step = if target == Target::Previous { VT_COUNT - 1 } else { 1 };
+                    (1..=VT_COUNT).map(|i| (from - 1 + step * i) % VT_COUNT + 1)
+                        .find(|&n| vt::allocated(n)).unwrap_or(fg)
+                }
             };
             vt::key_switch(to, chord);
             0

@@ -1031,3 +1031,81 @@ fn canonical_overflow_rings_and_keeps_editing_and_delimiter() {
 }
 
 mod oom_allocation;
+
+#[test]
+fn ka_text_read_deadlines() {
+    use termios::{ICANON, VMIN, VTIME};
+    let mut attrs = termios::Termios::default();
+    let mut read = line_discipline::ReadState::default();
+    assert!(!read.ready(&attrs, 10, 0, false, 0));
+    attrs.c_lflag &= !ICANON;
+    attrs.c_cc[VMIN] = 0;
+    attrs.c_cc[VTIME] = 0;
+    assert!(read.ready(&attrs, 10, 0, false, 0));
+    attrs.c_cc[VTIME] = 1;
+    assert!(!read.ready(&attrs, 10, 0, false, 1));
+    assert!(read.ready(&attrs, 10, 0, false, 100_000_001));
+    attrs.c_cc[VMIN] = 3;
+    assert!(!read.ready(&attrs, 10, 0, false, 200_000_000));
+    assert_eq!(read.deadline, None);
+    assert!(!read.ready(&attrs, 10, 1, true, 300_000_000));
+    assert!(!read.ready(&attrs, 10, 2, true, 390_000_000));
+    assert!(!read.ready(&attrs, 10, 2, true, 400_000_000));
+    assert!(read.ready(&attrs, 10, 2, true, 490_000_000));
+    attrs.c_cc[VTIME] = 0;
+    assert!(!read.ready(&attrs, 10, 2, true, 500_000_000));
+    assert!(read.ready(&attrs, 2, 2, true, 500_000_000));
+}
+
+
+#[test]
+fn keyboard_sees_only_installed_spares() {
+    assert!(!vt::allocated(8));
+    vt::install(8, grid::Grid::allocated(80, 25).unwrap()).unwrap();
+    assert!(vt::allocated(8));
+    assert_eq!(vt::disallocate(8, true), Err(16));
+    assert!(vt::allocated(8));
+    vt::disallocate(8, false).unwrap();
+    assert!(!vt::allocated(8));
+}
+
+#[test]
+fn ka_spare_lifetime() {
+    let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
+    let mut sw = vt::Switching::new();
+    let mut t = vt::Terminals { vts: &mut vts, sw: &mut sw };
+    let mut effects = vt::Effects::default();
+    for index in [6, 7] {
+        assert_eq!(t.request(index, vt::Source::Ioctl, &mut effects), Err(6));
+        t.vts[index].grid = grid::Grid::allocated(80, 25).unwrap();
+        assert!(t.vts[index].grid.has_history());
+        assert_eq!(t.release(index, true).err(), Some(16));
+        t.sw.fg = index;
+        assert_eq!(t.release(index, false).err(), Some(16));
+        t.sw.fg = 0;
+        drop(t.release(index, false).unwrap());
+        assert_eq!(t.vts[index].grid.cols(), 0);
+        assert_eq!(t.request(index, vt::Source::Ioctl, &mut effects), Err(6));
+    }
+}
+
+#[path = "../../../kernel/src/console/routing.rs"]
+mod routing;
+
+#[test]
+fn ka_log_policy_and_redirect_lifetime() {
+    use std::sync::Arc;
+    let mut route = vt::Redirect::default();
+    let owner = Arc::new(());
+    assert_eq!(route.set(false, Some((&owner, 7))), Err(1));
+    route.set(true, Some((&owner, 7))).unwrap();
+    assert_eq!(route.set(true, Some((&owner, 8))), Err(16));
+    assert_eq!(route.target(), Some(7));
+    assert_eq!(route.set(false, None), Err(1));
+    drop(owner);
+    assert_eq!(route.target(), None);
+    assert_eq!(routing::record_target(7, 2, 1 << 7, false), None);
+    assert_eq!(routing::record_target(7, 2, 1 << 2, false), Some(7));
+    assert_eq!(routing::record_target(0, 2, 0, false), Some(2));
+    assert_eq!(routing::record_target(7, 2, !0, true), Some(2));
+}

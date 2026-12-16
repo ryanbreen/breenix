@@ -35,18 +35,12 @@ pub use input_source::InputSource;
 #[allow(unused_imports)]
 pub use driver::{console, push_char, push_char_nonblock, push_char_from, push_char_nonblock_from, write_output, TtyDevice};
 
-/// Linux's read(2) moves terminal input to the caller this many bytes at a
-/// time (tty_io.c, iterate_tty_read).
+/// Breenix stack budget for a terminal copy (console contract 1.1).
 const READ_CHUNK: usize = 64;
 
-/// Copy up to `n` bytes, which `take` removes from a terminal queue, to the
-/// user address `ptr`, as Linux's read(2) does, and return how many bytes left
-/// the queue with the read's result. An address outside user space fails
-/// first, with nothing taken (vfs_read's access_ok). Then each chunk leaves the
-/// queue before it is copied (n_tty advances read_tail before tty_read copies
-/// out), so a chunk whose copy faults is consumed and the read ends with every
-/// byte that reached the caller, or EFAULT when none did (iterate_tty_read).
-/// Bytes taken free room in the queue whether or not their copy faulted.
+/// termios(3) governs how much input is available. Breenix rejects an invalid
+/// range before dequeueing. A later copy fault consumes the attempted chunk
+/// and returns the copied prefix, or EFAULT if empty (console contract 1.1).
 pub(crate) fn read_to_user(ptr: u64, n: usize, mut take: impl FnMut(&mut [u8]) -> usize) -> (usize, Result<usize, i32>) {
     use crate::syscall::errno::EFAULT;
     if n > 0 && (ptr == 0 || !crate::memory::layout::is_valid_user_range(ptr, n)) {

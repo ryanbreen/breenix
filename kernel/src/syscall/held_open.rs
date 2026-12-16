@@ -134,6 +134,13 @@ pub(crate) fn open(
     if let Some((node, _)) = &node {
         check(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
     }
+    // A detached path does not pin a spare. Recheck the original stamp
+    // under the same lock as VT_DISALLOCATE before counting the new open.
+    let _guard = if matches!(fd.kind, FdKind::Device(DeviceType::Vt(_))) {
+        let guard = crate::process::manager();
+        if fd.terminal_revoked() { return refused; }
+        Some(guard)
+    } else { None };
     // The end opened is the one the caller asked and was checked for.
     let kind = match (fd.kind, flags & 3) {
         (FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe), O_RDONLY) => FdKind::PipeRead(pipe),

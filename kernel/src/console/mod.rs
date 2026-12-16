@@ -32,8 +32,8 @@
 //! structured log severity through `serial_line`; unlevelled serial records
 //! (`log_bytes`) are drawn as INFO.
 //!
-//! **Six virtual terminals** (`vt`, contract sections 1 to 4) share the screen:
-//! tty1 is the console TTY and carries the kernel log, and each terminal has
+//! **Eight virtual terminals** (`vt`, contract sections 1 to 4) share the screen:
+//! tty1 is the console TTY and initially carries the kernel log, and each terminal has
 //! its own grid and scrollback. The render thread draws the foreground
 //! terminal's view, and completes a switch once the new terminal's frame is on
 //! the display; it then reads that frame back and logs the terminal number and
@@ -51,6 +51,8 @@ pub mod boxdraw;
 pub mod display;
 pub mod grid;
 mod records;
+mod routing;
+pub(crate) use records::{set_log_console, log_console, terminal_session};
 mod replies;
 use replies::{deliver_replies, REPLY_QUEUED};
 pub use replies::deliver_queued_replies;
@@ -58,7 +60,7 @@ pub use replies::deliver_queued_replies;
 pub use records::log_record;
 #[cfg(target_arch = "aarch64")]
 pub use records::{log_bytes, log_bytes_at};
-pub use records::{console_session, panic_began, write_tty};
+pub use records::{panic_began, write_tty};
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 pub(crate) use records::console_audit;
 pub mod keymap;
@@ -114,13 +116,13 @@ struct Console {
     vts: [vt::Vt; vt::VT_COUNT],
     sw: vt::Switching,
     /// The last write to tty1 was kernel log output that did not end its line.
-    kernel_line_open: bool,
+    kernel_line_open: Option<usize>,
 }
 
 static CONSOLE: Mutex<Console> = Mutex::new(Console {
     vts: [const { vt::Vt::new() }; vt::VT_COUNT],
     sw: vt::Switching::new(),
-    kernel_line_open: false,
+    kernel_line_open: None,
 });
 
 /// tty1's screens, in static storage: x86-64 sizes its grid at `init_early`,
@@ -243,7 +245,7 @@ fn set_display(display: Display) {
 fn size_terminals(layout: &Layout) {
     let size = layout.cols() * layout.rows();
     let live_before = crate::memory::kmem::heap_stats().live_bytes;
-    for index in 1..vt::VT_COUNT {
+    for index in 1..vt::LOGIN_COUNT {
         let mut cells = Vec::new();
         let mut alternate = Vec::new();
         if cells.try_reserve_exact(size).is_err() || alternate.try_reserve_exact(size).is_err() {
@@ -263,7 +265,7 @@ fn size_terminals(layout: &Layout) {
     }
     // Plan Q10: what the heap gave, measured, beside what the sizes add up to.
     let cell = core::mem::size_of::<grid::Cell>();
-    let calculated = (vt::VT_COUNT - 1) * (2 * size + grid::HISTORY_LINES * layout.cols()) * cell;
+    let calculated = (vt::LOGIN_COUNT - 1) * (2 * size + grid::HISTORY_LINES * layout.cols()) * cell;
     let heap = crate::memory::kmem::heap_stats();
     let measured = heap.live_bytes.saturating_sub(live_before);
     #[cfg(target_arch="x86_64")]
@@ -394,14 +396,19 @@ pub fn owns_screen() -> bool {
     SPLASH_DRAWN.load(Ordering::Acquire)
 }
 
-/// Put the output of terminal `number` (2 to 6; tty1's is `write_tty`) into
+/// Put the output of terminal `number` (2 to 8; tty1's is `write_tty`) into
 /// its grid. A terminal that is not in the foreground keeps it there, shown
 /// when it returns.
 pub fn write_vt(number: usize, bytes: &[u8]) {
     let index = number - 1;
     vt::ensure_history(index);
     with_grid(|console| {
+        if console.kernel_line_open == Some(index) {
+            console.vts[index].grid.begin_line();
+            console.kernel_line_open = None;
+        }
         let vt::Vt { grid, replies, .. } = &mut console.vts[index];
+        if grid.cols() == 0 { return; }
         // Keep whole replies until the input ring accepts them. The writer
         // may be echoing in IRQ context, so it only queues fixed storage.
         grid.write_with_reply(bytes, |reply| {

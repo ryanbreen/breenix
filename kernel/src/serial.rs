@@ -816,6 +816,31 @@ pub fn write_byte(writer: Writer, byte: u8) {
     write_bytes_atomic(writer, core::slice::from_ref(&byte));
 }
 
+/// The redirected console's serial leg (contract 1.2) is independent of
+/// tty1 flow control. Preserve the stopped queue and use the same port
+/// exclusion and FIFO accounting as the transmitter.
+pub(crate) fn write_redirected(bytes: &[u8]) {
+    if !TX_STOPPED.load(core::sync::atomic::Ordering::Acquire) {
+        return write_bytes_atomic(Writer::Tty, bytes);
+    }
+    crate::arch_without_interrupts(|| {
+        let mut serial = SERIAL1.lock();
+        let queue = &mut serial.queue;
+        let lead = crate::serial_writer::lead(Writer::Tty, bytes);
+        for mut part in [lead, bytes] {
+            while !part.is_empty() {
+                while !refill_room(queue) { core::hint::spin_loop(); }
+                let n = part.len().min(queue.room);
+                write_com1_data(&part[..n]);
+                queue.room -= n;
+                part = &part[n..];
+            }
+        }
+        crate::log_buffer::capture_serial_output(Writer::Tty, lead.iter().chain(bytes));
+        if let Some(&last) = bytes.last() { crate::serial_writer::wrote(Writer::Tty, last); }
+    });
+}
+
 /// Queue one caller-defined output unit from `writer` for COM1 while holding
 /// the serial lock once, starting a fresh line first if another writer's line
 /// is open (`serial_writer`).

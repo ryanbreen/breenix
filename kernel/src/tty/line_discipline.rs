@@ -32,6 +32,44 @@ pub const MAX_INPUT: usize = MAX_CANON - 1;
 /// Special marker returned when EOF is detected on empty line
 pub const EOF_MARKER: i32 = -1;
 
+/// Per read(2), shared by PTY slaves and text terminals. termios(3),
+/// canonical and noncanonical mode. Times are absolute monotonic nanoseconds.
+#[derive(Default)]
+pub(crate) struct ReadState {
+    configuration: Option<(bool, usize, u64)>,
+    seen: usize,
+    pub(crate) deadline: Option<u64>,
+}
+
+impl ReadState {
+    pub(crate) fn ready(&mut self, attrs: &Termios, count: usize, available: usize, record: bool, now: u64) -> bool {
+        let minimum = usize::from(attrs.vmin()).min(count);
+        let timeout = u64::from(attrs.vtime()) * 100_000_000;
+        let config = (attrs.is_canonical(), minimum, timeout);
+        if self.configuration != Some(config) {
+            self.configuration = Some(config);
+            self.seen = 0;
+            self.deadline = None;
+        }
+        if count == 0 || config.0 {
+            return count == 0 || record;
+        }
+        if minimum == 0 {
+            if timeout == 0 || available != 0 { return true; }
+            self.deadline.get_or_insert(now.saturating_add(timeout));
+        } else {
+            if available >= minimum { return true; }
+            if available == 0 {
+                self.deadline = None;
+            } else if timeout != 0 && available > self.seen {
+                self.deadline = Some(now.saturating_add(timeout));
+            }
+        }
+        self.seen = available;
+        self.deadline.is_some_and(|at| now >= at)
+    }
+}
+
 /// Line discipline for TTY devices
 ///
 /// Processes input characters according to termios settings, handling:
@@ -447,6 +485,11 @@ impl LineDiscipline {
             echo_fn(c + 0x40); // Convert control char to letter (^C, ^D, etc.)
             self.column += 2;
         }
+    }
+
+    /// Keep the record boundary across the console ring's short transfers.
+    pub(crate) fn record_len(&self) -> Option<usize> {
+        self.line_records.front().copied()
     }
 
     /// Read data from the line discipline

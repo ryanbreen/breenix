@@ -41,7 +41,7 @@ pub fn ioctl(pair: &Arc<PtyPair>, side: Side, request: u64, arg: u64) -> Result<
             }
             Ok(0)
         }
-        // The TIOC*PT* requests are the master's (Linux's ptm driver); a
+        // ioctl_tty(2) lists the PTY controls. Breenix requires a master and a
         // slave fails them with ENOTTY.
         TIOCGPTN | TIOCSPTLCK | TIOCGPTLCK if side != Side::Master => Err(ENOTTY),
         TIOCGPTN => put(arg, pair.pty_num),

@@ -2624,6 +2624,12 @@ fn handle_devfs_open(
         return SyscallResult::Err(13); // EACCES
     }
 
+    if let devfs::DeviceType::Vt(n) = device.device_type {
+        if let Err(e) = crate::tty::driver::open_vt(n as usize) {
+            return SyscallResult::Err(e as u64);
+        }
+    }
+
     // Allocate file descriptor with Device kind
     let fd_kind = match FileDescriptor::try_opened(FdKind::Device(device.device_type), flags) {
         Ok(entry) => entry.with_inode(namespace_node),
