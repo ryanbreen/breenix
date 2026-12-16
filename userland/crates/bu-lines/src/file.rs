@@ -2,7 +2,7 @@
 //! original inode before using the directory's rename permission.
 use std::{
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Seek, Write},
+    io::{self, Read, Seek, Write},
     os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
@@ -46,16 +46,26 @@ pub(crate) fn replace(
     }
     // open(2): private while staging existing content, normal creation
     // permissions filtered by umask for a new document.
-    let mut stage = OpenOptions::new()
+    let mut stage = match OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
         .mode(if old.is_some() { 0o600 } else { 0o666 })
-        .open(&tmp)?;
+        .open(&tmp)
+    {
+        Ok(stage) => stage,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let Some((_, original)) = old else {
+                return Err(e);
+            };
+            return in_place(&target, original, write);
+        }
+        Err(e) => return Err(e),
+    };
     let guard = Stage(tmp);
     write(&mut stage)?;
     stage.sync_all()?;
-    let Some((meta, mut original)) = old else {
+    let Some((meta, original)) = old else {
         // Publish only if nobody created this name during the write.
         return fs::hard_link(&guard.0, &target);
     };
@@ -74,9 +84,23 @@ pub(crate) fn replace(
     }
     // Renaming one of several links would split them. Keep the inode,
     // defer truncation and retain the original bytes for error recovery.
-    let backup = fs::read(&target)?;
     stage.rewind()?;
-    let update = io::copy(&mut stage, &mut original)
+    in_place(&target, original, |f| io::copy(&mut stage, f).map(|_| ()))
+}
+
+fn in_place(
+    target: &Path,
+    mut original: File,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut source = File::open(target)?;
+    if !same(&source.metadata()?, &original.metadata()?) {
+        return Err(io::Error::other("File changed"));
+    }
+    let mut backup = Vec::new();
+    source.read_to_end(&mut backup)?;
+    let update = write(&mut original)
+        .and_then(|()| original.stream_position())
         .and_then(|len| original.set_len(len))
         .and_then(|()| original.sync_all());
     if let Err(err) = update {

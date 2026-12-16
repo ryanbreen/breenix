@@ -109,3 +109,25 @@ fn omitted_addresses_follow_the_editor_dialect() {
         assert_eq!(e.buffer.bytes(), expected.as_bytes(), "ex={ex} {cmd}");
     }
 }
+
+#[test]
+fn writable_file_in_read_only_directory() {
+    let dir = std::env::temp_dir().join(format!("bu-save-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("doc");
+    fs::write(&path, b"original").unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = file::replace(&path, |f| {
+        f.write_all(b"partial")?;
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let after_failure = fs::read(&path).unwrap();
+    let saved = file::replace(&path, |f| f.write_all(b"new"));
+    let contents = fs::read(&path).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    saved.unwrap();
+    assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(after_failure, b"original");
+    assert_eq!(contents, b"new");
+}
