@@ -77,9 +77,8 @@ fn start(row: &Stat) -> i128 {
 
 // Selection, and especially an interactive prompt, can outlive a PID.
 fn still_selected(proc: &Proc, row: &Stat) -> bool {
-    proc.stat(row.pid).is_ok_and(|s| {
-        s.pid == row.pid && s.ppid == row.ppid && s.comm == row.comm && start(&s) == start(row)
-    })
+    proc.stat(row.pid)
+        .is_ok_and(|s| s.pid == row.pid && s.comm == row.comm && start(&s) == start(row))
 }
 
 fn wait_for(proc: &Proc, targets: Vec<(i32, i128)>, pidwait: bool) -> io::Result<()> {
@@ -199,4 +198,34 @@ pub fn run(name: &str) -> ExitCode {
             })
         }
     }
+}
+
+#[cfg(test)]
+fn fixture(case: &str, comm: &str) -> (Proc, Stat) {
+    let root = std::env::current_dir()
+        .unwrap()
+        .join(format!("../target/{case}-{}", std::process::id()));
+    let proc = Proc::new(root);
+    fs::create_dir_all(proc.process(42)).unwrap();
+    fs::write(
+        proc.process(42).join("stat"),
+        format!("42 ({comm}) S 7 {}123", "0 ".repeat(17)),
+    )
+    .unwrap();
+    let row = proc.stat(42).unwrap();
+    (proc, row)
+}
+
+#[test]
+fn reparented_worker_retains_identity() {
+    let (proc, mut row) = fixture("worker", "daemon");
+    row.ppid = 6;
+    assert!(still_selected(&proc, &row));
+    fs::write(
+        proc.process(42).join("stat"),
+        format!("42 (daemon) S 6 {}124", "0 ".repeat(17)),
+    )
+    .unwrap();
+    assert!(!still_selected(&proc, &row));
+    fs::remove_dir_all(proc.procfs().parent().unwrap()).unwrap();
 }
