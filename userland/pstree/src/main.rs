@@ -279,6 +279,10 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
 mod tests;
 
 fn main() -> std::process::ExitCode {
+    if let Err(e) = bu_sys::default_sigpipe() {
+        eprintln!("pstree: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let words = args.iter().map(|arg| arg.as_encoded_bytes()).collect();
     match execute(
