@@ -129,7 +129,13 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     if !echo && p.operands.len() > usize::from(range.is_none()) {
         return Err(io::Error::other("extra operand"));
     }
+    let mut draw = Draw {
+        source: BufReader::new(source),
+        value: 0,
+        span: 1,
+    };
     let mut lines = Vec::new();
+    let mut population = 0;
     if echo {
         lines.extend(p.operands.iter().map(|s| s.as_bytes().to_vec()))
     } else if range.is_none() && limit != Some(0) {
@@ -137,24 +143,46 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             Some(&path) if path != "-" => Box::new(BufReader::new(File::open(path)?)),
             _ => Box::new(io::stdin().lock()),
         };
-        lines = input.split(end).collect::<io::Result<_>>()?;
+        let capacity = limit.unwrap_or(usize::MAX);
+        for record in input.split(end) {
+            let record = record?;
+            population += 1;
+            if lines.len() < capacity {
+                lines.push(record);
+            } else {
+                // Each of the first N records survives with probability K/N.
+                let slot = draw.below(population)?;
+                if slot < capacity {
+                    lines[slot] = record;
+                }
+            }
+        }
+        // The reservoir is a uniform subset, but its order is not random.
+        if limit.is_some() && (!repeat || population > lines.len()) {
+            for i in 0..lines.len() {
+                let j = i + draw.below(lines.len() - i)?;
+                lines.swap(i, j);
+            }
+        }
     }
     let size = range.map_or(lines.len(), |r| r.1);
     if repeat && size == 0 && limit != Some(0) {
         return Err(io::Error::other("no lines to repeat"));
     }
-    let mut draw = Draw {
-        source: BufReader::new(source),
-        value: 0,
-        span: 1,
-    };
     let mut emit = |out: &mut dyn Write| -> io::Result<()> {
         // Sparse partial Fisher-Yates keeps huge ranges cheap for small -n.
-        let mut moved = HashMap::new();
+        let mut moved = HashMap::<usize, usize>::new();
         let mut i = 0;
         while limit.is_none_or(|n| i < n) && (repeat || i < size) {
-            let index = if repeat {
+            let index = if repeat && population > size {
+                // Assign distinct draws to successive shuffled samples. At
+                // most K distinct indices occur in K draws with replacement.
+                let next = moved.len();
+                *moved.entry(draw.below(population)?).or_insert(next)
+            } else if repeat {
                 draw.below(size)?
+            } else if !echo && range.is_none() && limit.is_some() {
+                i
             } else {
                 let j = i + draw.below(size - i)?;
                 let here = moved.remove(&i).unwrap_or(i);

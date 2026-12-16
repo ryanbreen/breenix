@@ -1,16 +1,10 @@
 use super::Order;
-use std::fs::{File, OpenOptions};
+use bu_sys::ScratchFile as Run;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
-struct Run(PathBuf);
-impl Drop for Run {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
 struct Reader {
     stream: Box<dyn BufRead>,
     child: Option<Child>,
@@ -68,7 +62,7 @@ impl Default for Storage {
 }
 impl Storage {
     fn open(&self, r: &Run) -> io::Result<Reader> {
-        let file = File::open(&r.0)?;
+        let file = File::open(r.path())?;
         let mut reader = if let Some(cmd) = &self.compressor {
             let mut child = Command::new(cmd)
                 .arg("-d")
@@ -102,12 +96,7 @@ impl Storage {
             self.serial
         ));
         self.serial += 1;
-        let f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        let run = Run(path);
+        let (run, f) = Run::create(path)?;
         if let Some(cmd) = &self.compressor {
             let mut child = Command::new(cmd).stdin(Stdio::piped()).stdout(f).spawn()?;
             let result = bu_io::buffered(child.stdin.take().unwrap(), |w| write(w));

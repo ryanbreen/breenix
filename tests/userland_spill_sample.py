@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Pass the directory containing host builds of sort and shuf."""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class StreamTests(unittest.TestCase):
+    def test_term_during_second_spill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            os.mkfifo(root / "release")
+            with subprocess.Popen(
+                [binary / "sort", "-S1b", "-T.", f"--compress-program={Path(__file__).resolve()}"],
+                cwd=root, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as child:
+                child.stdin.write(b"b\na\n")
+                child.stdin.close()
+                self.assertEqual(child.stderr.readline(), b"spilling\n")
+                with (root / "release").open("wb"):
+                    child.send_signal(signal.SIGTERM)
+                    self.assertEqual(child.wait(), -signal.SIGTERM)
+                self.assertEqual(list(root.glob("sort-*")), [])
+
+    def test_three_from_stream(self):
+        # 64 MiB through a pipe. Each input record identifies its position.
+        with subprocess.Popen(
+            [binary / "shuf", "-n", "3", "--random-source=/dev/zero"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as child:
+            for i in range(65536):
+                child.stdin.write(f"{i:01023d}\n".encode())
+            child.stdin.close()
+            output = child.stdout.read()
+            _, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            self.assertEqual(child.returncode, 0)
+            rss = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+            print(f"shuf peak RSS {rss} bytes")
+            self.assertLess(rss, 32 * 1024 * 1024)
+            self.assertEqual(list(map(int, output.splitlines())), [65535, 1, 2])
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        # As sort's compressor, hold the second run open until the test reaps sort.
+        if len(list(Path.cwd().glob("sort-*"))) == 2:
+            print("spilling", file=sys.stderr, flush=True)
+            with open("release", "rb") as gate:
+                gate.read()
+        else:
+            sys.stdout.buffer.write(sys.stdin.buffer.read())
+    else:
+        binary = Path(sys.argv.pop(1)).resolve()
+        unittest.main()
