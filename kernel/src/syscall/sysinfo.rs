@@ -1,6 +1,8 @@
 //! sysinfo(2): Linux's `struct sysinfo`, filled from kernel counters.
 
 use super::SyscallResult;
+mod names;
+pub use names::{sys_setdomainname, sys_sethostname};
 
 /// Linux's 64-bit `struct sysinfo` (112 bytes). Padding is named so the copy
 /// to user space carries zeros, never kernel stack bytes.

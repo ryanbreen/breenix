@@ -838,6 +838,7 @@ pub fn write_bytes_atomic(writer: Writer, bytes: &[u8]) {
     // Terminal text belongs to its reader, not the persistent kernel log.
     if writer == Writer::Kernel {
         crate::output_accounting::count(bytes.len(), true);
+        crate::log_buffer::kernel_record(crate::log_buffer::printk()[1], bytes);
     }
     crate::log_buffer::capture_serial_output(writer, lead.iter().chain(bytes));
     if let Some(&last) = bytes.last() {
@@ -1200,6 +1201,7 @@ macro_rules! diag_println {
 #[doc(hidden)]
 pub fn _diag_print(args: fmt::Arguments) {
     _print(args);
+    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args);
     crate::arch_without_interrupts(|| crate::log_buffer::capture_fmt(args));
 }
 
@@ -1214,6 +1216,10 @@ pub fn _diag_print(args: fmt::Arguments) {
 /// (`drain_log_while`). Until an idle loop drains the log every caller waits.
 #[doc(hidden)]
 pub fn _log_print(args: fmt::Arguments) {
+    log_at(crate::log_buffer::printk()[1], args);
+}
+
+pub(crate) fn log_at(level: u8, args: fmt::Arguments) {
     use core::sync::atomic::Ordering;
 
     if crate::panic_serial::closed() {
@@ -1235,7 +1241,7 @@ pub fn _log_print(args: fmt::Arguments) {
             drain_until(target, core::hint::spin_loop);
         }
     }
-    let end = enqueue_log(args);
+    let end = enqueue_at(level, args);
     if may_wait {
         drain_until(end, core::hint::spin_loop);
     } else {
@@ -1252,17 +1258,12 @@ pub fn _log_print(args: fmt::Arguments) {
 /// can, waiting on the UART with interrupts as the caller has them. The
 /// reserve makes that a last resort.
 pub(crate) fn enqueue_log(args: fmt::Arguments) -> u64 {
-    use core::fmt::Write;
-    struct Count(usize);
-    impl fmt::Write for Count {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            self.0 += s.len();
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    let _ = count.write_fmt(args);
-    crate::output_accounting::count(count.0, true);
+    enqueue_at(crate::log_buffer::printk()[1], args)
+}
+
+fn enqueue_at(level: u8, args: fmt::Arguments) -> u64 {
+    let count = crate::log_buffer::formatted_record(level, args);
+    crate::output_accounting::count(count, true);
     enqueue_log_unaccounted(args)
 }
 
@@ -1296,6 +1297,7 @@ pub fn write_notices() {
     crate::arch_without_interrupts(|| {
         crate::log_notice::take(|line| {
             let text = core::str::from_utf8(line).unwrap_or("[log: notice is not UTF-8]\n");
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line);
             enqueue_log_unaccounted(format_args!("{}", text));
         })
     });

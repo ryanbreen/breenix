@@ -9,6 +9,24 @@ use alloc::{collections::TryReserveError, string::String, vec::Vec};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
+// The legacy stream below also feeds the single-producer x86 boot ribbon.
+// K6 publishes independently of that stream's capture exclusion.
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+mod records;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+mod kernel;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+use crate::syscall::errno;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+use kernel::{audit, copy_out, micros, privileged, wait_read};
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub use kernel::sys_syslog;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub(crate) use kernel::{formatted_record, kernel_record, severity};
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub use records::{clear_cursor, end_cursor, oldest_cursor, printk, read_record, record_ready,
+    set_printk, visible, write_user, MAX_USER_WRITE};
+
 /// Size of the log ring buffer (32 KB).
 const LOG_BUFFER_SIZE: usize = 32 * 1024;
 

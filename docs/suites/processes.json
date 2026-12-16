@@ -573,6 +573,18 @@
           "title": "prlimit fails with ESRCH for a missing process and EPERM for another user's"
         },
         {
+          "id": "host-name",
+          "title": "Runtime host and domain names agree with uname and reject unprivileged changes"
+        },
+        {
+          "id": "proc-sys",
+          "title": "Read nr_open and reject writes to the fixed limit"
+        },
+        {
+          "id": "dev-kmsg",
+          "title": "Read a kernel log record after seek and poll and check log permissions"
+        },
+        {
           "id": "proc-maps",
           "title": "Check program, heap, stack and mmap rows in maps and smaps"
         },

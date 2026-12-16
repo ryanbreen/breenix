@@ -2013,6 +2013,14 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/fs/procfs/sysctl_values.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM while opening the name snapshot",
+   "rollback": "Discard the unpublished bytes. Reserve the name and newline together before copying.",
+   "functions": ["read"],
+   "status": "converted"
+  },
+  {
    "file": "kernel/src/fs/procfs/text.rs",
    "owner": "E1-20",
    "error": "ENOMEM",
@@ -3902,6 +3910,14 @@
    "functions": [
     "emergency_log"
    ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/log_buffer/records.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM while staging a syslog read",
+   "rollback": "Reserve before extending the byte vector. Leave the read and clear cursors unchanged on failure.",
+   "functions": ["stream"],
    "status": "converted"
   },
   {

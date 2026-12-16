@@ -1002,6 +1002,20 @@ const STATX_SYSCALL_NUMBER: u64 = 332;
 #[cfg(target_arch = "aarch64")]
 const STATX_SYSCALL_NUMBER: u64 = 291;
 
+// Rust libc 0.2.191, Linux SYS_sethostname, SYS_setdomainname and SYS_syslog.
+#[cfg(target_arch = "x86_64")]
+const SETHOSTNAME_SYSCALL_NUMBER: u64 = 170;
+#[cfg(target_arch = "aarch64")]
+const SETHOSTNAME_SYSCALL_NUMBER: u64 = 161;
+#[cfg(target_arch = "x86_64")]
+const SETDOMAINNAME_SYSCALL_NUMBER: u64 = 171;
+#[cfg(target_arch = "aarch64")]
+const SETDOMAINNAME_SYSCALL_NUMBER: u64 = 162;
+#[cfg(target_arch = "x86_64")]
+const SYSLOG_SYSCALL_NUMBER: u64 = 103;
+#[cfg(target_arch = "aarch64")]
+const SYSLOG_SYSCALL_NUMBER: u64 = 116;
+
 pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if let Some(r) = ipc::dispatch(number, a) {
         return Some(r);
@@ -1056,6 +1070,9 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         RECVMSG_SYSCALL_NUMBER => socket::sys_recvmsg(a[0], a[1], a[2]),
         ACCEPT4_SYSCALL_NUMBER => socket::sys_accept4(a[0], a[1], a[2], a[3]),
         CHROOT_SYSCALL_NUMBER => chroot::sys_chroot(a[0]),
+        SETHOSTNAME_SYSCALL_NUMBER => sysinfo::sys_sethostname(a[0], a[1]),
+        SETDOMAINNAME_SYSCALL_NUMBER => sysinfo::sys_setdomainname(a[0], a[1]),
+        SYSLOG_SYSCALL_NUMBER => crate::log_buffer::sys_syslog(a[0], a[1], a[2]),
         SYSINFO_SYSCALL_NUMBER => sysinfo::sys_sysinfo(a[0]),
         SETRESUID_SYSCALL_NUMBER => handlers::sys_setresuid(a[0] as u32, a[1] as u32, a[2] as u32),
         GETRESUID_SYSCALL_NUMBER => handlers::sys_getresuid(a[0], a[1], a[2]),

@@ -389,7 +389,7 @@ pub(crate) fn validate_fd_for_degenerate_transfer(fd: i32, write: bool) -> Resul
         match process.fd_table.get(fd) {
             Some(entry) if !entry.allows_io(write) => Err(super::errno::EBADF as u64),
             Some(entry)
-                if matches!(entry.kind, crate::ipc::FdKind::RegularFile(_))
+                if matches!(entry.kind, crate::ipc::FdKind::RegularFile(_) | crate::ipc::FdKind::ProcfsFile { .. })
                     && !(if write {
                         entry.writable()
                     } else {
@@ -456,6 +456,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     // to other processes while we're doing serial writes.
     enum WriteOperation {
         StdIo,
+        Sysctl(crate::fs::procfs::sysctl::Sys),
         Ipc {
             file: alloc::sync::Arc<dyn crate::ipc::object::IpcFile>,
             append: bool,
@@ -568,6 +569,9 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
                         != 0,
                     opened: fd_entry.opened(),
                 },
+                FdKind::ProcfsFile {
+                    source: crate::fs::procfs::ProcEntryType::Sysctl(node), ..
+                } if fd_entry.writable() && node.writable() => WriteOperation::Sysctl(*node),
                 FdKind::ProcfsFile { .. } => WriteOperation::Ebadf,
                 FdKind::ProcfsDirectory { .. } => WriteOperation::Eisdir,
                 FdKind::Epoll(_) => WriteOperation::Ebadf,
@@ -653,6 +657,10 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
 
     // Now perform the actual I/O operation without holding the manager lock
     let result = match write_op {
+        WriteOperation::Sysctl(node) => match node.write(&buffer) {
+            Ok(()) => SyscallResult::Ok(count),
+            Err(e) => SyscallResult::Err(e),
+        },
         WriteOperation::Ipc { file, append } => match file.write(&buffer, append) {
             Ok(n) => SyscallResult::Ok(n),
             Err(e) => SyscallResult::Err(e),
@@ -1038,16 +1046,6 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     let read = || -> SyscallResult {
     use crate::ipc::FdKind;
 
-    // Use trace level for stdin reads to avoid log spam during interactive shell
-    if fd != 0 {
-        log::debug!(
-            "sys_read: fd={}, buf_ptr={:#x}, count={}",
-            fd,
-            buf_ptr,
-            count
-        );
-    }
-
     // Validate buffer pointer and count
     if count == 0 {
         // Linux checks the descriptor before honouring a degenerate transfer
@@ -1123,6 +1121,36 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
     };
 
     match &fd_entry.kind {
+        // Do not log reads of the log itself. A diagnostic per read would
+        // keep a reader permanently ready on debug builds.
+        FdKind::Device(crate::fs::devfs::DeviceType::Kmsg) => {
+            use crate::fs::devfs::kmsg;
+            let description = fd_entry.open_description();
+            let nonblocking = fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
+            // Log producers cannot wake a queue from arbitrary contexts.
+            // Use poll's timed, signal-interruptible rescan for this device.
+            let mut wait = super::multiplex::WaitSet::new(thread_id);
+            if let Err(error) = wait.watch(fd_entry, crate::ipc::poll::events::POLLIN) {
+                return SyscallResult::Err(error);
+            }
+            drop(manager_guard);
+            // A single record fits in the existing read staging budget.
+            let Ok(mut dst) = regular_read::zeroed((count as usize).min(regular_read::CHUNK)) else {
+                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            };
+            let cursor = &description.kmsg_cursor;
+            match kmsg::read_with_status(cursor, &mut dst, nonblocking, || {
+                wait.park(u64::MAX, || kmsg::ready(cursor))
+            }) {
+                Ok(n) => {
+                    if copy_to_user(buf_ptr, dst.as_ptr() as u64, n).is_err() {
+                        return SyscallResult::Err(super::errno::EFAULT as u64);
+                    }
+                    SyscallResult::Ok(n as u64)
+                }
+                Err(error) => SyscallResult::Err(error),
+            }
+        }
         FdKind::Ipc(file) => {
             if !fd_entry.readable() {
                 return SyscallResult::Err(super::errno::EBADF as u64);
@@ -1493,6 +1521,9 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             } else {
                 crate::tty::slave_read::read(hold.pair(), buf_ptr, count, is_nonblocking, opened)
             }
+        }
+        FdKind::ProcfsFile { .. } if !fd_entry.readable() => {
+            SyscallResult::Err(super::errno::EBADF as u64)
         }
         FdKind::ProcfsFile {
             ref content,

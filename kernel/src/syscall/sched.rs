@@ -24,9 +24,9 @@ const RT_PRIORITY_MAX: i32 = 99;
 /// The quantum a SCHED_RR thread runs for: the scheduler's, ten timer ticks
 /// (1000 Hz on ARM64, 200 Hz on x86-64).
 #[cfg(target_arch = "aarch64")]
-const RR_INTERVAL_NS: i64 = 10_000_000;
+pub(crate) const RR_INTERVAL_NS: i64 = 10_000_000;
 #[cfg(target_arch = "x86_64")]
-const RR_INTERVAL_NS: i64 = 50_000_000;
+pub(crate) const RR_INTERVAL_NS: i64 = 50_000_000;
 
 fn result(r: Result<u64, u64>) -> SyscallResult {
     match r {

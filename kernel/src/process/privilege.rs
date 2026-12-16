@@ -15,8 +15,6 @@
 //!   refuses a user thread without a process);
 //! - the display's diagnostic pixel read-back, in `syscall/graphics.rs`, which
 //!   also requires the caller to own the display.
-//!
-//! sethostname joins this list when it lands.
 
 use crate::fs::permissions::Credentials;
 use crate::syscall::errno::{EACCES, EPERM};
@@ -24,6 +22,8 @@ use crate::syscall::errno::{EACCES, EPERM};
 /// An operation reserved to root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
+    /// Change the host name or NIS domain via a syscall or /proc/sys.
+    SetHostName,
     /// Final system reset or power-off, coordinated by PID 1.
     Reboot,
     /// chroot.

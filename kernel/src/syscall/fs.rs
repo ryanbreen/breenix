@@ -411,6 +411,11 @@ fn install_descriptor(
     reserved: Option<ReservedSlot>,
     entry: crate::ipc::fd::FileDescriptor,
 ) -> Result<i32, i32> {
+    // Both devfs opens and permission-checked /proc/pid/fd reopens install
+    // fresh descriptions here. Descriptor copies share the cursor.
+    if matches!(entry.kind, FdKind::Device(crate::fs::devfs::DeviceType::Kmsg)) {
+        crate::fs::devfs::kmsg::open(&entry.open_description().kmsg_cursor);
+    }
     match reserved {
         Some(slot) => slot.install(table, entry),
         None => table.alloc_with_entry(entry),
@@ -882,6 +887,14 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
         return SyscallResult::Err(super::errno::EBADF as u64);
     }
     match &entry.kind {
+        FdKind::Device(crate::fs::devfs::DeviceType::Kmsg) => {
+            let description = entry.open_description();
+            drop(manager_guard);
+            match crate::fs::devfs::kmsg::seek(&description.kmsg_cursor, offset, whence) {
+                Ok(pos) => SyscallResult::Ok(pos),
+                Err(error) => SyscallResult::Err(error as u64),
+            }
+        }
         FdKind::Ipc(file) => {
             let file = file.clone();
             drop(manager_guard);
@@ -2248,8 +2261,11 @@ fn access_resolved(
                 };
             }
             let path = resolved.virtual_path().unwrap_or("");
-            if let Some(attrs) = crate::fs::procfs::receive_counters_attrs(path) {
-                return if mode & 0o2 == 0 && cred.may(attrs, mode) {
+            if let Some(attrs) = crate::fs::procfs::receive_counters_attrs(path)
+                .or_else(|| crate::fs::procfs::sysctl_attrs(path))
+            {
+                // Root may override DAC but cannot make a constant tunable.
+                return if (mode & 0o2 == 0 || attrs.permissions() & 0o200 != 0) && cred.may(attrs, mode) {
                     SyscallResult::Ok(0)
                 } else {
                     SyscallResult::Err(EACCES as u64)
@@ -2318,6 +2334,9 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
     };
 
     if let Some(inode) = directory_inode {
+        if normalized.starts_with("/proc/sys") && flags & (3 | O_TRUNC) != O_RDONLY {
+            return SyscallResult::Err(super::errno::EISDIR as u64);
+        }
         let dir_path = match super::exec::copy_string(normalized) {
             Ok(path) => path,
             Err(errno) => return SyscallResult::Err(errno),
@@ -2359,7 +2378,8 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
         };
     }
 
-    let attrs = crate::fs::procfs::receive_counters_attrs(normalized);
+    let attrs = crate::fs::procfs::receive_counters_attrs(normalized)
+        .or_else(|| crate::fs::procfs::sysctl_attrs(normalized));
     if let Some(attrs) = attrs {
         let cred = match current_file_credentials() {
             Ok(cred) => cred,
@@ -2368,7 +2388,7 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
         if let Err(error) = check_open_access(attrs, flags, &cred) {
             return SyscallResult::Err(error);
         }
-        if flags & (0x3 | O_TRUNC) != O_RDONLY {
+        if flags & (0x3 | O_TRUNC) != O_RDONLY && attrs.permissions() & 0o200 == 0 {
             return SyscallResult::Err(super::errno::EROFS as u64);
         }
     }
@@ -3283,6 +3303,7 @@ fn handle_procfs_getdents64(
     };
     let names = [".", ".."].into_iter()
         .chain(listed.iter().map(String::as_str))
+        .chain(crate::fs::procfs::sysctl::Sys::children(dir_path).map(|node| node.name()))
         .chain(trace)
         .chain(fixed.iter().copied());
 

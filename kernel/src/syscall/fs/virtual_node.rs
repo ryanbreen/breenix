@@ -92,7 +92,7 @@ fn fill_proc(st: &mut Stat, path: &str) -> Result<(), u64> {
     if directory {
         st.st_mode = S_IFDIR | 0o555;
         st.st_nlink = 2;
-    } else if let Some(attrs) = procfs::receive_counters_attrs(path) {
+    } else if let Some(attrs) = procfs::receive_counters_attrs(path).or_else(|| procfs::sysctl_attrs(path)) {
         st.st_mode = attrs.mode;
         st.st_uid = attrs.uid;
         st.st_gid = attrs.gid;

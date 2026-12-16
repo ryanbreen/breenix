@@ -276,6 +276,8 @@ pub type MountedNode = (Arc<crate::fs::vfs::VNode>, crate::fs::attrs::MountFlags
 /// State shared by descriptors created by dup, fork and descriptor passing.
 pub(crate) struct OpenFileDescription {
     status: AtomicU32,
+    /// /dev/kmsg sequence shared across dup and fork (open(2), dup(2)).
+    pub(crate) kmsg_cursor: AtomicU64,
     pub(crate) flock: spin::Once<Arc<crate::fs::flock::FileLocks>>,
     /// A regular file opened with write access counts in its file's writers
     /// until its last descriptor closes (ETXTBSY, docs/plans/e3-page-cache.md 10.3).
@@ -286,6 +288,7 @@ impl OpenFileDescription {
     fn new(status: u32) -> Self {
         Self {
             status: AtomicU32::new(status),
+            kmsg_cursor: AtomicU64::new(0),
             flock: spin::Once::new(),
             writer: spin::Once::new(),
         }

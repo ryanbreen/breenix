@@ -1,0 +1,193 @@
+//! /proc/sys catalog and mutable values. Paths and units follow
+//! proc_sys_kernel(5), proc_sys_fs(5), and the documented interfaces in
+//! admin-guide/sysctl/{kernel,net,vm} and networking/ip-sysctl.
+use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::process::privilege::{require, Operation};
+use crate::syscall::errno::{EINVAL, EROFS};
+
+macro_rules! catalog {
+    ($($key:ident => $path:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Sys { $($key),+ }
+        impl Sys {
+            pub const ALL: &'static [Self] = &[$(Self::$key),+];
+            pub fn path(self) -> &'static str {
+                match self { $(Self::$key => concat!("/proc/sys", $path)),+ }
+            }
+        }
+    }
+}
+
+catalog! {
+    Root => "",
+    Kernel => "/kernel",
+    Ostype => "/kernel/ostype",
+    Osrelease => "/kernel/osrelease",
+    Version => "/kernel/version",
+    Hostname => "/kernel/hostname",
+    Domainname => "/kernel/domainname",
+    Msgmax => "/kernel/msgmax",
+    Msgmnb => "/kernel/msgmnb",
+    Msgmni => "/kernel/msgmni",
+    Sem => "/kernel/sem",
+    Shmmax => "/kernel/shmmax",
+    Shmall => "/kernel/shmall",
+    Shmmni => "/kernel/shmmni",
+    Ngroups => "/kernel/ngroups_max",
+    Timeslice => "/kernel/sched_rr_timeslice_ms",
+    Random => "/kernel/random",
+    Uuid => "/kernel/random/uuid",
+    BootId => "/kernel/random/boot_id",
+    Printk => "/kernel/printk",
+    Fs => "/fs",
+    NrOpen => "/fs/nr_open",
+    Net => "/net",
+    Core => "/net/core",
+    Somaxconn => "/net/core/somaxconn",
+    Rmem => "/net/core/rmem_max",
+    Wmem => "/net/core/wmem_max",
+    Ipv4 => "/net/ipv4",
+    SynRetries => "/net/ipv4/tcp_syn_retries",
+    Retries2 => "/net/ipv4/tcp_retries2",
+    Vm => "/vm",
+    DirtyRatio => "/vm/dirty_ratio",
+}
+
+// Existing Breenix uname(2) fields. sethostname(2), getdomainname(2)
+// allow 64 bytes excluding the terminating NUL.
+pub const OSTYPE: &str = "Breenix";
+pub const RELEASE: &str = "0.1.0";
+pub const VERSION: &str = "Breenix 0.1";
+pub const NAME_MAX: usize = 64;
+type Field = [u8; NAME_MAX + 1];
+
+const fn field(bytes: &[u8]) -> Field {
+    let mut out = [0; NAME_MAX + 1];
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] != 0 {
+        out[i] = bytes[i];
+        i += 1;
+    }
+    out
+}
+
+// uname runs preemptibly. Hold the IRQ-safe lock only for a fixed-size
+// copy. Keep user access, allocation and formatting outside it.
+static HOST: IrqSafeMutex<Field> = IrqSafeMutex::new(field(b"breenix"));
+static DOMAIN: IrqSafeMutex<Field> = IrqSafeMutex::new(field(b"(none)"));
+
+impl Sys {
+    pub fn name(self) -> &'static str {
+        self.path().rsplit('/').next().unwrap()
+    }
+
+    pub fn children(dir: &str) -> impl Iterator<Item = Self> + '_ {
+        // /proc itself already lists Root through the static registry.
+        let nodes = if dir.starts_with(Self::Root.path()) {
+            Self::ALL
+        } else {
+            &[]
+        };
+        nodes.iter().copied().filter(move |node| {
+            node.path()
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| parent == dir)
+        })
+    }
+
+    pub fn directory(self) -> bool {
+        matches!(
+            self,
+            Self::Root
+                | Self::Kernel
+                | Self::Random
+                | Self::Fs
+                | Self::Net
+                | Self::Core
+                | Self::Ipv4
+                | Self::Vm
+        )
+    }
+
+    pub fn writable(self) -> bool {
+        matches!(self, Self::Hostname | Self::Domainname | Self::Printk)
+    }
+
+    fn storage(self) -> &'static IrqSafeMutex<Field> {
+        match self {
+            Self::Hostname => &HOST,
+            Self::Domainname => &DOMAIN,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn name_bytes(self) -> Field {
+        *self.storage().lock()
+    }
+
+    pub(crate) fn set_name(self, bytes: &[u8]) -> Result<(), u64> {
+        if bytes.len() > NAME_MAX {
+            return Err(EINVAL as u64);
+        }
+        let value = field(bytes);
+        *self.storage().lock() = value;
+        Ok(())
+    }
+
+    // Recheck the current caller even for an inherited descriptor.
+    pub fn write(self, bytes: &[u8]) -> Result<(), u64> {
+        match self {
+            Self::Hostname | Self::Domainname => {
+                require(Operation::SetHostName)?;
+                self.set_name(bytes.strip_suffix(b"\n").unwrap_or(bytes))
+            }
+            Self::Printk => {
+                require(Operation::KernelLog)?;
+                // syslog(2): console, default message, minimum console,
+                // default console. Breenix accepts a prefix, with thresholds
+                // 0..=8 and message severities 0..=7. Publish only on success.
+                let bad = EINVAL as u64;
+                let mut levels = crate::log_buffer::printk();
+                let mut words = core::str::from_utf8(bytes)
+                    .map_err(|_| bad)?
+                    .split_ascii_whitespace()
+                    .peekable();
+                if words.peek().is_none() {
+                    return Err(bad);
+                }
+                for (i, word) in words.enumerate() {
+                    let slot = levels.get_mut(i).ok_or(bad)?;
+                    *slot = word.parse().map_err(|_| bad)?;
+                    if *slot > if i == 1 { 7 } else { 8 } {
+                        return Err(bad);
+                    }
+                }
+                crate::log_buffer::set_printk(levels);
+                Ok(())
+            }
+            _ => Err(EROFS as u64),
+        }
+    }
+
+    // RFC 9562 §§4.1, 5.4. admin-guide/sysctl/kernel "random" specifies
+    // one UUID per retrieval and one boot_id retained from first retrieval.
+    pub fn uuid(self, random: impl FnOnce() -> [u8; 16]) -> [u8; 16] {
+        static BOOT: IrqSafeMutex<Option<[u8; 16]>> = IrqSafeMutex::new(None);
+        let generate = || {
+            let mut id = random();
+            id[6] = (id[6] & 0x0f) | 0x40;
+            id[8] = (id[8] & 0x3f) | 0x80;
+            id
+        };
+        if self == Self::BootId {
+            if let Some(id) = *BOOT.lock() {
+                return id;
+            }
+            // Draw outside the lock. Concurrent first readers keep the winner.
+            let id = generate();
+            *BOOT.lock().get_or_insert(id)
+        } else {
+            generate()
+        }
+    }
+}

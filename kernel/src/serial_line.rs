@@ -131,6 +131,8 @@ impl Port for Uart {
 /// Capture a formatted record in the kernel log only, under the same
 /// exclusion as UART log capture. The formatter feeds capture directly.
 pub fn capture_fmt(args: core::fmt::Arguments) {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    crate::log_buffer::formatted_record(crate::log_buffer::severity(log::Level::Debug), args);
     uart_owner::capture_only::<Uart>(args);
 }
 
@@ -141,9 +143,10 @@ pub fn capture_fmt(args: core::fmt::Arguments) {
 fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     writer: Writer,
     bytes: &[u8],
-    level: log::Level,
+    level: impl Into<Option<log::Level>>,
     attributed: bool,
 ) {
+    let level = level.into();
     if bytes.is_empty() {
         return;
     }
@@ -181,6 +184,11 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     // linked call graph; logged records and the idle loop drain the list.
     if TEE {
         write_notices_from_thread();
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        if writer == Writer::Kernel {
+            let priority = level.map(crate::log_buffer::severity).unwrap_or_else(|| crate::log_buffer::printk()[1]);
+            crate::log_buffer::kernel_record(priority, bytes);
+        }
     }
     // Ordinary output must not revoke a stalled terminal record: replay would
     // leave its abandoned prefix in the capture. Raw and emergency writers
@@ -202,7 +210,12 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     drop(ownership);
     // The kernel log, as the log rings keep it, also goes to the screen console.
     if TEE && writer == Writer::Kernel {
-        crate::console::log_bytes_at(level, bytes);
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        if level.is_none() {
+            crate::console::log_bytes(bytes);
+            return;
+        }
+        crate::console::log_bytes_at(level.unwrap_or(log::Level::Info), bytes);
     }
 }
 
@@ -234,6 +247,8 @@ pub fn write_notices() {
         if notices {
             crate::log_notice::take(|line| {
                 uart_owner::write::<Uart, true>(Writer::Kernel, line, Kind::Line, &mut ownership);
+                #[cfg(any(target_os = "none", target_os = "breenix"))]
+                crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Warn), line);
                 crate::console::log_bytes_at(log::Level::Warn, line);
             });
         }
@@ -691,6 +706,10 @@ fn capture_exit_lines(ownership: &mut Ownership) {
             slot.state.store(SLOT_POSTED, Ordering::Release);
             return;
         }
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        if let Some(record) = line.get(..slot.len.load(Ordering::Relaxed)) {
+            crate::log_buffer::kernel_record(crate::log_buffer::severity(log::Level::Debug), record);
+        }
         slot.state.store(SLOT_FREE, Ordering::Release);
         EXIT_WAITING.fetch_sub(1, Ordering::AcqRel);
     }
@@ -755,6 +774,10 @@ fn write_due_census<const TEE: bool>(ownership: &mut Ownership) {
     if let Some(record) = line.get(..n) {
         // Written on behalf of the exits that asked, not the current thread.
         crate::tracing::providers::output::count_unattributed(record.len() as u64);
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        if TEE {
+            crate::log_buffer::kernel_record(crate::log_buffer::printk()[1], record);
+        }
         uart_owner::write::<Uart, TEE>(Writer::Kernel, record, Kind::Line, ownership);
     }
     CENSUS_WRITTEN.fetch_max(asked, Ordering::AcqRel);
@@ -781,7 +804,7 @@ pub type TeeLine = Buffer<true>;
 /// this entry point. Raw diagnostic buffers cannot link the scheduler wake.
 pub fn write_bytes(writer: Writer, bytes: &[u8]) {
     if writer == Writer::Tty {
-        emit::<false, true, false>(writer, bytes, log::Level::Info, true);
+        emit::<false, true, false>(writer, bytes, None, true);
     } else {
         Line::for_writer(writer).bytes(bytes);
     }
@@ -791,7 +814,7 @@ pub struct Buffer<const TEE: bool, const TERMINAL: bool = false, const UNATTRIBU
     bytes: [MaybeUninit<u8>; CAPACITY],
     len: usize,
     writer: Writer,
-    level: log::Level,
+    level: Option<log::Level>,
     /// Whether the bytes count toward the current thread (`output_accounting`).
     attributed: bool,
 }
@@ -809,7 +832,7 @@ impl<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>
             bytes: [MaybeUninit::uninit(); CAPACITY],
             len: 0,
             writer,
-            level: log::Level::Info,
+            level: None,
             attributed: true,
         }
     }
@@ -821,7 +844,7 @@ impl<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>
             bytes: [MaybeUninit::uninit(); CAPACITY],
             len: 0,
             writer: Writer::Kernel,
-            level: log::Level::Info,
+            level: None,
             attributed: false,
         }
     }
@@ -829,7 +852,7 @@ impl<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>
     /// Carry a structured kernel record's severity through UART chunking.
     pub fn with_level(level: log::Level) -> Self {
         let mut line = Self::new();
-        line.level = level;
+        line.level = Some(level);
         line
     }
 

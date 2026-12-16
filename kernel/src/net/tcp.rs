@@ -271,8 +271,8 @@ const RTO_MAX_MS: u64 = 120_000;
 const RTO_GRANULARITY_MS: u64 = 1;
 /// Timeouts tolerated before a connection gives up with ETIMEDOUT: Linux's
 /// `tcp_retries2`, and `tcp_syn_retries` during the handshake.
-const MAX_RETRIES: u32 = 15;
-const MAX_SYN_RETRIES: u32 = 6;
+pub(crate) const MAX_RETRIES: u32 = 15;
+pub(crate) const MAX_SYN_RETRIES: u32 = 6;
 
 /// Keepalive under SO_KEEPALIVE, with Linux's defaults: the first probe after
 /// `tcp_keepalive_time` of silence, then one every `tcp_keepalive_intvl`, and
