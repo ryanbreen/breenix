@@ -55,6 +55,13 @@ impl Vm {
                     return Ok(None);
                 };
                 self.input.opened = true;
+                if !self.cfg.traditional && path != "-" && std::path::Path::new(&path).is_dir() {
+                    eprintln!(
+                        "{}: warning: command line argument `{path}' is a directory: skipped",
+                        self.cfg.args[0]
+                    );
+                    continue;
+                }
                 self.set("FILENAME", Str(path.clone()));
                 self.set("FNR", Num(0.));
                 self.set("ERRNO", Str(String::new()));
