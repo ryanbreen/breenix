@@ -864,17 +864,33 @@ fn reopen_held(
                     check_open_access(device.attrs(), flags, cred)?;
                 }
                 FdKind::PtySlave(pair) => {
+                    if !pair.is_unlocked() || pair.master_closed() {
+                        return Err(5);
+                    }
                     let (uid, gid, mode) = pair.slave_owner();
                     check_open_access(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), flags, cred)?;
                 }
-                FdKind::PtyMaster(_) | FdKind::StdIo(_) => return Err(13),
-                _ if fd.namespace_node.is_none() || (flags & 3) != (fd.status_flags() & 3) => return Err(13),
-                _ => {}
+                FdKind::FifoRead(_, _, fifo)
+                | FdKind::FifoWrite(_, _, fifo)
+                | FdKind::FifoReadWrite(_, _, fifo) => {
+                    let node = crate::arch_without_interrupts(|| fifo.lock().handle.clone())
+                        .ok_or(13u64)?;
+                    check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
+                    if flags & 3 != fd.status_flags() & 3 && !matches!(fd.kind, FdKind::FifoReadWrite(..)) {
+                        return Err(13);
+                    }
+                }
+                _ => return Err(13),
             }
             if let Some(node) = &fd.namespace_node {
                 check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
             }
-            let entry = FileDescriptor::try_opened(fd.kind, flags)?.on_mount(fd.mount_flags);
+            let kind = match (fd.kind, flags & 3) {
+                (FdKind::FifoReadWrite(path, buffer, fifo), O_RDONLY) => FdKind::FifoRead(path, buffer, fifo),
+                (FdKind::FifoReadWrite(path, buffer, fifo), O_WRONLY) => FdKind::FifoWrite(path, buffer, fifo),
+                (kind, _) => kind,
+            };
+            let entry = FileDescriptor::try_opened(kind, flags)?.on_mount(fd.mount_flags);
             crate::ipc::fd::add_reference(&entry.kind);
             Ok(entry.with_inode(fd.namespace_node.map(|node| (node, fd.mount_flags))))
         }
