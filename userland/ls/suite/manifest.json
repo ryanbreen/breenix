@@ -2,6 +2,7 @@
   "format": 1,
   "program": "ls",
   "binary": "ls",
+  "provenance": "proc-self-fd uses bcapture --linux with {time} for pipe inodes and the PID. Breenix procfs reports mode 0777 and size 0 for descriptor links, and btest supplies /dev/null on stdin.",
   "cases": [
     {
       "id": "versions",
@@ -95,6 +96,12 @@
     {"id": "option-prefixes", "argv": ["--sort=vers", "--color=al", "--format=l", "missing"], "source": "gnu"},
     {"id": "raw-entry", "argv": ["-1", "bytes"], "source": "gnu", "env": {}, "fixture": "raw-entry"},
     {"id": "dangling-target", "argv": ["-L", "-1", "links"], "source": "gnu", "env": {}, "fixture": "dangling-target"},
-    {"id": "aligned-quotes", "argv": ["-C", "--quoting-style=shell", "-w80", "names"], "source": "gnu", "env": {}, "fixture": "aligned-quotes"}
+    {"id": "aligned-quotes", "argv": ["-C", "--quoting-style=shell", "-w80", "names"], "source": "gnu", "env": {}, "fixture": "aligned-quotes"},
+    {
+      "id": "proc-self-fd",
+      "argv": ["-l", "-gG", "--time-style=+fixed", "/proc/self/fd"],
+      "source": "gnu",
+      "env": {"BTEST_TIME": "1"}
+    }
   ]
 }
