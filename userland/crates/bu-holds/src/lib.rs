@@ -18,16 +18,27 @@ pub struct Id {
     pub inode: u64,
 }
 impl Id {
+    fn mapped(device: (u64, u64), inode: u64) -> Self {
+        // Breenix maps prints 00:<mount> in hex. stat encodes the same
+        // mount as the raw dev_t mount + 1, even across a minor rollover.
+        let device = match device {
+            (0, mount) if mount < u64::MAX => Self::device(mount + 1),
+            pair => pair,
+        };
+        Self { device, inode }
+    }
     pub fn of(m: &Metadata) -> Self {
-        // Same dev_t decomposition as userland/stat (major(3), minor(3)).
-        let d = m.dev();
         Self {
-            device: (
-                ((d >> 8) & 0xfff) | ((d >> 32) & 0xfffff000),
-                (d & 0xff) | ((d >> 12) & 0xffffff00),
-            ),
+            device: Self::device(m.dev()),
             inode: m.ino(),
         }
+    }
+    fn device(d: u64) -> (u64, u64) {
+        // Same dev_t decomposition as userland/stat (major(3), minor(3)).
+        (
+            ((d >> 8) & 0xfff) | ((d >> 32) & 0xfffff000),
+            (d & 0xff) | ((d >> 12) & 0xffffff00),
+        )
     }
 }
 pub struct File {
@@ -94,7 +105,8 @@ impl File {
             match key {
                 b"pos" => self.pos = number(value, 10),
                 b"ino" => {
-                    if let Some(n) = number(value, 10) {
+                    // KB uses zero when the descriptor has no namespace node.
+                    if let Some(n) = number(value, 10).filter(|&n| n != 0) {
                         if self.id.is_some_and(|id| id.inode != n) {
                             self.id = None
                         }
@@ -103,6 +115,10 @@ impl File {
                 }
                 b"flags" => {
                     if let Some(flags) = number(value, 8) {
+                        // O_PATH has zero access bits but cannot read.
+                        if flags & 0x0020_0000 != 0 {
+                            continue;
+                        }
                         match flags & 3 {
                             0 => self.fd.push('r'),
                             1 => {
@@ -161,9 +177,13 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
         }
     }
     for map in p.maps(pid).unwrap_or_default() {
-        let id = Id {
-            device: map.device,
-            inode: map.inode,
+        let id = if cfg!(target_os = "linux") {
+            Id {
+                device: map.device,
+                inode: map.inode,
+            }
+        } else {
+            Id::mapped(map.device, map.inode)
         };
         if map.inode == 0 || !map.path.starts_with(b"/") || !seen.insert(id) {
             continue;
@@ -184,4 +204,27 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
         files.push(file)
     }
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapped_device_matches_stat() {
+        assert_eq!(Id::mapped((0, 0), 31).device, (0, 1));
+        assert_eq!(Id::mapped((0, 0xff), 31).device, (1, 0));
+    }
+
+    #[test]
+    fn path_handle_keeps_stat_identity_without_read_access() {
+        let path = std::env::current_exe().unwrap();
+        let meta = path.metadata().unwrap();
+        let id = Id::of(&meta);
+        let mut file = File::new("7".into(), path, Some(meta), b'f');
+        file.info(b"pos:\t0\nflags:\t010000000\nmnt_id:\t0\nino:\t0\n");
+        assert_eq!(file.fd, "7");
+        assert!(file.id == Some(id));
+        assert_eq!(file.inode, Some(id.inode));
+    }
 }
