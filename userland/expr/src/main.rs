@@ -29,7 +29,7 @@ fn matches(text: &str, pattern: &str) -> Result<String, String> {
         _ => "Invalid regular expression",
     })?;
     let spans = re
-        .captures(text)
+        .gnu_captures_at(text, 0)
         .map_err(|_| "regular expression too large")?
         .filter(|v| v[0].as_ref().is_some_and(|s| s.start == 0));
     if re.group_count() > 0 {
