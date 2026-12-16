@@ -1,3 +1,11 @@
 literal	Homebrew gtac	tac (GNU coreutils) 9.12
 before	Homebrew gtac	tac (GNU coreutils) 9.12
 regex	Homebrew gtac	tac (GNU coreutils) 9.12
+commit	Homebrew gtac	tac (GNU coreutils) 9.12
+suffix	Homebrew gtac	tac (GNU coreutils) 9.12
+repeat	Homebrew gtac	tac (GNU coreutils) 9.12
+plus	Homebrew gtac	tac (GNU coreutils) 9.12
+overlap	Homebrew gtac	tac (GNU coreutils) 9.12
+prefix	Homebrew gtac	tac (GNU coreutils) 9.12
+lines	Homebrew gtac	tac (GNU coreutils) 9.12
+empty	Homebrew gtac	tac (GNU coreutils) 9.12

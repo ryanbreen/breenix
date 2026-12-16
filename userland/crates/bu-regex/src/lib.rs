@@ -4,6 +4,8 @@
 mod capture;
 mod compile;
 mod dfa;
+mod separator;
+pub use separator::Separator;
 
 use bu_locale::Class;
 use compile::{Assert, Inst, Item, Prog};

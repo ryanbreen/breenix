@@ -25,6 +25,46 @@
         "-s[,:]"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "commit",
+      "argv": ["-b", "-r", "-s", "^commit"],
+      "source": "gnu"
+    },
+    {
+      "id": "suffix",
+      "argv": ["-r", "-s", "end$"],
+      "source": "gnu"
+    },
+    {
+      "id": "repeat",
+      "argv": ["-r", "-s", "[0-9][0-9]*"],
+      "source": "gnu"
+    },
+    {
+      "id": "plus",
+      "argv": ["-r", "-s", "[0-9]+"],
+      "source": "gnu"
+    },
+    {
+      "id": "overlap",
+      "argv": ["-br", "-s", "aba"],
+      "source": "gnu"
+    },
+    {
+      "id": "prefix",
+      "argv": ["-r", "-s", "a$"],
+      "source": "gnu"
+    },
+    {
+      "id": "lines",
+      "argv": ["-r", "-s", "^"],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": ["-r", "-s", ""],
+      "source": "gnu"
     }
   ]
 }

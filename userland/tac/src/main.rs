@@ -1,3 +1,4 @@
+mod regex;
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use std::{io::Write, process::ExitCode};
@@ -5,7 +6,7 @@ const HELP: &str = r#"Usage: tac [OPTION]... [FILE]...
 Write records in reverse order within each input.
   -b, --before  Keep the separator with the following text
   -s, --separator=TEXT  Split on TEXT (empty means NUL)
-  -r, --regex  Interpret TEXT as a basic regular expression
+  -r, --regex  Interpret TEXT as a regular expression
   --help  Show usage    --version  Show release
 "#;
 const OPTIONS: &[Spec] = &[
@@ -50,8 +51,11 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
-    let pattern = if regex && !sep.is_empty() {
-        match bu_sys::BasicPattern::compile(sep) {
+    let mut pattern = if regex {
+        if sep.is_empty() {
+            return diag.error("separator cannot be empty", 1);
+        }
+        match bu_regex::Separator::new(sep) {
             Ok(p) => Some(p),
             Err(e) => return diag.error(e, 1),
         }
@@ -66,6 +70,10 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
+            if let Some(pattern) = &mut pattern {
+                diag.input_result(file, regex::run(file, pattern, before, out), &mut failed);
+                continue;
+            }
             let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
                 continue;
             };
@@ -77,37 +85,15 @@ fn main() -> ExitCode {
                 continue;
             }
             let mut end = data.len();
-            if let Some(pattern) = &pattern {
-                // Record overlapping matches so the rightmost separator wins.
-                let mut matches = Vec::new();
-                let mut from = 0;
-                while let Some(m) = pattern.find(&data, from)? {
-                    from = m.start + 1;
-                    if !m.is_empty() {
-                        matches.push(m)
-                    }
-                }
-                let mut limit = end;
-                for m in matches.into_iter().rev() {
-                    if m.end > limit {
-                        continue;
-                    }
-                    limit = m.start;
-                    let start = if before { m.start } else { m.end };
-                    out.write_all(&data[start..end])?;
-                    end = start
-                }
-            } else {
-                let mut limit = end;
-                while let Some(pos) = data[..limit]
-                    .windows(delimiter.len())
-                    .rposition(|w| w == delimiter)
-                {
-                    let start = if before { pos } else { pos + delimiter.len() };
-                    out.write_all(&data[start..end])?;
-                    end = start;
-                    limit = pos
-                }
+            let mut limit = end;
+            while let Some(pos) = data[..limit]
+                .windows(delimiter.len())
+                .rposition(|w| w == delimiter)
+            {
+                let start = if before { pos } else { pos + delimiter.len() };
+                out.write_all(&data[start..end])?;
+                end = start;
+                limit = pos
             }
             out.write_all(&data[..end])?
         }

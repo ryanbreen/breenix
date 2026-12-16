@@ -115,6 +115,7 @@ struct Parser<'a> {
     pattern: &'a str,
     i: usize,
     ere: bool,
+    separator: bool,
     prog: Prog,
     /// Groups opened so far, and which of them are closed (for back-references).
     groups: u32,
@@ -232,22 +233,25 @@ impl Parser<'_> {
             let (min, max) = if c == Some(b'*') {
                 self.i += 1;
                 (0, None)
-            } else if self.ere && c == Some(b'+') {
+            } else if (self.ere || self.separator) && c == Some(b'+') {
                 self.i += 1;
                 (1, None)
-            } else if self.ere && c == Some(b'?') {
+            } else if (self.ere || self.separator) && c == Some(b'?') {
                 self.i += 1;
                 (0, Some(1))
             } else if self.ere && c == Some(b'{') && self.ere_interval() {
                 self.i += 1;
                 self.interval()?
-            } else if !self.ere && c == Some(b'\\') && self.peek2() == Some(b'{') {
+            } else if !self.ere && !self.separator && c == Some(b'\\') && self.peek2() == Some(b'{')
+            {
                 self.i += 2;
                 self.interval()?
-            } else if !self.ere && c == Some(b'\\') && self.peek2() == Some(b'+') {
+            } else if !self.ere && !self.separator && c == Some(b'\\') && self.peek2() == Some(b'+')
+            {
                 self.i += 2;
                 (1, None)
-            } else if !self.ere && c == Some(b'\\') && self.peek2() == Some(b'?') {
+            } else if !self.ere && !self.separator && c == Some(b'\\') && self.peek2() == Some(b'?')
+            {
                 self.i += 2;
                 (0, Some(1))
             } else {
@@ -483,7 +487,7 @@ impl Parser<'_> {
         match c {
             b'(' if !self.ere => self.group(),
             b')' if !self.ere => Err(Error::Parenthesis),
-            b'{' if !self.ere => {
+            b'{' if !self.ere && !self.separator => {
                 if first {
                     self.literal(b'{')?;
                     Ok(true)
@@ -589,11 +593,16 @@ impl Parser<'_> {
 }
 
 pub(crate) fn compile(pattern: &str, options: Options) -> Result<Prog> {
+    parse(pattern, options, false)
+}
+
+pub(super) fn parse(pattern: &str, options: Options, separator: bool) -> Result<Prog> {
     let mut parser = Parser {
         p: pattern.as_bytes(),
         pattern,
         i: 0,
         ere: options.extended,
+        separator,
         prog: Prog {
             insts: Vec::new(),
             brackets: Vec::new(),
