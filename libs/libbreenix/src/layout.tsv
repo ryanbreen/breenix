@@ -95,6 +95,8 @@ bin echo bin 0755 0
 bin env bin 0755 0
 bin printenv usr/bin 0755 0
 bin printf bin 0755 0
+bin ps bin 0755 0
+bin pstree usr/bin 0755 0
 bin pwd bin 0755 0
 bin sleep bin 0755 0
 bin test bin 0755 0
