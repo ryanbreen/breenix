@@ -154,7 +154,8 @@ fn main() -> ExitCode {
         }
         let double = word.starts_with("--");
         let body = &word[if double { 2 } else { 1 }..];
-        if double || alt {
+        let declared_short = body.chars().count() == 1 && short.contains(body);
+        if double || (alt && !declared_short) {
             let (key, value) = body
                 .split_once('=')
                 .map_or((body, None), |(k, v)| (k, Some(v)));
