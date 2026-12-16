@@ -28,6 +28,10 @@ fn write_args(out: &mut impl Write, comm: &[u8], argv: &[Vec<u8>], quote: bool) 
 
 pub fn options() -> Vec<Spec> {
     vec![
+        Spec::new("env", None, Required),
+        Spec::new("lightweight", Some('w'), Flag),
+        Spec::new("logpidfile", Some('L'), Flag),
+        Spec::new("queue", Some('q'), Required),
         Spec::new("list-full", Some('a'), Flag),
         Spec::new("ignore-ancestors", Some('A'), Flag),
         Spec::new("count", Some('c'), Flag),
@@ -69,11 +73,14 @@ pub const HELP: &str =
 -u effective user  -U real user  -G real group  -r states  -O minimum age in seconds
 -H require a handler for --signal (default TERM)  -c print a count
 pgrep: -l show names, -a show arguments, -Q quote them, -d set a separator, --quiet omit output
-pkill: -SIGNAL or --signal selects the signal, -e reports deliveries
+--env NAME[=VALUE],... selects by environment. -L requires a locked -F file.
+pgrep and pidwait: -w selects individual threads.
+pkill: -q INTEGER queues a value. -SIGNAL or --signal selects the signal, -e reports deliveries
 Use --inverse for the complement (-v also works outside pkill).";
 
 #[derive(Default)]
 struct Filter<'a> {
+    env: Vec<&'a [u8]>,
     parent: Vec<u32>,
     pid: Vec<u32>,
     group: Vec<u32>,
@@ -92,12 +99,12 @@ fn includes(ids: &[u32], value: Option<u32>) -> bool {
 }
 
 impl Filter<'_> {
-    fn accepts(&self, proc: &Proc, row: &Stat) -> bool {
+    fn accepts(&self, proc: &Proc, pid: u32, row: &Stat) -> bool {
         // proc_pid_stat(5): pgrp, session and sigcatch. proc_pid_status(5):
         // the first two UID columns are real and effective respectively.
         let field = |n| row.field(n).and_then(|v| u32::try_from(v).ok());
         includes(&self.parent, Some(row.ppid))
-            && includes(&self.pid, Some(row.pid))
+            && includes(&self.pid, Some(pid))
             && includes(&self.group, field(5))
             && includes(&self.session, field(6))
             && (self.states.is_empty() || self.states.contains(&row.state))
@@ -109,18 +116,54 @@ impl Filter<'_> {
                         .field(34)
                         .is_some_and(|mask| mask & (1i128 << (sig - 1)) != 0)
             })
-            && (self.uid.is_empty() || includes(&self.uid, owner(proc, row.pid, b"Uid", 0)))
-            && (self.euid.is_empty() || includes(&self.euid, owner(proc, row.pid, b"Uid", 1)))
-            && (self.gid.is_empty() || includes(&self.gid, owner(proc, row.pid, b"Gid", 0)))
+            && (self.uid.is_empty() || includes(&self.uid, owner(proc, pid, b"Uid", 0)))
+            && (self.euid.is_empty() || includes(&self.euid, owner(proc, pid, b"Uid", 1)))
+            && (self.gid.is_empty() || includes(&self.gid, owner(proc, pid, b"Gid", 0)))
     }
 }
 
-fn pidfile(path: &OsStr) -> io::Result<Vec<u32>> {
+#[derive(Debug)]
+pub(super) struct Unlocked;
+impl std::fmt::Display for Unlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pidfile not locked")
+    }
+}
+impl std::error::Error for Unlocked {}
+
+fn locked(file: &fs::File) -> io::Result<bool> {
+    // The raw Breenix record-lock ABI isn't available on the Mac host.
+    #[cfg(not(target_os = "macos"))]
+    if bu_sys::process::record_locked(std::os::fd::AsFd::as_fd(file))? {
+        return Ok(true);
+    }
+    // Shared probes coexist, so concurrent readers cannot validate a stale PID.
+    // The fresh description drops its lock on return from pidfile.
+    match file.try_lock_shared() {
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+        Ok(()) => Ok(false),
+    }
+}
+
+fn pidfile(path: &OsStr, require_lock: bool) -> io::Result<Vec<u32>> {
     let mut data = Vec::new();
     if path == "-" {
+        if require_lock {
+            // Probe a separate description so the caller's stdin lock and
+            // current file position are unchanged (proc_pid_fd(5)).
+            let probe = fs::File::open(format!("/proc/{}/fd/0", std::process::id()))?;
+            if !probe.metadata()?.is_file() || !locked(&probe)? {
+                return Err(io::Error::other(Unlocked));
+            }
+        }
         io::stdin().read_to_end(&mut data)?;
     } else {
-        data = fs::read(path)?
+        let mut file = fs::File::open(path)?;
+        if require_lock && !locked(&file)? {
+            return Err(io::Error::other(Unlocked));
+        }
+        file.read_to_end(&mut data)?;
     }
     let ids = data
         .split(u8::is_ascii_whitespace)
@@ -151,6 +194,14 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
     let list = name == "pgrep";
     let send = name == "pkill";
     let has = |name: &str| args.options.iter().any(|o| o.name == name);
+    let threads = has("lightweight");
+    if threads && send {
+        return Err(syntax("-w is unavailable with pkill"));
+    }
+    if has("logpidfile") && !has("pidfile") {
+        return Err(syntax("-L requires -F"));
+    }
+    let mut queue = None;
     let mut filter = Filter::default();
     let mut delim = b"\n".as_slice();
     let me = std::process::id();
@@ -160,6 +211,26 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
         let raw = opt.value.unwrap_or_default().as_bytes();
         let words = raw.split(|&b| b == b',');
         match opt.name {
+            "env" => {
+                for word in words {
+                    if word.is_empty() || word.starts_with(b"=") {
+                        return Err(syntax("missing environment name"));
+                    }
+                    filter.env.push(word);
+                }
+            }
+            "queue" => {
+                if !send {
+                    return Err(syntax("-q requires pkill"));
+                }
+                queue = Some(
+                    std::str::from_utf8(raw)
+                        .ok()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .ok_or_else(|| syntax("invalid queue value"))?,
+                );
+                continue;
+            }
             "ns" | "nslist" => return Err(syntax("namespace selection is unavailable")),
             "cgroup" => return Err(syntax("cgroup selection is unavailable")),
             "mrelease" => return Err(syntax("process_mrelease is unavailable")),
@@ -187,7 +258,9 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
                 if has("pid") {
                     return Err(syntax("cannot combine -F and -p"));
                 }
-                filter.pid.extend(pidfile(opt.value.unwrap())?)
+                filter
+                    .pid
+                    .extend(pidfile(opt.value.unwrap(), has("logpidfile"))?)
             }
             "parent" | "pid" | "pgroup" | "session" => {
                 for word in words {
@@ -247,26 +320,59 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
     };
     let full = has("full");
     let mut rows = Vec::new();
-    for row in
+    let mut groups = std::collections::BTreeMap::new();
+    for leader in
         proc.select(|s| s.pid > 0 && s.pid <= i32::MAX as u32 && !exclude.contains(&s.pid))?
     {
-        let mut selected = filter.accepts(proc, &row);
-        let argv = if (selected && full) || has("list-full") || has("shell-quote") {
-            proc.cmdline(row.pid).unwrap_or_default()
+        let pid = leader.pid;
+        // proc_pid_environ(5): only the kernel decides access. An unreadable
+        // environment is unknown, even for inverse selection.
+        let env_match = if filter.env.is_empty() {
+            true
         } else {
-            vec![]
+            let Ok(data) = fs::read(proc.process(pid).join("environ")) else {
+                continue;
+            };
+            data.split(|&b| b == 0).any(|entry| {
+                let Some(eq) = entry.iter().position(|&b| b == b'=') else {
+                    return false;
+                };
+                filter.env.contains(&entry) || filter.env.contains(&&entry[..eq])
+            })
         };
-        if let Some(re) = &re {
-            if selected {
-                selected = if full {
-                    matches(re, &argv.join(&b' '), has("exact"))?
-                } else {
-                    matches(re, &row.comm, has("exact"))?
+        let candidates = if threads {
+            let mut tasks = Vec::new();
+            for tid in proc.tasks(pid).unwrap_or_default() {
+                if let Ok(task) = proc.task_stat(pid, tid) {
+                    if task.pid == tid {
+                        groups.insert(tid, pid);
+                        tasks.push(task);
+                    }
                 }
             }
-        }
-        if selected != inverse {
-            rows.push((row, argv))
+            tasks
+        } else {
+            vec![leader]
+        };
+        for row in candidates {
+            let mut selected = env_match && filter.accepts(proc, pid, &row);
+            let argv = if (selected && full) || has("list-full") || has("shell-quote") {
+                proc.cmdline(pid).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            if let Some(re) = &re {
+                if selected {
+                    selected = if full {
+                        matches(re, &argv.join(&b' '), has("exact"))?
+                    } else {
+                        matches(re, &row.comm, has("exact"))?
+                    }
+                }
+            }
+            if selected != inverse {
+                rows.push((row, argv))
+            }
         }
     }
     if newest || oldest {
@@ -282,16 +388,42 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
         writeln!(out, "{}", rows.len())?
     }
     if !send && !list {
-        wait_for(
-            proc,
-            rows.iter().map(|(r, _)| (r.pid as i32, start(r))).collect(),
-            true,
-        )?;
+        if threads {
+            // A TID need not be a process ID. Probe its original task directory.
+            wait::wait(
+                rows.iter()
+                    .map(|(r, _)| ((groups[&r.pid], r.pid), start(r)))
+                    .collect(),
+                |(pid, tid)| match proc.task_stat(pid, tid) {
+                    Ok(row) if row.state != b'Z' => Ok(Some(start(&row))),
+                    Ok(_) => Ok(None),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e),
+                },
+                wait_tick,
+            )?;
+        } else {
+            wait_for(
+                proc,
+                rows.iter().map(|(r, _)| (r.pid as i32, start(r))).collect(),
+                true,
+            )?;
+        }
         return Ok(!rows.is_empty());
     }
     if send {
         let selected = rows.len();
-        let success = deliver(proc, rows, sig, has("echo") && !count, &mut out, kill)?;
+        let success = deliver(
+            proc,
+            rows,
+            sig,
+            has("echo") && !count,
+            &mut out,
+            |pid, sig| match queue {
+                Some(value) => bu_sys::process::sigqueue(pid, sig, value),
+                None => kill(pid, sig),
+            },
+        )?;
         if count {
             writeln!(out, "{selected}")?;
         }
@@ -338,7 +470,7 @@ fn deliver(
     });
     if echo {
         for (row, _) in &rows {
-            out.write_all(printable(&row.comm, false).as_bytes())?;
+            out.write_all(&printable(&row.comm, false))?;
             writeln!(out, " killed (pid {})", row.pid)?;
         }
     }
@@ -370,10 +502,10 @@ fn write_listing(
     if let Some(args) = argv {
         let mut raw = Vec::new();
         write_args(&mut raw, comm, args, quote)?;
-        out.write_all(printable(&raw, !args.is_empty()).as_bytes())
+        out.write_all(&printable(&raw, !args.is_empty()))
     } else {
         out.write_all(b" ")?;
-        out.write_all(printable(comm, false).as_bytes())
+        out.write_all(&printable(comm, false))
     }
 }
 
@@ -389,5 +521,5 @@ fn listing_keeps_one_line_and_printable_utf8() {
     write_listing(&mut output, comm, Some(&args), false).unwrap();
     write_listing(&mut output, comm, None, false).unwrap();
     write_listing(&mut output, comm, Some(&[]), false).unwrap();
-    assert_eq!(output, " café  a b?[31m? nl?nm [nl?nm]".as_bytes());
+    assert_eq!(output, b" caf\xc3\xa9  a b?[31m\xff nl?nm [nl?nm]");
 }

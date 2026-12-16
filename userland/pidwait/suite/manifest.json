@@ -39,6 +39,15 @@
       "env": {
         "BTEST_PROCESS": "alive"
       }
+    },
+    {
+      "id": "unlocked",
+      "argv": [
+        "-LF",
+        "worker.pid"
+      ],
+      "fixture": "unlocked",
+      "source": "gnu"
     }
   ]
 }
