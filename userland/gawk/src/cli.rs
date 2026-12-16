@@ -1,0 +1,587 @@
+//! Program fragments stay in command-line order. An include, unlike -f,
+//! doesn't consume the position of the main program. See the GNU Awk
+//! User's Guide, sections 2.2, 2.5.1 and 2.7.
+use super::parser::unescape;
+use bu_opt::{
+    Arg::{self, Flag, Optional, Required},
+    Spec,
+};
+use std::{
+    collections::HashSet,
+    env,
+    ffi::OsString,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+#[derive(Default)]
+pub struct Config {
+    pub source: String,
+    pub args: Vec<String>,
+    pub vars: Vec<(String, String)>,
+    pub csv: bool,
+    pub big: bool,
+    pub bytes: bool,
+    pub posix: bool,
+    pub traditional: bool,
+    pub sandbox: bool,
+    pub exec: bool,
+    pub non_decimal: bool,
+    pub dump: Option<String>,
+}
+
+const OPTIONS: &[(char, &str, Arg, &str)] = &[
+    (
+        'F',
+        "field-separator",
+        Required,
+        "Set FS before running BEGIN",
+    ),
+    (
+        'v',
+        "assign",
+        Required,
+        "Set NAME=VALUE before running BEGIN",
+    ),
+    ('f', "file", Required, "Read program text from a file or -"),
+    ('e', "source", Required, "Append program text"),
+    (
+        'E',
+        "exec",
+        Required,
+        "Read a program file and treat all remaining arguments as paths",
+    ),
+    (
+        'i',
+        "include",
+        Required,
+        "Read a library once using AWKPATH",
+    ),
+    (
+        'k',
+        "csv",
+        Flag,
+        "Parse comma-separated records with quoted fields",
+    ),
+    ('b', "characters-as-bytes", Flag, "Count bytes in strings"),
+    ('c', "traditional", Flag, "Use traditional awk rules"),
+    ('P', "posix", Flag, "Use POSIX awk rules"),
+    (
+        'r',
+        "re-interval",
+        Flag,
+        "Allow interval quantifiers (default)",
+    ),
+    (
+        'S',
+        "sandbox",
+        Flag,
+        "Forbid external commands and redirections",
+    ),
+    ('M', "bignum", Flag, "Use arbitrary-precision integers"),
+    (
+        'n',
+        "non-decimal-data",
+        Flag,
+        "Read octal and hex numbers in data",
+    ),
+    ('N', "use-lc-numeric", Flag, "Use the system decimal point"),
+    (
+        'L',
+        "lint",
+        Optional,
+        "Warn about portability (fatal, invalid or no-ext)",
+    ),
+    (
+        't',
+        "lint-old",
+        Flag,
+        "Warn about features absent from early awk",
+    ),
+    (
+        'd',
+        "dump-variables",
+        Optional,
+        "List final globals in a file (default awkvars.out)",
+    ),
+    (
+        'o',
+        "pretty-print",
+        Optional,
+        "Write formatted source without running it",
+    ),
+    (
+        'g',
+        "gen-pot",
+        Flag,
+        "Extract strings marked for translation",
+    ),
+    ('O', "optimize", Flag, "Allow optimization (default)"),
+    ('s', "no-optimize", Flag, "Interpret without optimization"),
+    (
+        'l',
+        "load",
+        Required,
+        "Request a dynamic module (unavailable)",
+    ),
+    ('D', "debug", Optional, "Request the debugger (unavailable)"),
+    ('p', "profile", Optional, "Request profiling (unavailable)"),
+    ('I', "trace", Flag, "Request bytecode tracing (unavailable)"),
+    ('C', "copyright", Flag, "Show license information"),
+    ('V', "version", Flag, "Show version information"),
+    ('h', "help", Flag, "Show this summary"),
+];
+
+fn help(name: &str) -> String {
+    let mut s=format!("Usage: {name} [OPTIONS] [--] 'PROGRAM' [FILE | NAME=VALUE]...\n       {name} [OPTIONS] -f SCRIPT [--] [FILE | NAME=VALUE]...\nRun pattern-action rules on successive records. With no files, read standard input.\n");
+    for &(ch, long, arg, desc) in OPTIONS {
+        let suffix = match arg {
+            Flag => "",
+            Required => " ARG",
+            Optional => "[=ARG]",
+        };
+        s.push_str(&format!(
+            "  -{ch}, {:31} {desc}\n",
+            format!("--{long}{suffix}")
+        ));
+    }
+    s.push_str("  -W OPTION                        Select a long option by name\n  --                               End option processing\n");
+    s
+}
+
+fn output(s: &str) -> Result<Option<Config>, String> {
+    bu_io::stdout(|out| out.write_all(s.as_bytes())).map_err(|e| bu_diag::file_error(&e))?;
+    Ok(None)
+}
+
+pub fn assignment(word: &str) -> Option<(String, String)> {
+    let (name, value) = word.split_once('=')?;
+    if name.is_empty()
+        || !name
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((name.into(), unescape(value)))
+}
+
+#[derive(Default)]
+struct Sources {
+    loaded: HashSet<PathBuf>,
+    text: String,
+}
+
+fn locate(name: &str) -> PathBuf {
+    if name.contains('/') {
+        return PathBuf::from(name);
+    }
+    let search = env::var_os("AWKPATH")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ".:/usr/share/awk".into());
+    for suffix in ["", ".awk"] {
+        for dir in env::split_paths(&search) {
+            let path = dir.join(format!("{name}{suffix}"));
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
+    Path::new("/usr/share/awk").join(name)
+}
+
+fn load_error(module: &str) -> String {
+    format!(
+        "fatal: cannot open shared library \x60{module}' for reading: No such file or directory"
+    )
+}
+
+impl Sources {
+    fn file(&mut self, name: &str, once: bool, depth: usize) -> Result<(), String> {
+        let stdin = matches!(name, "-" | "/dev/stdin");
+        let path = if stdin {
+            PathBuf::from("-")
+        } else {
+            locate(name)
+        };
+        let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !self.loaded.insert(identity) && once {
+            return Ok(());
+        }
+        if depth > 128 {
+            return Err("fatal: too many nested includes".into());
+        }
+        let mut src = String::new();
+        let result = if stdin {
+            io::stdin().read_to_string(&mut src)
+        } else {
+            fs::File::open(&path).and_then(|mut file| file.read_to_string(&mut src))
+        };
+        result.map_err(|e| {
+            format!(
+                "fatal: cannot open source file '{name}' for reading: {}",
+                bu_diag::file_error(&e)
+            )
+        })?;
+        self.append(&src, depth)
+    }
+
+    fn append(&mut self, src: &str, depth: usize) -> Result<(), String> {
+        for line in src.lines() {
+            let mut rest = line;
+            loop {
+                let start = rest.trim_start();
+                let (prefix, arg) = if let Some(arg) = start.strip_prefix("@include") {
+                    ("include", arg)
+                } else if let Some(arg) = start.strip_prefix("@load") {
+                    ("load", arg)
+                } else {
+                    break;
+                };
+                let Some((file, tail)) = arg
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|s| s.split_once('"'))
+                else {
+                    return Err(format!("syntax error in @{prefix}"));
+                };
+                if prefix == "load" {
+                    return Err(load_error(file));
+                }
+                self.file(file, true, depth + 1)?;
+                rest = tail.trim_start().trim_start_matches(';');
+            }
+            self.text.push_str(rest);
+            self.text.push('\n');
+        }
+        Ok(())
+    }
+}
+
+// Limit each getopt call to one option word and its possible argument.
+// This preserves clusters and long abbreviations while allowing -E to
+// stop option processing even when the next word looks like a flag.
+fn takes_next(word: &str) -> bool {
+    if let Some(long) = word.strip_prefix("--") {
+        return OPTIONS
+            .iter()
+            .any(|&(_, s, a, _)| s.starts_with(long) && a == Required);
+    }
+    let mut chars = word[1..].chars();
+    while let Some(c) = chars.next() {
+        if let Some(&(_, _, arg, _)) = OPTIONS.iter().find(|&&(short, _, _, _)| short == c) {
+            if arg != Flag {
+                return arg == Required && chars.as_str().is_empty();
+            }
+        }
+    }
+    false
+}
+
+pub fn parse() -> Result<Option<Config>, String> {
+    let mut argv = env::args_os();
+    let path = argv.next().unwrap_or_default();
+    let name = Path::new(&path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("gawk");
+    parse_options(name, &argv.collect::<Vec<_>>()).map_err(|e| format!("{name}: {e}"))
+}
+
+fn parse_options(name: &str, mut args: &[OsString]) -> Result<Option<Config>, String> {
+    let specs: Vec<_> = OPTIONS
+        .iter()
+        .map(|&(ch, long, arg, _)| Spec::new(long, Some(ch), arg))
+        .collect();
+    let mut config = Config {
+        posix: env::var_os("POSIXLY_CORRECT").is_some(),
+        args: vec![name.into()],
+        ..Config::default()
+    };
+    let mut sources = Sources::default();
+    let mut main = false;
+    let mut lint = None;
+    let mut pretty = None;
+    let mut pot = false;
+    while let Some(arg) = args.first() {
+        if config.exec {
+            break;
+        }
+        let word = arg.to_string_lossy();
+        if word == "--" {
+            args = &args[1..];
+            break;
+        }
+        if !word.starts_with('-') || word == "-" {
+            break;
+        }
+        let word = if let Some(suffix) = word.strip_prefix("-W") {
+            let long = if suffix.is_empty() {
+                args = &args[1..];
+                args.first()
+                    .and_then(|s| s.to_str())
+                    .ok_or("option requires an argument -- 'W'")?
+            } else {
+                suffix
+            };
+            std::borrow::Cow::Owned(format!("--{long}"))
+        } else {
+            word
+        };
+        let count = if args.len() > 1 && takes_next(&word) {
+            2
+        } else {
+            1
+        };
+        let mut words = args[..count].to_vec();
+        if let std::borrow::Cow::Owned(long) = word {
+            words[0] = long.into()
+        }
+        let options = match bu_opt::parse(&specs, &words, true) {
+            Ok(parsed) => parsed.options,
+            Err(e)
+                if main
+                    && !config.posix
+                    && (e.starts_with("invalid option")
+                        || e.starts_with("unrecognized option")) =>
+            {
+                break
+            }
+            Err(e) => return Err(format!("{e}\nTry '{name} --help' for more information.")),
+        };
+        args = &args[count..];
+        for opt in options {
+            let value = opt.value.unwrap_or_default().to_string_lossy();
+            let s = value.as_ref();
+            match opt.name {
+                "help" => return output(&help(name)),
+                "version" => {
+                    return output(&format!(
+                        "{name} (Breenix userland) {}\n",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                }
+                "copyright" => {
+                    return output("Breenix userland, PolyForm Noncommercial License 1.0.0\n")
+                }
+                "assign" => config.vars.push(
+                    assignment(s)
+                        .ok_or_else(|| format!("fatal: \x60{s}' is not a legal variable name"))?,
+                ),
+                "field-separator" => config.vars.push((
+                    "FS".into(),
+                    if config.traditional && !config.posix && s == "t" {
+                        "\t".into()
+                    } else {
+                        unescape(s)
+                    },
+                )),
+                "file" | "exec" | "include" => {
+                    let library = opt.name == "include";
+                    sources.file(s, library, 0)?;
+                    main |= !library;
+                    config.exec = opt.name == "exec";
+                }
+                "source" => {
+                    sources.append(s, 0)?;
+                    main = true;
+                }
+                "posix" => config.posix = true,
+                "traditional" => config.traditional = true,
+                "sandbox" => config.sandbox = true,
+                "bignum" => config.big = true,
+                "non-decimal-data" => config.non_decimal = true,
+                "csv" => config.csv = true,
+                "characters-as-bytes" => config.bytes = true,
+                "load" => return Err(load_error(s)),
+                "debug" | "profile" | "trace" => {
+                    return Err(format!(
+                        "fatal: --{} is not supported in this build",
+                        opt.name
+                    ))
+                }
+                "dump-variables" => {
+                    config.dump = Some(if s.is_empty() { "awkvars.out" } else { s }.into())
+                }
+                "lint" | "lint-old" => {
+                    lint = Some(if opt.name == "lint-old" { "old" } else { s }.to_owned())
+                }
+                "pretty-print" => {
+                    pretty = Some(if s.is_empty() { "awkprof.out" } else { s }.to_owned())
+                }
+                "gen-pot" => pot = true,
+                // Intervals are always enabled. The single Breenix locale
+                // uses a decimal point, and evaluation has no optimizer.
+                "re-interval" | "use-lc-numeric" | "optimize" | "no-optimize" => {}
+                _ => unreachable!(),
+            }
+        }
+    }
+    if !main {
+        let (program, remaining) = args
+            .split_first()
+            .ok_or_else(|| format!("missing program\nTry '{name} --help' for more information."))?;
+        sources.append(&program.to_string_lossy(), 0)?;
+        args = remaining;
+    }
+    if config.posix {
+        config.traditional = true;
+        config.bytes = false;
+        config.non_decimal = false;
+    }
+    config
+        .args
+        .extend(args.iter().map(|s| s.to_string_lossy().into_owned()));
+    config.source = sources.text;
+    if config.bytes {
+        config.source = config.source.bytes().map(char::from).collect();
+        for (_, v) in &mut config.vars {
+            *v = v.bytes().map(char::from).collect()
+        }
+    }
+    if let Some(mode) = lint {
+        lint_source(name, &config.source, &mode)?;
+        config.vars.push((
+            "LINT".into(),
+            if mode.is_empty() { "1".into() } else { mode },
+        ));
+    }
+    if pot {
+        return output(&messages(&config.source));
+    }
+    if let Some(path) = pretty {
+        super::parser::parse(&config.source)?;
+        let text = indent(&config.source);
+        if path == "-" {
+            return output(&text);
+        }
+        fs::write(&path, text).map_err(|e| format!("{path}: {}", bu_diag::file_error(&e)))?;
+        return Ok(None);
+    }
+    Ok(Some(config))
+}
+
+pub(super) fn dump(
+    path: &str,
+    vars: &std::collections::HashMap<String, super::Value>,
+) -> Result<(), String> {
+    use super::Value::*;
+    let mut names = vars.keys().collect::<Vec<_>>();
+    names.sort_unstable();
+    let mut text = String::new();
+    for name in names {
+        let value = &vars[name];
+        let desc = match value {
+            Str(s) | Input(s) => format!("{s:?}"),
+            Num(_) | Big(_) => value.text(),
+            Unset => "uninitialized".to_owned(),
+            Arr(a) => format!("array, {} elements", a.borrow().len()),
+        };
+        text.push_str(&format!("{name}: {desc}\n"));
+    }
+    if path == "-" {
+        output(&text)?;
+    } else {
+        fs::write(path, text).map_err(|e| format!("{path}: {}", bu_diag::file_error(&e)))?;
+    }
+    Ok(())
+}
+
+// Keep quoted strings, escaped quotes and comments out of source-level
+// warnings and brace counting. Spans retain the original spelling.
+fn spans(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        line = line.trim_start();
+        let first = line.chars().next()?;
+        let mut end = first.len_utf8();
+        if first == '#' {
+            return None;
+        }
+        if first == '"' {
+            let mut escaped = false;
+            for ch in line[1..].chars() {
+                end += ch.len_utf8();
+                if !escaped && ch == '"' {
+                    break;
+                }
+                escaped = !escaped && ch == '\\';
+            }
+        } else if first.is_ascii_alphanumeric() || first == '_' {
+            end = line
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(line.len());
+        }
+        let (word, rest) = line.split_at(end);
+        line = rest;
+        Some(word)
+    })
+}
+
+fn lint_source(name: &str, src: &str, mode: &str) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for (line, text) in src.lines().enumerate() {
+        for token in spans(text) {
+            let problem = match token {
+                "function" | "nextfile" | "getline" | "delete" if mode == "old" => {
+                    "not supported in old awk"
+                }
+                "BEGINFILE" | "ENDFILE" | "switch" | "gensub" | "patsplit" | "asort" | "asorti"
+                | "systime" | "strftime" | "mktime" | "typeof" | "isarray"
+                    if !matches!(mode, "invalid" | "no-ext") =>
+                {
+                    "a gawk extension"
+                }
+                _ => continue,
+            };
+            if seen.insert(token) {
+                let reason = format!("cmd. line:{}: \x60{token}' is {problem}", line + 1);
+                if mode == "fatal" {
+                    return Err(format!("fatal: {reason}"));
+                }
+                eprintln!("{name}: warning: {reason}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn messages(src: &str) -> String {
+    let mut result = String::new();
+    for (i, line) in src.lines().enumerate() {
+        let mut marked = false;
+        for token in spans(line) {
+            if marked && token.starts_with('"') {
+                result.push_str(&format!(
+                    "#: cmd. line:{}\nmsgid {token}\nmsgstr \"\"\n\n",
+                    i + 1
+                ));
+            }
+            marked = token == "_";
+        }
+    }
+    result
+}
+
+fn indent(src: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0_usize;
+    for line in src.lines() {
+        let line = line.trim();
+        let pad = depth.saturating_sub(usize::from(line.starts_with('}')));
+        if !line.is_empty() {
+            out.push_str(&"\t".repeat(pad));
+        }
+        out.push_str(line);
+        out.push('\n');
+        for token in spans(line) {
+            match token {
+                "{" => depth += 1,
+                "}" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    out
+}

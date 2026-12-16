@@ -1,0 +1,166 @@
+//! Explicit getline and the rule loop consume the same ARGV cursor.
+//! Redirected getline uses a separate reader and never advances NR or FNR.
+use super::*;
+use streams::Reader;
+
+#[derive(Default)]
+pub(super) struct InputFiles {
+    index: usize,
+    opened: bool,
+    reader: Option<Reader>,
+}
+
+impl Vm {
+    fn hook(&mut self, which: Pattern) -> Res<()> {
+        let program = self.program.clone();
+        for (p, b) in &program.rules {
+            if *p == which {
+                self.block(b)?
+            }
+        }
+        Ok(())
+    }
+    fn next_path(&mut self) -> Res<Option<String>> {
+        while self.input.index + 1 < self.get("ARGC").num() as usize {
+            self.input.index += 1;
+            let i = self.input.index;
+            let path = self.item("ARGV", &i.to_string()).text();
+            if path.is_empty() {
+                continue;
+            }
+            if !self.cfg.exec {
+                if let Some((k, v)) = cli::assignment(&path) {
+                    self.set(&k, Input(v));
+                    continue;
+                }
+            }
+            if self.cfg.sandbox && self.cfg.args.get(i) != Some(&path) {
+                return Err("opening new files not allowed in sandbox mode".into());
+            }
+            self.set("ARGIND", Num(i as f64));
+            return Ok(Some(path));
+        }
+        Ok((!self.input.opened).then(|| "-".into()))
+    }
+    fn end_file(&mut self) -> Res<()> {
+        if self.input.reader.take().is_some() {
+            self.hook(Pattern::EndFile)?
+        }
+        Ok(())
+    }
+    fn main_record(&mut self) -> Res<Option<String>> {
+        loop {
+            if self.input.reader.is_none() {
+                let Some(path) = self.next_path()? else {
+                    return Ok(None);
+                };
+                self.input.opened = true;
+                self.set("FILENAME", Str(path.clone()));
+                self.set("FNR", Num(0.));
+                self.set("ERRNO", Str(String::new()));
+                let reader = Reader::open(&path);
+                if let Err(Flow::Error(msg)) = &reader {
+                    self.set("ERRNO", Str(msg.clone()))
+                }
+                match self.hook(Pattern::BeginFile) {
+                    Err(Flow::NextFile) => continue,
+                    r => r?,
+                }
+                self.input.reader = Some(reader?);
+            }
+            let mut reader = self.input.reader.take().unwrap();
+            let next = reader.next(self);
+            self.input.reader = Some(reader);
+            if let Some((s, rt)) = next? {
+                self.set("RT", Str(rt));
+                for k in ["NR", "FNR"] {
+                    self.set(k, Num(self.get(k).num() + 1.))
+                }
+                return Ok(Some(s));
+            }
+            self.end_file()?;
+        }
+    }
+    pub(super) fn getline(
+        &mut self,
+        target: Option<&Expr>,
+        src: Option<&(String, Box<Expr>)>,
+    ) -> Res<Value> {
+        let result = if let Some((op, e)) = src {
+            if self.cfg.sandbox {
+                return Err("redirection not allowed in sandbox mode".into());
+            }
+            let path = self.eval(e)?.text();
+            let mut streams = std::mem::take(&mut self.streams);
+            let record = streams.reader(op, &path).and_then(|r| r.next(self));
+            self.streams = streams;
+            record.map(|row| {
+                row.map(|(s, rt)| {
+                    self.set("RT", Str(rt));
+                    s
+                })
+            })
+        } else {
+            self.main_record()
+        };
+        match result {
+            Ok(Some(s)) => {
+                match target {
+                    Some(e) => self.assign(e, self.input_value(s))?,
+                    None => self.record(s)?,
+                }
+                Ok(Num(1.))
+            }
+            Ok(None) => Ok(Num(0.)),
+            Err(Flow::Error(e)) => {
+                self.set("ERRNO", Str(e));
+                Ok(Num(-1.))
+            }
+            Err(f) => Err(f),
+        }
+    }
+    fn rules(&mut self) -> Res<()> {
+        self.hook(Pattern::Begin)?;
+        let program = self.program.clone();
+        if program.rules.iter().all(|(p, _)| *p == Pattern::Begin) {
+            return Ok(());
+        }
+        let mut active = vec![false; program.rules.len()];
+        while let Some(s) = self.main_record()? {
+            self.record(s)?;
+            for (i, (p, b)) in program.rules.iter().enumerate() {
+                let selected = match p {
+                    Pattern::Always => true,
+                    Pattern::Test(x) => self.eval(x)?.truth(),
+                    Pattern::Range(a, z) => {
+                        let hit = active[i] || self.eval(a)?.truth();
+                        active[i] = hit && !self.eval(z)?.truth();
+                        hit
+                    }
+                    _ => false,
+                };
+                if selected {
+                    match self.block(b) {
+                        Err(Flow::Next) => break,
+                        Err(Flow::NextFile) => {
+                            self.end_file()?;
+                            break;
+                        }
+                        r => r?,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn execute(&mut self) -> Res<()> {
+        match self.rules() {
+            Err(Flow::Exit) => (),
+            r => r?,
+        }
+        match self.hook(Pattern::End) {
+            Err(Flow::Exit) => Ok(()),
+            r => r,
+        }
+    }
+}

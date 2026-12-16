@@ -1,0 +1,335 @@
+//! Each open input owns its read-ahead so a change to RS between records
+//! also affects data already read from a file or coprocess.
+use super::*;
+use std::{
+    fs::OpenOptions,
+    io::{self, BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+};
+
+pub(super) struct Reader {
+    source: Box<dyn BufRead>,
+    buf: String,
+    start: usize,
+    eof: bool,
+    pending: Vec<u8>,
+}
+
+impl Reader {
+    pub(super) fn open(path: &str) -> Res<Self> {
+        let name = if path == "/dev/stdin" { "-" } else { path };
+        Ok(Self::new(bu_io::input(name.as_ref())?))
+    }
+    fn new(source: Box<dyn BufRead>) -> Self {
+        Self {
+            source,
+            buf: String::new(),
+            start: 0,
+            eof: false,
+            pending: Vec::new(),
+        }
+    }
+    fn refill(&mut self, bytes: bool) -> Res<()> {
+        if self.start > 0 {
+            self.buf.drain(..self.start);
+            self.start = 0;
+        }
+        let chunk = self.source.fill_buf()?;
+        self.eof = chunk.is_empty();
+        if bytes {
+            self.buf.extend(chunk.iter().copied().map(char::from));
+        } else {
+            // A buffer boundary may split the final UTF-8 scalar.
+            self.pending.extend_from_slice(chunk);
+            let mut n = self.pending.len();
+            if !self.eof {
+                if let Err(e) = std::str::from_utf8(&self.pending) {
+                    if e.error_len().is_none() {
+                        n = e.valid_up_to()
+                    }
+                }
+            }
+            self.buf
+                .push_str(&String::from_utf8_lossy(&self.pending[..n]));
+            self.pending.drain(..n);
+        }
+        let n = chunk.len();
+        self.source.consume(n);
+        Ok(())
+    }
+    pub(super) fn next(&mut self, vm: &Vm) -> Res<Option<(String, String)>> {
+        let rs = vm.get("RS").text();
+        let csv = vm.cfg.csv;
+        let paragraph = !csv && rs.is_empty();
+        let regex = if !csv && !vm.cfg.traditional && rs.chars().nth(1).is_some() {
+            Some(vm.regex(&rs)?)
+        } else {
+            None
+        };
+        loop {
+            if paragraph {
+                self.start = self.buf.len() - self.buf[self.start..].trim_start_matches('\n').len();
+            }
+            let text = &self.buf[self.start..];
+            let sep = if csv {
+                csv_end(text).map(|i| i..i + 1)
+            } else if paragraph {
+                text.find("\n\n")
+                    .map(|i| i..text.len() - text[i..].trim_start_matches('\n').len())
+            } else if let Some(rx) = &regex {
+                let mut pos = self.start;
+                loop {
+                    let Some(span) = rx.find_at(&self.buf, pos).map_err(|e| e.to_string())? else {
+                        break None;
+                    };
+                    if !span.is_empty() {
+                        break Some(span.start - self.start..span.end - self.start);
+                    }
+                    let Some(ch) = self.buf[span.end..].chars().next() else {
+                        break None;
+                    };
+                    pos = span.end + ch.len_utf8();
+                }
+            } else {
+                let ch = rs.chars().next().unwrap_or('\n');
+                text.find(ch).map(|i| i..i + ch.len_utf8())
+            };
+            // A variable-length separator can continue in the next buffer.
+            if let Some(span) =
+                sep.filter(|s| self.eof || s.end < text.len() || (!paragraph && regex.is_none()))
+            {
+                let data = &text[..span.start];
+                let record = if csv {
+                    data.strip_suffix('\r')
+                        .unwrap_or(data)
+                        .replace("\r\n", "\n")
+                } else {
+                    data.to_owned()
+                };
+                let rt = text[span.clone()].to_owned();
+                self.start += span.end;
+                return Ok(Some((record, rt)));
+            }
+            if self.eof {
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                self.start = self.buf.len();
+                let record = if paragraph {
+                    text.trim_end_matches('\n').to_owned()
+                } else if csv {
+                    text.replace("\r\n", "\n")
+                } else {
+                    text.to_owned()
+                };
+                return Ok(Some((record, String::new())));
+            }
+            self.refill(vm.cfg.bytes)?;
+        }
+    }
+}
+
+fn csv_end(text: &str) -> Option<usize> {
+    let mut quoted = false;
+    let mut field_start = true;
+    let mut iter = text.bytes().enumerate().peekable();
+    while let Some((i, b)) = iter.next() {
+        match b {
+            b'"' if quoted && iter.peek().is_some_and(|&(_, c)| c == b'"') => {
+                iter.next();
+            }
+            b'"' if field_start || quoted => quoted = !quoted,
+            b'\n' if !quoted => return Some(i),
+            _ => {}
+        }
+        field_start = b == b',' && !quoted;
+    }
+    None
+}
+
+#[derive(Default)]
+pub(super) struct Streams {
+    open: Vec<Channel>,
+}
+struct Channel {
+    kind: &'static str,
+    path: String,
+    input: Option<Reader>,
+    output: Option<Box<dyn Write>>,
+    child: Option<Child>,
+}
+fn shell(cmd: &str) -> Command {
+    let mut sh = Command::new("/bin/sh");
+    sh.arg("-c").arg(cmd);
+    sh
+}
+impl Channel {
+    fn open(kind: &'static str, path: &str, append: bool) -> Res<Self> {
+        let mut channel = Self {
+            kind,
+            path: path.to_owned(),
+            input: None,
+            output: None,
+            child: None,
+        };
+        match kind {
+            "<" => channel.input = Some(Reader::open(path)?),
+            ">" => {
+                channel.output = Some(match path {
+                    "/dev/stdout" => Box::new(io::stdout()),
+                    "/dev/stderr" => Box::new(io::stderr()),
+                    _ => Box::new(io::BufWriter::new(
+                        OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .append(append)
+                            .truncate(!append)
+                            .open(path)?,
+                    )),
+                });
+            }
+            _ => {
+                let mut command = shell(path);
+                if kind != "|in" {
+                    command.stdin(Stdio::piped());
+                }
+                if kind != "|out" {
+                    command.stdout(Stdio::piped());
+                }
+                let mut child = command.spawn()?;
+                if let Some(input) = child.stdout.take() {
+                    channel.input = Some(Reader::new(Box::new(BufReader::new(input))))
+                }
+                if let Some(output) = child.stdin.take() {
+                    channel.output = Some(Box::new(output))
+                }
+                channel.child = Some(child);
+            }
+        }
+        Ok(channel)
+    }
+    fn close(&mut self, direction: &str) -> Res<i32> {
+        if direction != "to" {
+            self.input.take();
+        }
+        let result = if direction != "from" {
+            self.output.take().map(|mut writer| writer.flush())
+        } else {
+            None
+        };
+        let status = if self.input.is_none() && self.output.is_none() {
+            self.child
+                .take()
+                .map(|mut child| child.wait())
+                .transpose()?
+                .map_or(0, |s| s.code().unwrap_or(-1))
+        } else {
+            0
+        };
+        result.transpose()?;
+        Ok(status)
+    }
+}
+
+impl Streams {
+    fn channel(&mut self, kind: &'static str, path: &str, append: bool) -> Res<&mut Channel> {
+        if let Some(i) = self
+            .open
+            .iter()
+            .position(|c| c.kind == kind && c.path == path)
+        {
+            return Ok(&mut self.open[i]);
+        }
+        self.open.push(Channel::open(kind, path, append)?);
+        Ok(self.open.last_mut().unwrap())
+    }
+    pub(super) fn reader(&mut self, op: &str, path: &str) -> Res<&mut Reader> {
+        let kind = match op {
+            "|" => "|in",
+            "|&" => "|&",
+            _ => "<",
+        };
+        self.channel(kind, path, false)?
+            .input
+            .as_mut()
+            .ok_or_else(|| "input end already closed".into())
+    }
+    pub(super) fn output(
+        &mut self,
+        dest: Option<(&str, &str)>,
+        text: &str,
+        bytes: bool,
+    ) -> Res<()> {
+        let raw;
+        let data = if bytes {
+            raw = text.chars().map(|c| c as u8).collect::<Vec<_>>();
+            &raw[..]
+        } else {
+            text.as_bytes()
+        };
+        if let Some((op, path)) = dest {
+            let kind = match op {
+                "|" => "|out",
+                "|&" => "|&",
+                _ => ">",
+            };
+            let c = self.channel(kind, path, op == ">>")?;
+            c.output
+                .as_mut()
+                .ok_or("output end already closed")?
+                .write_all(data)?;
+        } else {
+            io::stdout().write_all(data)?
+        }
+        Ok(())
+    }
+    pub(super) fn close(&mut self, path: &str, direction: &str) -> Res<i32> {
+        if !matches!(direction, "" | "to" | "from") {
+            return Err("close: expected to or from".into());
+        }
+        let mut status = -1;
+        let mut i = 0;
+        while i < self.open.len() {
+            let c = &mut self.open[i];
+            if c.path == path {
+                status = c.close(if c.kind == "|&" { direction } else { "" })?;
+                if c.input.is_none() && c.output.is_none() {
+                    self.open.remove(i);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        Ok(status)
+    }
+    pub(super) fn flush(&mut self, path: &str) -> Res<i32> {
+        let mut found = path.is_empty() || path == "/dev/stdout" || path == "/dev/stderr";
+        if found {
+            io::stdout().flush()?;
+            io::stderr().flush()?
+        }
+        for c in &mut self.open {
+            if path.is_empty() || c.path == path {
+                if let Some(out) = &mut c.output {
+                    out.flush()?;
+                    found = true
+                }
+            }
+        }
+        Ok(if found { 0 } else { -1 })
+    }
+    pub(super) fn system(&mut self, cmd: &str) -> Res<i32> {
+        self.flush("")?;
+        if cmd.is_empty() {
+            return Ok(0);
+        }
+        Ok(shell(cmd).status()?.code().unwrap_or(-1))
+    }
+    pub(super) fn finish(&mut self) -> Res<()> {
+        let mut result = io::stdout().flush().map_err(Flow::from);
+        for mut c in self.open.drain(..) {
+            result = result.and(c.close("").map(|_| ()));
+        }
+        result
+    }
+}

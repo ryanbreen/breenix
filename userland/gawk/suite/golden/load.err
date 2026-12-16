@@ -1,0 +1,1 @@
+{prog}: fatal: cannot open shared library `no_such_module' for reading: No such file or directory
