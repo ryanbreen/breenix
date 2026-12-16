@@ -78,3 +78,18 @@ fn padding_is_unchanged() {
     let (rows, changed) = state.update(b"a  \n  ", 2, 8, &opts);
     assert!(!changed && !rows.concat().contains(&27));
 }
+
+#[test]
+fn recolor_without_marks() {
+    let mut state = Display::default();
+    let opts = Options {
+        color: true,
+        differences: true,
+        ..Options::default()
+    };
+    state.update(b"\x1b[31mX\x1b[39m tail\nrow2", 2, 8, &opts);
+    let (rows, changed) = state.update(b"\x1b[32mX\x1b[39m tail\nrow2", 2, 8, &opts);
+    assert!(!changed);
+    assert!(rows[0].starts_with(b"\x1b[32mX"));
+    assert_eq!(rows[1], b"row2");
+}

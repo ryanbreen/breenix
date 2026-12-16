@@ -2,7 +2,7 @@ use super::Options;
 use bu_bytes::{ByteSlice, Unit};
 use std::rc::Rc;
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default)]
 struct Cell {
     text: Vec<u8>,
     style: Rc<Vec<u8>>,
@@ -186,7 +186,7 @@ impl Display {
                 let a = old.get(y).map_or(&[][..], Vec::as_slice);
                 let b = frame.get(y).map_or(&[][..], Vec::as_slice);
                 for x in 0..a.len().max(b.len()) {
-                    if a.get(x).unwrap_or(&blank) != b.get(x).unwrap_or(&blank) {
+                    if a.get(x).unwrap_or(&blank).text != b.get(x).unwrap_or(&blank).text {
                         changed = true;
                         if opts.differences {
                             let marks = &mut self.marks[y];
