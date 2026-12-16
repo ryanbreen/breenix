@@ -118,3 +118,15 @@ fn patch_envelope() {
         );
     }
 }
+
+#[test]
+fn ambiguous_insertion_joins_deletion() {
+    let a = b"c\ne\n#y\n#y\nd\ne\na\n#y\n#x\n";
+    let b = b"c\nc\ne\n#y\n#y\nd\ne\na\n#y\n#y\n";
+    let d = compare(a, b, &Options::default());
+    let output = d.render(Format::Normal, [b"a", b"b"], false).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "1a2\n> c\n9c10\n< #x\n---\n> #y\n"
+    );
+}

@@ -115,10 +115,22 @@ pub fn compare<'a>(left: &'a [u8], right: &'a [u8], options: &Options) -> Diff<'
                 *table.entry(k).or_insert(id)
             })
             .collect();
-        search(&ids[..a.len()], &ids[a.len()..], 0, 0, &mut changes);
+        search(
+            &ids[..a.len()],
+            &ids[a.len()..],
+            0..a.len(),
+            0..b.len(),
+            &mut changes,
+        );
     } else {
         let v: Vec<_> = keys.collect();
-        search(&v[..a.len()], &v[a.len()..], 0, 0, &mut changes);
+        search(
+            &v[..a.len()],
+            &v[a.len()..],
+            0..a.len(),
+            0..b.len(),
+            &mut changes,
+        );
     }
     if options.ignore_blank || options.ignore.is_some() {
         for c in &mut changes {
@@ -193,32 +205,56 @@ fn bisect<T: Eq>(a: &[T], b: &[T]) -> (usize, usize) {
     unreachable!("edit paths must intersect")
 }
 
-fn search<T: Eq>(mut a: &[T], mut b: &[T], mut i: usize, mut j: usize, out: &mut Vec<Change>) {
-    while !a.is_empty() && a.first() == b.first() {
-        a = &a[1..];
-        b = &b[1..];
-        i += 1;
-        j += 1;
+fn search<T: Eq>(
+    a: &[T],
+    b: &[T],
+    mut left: Range<usize>,
+    mut right: Range<usize>,
+    out: &mut Vec<Change>,
+) {
+    // As we consume equal lines, prefer the latest equivalent boundary.
+    // Matching the first rows of the edit lets us keep them instead of
+    // the equal rows immediately after it, without changing its cost.
+    let advance = |out: &mut Vec<Change>, until: usize| {
+        if let Some(c) = out.last_mut() {
+            while c.old.end < until && a[c.old.start] == b[c.new.start] {
+                c.old.start += 1;
+                c.old.end += 1;
+                c.new.start += 1;
+                c.new.end += 1;
+            }
+        }
+    };
+    while !left.is_empty() && !right.is_empty() && a[left.start] == b[right.start] {
+        left.start += 1;
+        right.start += 1;
     }
-    while !a.is_empty() && a.last() == b.last() {
-        a = &a[..a.len() - 1];
-        b = &b[..b.len() - 1];
+    advance(out, left.start);
+    let end = left.end;
+    while !left.is_empty() && !right.is_empty() && a[left.end - 1] == b[right.end - 1] {
+        left.end -= 1;
+        right.end -= 1;
     }
-    if a.is_empty() && b.is_empty() {
+    if left.is_empty() && right.is_empty() {
         return;
     }
-    if !a.is_empty() && !b.is_empty() {
-        let (x, y) = bisect(a, b);
-        search(&a[..x], &b[..y], i, j, out);
-        search(&a[x..], &b[y..], i + x, j + y, out);
-    } else if let Some(last) = out.last_mut().filter(|c| c.old.end == i && c.new.end == j) {
-        last.old.end += a.len();
-        last.new.end += b.len();
+    if !left.is_empty() && !right.is_empty() {
+        let (x, y) = bisect(&a[left.clone()], &b[right.clone()]);
+        let (i, j) = (left.start + x, right.start + y);
+        search(a, b, left.start..i, right.start..j, out);
+        search(a, b, i..left.end, j..right.end, out);
+    } else if let Some(last) = out
+        .last_mut()
+        .filter(|c| c.old.end == left.start && c.new.end == right.start)
+    {
+        last.old.end = left.end;
+        last.new.end = right.end;
     } else {
         out.push(Change {
-            old: i..i + a.len(),
-            new: j..j + b.len(),
+            old: left,
+            new: right,
             ignored: false,
         });
     }
+    advance(out, end);
 }
