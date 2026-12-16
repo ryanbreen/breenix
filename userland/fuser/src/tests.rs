@@ -41,15 +41,56 @@ fn hard_link_and_signal() {
         b"27"
     );
 }
+#[path = "../../crates/bu-holds/socket_fixture.rs"]
+mod socket_fixture;
+
 #[test]
-fn namespace_refusal() {
-    let f = Fixture::new("tcp");
+fn socket_namespaces() {
+    let f = socket_fixture::sockets("tcp");
     assert_eq!(
         check(&f.0, &[b"-n", b"tcp", b"80"]),
+        (0, b"    27".to_vec(), b"80/tcp:             \n".to_vec())
+    );
+    assert_eq!(
+        check(&f.0, &[b"www/tcp", b"--namespace=udp", b"53"]).1,
+        b"    27    27"
+    );
+    assert_eq!(check(&f.0, &[b"-n", b"udp", b"80"]), (1, vec![], vec![]));
+    assert_eq!(check(&f.0, &[b"-n", b"tcp", b"443"]).0, 1);
+    let (_, out, err) = check(&f.0, &[b"-vn", b"udp", b"datagram"]);
+    assert_eq!(out, b"    27");
+    assert!(err.ends_with(b"F.... worker\n"));
+}
+
+#[test]
+fn socket_peer_and_signal() {
+    let f = socket_fixture::sockets("peer");
+    let mut sent = vec![];
+    let s = run(
+        &f.0,
+        &[b"-skn", b"tcp", b",alias,443", b"43981,,secure"],
+        &mut vec![],
+        &mut vec![],
+        |pid, sig| {
+            sent.push((pid, sig));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((s, sent), (0, vec![(27, 9)]));
+    assert_eq!(check(&f.0, &[b"-n", b"tcp", b"80,,443"]).0, 1);
+}
+
+#[test]
+fn socket_inaccessible_and_invalid() {
+    let f = socket_fixture::sockets("hidden");
+    assert_eq!(check(&f.0, &[b"-kn", b"tcp", b"81"]), (1, vec![], vec![]));
+    assert_eq!(
+        check(&f.0, &[b"-kn", b"tcp", b"\xff"]),
         (
             1,
             vec![],
-            b"fuser: missing /proc/net/tcp socket table with inode numbers\n".to_vec()
+            b"Cannot resolve local port \xff: Servname not supported for ai_socktype\n".to_vec()
         )
     );
 }

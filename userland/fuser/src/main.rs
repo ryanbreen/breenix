@@ -1,7 +1,13 @@
 //! psmisc fuser(1). Only process IDs go to stdout.
-use bu_holds::{escaped, files, uid, user, Id};
+mod network;
+use bu_holds::{
+    escaped, files,
+    net::{Names, Protocol, Sockets},
+    uid, user, Id,
+};
 use bu_proc::Proc;
 use bu_sys::signals::SIGKILL;
+use network::{namespace, Query};
 use std::{
     collections::HashSet,
     ffi::OsStr,
@@ -17,6 +23,28 @@ struct Options {
     mount: bool,
     silent: bool,
 }
+enum Target {
+    File(Id),
+    Network(Query),
+}
+fn operand(arg: &[u8], space: Option<Option<Protocol>>) -> (&[u8], Option<Protocol>) {
+    if let Some(explicit) = space {
+        return (arg, explicit);
+    }
+    // fuser(1) accepts a suffix only when it is unambiguous.
+    let Some(i) = arg.iter().position(|&b| b == b'/') else {
+        return (arg, None);
+    };
+    if let Ok(Some(proto)) = namespace(&arg[i + 1..]) {
+        if i != 0
+            && fs::symlink_metadata(OsStr::from_bytes(arg))
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return (&arg[..i], Some(proto));
+        }
+    }
+    (arg, None)
+}
 fn run(
     p: &Proc,
     args: &[&[u8]],
@@ -26,15 +54,16 @@ fn run(
 ) -> io::Result<u8> {
     let mut opts = Options::default();
     let mut operands = vec![];
+    let mut space = None;
     let mut words = args.iter().copied();
     while let Some(arg) = words.next() {
         let flags = match arg {
             b"--" => {
-                operands.extend(words);
+                operands.extend(words.map(|arg| operand(arg, space)));
                 break;
             }
             b"--help" | b"-h" => {
-                writeln!(out,"Usage: fuser [-vkms] [-n file] NAME...\n-v include user, access and command   -m match the filesystem\n-k send SIGKILL to matching processes   -s suppress output")?;
+                writeln!(out,"Usage: fuser [-vks] [-m | -n file|tcp|udp] NAME...\nFor TCP or UDP use PORT[,PEER[,PORT]] or PORT/tcp and PORT/udp.\n-v include user, access and command   -m match the filesystem\n-k send SIGKILL to matching processes   -s suppress output")?;
                 return Ok(0);
             }
             b"--version" | b"-V" => {
@@ -47,15 +76,12 @@ fn run(
             b"--silent" => b"s",
             b"--namespace" => b"n",
             s if s.starts_with(b"--namespace=") => {
-                namespace(&s[12..], err)?;
-                if &s[12..] != b"file" {
-                    return Ok(1);
-                }
+                space = Some(namespace(&s[12..])?);
                 continue;
             }
             s if s.starts_with(b"-") => &s[1..],
             _ => {
-                operands.push(arg);
+                operands.push(operand(arg, space));
                 continue;
             }
         };
@@ -73,10 +99,7 @@ fn run(
                             .next()
                             .ok_or_else(|| io::Error::other("expected namespace"))?
                     };
-                    namespace(name, err)?;
-                    if name != b"file" {
-                        return Ok(1);
-                    }
+                    space = Some(namespace(name)?);
                     break;
                 }
                 _ => return Err(io::Error::other("unknown option")),
@@ -87,58 +110,107 @@ fn run(
         return Err(io::Error::other("expected a file name"));
     }
     let mut targets = vec![];
-    for name in operands {
+    let mut names = None;
+    let mut protocols = vec![];
+    for (name, proto) in operands {
+        if let Some(proto) = proto {
+            if opts.mount {
+                return Err(io::Error::other(
+                    "cannot combine mount and socket selection",
+                ));
+            }
+            let Some(query) = Query::parse(
+                proto,
+                name,
+                names.get_or_insert_with(|| Names::read(p)),
+                err,
+            )?
+            else {
+                return Ok(1);
+            };
+            let mut label = escaped(name);
+            label.push(b'/');
+            label.extend(proto.name().as_bytes());
+            if !protocols.contains(&proto) {
+                protocols.push(proto);
+            }
+            targets.push((label, Target::Network(query), vec![]));
+            continue;
+        }
         match fs::metadata(OsStr::from_bytes(name)) {
             Ok(m) if opts.mount && m.file_type().is_block_device() => {
                 err.write_all(&escaped(name))?;
                 writeln!(err, ": use a mount point instead of a block device")?;
                 return Ok(1);
             }
-            Ok(m) => targets.push((name, Id::of(&m), false)),
+            Ok(m) => targets.push((escaped(name), Target::File(Id::of(&m)), vec![])),
             Err(e) => {
                 err.write_all(&escaped(name))?;
                 writeln!(err, ": {e}")?
             }
         }
     }
-    let mut failed = false;
-    let mut header = false;
-    for s in
-        p.select(|s| s.pid != std::process::id() && s.pid > 0 && i32::try_from(s.pid).is_ok())?
-    {
+    let mut sockets = Sockets::default();
+    for proto in protocols {
+        sockets.load_inet(p, proto)?;
+    }
+    let processes =
+        p.select(|s| s.pid != std::process::id() && s.pid > 0 && i32::try_from(s.pid).is_ok())?;
+    for s in &processes {
         let held = files(p, s.pid);
-        let mut selected = false;
-        for (name, target, found) in &mut targets {
+        for (_, target, hits) in &mut targets {
             let access = held
                 .iter()
-                .filter(|f| {
-                    f.id.is_some_and(|id| {
+                .filter(|f| match target {
+                    Target::Network(query) => sockets
+                        .lookup(f)
+                        .is_some_and(|socket| query.matches(socket)),
+                    Target::File(target) => f.id.is_some_and(|id| {
                         if opts.mount {
                             id.device == target.device
                         } else {
                             id == *target
                         }
-                    })
+                    }),
                 })
                 .map(|f| f.access)
                 .collect::<HashSet<_>>();
             if access.is_empty() {
                 continue;
             }
-            selected = true;
+            hits.push((s, access));
+        }
+    }
+    let mut failed = false;
+    let mut header = false;
+    let mut signalled = HashSet::new();
+    let mut found = false;
+    for (name, target, hits) in targets {
+        if hits.is_empty() {
+            continue;
+        }
+        found = true;
+        for (i, (s, access)) in hits.into_iter().enumerate() {
             if !opts.silent {
                 if opts.verbose && !header {
                     writeln!(err, "                     USER        PID ACCESS COMMAND")?;
                     header = true
                 }
-                if !*found {
-                    err.write_all(&escaped(name))?;
+                if i == 0 {
+                    err.write_all(&name)?;
                     write!(err, ":")?
+                }
+                // bcapture --linux, psmisc 23.7: socket labels occupy 20 columns.
+                if matches!(target, Target::Network(_)) && (i == 0 || opts.verbose) {
+                    let pad = 20usize.saturating_sub(if i == 0 { name.len() + 1 } else { 0 });
+                    write!(err, "{:pad$}", "")?;
                 }
                 if opts.verbose {
                     write!(err, " ")?;
-                    err.write_all(&escaped(&user(p, uid(p, s.pid))))?;
-                    write!(err, " ")?;
+                    let login = escaped(&user(p, uid(p, s.pid)));
+                    err.write_all(&login)?;
+                    let pad = 8usize.saturating_sub(login.len());
+                    write!(err, "{:pad$}", "")?;
                 }
                 write!(out, "{:6}", s.pid)?;
                 out.flush()?;
@@ -165,38 +237,25 @@ fn run(
                     writeln!(err)?
                 }
             }
-            *found = true;
-        }
-        if selected && opts.kill {
-            // Recheck proc_pid_stat(5) field 22 immediately before kill(2).
-            let same = s.field(22).is_some()
-                && p.stat(s.pid)
-                    .is_ok_and(|now| now.pid == s.pid && now.field(22) == s.field(22));
-            if !same {
-                writeln!(err, "fuser: process {} changed during lookup", s.pid)?;
-                failed = true
-            } else if let Err(e) = signal(s.pid as i32, SIGKILL) {
-                writeln!(err, "fuser: {}: {e}", s.pid)?;
-                failed = true
+            if opts.kill && signalled.insert(s.pid) {
+                // Recheck proc_pid_stat(5) field 22 immediately before kill(2).
+                let same = s.field(22).is_some()
+                    && p.stat(s.pid)
+                        .is_ok_and(|now| now.pid == s.pid && now.field(22) == s.field(22));
+                if !same {
+                    writeln!(err, "fuser: process {} changed during lookup", s.pid)?;
+                    failed = true
+                } else if let Err(e) = signal(s.pid as i32, SIGKILL) {
+                    writeln!(err, "fuser: {}: {e}", s.pid)?;
+                    failed = true
+                }
             }
         }
-    }
-    let found = targets.iter().any(|t| t.2);
-    if found && !opts.silent && !opts.verbose {
-        writeln!(err)?
+        if !opts.silent && !opts.verbose {
+            writeln!(err)?
+        }
     }
     Ok(u8::from(!found || failed))
-}
-fn namespace(name: &[u8], err: &mut dyn Write) -> io::Result<()> {
-    match name {
-        b"file" => Ok(()),
-        b"tcp" | b"udp" => {
-            write!(err, "fuser: missing /proc/net/")?;
-            err.write_all(name)?;
-            writeln!(err, " socket table with inode numbers")
-        }
-        _ => Err(io::Error::other("unknown namespace")),
-    }
 }
 fn main() -> std::process::ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
