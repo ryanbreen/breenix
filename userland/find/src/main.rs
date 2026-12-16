@@ -7,18 +7,22 @@ use action::Exec;
 use bu_diag::Diagnostics;
 use bu_regex::Regex;
 use bu_time::{Timestamp, Zone};
-use bu_walk::{Disk, Event, FileSystem, Follow, Node};
+use bu_walk::Follow;
 use std::{
-    cell::Cell,
+    collections::HashSet,
     env,
     ffi::{OsStr, OsString},
     fs::{self, Metadata},
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::ExitCode,
     time::SystemTime,
 };
+use std::{fs::File, os::fd::AsFd, rc::Rc};
 
 const DIAG: Diagnostics = Diagnostics("find");
 const HELP: &str = "Usage: find [-H|-L|-P] [-O0..3] [PATH...] [EXPRESSION]
@@ -59,6 +63,7 @@ impl Plan {
 }
 struct State<'a> {
     plan: &'a Plan,
+    origin: File,
     out: &'a mut dyn Write,
     failed: bool,
     quit: bool,
@@ -79,12 +84,41 @@ impl State<'_> {
 }
 struct Entry<'a> {
     path: &'a Path,
+    parent: &'a Rc<File>,
+    leaf: &'a Path,
+    identity: (u64, u64),
     root: &'a Path,
     depth: usize,
     meta: Metadata,
     follow: bool,
 }
 impl Entry<'_> {
+    fn at(&self) -> bu_sys::Entry<'_> {
+        bu_sys::Entry {
+            parent: Some(self.parent),
+            name: self.leaf,
+        }
+    }
+    fn checked(&self) -> io::Result<bu_sys::Stat> {
+        let status = self.at().status()?;
+        if (status.st_dev, status.st_ino) != self.identity {
+            return Err(io::Error::other("file changed during traversal"));
+        }
+        Ok(status)
+    }
+    fn directory(&self) -> io::Result<File> {
+        // Only a link explicitly selected by -H/-L may be followed.
+        let dir = if self.follow && self.checked()?.is_symlink() {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(bu_sys::O_DIRECTORY as i32)
+                .open(self.leaf)?
+        } else {
+            self.at().open_directory()?
+        };
+        bu_walk::verify_directory(&dir, (self.meta.dev(), self.meta.ino()))?;
+        Ok(dir)
+    }
     fn name(&self) -> &OsStr {
         let bytes = self.path.as_os_str().as_bytes();
         let name = bytes.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
@@ -94,7 +128,7 @@ impl Entry<'_> {
         if follow == self.follow {
             return kind(&self.meta);
         }
-        match metadata(self.path, follow, false) {
+        match metadata(self.leaf, follow, false) {
             Ok(m) => kind(&m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => 'N',
             Err(e) if e.raw_os_error() == Some(40) => 'L',
@@ -103,7 +137,7 @@ impl Entry<'_> {
     }
     fn link(&self) -> OsString {
         if self.meta.is_symlink() {
-            fs::read_link(self.path)
+            fs::read_link(self.leaf)
                 .unwrap_or_default()
                 .into_os_string()
         } else {
@@ -112,9 +146,9 @@ impl Entry<'_> {
     }
     fn filesystem(&self) -> String {
         let base = if self.meta.is_symlink() {
-            self.path.parent().unwrap_or(Path::new("."))
+            Path::new(".")
         } else {
-            self.path
+            self.leaf
         };
         let path = if base.as_os_str().is_empty() {
             Path::new(".")
@@ -136,11 +170,7 @@ impl Entry<'_> {
 }
 fn glob(pattern: &OsStr, name: &OsStr, fold: bool) -> bool {
     if let (Some(p), Some(n)) = (pattern.to_str(), name.to_str()) {
-        return if fold {
-            bu_walk::matches(&p.to_lowercase(), &n.to_lowercase())
-        } else {
-            bu_walk::matches(p, n)
-        };
+        return bu_walk::matches_with_case(p, n, fold);
     }
     // With malformed input match byte by byte. Keep high bytes distinct
     // and outside alphabetic classes while preserving ASCII glob syntax.
@@ -149,14 +179,14 @@ fn glob(pattern: &OsStr, name: &OsStr, fold: bool) -> bool {
             .iter()
             .map(|&b| {
                 if b.is_ascii() {
-                    char::from(if fold { b.to_ascii_lowercase() } else { b })
+                    char::from(b)
                 } else {
                     char::from_u32(0xe000 + u32::from(b)).unwrap()
                 }
             })
             .collect()
     };
-    bu_walk::matches(&bytes(pattern), &bytes(name))
+    bu_walk::matches_with_case(&bytes(pattern), &bytes(name), fold)
 }
 
 fn kind(m: &Metadata) -> char {
@@ -300,7 +330,7 @@ impl Expr {
             }
             Self::Empty => {
                 if m.is_dir() {
-                    fs::read_dir(e.path)?.next().transpose()?.is_none()
+                    bu_sys::directory_names(&e.directory()?)?.is_empty()
                 } else {
                     m.is_file() && m.len() == 0
                 }
@@ -327,7 +357,7 @@ impl Expr {
                     bu_sys::group_name(m.gid()).is_none()
                 }
             }
-            Self::Access(mode) => bu_sys::access(e.path.as_os_str().as_bytes(), *mode).is_ok(),
+            Self::Access(mode) => bu_sys::access(e.leaf.as_os_str().as_bytes(), *mode).is_ok(),
             Self::Filesystem(name) => e.filesystem() == *name,
             Self::Same(dev, ino) => m.dev() == *dev && m.ino() == *ino,
             Self::Newer(k, t) => stamp(m, *k).is_some_and(|a| a > *t),
@@ -350,11 +380,9 @@ impl Expr {
                 if e.path.as_os_str() == "." {
                     return Ok(true);
                 }
-                let result = if m.is_dir() && !e.path.is_symlink() {
-                    fs::remove_dir(e.path)
-                } else {
-                    fs::remove_file(e.path)
-                };
+                let result = e
+                    .checked()
+                    .and_then(|status| e.at().remove(status.is_dir()));
                 match result {
                     Ok(()) => true,
                     Err(err) if s.plan.ignore_race && err.kind() == io::ErrorKind::NotFound => true,
@@ -387,107 +415,171 @@ impl Expr {
     }
 }
 
-// bu-walk asks for children immediately after Enter. A pruned directory
-// must never be opened, even if it would have produced a read error.
-#[derive(Default)]
-struct Tree {
-    skip: Cell<bool>,
-    quit: Cell<bool>,
+// Display paths are never used to reopen descendants. A frame owns its
+// parent until postorder evaluation, and queued commands retain their own Rc.
+#[derive(Clone)]
+struct Visit {
+    path: PathBuf,
+    leaf: PathBuf,
+    parent: Rc<File>,
+    depth: usize,
 }
-impl FileSystem for Tree {
-    fn stat(&self, path: &Path, follow: bool) -> io::Result<Node> {
-        if self.quit.get() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        match Disk.stat(path, follow) {
-            Err(e) if follow && e.kind() == io::ErrorKind::NotFound => Disk.stat(path, false),
-            result => result,
-        }
-    }
-    fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        if self.skip.get() || self.quit.get() {
-            Ok(vec![])
+enum Step {
+    Enter(Visit),
+    Leave(Visit, (u64, u64), (u64, u64)),
+}
+
+fn start(root: &Path) -> io::Result<Visit> {
+    let bytes = root.as_os_str().as_bytes();
+    let end = bytes.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
+    let (parent, leaf) = if end == 0 && !bytes.is_empty() {
+        (Path::new("/"), Path::new("."))
+    } else {
+        let split = bytes[..end]
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or(0, |i| i + 1);
+        let parent = if split == 0 {
+            Path::new(".")
         } else {
-            Disk.children(path)
+            Path::new(OsStr::from_bytes(&bytes[..split]))
+        };
+        (parent, Path::new(OsStr::from_bytes(&bytes[split..end])))
+    };
+    let mut dir = File::open(if parent.is_absolute() { "/" } else { "." })?;
+    for component in parent.components() {
+        use std::path::Component;
+        if matches!(component, Component::RootDir | Component::CurDir) {
+            continue;
         }
+        let at = bu_sys::Entry {
+            parent: Some(&dir),
+            name: Path::new(component.as_os_str()),
+        };
+        let expected = at.status()?;
+        let next = at.open_directory()?;
+        bu_walk::verify_directory(&next, (expected.st_dev, expected.st_ino))?;
+        dir = next;
     }
+    Ok(Visit {
+        path: root.to_owned(),
+        leaf: leaf.to_owned(),
+        parent: Rc::new(dir),
+        depth: 0,
+    })
 }
+
 fn search(plan: &Plan, expr: &mut Expr, out: &mut dyn Write) -> io::Result<bool> {
     let mut s = State {
         plan,
         out,
+        origin: File::open(".")?,
         failed: false,
         prune: false,
         quit: false,
     };
-    let tree = Tree::default();
     for root in &plan.roots {
-        let mut level = 0;
-        bu_walk::walk(&tree, root, plan.walk, |path, event| {
-            if s.quit {
-                return;
+        let first = match start(root) {
+            Ok(v) => v,
+            Err(err) => {
+                s.error(root, err);
+                continue;
             }
-            let event = match event {
-                Err(err) => {
-                    if !(level > 0 && plan.ignore_race && err.kind() == io::ErrorKind::NotFound) {
-                        s.error(path, err)
+        };
+        let mut stack = vec![Step::Enter(first)];
+        let mut ancestors = HashSet::new();
+        let mut device = None;
+        while let Some(step) = stack.pop() {
+            let (v, previous) = match step {
+                Step::Enter(v) => (v, None),
+                Step::Leave(v, id, identity) => {
+                    ancestors.remove(&id);
+                    if !plan.depth {
+                        continue;
                     }
-                    return;
-                }
-                Ok(Event::Cycle) => {
-                    DIAG.error(
-                        format!("File system loop detected at {}", path.display()),
-                        1,
-                    );
-                    s.failed = true;
-                    return;
-                }
-                Ok(event) => event,
-            };
-            if event == Event::Leave {
-                level -= 1
-            }
-            let depth = level;
-            if event == Event::Enter {
-                level += 1;
-                tree.skip.set(depth >= plan.max)
-            }
-            if depth < plan.min
-                || event == Event::Enter && plan.depth
-                || event == Event::Leave && !plan.depth
-            {
-                return;
-            }
-            let follow = plan.follow(depth);
-            let meta = match metadata(path, follow, true) {
-                Ok(m) => m,
-                Err(err) => {
-                    s.error(path, err);
-                    return;
+                    (v, Some((id, identity)))
                 }
             };
-            let entry = Entry {
-                path,
-                root,
-                depth,
-                meta,
-                follow,
-            };
-            s.prune = false;
-            let result = expr.eval(&entry, &mut s).and_then(|hit| {
-                if hit && plan.implicit && !s.quit {
-                    output::print(s.out, path, b'\n')?
+            // find is single-threaded. Resolve std metadata, link and access
+            // calls in the pinned parent. Ordinary -exec uses origin.
+            let result = (|| -> io::Result<()> {
+                bu_sys::change_directory(v.parent.as_fd())?;
+                let physical = fs::symlink_metadata(&v.leaf)?;
+                let identity = (physical.dev(), physical.ino());
+                let trailing = v.depth == 0 && root.as_os_str().as_bytes().ends_with(b"/");
+                let follow = plan.follow(v.depth) || trailing;
+                let meta = if follow && physical.is_symlink() {
+                    metadata(&v.leaf, true, !trailing)?
+                } else {
+                    physical
+                };
+                if trailing && !meta.is_dir() {
+                    return Err(io::ErrorKind::NotADirectory.into());
+                }
+                let id = (meta.dev(), meta.ino());
+                if previous.is_some_and(|old| old != (id, identity)) {
+                    return Err(io::Error::other("directory changed during traversal"));
+                }
+                let descend = previous.is_none()
+                    && meta.is_dir()
+                    && v.depth < plan.max
+                    && (!plan.walk.one_file_system
+                        || *device.get_or_insert(meta.dev()) == meta.dev());
+                if descend && !ancestors.insert(id) {
+                    return Err(io::Error::other("File system loop detected"));
+                }
+                let entry = Entry {
+                    path: &v.path,
+                    root,
+                    depth: v.depth,
+                    meta,
+                    follow,
+                    parent: &v.parent,
+                    leaf: &v.leaf,
+                    identity,
+                };
+                s.prune = false;
+                if v.depth >= plan.min && !(descend && plan.depth) {
+                    match expr.eval(&entry, &mut s) {
+                        Ok(true) if plan.implicit && !s.quit => {
+                            output::print(s.out, &v.path, b'\n')?
+                        }
+                        Err(err) => s.error(&v.path, err),
+                        _ => {}
+                    }
+                }
+                if descend && !s.quit {
+                    if !s.prune {
+                        let children = entry
+                            .directory()
+                            .and_then(|dir| Ok((bu_sys::directory_names(&dir)?, Rc::new(dir))));
+                        stack.push(Step::Leave(v.clone(), id, identity));
+                        let (mut names, parent) = children?;
+                        names.sort_unstable();
+                        stack.extend(names.into_iter().rev().map(|name| {
+                            Step::Enter(Visit {
+                                path: v.path.join(&name),
+                                leaf: name.into(),
+                                parent: parent.clone(),
+                                depth: v.depth + 1,
+                            })
+                        }));
+                    } else {
+                        ancestors.remove(&id);
+                    }
                 }
                 Ok(())
-            });
+            })();
             if let Err(err) = result {
-                s.error(path, err)
+                if !(v.depth > 0 && plan.ignore_race && err.kind() == io::ErrorKind::NotFound) {
+                    s.error(&v.path, err)
+                }
             }
-            if s.prune && event == Event::Enter {
-                tree.skip.set(true)
+            if s.quit {
+                break;
             }
-            tree.quit.set(s.quit);
-        });
+        }
+        bu_sys::change_directory(s.origin.as_fd())?;
         if s.quit {
             break;
         }

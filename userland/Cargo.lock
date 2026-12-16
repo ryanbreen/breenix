@@ -755,6 +755,7 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]

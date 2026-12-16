@@ -203,14 +203,25 @@ struct Jobs<'a> {
 }
 impl Jobs<'_> {
     fn reap(&mut self, block: bool) -> io::Result<bool> {
-        let Some((pid, result)) = bu_sys::wait_any(block)? else {
-            return Ok(false);
+        let single = self.children.len() == 1;
+        let mut scan = || {
+            for (index, (_, child)) in self.children.iter_mut().enumerate() {
+                if let Some(status) = child.try_wait()? {
+                    return Ok(Some((index, status)));
+                }
+            }
+            Ok(None)
         };
-        let index = self
-            .children
-            .iter()
-            .position(|(_, child)| child.id() == pid)
-            .ok_or_else(|| io::Error::other("unknown child process"))?;
+        let (index, result) = if !block {
+            let Some(done) = scan()? else {
+                return Ok(false);
+            };
+            done
+        } else if single {
+            (0, self.children[0].1.wait()?)
+        } else {
+            bu_sys::wait_for_child(scan)?
+        };
         self.children.swap_remove(index);
         let name = self.o.cmd[0].to_string_lossy();
         let code = match result.code() {
@@ -457,6 +468,7 @@ fn unmatched(q: u8) -> io::Error {
 }
 fn run(o: &Options) -> io::Result<u8> {
     bu_sys::default_sigpipe()?;
+    bu_sys::default_sigchld()?;
     let input = bu_io::input(o.file.as_deref().unwrap_or(OsStr::new("-")))?;
     let mut jobs = Jobs {
         o,

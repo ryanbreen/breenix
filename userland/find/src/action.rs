@@ -10,8 +10,9 @@ pub(super) struct Exec {
     local: bool,
     ask: bool,
     batch: bool,
-    dir: Option<PathBuf>,
+    dir: Option<Rc<File>>,
     pending: Vec<OsString>,
+    identities: Vec<(u64, u64)>,
     bytes: usize,
     budget: usize,
 }
@@ -42,6 +43,7 @@ impl Exec {
             batch,
             dir: None,
             pending: vec![],
+            identities: vec![],
             bytes: 0,
             budget: 131072usize.saturating_sub(fixed),
         })
@@ -50,9 +52,8 @@ impl Exec {
         s.out.flush()?;
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]);
-        if let Some(dir) = &self.dir {
-            cmd.current_dir(dir);
-        }
+        let dir = self.dir.as_deref().unwrap_or(&s.origin);
+        bu_sys::child_directory(&mut cmd, dir.try_clone()?);
         if self.ask {
             cmd.stdin(Stdio::null());
         }
@@ -72,33 +73,41 @@ impl Exec {
     pub fn flush(&mut self, s: &mut State) -> io::Result<()> {
         if !self.pending.is_empty() {
             let mut args: Vec<_> = self.words.iter().map(OsString::from).collect();
-            args.append(&mut self.pending);
+            if let Some(dir) = &self.dir {
+                for (name, expected) in self.pending.drain(..).zip(self.identities.drain(..)) {
+                    let path = Path::new(&name);
+                    let at = bu_sys::Entry {
+                        parent: Some(dir),
+                        name: path,
+                    };
+                    match at.status() {
+                        Ok(st) if (st.st_dev, st.st_ino) == expected => args.push(name),
+                        Ok(_) => s.error(path, io::Error::other("file changed before execution")),
+                        Err(err) => s.error(path, err),
+                    }
+                }
+            } else {
+                args.append(&mut self.pending);
+            }
             self.bytes = 0;
-            self.invoke(&args, s)?;
+            if args.len() > self.words.len() {
+                self.invoke(&args, s)?;
+            }
         }
         Ok(())
     }
     pub fn run(&mut self, e: &Entry, s: &mut State) -> io::Result<bool> {
         let name = if self.local {
-            let parent = e
-                .path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| {
-                    if e.path.is_absolute() {
-                        Path::new("/")
-                    } else {
-                        Path::new(".")
-                    }
-                });
-            if self.dir.as_deref() != Some(parent) {
+            e.checked()?;
+            if !self
+                .dir
+                .as_ref()
+                .is_some_and(|dir| Rc::ptr_eq(dir, e.parent))
+            {
                 self.flush(s)?;
-                self.dir = Some(parent.to_owned())
+                self.dir = Some(e.parent.clone());
             }
-            match e.path.file_name() {
-                Some(n) => Path::new(".").join(n).into_os_string(),
-                None => e.path.as_os_str().to_owned(),
-            }
+            Path::new(".").join(e.leaf).into_os_string()
         } else {
             e.path.as_os_str().to_owned()
         };
@@ -108,6 +117,9 @@ impl Exec {
             }
             self.bytes += name.len() + 1;
             self.pending.push(name);
+            if self.local {
+                self.identities.push(e.identity);
+            }
             return Ok(true);
         }
         if self.ask {

@@ -2,13 +2,18 @@
 /// and decides whether to include dotfiles. Only the last star needs a
 /// backtracking point, since it can absorb any earlier star's expansion.
 pub fn matches(pattern: &str, name: &str) -> bool {
+    matches_with_case(pattern, name, false)
+}
+
+/// Fold literal comparisons only. Character classes inspect the original name.
+pub fn matches_with_case(pattern: &str, name: &str, fold: bool) -> bool {
     let (mut p, mut s) = (pattern, name);
     let mut star = None;
     while let Some(c) = s.chars().next() {
         if let Some(rest) = p.strip_prefix('*') {
             star = Some((rest, s));
             p = rest;
-        } else if let Some(rest) = consume(p, c) {
+        } else if let Some(rest) = consume(p, c, fold) {
             p = rest;
             s = &s[c.len_utf8()..];
         } else if let Some((rest, candidate)) = star {
@@ -25,7 +30,14 @@ pub fn matches(pattern: &str, name: &str) -> bool {
     p.trim_start_matches('*').is_empty()
 }
 
-fn consume(pattern: &str, c: char) -> Option<&str> {
+fn consume(pattern: &str, c: char, fold: bool) -> Option<&str> {
+    let key = |ch: char| {
+        if fold {
+            ch.to_lowercase().next().unwrap()
+        } else {
+            ch
+        }
+    };
     if let Some(rest) = pattern.strip_prefix('?') {
         return Some(rest);
     }
@@ -40,7 +52,13 @@ fn consume(pattern: &str, c: char) -> Option<&str> {
             }
             first = false;
             if lo == '[' {
-                if let Some((name, rest)) = chars
+                if let Some(delimiter @ ('.' | '=')) = chars.clone().next() {
+                    chars.next();
+                    lo = chars.next()?;
+                    if chars.next()? != delimiter || chars.next()? != ']' {
+                        return None;
+                    }
+                } else if let Some((name, rest)) = chars
                     .as_str()
                     .strip_prefix(':')
                     .and_then(|s| s.split_once(":]"))
@@ -65,21 +83,18 @@ fn consume(pattern: &str, c: char) -> Option<&str> {
                     chars = rest.chars();
                     continue;
                 }
-            }
-            if lo == '\\' {
+            } else if lo == '\\' {
                 lo = chars.next()?;
             }
             if chars.as_str().starts_with('-') && !chars.as_str().starts_with("-]") {
                 chars.next();
                 let hi = chars.next()?;
-                hit |= (lo..=hi).contains(&c);
+                hit |= (key(lo)..=key(hi)).contains(&key(c));
             } else {
-                hit |= lo == c;
+                hit |= key(lo) == key(c);
             }
         }
     }
-    pattern
-        .strip_prefix('\\')
-        .unwrap_or(pattern)
-        .strip_prefix(c)
+    let mut literal = pattern.strip_prefix('\\').unwrap_or(pattern).chars();
+    (key(literal.next()?) == key(c)).then_some(literal.as_str())
 }
