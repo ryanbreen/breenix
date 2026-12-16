@@ -1367,7 +1367,9 @@ fn prepare() -> Result<(), String> {
     }
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
-    if selected.is_none_or(|case| case == "getty" || matches!(case, "text-acceptance" | "text-recovery") || case.starts_with("getty/")) {
+    if selected.is_none_or(|case| {
+        case == "getty" || case == "text-acceptance" || case == "text-recovery" || case.starts_with("getty/")
+    }) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }
     Ok(())
