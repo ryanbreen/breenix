@@ -3105,15 +3105,6 @@ fn limits_prlimit_errors() -> CaseResult {
 }
 
 /// proc_stat(5). Exercise both reports in one filtered test-root case.
-fn open_cost() -> CaseResult {
-    let start = time::now_monotonic()?.as_nanos();
-    for _ in 0..10000 {
-        drop(std::fs::File::open("/etc/passwd").map_err(|e| e.to_string())?);
-    }
-    println!("KB_OPEN ns/pair {}", (time::now_monotonic()?.as_nanos() - start) / 10000);
-    Ok(())
-}
-
 #[path = "proc_maps_case.rs"]
 mod proc_maps_case;
 
@@ -3741,7 +3732,6 @@ static SUITE: Suite = suite(
             case("prlimit-child", "prlimit sets and reads another process's limit", limits_prlimit_child),
             case("prlimit-swap", "prlimit returns the old limit while installing a new one", limits_prlimit_swap),
             case("prlimit-errors", "prlimit fails with ESRCH for a missing process and EPERM for another user's", limits_prlimit_errors),
-            case("open-cost", "Measure regular file open and close", open_cost),
             case("proc-maps", "Check program, heap, stack and mmap rows in maps and smaps", proc_maps_case::run),
             case("accounting", "proc stat CPU and activity rows, child resource usage and wait4 agree", accounting_reports),
             case("rusage-self", "getrusage(RUSAGE_SELF) counts the caller's CPU time", limits_rusage_self),
