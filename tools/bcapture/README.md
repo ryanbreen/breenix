@@ -26,6 +26,11 @@ of GNU commands available in that image. Exit codes above 123 are
 reserved for execution errors and signals. Prefix and closed-stdout
 cases require the direct Homebrew pipes.
 
+Use `--debian` for util-linux rev and column. For column, build a local
+image from the pinned Debian base with the bsdextrautils binary package
+installed. Set `BCAPTURE_COLUMN_IMAGE` to its full sha256 image ID when
+building bcapture. The capture records this ID and the util-linux version.
+
 Both paths use bu-case's manifest and fixture code, optional
 `inputs/<id>.in`, a cleared environment with `PATH=/usr/bin:/bin`,
 `HOME=.` (the scratch tree), `TZ=UTC` and `LC_ALL=C.UTF-8` as in btest.
