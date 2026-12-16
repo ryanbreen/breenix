@@ -182,25 +182,33 @@ fn run<'a>(
     Ok(Vec::new())
 }
 
+fn exec_error(cmd: &OsStr, e: io::Error) -> (OsString, u8) {
+    let mut msg = OsString::from("failed to execute ");
+    msg.push(cmd);
+    msg.push(format!(": {}", bu_diag::file_error(&e)));
+    let status = if e.kind() == io::ErrorKind::NotFound {
+        bu_diag::NOT_FOUND
+    } else {
+        bu_diag::CANNOT_EXECUTE
+    };
+    (msg, status)
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let error = match run(&args, bu_sys::process::ioprio, &mut io::stdout().lock()) {
+    let (error, status) = match run(&args, bu_sys::process::ioprio, &mut io::stdout().lock()) {
         Ok(words) => {
             let Some((cmd, rest)) = words.split_first() else {
                 return ExitCode::SUCCESS;
             };
-            let e = Command::new(cmd).args(rest).exec();
-            let mut msg = OsString::from("failed to execute ");
-            msg.push(cmd);
-            msg.push(format!(": {}", bu_diag::file_error(&e)));
-            msg
+            exec_error(cmd, Command::new(cmd).args(rest).exec())
         }
-        Err(error) => error,
+        Err(error) => (error, bu_diag::FAILURE),
     };
     let _ = io::stderr()
         .lock()
         .write_all(&[b"ionice: ".as_slice(), &error.into_vec(), b"\n"].concat());
-    ExitCode::FAILURE
+    status.into()
 }
 
 #[cfg(test)]

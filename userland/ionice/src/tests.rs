@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn exec_status_distinguishes_missing_from_non_executable() {
+    use io::ErrorKind::{NotFound, PermissionDenied};
+    let statuses =
+        [NotFound, PermissionDenied].map(|kind| exec_error(OsStr::new("cmd"), kind.into()).1);
+    assert_eq!(statuses, [127, 126]);
+}
+
+#[test]
 fn selector_and_priority() {
     // tools/bcapture/ioprio.txt: selector values and best-effort encodings.
     for (flag, selector) in [("-p", 1), ("-P", 2), ("-u", 3)] {
