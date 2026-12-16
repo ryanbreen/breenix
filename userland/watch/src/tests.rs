@@ -41,3 +41,18 @@ fn wide_wrap_and_escape_filter() {
     let (lines, _) = state.update("a界\u{1b}[2Jz".as_bytes(), 2, 3, &Options::default());
     assert_eq!(lines, ["a界".as_bytes().to_vec(), b"z".to_vec()]);
 }
+
+#[test]
+fn color_is_opt_out() {
+    for (args, expected) in [
+        (vec!["cmd"], &b"\x1b[31mx\x1b[39m"[..]),
+        (vec!["-C", "cmd"], &b"x"[..]),
+    ] {
+        let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+        let (opts, _) = options::parse(&args).unwrap().unwrap();
+        assert_eq!(
+            Display::default().update(b"\x1b[31mx", 1, 4, &opts).0[0],
+            expected
+        );
+    }
+}

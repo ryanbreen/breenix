@@ -75,6 +75,7 @@ pub fn parse(args: &[OsString]) -> Result<Option<(Options, Vec<&OsStr>)>, OsStri
     ];
     let parsed = bu_opt::parse_native(&table, args, true, |_| false)?;
     let mut opts = Options {
+        color: true,
         interval: std::env::var_os("WATCH_INTERVAL")
             .as_deref()
             .and_then(|s| interval(s).ok())
