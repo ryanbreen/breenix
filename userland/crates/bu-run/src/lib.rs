@@ -25,10 +25,10 @@ pub fn usage(name: &str, reason: impl Into<OsString>) -> ! {
     fail(
         name,
         msg,
-        if matches!(name, "setsid" | "flock") {
-            1
-        } else {
-            125
+        match name {
+            "flock" => 64,
+            "setsid" => 1,
+            _ => 125,
         },
     )
 }
@@ -69,7 +69,7 @@ pub fn command(name: &str, words: &[&OsStr]) -> Command {
     cmd.args(args);
     cmd
 }
-// Exit conventions from the coreutils command manuals and flock(1).
+// flock uses sysexits (EX_UNAVAILABLE) for an unsuccessful exec.
 pub fn launch_error(name: &str, cmd: &Command, error: io::Error) -> ! {
     let mut msg = OsString::from("failed to run command ‘");
     msg.push(cmd.get_program());
@@ -77,7 +77,9 @@ pub fn launch_error(name: &str, cmd: &Command, error: io::Error) -> ! {
     fail(
         name,
         msg,
-        if error.kind() == io::ErrorKind::NotFound {
+        if name == "flock" {
+            69
+        } else if error.kind() == io::ErrorKind::NotFound {
             127
         } else {
             126

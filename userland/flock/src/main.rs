@@ -102,7 +102,7 @@ fn run() -> io::Result<i32> {
         if tail.is_empty() {
             (number(path), tail)
         } else {
-            file = open(path)?;
+            file = open(path).unwrap_or_else(|e| fail("flock", file_error(&e), 66));
             (file.as_raw_fd(), tail)
         }
     };
@@ -116,6 +116,10 @@ fn run() -> io::Result<i32> {
             || (wait.is_some() && e.kind() == io::ErrorKind::Interrupted)
         {
             return Ok(code.into());
+        }
+        if e.raw_os_error() == Some(9) {
+            // EBADF
+            fail("flock", file_error(&e), 65)
         }
         return Err(e);
     }
@@ -148,5 +152,5 @@ fn run() -> io::Result<i32> {
     ))
 }
 fn main() {
-    exit(run().unwrap_or_else(|e| fail("flock", file_error(&e), 1)))
+    exit(run().unwrap_or_else(|e| fail("flock", file_error(&e), 71)))
 }
