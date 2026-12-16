@@ -1,0 +1,12 @@
+longest	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+basic	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+repeat	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+edges	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+internal	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+symbols	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+fold	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+records	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+absent	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e grep	grep (GNU grep) 3.8
+subgroups	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+paired	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
+alternatives	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sed	/usr/bin/sed (GNU sed) 4.9
