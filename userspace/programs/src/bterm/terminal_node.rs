@@ -6,7 +6,7 @@ pub fn terminal_value(vt: &TermEmu, active_tab: usize, tab_count: usize, font_pa
     let mut lines = Vec::new();
     let mut runs = Vec::new();
     for y in 0..rows {
-        let line: String = (0..cols).map(|x| vt.view_cell(x, y).ch).collect();
+        let line: String = (0..cols).filter_map(|x| vt.view_text_char(x, y)).collect();
         lines.push(line.trim_end_matches(' ').to_owned());
         let mut row = Vec::new();
         let mut x = 0;

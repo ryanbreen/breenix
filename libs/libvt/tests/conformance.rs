@@ -276,3 +276,21 @@ fn bracketed_paste_mode_2004() {
     vt.feed(b"\x1b[?2004l");
     assert!(!vt.bracketed_paste());
 }
+#[test]
+fn wide_cursor_and_window_queries() {
+    let mut vt = libvt::TermEmu::new_wide(91, 28);
+    vt.feed("界\x1b[6n\x1b[18t".as_bytes());
+    assert_eq!(
+        vt.replies.into_iter().collect::<Vec<_>>(),
+        b"\x1b[1;3R\x1b[8;28;91t"
+    );
+}
+#[test]
+fn malformed_octets_each_occupy_one_cell() {
+    let mut vt = TermEmu::new_wide(20, 2);
+    vt.feed(b"\xe2\x82a\xfe");
+    assert_eq!(vt.cursor(), (4, 0));
+    assert_ne!(vt.cell(0, 0).ch, vt.cell(1, 0).ch);
+    assert_eq!(vt.cell(0, 0).raw_byte, Some(0xe2));
+    assert_eq!(vt.cell(1, 0).raw_byte, Some(0x82));
+}

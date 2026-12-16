@@ -5,9 +5,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-locale = { path = "../crates/bu-locale" }
+libvt = { path = "../../libs/libvt" }
+libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 bu-proc = { path = "../crates/bu-proc" }
 bu-case = { path = "../crates/bu-case" }
 bu-sys = { path = "../crates/bu-sys" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+bu-screen = { path = "../crates/bu-screen" }

@@ -5,11 +5,10 @@ use libbreenix::{
     syscall::{nr, raw::*},
 };
 use std::{
-    ffi::{CStr, OsStr},
+    ffi::CStr,
     fs::File,
     io::Result,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd},
-    os::unix::ffi::OsStrExt,
 };
 
 #[cfg(target_arch = "aarch64")]
@@ -335,8 +334,49 @@ pub fn rtc_set(fd: BorrowedFd<'_>, t: &RtcTime) -> Result<()> {
     })?;
     Ok(())
 }
+#[cfg(target_os = "linux")]
+pub fn terminal_pair() -> Result<(File, File)> {
+    // Linux has no posix_openpt syscall. Use the public openpty(3) ABI.
+    use super::termios::Winsize;
+    extern "C" {
+        fn openpty(
+            master: *mut i32,
+            slave: *mut i32,
+            name: *mut u8,
+            attrs: *const (),
+            size: *const Winsize,
+        ) -> i32;
+    }
+    let mut master = -1;
+    let mut slave = -1;
+    let size = Winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ..Winsize::default()
+    };
+    // SAFETY: live output slots, no name or attrs, both fresh fds on success.
+    let pair = unsafe {
+        if openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &size,
+        ) < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        (File::from_raw_fd(master), File::from_raw_fd(slave))
+    };
+    super::launch::inherit(master, true)?;
+    super::launch::inherit(slave, true)?;
+    Ok(pair)
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn terminal_pair() -> Result<(File, File)> {
     use libbreenix::pty;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let fd =
         pty::posix_openpt(pty::O_RDWR | pty::O_NOCTTY | pty::O_CLOEXEC).map_err(super::os_error)?;
     // SAFETY: posix_openpt(3) returned a new descriptor owned by this call.

@@ -1,0 +1,2 @@
+{prog}: invalid ospeed ‘12345’
+Try '{prog} --help' for more information.

@@ -3,6 +3,8 @@
 mod fixture;
 mod golden;
 pub mod json;
+mod steps;
+pub use steps::{Script, Step};
 
 pub use fixture::Fixture;
 pub use golden::{first_difference, normalize_stderr, Goldens, MAX_OUTPUT};
@@ -27,6 +29,7 @@ pub struct Case {
     pub env: BTreeMap<String, OsString>,
     pub timeout: Duration,
     pub stdout: Stdout,
+    pub script: Option<Script>,
 }
 
 #[derive(Clone, Copy)]
@@ -121,8 +124,17 @@ impl Case {
                 env.insert(name, native("environment value", value)?);
             }
         }
+        let script = fields.0.remove("steps").map(Script::parse).transpose()?;
+        if script.is_some()
+            && (!matches!(stdout, Stdout::Capture)
+                || env.contains_key("BTEST_TERMINAL")
+                || env.contains_key("BTEST_KMSG"))
+        {
+            return Err(format!("{id}: incompatible terminal capture modes"));
+        }
         fields.finish()?;
         Ok(Self {
+            script,
             id,
             source,
             argv,

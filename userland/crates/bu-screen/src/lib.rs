@@ -1,6 +1,10 @@
 //! Single-owner terminal input and line-oriented xterm output.
+mod capabilities;
 mod input;
+mod keys;
+pub use capabilities::{capability, entry, template, Entry};
 pub use input::{Event, Terminal};
+pub use keys::{Decoder, Input, Key, Prompt};
 use std::io::{self, Write};
 
 // xterm terminfo(5) smcup/rmcup, sgr0, clear, el and cup.
@@ -17,6 +21,8 @@ pub struct Screen<W: Write> {
     color: bool,
     ring: bool,
     alternate: bool,
+    paste: bool,
+    margins: Option<(usize, usize)>,
 }
 impl<W: Write> Screen<W> {
     pub fn new(mut out: W, color: bool) -> io::Result<Self> {
@@ -29,6 +35,8 @@ impl<W: Write> Screen<W> {
     pub fn primary(out: W, color: bool) -> Self {
         Self {
             alternate: false,
+            paste: false,
+            margins: None,
             out,
             size: (0, 0),
             previous: Vec::new(),
@@ -40,7 +48,32 @@ impl<W: Write> Screen<W> {
     pub fn invalidate(&mut self) {
         self.size = (0, 0);
     }
+    /// CUP and DECSTBM use one-based coordinates (XTerm Control Sequences).
+    pub fn cursor(&mut self, row: usize, col: usize) -> io::Result<()> {
+        write!(self.out, "\x1b[{row};{col}H")?;
+        self.out.flush()
+    }
+    pub fn scroll_region(&mut self, top: usize, bottom: usize) -> io::Result<()> {
+        self.margins = Some((top, bottom));
+        write!(self.out, "\x1b[{top};{bottom}r")?;
+        self.out.flush()
+    }
+    pub fn bracketed_paste(&mut self, enabled: bool) -> io::Result<()> {
+        self.paste = enabled;
+        self.out.write_all(if enabled {
+            b"\x1b[?2004h"
+        } else {
+            b"\x1b[?2004l"
+        })?;
+        self.out.flush()
+    }
     fn leave(&mut self) -> io::Result<()> {
+        if self.paste {
+            self.bracketed_paste(false)?;
+        }
+        if self.margins.is_some() && self.alternate {
+            self.out.write_all(b"\x1b[r")?;
+        }
         if !self.alternate {
             // LINES may have restricted scrolling to part of the terminal.
             // Reset margins before positioning the cursor since DECSTBM homes it.
@@ -55,16 +88,23 @@ impl<W: Write> Screen<W> {
         self.out.flush()
     }
     pub fn suspend(&mut self, terminal: &Terminal, prompt: bool) -> io::Result<()> {
+        let paste = self.paste;
         self.leave()?;
         terminal.suspend()?;
         if self.alternate {
             self.out.write_all(ENTER)?;
+        }
+        if paste {
+            self.bracketed_paste(true)?;
         }
         let (rows, cols) = self.size;
         self.invalidate();
         if rows > 0 {
             let lines = std::mem::take(&mut self.previous);
             self.draw(rows, cols, &lines, prompt)?;
+        }
+        if let Some((top, bottom)) = self.margins {
+            self.scroll_region(top, bottom)?;
         }
         self.out.flush()
     }
@@ -144,7 +184,7 @@ impl<W: Write> Screen<W> {
     }
 }
 // Count display cells, skipping SGR and the xterm ASCII charset selector.
-fn columns(mut row: &[u8]) -> usize {
+pub fn columns(mut row: &[u8]) -> usize {
     let mut width = 0;
     while !row.is_empty() {
         if let Some(rest) = row.strip_prefix(b"\x1b(B") {

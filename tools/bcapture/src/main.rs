@@ -240,6 +240,18 @@ impl Oracle {
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
                 let mut cmd = container();
+                let script = case.and_then(|c| c.script.as_ref());
+                if script.is_some() {
+                    if !matches!(self, Self::Linux { .. }) {
+                        return Err("terminal steps require --linux".into());
+                    }
+                    let driver = std::env::var_os("BCAPTURE_PTY")
+                        .ok_or("set BCAPTURE_PTY to the Linux terminal driver (see README)")?;
+                    cmd.arg("--mount").arg(format!(
+                        "type=bind,src={},dst=/pty,readonly",
+                        Path::new(&driver).canonicalize()?.display()
+                    ));
+                }
                 cmd.arg("--mount")
                     .arg(format!(
                         "type=bind,src={},dst=/fixture,readonly",
@@ -263,8 +275,14 @@ impl Oracle {
                     if !matches!(case.stdout, Stdout::Capture) {
                         return Err("pipe-specific cases require Homebrew".into());
                     }
-                    cmd.args(["/usr/bin/timeout", "-s", "KILL"])
-                        .arg(format!("{}s", case.timeout.as_secs_f64()));
+                    if let Some(script) = script {
+                        cmd.arg("/pty")
+                            .arg(case.timeout.as_millis().to_string())
+                            .arg(&script.json);
+                    } else {
+                        cmd.args(["/usr/bin/timeout", "-s", "KILL"])
+                            .arg(format!("{}s", case.timeout.as_secs_f64()));
+                    }
                 }
                 if case.is_some() {
                     cmd.arg(path).arg("--bcapture-args");
@@ -482,6 +500,19 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
                 cmd.arg("m").arg(src).arg(dst);
             }
             cmd.arg("a");
+            if case.script.is_some() {
+                cmd.arg(
+                    if suite
+                        .join("inputs")
+                        .join(format!("{}.in", case.id))
+                        .try_exists()?
+                    {
+                        "spipe"
+                    } else {
+                        "stty"
+                    },
+                );
+            }
             // Docker serializes argv as JSON. Encode malformed arguments
             // before crossing that boundary. The wrapper restores each word.
             for arg in &case.argv {
@@ -518,7 +549,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         },
         Oracle::Debian(_) | Oracle::Linux { .. } => child.wait()?,
     };
-    let out = out.join().unwrap()?;
+    let mut out = out.join().unwrap()?;
     let raw = err.join().unwrap()?;
     let diagnostic = String::from_utf8_lossy(&raw);
     if diagnostic.contains("Operation not permitted")
@@ -541,9 +572,22 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         )
         .into());
     }
-    let status = match status.code() {
-        Some(code) => code.to_string(),
-        None => format!("signal:{}", status.signal().ok_or("unknown status")?),
+    let status = if case.script.is_some() {
+        let end = out
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or("missing PTY status")?;
+        let record = std::str::from_utf8(&out[..end])?
+            .strip_prefix("status ")
+            .ok_or("invalid PTY status")?
+            .to_owned();
+        out.drain(..=end);
+        record
+    } else {
+        match status.code() {
+            Some(code) => code.to_string(),
+            None => format!("signal:{}", status.signal().ok_or("unknown status")?),
+        }
     };
     let err = bu_case::normalize_stderr(&raw, Path::new(oracle.path()));
     Ok(Goldens { out, err, status })

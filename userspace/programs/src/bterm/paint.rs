@@ -32,7 +32,7 @@ impl Paint {
         for y in 0..rows {
             for x in 0..cols {
                 let cell = vt.view_cell(x, y);
-                let visual = Visual { ch: cell.ch, fg: cell.fg, bg: cell.bg,
+                let visual = Visual { ch: cell.display_char(), fg: cell.fg, bg: cell.bg,
                     bold: cell.bold, underline: cell.underline, inverse: cell.inverse,
                     selected: selection.contains(x, y), cursor: cursor == Some((x, y)) };
                 let i = y * cols + x;
