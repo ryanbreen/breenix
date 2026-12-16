@@ -11,7 +11,7 @@ mod substitute;
 mod tests;
 
 use bu_screen::{InputMode, Terminal};
-use bu_sys::signals::{SIGHUP, SIGINT};
+use bu_sys::signals::{SIGHUP, SIGINT, SIGTERM};
 pub use buffer::Buffer;
 use std::{
     io::{self, BufRead, BufReader, IsTerminal, Write},
@@ -184,7 +184,9 @@ impl Editor {
         if cfg!(target_vendor = "apple") {
             return self.line_session(file, initial, &mut io::stdin().lock());
         }
-        let Ok(tty) = Terminal::open_input(InputMode::Line) else {
+        let Ok(tty) = Terminal::open_input(InputMode::Line {
+            catch_term: self.options.ex,
+        }) else {
             return 1;
         };
         let tty = Rc::new(tty);
@@ -247,7 +249,7 @@ impl Editor {
                 break result;
             };
             match tty.take_signal() {
-                Some(SIGHUP) => return self.hangup(&mut out),
+                Some(SIGHUP | SIGTERM) => return self.hangup(&mut out),
                 Some(SIGINT) => {
                     // POSIX ex exits for non-terminal input. In command mode
                     // discard the unfinished line, including any tty typeahead.

@@ -109,7 +109,7 @@ pub enum Event {
 #[derive(Clone, Copy)]
 pub enum InputMode {
     /// Keep stdin and its line discipline, including when reading a script.
-    Line,
+    Line { catch_term: bool },
     /// Deliver even the terminal's interrupt, quit and suspend bytes.
     Raw,
     /// Raw keystrokes with output processing but no newline expansion.
@@ -146,7 +146,7 @@ impl Terminal {
 
     /// Acquire keys and signal handling for a caller that draws no screen.
     pub fn open_input(mode: InputMode) -> io::Result<Self> {
-        let input = if matches!(mode, InputMode::Line) || isatty(Fd::STDIN) {
+        let input = if matches!(mode, InputMode::Line { .. }) || isatty(Fd::STDIN) {
             None
         } else {
             Some(File::options().read(true).write(true).open("/dev/tty")?)
@@ -168,11 +168,14 @@ impl Terminal {
             mask: CHANGE_MASK,
             ..Sigaction::new(notify)
         };
-        if matches!(mode, InputMode::Line) {
+        if let InputMode::Line { catch_term } = mode {
             // POSIX ed/ex Asynchronous Events. Keep the caller's settings
             // and leave the snapshot slot empty in canonical mode.
             tty.install(SIGINT, action)?;
             tty.install(SIGHUP, action)?;
+            if catch_term {
+                tty.install(SIGTERM, action)?;
+            }
             tty.install(SIGQUIT, Sigaction::ignore())?;
             return Ok(tty);
         }
@@ -212,7 +215,7 @@ impl Terminal {
     }
     /// Give a foreground command the original settings, keeping the signal guards.
     pub fn restore(&self) -> io::Result<()> {
-        if matches!(self.mode, InputMode::Line) {
+        if matches!(self.mode, InputMode::Line { .. }) {
             return Ok(());
         }
         tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)
@@ -223,7 +226,7 @@ impl Terminal {
         // termios(3), TCGETS bits as in stty/src/modes.rs. The two
         // noncanonical profiles follow the watch and top key captures.
         match self.mode {
-            InputMode::Line => return Ok(()),
+            InputMode::Line { .. } => return Ok(()),
             InputMode::Raw | InputMode::Editor => {
                 cfmakeraw(&mut attrs);
                 // termios(3), vi/suite Linux PTY captures. The editor

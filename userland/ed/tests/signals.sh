@@ -36,6 +36,15 @@ case $1 in
         if [ "$1" = stale ]; then printf 'OLD\n' | cmp - previous; fi
         if [ "$1" = hangup ]; then test ! -e "$HOME/ed.hup"; fi
         ;;
+    term)
+        # POSIX ex, Asynchronous Events: SIGTERM has SIGHUP semantics.
+        /pty 3000 '[{"wait":":","row":1,"col":1},
+          {"send":"1d\r"},{"wait":":","row":2,"col":1},
+          {"signal":15},{"exit":true}]' /ex tty doc >capture
+        grep -Fx 'status 1' capture || { cat capture; exit 1; }
+        cmp original doc
+        printf 'two\377\n' | cmp - ed.hup
+        ;;
     cancel)
         # Signal the process directly with an unfinished destructive command.
         # Unlike a terminal-generated interrupt this leaves input queued.
