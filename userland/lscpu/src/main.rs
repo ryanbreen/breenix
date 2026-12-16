@@ -8,6 +8,7 @@ struct Cpu {
     core: u32,
     socket: u32,
     model: Vec<u8>,
+    bogomips: Vec<u8>,
     caches: BTreeMap<String, (u32, u64)>,
 }
 #[cfg(target_arch = "x86_64")]
@@ -55,7 +56,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     for opt in &parsed.options {
         match opt.name {
             "help" => {
-                out.line(format_args!("Usage: lscpu [-e[=COLUMNS] | -p[=COLUMNS]] [-abc] [-rxy] [-s ROOT]\nList CPU, CORE, SOCKET, NODE, ONLINE, CACHE or MODELNAME. -C[=LIST] selects cache columns, -B uses bytes.\\n-J emits JSON. --hierarchic[=auto|always|never] groups summary fields.\\n-H lists columns. --output-all selects all columns."));
+                out.line(format_args!("Usage: lscpu [-e[=COLUMNS] | -p[=COLUMNS]] [-abc] [-rxy] [-s ROOT]\nUse -H to list CPU and cache columns. -C[=LIST] selects cache columns, -B uses bytes.\\n-J emits JSON. --hierarchic[=auto|always|never] groups summary fields.\\n-H lists columns. --output-all selects all columns."));
                 return Ok(());
             }
             "version" => {
@@ -106,15 +107,17 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         _ => return Err("unsupported --flat argument".into()),
     };
     let json = has("json");
-    let cache_columns = "NAME,ONE-SIZE,ALL-SIZE,LEVEL,TYPE";
+    // lscpu(1) accepts known columns even without data. Preserve CSV spelling.
+    let cpu_columns = "BOGOMIPS,CPU,Core,Socket,Cluster,Node,Book,DRAWER,Cache,Polarization,Address,Configured,Online,Mhz,SCALMHZ%,Maxmhz,Minmhz,Modelname";
+    let cache_columns = "NAME,ONE-SIZE,ALL-SIZE,WAYS,TYPE,LEVEL,SETS,PHY-LINE,COHERENCY-SIZE,ALLOC-POLICY,WRITE-POLICY";
     if mode == "list-columns" {
         let mut rows = vec![vec![b"NAME".to_vec(), b"TABLE".to_vec()]];
-        for (kind, cols) in [
-            ("CPU", "CPU,CORE,SOCKET,NODE,CACHE,MODELNAME,ONLINE"),
-            ("CACHE", cache_columns),
-        ] {
+        for (kind, cols) in [("CPU", cpu_columns), ("CACHE", cache_columns)] {
             for col in cols.split(',') {
-                rows.push(vec![col.as_bytes().to_vec(), kind.as_bytes().to_vec()])
+                rows.push(vec![
+                    col.as_bytes().to_ascii_uppercase(),
+                    kind.as_bytes().to_vec(),
+                ])
             }
         }
         if json {
@@ -254,7 +257,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             if has("output-all") {
                 cache_columns
             } else {
-                "NAME,ONE-SIZE,ALL-SIZE"
+                "NAME,ONE-SIZE,ALL-SIZE,TYPE,LEVEL"
             }
             .to_owned(),
         )?;
@@ -281,7 +284,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                             .trim_start_matches('L')
                             .trim_end_matches(['d', 'i'])
                             .to_string(),
-                        _ => if name.ends_with('d') {
+                        b"TYPE" => if name.ends_with('d') {
                             "Data"
                         } else if name.ends_with('i') {
                             "Instruction"
@@ -289,6 +292,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                             "Unified"
                         }
                         .to_owned(),
+                        _ => "-".into(),
                     }
                     .into_bytes()
                 })
@@ -304,8 +308,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     }
     let csv = mode == "parse";
     let spec = match (csv, has("output-all"), names.is_empty()) {
-        (true, true, _) => "CPU,CORE,SOCKET,NODE,CACHE,MODELNAME,ONLINE",
-        (false, true, _) => "CPU,NODE,SOCKET,CORE,CACHE,ONLINE,MODELNAME",
+        (_, true, _) => cpu_columns,
         (true, false, true) => "CPU,CORE,SOCKET,NODE",
         (true, false, false) => "CPU,CORE,SOCKET,NODE,CACHE",
         (false, false, true) => "CPU,SOCKET,CORE,ONLINE",
@@ -315,16 +318,10 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     let spec = select(spec)?;
     let mut header = Vec::new();
     for col in spec.split(',') {
-        let label = match col.to_ascii_uppercase().as_str() {
-            "CPU" => "CPU",
-            "CORE" => "Core",
-            "SOCKET" => "Socket",
-            "NODE" => "Node",
-            "ONLINE" => "Online",
-            "MODELNAME" => "Modelname",
-            "CACHE" => "Cache",
-            _ => return Err(format!("unknown column: {col}").into()),
-        };
+        let label = cpu_columns
+            .split(',')
+            .find(|name| name.eq_ignore_ascii_case(col))
+            .ok_or_else(|| format!("unknown column: {col}"))?;
         header.push(label)
     }
     let legacy = csv && columns.is_none() && !has("output-all");
@@ -359,10 +356,10 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                             "CPU" => cpu.id.to_string(),
                             "Core" => cpu.core.to_string(),
                             "Socket" => cpu.socket.to_string(),
-                            "Node" => if csv { "" } else { "-" }.into(),
+                            "BOGOMIPS" if !cpu.bogomips.is_empty() => return cpu.bogomips.clone(),
                             "Online" => if csv { "Y" } else { "yes" }.into(),
-                            "Modelname" => return cpu.model.clone(),
-                            _ => {
+                            "Modelname" if !cpu.model.is_empty() => return cpu.model.clone(),
+                            "Cache" => {
                                 let ids = cpu
                                     .caches
                                     .values()
@@ -376,6 +373,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                                     ids.join(":")
                                 }
                             }
+                            _ => if csv { "" } else { "-" }.into(),
                         }
                         .into_bytes()
                     })
@@ -433,7 +431,10 @@ fn read(root: &Path, summary: &mut BTreeMap<&'static str, Vec<u8>>) -> Result<Ve
                         b"vendor_id" | b"CPU implementer" => "Vendor ID:",
                         b"model" | b"CPU part" => "Model:",
                         b"stepping" | b"CPU revision" => "Stepping:",
-                        b"bogomips" | b"BogoMIPS" => "BogoMIPS:",
+                        b"bogomips" | b"BogoMIPS" => {
+                            cpu.bogomips = value.to_vec();
+                            "BogoMIPS:"
+                        }
                         b"flags" | b"Features" => "Flags:",
                         _ => continue,
                     };
