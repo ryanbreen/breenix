@@ -124,9 +124,11 @@ pub fn sample(next: &mut u64) {
         return;
     }
     let tasks = super::scheduler::task_counts();
+    // kreclaimd is running because it woke to take this sample.
+    let active = tasks.running.saturating_sub(1) + tasks.blocked;
     let mut values = loads();
     while now >= *next {
-        values = decay(values, tasks.running + tasks.blocked);
+        values = decay(values, active);
         *next += 5;
     }
     crate::arch_without_interrupts(|| *LOAD.lock() = values);
