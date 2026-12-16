@@ -32,6 +32,15 @@ class Grep(unittest.TestCase):
         self.assertEqual((p.returncode, path.read_bytes()), (2, b"cat\n"))
         self.assertIn(b"alias: input file is also the output", p.stderr)
 
+    def test_nul_ends_record_before_eof(self):
+        with sp.Popen([GREP, "-q", "cat"], stdin=sp.PIPE) as p:
+            try:
+                p.stdin.write(b"\0" * 16384 + b"cat\0")
+                p.stdin.flush()
+                self.assertEqual(p.wait(timeout=2), 0)
+            finally:
+                p.stdin.close()
+
 
 if __name__ == "__main__":
     unittest.main()

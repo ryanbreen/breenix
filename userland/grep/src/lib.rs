@@ -206,65 +206,49 @@ impl<W: Write> Run<'_, W> {
         let ordinary = !o.quiet && o.list.is_none() && !o.count;
         let limit = o.max.unwrap_or(usize::MAX);
         let mut read_error = None;
-        let mut inspected = 0;
-        while count < limit || trailing > 0 {
+        let mut inspected = 0usize;
+        let detect = o.binary != Binary::Text && o.delim != 0;
+        'records: while count < limit || trailing > 0 {
             let mut bytes = Vec::new();
-            // Inspect the buffered block before publishing a line. A NUL later
-            // in this block also classifies its first record as binary.
-            if o.binary != Binary::Text && o.delim != 0 && !binary && inspected == 0 {
-                match input.fill_buf() {
-                    Ok(buf) => {
-                        binary = buf.contains(&0);
-                        inspected = buf.len()
-                    }
+            let mut len = 0;
+            let mut repeats = 1;
+            loop {
+                let buf = match input.fill_buf() {
+                    Ok([]) if len == 0 => break 'records,
+                    Ok([]) => break,
+                    Ok(buf) => buf,
                     Err(e) => {
                         read_error = Some(e);
-                        break;
+                        break 'records;
                     }
-                }
-            }
-            let len = match input.read_until(o.delim, &mut bytes) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    read_error = Some(e);
-                    break;
-                }
-            };
-            inspected = inspected.saturating_sub(len);
-            if bytes.last() == Some(&o.delim) {
-                bytes.pop();
-            }
-            if o.binary != Binary::Text && o.delim != 0 && bytes.contains(&0) {
-                binary = true
-            }
-            if binary {
-                if o.binary == Binary::Skip {
-                    break;
-                }
-                // Binary detection allows NUL to terminate a record too.
-                for part in bytes.split(|&b| b == 0) {
-                    if self
-                        .search
-                        .spans(part, false)
-                        .map_err(io::Error::other)?
-                        .is_some()
-                        != o.invert
-                    {
-                        self.matched = true;
-                        count += 1;
-                        if ordinary || o.list.is_some() || o.quiet || count == limit {
-                            break;
+                };
+                // Classify the buffered block before publishing its first line.
+                if detect && !binary && inspected == 0 {
+                    inspected = buf.len();
+                    if buf.contains(&0) {
+                        binary = true;
+                        if o.binary == Binary::Skip {
+                            break 'records;
                         }
                     }
                 }
-                if count != 0 && (ordinary || o.list.is_some() || o.quiet) {
-                    if ordinary {
-                        Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
-                    }
+                // A sparse extent can contain millions of identical empty records.
+                if binary && bytes.is_empty() && buf[0] == 0 {
+                    repeats = buf.iter().take_while(|&&b| b == 0).count();
+                    input.consume(repeats);
+                    len += repeats;
                     break;
                 }
-                continue;
+                let end = buf.iter().position(|&b| b == o.delim || binary && b == 0);
+                let n = end.unwrap_or(buf.len());
+                bytes.extend_from_slice(&buf[..n]);
+                let used = n + usize::from(end.is_some());
+                inspected = inspected.saturating_sub(used);
+                input.consume(used);
+                len += used;
+                if end.is_some() {
+                    break;
+                }
             }
             number += 1;
             let mut row = Row {
@@ -284,7 +268,7 @@ impl<W: Write> Run<'_, W> {
             row.hits = hits.unwrap_or_default();
             if selected {
                 self.matched = true;
-                count += 1;
+                count += repeats.min(limit - count);
                 if count == limit {
                     resume = Some(offset)
                 }
@@ -293,6 +277,10 @@ impl<W: Write> Run<'_, W> {
                 }
                 if !ordinary {
                     continue;
+                }
+                if binary {
+                    Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
+                    break;
                 }
                 if o.binary == Binary::Detect && std::str::from_utf8(&row.bytes).is_err() {
                     Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
@@ -303,6 +291,8 @@ impl<W: Write> Run<'_, W> {
                 }
                 printer.row(&row, true)?;
                 trailing = o.after;
+            } else if binary {
+                trailing = 0;
             } else if trailing > 0 {
                 printer.row(&row, false)?;
                 trailing -= 1;
