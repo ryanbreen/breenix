@@ -393,7 +393,15 @@ fn parse_with(args: &[&[u8]], mut o: Options) -> Result<Options, Vec<u8>> {
             }
             match key {
                 b'A' if args.len() == 1 && matches!(arg, b"-A" | b"--apply-defaults") => (),
-                b'b' => o.batch = true,
+                b'b' => {
+                    o.batch = true;
+                    // Saved terminal styles have no place in batch output.
+                    for w in &mut o.windows {
+                        w.color = false;
+                        w.mark_sort = false;
+                        w.highlight = false;
+                    }
+                }
                 b'H' => o.threads = true,
                 b'c' => o.args = !o.args,
                 b'1' => o.cores = !o.cores,

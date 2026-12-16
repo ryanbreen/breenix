@@ -670,3 +670,23 @@ fn bad_inspect_lines_do_not_discard_settings_or_other_entries() {
     assert!(error.ends_with(path.as_os_str().as_encoded_bytes()));
     fs::remove_dir_all(etc).unwrap();
 }
+
+#[test]
+fn saved_styles_stay_interactive() {
+    let p = fixture("batch-styles");
+    let dir = p.procfs();
+    let etc = dir.parent().unwrap();
+    let stat = p.process(7).join("stat");
+    let running = fs::read_to_string(&stat).unwrap().replace(") S ", ") R ");
+    fs::write(stat, running).unwrap();
+    let mut o = options(&[]);
+    o.path = Some(etc.join("settings"));
+    keys(&mut o, b"zxybAazxyb");
+    o.save().unwrap();
+    let mut f = History::default().read(&p, &o).unwrap();
+    let batch = Options::load(&[b"-bn1"], o.path.clone(), etc, false).unwrap();
+    assert!(!f.lines(&batch, 120).concat().contains(&27));
+    let live = Options::load(&[], o.path, etc, false).unwrap();
+    assert!(f.lines(&live, 120).concat().contains(&27));
+    fs::remove_dir_all(etc).unwrap();
+}
