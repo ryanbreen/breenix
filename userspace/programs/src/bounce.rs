@@ -218,7 +218,8 @@ fn run_window_loop(win: &mut Window, simulation: &mut Simulation) {
     let ttf_font_opt = win.take_mono_font();
     let font_size = win.mono_size().max(10.0);
     let mut fps = FpsOverlay::new().with_ttf(ttf_font_opt, font_size);
-    let mut last_tick = None;
+    let stepped = breengel::clock::configured();
+    let mut focus_source = None;
     let mut first_frame = true;
     let mut redraw = true;
     win.set_animating(true);
@@ -228,18 +229,35 @@ fn run_window_loop(win: &mut Window, simulation: &mut Simulation) {
             let mut close = false;
             let mut resize = None;
             let mut handled_input = false;
+            let mut last_tick = None;
             let count = win.wait_dispatch(100_000_000, |delivered| {
                 handled_input |= delivered.serial != 0;
                 match delivered.event {
                     Event::AnimationTick { time_ms } => {
-                        simulation.advance(last_tick.map_or(1, |last| time_ms.saturating_sub(last)));
-                        last_tick = Some(time_ms);
+                        // Breengel delivers one tick per ms before input. Bound the
+                        // whole live dispatch, but honor explicit UI clock steps.
+                        let limit = last_tick.get_or_insert_with(|| {
+                            time_ms.saturating_add(sim::MAX_CATCH_UP_MS - 1)
+                        });
+                        if stepped || time_ms <= *limit {
+                            simulation.advance(1);
+                        }
                         redraw = true;
                     }
                     Event::MouseMove { .. } => redraw = true,
+                    // bwm derives focus from the press before forwarding that
+                    // press. The two notices can arrive in separate reads.
+                    Event::FocusGained => {
+                        focus_source = libbreenix::input::abi::derived_source(delivered.serial)
+                            .map(|(source, _)| source);
+                    }
+                    Event::FocusLost => focus_source = None,
                     Event::CloseRequested => close = true,
                     Event::MouseButton { button: breengel::buttons::LEFT, pressed: true, x, y } => {
-                        simulation.click(x, y); redraw = true;
+                        if focus_source.take() != Some(delivered.serial) {
+                            simulation.click(x, y);
+                            redraw = true;
+                        }
                     }
                     Event::KeyPress { ascii, .. } => match ascii {
                         b'+' | b'=' => { simulation.change_speed(true); redraw = true; }
