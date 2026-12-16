@@ -15,6 +15,7 @@ pub mod configuration;
 pub mod klog;
 pub mod launch;
 pub mod process;
+pub mod timex;
 pub use libbreenix::signal as signals;
 pub use libbreenix::termios::{self, Termios};
 use libbreenix::{error::Error, types::Fd};
