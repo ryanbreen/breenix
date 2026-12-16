@@ -3738,6 +3738,7 @@ static SUITE: Suite = suite(
             case("proc-sys", "Read nr_open and reject writes to the fixed limit", system_cases::sysctl),
             case("dev-kmsg", "Read a kernel log record after seek and poll and check log permissions", system_cases::kmsg),
             case("ioprio", "I/O priorities follow fork and respect ownership and real-time privilege", system_cases::ioprio),
+            case("kc-acceptance", "Run the four KC case functions in one test-root boot", kc_acceptance),
             case("proc-maps", "Check program, heap, stack and mmap rows in maps and smaps", proc_maps_case::run),
             case("accounting", "proc stat CPU and activity rows, child resource usage and wait4 agree", accounting_reports),
             case("rusage-self", "getrusage(RUSAGE_SELF) counts the caller's CPU time", limits_rusage_self),
@@ -3768,3 +3769,19 @@ static SUITE: Suite = suite(
 );
 
 fn main() { SUITE.run() }
+fn kc_acceptance() -> CaseResult {
+    let mut failures = Vec::new();
+    for (name, run) in [
+        ("host-name", system_cases::names as fn() -> CaseResult),
+        ("proc-sys", system_cases::sysctl),
+        ("dev-kmsg", system_cases::kmsg),
+        ("ioprio", system_cases::ioprio),
+    ] {
+        let result = run();
+        breenix_suite::suite::value(name, i64::from(result.is_ok()), "case", Some((1, 1)));
+        if let Err(error) = result {
+            failures.push(format!("{name} {error:?}"));
+        }
+    }
+    check(failures.is_empty(), &failures.join(", "))
+}

@@ -589,6 +589,10 @@
           "title": "I/O priorities follow fork and respect ownership and real-time privilege"
         },
         {
+          "id": "kc-acceptance",
+          "title": "Run the four KC case functions in one test-root boot"
+        },
+        {
           "id": "proc-maps",
           "title": "Check program, heap, stack and mmap rows in maps and smaps"
         },
