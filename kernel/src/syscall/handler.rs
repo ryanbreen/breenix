@@ -360,7 +360,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             super::signal::sys_setitimer(args.0 as i32, args.1, args.2)
         }
         Some(SyscallNumber::Wait4) => {
-            super::wait::sys_waitpid(args.0 as i64, args.1, args.2 as u32)
+            super::wait::sys_waitpid(args.0 as i64, args.1, args.2 as u32, args.3)
         }
         Some(SyscallNumber::Waitid) => {
             super::wait::sys_waitid(args.0 as u32, args.1, args.2, args.3 as u32)
