@@ -77,7 +77,7 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
         loop {
             let (rows, columns) = tty.window();
             let (height, width) = o.dimensions(rows, columns);
-            let mut lines = frame.lines(&o, width);
+            let mut lines = frame.interactive_lines(&mut o, width);
             o.first = frame.first();
             if o.field_cursor.is_some() {
                 lines = o.field_menu().iter().map(|l| top::clip(l, width)).collect();

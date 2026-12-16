@@ -304,20 +304,22 @@ fn interactive_task_navigation() {
     .unwrap();
     let mut o = options(&[b"-o%CUU", b"-S"]);
     let mut f = History::default().read(&p, &o).unwrap();
-    assert!(f.lines(&o, 120)[7].windows(7).any(|s| s == b"0:01.70"));
+    assert!(f.interactive_lines(&mut o, 120)[7]
+        .windows(7)
+        .any(|s| s == b"0:01.70"));
     o.key(b'V');
-    let lines = f.lines(&o, 120);
+    let lines = f.interactive_lines(&mut o, 120);
     assert!(lines[7].ends_with(b"worker 7") && lines[8].ends_with(b"  `- child"));
     o.key(b'V');
     for b in b"Lworker\n" {
         o.key(*b);
     }
-    assert_eq!(f.lines(&o, 120).len(), 8);
+    assert_eq!(f.interactive_lines(&mut o, 120).len(), 8);
     assert_eq!(f.first(), Some(7));
     for b in b"\x1b[HoPID=9\n" {
         o.key(*b);
     }
-    assert_eq!(f.lines(&o, 120).len(), 8);
+    assert_eq!(f.interactive_lines(&mut o, 120).len(), 8);
     assert_eq!(f.first(), Some(9));
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }
@@ -387,4 +389,23 @@ fn ordered_filters_compare_displayed_numbers() {
             assert_eq!(p.accepts(field.as_bytes()), expected, "{query}");
         }
     }
+}
+
+#[test]
+fn missed_locate_keeps_view() {
+    let p = fixture("miss");
+    let mut o = options(&[b"-oPID"]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    for keys in [b"Lmissing\n".as_slice(), b"Lworker 7\n&"] {
+        for &key in &keys[..keys.len() - 1] {
+            o.key(key);
+        }
+        let before = f.interactive_lines(&mut o, 120);
+        o.key(*keys.last().unwrap());
+        let after = f.interactive_lines(&mut o, 120);
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[7..], before[7..]);
+        assert!(after[5].ends_with(b"not found"));
+    }
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }

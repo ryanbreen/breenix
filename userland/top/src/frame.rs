@@ -592,6 +592,33 @@ impl Frame {
         self.first_pid
     }
     pub fn lines(&mut self, o: &Options, width: usize) -> Vec<Vec<u8>> {
+        self.render(o, width).0
+    }
+
+    pub fn interactive_lines(&mut self, o: &mut Options, width: usize) -> Vec<Vec<u8>> {
+        let Some(next) = o.locate_next.take() else {
+            return self.lines(o, width);
+        };
+        // Locate is a one-time scroll. Commit the new offset only on a hit.
+        let limit = std::mem::take(&mut o.limit);
+        let (lines, first) = self.render(o, width);
+        o.limit = limit;
+        let found = lines[first..]
+            .iter()
+            .enumerate()
+            .skip(usize::from(next))
+            .find(|(_, line)| line.windows(o.search.len()).any(|v| v == o.search));
+        if let Some((distance, _)) = found {
+            o.offset += distance;
+            return self.lines(o, width);
+        }
+        let mut view = self.lines(o, width);
+        let prefix = if next { b"another ".as_slice() } else { b"" };
+        view[first - 2] = clip(&[prefix, b"\"", &o.search, b"\" not found"].concat(), width);
+        view
+    }
+
+    fn render(&mut self, o: &Options, width: usize) -> (Vec<Vec<u8>>, usize) {
         self.rows.sort_by(|a, b| {
             let ord = a.compare(b, o);
             (if o.ascending { ord } else { ord.reverse() })
@@ -668,8 +695,6 @@ impl Frame {
         let limit = if o.limit == 0 { usize::MAX } else { o.limit };
         let cores = self.cpus.len().saturating_sub(1).max(1);
         let mut skip = o.offset;
-        let mut matches = o.next_match;
-        let mut searching = !o.search.is_empty();
         let mut shown = 0;
         let first_task = lines.len();
         for (r, depth) in ordered(&self.rows, o) {
@@ -720,16 +745,6 @@ impl Frame {
                 continue;
             }
             let line = table.assemble(o, &fields, false);
-            if searching {
-                if !line.windows(o.search.len()).any(|v| v == o.search) {
-                    continue;
-                }
-                if matches > 0 {
-                    matches -= 1;
-                    continue;
-                }
-                searching = false;
-            }
             if skip > 0 {
                 skip -= 1;
                 continue;
@@ -778,6 +793,6 @@ impl Frame {
                 header.splice(start..start, b"\x1b[7m".iter().copied());
             }
         }
-        lines
+        (lines, first_task)
     }
 }

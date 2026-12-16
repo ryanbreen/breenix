@@ -32,7 +32,7 @@ pub struct Options {
     forest: bool,
     collapsed: std::collections::BTreeSet<u32>,
     search: Vec<u8>,
-    next_match: usize,
+    locate_next: Option<bool>,
     predicates: Vec<Predicate>,
     color: bool,
     highlight: bool,
@@ -608,8 +608,7 @@ impl Options {
                         }
                         Prompt::Locate => {
                             self.search = raw;
-                            self.next_match = 0;
-                            self.offset = 0;
+                            self.locate_next = (!self.search.is_empty()).then_some(false);
                         }
                         Prompt::Other(exact) => {
                             if !raw.is_empty() {
@@ -691,7 +690,7 @@ impl Options {
                 }
             }
             b'L' => self.prompt = Some(Prompt::Locate),
-            b'&' if !self.search.is_empty() => self.next_match = self.next_match.saturating_add(1),
+            b'&' if !self.search.is_empty() => self.locate_next = Some(true),
             b'o' | b'O' => self.prompt = Some(Prompt::Other(key == b'O')),
             b'z' => self.color = !self.color,
             b'y' => self.highlight = !self.highlight,
