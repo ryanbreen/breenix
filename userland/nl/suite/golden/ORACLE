@@ -8,3 +8,5 @@ zero-blank	Homebrew gnl	nl (GNU coreutils) 9.12
 no-section	Homebrew gnl	nl (GNU coreutils) 9.12
 bad-style	Homebrew gnl	nl (GNU coreutils) 9.12
 wide-pattern	Homebrew gnl	nl (GNU coreutils) 9.12
+raw-section	Homebrew gnl	nl (GNU coreutils) 9.12
+raw-style	Homebrew gnl	nl (GNU coreutils) 9.12

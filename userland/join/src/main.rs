@@ -227,11 +227,13 @@ fn main() -> ExitCode {
         (true, false, false, b'\n', None);
     let mut cfg = Output::default();
     for o in parsed.options {
-        let s = o.value.and_then(|v| v.to_str()).unwrap_or("");
+        let value = o.value.unwrap_or_default();
+        let rendered = bu_diag::option_value(value);
+        let s = value.to_str().unwrap_or_default();
         match o.name {
             "first" | "second" | "field" => {
                 let Some(k) = index(s) else {
-                    return diag.error(format!("invalid field number: ‘{s}’"), 1);
+                    return diag.error(format!("invalid field number: ‘{rendered}’"), 1);
                 };
                 for i in 0..2 {
                     if o.name == ["second", "first"][i] {
@@ -246,13 +248,22 @@ fn main() -> ExitCode {
             }
             "also" | "only" => {
                 let Some(i) = index(s).filter(|&n| n < 2) else {
-                    return diag.error(format!("invalid file number in field spec: ‘{s}’"), 1);
+                    return diag.error(
+                        format!("invalid file number in field spec: ‘{rendered}’"),
+                        1,
+                    );
                 };
                 unmatched[i] = true;
                 paired &= o.name != "only"
             }
             "empty" => cfg.empty = o.value.unwrap().as_encoded_bytes(),
             "output" => {
+                if value.to_str().is_none() {
+                    return diag.error(
+                        format!("invalid file number in field spec: ‘{rendered}’"),
+                        1,
+                    );
+                }
                 if s == "auto" {
                     cfg.auto = true
                 } else {
@@ -273,8 +284,8 @@ fn main() -> ExitCode {
                 }
             }
             "separator" => {
-                if s.chars().count() > 1 && s != "\\0" {
-                    return diag.error(format!("multi-character tab ‘{s}’"), 1);
+                if value.len() > 1 && s.chars().count() != 1 && s != "\\0" {
+                    return diag.error(format!("multi-character tab ‘{rendered}’"), 1);
                 }
                 let sep = if s == "\\0" {
                     b"\0".as_slice()

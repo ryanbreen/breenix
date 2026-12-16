@@ -40,6 +40,8 @@
     {"id": "zero-blank", "argv": ["-l0"], "source": "gnu"},
     {"id": "no-section", "argv": ["-d", ""], "source": "gnu"},
     {"id": "bad-style", "argv": ["-bq"], "source": "gnu"},
-    {"id": "wide-pattern", "argv": ["-bp^.$"], "source": "gnu"}
+    {"id": "wide-pattern", "argv": ["-bp^.$"], "source": "gnu"},
+    {"id": "raw-section", "argv": ["-d", {"hex": "ff"}], "source": "gnu"},
+    {"id": "raw-style", "argv": ["-b", {"hex": "ffe9"}], "source": "gnu"}
   ]
 }

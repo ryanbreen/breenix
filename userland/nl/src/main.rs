@@ -65,8 +65,15 @@ fn main() -> ExitCode {
     let (mut format, mut sep, mut delim, mut reset) =
         ("rn", b"\t".as_slice(), b"\\:".to_vec(), true);
     for o in parsed.options {
-        let s = o.value.and_then(|s| s.to_str()).unwrap_or("");
-        let invalid = || diag.error(format!("invalid {}: ‘{s}’", o.name.replace('-', " ")), 1);
+        let value = o.value.unwrap_or_default();
+        let rendered = bu_diag::option_value(value);
+        let s = value.to_str().unwrap_or_default();
+        let invalid = || {
+            diag.error(
+                format!("invalid {}: ‘{rendered}’", o.name.replace('-', " ")),
+                1,
+            )
+        };
         match o.name {
             "body-numbering" | "header-numbering" | "footer-numbering" => {
                 let i = match o.name {
@@ -92,7 +99,7 @@ fn main() -> ExitCode {
                             }
                         } else {
                             return diag.usage(
-                                format!("invalid {} style: ‘{s}’", o.name.replace('-', " ")),
+                                format!("invalid {} style: ‘{rendered}’", o.name.replace('-', " ")),
                                 1,
                             );
                         }
@@ -101,7 +108,7 @@ fn main() -> ExitCode {
             }
             "section-delimiter" => {
                 delim = o.value.unwrap().as_encoded_bytes().to_vec();
-                if s.chars().count() == 1 {
+                if delim.len() == 1 || s.chars().count() == 1 {
                     delim.push(b':')
                 }
             }

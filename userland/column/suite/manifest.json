@@ -47,6 +47,7 @@
     {"id": "no-table", "argv": ["-Nx"], "source": "gnu"},
     {"id": "hide-range", "argv": ["-t", "-H9"], "source": "gnu"},
     {"id": "keep", "argv": ["-e"], "source": "gnu"},
-    {"id": "unnamed", "argv": ["-tJ", "-Nx"], "source": "gnu"}
+    {"id": "unnamed", "argv": ["-tJ", "-Nx"], "source": "gnu"},
+    {"id": "raw-separator", "argv": ["-t", "-s", {"hex": "ffe9"}], "source": "gnu"}
   ]
 }

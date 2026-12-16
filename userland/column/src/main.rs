@@ -133,7 +133,12 @@ fn main() -> ExitCode {
             "table-noheadings" => headings = false,
             "table-empty-lines" => (),
             "keep-empty-lines" => keep = true,
-            "input-separator" | "separator" => sep = Some(s),
+            "input-separator" | "separator" => {
+                let Some(chars) = o.value.unwrap().to_str() else {
+                    return diag.error("failed to use input separator: Invalid or incomplete multibyte or wide character",1);
+                };
+                sep = Some(chars);
+            }
             "output-separator" => glue = o.value.unwrap().as_encoded_bytes(),
             "table-columns" => names = s.split(',').map(str::to_owned).collect(),
             "table-name" => name = s,
