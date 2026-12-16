@@ -11,6 +11,12 @@ fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::write(output.join("ipc_numbers.rs"), declarations).unwrap();
 
+    let source = "../../kernel/src/syscall/ioctl.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let ioctl = std::fs::read_to_string(source).unwrap();
+    std::fs::write(output.join("fd_state.rs"),
+        item_range(&ioctl, "fn fd_state(", "/// The console terminal")).unwrap();
+
     // Compile the flock registry and destructor without the syscall and scheduler.
     let source = "../../kernel/src/fs/flock.rs";
     println!("cargo:rerun-if-changed={source}");

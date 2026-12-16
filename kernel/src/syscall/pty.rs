@@ -69,7 +69,7 @@ pub fn sys_grantpt(fd: u64) -> SyscallResult {
         else {
             return SyscallResult::Err(3); // ESRCH
         };
-        match process.fd_table.get(fd_i32).map(|entry| &entry.kind) {
+        match process.fd_table.get_io(fd_i32).map(|entry| &entry.kind) {
             Some(FdKind::PtyMaster(pair)) => (pair.clone(), process.cred.uid),
             Some(_) => return SyscallResult::Err(ENOTTY as u64),
             None => return SyscallResult::Err(9), // EBADF
@@ -120,7 +120,7 @@ pub fn sys_unlockpt(fd: u64) -> SyscallResult {
     };
 
     // Get fd entry
-    let fd_entry = match process.fd_table.get(fd_i32) {
+    let fd_entry = match process.fd_table.get_io(fd_i32) {
         Some(entry) => entry,
         None => {
             log::error!("sys_unlockpt: Bad file descriptor {}", fd_i32);
@@ -201,7 +201,7 @@ pub fn sys_ptsname(fd: u64, buf: u64, buflen: u64) -> SyscallResult {
             }
         };
 
-        match process.fd_table.get(fd_i32) {
+        match process.fd_table.get_io(fd_i32) {
             Some(entry) => match &entry.kind {
                 FdKind::PtyMaster(pair) => pair.clone(),
                 _ => {

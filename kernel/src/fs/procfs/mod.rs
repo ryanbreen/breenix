@@ -1341,7 +1341,11 @@ fn report_errno(error: crate::fs::errno::Errno) -> i32 {
 /// Resolve the same name for metadata and content. The root listing also
 /// exposes short names for some reports registered under /proc/breenix.
 pub fn file_entry(path: &str) -> Option<ProcEntry> {
-    lookup_by_path(path).or_else(|| lookup(path.strip_prefix("/proc/")?))
+    lookup_by_path(path).or_else(|| {
+        // Short report names are files. Directories exist only at their
+        // registered paths, just as in the directory walk.
+        lookup(path.strip_prefix("/proc/")?).filter(|entry| !entry.entry_type.is_directory())
+    })
 }
 
 /// An entry's content as an open descriptor reads it. The frames and kmem

@@ -15,7 +15,7 @@ use crate::ipc::FdKind;
 /// Returns total bytes written or negative errno on error.
 pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if iovcnt == 0 {
-        return SyscallResult::Ok(0);
+        return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, true).map(|()| 0));
     }
     // Snapshot the vector metadata once so the atomicity decision and copies
     // describe the same request even if another userspace thread edits it.
@@ -24,11 +24,11 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
         Err(error) => return SyscallResult::Err(error),
     };
     if length == 0 {
-        return SyscallResult::Ok(0);
+        return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, true).map(|()| 0));
     }
-    let entry = match super::metadata::descriptor_entry(fd as i32) {
+    let entry = match super::metadata::io_entry(fd as i32) {
         Ok(entry) => Some(entry),
-        Err(error) if error == errno::ENOMEM as u64 => return SyscallResult::Err(error),
+        Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),
         Err(_) => None,
     };
     if let Some(entry) = &entry {
@@ -203,7 +203,7 @@ fn transfer_result(result: Result<u64, u64>) -> SyscallResult {
 
 fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Result<u64, u64> {
     let offset = positioned_offset(offset, count)?;
-    let entry = super::metadata::descriptor_entry(fd)?;
+    let entry = super::metadata::io_entry(fd)?;
     let open = match &entry.kind {
         FdKind::RegularFile(file) => Some((file.open.fs.clone(), file.open.node.clone())),
         _ => None,
@@ -257,7 +257,7 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
 /// array of iovec structures. Returns total bytes read or negative errno.
 pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if iovcnt == 0 {
-        return SyscallResult::Ok(0);
+        return transfer_result(handlers::validate_fd_for_degenerate_transfer(fd as i32, false).map(|()| 0));
     }
     if iovcnt > UIO_MAXIOV {
         return SyscallResult::Err(errno::EINVAL as u64);
@@ -265,13 +265,13 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if iov_ptr == 0 {
         return SyscallResult::Err(errno::EFAULT as u64);
     }
-    match super::metadata::descriptor_entry(fd as i32) {
+    match super::metadata::io_entry(fd as i32) {
         Ok(entry) => {
             if let FdKind::RegularFile(file) = &entry.kind {
                 return transfer_result(read_file_vectors(&entry, file, iov_ptr, iovcnt));
             }
         }
-        Err(error) if error == errno::ENOMEM as u64 => return SyscallResult::Err(error),
+        Err(error) if error != errno::ESRCH as u64 => return SyscallResult::Err(error),
         Err(_) => {}
     }
 

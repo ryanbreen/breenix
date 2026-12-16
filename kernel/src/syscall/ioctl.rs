@@ -171,7 +171,7 @@ fn resolve_terminal(kind: FdKind) -> Result<(crate::tty::ctty::TtyRef, crate::tt
 /// Descriptor-wide ioctls apply to open descriptors before driver dispatch.
 fn descriptor_ioctl(table: &mut FdTable, fd: i32, request: u64, arg: u64) -> SyscallResult {
     use crate::ipc::fd::{flags::FD_CLOEXEC, status_flags::O_NONBLOCK};
-    let Some(entry) = table.get(fd) else { return SyscallResult::Err(EBADF); };
+    let Some(entry) = table.get_io(fd) else { return SyscallResult::Err(EBADF); };
     match request {
         0x5421 => { // FIONBIO: status belongs to the shared open description.
             let enabled: i32 = match super::userptr::copy_from_user(arg as *const i32) {
@@ -212,7 +212,7 @@ fn descriptor_readable(fd: i32) -> bool {
 /// The descriptor's kind, and whether it is a terminal revoked from it.
 fn fd_state(table: &crate::ipc::fd::FdTableInner, fd: u64) -> Result<(FdKind, bool), u64> {
     if fd > i32::MAX as u64 { return Err(EBADF); }
-    let entry = table.get(fd as i32).ok_or(EBADF)?;
+    let entry = table.get_io(fd as i32).ok_or(EBADF)?;
     let kind = entry.kind.try_snapshot().map_err(|error| error as u64)?;
     Ok((kind, entry.terminal_revoked()))
 }
