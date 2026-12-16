@@ -91,7 +91,7 @@ fn unreadable_subtree_keeps_siblings() {
     let tree = f.1.join("tree");
     let denied = tree.join("private");
     std::fs::create_dir(&denied).unwrap();
-    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
     let mut out = vec![];
     let mut err = vec![];
     let result = run(
@@ -131,7 +131,7 @@ fn denied_descriptors_are_visible() {
     let dir = f.0.process(27);
     std::fs::remove_file(dir.join("maps")).unwrap();
     let fd = dir.join("fd");
-    std::fs::set_permissions(&fd, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&fd, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (s, out, _) = check(&f.0, &[b"-p27"]);
     std::fs::set_permissions(&fd, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(s, 0);
