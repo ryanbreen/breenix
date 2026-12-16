@@ -123,3 +123,18 @@ fn partial_match_lists_once_and_fails() {
         (1, b"27\n".to_vec(), vec![])
     );
 }
+
+#[test]
+fn denied_descriptors_are_visible() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("nofd");
+    let dir = f.0.process(27);
+    std::fs::remove_file(dir.join("maps")).unwrap();
+    let fd = dir.join("fd");
+    std::fs::set_permissions(&fd, std::fs::Permissions::from_mode(0)).unwrap();
+    let (s, out, _) = check(&f.0, &[b"-p27"]);
+    std::fs::set_permissions(&fd, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(s, 0);
+    assert!(out.windows(4).any(|w| w == b"NOFD"));
+    assert!(out.windows(17).any(|w| w == b"Permission denied"));
+}

@@ -171,6 +171,11 @@ pub fn user(p: &Proc, id: Option<u32>) -> Vec<u8> {
     id.map(|id| p.user(id).unwrap_or_else(|_| id.to_string().into_bytes()))
         .unwrap_or_else(|| b"?".to_vec())
 }
+fn denied(fd: &str, link: PathBuf, op: &str, error: std::io::Error) -> File {
+    let mut name = link.into_os_string();
+    name.push(format!(" ({op}: {error})"));
+    File::new(fd.into(), name.into(), None, 0)
+}
 pub fn files(p: &Proc, pid: u32) -> Vec<File> {
     let dir = p.process(pid);
     let mut files = vec![];
@@ -181,12 +186,18 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
         ("exe", "txt", b'e'),
     ] {
         let link = dir.join(link);
-        if let Ok(path) = fs::read_link(&link) {
-            let file = File::new(fd.into(), path, fs::metadata(link).ok(), access);
-            if let (b'e', Some(id)) = (access, file.id) {
-                seen.insert(id);
+        match fs::read_link(&link) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                files.push(denied(fd, link, "readlink", e));
             }
-            files.push(file)
+            Err(_) => (),
+            Ok(path) => {
+                let file = File::new(fd.into(), path, fs::metadata(link).ok(), access);
+                if let (b'e', Some(id)) = (access, file.id) {
+                    seen.insert(id);
+                }
+                files.push(file)
+            }
         }
     }
     for map in p.maps(pid).unwrap_or_default() {
@@ -208,7 +219,16 @@ pub fn files(p: &Proc, pid: u32) -> Vec<File> {
         file.kind = "REG";
         files.push(file)
     }
-    for (n, path) in p.fd(pid).unwrap_or_default() {
+    let descriptors = match p.fd(pid) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                files.push(denied("NOFD", dir.join("fd"), "opendir", e));
+            }
+            return files;
+        }
+    };
+    for (n, path) in descriptors {
         let meta = fs::metadata(dir.join(format!("fd/{n}"))).ok();
         let mut file = File::new(n.to_string(), path, meta, b'f');
         if let Ok(info) = fs::read(dir.join(format!("fdinfo/{n}"))) {
