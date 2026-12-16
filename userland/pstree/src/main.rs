@@ -80,6 +80,16 @@ impl Options {
     }
 }
 
+fn append_escaped(label: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        if (32..=126).contains(&b) {
+            label.push(b);
+        } else {
+            write!(label, "\\{b:03o}").unwrap();
+        }
+    }
+}
+
 fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::Result<bool> {
     let mut opt = Options {
         unicode: ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -236,7 +246,8 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
                 continue;
             }
             let s = &nodes[&pid];
-            let mut label = s.comm.clone();
+            let mut label = Vec::new();
+            append_escaped(&mut label, &s.comm);
             let mut attrs = Vec::new();
             if opt.pids {
                 attrs.push(pid.to_string().into_bytes())
@@ -261,7 +272,7 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
             if opt.args {
                 for arg in proc.cmdline(pid).unwrap_or_default().into_iter().skip(1) {
                     label.push(b' ');
-                    label.extend(arg)
+                    append_escaped(&mut label, &arg)
                 }
             }
             let branches = kids.filter_map(|id| done.remove(id)).collect();

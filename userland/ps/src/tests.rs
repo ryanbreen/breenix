@@ -26,7 +26,7 @@ fn snapshot() {
             format!("Uid:\t{uid} {uid} {uid} {uid}\nGid:\t1 1 1 1\n"),
         )
         .unwrap();
-        fs::write(dir.join("cmdline"), b"program\0\xff\0").unwrap();
+        fs::write(dir.join("cmdline"), b"program\0\x1b\n\xff\0").unwrap();
     }
     let run = |args: &[&str]| {
         let mut out = Vec::new();
@@ -52,9 +52,9 @@ fn snapshot() {
         run(&["-u2", "--forest", "-o", "comm="]),
         b"parent\n \\_ leaf\n"
     );
-    assert_eq!(run(&["-p3", "-oargs="]), b"program \xff\n");
+    assert_eq!(run(&["-p3", "-oargs="]), b"program ..?\n");
     assert!(run(&["aux"]).starts_with(b"USER         PID %CPU %MEM"));
-    assert!(run(&["-ef"]).ends_with(b"program \xff\n"));
+    assert!(run(&["-ef"]).ends_with(b"program ..?\n"));
     assert_eq!(
         run(&["axk-pid", "--headers", "--rows=3", "-o", "comm"]),
         b"COMMAND\npeer\nleaf\nCOMMAND\nparent\ninit\n"

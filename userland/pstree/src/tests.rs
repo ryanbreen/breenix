@@ -26,7 +26,7 @@ fn snapshot() {
             format!("Uid:\t{uid} {uid} {uid} {uid}\nGid:\t1 1 1 1\n"),
         )
         .unwrap();
-        fs::write(dir.join("cmdline"), b"program\0\xff\0").unwrap();
+        fs::write(dir.join("cmdline"), b"program\0\x1b\n\xff\0").unwrap();
     }
     let run = |args: &[&str]| {
         let mut out = Vec::new();
@@ -42,7 +42,7 @@ fn snapshot() {
     assert_eq!(run(&["-Asp", "3"]), b"init(1)---parent(2)---leaf(3)\n");
     assert_eq!(
         run(&["-Aau", "2"]),
-        b"parent \xff\n  |-leaf \xff\n  `-peer(3) \xff\n"
+        b"parent \\033\\012\\377\n  |-leaf \\033\\012\\377\n  `-peer(3) \\033\\012\\377\n"
     );
     fs::remove_dir_all(root).unwrap();
 }

@@ -152,15 +152,25 @@ impl Column {
             }
             v
         };
+        // Escape only for display. Selection and sorting use the original bytes.
+        let command = |value: &[u8]| {
+            let mut out = prefix.to_vec();
+            out.extend(value.iter().map(|&b| match b {
+                0..=31 | 127 => b'.',
+                128..=255 => b'?',
+                _ => b,
+            }));
+            out
+        };
         let percent = |ratio: f64| format!("{:.1}", (ratio * 10.).floor() / 10.);
         match self.key.as_str() {
             "user" | "euser" | "uname" => return name(r.uid, &r.user),
             "ruser" => return name(r.ruid, &r.ruser),
             "group" | "egroup" => return name(r.gid, &r.group),
             "rgroup" => return name(r.rgid, &r.rgroup),
-            "comm" | "ucmd" | "ucomm" => return [prefix, &r.stat.comm].concat(),
+            "comm" | "ucmd" | "ucomm" => return command(&r.stat.comm),
             "args" | "cmd" | "command" => {
-                return [prefix, if opt.comm { &r.stat.comm } else { &r.args }].concat()
+                return command(if opt.comm { &r.stat.comm } else { &r.args })
             }
             "tty" | "tname" => bu_proc::terminal(r.stat.tty),
             "state" | "s" => return vec![r.stat.state],
