@@ -1,5 +1,5 @@
 //! Keep metadata and build inputs unprivileged. The publisher accepts bytes on
-//! stdin and derives every writable path from its own compiled layout.
+//! stdin and confines binary writes to directories in its compiled layout.
 use super::*;
 use selection::valid_hash;
 use std::io::Read;
@@ -7,12 +7,13 @@ use std::os::unix::fs::MetadataExt;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Fields = BTreeMap<String, Json>;
+const LAYOUT: &str = include_str!("../../../libs/libbreenix/src/layout.tsv");
 
 fn placement(name: &str) -> Result<(PathBuf, u32, u32)> {
     if !identifier(name) {
         return Err("invalid package name".into());
     }
-    for line in include_str!("../../../libs/libbreenix/src/layout.tsv").lines() {
+    for line in LAYOUT.lines() {
         let row = line.split_whitespace().collect::<Vec<_>>();
         if let ["bin", pattern, dir, mode, gid] = row.as_slice() {
             if pattern.split_once('*').map_or(*pattern == name, |(a, b)| {
@@ -62,11 +63,10 @@ pub(super) fn command(action: &str, args: &[String]) -> Result<()> {
             return Err("publisher requires root".into());
         }
         return publish(
+            Path::new("/"),
             Path::new(STATE),
             name,
-            &path,
-            mode,
-            gid,
+            (&path, mode, gid),
             options,
             io::stdin().lock(),
         );
@@ -182,14 +182,35 @@ fn stage(
     Ok(temp)
 }
 
+// A move can change the directory, but the publisher still owns only
+// this package's basename in a binary directory from the layout.
+fn rollback_path(root: &Path, name: &str, layout: &Path, row: &Fields) -> Result<PathBuf> {
+    if let Some(Json::String(p)) = row.get("path") {
+        let path = Path::new(p);
+        if path == layout {
+            return Ok(layout.to_owned());
+        }
+        for line in LAYOUT.lines() {
+            let mut fields = line.split_whitespace();
+            if let (Some("bin"), Some(_), Some(dir)) = (fields.next(), fields.next(), fields.next())
+            {
+                let candidate = root.join(dir).join(name);
+                if candidate == path {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Err("invalid installation path".into())
+}
+
 // /var can be a separate mount. Keep the original bytes there and
 // always commit (including rollback) by rename within the live directory.
 fn publish(
+    root: &Path,
     state: &Path,
     name: &str,
-    path: &Path,
-    mode: u32,
-    gid: u32,
+    (layout, mode, gid): (&Path, u32, u32),
     args: &[String],
     input: impl Read,
 ) -> Result<()> {
@@ -211,13 +232,15 @@ fn publish(
         None => vec![],
         _ => return Err("invalid install history".into()),
     };
-    let live = current(path)?;
-    let dest = path.with_file_name(format!(".{name}.btest-new"));
+    let dest = |path: &Path| path.with_file_name(format!(".{name}.btest-new"));
     let prev = state.join("prev");
     let backup = |hash: &str| prev.join(format!("{name}-{}", &hash[..8]));
-    let staged = match args {
+    let recorded;
+    let (path, staged) = match args {
         [commit, digest, hash, len] if oid(commit) && valid_hash(digest) && valid_hash(hash) => {
-            let staged = stage(dest, input, len.parse()?, hash, mode, gid)?;
+            let path = layout;
+            let live = current(path)?;
+            let staged = stage(dest(path), input, len.parse()?, hash, mode, gid)?;
             if let Some(old) = &live {
                 fs::create_dir_all(&prev)?;
                 let copy = backup(old);
@@ -260,27 +283,44 @@ fn publish(
                 ("previousSha256", live.map_or(Json::Null, Json::from)),
             ]);
             history.push(row);
-            Some(staged)
+            (path, Some(staged))
         }
         [] => {
             let Some(Json::Object(row)) = history.pop() else {
                 return Err("no install to roll back".into());
             };
-            if !matches!(row.get("path"),Some(Json::String(p)) if Path::new(p)==path)
-                || !matches!(row.get("sha256"),Some(Json::String(s)) if Some(s)==live.as_ref())
-            {
+            recorded = rollback_path(root, name, layout, &row)?;
+            let path = recorded.as_path();
+            let live = current(path)?;
+            if !matches!(row.get("sha256"),Some(Json::String(s)) if Some(s)==live.as_ref()) {
                 return Err("live binary differs from installation record".into());
             }
-            match row.get("previousSha256") {
+            let staged = match row.get("previousSha256") {
                 Some(Json::Null) => None,
                 Some(Json::String(old)) if valid_hash(old) => {
                     let copy = backup(old);
                     let file = File::open(copy)?;
                     let len = file.metadata()?.len();
-                    Some(stage(dest, file, len, old, mode, gid)?)
+                    Some(stage(dest(path), file, len, old, mode, gid)?)
                 }
                 _ => return Err("invalid previous hash".into()),
+            };
+            if path != layout {
+                let Some(Json::String(commit)) = row.get("commit") else {
+                    return Err("invalid installation commit".into());
+                };
+                let Json::Array(retired) = records
+                    .entry(".retired".into())
+                    .or_insert_with(|| Json::Array(vec![]))
+                else {
+                    return Err("invalid btest retirement history".into());
+                };
+                retired.push(Json::object([
+                    ("commit", commit.clone().into()),
+                    ("history", Json::Array(vec![Json::Object(row)])),
+                ]));
             }
+            (path, staged)
         }
         _ => return Err("invalid publication arguments".into()),
     };
@@ -303,6 +343,103 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_removes_moved_first_install() -> Result<()> {
+        rollback_case("remove", true, false, false)
+    }
+
+    #[test]
+    fn rollback_restores_moved_previous_file() -> Result<()> {
+        rollback_case("restore", true, true, false)
+    }
+
+    #[test]
+    fn rollback_refuses_changed_recorded_file() -> Result<()> {
+        rollback_case("changed", true, true, true)
+    }
+
+    #[test]
+    fn rollback_unmoved_first_install() -> Result<()> {
+        rollback_case("unmoved", false, false, false)
+    }
+
+    fn rollback_case(case: &str, moved: bool, previous: bool, changed: bool) -> Result<()> {
+        let root = Stage(env::temp_dir().join(format!("btest-{case}-{}", process::id())));
+        fs::create_dir_all(root.0.join("usr/bin"))?;
+        fs::create_dir(root.0.join("bin"))?;
+        let layout = root.0.join("bin/which");
+        let recorded = if moved {
+            fs::write(&layout, b"image")?;
+            root.0.join("usr/bin/which")
+        } else {
+            layout.clone()
+        };
+        if previous {
+            fs::write(&recorded, b"old")?;
+            fs::set_permissions(&recorded, Permissions::from_mode(0o755))?;
+        }
+        let source = root.0.join("built");
+        fs::write(&source, b"new")?;
+        let gid = source.metadata()?.gid();
+        let args = ["a".repeat(40), "b".repeat(64), sha256(&source)?, "3".into()];
+        publish(
+            &root.0,
+            &root.0,
+            "which",
+            (&recorded, 0o755, gid),
+            &args,
+            &b"new"[..],
+        )?;
+        let installed = root.0.join("installed.json");
+        let before = fs::read_to_string(&installed)?;
+        if changed {
+            fs::write(&recorded, b"changed")?;
+        }
+        let result = publish(
+            &root.0,
+            &root.0,
+            "which",
+            (&layout, 0o755, gid),
+            &[],
+            io::empty(),
+        );
+        if moved {
+            assert_eq!(fs::read(layout)?, b"image");
+        }
+        assert!(!root.0.join("installed.next").try_exists()?);
+        if changed {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "live binary differs from installation record"
+            );
+            assert_eq!(fs::read(recorded)?, b"changed");
+            assert_eq!(fs::read_to_string(installed)?, before);
+            return Ok(());
+        }
+        result?;
+        if previous {
+            assert_eq!(fs::read(recorded)?, b"old");
+        } else {
+            assert!(!recorded.try_exists()?);
+        }
+        let Json::Object(mut original) = Json::parse(&before)? else {
+            unreachable!()
+        };
+        let mut expected = Fields::new();
+        if moved {
+            let note = Json::object([
+                ("commit", args[0].clone().into()),
+                ("history", original.remove("which").unwrap()),
+            ]);
+            expected.insert(".retired".into(), Json::Array(vec![note]));
+        }
+        assert_eq!(
+            Json::parse(&fs::read_to_string(installed)?)?.to_string(),
+            Json::Object(expected).to_string()
+        );
+        Ok(())
+    }
 
     #[test]
     fn install_rebuilds_over_a_failed_branch_and_checks_the_result() -> Result<()> {
@@ -364,8 +501,9 @@ mod tests {
         let source = dir.0.join("built");
         fs::write(&source, b"new")?;
         let args = ["a".repeat(40), "b".repeat(64), sha256(&source)?, "3".into()];
-        let apply =
-            |args: &[String], input: &[u8]| publish(&dir.0, "yes", &path, 0o755, gid, args, input);
+        let apply = |args: &[String], input: &[u8]| {
+            publish(&dir.0, &dir.0, "yes", (&path, 0o755, gid), args, input)
+        };
         assert!(apply(&args, b"ne").is_err());
         assert!(apply(&args, b"bad").is_err());
         assert_eq!(fs::read(&path)?, b"old");
