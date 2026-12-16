@@ -117,7 +117,7 @@ impl Options {
             || (self.attached && !leader && s.tty != 0)
             || (self.terminal && s.tty == tty)
             || self.filters.iter().any(|(kind, v)| match *kind {
-                b'C' => *v == row.process_name,
+                b'C' => *v == s.comm,
                 b'p' => *v == s.pid.to_string().as_bytes(),
                 b'P' => *v == s.ppid.to_string().as_bytes(),
                 b'g' => *v == row.field(5).to_string().as_bytes(),

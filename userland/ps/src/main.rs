@@ -14,7 +14,6 @@ use std::{
 
 struct Row {
     tid: u32,
-    process_name: Vec<u8>,
     stat: Stat,
     uid: u32,
     ruid: u32,
@@ -165,7 +164,7 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             if read_tasks && index == 0 {
                 stat.comm.clone_from(&process_name);
             }
-            // Selection and PID refer to the thread group, even on a task row.
+            // PID filters refer to the thread group, even on a task row.
             stat.pid = pid;
             let f = |n| stat.field(n).unwrap_or_default() as i64;
             let elapsed = (ticks - f(22)).max(0);
@@ -196,7 +195,6 @@ fn snapshot(proc: &Proc, me: u32, opt: &Options) -> io::Result<Vec<Row>> {
             }
             rows.push(Row {
                 tid,
-                process_name: process_name.clone(),
                 stat,
                 uid,
                 ruid,

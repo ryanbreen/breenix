@@ -127,6 +127,8 @@ fn snapshot() {
         b"      3       3       1 leaf\n      3       9       2 worker\n"
     );
     assert_eq!(run(&["-Lp2", "-o", "comm="]), b"parent\n");
+    assert_eq!(run(&["-L", "-C", "worker", "-o", "comm="]), b"worker\n");
+    assert_eq!(run(&["-L", "-C", "leaf", "-o", "comm="]), b"leaf\n");
     let zombie = proc.process(1);
     fs::create_dir(zombie.join("task")).unwrap();
     fs::write(zombie.join("stat"), "1 (job) Z 0 1 1 0").unwrap();
