@@ -31,6 +31,10 @@
           "title": "Linux policy: CLOCK_MONOTONIC advances between consecutive reads rather than once per tick"
         },
         {
+          "id": "kd-acceptance",
+          "title": "Run the four KD cases in one test-root boot"
+        },
+        {
           "id": "adj-frequency",
           "title": "adjtimex clamps frequency, adjusts realtime and protects changes"
         },

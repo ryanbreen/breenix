@@ -2764,6 +2764,40 @@ fn it_exec_cpu() -> CaseResult {
 }
 
 mod clock_adjust_cases;
+mod bus_socket_cases;
+
+fn kd_acceptance() -> CaseResult {
+    let mut failures = Vec::new();
+    for (name, run) in [
+        ("bus-files", bus_socket_cases::buses as fn() -> CaseResult),
+        ("socket-tables", bus_socket_cases::sockets),
+        ("adj-frequency", clock_adjust_cases::frequency),
+        ("adj-tick", clock_adjust_cases::tick),
+    ] {
+        let result = run();
+        value(name, i64::from(result.is_ok()), "case", Some((1, 1)));
+        if let Err(error) = result {
+            failures.push(format!("{name} {error:?}"));
+        }
+    }
+    for name in ["lspci", "lsusb"] {
+        let mut lines = -1;
+        for dir in ["/bin", "/sbin", "/usr/bin", "/usr/sbin"] {
+            let path = format!("{dir}/{name}");
+            match std::fs::exists(&path) {
+                Ok(false) => continue,
+                Err(_) => { lines = -3; continue; }
+                Ok(true) => {}
+            }
+            lines = std::process::Command::new(path).output().ok()
+                .filter(|o| o.status.success())
+                .map_or(-2, |o| String::from_utf8_lossy(&o.stdout).lines().count() as i64);
+            break;
+        }
+        value(name, lines, "", None);
+    }
+    check(failures.is_empty(), &failures.join(", "))
+}
 
 static SUITE: Suite = suite(
     "time", "Time & timers", &[
@@ -2773,6 +2807,7 @@ static SUITE: Suite = suite(
             case("monotonic-steady", "CLOCK_MONOTONIC never goes backwards over 100000 reads in one thread", clk_monotonic_steady),
             case("monotonic-cpus", "CLOCK_MONOTONIC never goes backwards between threads running on two processors", clk_monotonic_cpus),
             case("monotonic-fine", "Linux policy: CLOCK_MONOTONIC advances between consecutive reads rather than once per tick", clk_monotonic_fine),
+            case("kd-acceptance", "Run the four KD cases in one test-root boot", kd_acceptance),
             case("adj-frequency", "adjtimex clamps frequency, adjusts realtime and protects changes", clock_adjust_cases::frequency),
             case("adj-tick", "adjtimex validates tick duration and scales realtime", clock_adjust_cases::tick),
             case("rate-realtime", "CLOCK_REALTIME and CLOCK_MONOTONIC advance at the same rate over 2 seconds", clk_rate_realtime),
