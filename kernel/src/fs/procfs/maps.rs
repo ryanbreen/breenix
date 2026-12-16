@@ -153,7 +153,13 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
             continue;
         }
         let (mount, ino, path) = if let Some(f) = &r.file {
-            (f.mount, f.ino, f.path()?)
+            // A removed ancestor or a changed root can hide the name
+            // without invalidating the mapping or its accounting.
+            let path = match f.path() {
+                Err(2) => Vec::new(),
+                other => other?,
+            };
+            (f.mount, f.ino, path)
         } else {
             (0, 0, r.label.to_vec())
         };
