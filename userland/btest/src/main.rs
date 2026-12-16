@@ -1,6 +1,7 @@
 mod cases;
 mod fixture;
 mod install;
+mod kmsg;
 mod selection;
 
 use bu_case::{identifier, json::Json, Suite};

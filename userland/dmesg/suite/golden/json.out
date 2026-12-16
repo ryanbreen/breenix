@@ -1,0 +1,21 @@
+{
+   "dmesg": [
+      {
+         "pri": 6,
+         "time":     1.200000,
+         "msg": "boot: online"
+      },{
+         "pri": 3,
+         "time":     1.250000,
+         "msg": "disk: failed\ncontinued"
+      },{
+         "pri": 27,
+         "time":     2.500000,
+         "msg": "service: \"warn\"\\"
+      },{
+         "pri": 14,
+         "time":     3.000001,
+         "msg": "hello"
+      }
+   ]
+}

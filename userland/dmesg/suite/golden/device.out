@@ -1,0 +1,5 @@
+kern  :info  : [    1.200000] boot: online
+kern  :err   : [    1.250000] disk: failed
+                              continued
+daemon:err   : [    2.500000] service: "warn"\
+user  :info  : [    3.000001] hello
