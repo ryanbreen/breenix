@@ -203,6 +203,7 @@ impl Options {
                 return Err(Error::other("missing option"));
             }
             if flags.iter().all(u8::is_ascii_digit) {
+                opt.bsd |= !unix;
                 opt.filter(if unix { b'g' } else { b'p' }, flags)?;
                 continue;
             }

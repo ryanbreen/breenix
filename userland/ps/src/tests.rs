@@ -67,6 +67,7 @@ fn snapshot() {
     for flags in ["aux", "ax", "axu", "au"] {
         assert_eq!(run(&[&format!("-{flags}")]), run(&[flags]));
     }
+    assert_eq!(run(&["3"]), run(&["p", "3"]));
     fs::write(
         proc.process(2).join("status"),
         b"Name:\tevil\nx\nPid:\t2\nUid:\t2 2\nGid:\t1 1\n",
