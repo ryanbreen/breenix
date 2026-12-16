@@ -63,7 +63,8 @@ fn case(s: &[u8], upper: bool, bytes: bool) -> Vec<u8> {
 // join neighboring bytes and change the character position returned by index.
 fn folded(s: &[u8], bytes: bool) -> impl Iterator<Item = (char, bool)> + '_ {
     units(s, bytes).map(|u| match u {
-        Unit::Scalar(c) => (bu_regex::fold(c), false),
+        // String comparisons lowercase once. Regex folding also equates ς and σ.
+        Unit::Scalar(c) => (c.to_lowercase().next().unwrap_or(c), false),
         Unit::Invalid(b) => (bu_regex::fold(char::from(b)), true),
     })
 }
