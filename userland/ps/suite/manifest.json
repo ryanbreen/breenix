@@ -1,0 +1,122 @@
+{
+  "format": 1,
+  "program": "ps",
+  "binary": "ps",
+  "cases": [
+    {
+      "id": "default",
+      "argv": [
+        "-p",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "full",
+      "argv": [
+        "-f",
+        "-p",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "user",
+      "argv": [
+        "u",
+        "-p",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "daily",
+      "argv": [
+        "-o",
+        "pid,ppid,user,%cpu,%mem,etime,comm",
+        "--sort=-%cpu",
+        "-u",
+        "99999999"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "-o",
+        "pid=",
+        "-p",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "none",
+      "argv": [
+        "-C",
+        "bt-missing-1b",
+        "-o",
+        "comm="
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "siblings",
+      "argv": [
+        "-p",
+        "{pid},{peer_pid}",
+        "--sort=-comm",
+        "-o",
+        "comm="
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "forest",
+      "argv": [
+        "--forest",
+        "-p",
+        "{pid},{parent}",
+        "-o",
+        "comm="
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "threads",
+      "argv": [
+        "-L"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "security",
+      "argv": [
+        "-Z"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "groups",
+      "argv": [
+        "-o",
+        "cgroup"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "namespace",
+      "argv": [
+        "-o",
+        "pidns"
+      ],
+      "source": "manual"
+    }
+  ]
+}
