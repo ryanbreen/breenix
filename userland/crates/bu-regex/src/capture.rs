@@ -259,7 +259,7 @@ fn reference_charges_matching_and_mismatching_scalars() {
     let p = crate::compile::compile(r"(..)\1", crate::Options::default()).unwrap();
     let mut steps = 49_999_999;
     assert_eq!(
-        reference(&p, "éaéb", 3, &[0, NONE, 0, 3], 1, &mut steps),
+        reference(&p, "éaéb", 3, &[0, NONE, 0, 3], 1, &mut steps, None),
         Err(Error::Limit)
     );
 }
@@ -271,14 +271,18 @@ fn reference(
     slots: &[usize],
     n: usize,
     steps: &mut usize,
+    partial: Option<&mut usize>,
 ) -> Result<Option<usize>, Error> {
     let (a, b) = (slots[2 * n], slots[2 * n + 1]);
-    if b == NONE || (!p.icase && b - a > text.len() - pos) {
+    if b == NONE || (partial.is_none() && !p.icase && b - a > text.len() - pos) {
         return Ok(None);
     }
     let mut right = pos;
     for x in text[a..b].chars() {
         let Some(y) = text[right..].chars().next() else {
+            if let Some(first) = partial {
+                *first = (*first).min(slots[0]);
+            }
             return Ok(None);
         };
         charge(steps)?;
@@ -305,6 +309,30 @@ fn backtrack(
     from: usize,
     gnu: bool,
     filter: bool,
+    edges: (bool, bool),
+) -> Result<Option<Captures>, Error> {
+    paths(p, text, from, gnu, filter, None, edges)
+}
+
+pub(super) fn separator(
+    p: &Prog,
+    text: &str,
+    from: usize,
+) -> Result<(Option<std::ops::Range<usize>>, usize), Error> {
+    let mut live = text.len();
+    // Candidate filtering discards incomplete paths, exactly the ones
+    // needed here. Keep the normal backtracking work limit.
+    let caps = paths(p, text, from, false, false, Some(&mut live), (true, true))?;
+    Ok((caps.and_then(|mut v| v[0].take()), live))
+}
+
+fn paths(
+    p: &Prog,
+    text: &str,
+    from: usize,
+    gnu: bool,
+    filter: bool,
+    mut live: Option<&mut usize>,
     edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
     let mut work = blank(p);
@@ -364,8 +392,16 @@ fn backtrack(
                     return Err(Error::Limit);
                 }
                 let inst = p.insts[pc as usize];
+                if let Some(first) = live.as_deref_mut() {
+                    if pos == text.len() {
+                        *first = (*first).min(start);
+                    }
+                }
                 match inst {
                     Inst::Match => {
+                        if live.is_some() && start == pos {
+                            break;
+                        }
                         if best
                             .as_ref()
                             .is_none_or(|old| better(p, text, pos.max(old[1]), &work, old, gnu))
@@ -433,7 +469,15 @@ fn backtrack(
                         }
                     }
                     Inst::Backref(n) => {
-                        let Some(end) = reference(p, text, pos, &work, n as usize, &mut steps)?
+                        let Some(end) = reference(
+                            p,
+                            text,
+                            pos,
+                            &work,
+                            n as usize,
+                            &mut steps,
+                            live.as_deref_mut(),
+                        )?
                         else {
                             break;
                         };

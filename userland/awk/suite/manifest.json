@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "awk",
+  "binary": "awk",
+  "cases": [
+    {
+      "id": "totals",
+      "argv": [
+        "-F:",
+        "-v",
+        "min=2",
+        "$2>=min {sum+=$2; print NR,$1} END{print sum}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "file",
+      "argv": [
+        "-f",
+        "total.awk",
+        "rows"
+      ],
+      "source": "gnu",
+      "fixture": "file"
+    }
+  ]
+}

@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "awk"
+version = "0.1.0"
+dependencies = [
+ "gawk",
+]
+
+[[package]]
 name = "b2sum"
 version = "0.1.0"
 dependencies = [
@@ -536,6 +543,20 @@ dependencies = [
  "bu-locale",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "gawk"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-num",
+ "bu-opt",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
 ]
 
 [[package]]

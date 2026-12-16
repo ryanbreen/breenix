@@ -60,6 +60,16 @@ fn transition(
 }
 
 pub(super) fn find(p: &Prog, text: &str, from: usize, edges: (bool, bool)) -> Option<Range<usize>> {
+    scan(p, text, from, false, edges).0
+}
+
+pub(super) fn scan(
+    p: &Prog,
+    text: &str,
+    from: usize,
+    nonempty: bool,
+    edges: (bool, bool),
+) -> (Option<Range<usize>>, usize) {
     let mut cache = HashMap::new();
     let mut weight = 0;
     let mut state: Rc<[u32]> = Rc::from([]);
@@ -82,21 +92,26 @@ pub(super) fn find(p: &Prog, text: &str, from: usize, edges: (bool, bool)) -> Op
         });
         starts.push(pos);
         if let Some(i) = edge.accept {
-            if best.as_ref().is_none_or(|m| starts[i] <= m.start) {
+            if (!nonempty || starts[i] < pos) && best.as_ref().is_none_or(|m| starts[i] <= m.start)
+            {
                 best = Some(starts[i]..pos);
             }
         }
+        // Before the end assertion, the ordered registers still contain
+        // paths which could consume the first character of the next chunk.
+        let Some(c) = cx.next else {
+            return (best, starts[0]);
+        };
         if let Some(m) = &best {
             if edge.origins.first().is_none_or(|&i| starts[i] > m.start) {
                 break;
             }
         }
-        let Some(c) = cx.next else { break };
         next_starts.clear();
         next_starts.extend(edge.origins.iter().map(|&i| starts[i]));
         std::mem::swap(&mut starts, &mut next_starts);
         state = edge.next.clone();
         pos += c.len_utf8();
     }
-    best
+    (best, text.len())
 }
