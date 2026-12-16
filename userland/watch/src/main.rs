@@ -14,7 +14,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-fn execute(words: &[&OsStr], shell: &OsStr, direct: bool) -> io::Result<(Vec<u8>, bool)> {
+fn execute(
+    words: &[&OsStr],
+    shell: &OsStr,
+    direct: bool,
+    (rows, cols): (usize, usize),
+) -> io::Result<(Vec<u8>, bool)> {
     let mut cmd = if direct {
         let mut c = Command::new(words[0]);
         c.args(&words[1..]);
@@ -27,6 +32,8 @@ fn execute(words: &[&OsStr], shell: &OsStr, direct: bool) -> io::Result<(Vec<u8>
     // One pipe keeps the byte order of writes across both descriptors.
     let (mut reader, writer) = io::pipe()?;
     let mut child = cmd
+        .env("LINES", rows.to_string())
+        .env("COLUMNS", cols.to_string())
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
@@ -79,7 +86,7 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
     loop {
         let (rows, cols) = terminal.size();
         let start = Instant::now();
-        let (data, failed) = execute(words, &shell, opts.exec)?;
+        let (data, failed) = execute(words, &shell, opts.exec, (rows, cols))?;
         let deadline = if opts.precise { start } else { Instant::now() } + opts.interval;
         let header = if opts.no_title { 0 } else { 2.min(rows) };
         let (mut lines, changed) = display.update(&data, rows - header, cols, &opts);
