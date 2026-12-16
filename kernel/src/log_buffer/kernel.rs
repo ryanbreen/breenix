@@ -44,11 +44,12 @@ pub fn sys_syslog(action: u64, buf: u64, len: u64) -> SyscallResult {
 // incorrectly kernel-attributed structured record.
 pub(super) fn audit(line: &str) {
     #[cfg(target_arch = "x86_64")]
-    crate::arch_without_interrupts(|| super::capture_fmt(format_args!("[ INFO] audit: {line}\n")));
+    {
+        crate::output_accounting::count("[ INFO] audit: \n".len() + line.len(), true);
+        crate::serial::SerialLogger::_log_print(None, format_args!("[ INFO] audit: {line}\n"));
+    }
     #[cfg(target_arch = "aarch64")]
-    crate::uart_owner::capture_only::<crate::serial_line::Uart>(format_args!(
-        "[ INFO] audit: {line}\n"
-    ));
+    crate::serial_line::audit(line);
 }
 
 /// Map Rust levels by name to syslog(2) Log levels. TRACE shares DEBUG.

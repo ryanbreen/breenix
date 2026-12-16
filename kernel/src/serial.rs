@@ -1220,7 +1220,7 @@ pub fn _log_print(args: fmt::Arguments) {
 }
 
 impl SerialLogger {
-    pub(crate) fn _log_print(level: u8, args: fmt::Arguments) {
+    pub(crate) fn _log_print(level: impl Into<Option<u8>>, args: fmt::Arguments) {
         use core::sync::atomic::Ordering;
 
         if crate::panic_serial::closed() {
@@ -1242,7 +1242,11 @@ impl SerialLogger {
                 drain_until(target, core::hint::spin_loop);
             }
         }
-        let end = enqueue_at(level, args);
+        let end = match level.into() {
+            Some(level) => enqueue_at(level, args),
+            // /dev/kmsg already published and accounted for this record.
+            None => enqueue_log_unaccounted(args),
+        };
         if may_wait {
             drain_until(end, core::hint::spin_loop);
         } else {

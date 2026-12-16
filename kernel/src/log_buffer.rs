@@ -20,6 +20,8 @@ use crate::syscall::errno;
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 use kernel::{audit, copy_out, micros, privileged, wait_read};
 #[cfg(any(target_os = "none", target_os = "breenix"))]
+use crate::console::console_audit;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
 pub use kernel::sys_syslog;
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 pub(crate) use kernel::{formatted_record, kernel_record, severity};

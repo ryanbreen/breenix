@@ -1,7 +1,7 @@
 //! Breenix K6 record storage. Public format and write prefix come from
 //! https://www.kernel.org/doc/Documentation/ABI/testing/dev-kmsg
 //! Actions, access, level fields and clear semantics follow syslog(2).
-use super::{audit, copy_out, errno, micros, privileged, wait_read};
+use super::{audit, console_audit, copy_out, errno, micros, privileged, wait_read};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{fence, AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
@@ -13,7 +13,9 @@ const COUNT: usize = 256;
 const POOL: usize = COUNT + 32;
 const INDEX_BITS: u32 = 9;
 const MASK: u64 = (1 << INDEX_BITS) - 1;
-const _: () = assert!(POOL <= MASK as usize + 1);
+// A directory entry with no payload consumes a sequence just like a record.
+const GAP: usize = MASK as usize;
+const _: () = assert!(POOL <= GAP);
 
 struct Slot {
     used: AtomicBool,
@@ -50,7 +52,8 @@ pub fn publish(priority: u16, bytes: &[u8]) {
                 .compare_exchange(false, true, Acquire, Relaxed)
                 .is_ok()
     }) else {
-        // Exhausted staging space under extreme nesting. Drop the record to avoid waiting in an IRQ.
+        // Use the normal publication CAS so a racing writer cannot fill the hole.
+        commit(GAP);
         return;
     };
     let slot = &SLOTS[index];
@@ -62,6 +65,10 @@ pub fn publish(priority: u16, bytes: &[u8]) {
     for (dst, &byte) in slot.text.iter().zip(bytes) {
         dst.store(byte, Relaxed);
     }
+    commit(index);
+}
+
+fn commit(index: usize) {
     loop {
         let seq = END.load(Acquire);
         let entry = &DIRECTORY[seq as usize % COUNT];
@@ -73,7 +80,7 @@ pub fn publish(priority: u16, bytes: &[u8]) {
         let new = ((seq + 1) << INDEX_BITS) | index as u64;
         if entry.compare_exchange(old, new, AcqRel, Acquire).is_ok() {
             let _ = END.compare_exchange(seq, seq + 1, AcqRel, Acquire);
-            if old != 0 {
+            if old != 0 && old & MASK != GAP as u64 {
                 let retired = (old & MASK) as usize;
                 SLOTS[retired].used.store(false, Release);
                 HINT.store(retired, Relaxed);
@@ -106,7 +113,7 @@ struct Record {
 fn load(seq: u64) -> Option<Record> {
     let entry = &DIRECTORY[seq as usize % COUNT];
     let tag = entry.load(Acquire);
-    if tag >> INDEX_BITS != seq + 1 {
+    if tag >> INDEX_BITS != seq + 1 || tag & MASK == GAP as u64 {
         return None;
     }
     let slot = &SLOTS[(tag & MASK) as usize];
@@ -195,6 +202,9 @@ pub fn write_user(bytes: &[u8]) -> Result<usize, i32> {
     }
     publish(pri, text.as_bytes());
     audit(line);
+    if visible((pri & 7) as u8) {
+        console_audit(line);
+    }
     Ok(bytes.len())
 }
 
@@ -327,7 +337,7 @@ pub fn syslog(action: u64, addr: u64, len: u64) -> Result<u64, u64> {
     }
     match action {
         0 | 1 => Ok(0),
-        2..=4 if len > i32::MAX as u64 => Err(errno::EINVAL as u64),
+        2..=4 if addr == 0 || len > i32::MAX as u64 => Err(errno::EINVAL as u64),
         2..=4 if len == 0 => Ok(0),
         2..=4 | 9 => stream(action, addr, len as usize),
         5 => {

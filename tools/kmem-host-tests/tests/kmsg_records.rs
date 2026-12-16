@@ -11,8 +11,16 @@ fn privileged() -> bool {
     ROOT.load(Ordering::Relaxed)
 }
 fn micros() -> u64 {
+    // Interrupt a writer just after it claims a slot, before it publishes.
+    if NESTED
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        publish(3, b"nested");
+    }
     1234567
 }
+static NESTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn wait_read() -> Result<(), u64> {
     Err(errno::EINTR as u64)
 }
@@ -20,10 +28,13 @@ fn copy_out(addr: u64, bytes: &[u8]) -> Result<(), u64> {
     if addr == 0 {
         return Err(errno::EFAULT as u64);
     }
+    // SAFETY: each non-null address below points into buf, with at least the
+    // requested length available. The stream owns the separate source bytes.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) }
     Ok(())
 }
 fn audit(_: &str) {}
+fn console_audit(_: &str) {}
 #[test]
 fn log_contract() {
     let mut buf = [0; 4096];
@@ -32,6 +43,11 @@ fn log_contract() {
         assert_eq!(syslog(action, addr, 8), Err(errno::EPERM as u64));
     }
     ROOT.store(true, Ordering::Relaxed);
+    for action in 2..=4 {
+        for len in [16, 0] {
+            assert_eq!(syslog(action, 0, len), Err(errno::EINVAL as u64));
+        }
+    }
     assert_eq!(printk(), [7, 4, 1, 7]);
     set_printk([6, 5, 2, 7]);
     assert!(visible(5) && !visible(6));
@@ -54,7 +70,7 @@ fn log_contract() {
     let n = read_record(&mut cursor, &mut buf).unwrap();
     assert_eq!(&buf[..n], b"13,1,1234567,-;second\n");
     let size = syslog(9, 0, 0).unwrap();
-    assert_eq!(syslog(4, 0, 7), Err(errno::EFAULT as u64));
+    assert_eq!(syslog(4, 0, 7), Err(errno::EINVAL as u64));
     assert_eq!(syslog(3, addr, 4096), Ok(size));
     let saved = buf[..size as usize].to_vec();
     assert_eq!(syslog(4, addr, 7), Ok(7));
@@ -94,6 +110,17 @@ fn log_contract() {
         let n = read_record(&mut cursor, &mut buf).unwrap();
         check(&buf[..n], cursor - 1);
     }
+    // The directory is full. Hold all 32 spares and lose the 33rd message.
+    let lost = cursor;
+    NESTED.store(32, Ordering::Relaxed);
+    publish(3, b"outer");
+    assert_eq!(read_record(&mut cursor, &mut buf), Err(errno::EPIPE));
+    let n = read_record(&mut cursor, &mut buf).unwrap();
+    assert_eq!(
+        &buf[..n],
+        format!("3,{},1234567,-;nested\n", lost + 1).as_bytes()
+    );
+    assert_eq!(end_cursor(), lost + 33);
 }
 fn check(bytes: &[u8], seq: u64) {
     let (header, line) = std::str::from_utf8(bytes).unwrap().split_once(';').unwrap();

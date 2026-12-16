@@ -28,6 +28,10 @@ fn copy_out(_: u64, _: &[u8]) -> Result<(), u64> {
     unreachable!()
 }
 static AUDITS: AtomicU64 = AtomicU64::new(0);
+static SCREEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub fn console_audit(line: &str) {
+    SCREEN.lock().unwrap().push(line.to_owned());
+}
 fn audit(line: &str) {
     assert_eq!(line, "<13>login");
     AUDITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -146,4 +150,9 @@ fn audit_boundary() {
     let mut cursor = records::oldest_cursor();
     let n = records::read_record(&mut cursor, &mut buf).unwrap();
     assert_eq!(&buf[..n], b"13,0,123,-;login\n");
+    assert_eq!(*SCREEN.lock().unwrap(), ["<13>login"]);
+    records::set_printk([5, 4, 1, 7]);
+    assert_eq!(kmsg::write(b"<13>login\n"), Ok(10));
+    assert_eq!(AUDITS.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(*SCREEN.lock().unwrap(), ["<13>login"]);
 }

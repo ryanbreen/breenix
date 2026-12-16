@@ -140,7 +140,7 @@ pub fn capture_fmt(args: core::fmt::Arguments) {
 /// line if another writer's line is open. This is the accounting boundary of
 /// kernel output (`output_accounting`): the record's bytes count once, toward
 /// the current thread when `attributed`, and the lead newline does not count.
-fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
+fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool, const AUDIT: bool>(
     writer: Writer,
     bytes: &[u8],
     level: impl Into<Option<log::Level>>,
@@ -185,7 +185,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     if TEE {
         write_notices_from_thread();
         #[cfg(any(target_os = "none", target_os = "breenix"))]
-        if writer == Writer::Kernel {
+        if writer == Writer::Kernel && !AUDIT {
             let priority = level.map(crate::log_buffer::severity).unwrap_or_else(|| crate::log_buffer::printk()[1]);
             crate::log_buffer::kernel_record(priority, bytes);
         }
@@ -209,7 +209,7 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     uart_owner::write::<Uart, TEE>(writer, bytes, kind, &mut ownership);
     drop(ownership);
     // The kernel log, as the log rings keep it, also goes to the screen console.
-    if TEE && writer == Writer::Kernel {
+    if TEE && writer == Writer::Kernel && !AUDIT {
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         if level.is_none() {
             crate::console::log_bytes(bytes);
@@ -800,11 +800,24 @@ pub(crate) type UnattributedLine = Buffer<false, false, true>;
 /// deferred notices first when written from thread context.
 pub type TeeLine = Buffer<true>;
 
+/// Tee the legacy audit line to UART and the byte log as one unit. The
+/// device owns structured publication and console severity filtering.
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub(crate) fn audit(line: &str) {
+    const PREFIX: &[u8] = b"[ INFO] audit: ";
+    let mut bytes = [0; PREFIX.len() + crate::log_buffer::MAX_USER_WRITE + 1];
+    let end = PREFIX.len() + line.len();
+    bytes[..PREFIX.len()].copy_from_slice(PREFIX);
+    bytes[PREFIX.len()..end].copy_from_slice(line.as_bytes());
+    bytes[end] = b'\n';
+    emit::<true, false, false, true>(Writer::Kernel, &bytes[..=end], None, true);
+}
+
 /// Write a caller-defined record, with the terminal queue available only to
 /// this entry point. Raw diagnostic buffers cannot link the scheduler wake.
 pub fn write_bytes(writer: Writer, bytes: &[u8]) {
     if writer == Writer::Tty {
-        emit::<false, true, false>(writer, bytes, None, true);
+        emit::<false, true, false, false>(writer, bytes, None, true);
     } else {
         Line::for_writer(writer).bytes(bytes);
     }
@@ -929,7 +942,7 @@ impl<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>
         // `char` initializes every byte below `len`.
         let record =
             unsafe { core::slice::from_raw_parts(self.bytes.as_ptr().cast::<u8>(), self.len) };
-        emit::<TEE, TERMINAL, UNATTRIBUTED>(self.writer, record, self.level, self.attributed);
+        emit::<TEE, TERMINAL, UNATTRIBUTED, false>(self.writer, record, self.level, self.attributed);
         self.len = 0;
     }
 }

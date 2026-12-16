@@ -51,6 +51,21 @@ fn drawn(level: log::Level) -> bool {
     admitted && !SESSION.load(Ordering::Acquire)
 }
 
+/// The caller checked the actual syslog severity, which may differ from
+/// the legacy INFO label. A login session still owns its screen.
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+pub(crate) fn console_audit(line: &str) {
+    if !SESSION.load(Ordering::Acquire) {
+        with_grid(|console| {
+            let tty1 = &mut console.vts[0].grid;
+            tty1.write_kernel(b" INFO: ", true);
+            tty1.write_kernel(line.as_bytes(), false);
+            tty1.write_kernel(b"\n", false);
+            console.kernel_line_open = false;
+        });
+    }
+}
+
 /// Put a kernel log record on the console, as its own line.
 #[cfg(any(target_arch = "x86_64", test))]
 pub fn log_record(level: log::Level, args: &fmt::Arguments) {
