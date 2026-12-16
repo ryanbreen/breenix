@@ -126,7 +126,7 @@ fn run(
                 err,
             )?
             else {
-                return Ok(1);
+                continue;
             };
             let mut label = escaped(name);
             label.push(b'/');
@@ -149,6 +149,9 @@ fn run(
                 writeln!(err, ": {e}")?
             }
         }
+    }
+    if targets.is_empty() {
+        return Ok(1);
     }
     let mut sockets = Sockets::default();
     for proto in protocols {

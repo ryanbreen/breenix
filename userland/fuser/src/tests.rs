@@ -82,6 +82,28 @@ fn socket_peer_and_signal() {
 }
 
 #[test]
+fn unresolved_service_keeps_valid_operands() {
+    let f = socket_fixture::sockets("mixed");
+    let (status, out, err) = check(&f.0, &[b"80/tcp", b"unassigned/tcp"]);
+    assert_eq!((status, out.trim_ascii()), (0, b"27".as_slice()));
+    assert!(err.starts_with(b"Cannot resolve local port unassigned:"));
+
+    let mut sent = vec![];
+    let status = run(
+        &f.0,
+        &[b"-kn", b"tcp", b"unassigned", b"80"],
+        &mut vec![],
+        &mut vec![],
+        |pid, sig| {
+            sent.push((pid, sig));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((status, sent), (0, vec![(27, 9)]));
+}
+
+#[test]
 fn socket_inaccessible_and_invalid() {
     let f = socket_fixture::sockets("hidden");
     assert_eq!(check(&f.0, &[b"-kn", b"tcp", b"81"]), (1, vec![], vec![]));
