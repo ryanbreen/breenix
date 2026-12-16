@@ -1,6 +1,11 @@
 use bu_color::When;
 use bu_opt::{Arg::*, Spec};
-use std::{ffi::OsString, io::Read, path::Path};
+use std::{
+    ffi::{OsStr, OsString},
+    io::Read,
+    os::unix::ffi::OsStrExt,
+    path::Path,
+};
 
 const TABLE: &[Spec] = &[
     Spec::new("extended-regexp", Some('E'), Flag),
@@ -106,8 +111,8 @@ pub enum Dirs {
 #[derive(Default)]
 pub struct Options {
     pub mode: char,
-    pub patterns: Vec<String>,
-    pub files: Vec<String>,
+    pub patterns: Vec<Vec<u8>>,
+    pub files: Vec<OsString>,
     pub fold: bool,
     pub invert: bool,
     pub word: bool,
@@ -120,7 +125,7 @@ pub struct Options {
     pub silent: bool,
     pub byte: bool,
     pub filename: Option<bool>,
-    pub label: String,
+    pub label: OsString,
     pub number: bool,
     pub tab: bool,
     pub null: bool,
@@ -140,12 +145,14 @@ pub struct Options {
     pub implicit: bool,
 }
 
-fn lines(file: &str) -> Result<Vec<String>, String> {
-    let mut s = String::new();
-    bu_io::input(file.as_ref())
-        .and_then(|mut f| f.read_to_string(&mut s))
-        .map_err(|e| format!("{file}: {}", bu_diag::file_error(&e)))?;
-    Ok(s.split_terminator('\n').map(String::from).collect())
+fn lines(file: &OsStr) -> Result<Vec<Vec<u8>>, String> {
+    let mut s = Vec::new();
+    bu_io::input(file)
+        .and_then(|mut f| f.read_to_end(&mut s))
+        .map_err(|e| format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)))?;
+    Ok(s.split_inclusive(|&b| b == b'\n')
+        .map(|p| p.strip_suffix(b"\n").unwrap_or(p).to_vec())
+        .collect())
 }
 
 impl Options {
@@ -193,7 +200,8 @@ impl Options {
         let mut supplied = false;
         let (mut before, mut after, mut both) = (None, None, 0);
         for opt in parsed.options {
-            let v = opt.value.unwrap_or_default().to_string_lossy();
+            let raw = opt.value.unwrap_or_default();
+            let v = raw.to_string_lossy();
             let n = || {
                 v.parse::<usize>()
                     .map_err(|_| format!("{v}: invalid context length argument"))
@@ -213,11 +221,12 @@ impl Options {
                 }
                 "regexp" => {
                     supplied = true;
-                    o.patterns.extend(v.split('\n').map(String::from))
+                    o.patterns
+                        .extend(raw.as_bytes().split(|&b| b == b'\n').map(<[u8]>::to_vec))
                 }
                 "file" => {
                     supplied = true;
-                    o.patterns.extend(lines(&v)?)
+                    o.patterns.extend(lines(raw)?)
                 }
                 "ignore-case" | "y" => o.fold = true,
                 "no-ignore-case" => o.fold = false,
@@ -236,7 +245,7 @@ impl Options {
                 "byte-offset" => o.byte = true,
                 "with-filename" => o.filename = Some(true),
                 "no-filename" => o.filename = Some(false),
-                "label" => o.label = v.into_owned(),
+                "label" => o.label = raw.to_owned(),
                 "line-number" => o.number = true,
                 "initial-tab" => o.tab = true,
                 "null" => o.null = true,
@@ -296,7 +305,11 @@ impl Options {
                     o.logical = opt.name == "dereference-recursive"
                 }
                 "include" | "exclude" => o.filters.push((opt.name == "include", v.into_owned())),
-                "exclude-from" => o.filters.extend(lines(&v)?.into_iter().map(|g| (false, g))),
+                "exclude-from" => o.filters.extend(
+                    lines(raw)?
+                        .into_iter()
+                        .map(|g| (false, String::from_utf8_lossy(&g).into_owned())),
+                ),
                 "exclude-dir" => o.excluded.push(v.trim_end_matches('/').into()),
                 "binary" => {} // Native streams have no CRLF translation.
                 "version" | "help" => {
@@ -309,15 +322,13 @@ impl Options {
         o.context |= before.is_some() || after.is_some();
         o.before = before.unwrap_or(both);
         o.after = after.unwrap_or(both);
-        let mut files = parsed
-            .operands
-            .into_iter()
-            .map(|s| s.to_string_lossy().into_owned());
+        let mut files = parsed.operands.into_iter().map(OsStr::to_owned);
         if !supplied {
             let p = files
                 .next()
                 .ok_or("missing pattern\nTry 'grep --help' for more information.")?;
-            o.patterns.extend(p.split('\n').map(String::from));
+            o.patterns
+                .extend(p.as_bytes().split(|&b| b == b'\n').map(<[u8]>::to_vec));
         }
         o.files = files.collect();
         if o.files.is_empty() {

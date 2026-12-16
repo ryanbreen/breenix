@@ -1,8 +1,10 @@
 use crate::options::{Binary, Options};
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     io::{self, Write},
     ops::Range,
+    os::unix::ffi::OsStrExt,
 };
 
 pub struct Row {
@@ -69,7 +71,7 @@ pub struct Output<'a, W> {
     pub out: &'a mut W,
     pub opts: &'a Options,
     pub palette: &'a Palette,
-    pub name: &'a str,
+    pub name: &'a OsStr,
     pub show: bool,
     pub width: usize,
     pub suppressed: bool,

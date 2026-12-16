@@ -10,6 +10,7 @@ use search::Search;
 use std::{
     cell::Cell,
     collections::VecDeque,
+    ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Seek, SeekFrom, Write},
     os::fd::AsFd,
@@ -55,14 +56,17 @@ struct Run<'a, W> {
 }
 
 impl<W: Write> Run<'_, W> {
-    fn error(&mut self, path: &str, e: io::Error) {
+    fn error(&mut self, path: &OsStr, e: io::Error) {
         self.failed = true;
         if !self.opts.silent {
-            Diagnostics("grep").error(format_args!("{path}: {}", file_error(&e)), TROUBLE);
+            Diagnostics("grep").error(
+                format_args!("{}: {}", path.to_string_lossy(), file_error(&e)),
+                TROUBLE,
+            );
         }
     }
 
-    fn operand(&mut self, file: &str) -> io::Result<()> {
+    fn operand(&mut self, file: &OsStr) -> io::Result<()> {
         let o = self.opts;
         let path = Path::new(file);
         let show = o.filename.unwrap_or(o.files.len() > 1);
@@ -119,13 +123,16 @@ impl<W: Write> Run<'_, W> {
                 } else {
                     path
                 };
-                let name = path.to_string_lossy();
+                let name = path.as_os_str();
                 match event {
-                    Err(e) => self.error(&name, e),
+                    Err(e) => self.error(name, e),
                     Ok(Event::Cycle) => {
                         if !o.silent {
                             Diagnostics("grep").error(
-                                format_args!("warning: {name}: recursive directory loop"),
+                                format_args!(
+                                    "warning: {}: recursive directory loop",
+                                    name.to_string_lossy()
+                                ),
                                 TROUBLE,
                             );
                         }
@@ -133,10 +140,9 @@ impl<W: Write> Run<'_, W> {
                     Ok(Event::Leaf(node)) if !node.symlink && o.accepts(path, false, false) => {
                         match fs::metadata(path) {
                             Ok(m) if m.is_file() || o.devices.unwrap_or(o.logical) => {
-                                result =
-                                    self.scan(&name, &name, o.filename.unwrap_or(true), m.len())
+                                result = self.scan(name, name, o.filename.unwrap_or(true), m.len())
                             }
-                            Err(e) => self.error(&name, e),
+                            Err(e) => self.error(name, e),
                             _ => {}
                         }
                     }
@@ -148,7 +154,7 @@ impl<W: Write> Run<'_, W> {
         result
     }
 
-    fn scan(&mut self, file: &str, name: &str, show: bool, size: u64) -> io::Result<()> {
+    fn scan(&mut self, file: &OsStr, name: &OsStr, show: bool, size: u64) -> io::Result<()> {
         // Duplicate seekable stdin so -m can put the shared open file
         // description back just after the last selected record, even with -A.
         let o = self.opts;
@@ -173,7 +179,7 @@ impl<W: Write> Run<'_, W> {
             self.failed = true;
             if !o.silent {
                 Diagnostics("grep").error(
-                    format_args!("{name}: input file is also the output"),
+                    format_args!("{}: input file is also the output", name.to_string_lossy()),
                     TROUBLE,
                 );
             }
@@ -304,7 +310,10 @@ impl<W: Write> Run<'_, W> {
             input.seek(SeekFrom::Start(start + end))?;
         }
         if printer.suppressed && o.binary == Binary::Detect {
-            Diagnostics("grep").error(format_args!("{name}: binary file matches"), 0);
+            Diagnostics("grep").error(
+                format_args!("{}: binary file matches", name.to_string_lossy()),
+                0,
+            );
         }
         printer.summary(count)?;
         if let Some(e) = read_error {

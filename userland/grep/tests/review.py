@@ -66,6 +66,15 @@ class Grep(unittest.TestCase):
         self.check(["-xc", "cat "], b"cat \xe9\n", b"0\n", 1)
         self.check(["-Ec", "^cat|dog$"], b"cat\xe9\n\xe9dog\n", b"2\n")
 
+    def test_raw_names_and_patterns(self):
+        name = b"caf\xe9"
+        data = name + b" x\n"
+        (self.root / os.fsdecode(name)).write_bytes(data)
+        self.check(["-ar", "caf"], b"", name + b":" + data)
+        self.check(["-a", name, name], b"", data)
+        (self.root / "pf").write_bytes(name + b"\n")
+        self.check(["-af", "pf"], data + b"caf\xea\n", data)
+
 
 if __name__ == "__main__":
     unittest.main()
