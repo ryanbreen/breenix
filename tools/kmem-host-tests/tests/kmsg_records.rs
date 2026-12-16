@@ -110,7 +110,7 @@ fn log_contract() {
         let n = read_record(&mut cursor, &mut buf).unwrap();
         check(&buf[..n], cursor - 1);
     }
-    // The directory is full. Hold all 32 spares and lose the 33rd message.
+    // The directory is full. Hold 32 of 32 spares and lose the 33rd message.
     let lost = cursor;
     NESTED.store(32, Ordering::Relaxed);
     publish(3, b"outer");

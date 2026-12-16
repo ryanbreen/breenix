@@ -1,0 +1,119 @@
+//! The syscall implementation with a small process table, one row per thread.
+#[path = "../../../kernel/src/syscall/errno.rs"]
+pub mod errno;
+#[path = "../../../kernel/src/syscall/ioprio.rs"]
+mod ioprio;
+use ioprio::{sys_ioprio_get as get, sys_ioprio_set as set};
+use process::*;
+#[derive(Debug, PartialEq)]
+pub enum SyscallResult {
+    Ok(u64),
+    Err(u64),
+}
+mod task {
+    pub mod scheduler {
+        pub fn current_thread_id() -> Option<u64> {
+            Some(41)
+        }
+    }
+}
+mod process {
+    #[derive(Clone, Copy, PartialEq)]
+    pub struct ProcessId(pub u64);
+    impl ProcessId {
+        pub fn new(id: u64) -> Self {
+            Self(id)
+        }
+    }
+    pub struct Credentials {
+        pub uid: u32,
+        pub euid: u32,
+    }
+    impl Credentials {
+        pub fn privileged(&self) -> bool {
+            self.euid == 0
+        }
+    }
+    pub struct Process {
+        pub id: ProcessId,
+        pub tid: u64,
+        pub cred: Credentials,
+        pub pgid: ProcessId,
+        pub nice: i8,
+        pub ioprio: u16,
+    }
+    impl Process {
+        pub fn is_non_leader_thread(&self) -> bool {
+            false
+        }
+        pub fn is_terminated(&self) -> bool {
+            false
+        }
+        pub fn is_unpublished(&self) -> bool {
+            false
+        }
+    }
+    pub struct ProcessManager(pub Vec<Process>);
+    impl ProcessManager {
+        pub fn iter_processes(&self) -> impl Iterator<Item = (ProcessId, &Process)> {
+            self.0.iter().map(|p| (p.id, p))
+        }
+        pub fn iter_processes_mut(&mut self) -> impl Iterator<Item = (ProcessId, &mut Process)> {
+            self.0.iter_mut().map(|p| (p.id, p))
+        }
+        pub fn get_process(&self, id: ProcessId) -> Option<&Process> {
+            self.0.iter().find(|p| p.id == id)
+        }
+        pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Process)> {
+            self.iter_processes().find(|(_, p)| p.tid == tid)
+        }
+    }
+    static TABLE: spin::Mutex<Option<ProcessManager>> = spin::Mutex::new(None);
+    pub fn manager() -> spin::MutexGuard<'static, Option<ProcessManager>> {
+        TABLE.lock()
+    }
+}
+
+#[test]
+fn selectors_ownership_and_priority() {
+    use SyscallResult::{Err, Ok};
+    // tools/bcapture/ioprio.txt, selectors and raw values from the probe.
+    let row = |id, uid, euid| Process {
+        id: ProcessId(id),
+        tid: id + 40,
+        cred: Credentials { uid, euid },
+        pgid: ProcessId(11),
+        nice: 0,
+        ioprio: 0,
+    };
+    *manager() = Some(ProcessManager(vec![
+        row(1, 10, 20),
+        row(2, 20, 30),
+        row(3, 30, 20),
+    ]));
+    assert_eq!(get(1, 0), Ok(0));
+    assert_eq!(get(2, 0), Ok(16388));
+    assert_eq!(set(1, 0, 16390), Ok(0));
+    assert_eq!(set(1, 42, 16385), Ok(0));
+    assert_eq!(get(1, 2), Ok(16385));
+    assert_eq!(get(2, 11), Ok(16385));
+    assert_eq!(get(3, 20), Ok(16385));
+    assert_eq!(set(1, 3, 16387), Err(errno::EPERM as u64));
+    assert_eq!(set(2, 0, 16387), Err(errno::EPERM as u64));
+    assert_eq!(get(1, 1), Ok(16390));
+    assert_eq!(get(1, 3), Ok(0));
+    assert_eq!(set(1, 0, 8192), Err(errno::EPERM as u64));
+    for value in [1, 16392, 24577, 32768, 65536] {
+        assert_eq!(set(1, 0, value), Err(errno::EINVAL as u64));
+    }
+    assert_eq!(get(4, 0), Err(errno::EINVAL as u64));
+    assert_eq!(set(1, 99, 0), Err(errno::ESRCH as u64));
+    assert_eq!(get(3, 99), Err(errno::ESRCH as u64));
+    manager().as_mut().unwrap().0[0].cred.euid = 0;
+    assert_eq!(set(2, 11, 24576), Ok(0));
+    assert_eq!(get(1, 43), Ok(24576));
+    assert_eq!(set(3, 30, 8199), Ok(0));
+    assert_eq!(get(2, 0), Ok(8199));
+    assert_eq!(set(1, 3, 0), Ok(0));
+    assert_eq!(get(2, 0), Ok(16388));
+}

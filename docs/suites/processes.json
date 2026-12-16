@@ -585,6 +585,10 @@
           "title": "Read a kernel log record after seek and poll and check log permissions"
         },
         {
+          "id": "ioprio",
+          "title": "I/O priorities follow fork and respect ownership and real-time privilege"
+        },
+        {
           "id": "proc-maps",
           "title": "Check program, heap, stack and mmap rows in maps and smaps"
         },

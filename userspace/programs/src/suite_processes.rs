@@ -3737,6 +3737,7 @@ static SUITE: Suite = suite(
             case("host-name", "Runtime host and domain names agree with uname and reject unprivileged changes", system_cases::names),
             case("proc-sys", "Read nr_open and reject writes to the fixed limit", system_cases::sysctl),
             case("dev-kmsg", "Read a kernel log record after seek and poll and check log permissions", system_cases::kmsg),
+            case("ioprio", "I/O priorities follow fork and respect ownership and real-time privilege", system_cases::ioprio),
             case("proc-maps", "Check program, heap, stack and mmap rows in maps and smaps", proc_maps_case::run),
             case("accounting", "proc stat CPU and activity rows, child resource usage and wait4 agree", accounting_reports),
             case("rusage-self", "getrusage(RUSAGE_SELF) counts the caller's CPU time", limits_rusage_self),

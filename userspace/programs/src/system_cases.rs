@@ -93,6 +93,9 @@ pub fn sysctl() -> CaseResult {
 }
 
 pub fn kmsg() -> CaseResult {
+    for action in 2..=4 {
+        want_err("syslog NULL", sc(nr::SYSLOG, &[action, 0, 16]), EINVAL)?;
+    }
     // syslog(2) SIZE_BUFFER. ABI/testing/dev-kmsg requires offset 0.
     check(sc(nr::SYSLOG, &[10]) > 0, "syslog buffer size")?;
     task(|| {
@@ -136,4 +139,54 @@ pub fn kmsg() -> CaseResult {
         }
     }
     fail("missing kmsg test record".to_string())
+}
+
+pub fn ioprio() -> CaseResult {
+    // tools/bcapture/ioprio.txt (-p, -P, -u and -c 2 -n 1).
+    const PROCESS: u64 = 1;
+    const GROUP: u64 = 2;
+    const USER: u64 = 3;
+    const SHIFT: u32 = 13;
+    // ioprio_set(2), NOTES.
+    const RT: u64 = 1 << SHIFT;
+    const BE: u64 = 2 << SHIFT;
+    const IDLE: u64 = 3 << SHIFT;
+    let get = |which, who| sc(nr::IOPRIO_GET, &[which, who]);
+    let set = |which, who, value| sc(nr::IOPRIO_SET, &[which, who, value]);
+    let parent = super::pid() as u64;
+    want_err("unknown selector", get(0, 0), EINVAL)?;
+    want_err("invalid level", set(PROCESS, 0, BE + 8), EINVAL)?;
+    want_err("missing task", get(PROCESS, i32::MAX as u64), super::ESRCH)?;
+    want_eq("root real-time", set(PROCESS, 0, RT + 2), 0)?;
+    want_eq("read by PID", get(PROCESS, parent), (RT + 2) as i64)?;
+    task(|| {
+        if get(PROCESS, 0) != (RT + 2) as i64 {
+            return Err("fork did not inherit I/O priority".into());
+        }
+        become_user(4812, 4812)?;
+        if set(PROCESS, 0, RT) != -EPERM
+            || set(PROCESS, parent, IDLE) != -EPERM
+            || set(GROUP, 0, IDLE) != -EPERM
+        {
+            return Err("unprivileged RT or cross-owner change did not fail with EPERM".into());
+        }
+        if set(PROCESS, 0, IDLE) != 0
+            || get(PROCESS, 0) != IDLE as i64
+            || get(PROCESS, parent) != (RT + 2) as i64
+            || get(GROUP, 0) != (RT + 2) as i64
+        {
+            return Err("private thread priority or highest group priority".into());
+        }
+        if set(USER, 4812, BE + 1) != 0
+            || get(USER, 4812) != (BE + 1) as i64
+            || get(PROCESS, 0) != (BE + 1) as i64
+        {
+            return Err("user I/O priority update".into());
+        }
+        Ok(())
+    })?
+    .finish()?;
+    want_eq("parent unchanged", get(PROCESS, 0), (RT + 2) as i64)?;
+    want_eq("reset", set(PROCESS, 0, 0), 0)?;
+    want_eq("follow nice", get(PROCESS, 0), 0)
 }
