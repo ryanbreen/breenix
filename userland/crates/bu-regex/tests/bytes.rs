@@ -26,3 +26,17 @@ fn malformed_bracket_members_only_supply_range_endpoints() {
     assert_eq!(find(b"[\xe9 ]"), Some(3..4));
     assert_eq!(find(b"[^\xa0]"), Some(1..3));
 }
+
+#[test]
+fn assertions_count_latin1_letters_without_consuming_them() {
+    let find = |pattern| {
+        Regex::new(pattern, Options::default())
+            .unwrap()
+            .find_bytes(b"r\xe9sum\xe9 sum")
+            .unwrap()
+    };
+    assert_eq!(find(r"\<sum\>"), Some(7..10));
+    assert_eq!(find(r"\bsum\b"), Some(7..10));
+    assert_eq!(find(r"\Bsum\B"), Some(2..5));
+    assert_eq!(find(r"\w+"), Some(0..1));
+}
