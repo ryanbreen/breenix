@@ -46,5 +46,8 @@ with tempfile.TemporaryDirectory() as directory:
 
     check("unexpand -t4,8", b"a\tb\tc\td\n", b"a\tb\tc\td\n")
 
+    check("fold -b -w2", b"a\xc3\xa9b\n", b"a\n\xc3\xa9\nb\n")
+    check("fold -c -w10", b"ab\tcdef\tgh\n", b"ab\tcd\nef\tgh\n")
+
 if failures:
     sys.exit(f"{len(failures)} failed")

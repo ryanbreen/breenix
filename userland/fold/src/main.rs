@@ -78,9 +78,7 @@ fn main() -> ExitCode {
                 while !rest.is_empty() {
                     let (mut pos, mut col, mut blank) = (0, 0usize, 0);
                     while pos < rest.len() {
-                        let (ch, n) = if mode == "bytes" {
-                            (rest[pos] as char, 1)
-                        } else {
+                        let (ch, n) = {
                             let n = match rest[pos] {
                                 0xc2..=0xdf => 2,
                                 0xe0..=0xef => 3,
@@ -96,13 +94,14 @@ fn main() -> ExitCode {
                             pos += 1;
                             break;
                         }
-                        col = if mode != "columns" {
-                            col + 1
+                        col = if mode == "bytes" {
+                            col + n
                         } else {
                             match ch {
                                 '\t' => col + 8 - col % 8,
                                 '\r' => 0,
                                 '\x08' => col.saturating_sub(1),
+                                _ if mode == "characters" => col + 1,
                                 _ => col + bu_locale::wcwidth(ch).max(0) as usize,
                             }
                         };
