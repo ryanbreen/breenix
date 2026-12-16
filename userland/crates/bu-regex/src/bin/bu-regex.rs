@@ -1,7 +1,8 @@
 //! Suite adapter only. The manifest supplies grep -o records or a single
 //! sed substitution whose replacement contains literals and numbered groups.
+use bu_bytes::ByteSlice;
 use bu_regex::{Error, Options, Regex};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 
 fn spec() {
     let ere = |p| Regex::new(p, Options::default()).unwrap();
@@ -140,8 +141,8 @@ fn main() {
         "pathological" => return pathological(),
         _ => {}
     }
-    let mut text = String::new();
-    io::stdin().read_to_string(&mut text).unwrap();
+    let mut text = Vec::new();
+    io::stdin().read_to_end(&mut text).unwrap();
     if args[1] == "-n" {
         let mut fields = args[2].split('/');
         assert_eq!(fields.next(), Some("s"));
@@ -169,27 +170,31 @@ fn main() {
         };
         let replacement = fields.next().unwrap();
         assert_eq!(fields.next(), Some("p"));
-        for line in text.split_terminator('\n') {
-            if let Some(groups) = re.gnu_captures_at(line, 0).unwrap() {
+        let mut out = io::stdout().lock();
+        for chunk in text.split_inclusive(|&b| b == b'\n') {
+            let line = chunk.strip_suffix(b"\n").unwrap_or(chunk);
+            if let Some(groups) = re.gnu_captures_at_bytes(line, 0).unwrap() {
                 let whole = groups[0].clone().unwrap();
-                print!("{}", &line[..whole.start]);
+                out.write_all(&line[..whole.start]).unwrap();
                 let mut chars = replacement.chars();
                 while let Some(c) = chars.next() {
                     if c == '\\' {
                         let n = chars.next().unwrap().to_digit(10).unwrap() as usize;
                         if let Some(span) = groups[n].clone() {
-                            print!("{}", &line[span]);
+                            out.write_all(&line[span]).unwrap();
                         }
                     } else {
-                        print!("{c}");
+                        write!(out, "{c}").unwrap();
                     }
                 }
-                println!("{}", &line[whole.end..]);
+                out.write_all(&line[whole.end..]).unwrap();
+                out.write_all(b"\n").unwrap();
             }
         }
         return;
     }
-    let delimiter = if flags.contains('z') { '\0' } else { '\n' };
+    let delimiter = if flags.contains('z') { b'\0' } else { b'\n' };
+    let mut out = io::stdout().lock();
     let re = Regex::new(
         &args[1],
         Options {
@@ -200,18 +205,20 @@ fn main() {
     )
     .unwrap();
     let mut found = false;
-    for record in text.split_terminator(delimiter) {
+    for chunk in text.split_inclusive(|&b| b == delimiter) {
+        let record = chunk.strip_suffix(&[delimiter]).unwrap_or(chunk);
         let mut from = 0;
-        while let Some(span) = re.find_at(record, from).unwrap() {
+        while let Some(span) = re.find_at_bytes(record, from).unwrap() {
             found = true;
             if span.is_empty() {
-                let Some(c) = record[span.end..].chars().next() else {
+                let Some(c) = record[span.end..].units().next() else {
                     break;
                 };
-                from = span.end + c.len_utf8();
+                from = span.end + c.width();
             } else {
                 from = span.end;
-                print!("{}{delimiter}", &record[span]);
+                out.write_all(&record[span]).unwrap();
+                out.write_all(&[delimiter]).unwrap();
             }
         }
     }

@@ -4,6 +4,7 @@ use crate::{
     streams::{Input, Output, Record, SideFiles},
     Config,
 };
+use bu_bytes::{ByteSlice, ByteString};
 use std::{
     io::{self, Write},
     process::{Command, Stdio},
@@ -24,14 +25,17 @@ impl<'a> Patterns<'a> {
         })?;
         Ok(&self.program.patterns[index])
     }
-    fn matches(&mut self, a: &Address, input: &mut Input, text: &str) -> io::Result<bool> {
+    fn matches(&mut self, a: &Address, input: &mut Input, text: &[u8]) -> io::Result<bool> {
         let n = input.line;
         Ok(match a {
             Address::Last => input.last()?,
             Address::Line(first, step) => {
                 n == *first || (n > *first && *step != 0 && (n - first) % step == 0)
             }
-            Address::Pattern(id) => self.get(*id)?.is_match(text).map_err(io::Error::other)?,
+            Address::Pattern(id) => self
+                .get(*id)?
+                .is_match_bytes(text)
+                .map_err(io::Error::other)?,
             _ => false,
         })
     }
@@ -46,7 +50,7 @@ impl Range {
         &mut self,
         cmd: &Instruction,
         input: &mut Input,
-        text: &str,
+        text: &[u8],
         patterns: &mut Patterns,
     ) -> io::Result<bool> {
         let Some(start) = &cmd.start else {
@@ -96,10 +100,10 @@ impl Range {
     }
 }
 
-fn shell(command: &str) -> io::Result<Vec<u8>> {
+fn shell(command: &ByteString) -> io::Result<Vec<u8>> {
     Ok(Command::new("/bin/sh")
         .arg("-c")
-        .arg(command)
+        .arg(command.as_os_str())
         .stderr(Stdio::inherit())
         .output()?
         .stdout)
@@ -109,7 +113,7 @@ fn evaluate(record: &mut Record) -> io::Result<()> {
     if result.last() == Some(&b'\n') {
         result.pop();
     }
-    record.text = String::from_utf8(result).map_err(io::Error::other)?;
+    record.text = ByteString(result);
     Ok(())
 }
 
@@ -125,7 +129,7 @@ pub fn run(
         program,
         last: None,
     };
-    let mut hold = Record::new(String::new());
+    let mut hold = Record::new(ByteString::default());
     let mut queue = Vec::new();
     let sep = config.sep;
     side.reset();
@@ -136,10 +140,10 @@ pub fn run(
         let mut empty_append = false;
         let mut quit = None;
         if config.debug {
-            let name = if input.name == "-" {
+            let name = if input.name == b"-" {
                 "'STDIN'".to_owned()
             } else {
-                format!("'{}'", input.name)
+                format!("'{}'", input.name.diagnostic())
             };
             writeln!(
                 out.dest,
@@ -198,13 +202,13 @@ pub fn run(
                 Action::Map(map) => {
                     space.text = space
                         .text
-                        .chars()
+                        .units()
                         .map(|c| map.get(&c).copied().unwrap_or(c))
                         .collect()
                 }
                 Action::Simple('d' | 'D') => {
                     if matches!(cmd.action, Action::Simple('D')) {
-                        if let Some(i) = space.text.find(char::from(sep)) {
+                        if let Some(i) = space.text.iter().position(|&b| b == sep) {
                             space.text.drain(..=i);
                             pc = 0;
                             continue;
@@ -225,7 +229,7 @@ pub fn run(
                     let Some(next) = input.read()? else {
                         if *kind == 'n'
                             || config.posix
-                            || std::env::var_os("POSIXLY_CORRECT").is_some()
+                            || bu_bytes::var("POSIXLY_CORRECT").is_some()
                         {
                             print = false
                         }
@@ -245,10 +249,17 @@ pub fn run(
                 Action::Simple('G') => space.append(&hold, sep),
                 Action::Simple('x') => std::mem::swap(&mut hold, &mut space),
                 Action::Simple('z') => space.text.clear(),
-                Action::Simple('=') => out.print(&Record::new(input.line.to_string()), false)?,
-                Action::Simple('F') => out.print(&Record::new(input.name.into()), false)?,
+                Action::Simple('=') => out.print(
+                    &Record::new(ByteString(input.line.to_string().into_bytes())),
+                    false,
+                )?,
+                Action::Simple('F') => {
+                    out.print(&Record::new(ByteString(input.name.to_vec())), false)?
+                }
                 Action::Number('l', width) => out.print(
-                    &Record::new(replace::list(&space.text, width.unwrap_or(config.width))),
+                    &Record::new(ByteString(
+                        replace::list(&space.text, width.unwrap_or(config.width)).into_bytes(),
+                    )),
                     false,
                 )?,
                 Action::Number(kind, status) => {
@@ -263,13 +274,17 @@ pub fn run(
                 // Even an empty write supplies a pending record separator.
                 Action::Simple('a') => empty_append = true,
                 Action::Text('a', text) => {
-                    queue.extend_from_slice(text.as_bytes());
+                    queue.extend_from_slice(text);
                     queue.push(b'\n');
                 }
-                Action::Text('i', text) => out.raw(format!("{text}\n").as_bytes())?,
+                Action::Text('i', text) => {
+                    out.raw(text)?;
+                    out.raw(b"\n")?
+                }
                 Action::Text('c', text) => {
                     if ranges[index].active.is_none() {
-                        out.raw(format!("{text}\n").as_bytes())?
+                        out.raw(text)?;
+                        out.raw(b"\n")?
                     }
                     print = false;
                     break;

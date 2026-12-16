@@ -28,6 +28,21 @@
       "kind": "symlink",
       "path": "link",
       "target": "a"
+    },
+    {
+      "kind": "file",
+      "path": "latin",
+      "hex": "e920780a"
+    },
+    {
+      "kind": "file",
+      "path": "next",
+      "hex": "78ff0a78e282"
+    },
+    {
+      "kind": "file",
+      "path": "raw-script",
+      "hex": "732fff2ffe2f673b792f782fff2f0a"
     }
   ]
 }

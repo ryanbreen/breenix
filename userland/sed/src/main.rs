@@ -1,3 +1,4 @@
+use bu_bytes::ByteString;
 mod execute;
 mod replace;
 mod script;
@@ -56,7 +57,7 @@ const OPTIONS: &[Spec] = &[
 struct Config {
     quiet: bool,
     extended: bool,
-    edit: Option<String>,
+    edit: Option<ByteString>,
     follow: bool,
     separate: bool,
     sep: u8,
@@ -66,7 +67,7 @@ struct Config {
     sandbox: bool,
     debug: bool,
 }
-fn process(config: &Config, program: &script::Program, files: &[String]) -> io::Result<u8> {
+fn process(config: &Config, program: &script::Program, files: &[ByteString]) -> io::Result<u8> {
     let mut side = SideFiles::prepare(program, config)?;
     let mut status = 0;
     bu_io::stdout(|stdout| {
@@ -123,9 +124,6 @@ fn main() -> ExitCode {
         return diag.error(e, 4);
     }
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.iter().any(|arg| arg.to_str().is_none()) {
-        return diag.error("invalid UTF-8 argument", 1);
-    }
     let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage(e, 1),
@@ -137,18 +135,20 @@ fn main() -> ExitCode {
     };
     let mut scripts = Vec::new();
     for option in parsed.options {
-        let value = option.value.unwrap_or_default().to_string_lossy();
+        let value = ByteString::from(option.value.unwrap_or_default());
         match option.name {
             "help" => return diag.help(HELP, 0),
             "version" => return diag.version(env!("CARGO_PKG_VERSION"), 0),
             "quiet" | "silent" => config.quiet = true,
-            "expression" => scripts.push(value.into_owned()),
+            "expression" => scripts.push(value),
             "file" => {
-                let mut script = String::new();
-                let path = if value == "/dev/stdin" { "-" } else { &value };
-                if let Err(e) =
-                    bu_io::input(path.as_ref()).and_then(|mut f| f.read_to_string(&mut script))
-                {
+                let mut script = ByteString::default();
+                let path = if value.as_slice() == b"/dev/stdin" {
+                    std::ffi::OsStr::new("-")
+                } else {
+                    value.as_os_str()
+                };
+                if let Err(e) = bu_io::input(path).and_then(|mut f| f.read_to_end(&mut script)) {
                     return diag.error(
                         format_args!("couldn't open file {value}: {}", bu_diag::file_error(&e)),
                         4,
@@ -158,14 +158,19 @@ fn main() -> ExitCode {
             }
             "regexp-extended" | "" => config.extended = true,
             "in-place" => {
-                config.edit = Some(value.into_owned());
+                config.edit = Some(value);
                 config.separate = true
             }
             "follow-symlinks" => config.follow = true,
             "separate" => config.separate = true,
             "null-data" => config.sep = 0,
             "unbuffered" => config.unbuffered = true,
-            "line-length" => config.width = value.parse().unwrap_or(0),
+            "line-length" => {
+                config.width = std::str::from_utf8(&value)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            }
             "posix" => config.posix = true,
             "sandbox" => config.sandbox = true,
             "debug" => config.debug = true,
@@ -176,7 +181,7 @@ fn main() -> ExitCode {
     let mut files: Vec<_> = parsed
         .operands
         .iter()
-        .map(|s| s.to_string_lossy().into_owned())
+        .map(|&s| ByteString::from(s))
         .collect();
     if scripts.is_empty() {
         if files.is_empty() {
@@ -184,8 +189,12 @@ fn main() -> ExitCode {
         }
         scripts.push(files.remove(0));
     }
-    let source = scripts.join("\n");
-    config.quiet |= source.starts_with("#n");
+    let source = scripts
+        .iter()
+        .map(|s| s.as_slice())
+        .collect::<Vec<_>>()
+        .join(&b'\n');
+    config.quiet |= source.starts_with(b"#n");
     let program = match script::compile(&source, &config) {
         Ok(p) => p,
         Err(e) => return diag.error(e, 1),
@@ -194,7 +203,7 @@ fn main() -> ExitCode {
         if config.edit.is_some() {
             return diag.error("no input files", 4);
         }
-        files.push("-".into());
+        files.push(ByteString(b"-".to_vec()));
     }
     match process(&config, &program, &files) {
         Ok(code) => code.into(),
