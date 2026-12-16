@@ -3,6 +3,15 @@
 use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsFd;
 
+/// Each dash borrows the same buffered stdin, including interleaved paste operands.
+pub fn input(path: &std::ffi::OsStr) -> io::Result<Box<dyn io::BufRead>> {
+    if path == "-" {
+        Ok(Box::new(io::stdin().lock()))
+    } else {
+        Ok(Box::new(io::BufReader::new(std::fs::File::open(path)?)))
+    }
+}
+
 pub fn buffered<W: Write>(
     sink: W,
     f: impl FnOnce(&mut BufWriter<W>) -> io::Result<()>,

@@ -174,6 +174,29 @@ name = "clear"
 version = "0.1.0"
 
 [[package]]
+name = "column"
+version = "0.1.0"
+dependencies = [
+ "bu-case",
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "comm"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "cp"
 version = "0.1.0"
 dependencies = [
@@ -184,6 +207,16 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "chown",
+]
+
+[[package]]
+name = "cut"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -288,10 +321,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "expand"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "false"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "fold"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
  "bu-opt",
  "bu-sys",
 ]
@@ -348,6 +404,17 @@ name = "install"
 version = "0.1.0"
 dependencies = [
  "cp",
+]
+
+[[package]]
+name = "join"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
+ "bu-sys",
 ]
 
 [[package]]
@@ -452,6 +519,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nl"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "nproc"
 version = "0.1.0"
 dependencies = [
@@ -459,6 +536,16 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "paste"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -524,6 +611,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rev"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "rm"
 version = "0.1.0"
 dependencies = [
@@ -574,6 +671,16 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "tac"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
  "bu-sys",
 ]
 
@@ -689,6 +796,18 @@ dependencies = [
  "bu-io",
  "bu-opt",
  "bu-quote",
+ "bu-sys",
+]
+
+[[package]]
+name = "unexpand"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-fmt",
+ "bu-io",
+ "bu-locale",
+ "bu-opt",
  "bu-sys",
 ]
 

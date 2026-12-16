@@ -1,0 +1,16 @@
+[package]
+name = "column"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-case = { path = "../crates/bu-case" }
+bu-diag = { path = "../crates/bu-diag" }
+bu-io = { path = "../crates/bu-io" }
+bu-locale = { path = "../crates/bu-locale" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+
+[lints]
+workspace = true

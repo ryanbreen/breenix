@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "unexpand",
+  "binary": "unexpand",
+  "cases": [
+    {
+      "id": "first",
+      "argv": [
+        "-a",
+        "--first-only",
+        "-t4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "all",
+      "argv": [
+        "-t2,4,/8"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "single",
+      "argv": [
+        "-a"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

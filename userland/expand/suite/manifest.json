@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "program": "expand",
+  "binary": "expand",
+  "cases": [
+    {
+      "id": "initial",
+      "argv": [
+        "-i",
+        "-t4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stops",
+      "argv": [
+        "-t2,5,+4"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad",
+      "argv": [
+        "-t4,2"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

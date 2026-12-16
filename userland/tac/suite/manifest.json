@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "tac",
+  "binary": "tac",
+  "cases": [
+    {
+      "id": "literal",
+      "argv": [
+        "-s::"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "before",
+      "argv": [
+        "-b",
+        "-s:"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "regex",
+      "argv": [
+        "-r",
+        "-s[,:]"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

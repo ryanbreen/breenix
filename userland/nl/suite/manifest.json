@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "program": "nl",
+  "binary": "nl",
+  "cases": [
+    {
+      "id": "padding",
+      "argv": [
+        "-ba",
+        "-nrz",
+        "-w3",
+        "-s:",
+        "-l2",
+        "-v9",
+        "-i-2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pages",
+      "argv": [
+        "-ha",
+        "-fn",
+        "-d##",
+        "-p",
+        "-nln"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pattern",
+      "argv": [
+        "-bp^x"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

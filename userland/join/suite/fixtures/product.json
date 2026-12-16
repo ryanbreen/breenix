@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "left",
+      "text": "val:id\nx:a\ny:a\nz:b\n"
+    },
+    {
+      "kind": "file",
+      "path": "right",
+      "text": "key:tag\na:1\na:2\nc:3\n"
+    }
+  ]
+}
