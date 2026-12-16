@@ -3,10 +3,13 @@ use bu_run::*;
 use std::{
     fs::{File, OpenOptions},
     io::{self, IsTerminal, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
 };
-fn redirect() -> io::Result<()> {
+fn redirect() -> io::Result<Option<OwnedFd>> {
     let input = io::stdin().is_terminal();
     let output = io::stdout().is_terminal();
     let error = io::stderr().is_terminal();
@@ -48,10 +51,14 @@ fn redirect() -> io::Result<()> {
             .lock()
             .write_all(&[b"nohup: ", message.as_encoded_bytes(), b"\n"].concat())?;
     }
+    bu_sys::launch::ignore_hangup()?;
     if error {
+        // This duplicate closes on successful exec.
+        let saved = io::stderr().as_fd().try_clone_to_owned()?;
         bu_sys::launch::redirect(&io::stdout(), 2)?;
+        return Ok(Some(saved));
     }
-    bu_sys::launch::ignore_hangup()
+    Ok(None)
 }
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -61,7 +68,11 @@ fn main() {
         [],
         "COMMAND [ARG]...\nIgnore hangups and append terminal output to nohup.out here or in HOME.",
     );
-    let cmd = command("nohup", &p.operands);
-    redirect().unwrap_or_else(|e| fail("nohup", file_error(&e), 125));
-    exec("nohup", cmd)
+    let mut cmd = command("nohup", &p.operands);
+    let saved = redirect().unwrap_or_else(|e| fail("nohup", file_error(&e), 125));
+    let error = cmd.exec();
+    if let Some(saved) = saved {
+        let _ = bu_sys::launch::redirect(&saved, 2);
+    }
+    launch_error("nohup", &cmd, error)
 }
