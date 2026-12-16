@@ -48,6 +48,12 @@ class Grep(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.timed_list(flags, "needle{:03}" + suffix)
 
+    def test_only_valid_spans(self):
+        data = b"caf\xe9 id=42\nplain id=7\n"
+        for flags in ("-o", "-oI"):
+            with self.subTest(flags=flags):
+                self.check([flags, "id=[0-9]*"], data, b"id=42\nid=7\n")
+
     def test_partial_utf8_literal(self):
         data = "plain\nit’s\ncafé\ncopy ©\n".encode()
         self.check(["-n", b"\xe2\x80"], data, "2:it’s\n".encode())

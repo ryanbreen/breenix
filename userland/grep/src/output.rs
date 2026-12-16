@@ -164,7 +164,8 @@ impl<W: Write> Output<'_, W> {
             self.previous = row.line;
             return Ok(());
         }
-        if o.binary != Binary::Text && std::str::from_utf8(&row.bytes).is_err() {
+        // -o emits raw match spans, which may even split a valid scalar.
+        if !o.only && o.binary != Binary::Text && std::str::from_utf8(&row.bytes).is_err() {
             self.suppressed = true;
             self.previous = row.line;
             return Ok(());
