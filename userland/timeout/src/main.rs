@@ -98,13 +98,13 @@ fn run() -> io::Result<i32> {
             });
         }
         let remaining = (!limit.is_zero()).then(|| limit.saturating_sub(start.elapsed()));
-        let send = match launch::wait_signal(mask, remaining) {
+        let (send, deadline) = match launch::wait_signal(mask, remaining) {
             Ok(Some(SIGCHLD)) => continue,
             Ok(None) | Ok(Some(SIGALRM)) => {
                 expired = true;
-                sig
+                (sig, true)
             }
-            Ok(Some(n)) => n,
+            Ok(Some(n)) => (n, false),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 let _ = child.kill();
@@ -133,7 +133,7 @@ fn run() -> io::Result<i32> {
         if !foreground && !matches!(send, SIGSTOP | SIGKILL) {
             let _ = kill(target, SIGCONT);
         }
-        if expired || !grace.is_zero() {
+        if deadline || !grace.is_zero() {
             start = Instant::now();
             limit = grace;
             grace = Duration::ZERO;
