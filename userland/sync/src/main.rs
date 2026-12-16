@@ -1,6 +1,5 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
-use bu_quote::Style;
 use std::process::ExitCode;
 
 const HELP: &str = "Usage: sync [OPTION]... [FILE]...
@@ -24,9 +23,9 @@ fn main() -> ExitCode {
         return diag.error(e, 1);
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let parsed = match bu_opt::getopt_long(OPTIONS, &args) {
+    let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(parsed) => parsed,
-        Err(e) => return diag.usage(e, 1),
+        Err(e) => return diag.usage_os(&e, 1),
     };
     for option in &parsed.options {
         match option.name {
@@ -46,7 +45,7 @@ fn main() -> ExitCode {
         return diag.error("--data needs at least one argument", 1);
     }
     // Like GNU on a system without syncfs, flush all mounts for -f.
-    if filesystem || operands.is_empty() {
+    if operands.is_empty() {
         bu_sys::sync_storage();
         return ExitCode::SUCCESS;
     }
@@ -61,6 +60,10 @@ fn main() -> ExitCode {
                 .open(path)
         };
         let result = match open(true).or_else(|first| open(false).map_err(|_| first)) {
+            Ok(_) if filesystem => {
+                bu_sys::sync_storage();
+                Ok(())
+            }
             Ok(file) => (if data {
                 file.sync_data()
             } else {
@@ -70,7 +73,7 @@ fn main() -> ExitCode {
             Err(e) => Err(("error opening", e)),
         };
         if let Err((what, e)) = result {
-            let quoted = Style::ShellAlways.quote(&path.to_string_lossy());
+            let quoted = bu_quote::diagnostic(path);
             status = diag.error(format!("{what} {quoted}: {}", bu_diag::file_error(&e)), 1);
         }
     }

@@ -4,3 +4,7 @@ verify	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
 short	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
 badbits	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
 variable	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
+byte-operand	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
+byte-file	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
+byte-input	Homebrew gb2sum	b2sum (GNU coreutils) 9.12
+warn-family	Homebrew gb2sum	b2sum (GNU coreutils) 9.12

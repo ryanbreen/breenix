@@ -1,3 +1,9 @@
 remove	Homebrew gunlink	unlink (GNU coreutils) 9.12
 absent	Homebrew gunlink	unlink (GNU coreutils) 9.12
 extra	Homebrew gunlink	unlink (GNU coreutils) 9.12
+byte-ff	Homebrew gunlink	unlink (GNU coreutils) 9.12
+byte-latin	Homebrew gunlink	unlink (GNU coreutils) 9.12
+argument-ff	Homebrew gunlink	unlink (GNU coreutils) 9.12
+input-ff	Homebrew gunlink	unlink (GNU coreutils) 9.12
+argument-latin	Homebrew gunlink	unlink (GNU coreutils) 9.12
+input-latin	Homebrew gunlink	unlink (GNU coreutils) 9.12

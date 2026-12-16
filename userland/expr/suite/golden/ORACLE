@@ -8,3 +8,7 @@ syntax	Homebrew gexpr	expr (GNU coreutils) 9.12
 strings-or	Homebrew gexpr	expr (GNU coreutils) 9.12
 group	Homebrew gexpr	expr (GNU coreutils) 9.12
 invalid	Homebrew gexpr	expr (GNU coreutils) 9.12
+byte-operand	Homebrew gexpr	expr (GNU coreutils) 9.12
+byte-file	Homebrew gexpr	expr (GNU coreutils) 9.12
+byte-input	Homebrew gexpr	expr (GNU coreutils) 9.12
+close	Homebrew gexpr	expr (GNU coreutils) 9.12

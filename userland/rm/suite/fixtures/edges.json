@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "dir"
+    },
+    {
+      "kind": "directory",
+      "path": "dir/sub"
+    }
+  ]
+}

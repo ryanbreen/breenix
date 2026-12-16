@@ -61,7 +61,15 @@
       ],
       "fixture": "tree",
       "source": "manual"
-    }
+    },
+    {"id": "byte-ff", "argv": ["0", {"hex": "6d697373696e672f66ff"}], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "byte-latin", "argv": ["0", {"hex": "6d697373696e672f66e9"}], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "empty-owner", "argv": ["", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "numeric-colon", "argv": ["123456:", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "argument-ff", "argv": [{"hex": "2d2d626164ff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-ff", "argv": ["", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-latin", "argv": ["", "a"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"}
   ],
   "provenance": "The denial case runs as the unprivileged suite account. Assigning ID zero would require root."
 }

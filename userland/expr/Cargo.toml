@@ -9,6 +9,7 @@ name = "expr"
 path = "src/main.rs"
 
 [dependencies]
+bu-bytes = { path = "../crates/bu-bytes" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }

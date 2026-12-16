@@ -1,0 +1,23 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "abc"
+    },
+    {
+      "kind": "file",
+      "path": "x",
+      "text": "abc"
+    },
+    {
+      "kind": "file",
+      "path": "x.~99999999999999999999999~",
+      "text": "abc"
+    },
+    {
+      "kind": "directory",
+      "path": "dir"
+    }
+  ]
+}

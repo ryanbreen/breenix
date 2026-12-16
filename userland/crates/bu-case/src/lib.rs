@@ -91,16 +91,17 @@ impl Case {
             .into_iter()
             .map(|value| {
                 use std::os::unix::ffi::OsStringExt;
-                if let Json::String(s) = value {
-                    return as_string("argv entry", Json::String(s)).map(Into::into);
+                if let Json::Object(_) = value {
+                    let mut entry = Fields::new(value)?;
+                    let bytes = fixture::decode_hex(&entry.required_string("hex")?)?;
+                    entry.finish()?;
+                    if bytes.contains(&0) {
+                        return Err("NUL in argv entry".to_owned());
+                    }
+                    Ok(std::ffi::OsString::from_vec(bytes))
+                } else {
+                    as_string("argv entry", value).map(Into::into)
                 }
-                let mut arg = Fields::new(value)?;
-                let bytes = fixture::decode_hex(&arg.required_string("hex")?)?;
-                arg.finish()?;
-                if bytes.contains(&0) {
-                    return Err("NUL in argv".to_owned());
-                }
-                Ok(std::ffi::OsString::from_vec(bytes))
             })
             .collect::<Result<_, _>>()?;
         let fixture = fields.string("fixture")?;

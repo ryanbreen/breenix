@@ -152,6 +152,23 @@
       "env": {
         "LC_ALL": "C"
       }
-    }
+    },
+    {"id": "byte-ff", "argv": [{"hex": "6d697373696e672f66ff"}, "b"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "byte-latin", "argv": [{"hex": "6d697373696e672f66e9"}, "b"], "env": {"LC_ALL": "C"}, "source": "gnu"},
+    {"id": "long-h", "argv": ["--H", "a", "b"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "ambiguous-p", "argv": ["--p", "a", "b"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "symbolic-existing", "argv": ["-s", "a", "x"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "hard-existing", "argv": ["-l", "a", "x"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "trailing-slash", "argv": ["a", "missing/"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "parent-dotdot", "argv": ["--parents", "dir/../a", "dir2"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "skip-relative", "argv": ["-sn", "a", "dir2"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "archive-link", "argv": ["-al", "alink", "a"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "attributes-remove", "argv": ["--attributes-only", "--remove-destination", "a", "x"], "env": {"LC_ALL": "C"}, "source": "gnu", "fixture": "edges"},
+    {"id": "argument-ff", "argv": [{"hex": "2d2d626164ff"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-ff", "argv": ["-i", "a", "b"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "argument-latin", "argv": [{"hex": "2d2d626164e9"}], "source": "gnu", "env": {"LC_ALL": "C"}},
+    {"id": "input-latin", "argv": ["-i", "a", "b"], "source": "gnu", "env": {"LC_ALL": "C"}, "fixture": "input"},
+    {"id": "conflict-0", "argv": ["-rT", "dir", "a"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}},
+    {"id": "conflict-1", "argv": ["-T", "a", "dir"], "source": "gnu", "fixture": "conflicts", "env": {"LC_ALL": "C"}}
   ]
 }

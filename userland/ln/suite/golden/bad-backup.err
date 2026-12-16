@@ -1,0 +1,7 @@
+{prog}: invalid argument 'bogus' for 'backup type'
+Valid arguments are:
+  - 'none', 'off'
+  - 'simple', 'never'
+  - 'existing', 'nil'
+  - 'numbered', 't'
+Try '{prog} --help' for more information.

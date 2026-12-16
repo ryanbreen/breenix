@@ -1,0 +1,2 @@
+{prog}: --text mode is only supported with --untagged
+Try '{prog} --help' for more information.

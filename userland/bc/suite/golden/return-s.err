@@ -1,0 +1,2 @@
+(standard_in) 3: Error: return expression requires parenthesis
+Runtime error (func=(main), adr=5): Function f not defined.

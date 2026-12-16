@@ -50,29 +50,6 @@ fn color_prefix(line: &[u8]) -> Option<(&[u8], &[u8])> {
 impl Job<'_> {
     pub(super) fn render(&self, d: &Diff, a: &Path, b: &Path) -> Result<Vec<u8>> {
         let mut out = vec![];
-        if self.has("forward-ed") {
-            for (l, r) in d.edits() {
-                let op = if l.is_empty() {
-                    'a'
-                } else if r.is_empty() {
-                    'd'
-                } else {
-                    'c'
-                };
-                write!(out, "{op}{}", l.start + usize::from(!l.is_empty())).unwrap();
-                if l.len() > 1 {
-                    write!(out, " {}", l.end).unwrap();
-                }
-                out.push(b'\n');
-                if !r.is_empty() {
-                    for row in &d.lines(false)[r] {
-                        out.extend_from_slice(row);
-                    }
-                    out.extend(b".\n");
-                }
-            }
-            return Ok(out);
-        }
         if self.has("rcs") {
             for (l, r) in d.edits() {
                 if !l.is_empty() {
@@ -214,7 +191,11 @@ impl Job<'_> {
                 out.extend_from_slice(&line[..prefix])
             }
             if self.has("expand-tabs")
-                && (prefix > 0 || matches!(self.format, Format::SideBySide(_) | Format::Ed))
+                && (prefix > 0
+                    || matches!(
+                        self.format,
+                        Format::SideBySide(_) | Format::Ed | Format::ForwardEd
+                    ))
             {
                 let mut col = 0;
                 for &c in data {

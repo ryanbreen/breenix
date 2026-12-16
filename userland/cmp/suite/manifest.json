@@ -163,6 +163,31 @@
       ],
       "source": "gnu",
       "fixture": "chars"
+    },
+    {
+      "id": "posix",
+      "argv": [
+        "a",
+        "b"
+      ],
+      "fixture": "abc",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
+    },
+    {
+      "id": "print-c",
+      "argv": [
+        "-b",
+        "a",
+        "b"
+      ],
+      "fixture": "abc",
+      "source": "gnu",
+      "env": {
+        "LC_ALL": "C"
+      }
     }
   ]
 }

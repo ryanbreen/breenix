@@ -21,7 +21,10 @@ fn integer(n: &N) -> Result<i64> {
 fn arithmetic(e: bu_num::Error) -> String {
     match e {
         bu_num::Error::DivisionByZero => "divide by zero".into(),
-        _ => format!("{e:?}"),
+        bu_num::Error::NegativeRoot => "square root of negative number".into(),
+        bu_num::Error::InvalidNumber => "invalid number".into(),
+        bu_num::Error::InvalidBase => "invalid base".into(),
+        _ => "number out of range".into(),
     }
 }
 #[derive(Clone)]
@@ -47,6 +50,44 @@ struct Machine {
     output: u32,
     width: usize,
     limit: usize,
+    warned_ascii: bool,
+}
+// Unlike bc, dc accumulates even digits larger than the current radix.
+fn number(token: &str, base: u32) -> std::result::Result<N, bu_num::Error> {
+    let body = token.trim_start_matches('-');
+    if body
+        .chars()
+        .filter_map(|c| c.to_digit(16))
+        .all(|d| d < base)
+    {
+        return N::from_bc(token, base);
+    }
+    let radix = num(base);
+    let mut value = N::default();
+    for digit in body.chars().filter_map(|c| c.to_digit(16)) {
+        value = value.mul(&radix, 0).add(&num(digit));
+    }
+    if let Some((_, fraction)) = body.split_once('.') {
+        value = value.div(&radix.pow(fraction.len() as i64, 0)?, fraction.len())?;
+    }
+    Ok(if token.starts_with('-') {
+        N::default().sub(&value)
+    } else {
+        value
+    })
+}
+
+fn output(bytes: &[u8]) -> Result<()> {
+    io::stdout()
+        .write_all(bytes)
+        .map_err(|_| "write error".into())
+}
+
+fn open_error(path: &std::ffi::OsStr) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_all(b"dc: Could not open file ");
+    let _ = err.write_all(path.as_bytes());
+    let _ = writeln!(err);
 }
 fn modexp(mut x: N, exponent: &N, m: &N, scale: usize) -> Result<N> {
     if exponent.is_negative() {
@@ -93,7 +134,16 @@ impl Machine {
                 '+' => a.add(b),
                 '-' => a.sub(b),
                 '*' => a.mul(b, self.scale),
-                '^' => a.pow(integer(b)?, self.scale).map_err(arithmetic)?,
+                '^' => {
+                    let exponent = integer(b)?;
+                    if exponent == 0 && !b.is_zero() {
+                        return Err("exponent too large in raise".into());
+                    }
+                    if b.scale() != 0 {
+                        eprintln!("Runtime warning: non-zero scale in exponent");
+                    }
+                    a.pow(exponent, self.scale).map_err(arithmetic)?
+                }
                 '|' => modexp(operands.next().unwrap()?.clone(), a, b, self.scale)?,
                 _ => {
                     let (q, r) = a.div_rem(b, self.scale).map_err(arithmetic)?;
@@ -120,10 +170,14 @@ impl Machine {
     }
     fn show(&self, v: &Value) -> Result<()> {
         match v {
-            Value::Text(s) => io::stdout().write_all(s).map_err(|e| e.to_string()),
+            Value::Text(s) => output(s),
             Value::Number(n) => {
-                print!("{}", n.bc(self.output, self.width).unwrap());
-                Ok(())
+                let width = match self.width {
+                    0 => 0,
+                    1 => 71,
+                    n => n.saturating_add(1),
+                };
+                output(n.bc(self.output, width).map_err(arithmetic)?.as_bytes())
             }
         }
     }
@@ -134,23 +188,32 @@ impl Machine {
             .last_mut()
             .unwrap()
     }
-    fn file(&mut self, path: &str, mut f: impl BufRead) -> Result<bool> {
+    fn file(&mut self, path: &std::ffi::OsStr, mut f: impl BufRead) -> Result<bool> {
         let mut line = Vec::new();
         let terminal = path == "-" && bu_sys::isatty_fd(0);
-        let prompt = std::env::var("DC_PROMPT").unwrap_or_default();
+        let prompt = std::env::var_os("DC_PROMPT").unwrap_or_default();
         loop {
             if terminal {
-                print!("{prompt}");
+                output(prompt.as_bytes())?;
                 io::stdout().flush().map_err(|e| e.to_string())?;
             }
             line.clear();
             if f.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
                 return Ok(false);
             }
-            while line.iter().filter(|&&x| x == b'[').count()
-                > line.iter().filter(|&&x| x == b']').count()
-            {
-                if f.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
+            let mut depth = 0usize;
+            let mut start = 0;
+            loop {
+                for &byte in &line[start..] {
+                    match byte {
+                        b'[' => depth += 1,
+                        b']' => depth = depth.saturating_sub(1),
+                        b'#' if depth == 0 => break,
+                        _ => (),
+                    }
+                }
+                start = line.len();
+                if depth == 0 || f.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
                     break;
                 }
             }
@@ -162,8 +225,8 @@ impl Machine {
     // Explicit frames keep recursive macros off the Rust call stack. Each
     // cursor is a byte offset just past a command.
     fn execute(&mut self, source: &[u8], piped_program: bool) -> Result<bool> {
-        let mut frames = vec![(Rc::<[u8]>::from(source), 0usize)];
-        while let Some((code, offset)) = frames.pop() {
+        let mut frames = vec![(Rc::<[u8]>::from(source), 0usize, 0usize)];
+        while let Some((code, offset, depth)) = frames.pop() {
             let mut it = code[offset..].iter().copied().map(char::from).peekable();
 
             while let Some(mut c) = it.next() {
@@ -241,7 +304,7 @@ impl Machine {
                         }) {
                             token.push(x)
                         }
-                        match N::from_bc(&token, self.input) {
+                        match number(&token, self.input) {
                             Ok(n) => self.push(n),
                             Err(e) => eprintln!("dc: {}", arithmetic(e)),
                         }
@@ -264,12 +327,12 @@ impl Machine {
                     }
                     'p' => {
                         self.show(self.top()?)?;
-                        println!()
+                        output(b"\n")?
                     }
                     'f' => {
                         for v in self.stack.iter().rev() {
                             self.show(v)?;
-                            println!()
+                            output(b"\n")?
                         }
                     }
                     'n' => {
@@ -295,9 +358,13 @@ impl Machine {
                             }
                         };
                         if c == 'P' {
-                            io::stdout().write_all(&bytes).map_err(|e| e.to_string())?
+                            output(&bytes)?
                         } else {
-                            bytes.truncate(1);
+                            if !self.warned_ascii {
+                                eprintln!("dc: warning: 'a' command is deprecated\n\t(contact <bug-dc@gnu.org> if you actually use it)");
+                                self.warned_ascii = true;
+                            }
+                            bytes.resize(1, 0);
                             self.stack.push(Value::Text(bytes.into()))
                         }
                     }
@@ -443,22 +510,33 @@ impl Machine {
                     'q' | 'Q' => {
                         let n = if c == 'q' { 2 } else { parameter.unwrap() };
                         if n > 0 {
-                            if n as usize > frames.len() {
-                                return Ok(true);
+                            if n as usize > depth {
+                                if c == 'q' {
+                                    return Ok(true);
+                                }
+                                eprintln!("dc: Q command argument exceeded string execution depth");
+                                continue;
                             }
-                            frames.truncate(frames.len() + 1 - n as usize);
+                            let target = depth - n as usize;
+                            while frames.last().is_some_and(|(_, _, level)| *level > target) {
+                                frames.pop();
+                            }
                             break;
                         }
                     }
+                    c if !c.is_ascii() => eprintln!("dc: 0{:03o} unimplemented", c as u8),
                     _ => eprintln!("dc: '{c}' unimplemented"),
                 }
                 if let Some(s) = call {
-                    if frames.len() >= self.limit {
+                    if depth >= self.limit {
                         return Err("recursion limit exceeded".into());
                     }
                     let remaining = it.len();
-                    frames.push((code.clone(), code.len() - remaining));
-                    frames.push((s, 0));
+                    // Empty continuations count for Q but need no storage.
+                    if remaining != 0 {
+                        frames.push((code.clone(), code.len() - remaining, depth));
+                    }
+                    frames.push((s, 0, depth + 1));
                     break;
                 }
             }
@@ -468,7 +546,7 @@ impl Machine {
 }
 fn run() -> Result<ExitCode> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let opts = bu_opt::getopt_long(
+    let opts = match bu_opt::getopt_native(
         &[
             Spec::new("expression", Some('e'), Arg::Required),
             Spec::new("file", Some('f'), Arg::Required),
@@ -477,35 +555,54 @@ fn run() -> Result<ExitCode> {
             Spec::new("help", Some('h'), Arg::Flag),
         ],
         &args,
-    )?;
+    ) {
+        Ok(opts) => opts,
+        Err(message) => {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(b"dc: ");
+            let _ = err.write_all(message.as_bytes());
+            let _ = writeln!(err);
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let mut m = Machine {
         stack: vec![],
         regs: HashMap::new(),
         scale: 0,
         input: 10,
         output: 10,
-        width: std::env::var("DC_LINE_LENGTH")
-            .ok()
-            .and_then(|s| s.parse().ok())
+        width: std::env::var_os("DC_LINE_LENGTH")
+            .and_then(|s| {
+                let bytes = s.as_bytes().trim_ascii_start();
+                let n = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+                std::str::from_utf8(&bytes[..n]).ok()?.parse().ok()
+            })
             .unwrap_or(70),
         limit: usize::MAX,
+        warned_ascii: false,
     };
     let mut used = false;
     for o in opts.options {
-        let v = o.value.unwrap_or_default().to_string_lossy();
+        let v = o.value.unwrap_or_default();
         match o.name {
             "help" => return Ok(Diagnostics("dc").help(HELP, 0)),
             "version" => return Ok(Diagnostics("dc").version(env!("CARGO_PKG_VERSION"), 0)),
-            "max-recursion" => m.limit = v.parse().map_err(|_| "invalid recursion depth")?,
+            "max-recursion" => {
+                m.limit = v
+                    .to_str()
+                    .ok_or("invalid recursion depth")?
+                    .parse()
+                    .map_err(|_| "invalid recursion depth")?
+            }
             _ => {
                 used = true;
                 let quit = if o.name == "expression" {
-                    m.execute(o.value.unwrap_or_default().as_bytes(), false)?
+                    m.execute(v.as_bytes(), false)?
                 } else {
-                    match bu_io::input(o.value.unwrap_or_default()) {
-                        Ok(file) => m.file(&v, file)?,
-                        Err(e) => {
-                            eprintln!("dc: {v}: {e}");
+                    match bu_io::input(v) {
+                        Ok(file) => m.file(v, file)?,
+                        Err(_) => {
+                            open_error(v);
                             continue;
                         }
                     }
@@ -516,15 +613,17 @@ fn run() -> Result<ExitCode> {
             }
         }
     }
-    if !used && opts.operands.is_empty() {
-        m.file("-", io::stdin().lock())?;
-    }
     for path in opts.operands {
-        let label = path.to_string_lossy();
-        let input = bu_io::input(path).map_err(|e| format!("{label}: {e}"))?;
-        if m.file(&label, input)? {
-            break;
+        let Ok(input) = bu_io::input(path) else {
+            open_error(path);
+            continue;
+        };
+        if m.file(path, input)? {
+            return Ok(ExitCode::SUCCESS);
         }
+    }
+    if !used {
+        m.file("-".as_ref(), io::stdin().lock())?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -536,5 +635,12 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return Diagnostics("dc").error(e, 1);
     }
-    run().unwrap_or_else(|e| Diagnostics("dc").error(e, 1))
+    run()
+        .and_then(|status| {
+            io::stdout()
+                .flush()
+                .map(|_| status)
+                .map_err(|_| "write error".into())
+        })
+        .unwrap_or_else(|e| Diagnostics("dc").error(e, 1))
 }

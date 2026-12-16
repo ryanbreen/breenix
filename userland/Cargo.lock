@@ -126,6 +126,7 @@ version = "0.1.0"
 name = "bu-copy"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
  "bu-quote",
  "bu-sys",
  "bu-walk",
@@ -376,6 +377,7 @@ name = "dd"
 version = "0.1.0"
 dependencies = [
  "bu-diag",
+ "bu-fmt",
  "bu-human",
  "bu-opt",
  "bu-quote",
@@ -509,6 +511,7 @@ dependencies = [
 name = "expr"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-io",
  "bu-num",
@@ -783,7 +786,6 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

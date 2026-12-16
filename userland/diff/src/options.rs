@@ -1,6 +1,5 @@
 use bu_opt::{Arg, Spec};
 pub const OPTIONS: &[Spec] = &[
-    Spec::new("forward-ed", Some('f'), Arg::Flag),
     Spec::new("paginate", Some('l'), Arg::Flag),
     Spec::new("palette", None, Arg::Required),
     Spec::new("normal", None, Arg::Flag),
@@ -13,6 +12,7 @@ pub const OPTIONS: &[Spec] = &[
     Spec::new("context-lines", Some('C'), Arg::Required),
     Spec::new("unified-lines", Some('U'), Arg::Required),
     Spec::new("ed", Some('e'), Arg::Flag),
+    Spec::new("forward-ed", Some('f'), Arg::Flag),
     Spec::new("rcs", Some('n'), Arg::Flag),
     Spec::new("side-by-side", Some('y'), Arg::Flag),
     Spec::new("width", Some('W'), Arg::Required),

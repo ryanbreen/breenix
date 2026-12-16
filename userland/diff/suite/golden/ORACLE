@@ -19,9 +19,13 @@ byte-input	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df
 condition	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
 old-group	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
 palette	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
-forward	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
-conflict	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
+forward-bytes	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
+conflict-bytes	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
 legacy	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
 ascii-fold	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
 color-function	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
 expanded-side	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
+forward	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
+ranges	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
+incomplete	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8
+conflict	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e diff	diff (GNU diffutils) 3.8

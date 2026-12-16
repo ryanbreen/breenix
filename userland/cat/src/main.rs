@@ -63,6 +63,13 @@ fn main() -> ExitCode {
     if files.is_empty() {
         files.push(OsStr::new("-"))
     }
+    if let Err(e) = bu_sys::stdout_ready() {
+        return diag.error(
+            format_args!("standard output: {}", bu_diag::file_error(&e)),
+            1,
+        );
+    }
+    let mut closed_input = false;
     // Refuse to feed an append redirection from another name for the same file.
     let output = identity(io::stdout());
     let result = bu_io::stdout(|out| {
@@ -74,7 +81,14 @@ fn main() -> ExitCode {
                     failed = true;
                     continue;
                 }
-                Box::new(io::stdin().lock())
+                match bu_io::stdin() {
+                    Ok(input) => Box::new(input),
+                    Err(e) => {
+                        diag.error(format_args!("-: {}", bu_diag::file_error(&e)), 1);
+                        closed_input = true;
+                        continue;
+                    }
+                }
             } else {
                 match File::open(path) {
                     Ok(f) if output.is_some() && identity(&f) == output => {
@@ -154,6 +168,10 @@ fn main() -> ExitCode {
         }
         Ok(())
     });
+    if closed_input {
+        diag.error("closing standard input: Bad file descriptor", 1);
+        failed = true;
+    }
     diag.finish(result, failed.into())
 }
 use std::{

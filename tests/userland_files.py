@@ -20,6 +20,50 @@ class Files(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         return result
 
+    def test_chmod_separator(self):
+        path = self.root / "f"
+        path.touch()
+        for args in [("600", "--"), ("--", "600"), ("--", "-x")]:
+            with self.subTest(args=args):
+                path.chmod(0o711)
+                self.command("chmod", *args, "f", umask=0o022)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_dd_redirected_seek(self):
+        path = self.root / "out"
+        with path.open("wb", buffering=0) as out:
+            out.write(b"HEADERHEADER")
+            subprocess.run([BIN / "dd", "bs=4", "seek=1", "status=none"],
+                           input=b"q\n", stdout=out, check=True, timeout=10)
+        self.assertEqual(path.read_bytes(), b"HEADERHEADER\0\0\0\0q\n")
+
+    def test_mv_symlink_referent(self):
+        target = self.root / "d/x"
+        target.parent.mkdir()
+        target.write_bytes(b"payload")
+        os.link(target, self.root / "other")
+        link = self.root / "x"
+        link.symlink_to("d/x")
+        self.command("mv", "-f", "x", "d", status=1)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(target.is_symlink())
+        self.assertEqual(target.read_bytes(), b"payload")
+        self.command("mv", "-f", "x", "other")
+        self.assertEqual((self.root / "other").read_bytes(), b"payload")
+        self.assertTrue((self.root / "other").is_symlink())
+
+    def test_mkdir_symbolic_umask(self):
+        for mode, bits in [("g+w", 0o777), ("o-rwx", 0o770), ("u=g", 0o777),
+                           ("g+s", 0o2777), ("+t", 0o1700)]:
+            with self.subTest(mode=mode):
+                self.command("mkdir", "-m", mode, mode, umask=0o077)
+                self.assertEqual((self.root / mode).stat().st_mode & 0o7777, bits)
+
+    def test_rm_force_missing_directory(self):
+        for flag, path in [("-rf", "build/"), ("-f", "build//")]:
+            with self.subTest(flag=flag):
+                self.assertEqual(self.command("rm", flag, path).stderr, b"")
+
     def test_ln_symbolic_alias(self):
         src = self.root / "conf"
         src.write_bytes(b"precious")

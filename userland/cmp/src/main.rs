@@ -73,6 +73,18 @@ fn show(b: u8) -> String {
     }
     s
 }
+fn position_unit(print_bytes: bool) -> &'static str {
+    // GNU uses the POSIX wording only in the plain first-difference message.
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    if !print_bytes && locale.is_none_or(|value| value == "C" || value == "POSIX") {
+        "char"
+    } else {
+        "byte"
+    }
+}
 fn run(p: bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     let (mut list, mut quiet, mut bytes, mut limit, mut skip) =
         (false, false, false, u64::MAX, [0, 0]);
@@ -158,6 +170,9 @@ fn run(p: bu_opt::Parsed) -> Result<u8, Vec<u8>> {
     let mut last_lf = false;
     let mut y = files.pop().unwrap().bytes();
     let mut x = files.pop().unwrap().bytes();
+    // GNU cmp keeps the comparison status when stdout was closed at exec.
+    // Still scan all of -l so later input errors and EOF reach stderr.
+    let stdout_open = bu_sys::stdout_ready().is_ok();
     bu_io::stdout(|out| {
         for i in 0..limit {
             let pair = (x.next().transpose()?, y.next().transpose()?);
@@ -189,21 +204,22 @@ fn run(p: bu_opt::Parsed) -> Result<u8, Vec<u8>> {
             };
             if l != r {
                 status = 1;
-                if quiet {
-                    break;
-                }
                 let n = i + 1;
-                if list {
+                if quiet || !stdout_open {
+                    if !list {
+                        break;
+                    }
+                } else if list {
                     if bytes {
                         writeln!(out, "{n:width$} {l:3o} {:4} {r:3o} {}", show(l), show(r))?
                     } else {
                         writeln!(out, "{n:width$} {l:3o} {r:3o}")?
                     }
                 } else {
-                    out.write_all(a)?;
+                    out.write_all(names[0].as_encoded_bytes())?;
                     out.write_all(b" ")?;
-                    out.write_all(b)?;
-                    write!(out, " differ: byte {n}, line {line}")?;
+                    out.write_all(names[1].as_encoded_bytes())?;
+                    write!(out, " differ: {} {n}, line {line}", position_unit(bytes))?;
                     if bytes {
                         write!(out, " is {l:3o} {} {r:3o} {}", show(l), show(r))?
                     }

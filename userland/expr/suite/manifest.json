@@ -103,6 +103,46 @@
         "two"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "byte-operand",
+      "argv": [
+        "substr",
+        {
+          "hex": "c3a9ff2de9"
+        },
+        "2",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-file",
+      "argv": [
+        {
+          "hex": "2f6469722f66696c65ff2de9"
+        },
+        ":",
+        ".*/\\(.*\\)"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-input",
+      "argv": [
+        "length",
+        {
+          "hex": "c3a9ff2de9"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "close",
+      "argv": [
+        ")"
+      ],
+      "source": "gnu"
     }
   ]
 }

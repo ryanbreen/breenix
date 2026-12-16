@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "path": "dir",
+      "kind": "directory"
+    },
+    {
+      "path": "a",
+      "kind": "file",
+      "mode": "755"
+    },
+    {
+      "path": "b",
+      "kind": "file",
+      "mode": "600"
+    }
+  ]
+}

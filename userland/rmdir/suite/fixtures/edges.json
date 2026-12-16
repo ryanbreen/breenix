@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "dir"
+    },
+    {
+      "kind": "directory",
+      "path": "dir/sub"
+    },
+    {
+      "kind": "symlink",
+      "path": "sym",
+      "target": "dir"
+    }
+  ]
+}

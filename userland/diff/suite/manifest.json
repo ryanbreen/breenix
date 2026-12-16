@@ -243,24 +243,24 @@
       "fixture": "palette"
     },
     {
-      "id": "forward",
+      "id": "forward-bytes",
       "argv": [
         "-f",
         "a",
         "b"
       ],
       "source": "gnu",
-      "fixture": "forward"
+      "fixture": "forward-bytes"
     },
     {
-      "id": "conflict",
+      "id": "conflict-bytes",
       "argv": [
         "-uy",
         "a",
         "b"
       ],
       "source": "gnu",
-      "fixture": "conflict"
+      "fixture": "conflict-bytes"
     },
     {
       "id": "legacy",
@@ -313,6 +313,46 @@
       ],
       "source": "gnu",
       "fixture": "expanded-side"
+    },
+    {
+      "id": "forward",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "fixture": "forward",
+      "source": "gnu"
+    },
+    {
+      "id": "ranges",
+      "argv": [
+        "--forward-ed",
+        "a",
+        "b"
+      ],
+      "fixture": "ranges",
+      "source": "gnu"
+    },
+    {
+      "id": "incomplete",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "fixture": "incomplete",
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-ef",
+        "a",
+        "b"
+      ],
+      "fixture": "forward",
+      "source": "gnu"
     }
   ]
 }
