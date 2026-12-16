@@ -389,10 +389,15 @@ impl Expr {
                 if e.path.as_os_str() == "." {
                     return Ok(true);
                 }
-                let result = e
-                    .relative()
-                    .status()
-                    .and_then(|status| e.at().remove(status.is_dir()));
+                // A directory operand reached through a link (including a
+                // trailing slash) must request rmdir, never unlink the link.
+                let result = if e.depth == 0 && m.is_dir() {
+                    e.at().remove(true)
+                } else {
+                    e.relative()
+                        .status()
+                        .and_then(|st| e.at().remove(st.is_dir()))
+                };
                 match result {
                     Ok(()) => true,
                     Err(err) if s.plan.ignore_race && err.kind() == io::ErrorKind::NotFound => true,

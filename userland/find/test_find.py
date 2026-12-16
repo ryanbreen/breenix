@@ -47,6 +47,21 @@ class Find(unittest.TestCase):
                 self.assertEqual(result, b"new\n" if "cat" in action else b"")
                 self.assertEqual(path.exists(), "cat" in action)
 
+    def test_delete_link(self):
+        folder = self.root / "real"
+        folder.mkdir()
+        link = self.root / "cache"
+        for root in [("cache/",), ("-H", "cache"), ("-L", "cache")]:
+            with self.subTest(root=root):
+                link.symlink_to(folder)
+                (folder / "file").touch()
+                p = subprocess.run([FIND, *root, "-delete"], cwd=self.root, capture_output=True)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(list(folder.iterdir()), [])
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(b"Not a directory", p.stderr)
+                link.unlink()
+
     def test_swap(self):
         swap = ("-exec", "sh", "-c", 'mv top/d moved && ln -s "$PWD/victim" top/d', ";")
         for action in [("-delete",), ("-execdir", "cat", "{}", ";"),
