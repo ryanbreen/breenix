@@ -60,56 +60,57 @@ fn list(arg: Option<&[u8]>, table: bool) -> io::Result<()> {
 }
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let mut words = args.iter().map(|a| a.as_encoded_bytes()).peekable();
-    let mut signal = SIGTERM;
-    if let Some(a) = words.peek().copied() {
-        if a.starts_with(b"-") {
-            words.next();
-            let s = match a {
-                b"-l" | b"--list" | b"-L" | b"--table" => {
-                    return if list(words.next(), matches!(a, b"-L" | b"--table")).is_ok() {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::FAILURE
-                    }
-                }
-                b"--help" | b"-h" => {
-                    println!("Usage: kill [-SIGNAL | -s SIGNAL | --signal SIGNAL] [--] PID...\nSend TERM by default. Use -l [SIGNAL] to list or translate names and -L for a table.");
-                    return ExitCode::SUCCESS;
-                }
-                b"--version" | b"-V" => {
-                    println!("kill {}", env!("CARGO_PKG_VERSION"));
-                    return ExitCode::SUCCESS;
-                }
-                b"--" => None,
-                b"-s" | b"--signal" => Some(words.next().unwrap_or_default()),
-                _ => Some(
-                    a.strip_prefix(b"--signal=")
-                        .or_else(|| {
-                            a.strip_prefix(b"-s")
-                                .filter(|s| s.first().is_some_and(u8::is_ascii_digit))
-                        })
-                        .unwrap_or(&a[1..]),
-                ),
-            };
-            if let Some(v) = s {
-                let Some(n) = parse(v) else {
-                    diagnostic("unknown signal name ", v);
-                    return ExitCode::FAILURE;
-                };
-                signal = n;
-                if words.peek() == Some(&b"--".as_slice()) {
-                    words.next();
+    let mut words = args.iter().map(|a| a.as_encoded_bytes());
+    let mut signal = None;
+    let mut targets = Vec::new();
+    // Resolve the signal before sending anything, even for PID -SIGNAL.
+    while let Some(a) = words.next() {
+        if a == b"--" {
+            targets.extend(words);
+            break;
+        }
+        if !a.starts_with(b"-") || (signal.is_some() && a.get(1).is_some_and(u8::is_ascii_digit)) {
+            targets.push(a);
+            continue;
+        }
+        let v = match a {
+            b"-l" | b"--list" | b"-L" | b"--table" => {
+                return if list(words.next(), matches!(a, b"-L" | b"--table")).is_ok() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
                 }
             }
-        }
+            b"--help" | b"-h" => {
+                println!("Usage: kill [-SIGNAL | -s SIGNAL | --signal SIGNAL] [--] PID...\nSend TERM by default. Use -l [SIGNAL] to list or translate names and -L for a table.");
+                return ExitCode::SUCCESS;
+            }
+            b"--version" | b"-V" => {
+                println!("kill {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
+            b"-s" | b"--signal" => words.next().unwrap_or_default(),
+            _ => a
+                .strip_prefix(b"--signal=")
+                .or_else(|| {
+                    a.strip_prefix(b"-s")
+                        .filter(|s| s.first().is_some_and(u8::is_ascii_digit))
+                })
+                .unwrap_or(&a[1..]),
+        };
+        let Some(n) = parse(v) else {
+            diagnostic("unknown signal name ", v);
+            return ExitCode::FAILURE;
+        };
+        signal = Some(n);
     }
-    if words.peek().is_none() {
+    let signal = signal.unwrap_or(SIGTERM);
+    if targets.is_empty() {
         eprintln!("kill: missing process ID");
         return ExitCode::FAILURE;
     }
     let mut failed = false;
-    for arg in words {
+    for arg in targets {
         let Ok(pid) = std::str::from_utf8(arg).unwrap_or("").parse::<i32>() else {
             diagnostic("invalid process ID ", arg);
             failed = true;

@@ -63,6 +63,17 @@
       "env": {
         "BTEST_PROCESS": "9"
       }
+    },
+    {
+      "id": "trailing",
+      "argv": [
+        "{pid}",
+        "-KILL"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
     }
   ]
 }
