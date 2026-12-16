@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 
 from rust_host_stage import ROOT, sha256
+from userland_programs import program_name
 
 
 def members():
@@ -23,10 +24,9 @@ def programs():
     rules = [line.split() for line in (ROOT / 'libs/libbreenix/src/layout.tsv').read_text().splitlines()
              if line.startswith('bin ')]
     for directory in members():
-        manifest = tomllib.loads((directory / 'Cargo.toml').read_text())
-        if not (directory / 'src/main.rs').is_file() and not manifest.get('bin'):
+        name = program_name(directory / 'Cargo.toml')
+        if name is None:
             continue
-        name = manifest['package']['name']
         for _, pattern, dest, mode, gid in rules:
             if fnmatchcase(name, pattern):
                 if gid != '0':
@@ -41,7 +41,8 @@ def inputs():
     # The paired builder receives the Mac executables and their receipts.
     # Bind it to the actual source bytes, including btest's include_str! input.
     files = ['userland/Cargo.toml', 'userland/Cargo.lock', 'libs/libbreenix/src/layout.tsv',
-             'scripts/devbox/dev_base.py', 'toolchain/Cargo.toml', 'toolchain/Cargo.lock']
+             'scripts/devbox/dev_base.py', 'scripts/userland_programs.py',
+             'toolchain/Cargo.toml', 'toolchain/Cargo.lock']
     files += ['userland/btest/bootstrap/bcargo', 'userland/btest/bootstrap/workspace.sh']
     files += [f'toolchain/rust-host/{stage}/x86_64.json' for stage in ('k5', 'k7', 'e6')]
     packages = [*members(), ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
