@@ -1,0 +1,202 @@
+//! Process selectors from pgrep(1) and killall(1). All patterns and output
+//! stay in the byte domain, including arguments read from proc_pid_cmdline(5).
+mod killall;
+mod select;
+mod wait;
+
+use bu_opt::{
+    Arg::{Flag, Required},
+    Parsed, Spec,
+};
+use bu_proc::{Proc, Stat};
+use bu_regex::{Options, Regex};
+use bu_sys::{process::kill, signals::*};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
+    process::ExitCode,
+    time::Duration,
+};
+
+fn syntax(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn number(raw: &[u8]) -> Option<u32> {
+    std::str::from_utf8(raw).ok()?.parse().ok()
+}
+
+fn account(raw: &[u8], group: bool) -> io::Result<u32> {
+    if let Some(n) = number(raw) {
+        return Ok(n);
+    }
+    let db = fs::read(if group { "/etc/group" } else { "/etc/passwd" })?;
+    db.split(|&b| b == b'\n')
+        .find_map(|line| {
+            let mut fields = line.split(|&b| b == b':');
+            if fields.next()? != raw {
+                return None;
+            }
+            number(fields.nth(1)?)
+        })
+        .ok_or_else(|| syntax("unknown account"))
+}
+
+fn owner(proc: &Proc, pid: u32, key: &[u8], column: usize) -> Option<u32> {
+    let status = proc.status(pid).ok()?;
+    number(
+        status
+            .get(key)?
+            .split(u8::is_ascii_whitespace)
+            .filter(|s| !s.is_empty())
+            .nth(column)?,
+    )
+}
+
+fn signal(raw: &[u8]) -> Option<i32> {
+    // signal(7): signal zero probes existence, real-time signals end at 64.
+    if let Some(n) = number(raw) {
+        return (n <= 64).then_some(n as i32);
+    }
+    let upper = raw.to_ascii_uppercase();
+    let key = upper.strip_prefix(b"SIG").unwrap_or(&upper);
+    match key {
+        b"POLL" => Some(SIGIO),
+        b"CLD" => Some(SIGCHLD),
+        b"IOT" => Some(SIGABRT),
+        _ => (SIGHUP..=SIGSYS).find(|&n| signame(n).as_bytes().strip_prefix(b"SIG") == Some(key)),
+    }
+}
+
+// proc_pid_stat(5), field 22, in clock ticks since boot.
+fn start(row: &Stat) -> i128 {
+    row.field(22).unwrap_or_default()
+}
+
+// Selection, and especially an interactive prompt, can outlive a PID.
+fn still_selected(proc: &Proc, row: &Stat) -> bool {
+    proc.stat(row.pid).is_ok_and(|s| {
+        s.pid == row.pid && s.ppid == row.ppid && s.comm == row.comm && start(&s) == start(row)
+    })
+}
+
+fn wait_for(proc: &Proc, targets: Vec<(i32, i128)>, pidwait: bool) -> io::Result<()> {
+    wait::wait(
+        targets,
+        |pid| {
+            match kill(pid, 0) {
+                Err(e) if e.raw_os_error() == Some(3) => return Ok(None), // ESRCH, kill(2), libc crate
+                Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
+                _ => (),
+            }
+            match proc.stat(pid as u32) {
+                Ok(row) if pidwait && row.state == b'Z' => Ok(None),
+                Ok(row) => Ok(Some(start(&row))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        },
+        || std::thread::park_timeout(Duration::from_secs(1)),
+    ) // killall(1), --wait
+}
+
+fn regex(pattern: &[u8], icase: bool) -> io::Result<Regex> {
+    Regex::new_bytes(
+        pattern,
+        Options {
+            icase,
+            ..Options::default()
+        },
+    )
+    .map_err(|_| syntax("invalid regular expression"))
+}
+
+fn matches(re: &Regex, subject: &[u8], exact: bool) -> io::Result<bool> {
+    let span = re
+        .find_bytes(subject)
+        .map_err(|_| io::Error::other("regular expression failed"))?;
+    Ok(span.is_some_and(|range| !exact || range == (0..subject.len())))
+}
+
+const COMMON: [Spec; 2] = [
+    Spec::new("help", Some('h'), Flag),
+    Spec::new("version", Some('V'), Flag),
+];
+
+pub fn run(name: &str) -> ExitCode {
+    let all = name == "killall";
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut sig = SIGTERM;
+    if all || name == "pkill" {
+        if let Some(n) = args
+            .first()
+            .and_then(|a| a.as_bytes().strip_prefix(b"-"))
+            .and_then(signal)
+        {
+            sig = n;
+            args.remove(0);
+        }
+    }
+    let mut table = if all {
+        killall::options()
+    } else {
+        select::options()
+    };
+    table.extend(COMMON);
+    if name != "pkill" && !all {
+        table.push(Spec::short_only("inverse", 'v'));
+    }
+    let parsed = match bu_opt::getopt_native(&table, &args) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = io::stderr().write_all(&[name.as_bytes(), b": ", e.as_bytes(), b"\n"].concat());
+            return ExitCode::from(if all { 1 } else { 2 });
+        }
+    };
+    for opt in &parsed.options {
+        match opt.name {
+            "help" => {
+                if all {
+                    println!("{}", killall::HELP)
+                } else {
+                    println!("Usage: {name} [OPTIONS] [ERE]\n{}", select::HELP)
+                }
+                return ExitCode::SUCCESS;
+            }
+            "version" => {
+                println!("{name} {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
+            "signal" => {
+                let Some(n) = signal(opt.value.unwrap().as_bytes()) else {
+                    eprintln!("{name}: invalid signal");
+                    return ExitCode::from(if all { 1 } else { 2 });
+                };
+                sig = n;
+            }
+            _ => (),
+        }
+    }
+    let proc = Proc::new("/");
+    let result = if all {
+        killall::run(&proc, parsed, sig)
+    } else {
+        select::run(&proc, name, parsed, sig)
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("{name}: {e}");
+            ExitCode::from(if all {
+                1
+            } else if e.kind() == io::ErrorKind::InvalidInput {
+                2
+            } else {
+                3
+            })
+        }
+    }
+}

@@ -1,0 +1,324 @@
+use super::*;
+use std::{collections::BTreeSet, io::Read};
+
+#[test]
+fn list_full_keeps_empty_arguments_and_non_utf8() {
+    let mut output = Vec::new();
+    let argv = [b"tool".to_vec(), vec![], vec![0xff]];
+    write_args(&mut output, b"tool", &argv, false).unwrap();
+    assert_eq!(output, b" tool  \xff");
+}
+
+fn write_args(out: &mut impl Write, comm: &[u8], argv: &[Vec<u8>], quote: bool) -> io::Result<()> {
+    if argv.is_empty() {
+        out.write_all(b" [")?;
+        out.write_all(comm)?;
+        out.write_all(b"]")?;
+    }
+    for arg in argv {
+        out.write_all(b" ")?;
+        if quote {
+            out.write_all(&bu_quote::Style::Shell.quote_bytes(arg))?
+        } else {
+            out.write_all(arg)?
+        }
+    }
+    Ok(())
+}
+
+pub fn options() -> Vec<Spec> {
+    vec![
+        Spec::new("list-full", Some('a'), Flag),
+        Spec::new("ignore-ancestors", Some('A'), Flag),
+        Spec::new("count", Some('c'), Flag),
+        Spec::new("delimiter", Some('d'), Required),
+        Spec::new("echo", Some('e'), Flag),
+        Spec::new("full", Some('f'), Flag),
+        Spec::new("pidfile", Some('F'), Required),
+        Spec::new("pgroup", Some('g'), Required),
+        Spec::new("group", Some('G'), Required),
+        Spec::new("require-handler", Some('H'), Flag),
+        Spec::new("ignore-case", Some('i'), Flag),
+        Spec::new("list-name", Some('l'), Flag),
+        Spec::new("mrelease", Some('m'), Flag),
+        Spec::new("newest", Some('n'), Flag),
+        Spec::new("oldest", Some('o'), Flag),
+        Spec::new("older", Some('O'), Required),
+        Spec::new("pid", Some('p'), Required),
+        Spec::new("parent", Some('P'), Required),
+        Spec::new("shell-quote", Some('Q'), Flag),
+        Spec::new("runstates", Some('r'), Required),
+        Spec::new("session", Some('s'), Required),
+        Spec::new("terminal", Some('t'), Required),
+        Spec::new("euid", Some('u'), Required),
+        Spec::new("uid", Some('U'), Required),
+        Spec::new("inverse", None, Flag),
+        Spec::new("exact", Some('x'), Flag),
+        Spec::new("cgroup", None, Required),
+        Spec::new("nslist", None, Required),
+        Spec::new("quiet", None, Flag),
+        Spec::new("signal", None, Required),
+        Spec::new("ns", None, Required),
+    ]
+}
+
+pub const HELP: &str =
+    "Filter by process name or use -f for the command line. -x requires a whole match.
+-i folds case, -A skips ancestors, -n picks the newest and -o the oldest.
+-P parent  -p PID  -F PID file  -g group ID  -s session  -t terminal
+-u effective user  -U real user  -G real group  -r states  -O minimum age in seconds
+-H require a handler for --signal (default TERM)  -c print a count
+pgrep: -l show names, -a show arguments, -Q quote them, -d set a separator, --quiet omit output
+pkill: -SIGNAL or --signal selects the signal, -e reports deliveries
+Use --inverse for the complement (-v also works outside pkill).";
+
+#[derive(Default)]
+struct Filter<'a> {
+    parent: Vec<u32>,
+    pid: Vec<u32>,
+    group: Vec<u32>,
+    session: Vec<u32>,
+    uid: Vec<u32>,
+    euid: Vec<u32>,
+    gid: Vec<u32>,
+    states: Vec<u8>,
+    tty: Vec<&'a [u8]>,
+    handler: Option<i32>,
+    before: Option<i128>,
+}
+
+fn includes(ids: &[u32], value: Option<u32>) -> bool {
+    ids.is_empty() || value.is_some_and(|id| ids.contains(&id))
+}
+
+impl Filter<'_> {
+    fn accepts(&self, proc: &Proc, row: &Stat) -> bool {
+        // proc_pid_stat(5): pgrp, session and sigcatch. proc_pid_status(5):
+        // the first two UID columns are real and effective respectively.
+        let field = |n| row.field(n).and_then(|v| u32::try_from(v).ok());
+        includes(&self.parent, Some(row.ppid))
+            && includes(&self.pid, Some(row.pid))
+            && includes(&self.group, field(5))
+            && includes(&self.session, field(6))
+            && (self.states.is_empty() || self.states.contains(&row.state))
+            && (self.tty.is_empty() || self.tty.contains(&bu_proc::terminal(row.tty).as_bytes()))
+            && self.before.is_none_or(|limit| start(row) < limit)
+            && self.handler.is_none_or(|sig| {
+                sig > 0
+                    && row
+                        .field(34)
+                        .is_some_and(|mask| mask & (1i128 << (sig - 1)) != 0)
+            })
+            && (self.uid.is_empty() || includes(&self.uid, owner(proc, row.pid, b"Uid", 0)))
+            && (self.euid.is_empty() || includes(&self.euid, owner(proc, row.pid, b"Uid", 1)))
+            && (self.gid.is_empty() || includes(&self.gid, owner(proc, row.pid, b"Gid", 0)))
+    }
+}
+
+fn pidfile(path: &OsStr) -> io::Result<Vec<u32>> {
+    let mut data = Vec::new();
+    if path == "-" {
+        io::stdin().read_to_end(&mut data)?;
+    } else {
+        data = fs::read(path)?
+    }
+    let ids = data
+        .split(u8::is_ascii_whitespace)
+        .filter(|s| !s.is_empty())
+        .map(|s| number(s).ok_or_else(|| syntax("invalid PID file")))
+        .collect::<io::Result<Vec<_>>>()?;
+    if ids.is_empty() {
+        return Err(syntax("empty PID file"));
+    }
+    Ok(ids)
+}
+
+fn cutoff(proc: &Proc, secs: &[u8]) -> io::Result<i128> {
+    let age = number(secs).ok_or_else(|| syntax("invalid age"))?;
+    let uptime = fs::read_to_string(proc.procfs().join("uptime"))?;
+    let seconds = uptime
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<f64>().ok())
+        .ok_or_else(|| io::Error::other("invalid uptime"))?;
+    // proc_pid_stat(5) and sysconf(3), libc crate _SC_CLK_TCK.
+    let hz =
+        bu_sys::configuration::system(2)?.ok_or_else(|| io::Error::other("missing clock rate"))?;
+    Ok(((seconds - f64::from(age)) * hz as f64) as i128)
+}
+
+pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bool> {
+    let list = name == "pgrep";
+    let send = name == "pkill";
+    let has = |name: &str| args.options.iter().any(|o| o.name == name);
+    let mut filter = Filter::default();
+    let mut delim = b"\n".as_slice();
+    let me = std::process::id();
+    let mut criteria = false;
+    let mut exclude = BTreeSet::from([me]);
+    for opt in &args.options {
+        let raw = opt.value.unwrap_or_default().as_bytes();
+        let words = raw.split(|&b| b == b',');
+        match opt.name {
+            "ns" | "nslist" => return Err(syntax("namespace selection is unavailable")),
+            "cgroup" => return Err(syntax("cgroup selection is unavailable")),
+            "mrelease" => return Err(syntax("process_mrelease is unavailable")),
+            "list-name" if !list => return Err(syntax("-l is only available with pgrep")),
+            "list-full" if !list => return Err(syntax("-a is only available with pgrep")),
+            "delimiter" | "shell-quote" | "quiet" if !list => {
+                return Err(syntax("output option requires pgrep"))
+            }
+            "echo" if !send => return Err(syntax("-e requires pkill")),
+            "delimiter" => {
+                delim = raw;
+                continue;
+            }
+            "ignore-ancestors" => {
+                let mut id = me;
+                while let Ok(row) = proc.stat(id) {
+                    id = row.ppid;
+                    if id == 0 || !exclude.insert(id) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            "pidfile" => {
+                if has("pid") {
+                    return Err(syntax("cannot combine -F and -p"));
+                }
+                filter.pid.extend(pidfile(opt.value.unwrap())?)
+            }
+            "parent" | "pid" | "pgroup" | "session" => {
+                for word in words {
+                    let mut id = number(word).ok_or_else(|| syntax("invalid process ID"))?;
+                    if id == 0 && matches!(opt.name, "pgroup" | "session") {
+                        let field = if opt.name == "pgroup" { 5 } else { 6 };
+                        id = proc
+                            .stat(me)?
+                            .field(field)
+                            .ok_or_else(|| io::Error::other("missing process ID"))?
+                            as u32
+                    }
+                    match opt.name {
+                        "parent" => filter.parent.push(id),
+                        "pid" => filter.pid.push(id),
+                        "session" => filter.session.push(id),
+                        _ => filter.group.push(id),
+                    }
+                }
+            }
+            "euid" | "uid" | "group" => {
+                for word in words {
+                    let id = account(word, opt.name == "group")?;
+                    match opt.name {
+                        "uid" => filter.uid.push(id),
+                        "euid" => filter.euid.push(id),
+                        _ => filter.gid.push(id),
+                    }
+                }
+            }
+            "terminal" => filter.tty.extend(words),
+            "runstates" => {
+                for word in words {
+                    if word.len() != 1 {
+                        return Err(syntax("invalid process state"));
+                    }
+                    filter.states.push(word[0])
+                }
+            }
+            "require-handler" => filter.handler = Some(sig),
+            "older" => filter.before = Some(cutoff(proc, raw)?),
+            "oldest" | "newest" => (),
+            _ => continue,
+        }
+        criteria = true;
+    }
+    let inverse = has("inverse");
+    let newest = has("newest");
+    let oldest = has("oldest");
+    if [inverse, newest, oldest].into_iter().filter(|&b| b).count() > 1 {
+        return Err(syntax("choose only one of -n, -o and --inverse"));
+    }
+    let re = match args.operands.as_slice() {
+        [word] => Some(regex(word.as_bytes(), has("ignore-case"))?),
+        [] if criteria => None,
+        _ => return Err(syntax("provide one pattern or a selection criterion")),
+    };
+    let full = has("full");
+    let mut rows = Vec::new();
+    for row in
+        proc.select(|s| s.pid > 0 && s.pid <= i32::MAX as u32 && !exclude.contains(&s.pid))?
+    {
+        let mut selected = filter.accepts(proc, &row);
+        let argv = if (selected && full) || has("list-full") || has("shell-quote") {
+            proc.cmdline(row.pid).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        if let Some(re) = &re {
+            if selected {
+                selected = if full {
+                    matches(re, &argv.join(&b' '), has("exact"))?
+                } else {
+                    matches(re, &row.comm, has("exact"))?
+                }
+            }
+        }
+        if selected != inverse {
+            rows.push((row, argv))
+        }
+    }
+    if newest || oldest {
+        rows.sort_unstable_by_key(|(row, _)| (start(row), row.pid));
+        if newest {
+            rows.reverse()
+        }
+        rows.truncate(1)
+    }
+    let mut out = io::stdout().lock();
+    let count = has("count");
+    if count {
+        writeln!(out, "{}", rows.len())?
+    }
+    if !send && !list {
+        wait_for(
+            proc,
+            rows.iter().map(|(r, _)| (r.pid as i32, start(r))).collect(),
+            true,
+        )?;
+        return Ok(!rows.is_empty());
+    }
+    let mut success = false;
+    for (row, argv) in rows {
+        if send {
+            if !still_selected(proc, &row) {
+                continue;
+            }
+            if let Err(e) = kill(row.pid as i32, sig) {
+                eprintln!("pkill: {}: {e}", row.pid);
+                continue;
+            }
+            if has("echo") && !count {
+                out.write_all(&row.comm)?;
+                writeln!(out, " killed (pid {})", row.pid)?
+            }
+        } else if !count && !has("quiet") {
+            if success {
+                out.write_all(delim)?
+            }
+            write!(out, "{}", row.pid)?;
+            if has("list-full") || has("shell-quote") {
+                write_args(&mut out, &row.comm, &argv, has("shell-quote"))?;
+            } else if has("list-name") {
+                out.write_all(b" ")?;
+                out.write_all(&row.comm)?
+            }
+        }
+        success = true;
+    }
+    if success && list && !count && !has("quiet") {
+        writeln!(out)?
+    }
+    Ok(success)
+}
