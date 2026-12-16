@@ -36,6 +36,17 @@ class Find(unittest.TestCase):
             self.find(".", "-maxdepth", "0", "-fprint", "/dev/stdout", "-print", stdout=out)
         self.assertEqual((self.root / "out").read_bytes(), b".\n.\n")
 
+    def test_bytes(self):
+        root, leaf = b"caf\xe9", b"k\xff"
+        path = root + b"/" + leaf
+        directory = self.root / os.fsdecode(root)
+        directory.mkdir()
+        (directory / os.fsdecode(leaf)).symlink_to(os.fsdecode(b"t\xfe"))
+        self.assertEqual(self.find(root, "-name", leaf + b"*", "-printf",
+                                   r"%p\0%P\0%h\0%H\0%f\0%l"),
+                         b"\0".join([path, leaf, root, root, leaf, b"t\xfe"]))
+        self.assertIn(br"caf\351/k\377 -> t\376", self.find(path, "-ls"))
+
 
 if __name__ == "__main__":
     unittest.main()

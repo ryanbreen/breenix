@@ -11,6 +11,7 @@ use bu_walk::{Disk, Event, FileSystem, Follow, Node};
 use std::{
     cell::Cell,
     env,
+    ffi::{OsStr, OsString},
     fs::{self, Metadata},
     io::{self, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -84,10 +85,10 @@ struct Entry<'a> {
     follow: bool,
 }
 impl Entry<'_> {
-    fn name(&self) -> &std::ffi::OsStr {
+    fn name(&self) -> &OsStr {
         let bytes = self.path.as_os_str().as_bytes();
         let name = bytes.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
-        std::ffi::OsStr::from_bytes(name.unwrap_or(b"/"))
+        OsStr::from_bytes(name.unwrap_or(b"/"))
     }
     fn kind(&self, follow: bool) -> char {
         if follow == self.follow {
@@ -100,14 +101,13 @@ impl Entry<'_> {
             Err(_) => '?',
         }
     }
-    fn link(&self) -> String {
+    fn link(&self) -> OsString {
         if self.meta.is_symlink() {
             fs::read_link(self.path)
                 .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+                .into_os_string()
         } else {
-            String::new()
+            OsString::new()
         }
     }
     fn filesystem(&self) -> String {
@@ -134,6 +134,31 @@ impl Entry<'_> {
             .unwrap_or_default()
     }
 }
+fn glob(pattern: &OsStr, name: &OsStr, fold: bool) -> bool {
+    if let (Some(p), Some(n)) = (pattern.to_str(), name.to_str()) {
+        return if fold {
+            bu_walk::matches(&p.to_lowercase(), &n.to_lowercase())
+        } else {
+            bu_walk::matches(p, n)
+        };
+    }
+    // With malformed input match byte by byte. Keep high bytes distinct
+    // and outside alphabetic classes while preserving ASCII glob syntax.
+    let bytes = |s: &OsStr| -> String {
+        s.as_bytes()
+            .iter()
+            .map(|&b| {
+                if b.is_ascii() {
+                    char::from(if fold { b.to_ascii_lowercase() } else { b })
+                } else {
+                    char::from_u32(0xe000 + u32::from(b)).unwrap()
+                }
+            })
+            .collect()
+    };
+    bu_walk::matches(&bytes(pattern), &bytes(name))
+}
+
 fn kind(m: &Metadata) -> char {
     match m.mode() & 0o170000 {
         0o010000 => 'p',
@@ -191,7 +216,7 @@ enum Expr {
     Comma(Vec<Expr>),
     Not(Box<Expr>),
     Const(bool),
-    Glob(String, String, bool),
+    Glob(String, OsString, bool),
     Regex(Box<Regex>),
     Type(bool, String),
     Empty,
@@ -244,13 +269,17 @@ impl Expr {
             Self::Not(x) => !x.eval(e, s)?,
             Self::Const(b) => *b,
             Self::Glob(which, pat, fold) => {
+                let link;
                 let text = match which.as_str() {
-                    "name" => e.name().to_string_lossy().into_owned(),
+                    "name" => e.name(),
                     "lname" if !m.is_symlink() => return Ok(false),
-                    "lname" => e.link(),
-                    _ => e.path.to_string_lossy().into_owned(),
+                    "lname" => {
+                        link = e.link();
+                        &link
+                    }
+                    _ => e.path.as_os_str(),
                 };
-                bu_walk::matches(pat, &if *fold { text.to_lowercase() } else { text })
+                glob(pat, text, *fold)
             }
             Self::Regex(r) => {
                 let path = e.path.to_string_lossy();
@@ -470,7 +499,7 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return DIAG.error(e, 1);
     }
-    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     let (plan, mut expr) = match parse::parse(&args) {
         Ok(Ok(pair)) => pair,
         Ok(Err(code)) => return code,

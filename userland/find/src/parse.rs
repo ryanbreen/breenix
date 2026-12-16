@@ -10,7 +10,7 @@ fn number(s: &str) -> Result<Number> {
     Ok(Number(s.chars().next().unwrap(), i128::from(n)))
 }
 struct Parser<'a> {
-    args: &'a [String],
+    args: &'a [OsString],
     plan: Plan,
     syntax: &'a str,
     delete: bool,
@@ -21,9 +21,14 @@ struct Parser<'a> {
 }
 impl<'a> Parser<'a> {
     fn peek(&self) -> &'a str {
-        self.args.first().map_or("", String::as_str)
+        self.args.first().and_then(|a| a.to_str()).unwrap_or("")
     }
     fn take(&mut self, op: &str) -> Result<&'a str> {
+        self.operand(op)?
+            .to_str()
+            .ok_or_else(|| format!("invalid text for {op}"))
+    }
+    fn operand(&mut self, op: &str) -> Result<&'a OsStr> {
         let (word, rest) = self
             .args
             .split_first()
@@ -113,9 +118,9 @@ impl<'a> Parser<'a> {
                 if self.files || !self.plan.roots.is_empty() {
                     return Err("cannot combine -files0-from with other starting points".into());
                 }
-                let file = self.take(op)?;
+                let file = self.operand(op)?;
                 let mut data = vec![];
-                bu_io::input(OsStr::new(file))
+                bu_io::input(file)
                     .and_then(|mut f| f.read_to_end(&mut data))
                     .map_err(|e| e.to_string())?;
                 self.files = true;
@@ -180,10 +185,10 @@ impl<'a> Parser<'a> {
             "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-iwholename" | "-lname"
             | "-ilname" => {
                 let fold = op.starts_with("-i");
-                let p = self.take(op)?;
+                let p = self.operand(op)?;
                 return Ok(Glob(
                     op.trim_start_matches('-').trim_start_matches('i').into(),
-                    if fold { p.to_lowercase() } else { p.into() },
+                    p.into(),
                     fold,
                 ));
             }
@@ -325,7 +330,7 @@ impl<'a> Parser<'a> {
             | "-fls" => {
                 self.plan.implicit = false;
                 let file = if op.starts_with("-f") {
-                    Some(self.take(op)?)
+                    Some(self.operand(op)?)
                 } else {
                     None
                 };
@@ -342,9 +347,9 @@ impl<'a> Parser<'a> {
         Ok(Const(true))
     }
     fn reference(&mut self, op: &str) -> Result<Metadata> {
-        let path = self.take(op)?;
-        metadata(Path::new(path), self.plan.follow(0), true)
-            .map_err(|e| format!("‘{path}’: {}", bu_diag::file_error(&e)))
+        let path = Path::new(self.operand(op)?);
+        metadata(path, self.plan.follow(0), true)
+            .map_err(|e| format!("‘{}’: {}", path.display(), bu_diag::file_error(&e)))
     }
 }
 use std::ffi::OsStr;
@@ -387,7 +392,7 @@ fn emacs(pattern: &str) -> String {
     }
     out
 }
-pub(super) fn parse(mut args: &[String]) -> Result<std::result::Result<(Plan, Expr), ExitCode>> {
+pub(super) fn parse(mut args: &[OsString]) -> Result<std::result::Result<(Plan, Expr), ExitCode>> {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
@@ -406,7 +411,7 @@ pub(super) fn parse(mut args: &[String]) -> Result<std::result::Result<(Plan, Ex
         implicit: true,
     };
     while let Some(a) = args.first() {
-        match a.as_str() {
+        match a.to_str().unwrap_or("") {
             "-P" => plan.walk.follow = Follow::Physical,
             "-H" => plan.walk.follow = Follow::Arguments,
             "-L" => plan.walk.follow = Follow::Logical,
@@ -427,7 +432,7 @@ pub(super) fn parse(mut args: &[String]) -> Result<std::result::Result<(Plan, Ex
         args = &args[1..]
     }
     while let Some(a) = args.first() {
-        if a.starts_with('-') && a != "-" || matches!(a.as_str(), "!" | "(") {
+        if a.as_bytes().starts_with(b"-") && a != "-" || matches!(a.to_str(), Some("!" | "(")) {
             break;
         }
         plan.roots.push(a.into());
@@ -482,7 +487,7 @@ fn minute_windows() {
         ("-daystart -mmin -1", 43200, false),
         ("-daystart -mmin +1", 43200, true),
     ] {
-        let words: Vec<_> = args.split_whitespace().map(String::from).collect();
+        let words: Vec<_> = args.split_whitespace().map(OsString::from).collect();
         let (plan, expr) = parse(&words).unwrap().unwrap();
         let term = match &expr {
             And(terms) => terms.last().unwrap(),

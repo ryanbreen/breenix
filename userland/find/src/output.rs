@@ -26,7 +26,7 @@ enum Field {
     Flush,
 }
 impl Output {
-    pub fn new(op: &str, file: Option<&str>, fmt: Option<&str>) -> Result<Self> {
+    pub fn new(op: &str, file: Option<&OsStr>, fmt: Option<&str>) -> Result<Self> {
         let file = file
             .filter(|&name| name != "/dev/stdout")
             .map(|name| -> io::Result<File> {
@@ -78,17 +78,22 @@ impl Output {
                             let mut value = value(e, s.plan, *code, *time);
                             let numeric = matches!(code, 'm' | 'd');
                             if numeric {
+                                let mut digits_text = value.into_string().unwrap();
                                 if let Some(digits) = precision {
-                                    if *digits > value.len() {
-                                        value = format!("{value:0>digits$}")
+                                    if *digits > digits_text.len() {
+                                        digits_text = format!("{digits_text:0>digits$}")
                                     }
                                 }
-                                if *code == 'm' && flags.contains('#') && !value.starts_with('0') {
-                                    value.insert(0, '0')
+                                if *code == 'm'
+                                    && flags.contains('#')
+                                    && !digits_text.starts_with('0')
+                                {
+                                    digits_text.insert(0, '0')
                                 }
                                 if *code == 'd' && flags.contains('+') {
-                                    value.insert(0, '+')
+                                    digits_text.insert(0, '+')
                                 }
+                                value = digits_text.into();
                             }
                             let bytes = value.as_bytes();
                             let len = if numeric {
@@ -207,24 +212,25 @@ fn owner(m: &Metadata) -> String {
 fn group(m: &Metadata) -> String {
     bu_sys::group_name(m.gid()).unwrap_or_else(|| m.gid().to_string())
 }
-fn value(e: &Entry, p: &Plan, k: char, time: Option<char>) -> String {
-    let m = &e.meta;
+fn value(e: &Entry, p: &Plan, k: char, time: Option<char>) -> OsString {
     match k {
-        'p' => e.path.to_string_lossy().into_owned(),
-        'f' => e.name().to_string_lossy().into_owned(),
+        'p' => e.path.into(),
+        'f' => e.name().into(),
         'h' => match e.path.parent() {
-            Some(dir) if dir == Path::new("/") => String::new(),
-            Some(dir) if !dir.as_os_str().is_empty() => dir.to_string_lossy().into_owned(),
-            None if e.path.is_absolute() => String::new(),
+            Some(dir) if dir == Path::new("/") => OsString::new(),
+            Some(dir) if !dir.as_os_str().is_empty() => dir.into(),
+            None if e.path.is_absolute() => OsString::new(),
             _ => ".".into(),
         },
-        'H' => e.root.to_string_lossy().into_owned(),
-        'P' => e
-            .path
-            .strip_prefix(e.root)
-            .unwrap_or(e.path)
-            .to_string_lossy()
-            .into_owned(),
+        'H' => e.root.into(),
+        'P' => e.path.strip_prefix(e.root).unwrap_or(e.path).into(),
+        'l' => e.link(),
+        _ => attribute(e, p, k, time).into(),
+    }
+}
+fn attribute(e: &Entry, p: &Plan, k: char, time: Option<char>) -> String {
+    let m = &e.meta;
+    match k {
         'd' => e.depth.to_string(),
         's' => m.len().to_string(),
         'D' => m.dev().to_string(),
@@ -235,7 +241,6 @@ fn value(e: &Entry, p: &Plan, k: char, time: Option<char>) -> String {
         'U' => m.uid().to_string(),
         'i' => m.ino().to_string(),
         'n' => m.nlink().to_string(),
-        'l' => e.link(),
         'm' => format!("{:o}", m.mode() & 0o7777),
         'M' => bu_sys::mode_string(m.mode()),
         'y' => kind(m).to_string(),
@@ -290,7 +295,17 @@ fn list(out: &mut dyn Write, e: &Entry, p: &Plan) -> io::Result<()> {
                 .ok()
         })
         .unwrap_or_default();
-    let quote = bu_quote::Style::Escape;
+    let quote = |name: &OsStr| {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for chunk in name.as_bytes().utf8_chunks() {
+            text.push_str(&bu_quote::Style::Escape.quote(chunk.valid()));
+            for b in chunk.invalid() {
+                write!(text, "\\{b:03o}").unwrap();
+            }
+        }
+        text
+    };
     write!(
         out,
         "{:9} {:6} {} {:3} {:8} {:8} {:8} {} {}",
@@ -302,10 +317,10 @@ fn list(out: &mut dyn Write, e: &Entry, p: &Plan) -> io::Result<()> {
         group(m),
         m.len(),
         date,
-        quote.quote(&e.path.to_string_lossy())
+        quote(e.path.as_os_str())
     )?;
     if m.is_symlink() {
-        write!(out, " -> {}", quote.quote(&e.link()))?
+        write!(out, " -> {}", quote(&e.link()))?
     }
     writeln!(out)
 }
