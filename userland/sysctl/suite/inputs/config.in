@@ -1,0 +1,3 @@
+# reset in the same file
+kernel.domainname = trial
+kernel.domainname = (none)

@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "program": "sysctl",
+  "binary": "sysctl",
+  "cases": [
+    {"id":"unknown","argv":["kernel.breenix_unknown"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"unknown-write","argv":["-w","kernel.breenix_unknown=42"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"ignore","argv":["-eN","bad.key","kernel/ostype"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"names","argv":["-aN","-r","^kernel\\.(ostype|random\\.boot_id)$"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"compat","argv":["-AoxN","-r","^kernel\\.ostype$"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"alias","argv":["-XN","-r","^kernel\\.random\\.uuid$"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bare-write","argv":["-w","kernel.ostype"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"bytes","argv":[{"hex":"6b65726e656c2eff"}],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"values","argv":["-n","vm.dirty_ratio"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"binary","argv":["-b","vm/dirty_ratio"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"load","argv":["-p","-"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"file","argv":["-f","missing.conf"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"system","argv":["--system","-q","-r","^breenix_unknown$"],"source":"gnu","env":{"BTEST_ROOT":"1"}},
+    {"id":"roundtrip","argv":["kernel.domainname=trial","kernel.domainname","kernel.domainname=(none)","kernel.domainname"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"quiet","argv":["-qw","kernel.domainname=(none)"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"config","argv":["-p","-"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"help","argv":["-d"],"source":"manual","env":{"BTEST_ROOT":"1"}}
+  ]
+}

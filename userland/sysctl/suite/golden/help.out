@@ -1,0 +1,15 @@
+Usage: sysctl [OPTIONS] KEY[=VALUE] ...
+       sysctl -p [FILE ...] | --system
+  -a, -A, -X, --all    walk the kernel parameter tree
+  -r, --pattern ERE    select names with an extended regular expression
+  -n, --values         show just the data
+  -N, --names          list keys only
+  -b, --binary         emit data without its final newline
+  -w, --write          require assignments
+  -q, --quiet          silence successful writes
+  -e, --ignore         skip unknown keys
+  -p, -f, --load       apply files in order (use - for standard input)
+      --system         apply sysctl.d files and then /etc/sysctl.conf
+  -o, -x               accepted for compatibility
+  -d, -h, --help       show this guide
+  -V, --version        show the version
