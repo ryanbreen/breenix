@@ -218,6 +218,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-pager"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-locale",
+ "bu-regex",
+ "bu-screen",
+ "bu-sys",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-pcre"
 version = "0.1.0"
 dependencies = [
@@ -878,6 +890,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "less"
+version = "0.1.0"
+dependencies = [
+ "bu-pager",
+]
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -1017,6 +1036,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "more"
+version = "0.1.0"
+dependencies = [
+ "bu-pager",
 ]
 
 [[package]]

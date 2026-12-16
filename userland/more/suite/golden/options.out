@@ -1,0 +1,12 @@
+before 6x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 6x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 6x80 cursor 4 53 visible true
+1|alpha
+2|red
+3|THREE
+4|--More--(11%)[Press space to continue, 'q' to quit.]
+after 6x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 6x80 cursor 4 1 visible true
+1|alpha
+2|red
+3|THREE

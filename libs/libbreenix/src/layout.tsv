@@ -129,6 +129,8 @@ bin tty bin 0755 0
 bin stty bin 0755 0
 bin ed bin 0755 0
 bin ex usr/bin 0755 0
+bin less usr/bin 0755 0
+bin more bin 0755 0
 bin uname bin 0755 0
 bin unlink bin 0755 0
 bin whoami bin 0755 0

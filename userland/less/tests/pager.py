@@ -1,0 +1,122 @@
+"""Run on a procfs host with the path to the built less binary.
+
+The btest file size limit is smaller than the sparse fixture. Exercise the
+actual key loop, including a live producer and a controlling terminal.
+"""
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+
+BINARY = Path(sys.argv.pop(1)).resolve()
+
+
+class Pager(unittest.TestCase):
+    def launch(self, *args, pipe=False):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        termios.tcsetwinsize(slave, (6, 80))
+        self.saved = termios.tcgetattr(slave)
+        self.master = master
+
+        def session():
+            os.setsid()
+            fcntl.ioctl(1, termios.TIOCSCTTY, 0)
+
+        self.child = subprocess.Popen(
+            [BINARY, *args], stdout=slave, stderr=slave, preexec_fn=session,
+            stdin=subprocess.PIPE if pipe else slave, env={"TERM": "xterm"})
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        if self.child.poll() is None:
+            self.child.kill()
+            self.child.wait()
+        if self.child.stdin:
+            self.child.stdin.close()
+
+    def until(self, marker):
+        end = time.monotonic() + 5  # Same deadline as a btest case.
+        buf = bytearray()
+        while marker not in buf:
+            ready, _, _ = select.select([self.master], [], [], max(0, end - time.monotonic()))
+            self.assertTrue(ready, (marker, buf[-300:]))
+            buf.extend(os.read(self.master, 4096))
+        return buf
+
+    def test_sparse_end_and_hangup(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "sparse"
+            tail = b"\nlast page\nend marker\n"
+            with path.open("wb") as f:
+                f.write(b"start\n" * 6)
+                f.seek((1 << 30) - len(tail))
+                f.write(tail)
+            self.launch(path)
+            self.until(b"start")
+            os.write(self.master, b"G")
+            self.until(b"end marker")
+            # proc_pid_io(5): rchar includes cached reads and holes.
+            stats = Path(f"/proc/{self.child.pid}/io").read_text()
+            count = int(dict(line.split(": ") for line in stats.splitlines())["rchar"])
+            print("sparse rchar", count)
+            self.assertGreaterEqual(count, len(tail))
+            self.assertLess(count, 1 << 20)  # head + tail, including runtime I/O
+            self.assertNotEqual(termios.tcgetattr(self.master), self.saved)
+            self.child.send_signal(signal.SIGHUP)
+            self.assertEqual(self.child.wait(timeout=5), -signal.SIGHUP)
+            self.assertEqual(termios.tcgetattr(self.master), self.saved)
+
+    def test_numbered_tail(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            with path.open("wb") as f:
+                f.seek(8 << 20)
+                f.write(b"\nfirst\nsecond\nthird\nfourth\nlast\n")
+            self.launch("-NS", "+G", path)
+            self.until(b"last")
+            stats = Path(f"/proc/{self.child.pid}/io").read_text()
+            count = int(dict(line.split(": ") for line in stats.splitlines())["rchar"])
+            self.assertLess(count, 1 << 20)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_empty_follow(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            path.touch()
+            self.launch("+F", path)
+            self.until(b"Waiting")
+            path.write_bytes(b"appended\n")
+            self.until(b"appended")
+            os.write(self.master, b"\x18q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_open_pipe(self):
+        self.launch(pipe=True)
+        write = self.child.stdin.write
+        write(b"one\n\xfftwo\nthree\nfour\nfive\nsix\n")
+        self.child.stdin.flush()
+        self.until(b"\xfftwo")
+        write(b"seven\neight\nnine\nten\neleven\n")
+        self.child.stdin.flush()
+        os.write(self.master, b" ")
+        self.until(b"ten")
+        os.write(self.master, b"g")
+        self.until(b"\xfftwo")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
