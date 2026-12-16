@@ -103,10 +103,11 @@ impl Terminal {
                     } else {
                         Some(self.native.as_ref().unwrap().init)
                     };
-                    if let Err((status, message)) = reset::initialize(reset, bytes) {
+                    if let Err((status, message)) = reset::initialize(reset) {
                         eprintln!("tput: {message}");
                         return Ok(status);
                     }
+                    out.write_all(bytes.unwrap_or(reset::RIS))?;
                 }
                 "am" => {
                     if self.dumb {

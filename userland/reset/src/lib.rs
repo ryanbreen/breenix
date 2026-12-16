@@ -4,7 +4,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 
-const RIS: &[u8] = b"\x1bc";
+pub const RIS: &[u8] = b"\x1bc";
 
 fn sane_termios(mut attrs: Termios) -> Termios {
     // Restore the Breenix line discipline defaults, preserving serial settings.
@@ -31,21 +31,20 @@ fn controlling_terminal() -> std::io::Result<std::fs::File> {
     OpenOptions::new().read(true).write(true).open("/dev/tty")
 }
 
-fn apply(mut tty: std::fs::File, reset: bool, sequence: &[u8]) -> Result<(), String> {
-    let fd = Fd::from_raw(tty.as_raw_fd() as u64);
+fn apply(fd: Fd, reset: bool) -> Result<(), String> {
     let mut attrs = Termios::default();
     tcgetattr(fd, &mut attrs).map_err(|error| format!("tcgetattr: {error}"))?;
     if reset {
         tcsetattr(fd, TCSANOW, &sane_termios(attrs))
             .map_err(|error| format!("tcsetattr: {error}"))?;
     }
-    tty.write_all(sequence)
-        .map_err(|error| format!("write: {error}"))
+    Ok(())
 }
 
 pub fn restore() -> Result<(), String> {
-    let tty = controlling_terminal().map_err(|error| format!("/dev/tty: {error}"))?;
-    apply(tty, true, RIS)
+    let mut tty = controlling_terminal().map_err(|error| format!("/dev/tty: {error}"))?;
+    apply(Fd::from_raw(tty.as_raw_fd() as u64), true)?;
+    tty.write_all(RIS).map_err(|error| format!("write: {error}"))
 }
 
 fn terminal_error(e: std::io::Error) -> (u8, String) {
@@ -58,9 +57,15 @@ fn terminal_error(e: std::io::Error) -> (u8, String) {
     }
 }
 
-pub fn initialize(reset: bool, sequence: Option<&[u8]>) -> Result<(), (u8, String)> {
+pub fn initialize(reset: bool) -> Result<(), (u8, String)> {
+    // tput(1) probes stderr, stdout, stdin, then the controlling terminal.
+    for fd in [2, 1, 0].map(Fd::from_raw) {
+        if libbreenix::termios::isatty(fd) {
+            return apply(fd, reset).map_err(|e| (1, e));
+        }
+    }
     let tty = controlling_terminal().map_err(terminal_error)?;
-    apply(tty, reset, sequence.unwrap_or(RIS)).map_err(|e| (1, e))
+    apply(Fd::from_raw(tty.as_raw_fd() as u64), reset).map_err(|e| (1, e))
 }
 
 mod setup;

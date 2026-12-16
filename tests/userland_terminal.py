@@ -33,5 +33,15 @@ def settings():
     os.close(master)
 
 
+def streams():
+    master, slave = pty.openpty()
+    for command, expected in [("init", b"\x1b(B\x1b[m\x1b[?25h"), ("reset", b"\x1bc")]:
+        result = subprocess.run([BIN / "tput", "-T", "breenix", command],
+                                stdin=slave, capture_output=True, start_new_session=True)
+        assert (result.returncode, result.stdout) == (0, expected), result
+    os.close(slave)
+    os.close(master)
+
+
 if __name__ == "__main__":
     globals()[sys.argv[1]]()
