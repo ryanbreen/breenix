@@ -105,6 +105,7 @@ pub(super) fn observe_key(device: Device, code: u16, value: i32) {
 }
 
 pub(super) fn reset_keyboard(device: Device) {
+    crate::console::keys::detach(device.index());
     HELD[device.index()].store(0, Ordering::Relaxed);
     RESERVED[device.index()].store(0, Ordering::Relaxed);
 }

@@ -17,16 +17,23 @@ use crossbeam_queue::ArrayQueue;
 const COM1_PORT: u16 = 0x3F8;
 const COM2_PORT: u16 = 0x2F8;
 
+// Contract 1.2. A separate FIFO keeps routed serial copies moving past
+// stopped tty1 bytes. Only the main queue owns hardware FIFO credit.
+const ROUTED_BYTES: usize = 4096;
+type Routed = super::serial_tx_queue::TxQueue<ROUTED_BYTES>;
+
 /// COM1 (0x3F8): the console. Its lock covers the port and the output queued
 /// for it (`TxQueue`).
 pub static SERIAL1: Mutex<Com1> = Mutex::new(Com1 {
     port: unsafe { SerialPort::new(COM1_PORT) },
     queue: TxQueue::new(),
+    routed: Routed::new(),
 });
 
 pub struct Com1 {
     port: SerialPort,
     queue: TxQueue,
+    routed: Routed,
 }
 
 /// COM2 (0x2F8): the kernel log's UART under QEMU, where the gates read the
@@ -157,6 +164,24 @@ fn send_byte(queue: &mut TxQueue) -> Sent {
     Sent::Byte
 }
 
+/// The transmitter drains routed units even while tty1 is stopped.
+fn transmit_byte(serial: &mut Com1) -> Sent {
+    if serial.routed.len == 0 {
+        return send_byte(&mut serial.queue);
+    }
+    if crate::panic_serial::closed() && !crate::panic_serial::owns() {
+        return Sent::Empty;
+    }
+    if !refill_room(&mut serial.queue) {
+        return Sent::Full;
+    }
+    let mut byte = [0];
+    serial.routed.pop(&mut byte);
+    write_com1_data(&byte);
+    serial.queue.room -= 1;
+    Sent::Byte
+}
+
 /// Write `queue` out, waiting on the UART between bursts. Called with SERIAL1
 /// held and interrupts masked.
 fn drain_com1(queue: &mut TxQueue) {
@@ -165,12 +190,18 @@ fn drain_com1(queue: &mut TxQueue) {
     }
 }
 
+fn wire_bytes(byte: &u8) -> &[u8] {
+    match *byte {
+        0x08 | 0x7f => &[0x08, b' ', 0x08],
+        _ => core::slice::from_ref(byte),
+    }
+}
+
 /// Queue one byte for COM1, translating backspace and DEL to BS SPACE BS as
 /// `uart_16550::SerialPort::send` does. A full queue is written out to make
 /// room, waiting on the UART. Called with SERIAL1 held and interrupts masked.
 fn queue_byte(queue: &mut TxQueue, byte: u8, writer: Writer) {
-    let wire: &[u8] = if byte == 0x08 || byte == 0x7f { &[0x08, b' ', 0x08] } else { core::slice::from_ref(&byte) };
-    for &transmitted in wire {
+    for &transmitted in wire_bytes(&byte) {
         while !queue.push(transmitted, writer == Writer::Kernel) {
             write_com1_burst(queue);
         }
@@ -242,7 +273,7 @@ fn com1_transmitter() {
         while sending {
             sending = crate::arch_without_interrupts(|| {
                 let mut serial = SERIAL1.lock();
-                match send_byte(&mut serial.queue) {
+                match transmit_byte(&mut serial) {
                     Sent::Byte => true,
                     Sent::Empty => {
                         TX_STATE.store(TX_IDLE, Ordering::Release);
@@ -286,9 +317,9 @@ pub fn drain_output() {
     while !done {
         done = crate::arch_without_interrupts(|| {
             let mut serial = SERIAL1.lock();
-            match send_byte(&mut serial.queue) {
+            match transmit_byte(&mut serial) {
                 Sent::Byte | Sent::Full => false,
-                Sent::Empty => serial.queue.len == 0,
+                Sent::Empty => serial.queue.len == 0 && serial.routed.len == 0,
             }
         });
         if !done {
@@ -820,25 +851,42 @@ pub fn write_byte(writer: Writer, byte: u8) {
 /// tty1 flow control. Preserve the stopped queue and use the same port
 /// exclusion and FIFO accounting as the transmitter.
 pub(crate) fn write_redirected(bytes: &[u8]) {
-    if !TX_STOPPED.load(core::sync::atomic::Ordering::Acquire) {
-        return write_bytes_atomic(Writer::Tty, bytes);
-    }
-    crate::arch_without_interrupts(|| {
-        let mut serial = SERIAL1.lock();
-        let queue = &mut serial.queue;
-        let lead = crate::serial_writer::lead(Writer::Tty, bytes);
-        for mut part in [lead, bytes] {
-            while !part.is_empty() {
-                while !refill_room(queue) { core::hint::spin_loop(); }
-                let n = part.len().min(queue.room);
-                write_com1_data(&part[..n]);
-                queue.room -= n;
-                part = &part[n..];
-            }
+    use core::sync::atomic::Ordering;
+    // Process context, after start_transmitter. Reserve a whole serial_units
+    // fragment (at most 128 input bytes plus the line prefix) under SERIAL1.
+    // On a full software FIFO use the syscall sleep path outside SERIAL1.
+    fn enqueue<const N: usize>(
+        queue: &mut crate::serial_tx_queue::TxQueue<N>, lead: &[u8], bytes: &[u8],
+    ) -> bool {
+        let needed = lead.len() + bytes.iter().map(|b| wire_bytes(b).len()).sum::<usize>();
+        if N - queue.len < needed { return false; }
+        for &byte in lead.iter().chain(bytes).flat_map(wire_bytes) {
+            let pushed = queue.push(byte, false);
+            debug_assert!(pushed);
         }
-        crate::log_buffer::capture_serial_output(Writer::Tty, lead.iter().chain(bytes));
-        if let Some(&last) = bytes.last() { crate::serial_writer::wrote(Writer::Tty, last); }
-    });
+        true
+    }
+    loop {
+        let accepted = crate::arch_without_interrupts(|| {
+            let mut serial = SERIAL1.lock();
+            let lead = crate::serial_writer::lead(Writer::Tty, bytes);
+            let accepted = if TX_STOPPED.load(Ordering::Acquire) || serial.routed.len != 0 {
+                enqueue(&mut serial.routed, lead, bytes)
+            } else {
+                enqueue(&mut serial.queue, lead, bytes)
+            };
+            if !accepted { return false; }
+            crate::log_buffer::capture_serial_output(Writer::Tty, lead.iter().chain(bytes));
+            if let Some(&last) = bytes.last() { crate::serial_writer::wrote(Writer::Tty, last); }
+            if TX_STATE.load(Ordering::Acquire) == TX_IDLE {
+                TX_STATE.store(TX_ARMED, Ordering::Release);
+                write_com1_ier(true);
+            }
+            true
+        });
+        if accepted { return; }
+        wait_for_console_room();
+    }
 }
 
 /// Queue one caller-defined output unit from `writer` for COM1 while holding

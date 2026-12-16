@@ -34,7 +34,7 @@ pub struct Bytes {
 }
 
 impl Bytes {
-    fn of(bytes: &[u8]) -> Self {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut data = [0; 12];
         data[..bytes.len()].copy_from_slice(bytes);
         Self { len: bytes.len() as u8, data }
@@ -137,12 +137,6 @@ pub struct State {
     pub num: bool,
 }
 
-/// A press disposition retained by the consumer until this device releases the key.
-pub fn consumes(code: u16, modifiers: Modifiers, reserved: bool, text: bool) -> bool {
-    binding(code, modifiers, reserved, text).is_some()
-        || matches!(code, KEY_CAPSLOCK | KEY_NUMLOCK | KEY_SCROLLLOCK)
-}
-
 /// The action of key `code` with `value` under `modifiers`. `reserved` is the
 /// input core's verdict that the event belongs to a Ctrl+Alt+F1..F12 chord.
 pub fn action(code: u16, value: i32, modifiers: Modifiers, reserved: bool, state: State) -> Action {
@@ -223,7 +217,7 @@ fn punctuation(code: u16) -> Option<(u8, u8)> {
 }
 
 /// The sequences of section 5.5 for keys without a character.
-fn sequence(code: u16) -> Option<&'static [u8]> {
+pub(crate) fn sequence(code: u16) -> Option<&'static [u8]> {
     Some(match code {
         KEY_UP => b"\x1b[A",
         KEY_DOWN => b"\x1b[B",

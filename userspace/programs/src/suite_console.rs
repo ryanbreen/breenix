@@ -68,6 +68,10 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("switch-sends-no-signal", "A switch sends no signal and leaves each foreground process group unchanged", vt_devices_switch_sends_no_signal),
     ]),
     category("text", "Text terminal I/O", &[
+        case("loaded-key", "A loaded key reaches the foreground text terminal", loaded_key),
+        case("keyboard-mode", "Medium raw mode reports both make and break", keyboard_mode),
+        case("function-string", "F1 sends the loaded function string", function_string),
+        case("dead-accent", "A dead key composes a Unicode character", dead_accent),
         case("raw-min", "A text terminal waits for MIN bytes without a newline", text_raw),
         case("vtime", "tty1 times out with and without an initial byte", text_vtime),
         case("paste", "A pasted canonical line stays separate from the next one", text_paste),
@@ -1368,7 +1372,7 @@ fn prepare() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
     if selected.is_none_or(|case| {
-        case == "getty" || case == "text-acceptance" || case == "text-recovery" || case.starts_with("getty/")
+        case == "getty" || case == "text-acceptance" || case == "text-recovery" || case == "keyboard-acceptance" || case.starts_with("getty/")
     }) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }

@@ -64,6 +64,7 @@ pub use records::{panic_began, write_tty};
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 pub(crate) use records::console_audit;
 pub mod keymap;
+pub(crate) mod kbd;
 pub mod keys;
 pub mod raster;
 mod ribbon;
