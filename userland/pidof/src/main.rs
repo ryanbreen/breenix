@@ -98,14 +98,13 @@ fn run() -> io::Result<bool> {
             continue;
         }
         let argv = proc.cmdline(stat.pid).unwrap_or_default();
-        let Some(program) = argv
-            .first()
-            .filter(|s| !s.is_empty())
-            .map(Vec::as_slice)
-            .or_else(|| hidden.then_some(stat.comm.as_slice()))
-        else {
+        // An empty argv[0] still belongs to a userspace process. Only
+        // a missing command line needs -w.
+        if argv.is_empty() && !hidden {
             continue;
-        };
+        }
+        let program = argv.first().map(Vec::as_slice).unwrap_or_default();
+        let use_comm = program.is_empty() || program.contains(&b' ');
         let exe = fs::read_link(proc.process(stat.pid).join("exe")).ok();
         let script_name = if scripts {
             script(&argv, &stat.comm)
@@ -113,7 +112,8 @@ fn run() -> io::Result<bool> {
             None
         };
         if let Some(i) = names.iter().position(|name| {
-            matches_name(name, program)
+            (!program.is_empty() && matches_name(name, program))
+                || (use_comm && *name == stat.comm.as_slice())
                 || exe
                     .as_ref()
                     .is_some_and(|p| matches_name(name, p.as_os_str().as_encoded_bytes()))
