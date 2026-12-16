@@ -1,6 +1,8 @@
 //! Host exercises of the same writers and accounting used by procfs and wait4.
 #[path = "../kernel/src/task/accounting.rs"]
 mod accounting;
+#[path = "../kernel/src/task/cpu_time.rs"]
+mod cpu_time;
 #[path = "../kernel/src/fs/procfs/pid_path.rs"]
 mod pid_path;
 use accounting::*;
@@ -80,4 +82,41 @@ fn rss_and_reaped_usage() {
         u.abi((1_234_567_890, 5000)),
         [1, 234567, 0, 5, 8, 0, 0, 0, 11, 2, 0, 1, 3, 0, 0, 0, 3, 5]
     );
+}
+
+#[test]
+fn switches_and_short_idle_conserve_cpu_time() {
+    // Milliseconds from dispatch. Repeated switches take 2 ms in system
+    // mode, then idle runs from 6 to 9 ms between the 5 ms x86 samples.
+    use cpu_time::{Clock, Mode::*};
+    let cpu = Clock::new();
+    let enter = |mode, ms: u64| cpu.enter(mode, || ms * 1_000_000);
+    for start in (0..1000).step_by(10) {
+        enter(User, start);
+        enter(System, start + 4);
+        enter(Idle, start + 6);
+        enter(Nice, start + 9);
+    }
+    let mut out = String::new();
+    let [user, nice, system, idle] = cpu.sample(|| 1_000_000_000);
+    let (ns, idle_ms) = ([user, nice, system], idle / 1_000_000);
+    cpu_line(&mut out, "cpu", ns, idle_ms).unwrap();
+    let columns: Vec<u64> = out.split_whitespace().skip(1).map(|s| s.parse().unwrap()).collect();
+    assert_eq!(columns.iter().sum::<u64>(), 100, "{out}");
+    assert_eq!(columns, [40, 10, 20, 30, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn live_interval_and_switch_agree_across_tick_boundaries() {
+    use cpu_time::{Clock, Mode::*};
+    let cpu = Clock::new();
+    let mut last = [0; 4];
+    for (i, now) in (1..500).map(|n| n * 7_153_247).enumerate() {
+        let sample = cpu.sample(|| now);
+        assert_eq!(sample.iter().sum::<u64>(), now / 10_000_000 * 10_000_000);
+        assert!(sample.iter().zip(last).all(|(new, old)| *new >= old));
+        cpu.enter([Idle, User, Nice, System][i % 4], || now);
+        assert_eq!(cpu.sample(|| now), sample);
+        last = sample;
+    }
 }

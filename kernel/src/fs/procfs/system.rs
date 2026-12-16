@@ -1,13 +1,9 @@
 //! System-wide proc(5) reports.
 use super::{oom, procfs_online_cpus, Text};
 use crate::task::{accounting, scheduler, usage};
-use crate::tracing::providers::counters::{CTX_SWITCH_TOTAL, IDLE_TICK_TOTAL, IRQ_TOTAL};
+use crate::tracing::providers::counters::{CTX_SWITCH_TOTAL, IRQ_TOTAL};
 use alloc::string::String;
 use core::{fmt::Write, sync::atomic::Ordering::Relaxed};
-
-fn idle_ms(ticks: u64) -> u64 {
-    ticks.saturating_mul(crate::time::timer::MS_PER_TICK as u64)
-}
 
 pub(super) fn uptime() -> Result<String, i32> {
     let mut out = Text::default();
@@ -16,7 +12,7 @@ pub(super) fn uptime() -> Result<String, i32> {
         &mut out,
         seconds,
         nanos,
-        idle_ms(IDLE_TICK_TOTAL.aggregate()),
+        (0..procfs_online_cpus()).map(|cpu| usage::cpu_sample(cpu)[3] / 1_000_000).sum(),
     )
     .map_err(oom)?;
     Ok(out.finish())
@@ -35,7 +31,7 @@ pub(super) fn loadavg() -> Result<String, i32> {
     Ok(out.finish())
 }
 
-/// proc_stat(5). Take each CPU's sample once, round only at the output boundary.
+/// proc_stat(5). Sum exactly the same whole ticks shown in the cpuN rows.
 pub(super) fn stat() -> Result<String, i32> {
     let mut rows = Text::default();
     let mut out = Text::default();
@@ -43,12 +39,9 @@ pub(super) fn stat() -> Result<String, i32> {
     let mut idle = 0;
     let n = procfs_online_cpus();
     for i in 0..n {
-        let ns = [
-            usage::USER.get_cpu(i),
-            usage::NICE.get_cpu(i),
-            usage::SYSTEM.get_cpu(i),
-        ];
-        let ms = idle_ms(IDLE_TICK_TOTAL.get_cpu(i));
+        let [user, nice, system, idle_ns] = usage::cpu_sample(i);
+        let ns = [user, nice, system];
+        let ms = idle_ns / 1_000_000;
         accounting::cpu_line(&mut rows, format_args!("cpu{i}"), ns, ms).map_err(oom)?;
         for (total, value) in sum.iter_mut().zip(ns) {
             *total += value;

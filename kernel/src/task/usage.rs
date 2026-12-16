@@ -1,17 +1,34 @@
 //! Accounting shared by procfs, sysinfo(2), getrusage(2) and wait4(2).
 use super::accounting::{decay, Usage};
+use super::cpu_time::{Clock, Mode};
 use crate::tracing::counter::TraceCounter;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub static CREATED: TraceCounter = TraceCounter::new("tasks", "admitted tasks");
 pub static LAST: AtomicU64 = AtomicU64::new(0);
-pub static USER: TraceCounter = TraceCounter::new("user", "user ns");
-pub static NICE: TraceCounter = TraceCounter::new("nice", "niced user ns");
-pub static SYSTEM: TraceCounter = TraceCounter::new("system", "system ns");
 pub static MINOR: TraceCounter = TraceCounter::new("minor", "minor faults");
 pub static MAJOR: TraceCounter = TraceCounter::new("major", "major faults");
 pub static INPUT: TraceCounter = TraceCounter::new("input", "block read bytes");
 pub static OUTPUT: TraceCounter = TraceCounter::new("output", "block write bytes");
+
+static CPU: [Clock; super::scheduler::MAX_CPUS] = [const { Clock::new() }; super::scheduler::MAX_CPUS];
+
+#[inline]
+fn now_ns() -> u64 {
+    // The same calibrated TSC or CNTVCT epoch as CLOCK_MONOTONIC.
+    crate::time::tsc::nanoseconds_since_base().unwrap_or(0)
+}
+
+/// Dispatch and privilege transitions update the local CPU. Remote
+/// reads of a thread's CPU clock leave its processor's mode unchanged.
+#[inline]
+pub fn enter(mode: Mode) {
+    crate::arch_without_interrupts(|| CPU[super::scheduler::current_cpu()].enter(mode, now_ns));
+}
+
+pub fn cpu_sample(cpu: usize) -> [u64; 4] {
+    CPU[cpu].sample(now_ns)
+}
 
 /// Only used at exit/reap and by readers. Live threads update their own
 /// cache-line-aligned row in ThreadSignals.

@@ -1180,20 +1180,6 @@ impl Thread {
         let Some((user, system)) = crate::arch_without_interrupts(|| self.signals.charge_run(stop)) else {
             return;
         };
-        let cpu = self.signals.usage.processor.load(Ordering::Relaxed) as usize;
-        if !self.signals.usage.idle.load(Ordering::Relaxed) {
-            if self.cpu_account.is_some() {
-                let counter = if self.signals.usage.niced.load(Ordering::Relaxed) {
-                    &super::usage::NICE
-                } else {
-                    &super::usage::USER
-                };
-                counter.add_cpu(cpu, user);
-                super::usage::SYSTEM.add_cpu(cpu, system);
-            } else {
-                super::usage::SYSTEM.add_cpu(cpu, user + system);
-            }
-        }
         self.signals.user_ns.fetch_add(user, Ordering::Relaxed);
         self.signals.system_ns.fetch_add(system, Ordering::Relaxed);
         if let Some(account) = &self.cpu_account {
@@ -1218,9 +1204,8 @@ impl Thread {
         self.stop_timer_cpu();
     }
 
-    /// The running thread's own transition between user and system mode: a
-    /// counter read and plain stores to this thread's words, no read-modify-
-    /// write and no shared counter (gap plan M3).
+    /// Update this CPU's clock and the thread's own words on a mode
+    /// transition. Both paths use local stores, without shared RMWs.
     fn switch_timer_mode(&self, user: bool) {
         if self.signals.cpu_clock.load(Ordering::Relaxed) == 0 {
             self.start_undispatched_clock();
@@ -1231,6 +1216,21 @@ impl Thread {
             self.signals.enter_kernel_mode();
         }
         self.signals.in_user.store(user, Ordering::Relaxed);
+        self.account_mode(user);
+    }
+
+    #[inline]
+    fn account_mode(&self, user: bool) {
+        use super::cpu_time::Mode;
+        super::usage::enter(if self.signals.usage.idle.load(Ordering::Relaxed) {
+            Mode::Idle
+        } else if !user || self.cpu_account.is_none() {
+            Mode::System
+        } else if self.signals.usage.niced.load(Ordering::Relaxed) {
+            Mode::Nice
+        } else {
+            Mode::User
+        });
     }
 
     /// Claim this thread for an immediate kill. Refused while the thread is
@@ -2197,6 +2197,9 @@ impl Thread {
         // comes from the kernel-mode ticks counted from here on
         // (`ThreadSignals::start_run`).
         crate::arch_without_interrupts(|| self.signals.start_run(false));
+        // A fresh userspace thread may already have in_user set, in
+        // which case resume_user_time has no transition to perform.
+        self.account_mode(self.signals.in_user.load(Ordering::Relaxed));
     }
 
     /// Mark thread as ready

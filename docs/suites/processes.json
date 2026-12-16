@@ -597,6 +597,10 @@
           "title": "I/O priorities follow fork and respect ownership and real-time privilege"
         },
         {
+          "id": "proc-window",
+          "title": "Check mapped path bytes, I/O priority and CPU time conservation"
+        },
+        {
           "id": "proc-maps",
           "title": "Check program, heap, stack and mmap rows in maps and smaps"
         },

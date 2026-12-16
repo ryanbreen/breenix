@@ -151,6 +151,7 @@ pub(crate) struct SpawnInherit {
     pgid: ProcessId,
     cwd: crate::fs::namei::SharedWorkingDir,
     nice: i8,
+    ioprio: u16,
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
 
@@ -1345,6 +1346,7 @@ impl ProcessManager {
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
+                process.ioprio = inherit.ioprio;
                 process
                     .signals
                     .thread
@@ -1402,6 +1404,7 @@ impl ProcessManager {
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
+                ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
             (inherit, parent.cred.clone())
@@ -1961,6 +1964,7 @@ impl ProcessManager {
                 pgid: parent.pgid,
                 cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
                 nice: parent.nice,
+                ioprio: parent.ioprio,
                 limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
             };
             (inherit, parent.cred.clone())

@@ -155,7 +155,26 @@ pub fn ioprio() -> CaseResult {
     let set = |which, who, value| sc(nr::IOPRIO_SET, &[which, who, value]);
     let parent = super::pid() as u64;
     want_err("unknown selector", get(0, 0), EINVAL)?;
-    want_err("invalid level", set(PROCESS, 0, BE + 8), EINVAL)?;
+    // tools/bcapture/ioprio.txt: class data above the scheduling level.
+    let tid = libbreenix::process::gettid()?.raw();
+    for raw in [BE + 8, BE + 16] {
+        want_eq("set by TID", set(PROCESS, tid, raw), 0)?;
+        want_eq("raw readback", get(PROCESS, 0), raw as i64)?;
+    }
+    let args = super::cargs(&super::strings(&["processes-exec", "ioprio"]));
+    let path = super::cpath(super::HELPER);
+    let spawned = libbreenix::process::spawnv(path.as_bytes_with_nul(), args.ptrs.as_ptr())?;
+    let mut child = super::Child {
+        pid: spawned.raw() as i32,
+        live: true,
+    };
+    super::waitid_within(child.pid, super::WNOWAIT)?;
+    let zombie = child.pid as u64;
+    want_eq("zombie get", get(PROCESS, zombie), 0)?;
+    want_eq("zombie set", set(PROCESS, zombie, BE + 6), 0)?;
+    want_eq("zombie readback", get(PROCESS, zombie), 0)?;
+    child.expect_exit(0, "spawn inherited raw priority")?;
+    want_err("unknown class", set(PROCESS, 0, 4 << SHIFT), EINVAL)?;
     want_err("missing task", get(PROCESS, i32::MAX as u64), super::ESRCH)?;
     want_eq("root real-time", set(PROCESS, 0, RT + 2), 0)?;
     want_eq("read by PID", get(PROCESS, parent), (RT + 2) as i64)?;
@@ -165,6 +184,7 @@ pub fn ioprio() -> CaseResult {
         }
         become_user(4812, 4812)?;
         if set(PROCESS, 0, RT) != -EPERM
+            || set(PROCESS, i32::MAX as u64, RT) != -EPERM
             || set(PROCESS, parent, IDLE) != -EPERM
             || set(GROUP, 0, IDLE) != -EPERM
         {
