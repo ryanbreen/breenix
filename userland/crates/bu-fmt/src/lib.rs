@@ -1,6 +1,7 @@
 //! Coreutils block counts, human sizes and individual numeric printf fields.
 //! The fixed locale has no grouping separator.
 pub mod escape;
+pub mod tabs;
 
 /// Parse the hexadecimal floating-point prefix shared by printf and sleep.
 /// Consume hex digits before considering units: the d in 0x1d is a digit.

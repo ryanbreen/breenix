@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "program": "paste",
+  "binary": "paste",
+  "cases": [
+    {
+      "id": "parallel",
+      "argv": [
+        "-d,\\0",
+        "left",
+        "right",
+        "-"
+      ],
+      "source": "gnu",
+      "fixture": "parallel"
+    },
+    {
+      "id": "serial",
+      "argv": [
+        "-sz",
+        "-d:\\t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "stdin",
+      "argv": [
+        "-",
+        "-"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

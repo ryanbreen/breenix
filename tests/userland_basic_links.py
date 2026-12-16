@@ -20,6 +20,7 @@ class BasicLinks(unittest.TestCase):
             names.extend('date df du ls stat touch tree'.split())
             names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
             names.extend('mkdir rmdir rm ln cat head tail wc tee truncate mktemp readlink realpath'.split())
+            names.extend('cut paste comm expand unexpand fold nl tac rev'.split())
             required = bins / 'required'
             required.write_text('\n'.join([*names, '[', 'vi']) + '\n')
             (bins / 'libc-busybox.links').write_bytes(required.read_bytes())
@@ -27,7 +28,7 @@ class BasicLinks(unittest.TestCase):
             for name in names:
                 (bins / f'userland-{name}.elf').write_text(name)
             (bins / 'bracket.elf').write_text('bracket')
-            extra = 'tput tset getconf hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal'.split()
+            extra = 'tput tset getconf join column hd xxd strings basenc base64 base32 dos2unix unix2dos getopt cal'.split()
             for name in extra:
                 (bins / f'{name}.elf').write_text(name)
             subprocess.run(['sh', ROOT / 'scripts/install-libc-busybox.sh',

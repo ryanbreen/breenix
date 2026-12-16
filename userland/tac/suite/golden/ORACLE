@@ -1,0 +1,3 @@
+literal	Homebrew gtac	tac (GNU coreutils) 9.12
+before	Homebrew gtac	tac (GNU coreutils) 9.12
+regex	Homebrew gtac	tac (GNU coreutils) 9.12

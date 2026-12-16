@@ -43,6 +43,23 @@ impl Diagnostics<'_> {
         let _ = writeln!(io::stderr().lock(), "{}: {reason}", self.0);
         status.into()
     }
+    /// Report an operand failure without ending a multi-file command.
+    pub fn input_result<T>(
+        &self,
+        file: &std::ffi::OsStr,
+        result: io::Result<T>,
+        failed: &mut bool,
+    ) -> Option<T> {
+        result
+            .map_err(|e| {
+                *failed = true;
+                self.error(
+                    format_args!("{}: {}", file.to_string_lossy(), file_error(&e)),
+                    FAILURE,
+                )
+            })
+            .ok()
+    }
     pub fn operand(&self, operand: &str, reason: impl Display) -> ExitCode {
         self.error(format_args!("'{operand}': {reason}"), FAILURE)
     }

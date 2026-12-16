@@ -32,6 +32,7 @@ impl Oracle {
             return Err(format!("{name} can launch host commands, use --debian").into());
         }
         let formula = match name {
+            "bc" | "dc" => "bc",
             "find" | "locate" | "updatedb" => "findutils",
             "grep" | "egrep" | "fgrep" => "grep",
             "sed" => "gnu-sed",
@@ -42,7 +43,7 @@ impl Oracle {
             "tree" => "tree",
             _ => "coreutils",
         };
-        let executable = if matches!(name, "clear" | "tput" | "tset" | "tree") {
+        let executable = if matches!(name, "bc" | "dc" | "clear" | "tput" | "tset" | "tree") {
             name.to_owned()
         } else {
             format!("g{name}")
@@ -63,6 +64,8 @@ impl Oracle {
 
     fn image(&self) -> &'static str {
         match self.name() {
+            // The optional column image adds bsdextrautils to bookworm-slim.
+            "column" => option_env!("BCAPTURE_COLUMN_IMAGE").unwrap_or(DEBIAN),
             "cal" => "breenix-p2c-util",
             "hexdump" | "hd" | "xxd" | "dos2unix" | "unix2dos" | "strings" | "getopt" => {
                 "breenix-p2c-oracle"
@@ -200,16 +203,14 @@ impl Oracle {
                 "--version"
             })
             .output()?;
-        let version = std::str::from_utf8(
+        let banner = std::str::from_utf8(
             if matches!(self.name(), "xxd" | "dos2unix" | "unix2dos") && output.stdout.is_empty() {
                 &output.stderr
             } else {
                 &output.stdout
             },
-        )?
-        .lines()
-        .next()
-        .unwrap_or("");
+        )?;
+        let version = banner.lines().next().unwrap_or("");
         let dd_prefix = "dd (coreutils) ";
         let verified = if matches!(self.name(), "cal" | "hexdump" | "hd" | "getopt") {
             version.contains("util-linux")
@@ -217,6 +218,11 @@ impl Oracle {
             version.starts_with(&format!("{} ", self.name()))
         } else if ncurses {
             version.starts_with("ncurses ")
+        } else if matches!(self.name(), "bc" | "dc") {
+            version.starts_with(&format!("{} ", self.name()))
+                && banner.contains("Free Software Foundation")
+        } else if matches!(self, Self::Debian(_)) && matches!(self.name(), "column" | "rev") {
+            version.starts_with(&format!("{} from util-linux ", self.name()))
         } else if self.name() == "getconf" {
             version.starts_with("getconf (Debian GLIBC ")
                 || version.starts_with("getconf (GNU libc) ")
