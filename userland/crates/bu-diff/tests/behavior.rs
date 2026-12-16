@@ -39,3 +39,24 @@ fn ignored_deletion_before_visible_change() {
         );
     }
 }
+
+#[test]
+fn fuzz_past_eof() {
+    let delta = b"@@ -2,7 +2,7 @@\n b\n c\n d\n-e\n+E\n f\n g\n h\n";
+    for fuzz in [1, 2] {
+        let len = 16 - 2 * fuzz;
+        let src = &b"a\nb\nc\nd\ne\nf\ng\nh\n"[..len];
+        let result = apply(src, delta, PatchOptions::default()).unwrap();
+        assert_eq!(result.bytes, &b"a\nb\nc\nd\nE\nf\ng\nh\n"[..len]);
+        assert_eq!(result.hunks[0].fuzz, fuzz);
+        assert!(apply(
+            src,
+            delta,
+            PatchOptions {
+                fuzz: fuzz - 1,
+                reverse: false
+            }
+        )
+        .is_err());
+    }
+}

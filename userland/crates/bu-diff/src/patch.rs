@@ -262,12 +262,7 @@ fn locate(
     max_fuzz: usize,
 ) -> Option<Placement> {
     let old = &hunk.old;
-    let last = src.len().checked_sub(old.rows.len())?;
-    if cursor > last {
-        return None;
-    }
     let guess = old.range.start as i128 + offset as i128;
-    let center = guess.clamp(cursor as i128, last as i128) as usize;
     // An insertion has only context on the input side. Count the
     // common edges on both sides so fuzz never crosses the insertion.
     let prefix = old
@@ -288,6 +283,10 @@ fn locate(
         let keep = depth - fuzz;
         let skip = prefix.saturating_sub(keep);
         let end = old.rows.len() - suffix.saturating_sub(keep);
+        let Some(last) = src.len().checked_sub(end).filter(|&n| n >= cursor) else {
+            continue;
+        };
+        let center = guess.clamp(cursor as i128, last as i128) as usize;
         for step in 0..=(last - center).max(center - cursor) {
             let forward = center.checked_add(step);
             let backward = center.checked_sub(step).filter(|_| step != 0);
@@ -340,6 +339,10 @@ pub fn apply(source: &[u8], delta: &[u8], options: PatchOptions) -> Result<Appli
         for line in &src[cursor..p.start] {
             result.bytes.extend(*line);
         }
+        // Only trailing context dropped by fuzz can extend beyond EOF.
+        let missing = h.old.rows.len().saturating_sub(src.len() - p.start);
+        h.old.rows.truncate(h.old.rows.len() - missing);
+        h.new.rows.truncate(h.new.rows.len() - missing);
         let mut original = h
             .old
             .rows
