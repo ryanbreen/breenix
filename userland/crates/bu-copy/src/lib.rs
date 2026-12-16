@@ -418,7 +418,8 @@ impl Engine {
             if m.is_symlink()
                 && matches!(opts.backup, Backup::None)
                 && fs::metadata(src).is_ok_and(|referent| id(&referent) == id(target))
-                && !(moving && target.nlink() > 1)
+                // Another hard link only helps if the symlink uses that other entry.
+                && !(moving && target.nlink() > 1 && entry(&fs::canonicalize(src)?)? != entry(dst)?)
             {
                 if opts.operation == Operation::HardLink {
                     return Ok(Outcome::Skipped);

@@ -37,6 +37,21 @@ class Files(unittest.TestCase):
                            input=b"q\n", stdout=out, check=True, timeout=10)
         self.assertEqual(path.read_bytes(), b"HEADERHEADER\0\0\0\0q\n")
 
+    def test_mv_symlink_referent(self):
+        target = self.root / "d/x"
+        target.parent.mkdir()
+        target.write_bytes(b"payload")
+        os.link(target, self.root / "other")
+        link = self.root / "x"
+        link.symlink_to("d/x")
+        self.command("mv", "-f", "x", "d", status=1)
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(target.is_symlink())
+        self.assertEqual(target.read_bytes(), b"payload")
+        self.command("mv", "-f", "x", "other")
+        self.assertEqual((self.root / "other").read_bytes(), b"payload")
+        self.assertTrue((self.root / "other").is_symlink())
+
     def test_ln_symbolic_alias(self):
         src = self.root / "conf"
         src.write_bytes(b"precious")
