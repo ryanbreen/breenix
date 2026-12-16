@@ -854,8 +854,8 @@ fn reopen_held(
             if fd.terminal_revoked() {
                 return Err(13);
             }
-            // Inspection alone never authorizes a second open. In particular,
-            // a FIFO pathname may already refer to a different inode.
+            // Check the object's permissions separately from inspection. A
+            // FIFO pathname may already refer to a different inode.
             match &fd.kind {
                 FdKind::Device(device) => {
                     if !device.is_writable() && flags & 3 != O_RDONLY {
@@ -899,8 +899,8 @@ fn reopen_held(
                 return Err(30);
             }
             check_open_access(crate::fs::attrs::InodeAttrs::new(*mode, owner.0, owner.1), flags, cred)?;
-            // Render again under the opener's credentials. Never hand out
-            // the prior reader's snapshot of a restricted report.
+            // Render under the opener's credentials so a restricted report
+            // cannot leak through the prior reader's snapshot.
             let content = crate::fs::procfs::open_entry(*source)
                 .map_err(|errno| errno.unsigned_abs() as u64)?;
             FileDescriptor::try_opened(FdKind::ProcfsFile {

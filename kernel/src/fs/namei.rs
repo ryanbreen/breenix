@@ -858,7 +858,7 @@ fn walk_in(
                                 last = Last::Dot;
                                 continue;
                             }
-                            // All following operations see the same inode. Open also
+                            // Stat, access, chdir and exec use this inode. Open also
                             // needs the descriptor's mount restrictions and open name.
                             let mut target = Target::Virtual;
                             let mut pin = None;
