@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "program": "fold",
+  "binary": "fold",
+  "cases": [
+    {
+      "id": "words",
+      "argv": [
+        "-sw6"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bytes",
+      "argv": [
+        "-bw3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "columns",
+      "argv": [
+        "-w4"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

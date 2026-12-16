@@ -1,0 +1,13 @@
+--- a
++++ b
+@@ -1,7 +1,8 @@
+-gone
+ one
+ two
+-old
++new
++extra
+ three
+ four
+ five
++last

@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "gone\none\ntwo\nold\nthree\nfour\nfive\n"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "text": "one\ntwo\nnew\nextra\nthree\nfour\nfive\nlast\n"
+    }
+  ]
+}

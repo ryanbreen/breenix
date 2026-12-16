@@ -7,6 +7,9 @@ diagnostics and other hand-written expectations marked `"source":"manual"`.
 
 For `clear`, bcapture uses Homebrew ncurses and verifies its version with
 `-V`. Set `TERM` in each case to pin the terminal capabilities.
+For `bc` and `dc`, use the Homebrew `bc` formula. Both binaries are
+unprefixed. The GNU bc version banner identifies the publisher after
+the version line.
 The default oracle uses the g-prefixed binary from Homebrew coreutils,
 findutils, grep, gnu-sed, gawk or diffutils. Install the formula for the
 suite's binary. The Mac sandbox permits writes to the fresh fixture
@@ -25,6 +28,11 @@ launches. Write such expectations manually. Use Debian for captures
 of GNU commands available in that image. Exit codes above 123 are
 reserved for execution errors and signals. Prefix and closed-stdout
 cases require the direct Homebrew pipes.
+
+Use `--debian` for util-linux rev and column. For column, build a local
+image from the pinned Debian base with the bsdextrautils binary package
+installed. Set `BCAPTURE_COLUMN_IMAGE` to its full sha256 image ID when
+building bcapture. The capture records this ID and the util-linux version.
 
 Both paths use bu-case's manifest and fixture code, optional
 `inputs/<id>.in`, a cleared environment with `PATH=/usr/bin:/bin`,

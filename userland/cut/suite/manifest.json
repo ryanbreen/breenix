@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "program": "cut",
+  "binary": "cut",
+  "cases": [
+    {
+      "id": "fields",
+      "argv": [
+        "-d:",
+        "-f2,4-",
+        "--complement",
+        "--output-delimiter=::",
+        "-s"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "ranges",
+      "argv": [
+        "-b4-,1-2",
+        "-z",
+        "-O|"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "characters",
+      "argv": [
+        "-c2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-f0"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

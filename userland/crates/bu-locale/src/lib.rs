@@ -8,6 +8,22 @@ pub fn collate(left: &str, right: &str) -> Ordering {
     left.cmp(right)
 }
 
+/// Pair each display character with its original bytes. Each malformed byte
+/// occupies one replacement character's width but remains intact on output.
+pub fn units(line: &[u8]) -> impl Iterator<Item = (char, &[u8])> {
+    line.utf8_chunks().flat_map(|chunk| {
+        let text = chunk.valid();
+        text.char_indices()
+            .map(move |(i, c)| (c, &text.as_bytes()[i..i + c.len_utf8()]))
+            .chain(
+                chunk
+                    .invalid()
+                    .chunks(1)
+                    .map(|b| (char::REPLACEMENT_CHARACTER, b)),
+            )
+    })
+}
+
 /// Terminal columns per scalar, or -1 for nonprinting input (wcwidth(3)).
 /// Combining marks and format characters contribute no columns.
 pub fn wcwidth(c: char) -> i8 {
