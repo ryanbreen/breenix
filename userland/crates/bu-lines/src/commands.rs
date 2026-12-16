@@ -91,6 +91,7 @@ impl Editor {
     fn print(&mut self, lo: usize, hi: usize, how: u8, out: &mut dyn Write) -> Result<()> {
         self.buffer.check(lo, hi)?;
         for i in lo..=hi {
+            self.checkpoint()?;
             let text = &self.buffer.lines[i - 1].text;
             if self.numbered || matches!(how, b'n' | b'#') {
                 // Number field observed in the ex number capture.
@@ -147,6 +148,7 @@ impl Editor {
         let positive = matches!(kind, b'g' | b'G');
         let mut ids = Vec::new();
         for line in &self.buffer.lines[lo - 1..hi] {
+            self.checkpoint()?;
             if re
                 .is_match_bytes(&line.text)
                 .map_err(|_| "Invalid pattern")?
@@ -163,6 +165,7 @@ impl Editor {
             let mut previous = Vec::new();
             let mut hint = lo - 1;
             for id in ids {
+                self.checkpoint()?;
                 let index = if let Some(relative) = self.buffer.lines[hint.min(self.buffer.len())..]
                     .iter()
                     .position(|l| l.id == id)
@@ -234,6 +237,7 @@ impl Editor {
     ) -> Result<()> {
         let mut next = Some(line);
         while let Some(part) = next.take() {
+            self.checkpoint()?;
             self.single(part, &mut next, input, out)?;
             if self.quit {
                 break;
@@ -343,11 +347,19 @@ impl Editor {
                     _ => (hi, 0),
                 };
                 let mut data = Vec::new();
-                while let Some(text) = read_line(input)? {
-                    if text == b"." {
-                        break;
+                loop {
+                    match read_line(input) {
+                        Ok(Some(text)) if text != b"." => data.push(Text::from(text)),
+                        Ok(_) => break,
+                        Err(err) => {
+                            // POSIX ex Asynchronous Events requires keeping
+                            // completed lines and discarding the partial line.
+                            if self.interrupted() && !data.is_empty() {
+                                self.buffer.replace(at, remove, data);
+                            }
+                            return Err(err);
+                        }
                     }
-                    data.push(Text::from(text))
                 }
                 self.buffer.replace(at, remove, data);
             }

@@ -76,7 +76,11 @@ extern "C" fn notify(sig: i32) {
         restore();
         match sig {
             SIGTSTP | SIGTTIN => SUSPEND.store(true, Ordering::Relaxed),
-            SIGINT | SIGTERM | SIGHUP | SIGQUIT => STOP.store(sig, Ordering::Relaxed),
+            SIGINT | SIGQUIT => {
+                // A later interrupt must not hide a pending hangup.
+                let _ = STOP.compare_exchange(0, sig, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            SIGTERM | SIGHUP => STOP.store(sig, Ordering::Relaxed),
             _ => {
                 // A synchronous fault cannot safely return to the event loop.
                 // The signal is blocked until sigreturn, then takes its default action.
@@ -104,6 +108,8 @@ pub enum Event {
 
 #[derive(Clone, Copy)]
 pub enum InputMode {
+    /// Keep stdin and its line discipline, including when reading a script.
+    Line,
     /// Deliver even the terminal's interrupt, quit and suspend bytes.
     Raw,
     /// Raw keystrokes with output processing but no newline expansion.
@@ -140,7 +146,7 @@ impl Terminal {
 
     /// Acquire keys and signal handling for a caller that draws no screen.
     pub fn open_input(mode: InputMode) -> io::Result<Self> {
-        let input = if isatty(Fd::STDIN) {
+        let input = if matches!(mode, InputMode::Line) || isatty(Fd::STDIN) {
             None
         } else {
             Some(File::options().read(true).write(true).open("/dev/tty")?)
@@ -158,6 +164,18 @@ impl Terminal {
         RESIZED.store(false, Ordering::Relaxed);
         SUSPEND.store(false, Ordering::Relaxed);
         STOP.store(0, Ordering::Relaxed);
+        let action = Sigaction {
+            mask: CHANGE_MASK,
+            ..Sigaction::new(notify)
+        };
+        if matches!(mode, InputMode::Line) {
+            // POSIX ed/ex Asynchronous Events. Keep the caller's settings
+            // and leave the snapshot slot empty in canonical mode.
+            tty.install(SIGINT, action)?;
+            tty.install(SIGHUP, action)?;
+            tty.install(SIGQUIT, Sigaction::ignore())?;
+            return Ok(tty);
+        }
         let fd = tty.fd();
         tcgetattr(fd, &mut tty.saved).map_err(error)?;
         if !*EXIT.get_or_init(|| bu_sys::launch::on_exit(restore).is_ok()) {
@@ -165,27 +183,27 @@ impl Terminal {
         }
         // signal(7), Breenix NSIG. Leave ignored notifications and
         // continuation alone. No handler can catch SIGSTOP or SIGKILL.
-        let action = Sigaction {
-            mask: CHANGE_MASK,
-            ..Sigaction::new(notify)
-        };
         for sig in 1..=64 {
             if matches!(sig, SIGKILL | SIGSTOP | SIGCONT | SIGCHLD | SIGURG) {
                 continue;
             }
-            let mut old = Sigaction::default();
             // Let the kernel stop a background opener and restart TCSETS on fg.
             let handler = if sig == SIGTTOU {
                 Sigaction::default_action()
             } else {
                 action
             };
-            sigaction(sig, Some(&handler), Some(&mut old)).map_err(error)?;
-            tty.actions.push((sig, old));
+            tty.install(sig, handler)?;
         }
         publish(fd, tty.saved);
         tty.raw()?;
         Ok(tty)
+    }
+    fn install(&mut self, sig: i32, action: Sigaction) -> io::Result<()> {
+        let mut old = Sigaction::default();
+        sigaction(sig, Some(&action), Some(&mut old)).map_err(error)?;
+        self.actions.push((sig, old));
+        Ok(())
     }
     fn fd(&self) -> Fd {
         self.input
@@ -194,6 +212,9 @@ impl Terminal {
     }
     /// Give a foreground command the original settings, keeping the signal guards.
     pub fn restore(&self) -> io::Result<()> {
+        if matches!(self.mode, InputMode::Line) {
+            return Ok(());
+        }
         tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)
     }
     /// Reapply the selected input settings after restoring the tty.
@@ -202,6 +223,7 @@ impl Terminal {
         // termios(3), TCGETS bits as in stty/src/modes.rs. The two
         // noncanonical profiles follow the watch and top key captures.
         match self.mode {
+            InputMode::Line => return Ok(()),
             InputMode::Raw | InputMode::Editor => {
                 cfmakeraw(&mut attrs);
                 // termios(3), vi/suite Linux PTY captures. The editor
@@ -286,12 +308,22 @@ impl Terminal {
     /// Keep signal handling responsive even when a child holds a silent pipe.
     pub fn readable(&self, pipe: &io::PipeReader) -> io::Result<bool> {
         use std::os::fd::AsRawFd;
-        let fd = Fd::from_raw(pipe.as_raw_fd() as u64);
+        Self::ready(Fd::from_raw(pipe.as_raw_fd() as u64))
+    }
+    fn ready(fd: Fd) -> io::Result<bool> {
         match poll_ns(&mut [PollFd::new(fd, POLLIN)], Some(100_000_000)) {
             Ok(n) => Ok(n != 0),
             Err(Error::Os(Errno::EINTR)) => Ok(false),
             Err(e) => Err(error(e)),
         }
+    }
+    /// A process-directed SIGINT does not flush the unfinished canonical
+    /// input line as the terminal's interrupt key does (termios(3)).
+    pub fn discard_input(&self) -> io::Result<()> {
+        if isatty(self.fd()) {
+            tcflush(self.fd(), TCIFLUSH).map_err(error)?;
+        }
+        Ok(())
     }
     pub fn wait(&mut self, timeout: Duration) -> io::Result<Event> {
         // A prompt cannot receive a key once the input stream has ended.
@@ -336,6 +368,25 @@ impl Terminal {
                 Err(e) => return Err(error(e)),
             }
         }
+    }
+}
+// BufRead retries Interrupted. Return a distinct error to unwind nested
+// commands, leaving the signal for the editor. The bounded poll closes
+// the same check-to-wait race as wait().
+impl io::Read for &Terminal {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        while !self.stopping() {
+            if Terminal::ready(self.fd())? && !self.stopping() {
+                match read(self.fd(), bytes) {
+                    Err(Error::Os(Errno::EINTR)) => continue,
+                    result => return result.map_err(error),
+                }
+            }
+        }
+        Err(io::Error::other("input interrupted"))
     }
 }
 impl Drop for Terminal {

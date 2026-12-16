@@ -1,0 +1,41 @@
+#!/bin/sh
+# Run each case in a fresh /work with static /ed, /ex and /pty as in
+# vi/suite/README.md. Check the actual files after the PTY is gone.
+# Signal numbers per signal(7), interrupt byte per termios(3).
+set -eu
+cd /work
+export TERM=xterm
+HOME=$(printf 'home\377')
+export HOME
+mkdir "$HOME"
+printf 'one\ntwo\377\n' >original
+cp original doc
+
+case $1 in
+    hangup|fallback)
+        if [ "$1" = fallback ]; then
+            mkdir ed.hup
+            target=$HOME/ed.hup
+        else
+            target=ed.hup
+        fi
+        /pty 3000 '[{"wait":">","row":2,"col":1},
+          {"send":"1d\r"},{"wait":">","row":3,"col":1},
+          {"send":"q\r"},{"wait":">","row":5,"col":1},
+          {"signal":1},{"exit":true}]' /ed tty -p '>' doc
+        cmp original doc
+        printf 'two\377\n' | cmp - "$target"
+        if [ "$1" = hangup ]; then test ! -e "$HOME/ed.hup"; fi
+        ;;
+    cancel)
+        # Signal the process directly with an unfinished destructive command.
+        # Unlike a terminal-generated interrupt this leaves input queued.
+        /pty 3000 '[{"wait":":","row":1,"col":1},
+          {"send":"1d\r"},{"wait":":","row":2,"col":1},
+          {"send":"q!"},{"wait":":q!","row":2,"col":1},
+          {"signal":2},{"wait":":","row":3,"col":1},
+          {"send":"wq\r"},{"exit":true}]' /ex tty doc
+        printf 'two\377\n' | cmp - doc
+        ;;
+    *) exit 2 ;;
+esac

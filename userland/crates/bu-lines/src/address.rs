@@ -118,6 +118,7 @@ impl Editor {
                 let mut i = self.buffer.dot;
                 let mut found = None;
                 for _ in 0..len {
+                    self.checkpoint()?;
                     i = if delim == b'/' {
                         i % len + 1
                     } else if i <= 1 {

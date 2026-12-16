@@ -121,28 +121,23 @@ pub fn run(name: &str) -> ExitCode {
         }
     }
     if visual {
-        editor.buffer.focus(1)
-    }
-    for line in initial {
-        if let Err(e) = editor.command(&line, &mut io::empty(), &mut io::sink()) {
-            return diag.error(e, 1);
+        editor.buffer.focus(1);
+        for line in initial.drain(..) {
+            if let Err(e) = editor.command(&line, &mut io::empty(), &mut io::sink()) {
+                return diag.error(e, 1);
+            }
+            if editor.done() {
+                return ExitCode::SUCCESS;
+            }
         }
-        if editor.done() {
-            return ExitCode::SUCCESS;
-        }
     }
-    visual |= editor.take_visual();
     let mut vi = Visual::new(editor);
     while !vi.editor.done() {
         if !visual {
-            if let Err(e) = vi
-                .editor
-                .run(&mut io::stdin().lock(), &mut io::stdout().lock())
-            {
-                return diag.error(e, 1);
-            }
+            let status = vi.editor.session(None, &initial);
+            initial.clear();
             if !vi.editor.take_visual() {
-                break;
+                return status.into();
             }
             vi.sync();
         }

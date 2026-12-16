@@ -177,6 +177,7 @@ impl Editor {
         self.last_sub = Some(sub.clone());
         let mut changes = Vec::new();
         for i in lo - 1..hi {
+            self.checkpoint()?;
             if let Some(text) = sub.apply(&re, &self.buffer.lines[i].text)? {
                 changes.push((i, text));
             }
