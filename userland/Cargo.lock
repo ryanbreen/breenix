@@ -730,6 +730,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "killall"
+version = "0.1.0"
+dependencies = [
+ "pgrep",
+]
+
+[[package]]
 name = "libbreenix"
 version = "0.1.0"
 dependencies = [
@@ -909,11 +916,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "pgrep"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-proc",
+ "bu-quote",
+ "bu-regex",
+ "bu-sys",
+]
+
+[[package]]
 name = "pidof"
 version = "0.1.0"
 dependencies = [
  "bu-proc",
  "bu-sys",
+]
+
+[[package]]
+name = "pidwait"
+version = "0.1.0"
+dependencies = [
+ "pgrep",
+]
+
+[[package]]
+name = "pkill"
+version = "0.1.0"
+dependencies = [
+ "pgrep",
 ]
 
 [[package]]

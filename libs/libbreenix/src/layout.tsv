@@ -49,6 +49,10 @@ bin flock usr/bin 0755 0
 bin nice bin 0755 0
 bin kill bin 0755 0
 bin pidof bin 0755 0
+bin pgrep usr/bin 0755 0
+bin pkill usr/bin 0755 0
+bin pidwait usr/bin 0755 0
+bin killall usr/bin 0755 0
 bin sh bin 0755 0
 bin awk bin 0755 0
 bin gawk usr/bin 0755 0

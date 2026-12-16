@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "program": "pkill",
+  "binary": "pkill",
+  "cases": [
+    {
+      "id": "absent",
+      "argv": [
+        "-0",
+        "-cx",
+        "-P",
+        "2147483647",
+        "bt1c_missing"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "reject-l",
+      "argv": [
+        "-l"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "reject-a",
+      "argv": [
+        "-a"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "send",
+      "argv": [
+        "-KILL",
+        "-x",
+        "-P",
+        "{parent}",
+        "{name}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "9"
+      }
+    },
+    {
+      "id": "probe",
+      "argv": [
+        "--signal",
+        "0",
+        "-cf",
+        "-P",
+        "{parent}",
+        "/{name} __fixture$"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "release",
+      "argv": [
+        "--mrelease"
+      ],
+      "source": "manual"
+    }
+  ]
+}
