@@ -10,7 +10,10 @@ const OPTIONS: &[Spec] = &[
     Spec::new("help", Some('h'), Arg::Flag),
     Spec::new("version", Some('V'), Arg::Flag),
 ];
-use std::io::BufRead;
+use std::{
+    io::{self, BufRead},
+    os::unix::ffi::OsStrExt,
+};
 fn main() -> ExitCode {
     let diag = Diagnostics("rev");
     if let Err(e) = bu_sys::default_sigpipe() {
@@ -36,11 +39,22 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
-            let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+            // rev prints the native name verbatim, including spaces.
+            let mut report = |action: &str, error: &io::Error| {
+                failed = true;
+                let mut err = io::stderr().lock();
+                let _ = write!(err, "rev: {action} ")
+                    .and_then(|()| err.write_all(file.as_bytes()))
+                    .and_then(|()| writeln!(err, ": {}", bu_diag::file_error(error)));
+            };
+            let Ok(mut input) = bu_io::input(file).inspect_err(|e| report("cannot open", e)) else {
                 continue;
             };
             let mut line = String::new();
-            while let Some(1..) = diag.input_result(file, input.read_line(&mut line), &mut failed) {
+            while let Ok(1..) = input
+                .read_line(&mut line)
+                .inspect_err(|e| report("cannot read", e))
+            {
                 let text = line.strip_suffix('\n').unwrap_or(&line);
                 for ch in text.chars().rev() {
                     write!(out, "{ch}")?

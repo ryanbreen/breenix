@@ -43,6 +43,14 @@ fn operand_message(name: &OsStr, reason: impl Display) -> String {
     format!("{}: {reason}", bu_quote::diagnostic(name))
 }
 
+fn input_name(file: &OsStr) -> String {
+    if file.as_bytes().contains(&b':') {
+        return bu_quote::diagnostic(file);
+    }
+    String::from_utf8(bu_quote::Style::ShellEscape.quote_bytes(file.as_bytes()))
+        .expect("shell-escape encodes every malformed byte")
+}
+
 pub struct Diagnostics<'a>(pub &'a str);
 impl Diagnostics<'_> {
     pub fn error(&self, reason: impl Display, status: u8) -> ExitCode {
@@ -59,10 +67,10 @@ impl Diagnostics<'_> {
         result
             .map_err(|e| {
                 *failed = true;
-                let mut out = io::stderr().lock();
-                let _ = write!(out, "{}: ", self.0)
-                    .and_then(|()| out.write_all(file.as_bytes()))
-                    .and_then(|()| writeln!(out, ": {}", file_error(&e)));
+                self.error(
+                    format_args!("{}: {}", input_name(file), file_error(&e)),
+                    FAILURE,
+                );
             })
             .ok()
     }

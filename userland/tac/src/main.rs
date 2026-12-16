@@ -70,11 +70,29 @@ fn main() -> ExitCode {
     let mut failed = false;
     let result = bu_io::stdout(|out| {
         for file in files {
+            let open_error = |e: &std::io::Error| {
+                failed = true;
+                diag.error(
+                    format_args!(
+                        "failed to open {} for reading: {}",
+                        bu_quote::diagnostic(file),
+                        bu_diag::file_error(e)
+                    ),
+                    1,
+                );
+            };
             if let Some(pattern) = &mut pattern {
-                diag.input_result(file, regex::run(file, pattern, before, out), &mut failed);
+                let Ok(input) = regex::open(file).inspect_err(open_error) else {
+                    continue;
+                };
+                diag.input_result(
+                    file,
+                    regex::run(input, file == "-", pattern, before, out),
+                    &mut failed,
+                );
                 continue;
             }
-            let Some(mut input) = diag.input_result(file, bu_io::input(file), &mut failed) else {
+            let Ok(mut input) = bu_io::input(file).inspect_err(open_error) else {
                 continue;
             };
             let mut data = Vec::new();
