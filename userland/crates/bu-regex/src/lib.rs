@@ -322,7 +322,11 @@ impl Prog {
         match inst {
             Inst::Rune(r) => r.scalar().is_some_and(|a| self.same(a, c)),
             Inst::Word(negate) => self.word_edges.boundary_word(unit) != negate,
-            Inst::Space(negate) => Class::Space.matches(c) != negate,
+            Inst::Space(negate) => {
+                let space = (self.word_edges != WordEdges::GawkBytes || c.is_ascii())
+                    && Class::Space.matches(c);
+                space != negate
+            }
             Inst::Any => true,
             Inst::AnyButNewline => c != '\n',
             Inst::Bracket(i) => {

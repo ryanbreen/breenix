@@ -14,6 +14,22 @@ fn ignorecase_uses_lowercase_for_text_comparisons() {
 }
 
 #[test]
+fn byte_mode_space_preserves_utf8_continuation_bytes() {
+    let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
+        .arg("-b")
+        .arg(r#"BEGIN {
+            s="à Å"
+            print (s ~ /^\S\S \S\S$/)
+            gsub(/\s+/, "_", s)
+            print s
+        }"#)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout, "1\nà_Å\n".as_bytes());
+}
+
+#[test]
 fn latin1_ignorecase_preserves_byte_offsets() {
     for flags in [vec![], vec!["-b"]] {
         let result = Command::new(env!("CARGO_BIN_EXE_gawk"))
