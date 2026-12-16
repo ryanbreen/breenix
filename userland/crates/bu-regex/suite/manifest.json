@@ -1,0 +1,122 @@
+{
+  "format": 1,
+  "program": "bu-regex",
+  "binary": "bu-regex",
+  "cases": [
+    {
+      "id": "longest",
+      "argv": [
+        "-Eo",
+        "a|ab+|b{4}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "basic",
+      "argv": [
+        "-o",
+        "\\<ab\\+\\(c\\|d\\)\\?\\>"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "repeat",
+      "argv": [
+        "-o",
+        "\\([ab]\\{2,3\\}\\):\\1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "edges",
+      "argv": [
+        "-Eo",
+        "\\b\\w+\\s+\\S+\\W"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "internal",
+      "argv": [
+        "-Eo",
+        "\\B[[:digit:]]+\\B"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "symbols",
+      "argv": [
+        "-Eo",
+        "[[.a.]-[.d.][=f=]]+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fold",
+      "argv": [
+        "-Eio",
+        "([a-z]+)-\\1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "records",
+      "argv": [
+        "-Ezo",
+        "\\`a.b\\'"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "absent",
+      "argv": [
+        "-Eo",
+        "(x)?y\\1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "subgroups",
+      "argv": [
+        "-E",
+        "-n",
+        "s/(.*)([0-9]{2})/<\\2:\\1>/p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "paired",
+      "argv": [
+        "-E",
+        "-n",
+        "s/^(.)(.)\\2\\1$/\\2\\1/p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "alternatives",
+      "argv": [
+        "-E",
+        "-n",
+        "s/(wee|week)(knights|nights)/[\\1][\\2]/p"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "spec",
+      "argv": [
+        "spec"
+      ],
+      "source": "manual",
+      "timeout_ms": 2000
+    },
+    {
+      "id": "pathological",
+      "argv": [
+        "pathological"
+      ],
+      "source": "manual",
+      "timeout_ms": 2000
+    }
+  ]
+}

@@ -1,0 +1,346 @@
+//! Capture slots and back-reference execution derived from Breenix libc
+//! regex/exec.rs. Only a back-reference needs to explore losing histories.
+use super::{dfa, Captures, Context, Error, Inst, Prog};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, HashMap, VecDeque},
+};
+
+const NONE: usize = usize::MAX;
+type Slots = Vec<usize>;
+
+fn blank(p: &Prog) -> Slots {
+    vec![NONE; 2 * (p.nsub + 1 + p.minimal as usize)]
+}
+
+#[test]
+fn backref_with_long_greedy_tail() {
+    let re = crate::Regex::new(r"(.)\1.*", crate::Options::default()).unwrap();
+    let text = format!("aa{}", "xy".repeat(150_000));
+    assert_eq!(re.find(&text), Ok(Some(0..text.len())));
+}
+
+#[test]
+fn subset_and_tags_agree_with_exhaustive_paths() {
+    // Force the same small programs through both executors, including
+    // nullable cycles, overlapping starts and jumps relocated by repeats.
+    for pattern in [
+        "(a|ab)*b?",
+        "(a?)*",
+        "(a|b){0,3}(ab|b)",
+        "(a*)(a*)",
+        "(a|aa)+",
+        "(a*)*b",
+        "a.*b|b",
+        "(a?)(b?)$",
+    ] {
+        let p = crate::compile::compile(pattern, crate::Options::default()).unwrap();
+        for bits in 1u32..64 {
+            let text: String = (0..bits.ilog2())
+                .map(|i| if bits & (1 << i) == 0 { 'a' } else { 'b' })
+                .collect();
+            let expected = backtrack(&p, &text, 0, false).unwrap();
+            assert_eq!(
+                dfa::find(&p, &text, 0),
+                expected.as_ref().and_then(|caps| caps[0].clone()),
+                "{pattern} {text:?}"
+            );
+            assert_eq!(
+                search(&p, &text, 0, false).unwrap(),
+                expected,
+                "{pattern} {text:?}"
+            );
+        }
+    }
+}
+
+fn public(p: &Prog, slots: Slots) -> Captures {
+    slots
+        .chunks_exact(2)
+        .take(p.nsub + 1)
+        .map(|pair| (pair[1] != NONE).then_some(pair[0]..pair[1]))
+        .collect()
+}
+
+fn update(p: &Prog, inst: Inst, slots: &mut [usize], pos: usize) {
+    match inst {
+        Inst::Clear(a, b) => slots[2 * a as usize..2 * b as usize].fill(NONE),
+        Inst::Save(k) => slots[k as usize] = pos,
+        Inst::Mark(k) => {
+            let i = 2 * (p.nsub + 1) + k as usize;
+            slots[i] = pos;
+            if k % 2 == 0 {
+                slots[i + 1] = NONE;
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+// Both histories are at the same position. An open group extends to here.
+fn better(p: &Prog, text: &str, pos: usize, new: &[usize], old: &[usize], gnu: bool) -> bool {
+    let length = |s: &[usize], i: usize| {
+        let start = s[i];
+        (start != NONE).then(|| text[start..s[i + 1].min(pos)].chars().count())
+    };
+    for i in (2 * (p.nsub + 1)..new.len()).step_by(2) {
+        if new[i..i + 2] != old[i..i + 2] {
+            let a = length(new, i).unwrap_or(NONE);
+            let b = length(old, i).unwrap_or(NONE);
+            if a != b {
+                return a < b;
+            }
+        }
+    }
+    if new[1] != old[1] {
+        return new[1] > old[1];
+    }
+    if !gnu {
+        for i in (2..2 * (p.nsub + 1)).step_by(2) {
+            if new[i..i + 2] == old[i..i + 2] {
+                continue;
+            }
+            match length(new, i).cmp(&length(old, i)) {
+                Ordering::Equal => {}
+                Ordering::Greater => return true,
+                Ordering::Less => return false,
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn search(
+    p: &Prog,
+    text: &str,
+    from: usize,
+    gnu: bool,
+) -> Result<Option<Captures>, Error> {
+    if !text.is_char_boundary(from) {
+        return Err(Error::Offset);
+    }
+    if p.backrefs {
+        return backtrack(p, text, from, gnu);
+    }
+    let Some(span) = dfa::find(p, text, from) else {
+        return Ok(None);
+    };
+    if p.nsub == 0 && p.minimal == 0 {
+        return Ok(Some(vec![Some(span)]));
+    }
+    // The DFA fixes the start and an upper bound on the end, even for
+    // minimal repeats. Replay only this region with capture registers.
+    let mut current = VecDeque::from([(0u32, blank(p))]);
+    let mut best: Option<Slots> = None;
+    let mut pos = span.start;
+    loop {
+        let cx = Context::at(text, pos);
+        let mut next = VecDeque::new();
+        let mut seen = HashMap::<u32, Slots>::new();
+        // Breadth-first relaxation coalesces histories at each depth.
+        // A simple epsilon path visits at most m PCs. A nullable loop
+        // can additionally participate once without consuming input.
+        // GNU ties instead follow ordered split edges depth first.
+        let ordered = gnu && p.minimal == 0;
+        let mut queued = BTreeMap::new();
+        let mut rounds = 0;
+        while !current.is_empty() || !queued.is_empty() {
+            if current.is_empty() {
+                rounds += 1;
+                if rounds > 2 * p.insts.len() {
+                    return Err(Error::Limit);
+                }
+                current.extend(std::mem::take(&mut queued));
+            }
+            let (pc, mut slots) = current.pop_front().unwrap();
+            if let Some(old) = seen.get(&pc) {
+                if ordered || !better(p, text, pos, &slots, old, gnu) {
+                    continue;
+                }
+            }
+            seen.insert(pc, slots.clone());
+            let mut push = |target, s: Slots| {
+                if ordered {
+                    current.push_front((target, s));
+                } else {
+                    let old = queued.entry(target).or_insert_with(|| s.clone());
+                    if better(p, text, pos, &s, old, gnu) {
+                        *old = s;
+                    }
+                }
+            };
+            match p.insts[pc as usize] {
+                Inst::Match => {
+                    if best
+                        .as_ref()
+                        .is_none_or(|old| better(p, text, pos, &slots, old, gnu))
+                    {
+                        best = Some(slots);
+                    }
+                }
+                Inst::Split(a, b) => {
+                    push(b, slots.clone());
+                    push(a, slots);
+                }
+                Inst::Jmp(a) => push(a, slots),
+                inst @ (Inst::Clear(..) | Inst::Save(_) | Inst::Mark(_)) => {
+                    update(p, inst, &mut slots, pos);
+                    push(pc + 1, slots);
+                }
+                Inst::Assert(a) => {
+                    if cx.holds(a, p.newline) {
+                        push(pc + 1, slots);
+                    }
+                }
+                inst => {
+                    if pos < span.end && cx.next.is_some_and(|c| p.takes(inst, c)) {
+                        next.push_back((pc + 1, slots));
+                    }
+                }
+            }
+        }
+        if pos == span.end || next.is_empty() {
+            break;
+        }
+        current = next;
+        pos += cx.next.unwrap().len_utf8();
+    }
+    Ok(Some(public(p, best.ok_or(Error::Pattern)?)))
+}
+
+fn reference(p: &Prog, text: &str, pos: usize, slots: &[usize], n: usize) -> Option<usize> {
+    let (a, b) = (slots[2 * n], slots[2 * n + 1]);
+    if b == NONE {
+        return None;
+    }
+    let mut right = pos;
+    for x in text[a..b].chars() {
+        let y = text[right..].chars().next()?;
+        if !p.same(x, y) {
+            return None;
+        }
+        right += y.len_utf8();
+    }
+    Some(right)
+}
+
+enum Step {
+    Try(u32, usize),
+    RestoreLoop(u32, usize),
+    RestoreSlot(usize, usize),
+}
+
+// Iterative undo stack, with a progress guard for potentially empty loops.
+// Exhaustion is an error even if a shorter match was already found.
+fn backtrack(p: &Prog, text: &str, from: usize, gnu: bool) -> Result<Option<Captures>, Error> {
+    let mut work = blank(p);
+    let mut last = vec![NONE; p.insts.len()];
+    let mut stack = Vec::new();
+    let mut steps = 0;
+    for start in text[from..]
+        .char_indices()
+        .map(|(i, _)| i + from)
+        .chain([text.len()])
+    {
+        let mut best: Option<Slots> = None;
+        stack.push(Step::Try(0, start));
+        while let Some(step) = stack.pop() {
+            let (mut pc, mut pos) = match step {
+                Step::RestoreLoop(i, old) => {
+                    last[i as usize] = old;
+                    continue;
+                }
+                Step::RestoreSlot(i, old) => {
+                    work[i] = old;
+                    continue;
+                }
+                Step::Try(pc, pos) => (pc, pos),
+            };
+            loop {
+                steps += 1;
+                if steps > 50_000_000 || stack.len() > 1 << 19 {
+                    return Err(Error::Limit);
+                }
+                let inst = p.insts[pc as usize];
+                match inst {
+                    Inst::Match => {
+                        if best
+                            .as_ref()
+                            .is_none_or(|old| better(p, text, pos.max(old[1]), &work, old, gnu))
+                        {
+                            best = Some(work.clone());
+                        }
+                        break;
+                    }
+                    Inst::Jmp(a) => {
+                        // A star over one consuming atom must advance on
+                        // every trip. Only its exit needs an undo entry.
+                        let consuming = pc == a + 2
+                            && matches!(
+                                p.insts[a as usize + 1],
+                                Inst::Rune(_)
+                                    | Inst::Bracket(_)
+                                    | Inst::Word(_)
+                                    | Inst::Space(_)
+                                    | Inst::Any
+                                    | Inst::AnyButNewline
+                            );
+                        if a <= pc && !consuming {
+                            let prev = &mut last[pc as usize];
+                            if *prev == pos {
+                                break;
+                            }
+                            stack.push(Step::RestoreLoop(pc, *prev));
+                            *prev = pos;
+                        }
+                        pc = a;
+                        continue;
+                    }
+                    Inst::Split(a, b) => {
+                        stack.push(Step::Try(b, pos));
+                        pc = a;
+                        continue;
+                    }
+                    Inst::Clear(..) | Inst::Save(_) | Inst::Mark(_) => {
+                        let range = match inst {
+                            Inst::Clear(a, b) => 2 * a as usize..2 * b as usize,
+                            Inst::Save(k) => k as usize..k as usize + 1,
+                            Inst::Mark(k) => {
+                                let i = 2 * (p.nsub + 1) + k as usize;
+                                i..i + 2 - k as usize % 2
+                            }
+                            _ => unreachable!(),
+                        };
+                        for i in range {
+                            stack.push(Step::RestoreSlot(i, work[i]));
+                        }
+                        update(p, inst, &mut work, pos);
+                    }
+                    Inst::Assert(a) => {
+                        if !Context::at(text, pos).holds(a, p.newline) {
+                            break;
+                        }
+                    }
+                    Inst::Backref(n) => {
+                        let Some(end) = reference(p, text, pos, &work, n as usize) else {
+                            break;
+                        };
+                        pos = end;
+                    }
+                    _ => {
+                        let Some(c) = text[pos..].chars().next().filter(|&c| p.takes(inst, c))
+                        else {
+                            break;
+                        };
+                        pos += c.len_utf8();
+                    }
+                }
+                pc += 1;
+            }
+        }
+        if let Some(slots) = best {
+            return Ok(Some(public(p, slots)));
+        }
+    }
+    Ok(None)
+}

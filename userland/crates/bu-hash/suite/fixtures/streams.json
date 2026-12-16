@@ -1,0 +1,7 @@
+{
+  "entries": [
+    {"path":"empty","kind":"file"},
+    {"path":"block","kind":"file","text":"0123456789abcdef","repeat":8},
+    {"path":"binary","kind":"file","hex":"0080ff0a61","repeat":83}
+  ]
+}
