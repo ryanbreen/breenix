@@ -42,6 +42,7 @@ for elf in "$binaries"/*.elf; do
         libc-busybox|suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
         userland-cut|userland-paste|userland-comm|userland-expand|userland-unexpand|userland-fold|userland-nl|userland-tac|userland-rev|\
         userland-mkdir|userland-rmdir|userland-rm|userland-ln|userland-cat|userland-head|userland-tail|userland-wc|userland-tee|userland-truncate|userland-mktemp|userland-readlink|userland-realpath|\
+        userland-od|userland-hexdump|\
         userland-which|userland-cp|userland-mv|userland-install|userland-dd|userland-chmod|userland-chown|userland-chgrp|\
         userland-date|userland-df|userland-dir|userland-dircolors|userland-du|userland-ls|userland-stat|userland-touch|userland-tree|userland-vdir|\
         userland-basename|userland-dirname|userland-echo|userland-env|userland-printf|userland-sleep|userland-test|\
