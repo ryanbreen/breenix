@@ -76,6 +76,7 @@ impl Reader {
         } else {
             None
         };
+        let mut paragraph_end = None;
         let (mut scanned, mut quoted, mut field_start) = (0, false, true);
         loop {
             if paragraph {
@@ -86,8 +87,17 @@ impl Reader {
                 csv_end(text, &mut scanned, &mut quoted, &mut field_start, self.eof)
                     .map(|i| i..i + 1)
             } else if paragraph {
-                text.find("\n\n")
-                    .map(|i| i..text.len() - text[i..].trim_start_matches('\n').len())
+                // A newline pair can straddle a refill. Once found, only
+                // extend RT over newly arrived newlines.
+                if paragraph_end.is_none() {
+                    paragraph_end = text[scanned..].find("\n\n").map(|i| scanned + i);
+                    scanned = paragraph_end
+                        .unwrap_or_else(|| text.len() - usize::from(text.ends_with('\n')));
+                }
+                paragraph_end.map(|start| {
+                    scanned = text.len() - text[scanned..].trim_start_matches('\n').len();
+                    start..scanned
+                })
             } else if let Some(rx) = &regex {
                 let (span, live) = rx
                     .separator_at(&self.buf, self.start + scanned)
@@ -97,7 +107,9 @@ impl Reader {
                     .map(|m| m.start - self.start..m.end - self.start)
             } else {
                 let ch = rs.chars().next().unwrap_or('\n');
-                text.find(ch).map(|i| i..i + ch.len_utf8())
+                let found = text[scanned..].find(ch).map(|i| scanned + i);
+                scanned = text.len();
+                found.map(|i| i..i + ch.len_utf8())
             };
             // A variable-length separator can continue in the next buffer.
             if let Some(span) =
