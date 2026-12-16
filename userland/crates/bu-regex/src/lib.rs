@@ -79,6 +79,20 @@ pub type Captures = Vec<Option<Range<usize>>>;
 
 pub struct Regex(Prog);
 
+#[test]
+fn separator_retains_only_live_prefixes() {
+    for (pattern, text, live) in [
+        ("^$", "abc", 3),
+        ("Z+", "éé", 4),
+        ("abcde|b", "éabc", 2),
+        (r"(ab)\1", "éaba", 2),
+        ("a*", "xyzaa", 3),
+    ] {
+        let re = Regex::new(pattern, Options::default()).unwrap();
+        assert_eq!(re.separator_at(text, 0).unwrap().1, live, "{pattern}");
+    }
+}
+
 impl Regex {
     pub fn new(pattern: &str, options: Options) -> Result<Self, Error> {
         Self::new_bytes(pattern.as_bytes(), options)
@@ -105,20 +119,59 @@ impl Regex {
         self.find_at_bytes(text, 0)
     }
 
+    /// Leftmost nonempty separator and earliest start still live at the
+    /// buffer boundary (text.len() if none). A match starting at or after
+    /// that offset is provisional until more input arrives or EOF is known.
+    pub fn separator_at(
+        &self,
+        text: &str,
+        from: usize,
+    ) -> Result<(Option<Range<usize>>, usize), Error> {
+        if !text.is_char_boundary(from) {
+            return Err(Error::Offset);
+        }
+        if self.0.backrefs || self.0.minimal != 0 {
+            return capture::separator(&self.0, text.as_bytes(), from);
+        }
+        Ok(dfa::scan(
+            &self.0,
+            text.as_bytes(),
+            from,
+            true,
+            (true, true),
+        ))
+    }
+
     /// Skip earlier starts without creating a new anchor or word boundary.
     pub fn find_at(&self, text: &str, from: usize) -> Result<Option<Range<usize>>, Error> {
         self.find_at_bytes(text.as_bytes(), from)
     }
     pub fn find_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Range<usize>>, Error> {
+        self.find_chunk_bytes(text, from, (true, true))
+    }
+    /// Search valid UTF-8 within a record. Only real record edges admit anchors.
+    /// The pair indicates whether the chunk includes the start and end respectively.
+    pub fn find_in_chunk(
+        &self,
+        text: &str,
+        from: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, Error> {
+        self.find_chunk_bytes(text.as_bytes(), from, edges)
+    }
+    fn find_chunk_bytes(
+        &self,
+        text: &[u8],
+        from: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>, Error> {
         if !text.is_boundary(from) {
             return Err(Error::Offset);
         }
         if !self.0.backrefs && self.0.minimal == 0 {
-            return Ok(dfa::find(&self.0, text, from));
+            return Ok(dfa::find(&self.0, text, from, edges));
         }
-        Ok(self
-            .captures_at_bytes(text, from)?
-            .and_then(|mut v| v[0].take()))
+        Ok(capture::search(&self.0, text, from, false, edges)?.and_then(|mut v| v[0].take()))
     }
 
     pub fn captures(&self, text: &str) -> Result<Option<Captures>, Error> {
@@ -133,7 +186,7 @@ impl Regex {
         self.captures_at_bytes(text.as_bytes(), from)
     }
     pub fn captures_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Captures>, Error> {
-        capture::search(&self.0, text, from, false)
+        capture::search(&self.0, text, from, false, (true, true))
     }
 
     /// For sed replacements, prefer the first successful alternative on
@@ -146,7 +199,7 @@ impl Regex {
         text: &[u8],
         from: usize,
     ) -> Result<Option<Captures>, Error> {
-        capture::search(&self.0, text, from, true)
+        capture::search(&self.0, text, from, true, (true, true))
     }
 }
 
@@ -173,19 +226,19 @@ impl Context {
         }
     }
 
-    fn holds(self, a: Assert, newline: bool) -> bool {
+    fn holds(self, a: Assert, newline: bool, edges: (bool, bool)) -> bool {
         let right = self.next.and_then(Unit::scalar).is_some_and(word);
         match a {
-            Assert::LineStart => self.start || newline && self.after_lf,
+            Assert::LineStart => edges.0 && self.start || newline && self.after_lf,
             Assert::LineEnd => {
-                self.next.is_none() || newline && self.next == Some(Unit::Scalar('\n'))
+                edges.1 && self.next.is_none() || newline && self.next == Some(Unit::Scalar('\n'))
             }
             Assert::WordBoundary => self.after_word != right,
             Assert::NotWordBoundary => self.after_word == right,
             Assert::WordStart => !self.after_word && right,
             Assert::WordEnd => self.after_word && !right,
-            Assert::TextStart => self.start,
-            Assert::TextEnd => self.next.is_none(),
+            Assert::TextStart => edges.0 && self.start,
+            Assert::TextEnd => edges.1 && self.next.is_none(),
         }
     }
 }

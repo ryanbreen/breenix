@@ -1,0 +1,2 @@
+mode	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e egrep	grep (GNU grep) 3.8
+absent	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e egrep	grep (GNU grep) 3.8

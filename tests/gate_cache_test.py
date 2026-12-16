@@ -131,6 +131,9 @@ class CacheTests(unittest.TestCase):
     def test_content_key_tracks_source_script_busybox_toolchain_and_external_library(self):
         names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/install-libc-busybox.sh', 'scripts/libc-clean-archive.py', 'vendor/busybox/manifest.json', 'rust-toolchain.toml']
         names += ['userland/bsshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
+        names += ['scripts/userland_programs.py', 'userspace/programs/userland-image.py',
+                  'userland/bsshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv',
+                  'vendor/busybox/required-applets']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'
         names += [str((console.parent / name).resolve().relative_to(ROOT))
                   for name in re.findall(r'#\[path = "([^"]+)"\]', console.read_text())]

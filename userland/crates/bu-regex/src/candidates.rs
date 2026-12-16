@@ -15,6 +15,7 @@ pub(super) fn search(
     text: &[u8],
     from: usize,
     steps: &mut usize,
+    edges: (bool, bool),
 ) -> Result<Candidates, Error> {
     // Jumping directly to an exit of .* is sound only when no
     // malformed byte can stop the loop before that exit.
@@ -85,7 +86,7 @@ pub(super) fn search(
                     | Inst::Mark(_)
                     | Inst::Backref(_) => current.push(src),
                     Inst::Assert(a) => {
-                        if Context::at(text, pos).holds(a, p.newline) {
+                        if Context::at(text, pos).holds(a, p.newline, edges) {
                             current.push(src);
                         }
                     }

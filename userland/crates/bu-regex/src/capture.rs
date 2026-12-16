@@ -64,14 +64,14 @@ fn subset_and_tags_agree_with_exhaustive_paths() {
             let text: String = (0..bits.ilog2())
                 .map(|i| if bits & (1 << i) == 0 { 'a' } else { 'b' })
                 .collect();
-            let expected = backtrack(&p, text.as_bytes(), 0, false, false).unwrap();
+            let expected = backtrack(&p, text.as_bytes(), 0, false, false, (true, true)).unwrap();
             assert_eq!(
-                dfa::find(&p, text.as_bytes(), 0),
+                dfa::find(&p, text.as_bytes(), 0, (true, true)),
                 expected.as_ref().and_then(|caps| caps[0].clone()),
                 "{pattern} {text:?}"
             );
             assert_eq!(
-                search(&p, text.as_bytes(), 0, false).unwrap(),
+                search(&p, text.as_bytes(), 0, false, (true, true)).unwrap(),
                 expected,
                 "{pattern} {text:?}"
             );
@@ -86,8 +86,8 @@ fn relaxed_search_agrees_with_exhaustive_paths() {
             crate::compile::parse(pattern.as_bytes(), crate::Options::default(), false).unwrap();
         for text in ["", "aa", "aba", "x;é;é;", "aabbba", "éé\nba", "ba;ba;a;"] {
             assert_eq!(
-                search(&p, text.as_bytes(), 0, false).unwrap(),
-                backtrack(&p, text.as_bytes(), 0, false, false).unwrap(),
+                search(&p, text.as_bytes(), 0, false, (true, true)).unwrap(),
+                backtrack(&p, text.as_bytes(), 0, false, false, (true, true)).unwrap(),
                 "{pattern} {text:?}"
             );
         }
@@ -155,14 +155,15 @@ pub(super) fn search(
     text: &[u8],
     from: usize,
     gnu: bool,
+    edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
     if !text.is_boundary(from) {
         return Err(Error::Offset);
     }
     if p.backrefs {
-        return backtrack(p, text, from, gnu, true);
+        return backtrack(p, text, from, gnu, true, edges);
     }
-    let Some(span) = dfa::find(p, text, from) else {
+    let Some(span) = dfa::find(p, text, from, edges) else {
         return Ok(None);
     };
     if p.nsub == 0 && p.minimal == 0 {
@@ -228,7 +229,7 @@ pub(super) fn search(
                     push(pc + 1, slots);
                 }
                 Inst::Assert(a) => {
-                    if cx.holds(a, p.newline) {
+                    if cx.holds(a, p.newline, edges) {
                         push(pc + 1, slots);
                     }
                 }
@@ -261,7 +262,15 @@ fn reference_charges_matching_and_mismatching_scalars() {
     let p = crate::compile::parse(br"(..)\1", crate::Options::default(), false).unwrap();
     let mut steps = 49_999_999;
     assert_eq!(
-        reference(&p, "éaéb".as_bytes(), 3, &[0, NONE, 0, 3], 1, &mut steps),
+        reference(
+            &p,
+            "éaéb".as_bytes(),
+            3,
+            &[0, NONE, 0, 3],
+            1,
+            &mut steps,
+            None
+        ),
         Err(Error::Limit)
     );
 }
@@ -273,14 +282,18 @@ fn reference(
     slots: &[usize],
     n: usize,
     steps: &mut usize,
+    partial: Option<&mut usize>,
 ) -> Result<Option<usize>, Error> {
     let (a, b) = (slots[2 * n], slots[2 * n + 1]);
-    if b == NONE || (!p.icase && b - a > text.len() - pos) {
+    if b == NONE || (partial.is_none() && !p.icase && b - a > text.len() - pos) {
         return Ok(None);
     }
     let mut right = pos;
     for x in text[a..b].units() {
         let Some(y) = text[right..].units().next() else {
+            if let Some(first) = partial {
+                *first = (*first).min(slots[0]);
+            }
             return Ok(None);
         };
         charge(steps)?;
@@ -307,6 +320,31 @@ fn backtrack(
     from: usize,
     gnu: bool,
     filter: bool,
+    edges: (bool, bool),
+) -> Result<Option<Captures>, Error> {
+    paths(p, text, from, gnu, filter, None, edges)
+}
+
+pub(super) fn separator(
+    p: &Prog,
+    text: &[u8],
+    from: usize,
+) -> Result<(Option<std::ops::Range<usize>>, usize), Error> {
+    let mut live = text.len();
+    // Candidate filtering discards incomplete paths, exactly the ones
+    // needed here. Keep the normal backtracking work limit.
+    let caps = paths(p, text, from, false, false, Some(&mut live), (true, true))?;
+    Ok((caps.and_then(|mut v| v[0].take()), live))
+}
+
+fn paths(
+    p: &Prog,
+    text: &[u8],
+    from: usize,
+    gnu: bool,
+    filter: bool,
+    mut live: Option<&mut usize>,
+    edges: (bool, bool),
 ) -> Result<Option<Captures>, Error> {
     let mut work = blank(p);
     let mut last = vec![NONE; p.insts.len()];
@@ -321,7 +359,7 @@ fn backtrack(
             .enumerate()
             .any(|(pc, inst)| matches!(inst, Inst::Jmp(to) if *to as usize <= pc));
     let candidates = if filter {
-        super::candidates::search(p, text, from, &mut steps)?
+        super::candidates::search(p, text, from, &mut steps, edges)?
     } else {
         super::candidates::Candidates {
             starts: Vec::new(),
@@ -365,8 +403,16 @@ fn backtrack(
                     return Err(Error::Limit);
                 }
                 let inst = p.insts[pc as usize];
+                if let Some(first) = live.as_deref_mut() {
+                    if pos == text.len() {
+                        *first = (*first).min(start);
+                    }
+                }
                 match inst {
                     Inst::Match => {
+                        if live.is_some() && start == pos {
+                            break;
+                        }
                         if best
                             .as_ref()
                             .is_none_or(|old| better(p, text, pos.max(old[1]), &work, old, gnu))
@@ -429,12 +475,20 @@ fn backtrack(
                         update(p, inst, &mut work, pos);
                     }
                     Inst::Assert(a) => {
-                        if !Context::at(text, pos).holds(a, p.newline) {
+                        if !Context::at(text, pos).holds(a, p.newline, edges) {
                             break;
                         }
                     }
                     Inst::Backref(n) => {
-                        let Some(end) = reference(p, text, pos, &work, n as usize, &mut steps)?
+                        let Some(end) = reference(
+                            p,
+                            text,
+                            pos,
+                            &work,
+                            n as usize,
+                            &mut steps,
+                            live.as_deref_mut(),
+                        )?
                         else {
                             break;
                         };

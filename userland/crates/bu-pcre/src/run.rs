@@ -51,6 +51,7 @@ impl<'a> Stack<'a> {
 }
 struct State<'t> {
     text: &'t [u8],
+    edges: (bool, bool),
     origin: usize,
     steps: usize,
     seen: HashSet<(usize, usize)>,
@@ -58,9 +59,16 @@ struct State<'t> {
     slots: Vec<Option<Range<usize>>>,
     undo: Vec<(usize, Option<Range<usize>>)>,
 }
-pub fn search(re: &Regex, text: &[u8], offset: usize, steps: usize) -> Result<Option<Captures>> {
+pub fn search(
+    re: &Regex,
+    text: &[u8],
+    offset: usize,
+    steps: usize,
+    edges: (bool, bool),
+) -> Result<Option<Captures>> {
     let mut state = State {
         text,
+        edges,
         origin: offset,
         steps,
         seen: HashSet::new(),
@@ -362,12 +370,16 @@ impl State<'_> {
                 c.scalar().is_some_and(class::vertical)
             }),
             Atom::Anchor(k, m) => match k {
-                'A' => pos == 0,
+                'A' => self.edges.0 && pos == 0,
                 'G' => pos == self.origin,
-                'z' => rest.is_empty(),
-                '^' => pos == 0 || *m && !rest.is_empty() && prev() == Some(Unit::Scalar('\n')),
+                'z' => self.edges.1 && rest.is_empty(),
+                '^' => {
+                    self.edges.0 && pos == 0
+                        || *m && !rest.is_empty() && prev() == Some(Unit::Scalar('\n'))
+                }
                 '$' | 'Z' => {
-                    rest.is_empty() || rest == b"\n" || *m && next == Some(Unit::Scalar('\n'))
+                    self.edges.1 && (rest.is_empty() || rest == b"\n")
+                        || *m && next == Some(Unit::Scalar('\n'))
                 }
                 'b' | 'B' => {
                     (prev().and_then(Unit::scalar).is_some_and(class::word)

@@ -140,6 +140,21 @@ impl Regex {
         if !text.is_boundary(offset) {
             return Err(Error::InvalidOffset);
         }
-        run::search(self, text, offset, steps)
+        run::search(self, text, offset, steps, (true, true))
+    }
+    /// The pair indicates whether this UTF-8 chunk includes the record start and end.
+    pub fn find_in_chunk(
+        &self,
+        text: &str,
+        offset: usize,
+        edges: (bool, bool),
+    ) -> Result<Option<Range<usize>>> {
+        if !text.is_char_boundary(offset) {
+            return Err(Error::InvalidOffset);
+        }
+        Ok(
+            run::search(self, text.as_bytes(), offset, DEFAULT_LIMIT, edges)?
+                .and_then(|mut v| v[0].take()),
+        )
     }
 }

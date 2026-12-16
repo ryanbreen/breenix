@@ -1,0 +1,94 @@
+"""Run with python3 tests/review.py PATH_TO_GREP from the grep package."""
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+
+GREP = Path(sys.argv.pop(1)).resolve()
+
+
+class Grep(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=".")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def check(self, args, data, out, status=0, err=b""):
+        p = sp.run([GREP, *args], cwd=self.root, input=data, capture_output=True)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (status, out, err))
+
+    def test_output_alias(self):
+        path = self.root / "data"
+        path.write_bytes(b"cat\n")
+        os.link(path, self.root / "alias")
+        with path.open("ab") as out:
+            # Bound the old implementation even if it reads its own writes.
+            p = sp.run([GREP, "-m2", "cat", "alias"], cwd=self.root,
+                       stdout=out, stderr=sp.PIPE)
+        self.assertEqual((p.returncode, path.read_bytes()), (2, b"cat\n"))
+        self.assertIn(b"alias: input file is also the output", p.stderr)
+
+    def test_nul_ends_record_before_eof(self):
+        with sp.Popen([GREP, "-q", "cat"], stdin=sp.PIPE) as p:
+            try:
+                p.stdin.write(b"\0" * 16384 + b"cat\0")
+                p.stdin.flush()
+                self.assertEqual(p.wait(timeout=2), 0)
+            finally:
+                p.stdin.close()
+
+    def test_terminal(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with sp.Popen([GREP, "hit"], stdin=sp.PIPE, stdout=slave) as p:
+            p.stdin.write(b"hit one\nmiss\n")
+            p.stdin.flush()
+            self.assertTrue(select.select([master], [], [], 2)[0])
+            self.assertEqual(os.read(master, 128).strip(), b"hit one")
+
+    def test_bad_encoding(self):
+        data = b"\xe9\ncat two\ncat \xe9\ncat three\n"
+        out = b"cat two\ncat three\n"
+        err = b"grep: (standard input): binary file matches\n"
+        self.check(["-C1", "cat"], data, out, err=err)
+        self.check(["-I", "cat"], data, out)
+        self.check(["-B1", "two"], data, b"cat two\n", err=err)
+
+    def test_record_boundaries(self):
+        for pat, data in [(r"^ dog", b"\xe9 dog"), ("^$", b"\xe9"), ("a$", b"a\xe9b")]:
+            with self.subTest(pattern=pat):
+                self.check(["-c", pat], data, b"0\n", 1)
+        self.check(["-xc", "cat "], b"cat \xe9\n", b"0\n", 1)
+        self.check(["-Ec", "^cat|dog$"], b"cat\xe9\n\xe9dog\n", b"2\n")
+
+    def test_raw_names_and_patterns(self):
+        name = b"caf\xe9"
+        data = name + b" x\n"
+        (self.root / os.fsdecode(name)).write_bytes(data)
+        self.check(["-ar", "caf"], b"", name + b":" + data)
+        self.check(["-a", name, name], b"", data)
+        (self.root / "pf").write_bytes(name + b"\n")
+        self.check(["-af", "pf"], data + b"caf\xea\n", data)
+
+    def test_implicit_root(self):
+        for d in [".git", "src"]:
+            (self.root / d).mkdir()
+            (self.root / d / "x").write_bytes(b"cat\n")
+        args = ["-r", "--exclude-dir=.*", "cat"]
+        self.check(args, b"", b"src/x:cat\n")
+        self.check([*args, "."], b"", b"", 1)
+
+    def test_context_cluster(self):
+        for flag in ["-n1", "-1n", "-in3"]:
+            with self.subTest(flag=flag):
+                self.check([flag, "hit"], b"a\nhit\nb\n", b"1-a\n2:hit\n3-b\n")
+        self.check(["-n1e2"], b"a\n2\nb\n", b"1-a\n2:2\n3-b\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
