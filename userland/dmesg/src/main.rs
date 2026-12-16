@@ -112,6 +112,7 @@ fn page(data: &[u8]) -> io::Result<()> {
 }
 
 fn run() -> Result<()> {
+    bu_sys::default_sigpipe().map_err(|e| format!("SIGPIPE: {e}"))?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some(o) = Options::parse(&args, io::stdout().is_terminal())? else {
         return Ok(());
@@ -126,8 +127,10 @@ fn run() -> Result<()> {
         records(&o, clock, &mut data).map_err(read_error)?;
         return page(&data).map_err(|e| format!("pager: {e}").into());
     }
-    records(&o, clock, io::stdout().lock()).map_err(|e| {
-        if let Some(path) = o.file {
+    records(&o, clock, bu_diag::FilterOutput).map_err(|e| {
+        if bu_diag::is_write_error(&e) {
+            e.to_string().into()
+        } else if let Some(path) = o.file {
             error_value(
                 "cannot open ",
                 path.as_os_str(),
