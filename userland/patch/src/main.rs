@@ -116,7 +116,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             fuzz: number("fuzz")?.unwrap_or(2),
         };
         let mut names = if context || unified {
-            [header(first), header(second)]
+            [Some(header(first)?), Some(header(second)?)]
         } else {
             [None, None]
         };
@@ -147,8 +147,8 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             absent.swap(0, 1);
             names.swap(0, 1)
         }
-        let mut dest_null = absent[1] || names[1] == Some("/dev/null");
-        let creating = absent[0] || names[0] == Some("/dev/null");
+        let mut dest_null = absent[1] || names[1].as_deref() == Some(Path::new("/dev/null"));
+        let creating = absent[0] || names[0].as_deref() == Some(Path::new("/dev/null"));
         let target = if let Some(f) = &file {
             f.clone()
         } else {
@@ -156,8 +156,8 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 .into_iter()
                 .zip(absent)
                 .filter_map(|(name, missing)| if missing { None } else { name })
-                .filter(|&n| n != "/dev/null")
-                .filter_map(|s| relative(s, strip))
+                .filter(|n| n != Path::new("/dev/null"))
+                .filter_map(|s| relative(&s, strip))
                 .collect::<Vec<_>>();
             candidates
                 .iter()
@@ -485,13 +485,52 @@ fn epoch_header(row: &[u8]) -> bool {
     (stamp.starts_with("1970-01-01 ") || stamp.starts_with("1969-12-31 "))
         && bu_time::Zone::utc().parse(stamp, epoch) == Ok(epoch)
 }
-fn header(row: &[u8]) -> Option<&str> {
-    let name = std::str::from_utf8(row.get(4..)?).ok()?.trim_end();
-    Some(name.split_once('\t').map_or(name, |(n, _)| n))
+fn header(row: &[u8]) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = row[4..]
+        .split(|b| matches!(b, b'\t' | b'\r' | b'\n'))
+        .next()
+        .unwrap_or_default();
+    if !name.starts_with(b"\"") {
+        return Ok(std::ffi::OsStr::from_bytes(name).into());
+    }
+    let mut bytes = name[1..]
+        .strip_suffix(b"\"")
+        .ok_or_else(|| invalid(GARBAGE))?
+        .iter()
+        .copied();
+    let mut decoded = Vec::new();
+    while let Some(c) = bytes.next() {
+        if c != b'\\' {
+            decoded.push(c);
+            continue;
+        }
+        decoded.push(match bytes.next().ok_or_else(|| invalid(GARBAGE))? {
+            c @ (b'"' | b'\\') => c,
+            b'a' => 7,
+            b'b' => 8,
+            b't' => 9,
+            b'n' => 10,
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => 13,
+            c @ b'0'..=b'3' => {
+                let mut v = c - b'0';
+                for _ in 0..2 {
+                    let Some(d @ b'0'..=b'7') = bytes.next() else {
+                        return Err(invalid(GARBAGE));
+                    };
+                    v = v * 8 + (d - b'0');
+                }
+                v
+            }
+            _ => return Err(invalid(GARBAGE)),
+        });
+    }
+    Ok(std::ffi::OsStr::from_bytes(&decoded).into())
 }
 // Never let a path taken from the patch traverse a link or escape its root.
-fn relative(name: &str, strip: Option<usize>) -> Option<PathBuf> {
-    let p = Path::new(name);
+fn relative(p: &Path, strip: Option<usize>) -> Option<PathBuf> {
     let mut path = PathBuf::new();
     let parts = if let Some(n) = strip {
         p.components().skip(n).collect()
