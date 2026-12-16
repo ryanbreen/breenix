@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "program": "bu-hash",
+  "binary": "bu-hash",
+  "provenance": "Capture with bcapture on a copy with binary set to cksum. Manual vectors are cited in src/bin/bu-hash.rs.",
+  "cases": [
+    {"id":"crc","argv":["-a","crc","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"crc32b","argv":["-a","crc32b","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"md5","argv":["-a","md5","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha1","argv":["-a","sha1","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha224","argv":["-a","sha224","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha256","argv":["-a","sha256","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha384","argv":["-a","sha384","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha512","argv":["-a","sha512","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha3-224","argv":["-a","sha3","-l","224","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha3-256","argv":["-a","sha3","-l","256","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha3-384","argv":["-a","sha3","-l","384","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"sha3-512","argv":["-a","sha3","-l","512","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"blake2b","argv":["-a","blake2b","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"blake2b-160","argv":["-a","blake2b","-l","160","empty","block","binary"],"fixture":"streams","source":"gnu"},
+    {"id":"vectors","argv":["vectors"],"source":"manual"}
+  ]
+}

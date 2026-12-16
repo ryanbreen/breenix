@@ -90,6 +90,10 @@ name = "bu-fmt"
 version = "0.1.0"
 
 [[package]]
+name = "bu-hash"
+version = "0.1.0"
+
+[[package]]
 name = "bu-human"
 version = "0.1.0"
 dependencies = [
