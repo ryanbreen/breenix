@@ -1,4 +1,5 @@
 use super::{compile, dfa, Assert, Error, Inst, Regex};
+use bu_bytes::ByteSlice;
 use std::{cell::RefCell, ops::Range};
 
 /// One search program and a bounded transition cache for whole records.
@@ -8,20 +9,36 @@ pub struct Union {
 }
 
 impl Union {
+    /// Search the original record so assertions can inspect malformed neighbors.
+    pub fn find_at_bytes(&self, text: &[u8], from: usize) -> Result<Option<Range<usize>>, Error> {
+        let p = &self.regex.0;
+        if p.backrefs || p.minimal != 0 {
+            return self.regex.find_at_bytes(text, from);
+        }
+        if !text.is_boundary(from) {
+            return Err(Error::Offset);
+        }
+        Ok(dfa::cached(
+            p,
+            text,
+            from,
+            false,
+            (true, true),
+            &mut self.cache.borrow_mut(),
+        )
+        .0)
+    }
+
     pub fn find_in_chunk(
         &self,
         text: &str,
         from: usize,
         edges: (bool, bool),
     ) -> Result<Option<Range<usize>>, Error> {
-        let p = &self.regex.0;
-        if edges != (true, true) || p.backrefs || p.minimal != 0 {
+        if edges != (true, true) {
             return self.regex.find_in_chunk(text, from, edges);
         }
-        if !text.is_char_boundary(from) {
-            return Err(Error::Offset);
-        }
-        Ok(dfa::cached(p, text.as_bytes(), from, false, edges, &mut self.cache.borrow_mut()).0)
+        self.find_at_bytes(text.as_bytes(), from)
     }
 }
 
@@ -56,6 +73,8 @@ impl Regex {
             b"",
             super::Options {
                 icase: first.0.icase,
+                word_edges: first.0.word_edges,
+                latin1_icase: first.0.latin1_icase,
                 newline: first.0.newline,
                 ..Default::default()
             },
@@ -75,7 +94,11 @@ impl Regex {
         let mut exits = Vec::new();
         let count = parts.len();
         for (i, Regex(mut arm)) in parts.into_iter().enumerate() {
-            if arm.icase != p.icase || arm.newline != p.newline {
+            if arm.word_edges != p.word_edges
+                || arm.latin1_icase != p.latin1_icase
+                || arm.icase != p.icase
+                || arm.newline != p.newline
+            {
                 return Err(Error::Pattern);
             }
             if p.insts.len() + arm.insts.len() + 3 > u32::MAX as usize {

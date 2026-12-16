@@ -232,6 +232,8 @@ impl Parser<'_> {
                 icase,
                 newline,
                 sed: true,
+                word_edges: bu_regex::WordEdges::Sed,
+                latin1_icase: false,
             },
         )
         .map_err(|e| e.to_string())?;

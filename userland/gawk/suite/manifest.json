@@ -280,6 +280,54 @@
         "BEGIN{print \"\\303\\251\", length(\"\\303\\251\"); printf \"\\377\"; printf \"\\xff\"; print \"\\xc3\\xa9\"}"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "word-edges",
+      "argv": [
+        "/\\<(caf|ERROR|ller)\\>/{print \"word\",NR} {print gsub(/\\ycaf\\y/,\"X\")}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-escape",
+      "argv": [
+        "-b",
+        "BEGIN{printf \"\\u00e9\"; print length(\"\\u00e9\"), length(\"é\"), length(\"\\303\\251\")}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "text-escape",
+      "argv": [
+        "BEGIN{printf \"\\u00e9\"; print length(\"\\u00e9\"), length(\"é\"), length(\"\\303\\251\")}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-name",
+      "argv": [
+        "-v",
+        "é=1",
+        "BEGIN{}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-lib",
+      "argv": [
+        "-l",
+        "é",
+        "BEGIN{}"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "byte-word",
+      "argv": [
+        "-b",
+        "/\\<(caf|ERROR|ller)\\>/{print NR}"
+      ],
+      "source": "gnu"
     }
   ]
 }

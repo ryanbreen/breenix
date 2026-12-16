@@ -175,7 +175,7 @@ pub(super) fn search(
     let mut best: Option<Slots> = None;
     let mut pos = span.start;
     loop {
-        let cx = Context::at(text, pos);
+        let cx = Context::at(text, pos, p.word_edges);
         let mut next = VecDeque::new();
         let mut seen = HashMap::<u32, Slots>::new();
         // Breadth-first relaxation coalesces histories at each depth.
@@ -476,7 +476,7 @@ fn paths(
                         update(p, inst, &mut work, pos);
                     }
                     Inst::Assert(a) => {
-                        if !Context::at(text, pos).holds(a, p.newline, edges) {
+                        if !Context::at(text, pos, p.word_edges).holds(a, p.newline, edges) {
                             break;
                         }
                     }

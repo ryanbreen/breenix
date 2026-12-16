@@ -15,8 +15,23 @@ use bu_locale::Class;
 use compile::{Assert, Inst, Item, Prog};
 use std::ops::Range;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WordEdges {
+    /// Malformed bytes count as their Latin-1 letters for assertions only.
+    Sed,
+    /// Malformed bytes separate words.
+    Gawk,
+    /// Each byte is projected to a scalar, but only ASCII forms words.
+    GawkBytes,
+    /// Like sed for explicit assertions, like gawk for -w.
+    Grep,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
+    pub word_edges: WordEdges,
+    /// Fold malformed Latin-1 byte literals against other malformed bytes.
+    pub latin1_icase: bool,
     /// ERE when true, BRE otherwise. Both recognize GNU escapes.
     pub extended: bool,
     pub icase: bool,
@@ -31,6 +46,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             extended: true,
+            word_edges: WordEdges::Grep,
+            latin1_icase: false,
             icase: false,
             newline: false,
             sed: false,
@@ -217,31 +234,35 @@ struct Context {
     start: bool,
     after_lf: bool,
     after_word: bool,
+    after_invalid: bool,
+    policy: WordEdges,
     next: Option<Unit>,
 }
 
-// GNU sed tests word edges using the byte value for malformed units.
-// Consuming atoms (including \w) still require a scalar.
-fn boundary_word(unit: Unit) -> bool {
-    word(match unit {
-        Unit::Scalar(c) => c,
-        Unit::Invalid(b) => char::from(b),
-    })
+impl WordEdges {
+    fn boundary_word(self, unit: Unit) -> bool {
+        match unit {
+            Unit::Scalar(c) => (self != Self::GawkBytes || c.is_ascii()) && word(c),
+            Unit::Invalid(b) => matches!(self, Self::Sed | Self::Grep) && word(char::from(b)),
+        }
+    }
 }
 
 impl Context {
-    fn at(text: &[u8], pos: usize) -> Self {
+    fn at(text: &[u8], pos: usize, policy: WordEdges) -> Self {
         let prev = text[..pos].units().next_back();
         Self {
             start: pos == 0,
             after_lf: prev == Some(Unit::Scalar('\n')),
-            after_word: prev.is_some_and(boundary_word),
+            policy,
+            after_invalid: matches!(prev, Some(Unit::Invalid(_))),
+            after_word: prev.is_some_and(|u| policy.boundary_word(u)),
             next: text[pos..].units().next(),
         }
     }
 
     fn holds(self, a: Assert, newline: bool, edges: (bool, bool)) -> bool {
-        let right = self.next.is_some_and(boundary_word);
+        let right = self.next.is_some_and(|u| self.policy.boundary_word(u));
         match a {
             Assert::LineStart => edges.0 && self.start || newline && self.after_lf,
             Assert::LineEnd => {
@@ -253,8 +274,13 @@ impl Context {
             Assert::WordEnd => self.after_word && !right,
             Assert::TextStart => edges.0 && self.start,
             Assert::TextEnd => edges.1 && self.next.is_none(),
-            Assert::AfterNonWord => !self.after_word,
-            Assert::BeforeNonWord => !right,
+            Assert::AfterNonWord => {
+                !self.after_word || self.policy == WordEdges::Grep && self.after_invalid
+            }
+            Assert::BeforeNonWord => {
+                !right
+                    || self.policy == WordEdges::Grep && matches!(self.next, Some(Unit::Invalid(_)))
+            }
         }
     }
 }
@@ -286,13 +312,21 @@ impl Prog {
     }
 
     fn takes(&self, inst: Inst, unit: Unit) -> bool {
-        let Unit::Scalar(c) = unit else {
-            return matches!(inst, Inst::Rune(r) if r == unit);
+        let c = match unit {
+            Unit::Scalar(c) => c,
+            Unit::Invalid(b) => {
+                return matches!(inst, Inst::Rune(Unit::Invalid(a))
+                if a == b || self.latin1_icase && self.same(a.into(), b.into()))
+            }
         };
         match inst {
             Inst::Rune(r) => r.scalar().is_some_and(|a| self.same(a, c)),
-            Inst::Word(negate) => word(c) != negate,
-            Inst::Space(negate) => Class::Space.matches(c) != negate,
+            Inst::Word(negate) => self.word_edges.boundary_word(unit) != negate,
+            Inst::Space(negate) => {
+                let space = (self.word_edges != WordEdges::GawkBytes || c.is_ascii())
+                    && Class::Space.matches(c);
+                space != negate
+            }
             Inst::Any => true,
             Inst::AnyButNewline => c != '\n',
             Inst::Bracket(i) => {
@@ -301,9 +335,12 @@ impl Prog {
                     return false;
                 }
                 let hit = b.items.iter().any(|item| {
-                    let test = |ch| match *item {
+                    let test = |ch: char| match *item {
                         Item::Invalid(_) => false,
-                        Item::Class(class) => class.matches(ch),
+                        Item::Class(class) => {
+                            (self.word_edges != WordEdges::GawkBytes || ch.is_ascii())
+                                && class.matches(ch)
+                        }
                         Item::Scalar(s) | Item::Equivalent(s) => self.same(s, ch),
                         // bu-locale collation is scalar order.
                         Item::Range(lo, hi) => (lo..=hi).contains(&ch),

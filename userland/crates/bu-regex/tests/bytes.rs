@@ -28,12 +28,18 @@ fn malformed_bracket_members_only_supply_range_endpoints() {
 }
 
 #[test]
-fn assertions_count_latin1_letters_without_consuming_them() {
+fn sed_assertions_count_latin1_letters_without_consuming_them() {
     let find = |pattern| {
-        Regex::new(pattern, Options::default())
-            .unwrap()
-            .find_bytes(b"r\xe9sum\xe9 sum")
-            .unwrap()
+        Regex::new(
+            pattern,
+            Options {
+                word_edges: bu_regex::WordEdges::Sed,
+                ..Options::default()
+            },
+        )
+        .unwrap()
+        .find_bytes(b"r\xe9sum\xe9 sum")
+        .unwrap()
     };
     assert_eq!(find(r"\<sum\>"), Some(7..10));
     assert_eq!(find(r"\bsum\b"), Some(7..10));

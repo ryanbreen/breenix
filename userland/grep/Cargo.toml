@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-bytes = { path = "../crates/bu-bytes" }
 bu-color = { path = "../crates/bu-color" }
 bu-diag = { path = "../crates/bu-diag" }
 bu-io = { path = "../crates/bu-io" }

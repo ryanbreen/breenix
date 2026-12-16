@@ -399,8 +399,8 @@ impl Evaluator<'_> {
             let bytes = self.cfg.bytes;
             let compare = |x: &[u8], y: &[u8]| {
                 if icase {
-                    case(x, false, bytes)
-                        .cmp(&case(y, false, bytes))
+                    folded(x, bytes)
+                        .cmp(folded(y, bytes))
                         .then_with(|| x.cmp(y))
                 } else {
                     x.cmp(y)
@@ -573,13 +573,16 @@ impl Evaluator<'_> {
                     self.cfg.bytes,
                 )),
                 "index" => {
-                    let (mut s, mut needle) = (self.as_string(&x)?, self.as_string(&values[1])?);
-                    if self.get("IGNORECASE").num() != 0.0 {
-                        s = case(&s, false, self.cfg.bytes);
-                        needle = case(&needle, false, self.cfg.bytes);
-                    }
+                    let (s, needle) = (self.as_string(&x)?, self.as_string(&values[1])?);
                     if needle.is_empty() {
                         Num(1.)
+                    } else if !self.cfg.traditional && self.get("IGNORECASE").truth() {
+                        let needle: Vec<_> = folded(&needle, self.cfg.bytes).collect();
+                        let text: Vec<_> = folded(&s, self.cfg.bytes).collect();
+                        Num(text
+                            .windows(needle.len())
+                            .position(|w| w == needle)
+                            .map_or(0, |i| i + 1) as f64)
                     } else {
                         let found = s.windows(needle.len()).enumerate().find(|(i, w)| {
                             *w == needle

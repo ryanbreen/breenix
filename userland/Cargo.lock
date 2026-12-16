@@ -601,6 +601,7 @@ version = "0.1.0"
 name = "grep"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-color",
  "bu-diag",
  "bu-io",

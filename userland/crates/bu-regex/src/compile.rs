@@ -46,6 +46,8 @@ pub(crate) struct Prog {
     pub(crate) backrefs: bool,
     pub(crate) minimal: u32,
     pub(crate) nsub: usize,
+    pub(crate) word_edges: super::WordEdges,
+    pub(crate) latin1_icase: bool,
     pub(crate) icase: bool,
     pub(crate) newline: bool,
 }
@@ -637,6 +639,8 @@ pub(super) fn parse(pattern: &[u8], options: Options, separator: bool) -> Result
             minimal: 0,
             nsub: 0,
             icase: options.icase,
+            word_edges: options.word_edges,
+            latin1_icase: options.latin1_icase,
             newline: options.newline,
         },
         groups: 0,

@@ -29,7 +29,7 @@ impl Evaluator<'_> {
                 continue;
             }
             if !self.cfg.exec {
-                if let Some((k, v)) = cli::assignment(&path) {
+                if let Some((k, v)) = cli::assignment(&path, self.cfg.bytes) {
                     self.set(&k, Input(v));
                     continue;
                 }

@@ -523,6 +523,14 @@
       ],
       "source": "gnu",
       "fixture": "data"
+    },
+    {
+      "id": "word-edges",
+      "argv": [
+        "-E",
+        "s/\\<(caf|ERROR|ller)\\>/X/g;s/\\bcaf\\b/Y/g;s/\\Bcaf\\B/Z/g"
+      ],
+      "source": "gnu"
     }
   ]
 }
