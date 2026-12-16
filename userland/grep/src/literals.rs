@@ -13,7 +13,6 @@ struct Node {
     output: Option<usize>,
     depth: usize,
     literal: bool,
-    prefix: bool,
 }
 
 pub struct Trie {
@@ -21,7 +20,6 @@ pub struct Trie {
     fold: bool,
     width: usize,
     longest: usize,
-    has_literal: bool,
     shift: [usize; 128],
 }
 
@@ -44,12 +42,11 @@ impl Trie {
             fold,
             width: usize::MAX,
             longest: 0,
-            has_literal: false,
             shift: [0; 128],
         }
     }
 
-    pub fn insert(&mut self, bytes: &[u8], prefix: bool) {
+    pub fn insert(&mut self, bytes: &[u8]) {
         let mut at = 0;
         // Case-sensitive literals may start or end inside a UTF-8 scalar.
         let (raw, unicode) = bytes.split_at(if self.fold { 0 } else { bytes.len() });
@@ -69,11 +66,9 @@ impl Trie {
                 });
             }
         }
-        self.has_literal |= !prefix;
         self.width = self.width.min(self.nodes[at].depth);
         self.longest = self.longest.max(self.nodes[at].depth);
-        self.nodes[at].prefix |= prefix;
-        self.nodes[at].literal |= !prefix;
+        self.nodes[at].literal = true;
     }
 
     fn step(&self, mut at: usize, key: u32) -> usize {
@@ -104,7 +99,7 @@ impl Trie {
                     self.step(self.nodes[at].fail, key)
                 };
                 let suffix = &self.nodes[fail];
-                let output = if suffix.literal || suffix.prefix {
+                let output = if suffix.literal {
                     Some(fail)
                 } else {
                     suffix.output
@@ -116,7 +111,7 @@ impl Trie {
         }
     }
 
-    /// Earliest valid literal and earliest possible start for the regex union.
+    /// Earliest valid literal.
     pub fn find(
         &self,
         bytes: &[u8],
@@ -124,9 +119,9 @@ impl Trie {
         word: bool,
         exact: bool,
         ascii: bool,
-    ) -> (Option<Range<usize>>, Option<usize>) {
+    ) -> Option<Range<usize>> {
         if self.width > bytes.len() - from {
-            return (None, None);
+            return None;
         }
         // A folded scalar may change byte width. Retain only the boundaries
         // that a key ending here can reach.
@@ -139,7 +134,6 @@ impl Trie {
         let mut at = 0;
         let mut i = 0;
         let mut best: Option<Range<usize>> = None;
-        let mut prefix: Option<usize> = None;
         let mut stop = usize::MAX;
         loop {
             let end = if !variable_width {
@@ -151,7 +145,7 @@ impl Trie {
             while let Some(id) = output {
                 let node = &self.nodes[id];
                 output = node.output;
-                if !node.literal && !node.prefix {
+                if !node.literal {
                     continue;
                 }
                 let start = if !variable_width {
@@ -161,12 +155,6 @@ impl Trie {
                 };
                 if exact && start != 0 || word && super::search::ends_word(&bytes[..start]) {
                     continue;
-                }
-                if node.prefix {
-                    if !self.has_literal {
-                        stop = stop.min(i - node.depth + self.longest);
-                    }
-                    prefix = Some(prefix.map_or(start, |old| old.min(start)));
                 }
                 if node.literal
                     && (!exact || end == bytes.len())
@@ -214,6 +202,6 @@ impl Trie {
             at = self.step(at, key);
             i += 1;
         }
-        (best, prefix)
+        best
     }
 }

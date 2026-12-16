@@ -1,5 +1,5 @@
 use super::*;
-use std::{ffi::OsString, io::Read, os::unix::ffi::OsStringExt};
+use std::ffi::OsString;
 use Expr::*;
 
 fn number(s: &str) -> Result<Number> {
@@ -16,7 +16,6 @@ struct Parser<'a> {
     delete: bool,
     prune: bool,
     explicit_depth: bool,
-    files: bool,
     prompt: bool,
 }
 impl<'a> Parser<'a> {
@@ -46,6 +45,9 @@ impl<'a> Parser<'a> {
                 "!" | "-not" => Ok(Not(Box::new(self.expression(3, nesting + 1)?))),
                 "(" => {
                     let x = self.expression(0, nesting + 1)?;
+                    if self.args.is_empty() {
+                        return Err("invalid expression; I was expecting to find a ')' somewhere but did not see one.".into());
+                    }
                     if self.take("(")? != ")" {
                         return Err("expected ')'".into());
                     }
@@ -80,7 +82,22 @@ impl<'a> Parser<'a> {
         if prec != 0 {
             let level = self.plan.level;
             for run in terms.split_mut(|x| cost(x, level).is_none()) {
-                run.sort_by_key(|x| cost(x, level));
+                run.sort_by_key(|x| {
+                    let likelihood = if level == 3 { likelihood(x) } else { 0 };
+                    (
+                        cost(x, level),
+                        if prec == 1 {
+                            100 - likelihood
+                        } else {
+                            likelihood
+                        },
+                    )
+                });
+                if self.plan.trace("opt") {
+                    for term in run {
+                        eprintln!("opt: {} likelihood {}%", describe(term), likelihood(term));
+                    }
+                }
             }
         }
         Ok(match prec {
@@ -115,24 +132,11 @@ impl<'a> Parser<'a> {
             }
             "-follow" => self.plan.walk.follow = Follow::Logical,
             "-files0-from" => {
-                if self.files || !self.plan.roots.is_empty() {
+                if self.plan.files.is_some() || !self.plan.roots.is_empty() {
                     return Err("cannot combine -files0-from with other starting points".into());
                 }
                 let file = self.operand(op)?;
-                let mut data = vec![];
-                bu_io::input(file)
-                    .and_then(|mut f| f.read_to_end(&mut data))
-                    .map_err(|e| e.to_string())?;
-                self.files = true;
-                for path in data.split_inclusive(|&b| b == 0) {
-                    let name = path.strip_suffix(&[0]).unwrap_or(path);
-                    if name.is_empty() {
-                        return Err("invalid zero-length file name".into());
-                    }
-                    self.plan
-                        .roots
-                        .push(OsString::from_vec(name.to_vec()).into());
-                }
+                self.plan.files = Some(file.to_owned());
             }
             "-regextype" => {
                 self.syntax = self.take(op)?;
@@ -169,6 +173,22 @@ impl<'a> Parser<'a> {
                 );
                 if matches!(self.syntax, "emacs" | "findutils-default") {
                     pattern = emacs(&pattern)
+                }
+                if self.syntax == "posix-minimal-basic" {
+                    let mut source = pattern.into_iter();
+                    pattern = Vec::new();
+                    while let Some(c) = source.next() {
+                        if c == b'\\' {
+                            if let Some(next) = source.next() {
+                                if !matches!(next, b'+' | b'?' | b'|') {
+                                    pattern.push(c);
+                                }
+                                pattern.push(next);
+                                continue;
+                            }
+                        }
+                        pattern.push(c);
+                    }
                 }
                 let re = bu_regex::Regex::new_bytes(
                     &pattern,
@@ -222,6 +242,9 @@ impl<'a> Parser<'a> {
             }
             "-perm" => {
                 let v = self.take(op)?;
+                if v.starts_with('+') && v[1..].bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("invalid mode ‘{v}’"));
+                }
                 let mode = v.strip_prefix(['-', '/']).unwrap_or(v);
                 let bits = chown::mode(mode, 0, false, 0)
                     .filter(|_| !mode.is_empty())
@@ -229,14 +252,22 @@ impl<'a> Parser<'a> {
                 return Ok(Perm(v.chars().next().unwrap(), bits));
             }
             "-user" | "-group" => {
-                let name = self.take(op)?;
+                let name = self.operand(op)?.as_bytes();
                 let user = op == "-user";
-                let id = if user {
-                    chown::user(name).map(|p| p.0)
-                } else {
-                    chown::group(name)
-                }
-                .ok_or_else(|| format!("‘{name}’ is not a known {}", &op[1..]))?;
+                let path = if user { "/etc/passwd" } else { "/etc/group" };
+                let id = bu_sys::accounts::parse::id(name.strip_prefix(b"+").unwrap_or(name))
+                    .or_else(|| {
+                        fs::read(path).ok()?.split(|&b| b == b'\n').find_map(|row| {
+                            let mut fields = row.split(|&b| b == b':');
+                            if fields.next()? != name {
+                                return None;
+                            }
+                            bu_sys::accounts::parse::id(fields.nth(1)?)
+                        })
+                    })
+                    .ok_or_else(|| {
+                        format!("‘{}’ is not a known {}", name.diagnostic(), &op[1..])
+                    })?;
                 return Ok(Count(
                     if user { "-uid" } else { "-gid" }.into(),
                     Number('=', id.into()),
@@ -249,7 +280,7 @@ impl<'a> Parser<'a> {
             "-readable" => return Ok(Access(bu_sys::R_OK)),
             "-writable" => return Ok(Access(bu_sys::W_OK)),
             "-executable" => return Ok(Access(bu_sys::X_OK)),
-            "-fstype" => return Ok(Filesystem(self.take(op)?.into())),
+            "-fstype" => return Ok(Filesystem(self.operand(op)?.into())),
             "-empty" => return Ok(Empty),
             "-samefile" => {
                 let m = self.reference(op)?;
@@ -259,7 +290,17 @@ impl<'a> Parser<'a> {
             "-mtime" | "-mmin" | "-atime" | "-amin" | "-ctime" | "-cmin" => {
                 let minute = op.ends_with("min");
                 let unit = if minute { 60 } else { 86400 } * 1_000_000_000i128;
-                let n = number(self.take(op)?)?;
+                let value = self.take(op)?;
+                let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+                let n = number(whole)?;
+                if !fraction.bytes().all(|b| b.is_ascii_digit()) || value.ends_with('.') {
+                    return Err(format!("invalid argument ‘{value}’"));
+                }
+                // Shift the reference instant by the fractional unit, keeping
+                // the original integer comparison and its half-open window.
+                let digits = &fraction[..fraction.len().min(18)];
+                let shift =
+                    digits.parse::<i128>().unwrap_or(0) * unit / 10i128.pow(digits.len() as u32);
                 let mut base = nanos(self.plan.now);
                 if self.plan.daystart {
                     let z = &self.plan.zone;
@@ -276,7 +317,7 @@ impl<'a> Parser<'a> {
                 if minute && n.0 != '-' {
                     base += unit - 1;
                 }
-                return Ok(Age(op.as_bytes()[1] as char, n, base, unit));
+                return Ok(Age(op.as_bytes()[1] as char, n, base - shift, unit));
             }
             "-newer" | "-anewer" | "-cnewer" => {
                 let m = self.reference(op)?;
@@ -324,6 +365,14 @@ impl<'a> Parser<'a> {
                 let mut words: Vec<OsString> = vec![];
                 loop {
                     let w = self.operand(op)?;
+                    if !ask && w == "+" {
+                        if let Some(prev) = words
+                            .last()
+                            .filter(|x| x.as_bytes().ends_with(b"{}") && x.len() > 2)
+                        {
+                            return Err(format!("In ‘{op} ... {{}} +’ the ‘{{}}’ must appear by itself, but you specified ‘{}’",prev.as_bytes().diagnostic()));
+                        }
+                    }
                     if w == ";" || !ask && w == "+" && words.last().is_some_and(|s| s == "{}") {
                         return action::Exec::new(words, op.ends_with("dir"), ask, w == "+")
                             .map(Exec);
@@ -340,24 +389,75 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let fmt = if op.ends_with("printf") {
-                    Some(self.take(op)?)
+                    Some(self.operand(op)?)
                 } else {
                     None
                 };
                 return output::Output::new(op, file, fmt).map(Output);
             }
             "-help" | "--help" | "-version" | "--version" => return Err(op.into()),
+            _ if !op.starts_with('-') => {
+                return Err(format!("paths must precede expression: `{op}'"))
+            }
             _ => return Err(format!("unknown predicate ‘{op}’")),
         }
         Ok(Const(true))
     }
     fn reference(&mut self, op: &str) -> Result<Metadata> {
         let path = Path::new(self.operand(op)?);
-        metadata(path, self.plan.follow(0), true)
-            .map_err(|e| format!("‘{}’: {}", path.display(), bu_diag::file_error(&e)))
+        metadata(path, self.plan.follow(0), true).map_err(|e| {
+            format!(
+                "‘{}’: {}",
+                path.as_os_str().as_bytes().diagnostic(),
+                bu_diag::file_error(&e)
+            )
+        })
     }
 }
 use std::ffi::OsStr;
+// Among equally expensive tests, short-circuit AND on an unlikely
+// predicate and OR on a likely one. Never cross a side-effect barrier.
+fn likelihood(x: &Expr) -> u8 {
+    match x {
+        Const(true) => 100,
+        Const(false) => 0,
+        Glob(_, pat, _) if pat == "*" => 100,
+        Glob(_, pat, _) if !pat.as_bytes().iter().any(|c| b"*?[".contains(c)) => 1,
+        Glob(..) => 20,
+        Type(false, t) if t == "f" => 80,
+        Type(false, t) if t == "d" => 15,
+        Same(..) => 1,
+        _ => 50,
+    }
+}
+
+fn describe(x: &Expr) -> String {
+    match x {
+        And(v) | Or(v) | Comma(v) => {
+            let op = match x {
+                And(_) => "AND",
+                Or(_) => "OR",
+                _ => "COMMA",
+            };
+            format!(
+                "{}({})",
+                op,
+                v.iter().map(describe).collect::<Vec<_>>().join(", ")
+            )
+        }
+        Not(term) => format!("NOT({})", describe(term)),
+        Glob(k, p, _) => format!("{k} {}", p.as_bytes().diagnostic()),
+        Type(_, kind) => format!("type {kind}"),
+        Const(v) => v.to_string(),
+        Exec(_) => "exec".into(),
+        Output(_) => "output".into(),
+        Delete => "delete".into(),
+        Expr::Regex(_) => "regex".into(),
+        Prune => "prune".into(),
+        Quit => "quit".into(),
+        _ => "metadata".into(),
+    }
+}
 fn cost(x: &Expr, level: u8) -> Option<u8> {
     match x {
         Const(_) | Glob(..) => Some(0),
@@ -385,6 +485,9 @@ fn emacs(pattern: &[u8]) -> Vec<u8> {
                 continue;
             }
         }
+        if bracket && c == b'[' && chars.clone().next() == Some(b':') {
+            out.push(b'\\');
+        }
         if c == b'[' {
             bracket = true
         } else if c == b']' {
@@ -397,6 +500,26 @@ fn emacs(pattern: &[u8]) -> Vec<u8> {
     }
     out
 }
+fn timezone() -> Zone {
+    let tz = env::var_os("TZ");
+    if let Some(raw) = tz.as_deref().filter(|s| s.to_str().is_none()) {
+        let name = raw.as_bytes().strip_prefix(b":").unwrap_or(raw.as_bytes());
+        if name
+            .split(|&b| b == b'/')
+            .all(|s| !matches!(s, b"" | b"." | b".."))
+        {
+            if let Ok(data) =
+                fs::read(Path::new("/usr/share/zoneinfo").join(OsStr::from_bytes(name)))
+            {
+                if let Ok(zone) = Zone::tzif(&data) {
+                    return zone;
+                }
+            }
+        }
+        return Zone::utc();
+    }
+    Zone::load(tz.as_deref().and_then(OsStr::to_str)).unwrap_or_else(|_| Zone::utc())
+}
 pub(super) fn parse(mut args: &[OsString]) -> Result<std::result::Result<(Plan, Expr), ExitCode>> {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -408,15 +531,38 @@ pub(super) fn parse(mut args: &[OsString]) -> Result<std::result::Result<(Plan, 
         depth: false,
         ignore_race: false,
         level: 1,
-        zone: Zone::load(env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc()),
+        zone: timezone(),
         now: Timestamp::new(now.as_secs() as i64, now.subsec_nanos())
             .map_err(|_| "invalid system time")?,
         daystart: false,
         roots: vec![],
+        files: None,
+        debug: HashSet::new(),
         implicit: true,
     };
     while let Some(a) = args.first() {
         match a.to_str().unwrap_or("") {
+            "-D" => {
+                args = &args[1..];
+                let categories = args
+                    .first()
+                    .and_then(|s| s.to_str())
+                    .ok_or("missing debug categories")?;
+                for category in categories.split(',') {
+                    match category {
+                        "help" => {
+                            return Ok(Err(DIAG.help(
+                                "Diagnostics: exec, opt, rates, search, stat, tree, all\n",
+                                0,
+                            )))
+                        }
+                        "all" | "exec" | "opt" | "rates" | "search" | "stat" | "tree" => {
+                            plan.debug.insert(category.into());
+                        }
+                        _ => eprintln!("find: Ignoring unrecognised debug flag ‘{category}’"),
+                    }
+                }
+            }
             "-P" => plan.walk.follow = Follow::Physical,
             "-H" => plan.walk.follow = Follow::Arguments,
             "-L" => plan.walk.follow = Follow::Logical,
@@ -428,9 +574,8 @@ pub(super) fn parse(mut args: &[OsString]) -> Result<std::result::Result<(Plan, 
                 plan.level = s[2..]
                     .parse::<u8>()
                     .ok()
-                    .filter(|&n| n <= 3)
                     .ok_or("invalid optimisation level")?
-                    .max(1)
+                    .clamp(1, 3)
             }
             _ => break,
         }
@@ -450,7 +595,6 @@ pub(super) fn parse(mut args: &[OsString]) -> Result<std::result::Result<(Plan, 
         prune: false,
         delete: false,
         explicit_depth: false,
-        files: false,
         prompt: false,
     };
     let expr = if args.is_empty() {
@@ -472,11 +616,14 @@ pub(super) fn parse(mut args: &[OsString]) -> Result<std::result::Result<(Plan, 
     if p.prune && p.delete && !p.explicit_depth {
         return Err("The -delete action automatically turns on -depth, but -prune does nothing when -depth is in effect.  If you want to carry on anyway, just explicitly use the -depth option.".into());
     }
-    if p.files && p.prompt {
+    if p.plan.files.is_some() && p.prompt {
         return Err("Option -files0-from is incompatible with -ok and -okdir".into());
     }
-    if !p.files && p.plan.roots.is_empty() {
+    if p.plan.files.is_none() && p.plan.roots.is_empty() {
         p.plan.roots.push(".".into())
+    }
+    if p.plan.trace("tree") {
+        eprintln!("tree: {}", describe(&expr));
     }
     Ok(Ok((p.plan, expr)))
 }

@@ -1,0 +1,1 @@
+{prog}: warning: GREP_COLOR='34' is deprecated; use GREP_COLORS='mt=34'

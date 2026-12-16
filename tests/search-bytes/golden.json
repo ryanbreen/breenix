@@ -1,0 +1,130 @@
+{
+  "grep-arg-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "grep-file-ff": [
+    "636166ff3a636166ff0a",
+    ""
+  ],
+  "grep-input-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "egrep-arg-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "egrep-file-ff": [
+    "636166ff3a636166ff0a",
+    ""
+  ],
+  "egrep-input-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "fgrep-arg-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "fgrep-file-ff": [
+    "636166ff3a636166ff0a",
+    ""
+  ],
+  "fgrep-input-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "find-arg-ff": [
+    "636166ff3a646174610a",
+    ""
+  ],
+  "find-file-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "find-input-ff": [
+    "636166ff00",
+    ""
+  ],
+  "xargs-arg-ff": [
+    "636166ff20636166ff0a",
+    ""
+  ],
+  "xargs-file-ff": [
+    "636166ff0a",
+    ""
+  ],
+  "xargs-input-ff": [
+    "636166ff0a",
+    "6563686f20276361662724275c333737270a"
+  ],
+  "grep-arg-e9": [
+    "636166e90a",
+    ""
+  ],
+  "grep-file-e9": [
+    "636166e93a636166e90a",
+    ""
+  ],
+  "grep-input-e9": [
+    "636166e90a",
+    ""
+  ],
+  "egrep-arg-e9": [
+    "636166e90a",
+    ""
+  ],
+  "egrep-file-e9": [
+    "636166e93a636166e90a",
+    ""
+  ],
+  "egrep-input-e9": [
+    "636166e90a",
+    ""
+  ],
+  "fgrep-arg-e9": [
+    "636166e90a",
+    ""
+  ],
+  "fgrep-file-e9": [
+    "636166e93a636166e90a",
+    ""
+  ],
+  "fgrep-input-e9": [
+    "636166e90a",
+    ""
+  ],
+  "find-arg-e9": [
+    "636166e93a646174610a",
+    ""
+  ],
+  "find-file-e9": [
+    "636166e90a",
+    ""
+  ],
+  "find-input-e9": [
+    "636166e900",
+    ""
+  ],
+  "xargs-arg-e9": [
+    "636166e920636166e90a",
+    ""
+  ],
+  "xargs-file-e9": [
+    "636166e90a",
+    ""
+  ],
+  "xargs-input-e9": [
+    "636166e90a",
+    "6563686f20276361662724275c333531270a"
+  ],
+  "find-width-2": [
+    "",
+    ""
+  ],
+  "find-width-3": [
+    "c3a9ff0a",
+    ""
+  ]
+}

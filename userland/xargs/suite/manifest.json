@@ -121,6 +121,52 @@
         "./absent"
       ],
       "fixture": "tree"
+    },
+    {
+      "id": "no-end",
+      "argv": [
+        "-e",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "partial",
+      "argv": [
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nul-word",
+      "argv": [
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "backslash",
+      "argv": [
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "long-word",
+      "argv": [
+        "-s",
+        "15",
+        "echo"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-input",
+      "argv": [
+        "-a",
+        "absent"
+      ],
+      "source": "gnu"
     }
   ]
 }

@@ -545,6 +545,142 @@
         "ca[f]|ERRO[R]|lle[r]"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "context-only",
+      "argv": [
+        "-o",
+        "-C1",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "final-nul",
+      "argv": [
+        "-vc",
+        "cat"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "class-typo",
+      "argv": [
+        "[:space:]"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "leading-star",
+      "argv": [
+        "-E",
+        "^*a"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "escape-letter",
+      "argv": [
+        "\\d"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "close-group",
+      "argv": [
+        "a\\)"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "open-bound",
+      "argv": [
+        "a\\{1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "huge-limit",
+      "argv": [
+        "-m99999999999999999999999",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zero-list",
+      "argv": [
+        "-m0",
+        "-L",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "short-color",
+      "argv": [
+        "--col=never",
+        "x"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dir-prefix",
+      "argv": [
+        "-d",
+        "sk",
+        "x",
+        "."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "line-color",
+      "argv": [
+        "--color=always",
+        "x"
+      ],
+      "source": "gnu",
+      "env": {
+        "GREP_COLORS": "sl=32:ne"
+      }
+    },
+    {
+      "id": "old-color",
+      "argv": [
+        "--color=always",
+        "x"
+      ],
+      "source": "gnu",
+      "env": {
+        "GREP_COLOR": "34"
+      }
+    },
+    {
+      "id": "invert-empty",
+      "argv": [
+        "-vc",
+        ""
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dash-recursive",
+      "argv": [
+        "-r",
+        "cat"
+      ],
+      "source": "gnu",
+      "fixture": "dash"
+    },
+    {
+      "id": "invalid-ere",
+      "argv": [
+        "-aEf",
+        "pattern"
+      ],
+      "source": "gnu",
+      "fixture": "raw"
     }
   ]
 }

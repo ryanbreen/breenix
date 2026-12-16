@@ -30,7 +30,7 @@ impl Exec {
             return Err("missing argument to ‘-exec’".into());
         }
         if local {
-            if words[0].as_bytes().windows(2).any(|w| w == b"{}") {
+            if words[0] != "{}" && words[0].as_bytes().windows(2).any(|w| w == b"{}") {
                 return Err("The command name in -execdir may not contain ‘{}’".into());
             }
             if env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|x| !x.is_absolute())) {
@@ -51,6 +51,13 @@ impl Exec {
     }
     fn invoke(&self, args: &[OsString], s: &mut State) -> io::Result<bool> {
         s.out.flush()?;
+        if s.plan.trace("exec") {
+            eprintln!(
+                "exec: {} ({} arguments)",
+                args[0].as_bytes().diagnostic(),
+                args.len()
+            );
+        }
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]);
         let dir = match self.dir.as_deref() {
@@ -69,7 +76,12 @@ impl Exec {
                 Ok(status.success())
             }
             Err(e) => {
-                s.error(Path::new(&args[0]), e);
+                eprintln!(
+                    "find: ‘{}’: {}",
+                    args[0].as_bytes().diagnostic(),
+                    bu_diag::file_error(&e)
+                );
+                s.failed |= self.batch;
                 Ok(false)
             }
         }
@@ -93,7 +105,7 @@ impl Exec {
                 self.flush(s)?;
                 self.dir = Some(e.parent.clone());
             }
-            Path::new(".").join(e.leaf).into_os_string()
+            Path::new(".").join(e.display_leaf()).into_os_string()
         } else {
             e.path.as_os_str().to_owned()
         };
@@ -107,15 +119,16 @@ impl Exec {
         }
         if self.ask {
             s.out.flush()?;
-            eprint!(
-                "< {} ... {} > ? ",
-                self.words[0].as_bytes().diagnostic(),
-                e.path.as_os_str().as_bytes().diagnostic()
-            );
-            io::stderr().flush()?;
-            let mut reply = String::new();
-            io::stdin().read_line(&mut reply)?;
-            if !reply.starts_with(['y', 'Y']) {
+            let mut err = io::stderr().lock();
+            err.write_all(b"< ")?;
+            err.write_all(self.words[0].as_bytes())?;
+            err.write_all(b" ... ")?;
+            err.write_all(e.path.as_os_str().as_bytes())?;
+            err.write_all(b" > ? ")?;
+            err.flush()?;
+            let mut reply = Vec::new();
+            io::stdin().lock().read_until(b'\n', &mut reply)?;
+            if !matches!(reply.first(), Some(b'y' | b'Y')) {
                 return Ok(false);
             }
         }

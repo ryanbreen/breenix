@@ -24,6 +24,21 @@ class Grep(unittest.TestCase):
         print(flags, f"{elapsed:.4f}s")
         self.assertLess(elapsed, 0.100)  # Release binary, including launch.
 
+    def test_live_arms(self):
+        self.timed_list("-E", "[a-z]+@host{:03}")
+
+    def test_pending_matches(self):
+        for pattern in ("[Ee]rror", r"([Ee])\1rror"):
+            with self.subTest(pattern=pattern):
+                start = time.monotonic()
+                self.check(["-Eo", "-e", "user", "-e", pattern],
+                           b"user," * 12000 + b"\n", b"user\n" * 12000)
+                self.assertLess(time.monotonic() - start, 0.25)
+
+    def test_binary_window(self):
+        (self.root / "bin").write_bytes(b"x\n" * 48000 + b"\0")
+        self.check(["-I", "x", "bin"], b"", b"", 1)
+
     def test_no_prefix(self):
         self.timed_list("-E", "[XYZ]needle{:03}")
 

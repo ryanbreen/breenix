@@ -20,6 +20,16 @@ class Find(unittest.TestCase):
         return subprocess.run([FIND, *args], cwd=self.root, check=True,
                               stdout=options.get("stdout", subprocess.PIPE)).stdout
 
+    def test_debug(self):
+        p = subprocess.run([FIND, "-D", "tree,opt,rates,search,stat,exec",
+                            "-O3", ".", "-name", "*", "-name", "rare",
+                            "-o", "-exec", "echo", "{}", ";"], cwd=self.root,
+                           capture_output=True)
+        self.assertEqual((p.returncode, p.stdout), (0, b".\n"))
+        for tag in [b"tree", b"opt", b"rates", b"search", b"stat", b"exec"]:
+            self.assertIn(tag, p.stderr)
+        self.assertLess(p.stderr.index(b"rare"), p.stderr.index(b"*"))
+
     def test_parent(self):
         (self.root / "real/sub").mkdir(parents=True)
         (self.root / "real/sub/x").touch()
@@ -62,11 +72,38 @@ class Find(unittest.TestCase):
     def test_byte_arguments(self):
         name = b"\xc3\xa9\xff"
         (self.root / os.fsdecode(name)).touch()
-        for op, pattern in [("-regex", name), ("-name", b"?\xff")]:
+        # GNU counts both bytes of é when the name also contains FF.
+        self.assertEqual(self.find(name, "-name", b"?\xff"), b"")
+        for op, pattern in [("-regex", name), ("-name", b"??\xff")]:
             with self.subTest(op=op):
                 self.assertEqual(self.find(name, op, pattern), name + b"\n")
         self.assertEqual(self.find(name, "-execdir", "echo", b"\xfe{}", ";"),
                          b"\xfe./" + name + b"\n")
+
+    def test_ancestor_rename(self):
+        path = self.root / "tree"
+        path.mkdir()
+        for _ in range(100):
+            path /= "d"
+            path.mkdir()
+            (path / "z").touch()
+        (path / "leaf").touch()
+
+        def limit():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+
+        p = subprocess.run([FIND, "tree", "-name", "leaf", "-exec", "mv",
+                            "tree/d/d/d", "tree/d/d/e", ";", "-o", "-name",
+                            "z", "-printf", "%f"], cwd=self.root,
+                           capture_output=True, preexec_fn=limit)
+        self.assertEqual((p.returncode, p.stdout), (0, b"z" * 100), p.stderr)
+
+    def test_origin(self):
+        (self.root / "a").mkdir()
+        (self.root / "a/f").write_bytes(b"wrong")
+        (self.root / "f").write_bytes(b"home")
+        self.assertEqual(self.find("a", "/proc/self/cwd/f", "-path",
+                                   "/proc/*", "-printf", "%s"), b"4")
 
     def test_deep(self):
         def limit():

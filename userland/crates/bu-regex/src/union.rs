@@ -5,7 +5,7 @@ use std::{cell::RefCell, ops::Range};
 /// One search program and a bounded transition cache for whole records.
 pub struct Union {
     regex: Regex,
-    cache: RefCell<dfa::Cache>,
+    cache: Box<RefCell<dfa::Cache>>,
 }
 
 impl Union {
@@ -133,7 +133,7 @@ impl Regex {
         p.insts.push(Inst::Match);
         Ok(Union {
             regex: Self(p),
-            cache: RefCell::default(),
+            cache: Box::default(),
         })
     }
 }

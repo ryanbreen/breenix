@@ -82,13 +82,14 @@ enum Table {
 
 impl Table {
     fn entry<'a>(&self, line: &'a [u8]) -> Option<(u32, &'a [u8])> {
-        use super::accounts::parse::{absolute, id};
+        use super::accounts::parse::id;
         if line.iter().any(u8::is_ascii_control) {
             return None;
         }
         let mut fields = line.split(|&b| b == b':');
         let name = fields.next()?;
-        if name.is_empty() || fields.next()? != b"x" {
+        fields.next()?; // Display lookup is independent of the password field.
+        if name.is_empty() {
             return None;
         }
         let number = id(fields.next()?)?;
@@ -96,9 +97,8 @@ impl Table {
             Self::Users => {
                 id(fields.next()?)?;
                 fields.next()?;
-                if !absolute(fields.next()?) || !absolute(fields.next()?) {
-                    return None;
-                }
+                fields.next()?;
+                fields.next()?;
             }
             Self::Groups => {
                 fields.next()?;
@@ -164,6 +164,13 @@ pub fn mode_string(mode: u32) -> String {
         });
     }
     result
+}
+
+#[test]
+fn display_names_do_not_require_login_fields() {
+    for line in [b"Bob:*:42:1::relative:".as_slice(), b"Bob:x:42:1:::/bin/sh"] {
+        assert_eq!(Table::Users.entry(line), Some((42, b"Bob".as_slice())));
+    }
 }
 
 #[test]

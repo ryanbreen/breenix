@@ -1,3 +1,4 @@
+use bu_bytes::ByteSlice;
 use bu_color::When;
 use bu_opt::{Arg::*, Spec};
 use std::{
@@ -60,7 +61,7 @@ const TABLE: &[Spec] = &[
     Spec::new("help", None, Flag),
 ];
 
-pub const HELP: &str = r#"Usage: grep [OPTION]... PATTERN [FILE]...
+pub const HELP: &str = r#"Usage: grep [OPTION]... PATTERNS [FILE]...
 Search records from files or standard input (-). A match exits 0, no match
 exits 1, and trouble exits 2. With -q a match takes priority over trouble.
 
@@ -133,7 +134,7 @@ pub struct Options {
     pub before: usize,
     pub after: usize,
     pub context: bool,
-    pub separator: Option<String>,
+    pub separator: Option<OsString>,
     pub color: bool,
     pub flush: bool,
     pub binary: Binary,
@@ -145,17 +146,19 @@ pub struct Options {
     pub implicit: bool,
 }
 
-fn lines(file: &OsStr) -> Result<Vec<Vec<u8>>, String> {
+fn lines(file: &OsStr) -> Result<Vec<Vec<u8>>, ParseError> {
     let mut s = Vec::new();
     bu_io::input(file)
         .and_then(|mut f| f.read_to_end(&mut s))
-        .map_err(|e| format!("{}: {}", file.to_string_lossy(), bu_diag::file_error(&e)))?;
+        .map_err(|e| ParseError::File(file.to_owned(), e))?;
     Ok(s.split_inclusive(|&b| b == b'\n')
         .map(|p| p.strip_suffix(b"\n").unwrap_or(p).to_vec())
         .collect())
 }
 
 pub enum ParseError {
+    File(OsString, std::io::Error),
+    Usage,
     Trouble(String),
     Directory(OsString),
 }
@@ -199,16 +202,27 @@ impl Options {
             ..Self::default()
         };
         let parsed = bu_opt::getopt_long(TABLE, args).map_err(|e| {
-            format!("{e}\nUsage: grep [OPTION]... PATTERN [FILE]...\nTry 'grep --help' for more information.")
+            format!("{e}\nUsage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.")
         })?;
         let mut supplied = false;
         let (mut before, mut after, mut both) = (None, None, 0);
         for opt in parsed.options {
             let raw = opt.value.unwrap_or_default();
-            let v = raw.to_string_lossy();
+            let v = raw.as_bytes();
+            let decimal = |digits: &[u8]| {
+                (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit)).then(|| {
+                    digits.iter().fold(0usize, |n, b| {
+                        n.saturating_mul(10).saturating_add(usize::from(b - b'0'))
+                    })
+                })
+            };
             let n = || {
-                v.parse::<usize>()
-                    .map_err(|_| format!("{v}: invalid context length argument"))
+                decimal(v.strip_prefix(b"+").unwrap_or(v)).ok_or_else(|| {
+                    format!(
+                        "{}: invalid context length argument",
+                        raw.as_bytes().diagnostic()
+                    )
+                })
             };
             match opt.name {
                 "extended-regexp" | "basic-regexp" | "fixed-strings" | "perl-regexp" => {
@@ -241,7 +255,15 @@ impl Options {
                 "files-without-match" => o.list = Some(false),
                 "files-with-matches" => o.list = Some(true),
                 "max-count" => {
-                    o.max = usize::try_from(v.parse::<i64>().map_err(|_| "invalid max count")?).ok()
+                    o.max = if let Some(digits) = v.strip_prefix(b"-") {
+                        decimal(digits).ok_or("invalid max count")?;
+                        None
+                    } else {
+                        Some(
+                            decimal(v.strip_prefix(b"+").unwrap_or(v))
+                                .ok_or("invalid max count")?,
+                        )
+                    }
                 }
                 "only-matching" => o.only = true,
                 "quiet" | "silent" => o.quiet = true,
@@ -260,44 +282,49 @@ impl Options {
                     both = n()?;
                     o.context = true
                 }
-                "group-separator" => o.separator = Some(v.into_owned()),
+                "group-separator" => o.separator = Some(raw.to_owned()),
                 "no-group-separator" => o.separator = None,
                 "color" | "colour" => {
-                    o.color = match v.as_ref() {
-                        "yes" | "force" => true,
-                        "no" | "none" => false,
-                        "" | "tty" | "if-tty" => {
-                            bu_sys::isatty_fd(1) && std::env::var("TERM").is_ok_and(|t| t != "dumb")
-                        }
-                        s => When::parse(s).ok_or("invalid color argument")?.enabled(
+                    o.color = match v {
+                        b"yes" | b"force" => true,
+                        b"no" | b"none" => false,
+                        b"" | b"tty" | b"if-tty" => {
                             bu_sys::isatty_fd(1)
-                                && std::env::var("TERM").is_ok_and(|s| s != "dumb"),
-                        ),
+                                && std::env::var_os("TERM").is_some_and(|t| t != "dumb")
+                        }
+                        s => std::str::from_utf8(s)
+                            .ok()
+                            .and_then(When::parse)
+                            .ok_or("invalid color argument")?
+                            .enabled(
+                                bu_sys::isatty_fd(1)
+                                    && std::env::var_os("TERM").is_some_and(|s| s != "dumb"),
+                            ),
                     }
                 }
                 "line-buffered" => o.flush = true,
                 "text" => o.binary = Binary::Text,
                 "I" => o.binary = Binary::Skip,
                 "binary-files" => {
-                    o.binary = match v.as_ref() {
-                        "binary" => Binary::Detect,
-                        "text" => Binary::Text,
-                        "without-match" => Binary::Skip,
+                    o.binary = match v {
+                        b"binary" => Binary::Detect,
+                        b"text" => Binary::Text,
+                        b"without-match" => Binary::Skip,
                         _ => return Err("unknown binary-files type".into()),
                     }
                 }
                 "devices" => {
-                    o.devices = Some(match v.as_ref() {
-                        "read" => true,
-                        "skip" => false,
+                    o.devices = Some(match v {
+                        b"read" => true,
+                        b"skip" => false,
                         _ => return Err("unknown devices method".into()),
                     })
                 }
                 "directories" => {
-                    o.dirs = match v.as_ref() {
-                        "read" => Dirs::Read,
-                        "skip" => Dirs::Skip,
-                        "recurse" => Dirs::Recurse,
+                    o.dirs = match v {
+                        b"rea" | b"read" => Dirs::Read,
+                        b"s" | b"sk" | b"ski" | b"skip" => Dirs::Skip,
+                        b"rec" | b"recu" | b"recur" | b"recurs" | b"recurse" => Dirs::Recurse,
                         _ => return Err(ParseError::Directory(raw.to_owned())),
                     }
                 }
@@ -331,9 +358,7 @@ impl Options {
         o.after = after.unwrap_or(both);
         let mut files = parsed.operands.into_iter().map(OsStr::to_owned);
         if !supplied {
-            let p = files
-                .next()
-                .ok_or("missing pattern\nTry 'grep --help' for more information.")?;
+            let p = files.next().ok_or(ParseError::Usage)?;
             o.patterns
                 .extend(p.as_bytes().split(|&b| b == b'\n').map(<[u8]>::to_vec));
         }
@@ -363,6 +388,13 @@ pub fn arguments() -> Vec<OsString> {
             args.extend(words);
             break;
         } else if let Some(long) = bytes.strip_prefix(b"--") {
+            let key = long.split(|&b| b == b'=').next().unwrap();
+            if matches!(key, b"col" | b"colo") {
+                let mut canonical = OsString::from("--color");
+                canonical.push(OsStr::from_bytes(&long[key.len()..]));
+                args.push(canonical);
+                continue;
+            }
             value = matches!(
                 long,
                 b"regexp"

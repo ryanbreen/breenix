@@ -19,7 +19,7 @@ Read arguments and run COMMAND (default echo) in batches.
  -0 --null                 split at NUL bytes
  -d --delimiter=BYTE       use a literal or escaped separator
  -a --arg-file=FILE        read arguments from FILE
- -E WORD, --eof[=WORD]     stop at the marker (-e defaults to _)
+ -E WORD, --eof[=WORD]     stop at the marker (-e alone clears it)
  -I TEXT, --replace[=TEXT] substitute one line (-i defaults to {})
  -L N, --max-lines[=N]     group logical lines (-l defaults to one)
  -n --max-args=N           group at most N arguments
@@ -79,7 +79,7 @@ impl Group {
 struct Options {
     group: Group,
     size: usize,
-    parallel: usize,
+    parallel: Option<usize>,
     slot: Option<OsString>,
     delim: Option<u8>,
     end: Option<Vec<u8>>,
@@ -116,7 +116,6 @@ fn parse() -> Result<Result<Options, ExitCode>, String> {
         .unwrap_or(524288) as usize)
         .saturating_sub(env_size + 2048);
     let mut o = Options {
-        parallel: 1,
         size: capacity.min(131072),
         ..Default::default()
     };
@@ -146,7 +145,7 @@ fn parse() -> Result<Result<Options, ExitCode>, String> {
                     "null" => o.delim = Some(0),
                     "delimiter" => o.delim = Some(delimiter(v.as_bytes())?),
                     "E" | "eof" => {
-                        o.end = Some(opt.value.unwrap_or(OsStr::new("_")).as_bytes().to_vec())
+                        o.end = Some(opt.value.unwrap_or_default().as_bytes().to_vec())
                             .filter(|s| !s.is_empty())
                     }
                     "max-chars" => {
@@ -159,7 +158,7 @@ fn parse() -> Result<Result<Options, ExitCode>, String> {
                             o.size = capacity
                         }
                     }
-                    "max-procs" => o.parallel = number(0)?,
+                    "max-procs" => o.parallel = Some(number(0)?.min(i32::MAX as usize)),
                     "process-slot-var" => {
                         if v.is_empty() || v.as_bytes().contains(&b'=') {
                             return Err("invalid variable name".into());
@@ -196,14 +195,79 @@ fn parse() -> Result<Result<Options, ExitCode>, String> {
     Ok(Ok(o))
 }
 
+use bu_sys::signals::{
+    sigaction, sigmask, sigprocmask, sigsuspend, Sigaction, SIGCHLD, SIGUSR1, SIGUSR2, SIG_BLOCK,
+    SIG_SETMASK,
+};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+static LIMIT: AtomicUsize = AtomicUsize::new(1);
+extern "C" fn notify(sig: i32) {
+    if sig == SIGCHLD {
+        return;
+    }
+    let _ = LIMIT.fetch_update(Relaxed, Relaxed, |n| {
+        Some(match sig {
+            SIGUSR1 if n != 0 => (n + 1).min(i32::MAX as usize),
+            SIGUSR2 if n == 0 => i32::MAX as usize - 1,
+            SIGUSR2 => n.saturating_sub(1).max(1),
+            _ => n,
+        })
+    });
+}
+
+fn install(limit: usize) -> io::Result<()> {
+    LIMIT.store(limit, Relaxed);
+    let mut action = Sigaction::new(notify);
+    action.flags |= bu_sys::signals::SA_RESTART;
+    for sig in [SIGUSR1, SIGUSR2, SIGCHLD] {
+        sigaction(sig, Some(&action), None).map_err(|e| io::Error::other(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn full(count: usize) -> bool {
+    let limit = LIMIT.load(Relaxed);
+    limit != 0 && count >= limit
+}
+
+// Mask before inspecting the pool. sigsuspend atomically unblocks all three
+// notifications so a resize between the capacity test and sleep cannot be lost.
+fn wait_slot<T>(
+    count: usize,
+    mut scan: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    let mask = sigmask(SIGCHLD) | sigmask(SIGUSR1) | sigmask(SIGUSR2);
+    let mut old = 0;
+    sigprocmask(SIG_BLOCK, Some(&mask), Some(&mut old))
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let result = loop {
+        match scan() {
+            Ok(None) if full(count) => {
+                let _ = sigsuspend(&(old & !mask));
+            }
+            result => break result,
+        }
+    };
+    sigprocmask(SIG_SETMASK, Some(&old), None).map_err(|e| io::Error::other(e.to_string()))?;
+    result
+}
+
+fn message(name: &OsStr, detail: &str) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_all(b"xargs: ");
+    let _ = err.write_all(name.as_bytes());
+    let _ = writeln!(err, ": {detail}");
+}
+
 struct Jobs<'a> {
     o: &'a Options,
     children: Vec<(usize, Child)>,
     status: u8,
 }
 impl Jobs<'_> {
-    fn reap(&mut self, block: bool) -> io::Result<bool> {
-        let single = self.children.len() == 1;
+    fn reap(&mut self, block: bool, draining: bool) -> io::Result<bool> {
+        let count = self.children.len();
         let mut scan = || {
             for (index, (_, child)) in self.children.iter_mut().enumerate() {
                 if let Some(status) = child.try_wait()? {
@@ -217,24 +281,32 @@ impl Jobs<'_> {
                 return Ok(false);
             };
             done
-        } else if single {
+        } else if !draining && self.o.parallel.is_some() {
+            let Some(done) = wait_slot(count, scan)? else {
+                return Ok(false);
+            };
+            done
+        } else if count == 1 {
             (0, self.children[0].1.wait()?)
         } else {
             bu_sys::wait_for_child(scan)?
         };
         self.children.swap_remove(index);
-        let name = self.o.cmd[0].to_string_lossy();
+        let name = &self.o.cmd[0];
         let code = match result.code() {
             Some(0) => 0,
             Some(255) => {
-                eprintln!("xargs: {name}: exited with status 255; aborting");
+                message(name, "exited with status 255; aborting");
                 124
             }
             Some(_) => 123,
             None => {
-                eprintln!(
-                    "xargs: {name}: terminated by signal {}",
-                    result.signal().unwrap_or_default()
+                message(
+                    name,
+                    &format!(
+                        "terminated by signal {}",
+                        result.signal().unwrap_or_default()
+                    ),
                 );
                 125
             }
@@ -246,8 +318,7 @@ impl Jobs<'_> {
         let o = self.o;
         // Drain completed jobs even under -P0. Only block at capacity.
         while !self.children.is_empty() {
-            let full = o.parallel != 0 && self.children.len() >= o.parallel;
-            if !self.reap(full)? {
+            if !self.reap(full(self.children.len()), false)? {
                 break;
             }
         }
@@ -257,19 +328,20 @@ impl Jobs<'_> {
         if o.trace || o.prompt {
             let line = words
                 .iter()
-                .map(|w| bu_quote::Style::Shell.quote(&w.to_string_lossy()))
+                .map(|w| bu_quote::Style::ShellEscape.quote_bytes(w.as_bytes()))
                 .collect::<Vec<_>>()
-                .join(" ");
+                .join(&b' ');
+            io::stderr().write_all(&line)?;
             if o.prompt {
-                eprint!("{line} ?...");
+                eprint!(" ?...");
                 io::stderr().flush()?;
-                let mut reply = String::new();
-                io::BufReader::new(File::open("/dev/tty")?).read_line(&mut reply)?;
-                if !reply.starts_with(['y', 'Y']) {
+                let mut reply = Vec::new();
+                io::BufReader::new(File::open("/dev/tty")?).read_until(b'\n', &mut reply)?;
+                if !matches!(reply.first(), Some(b'y' | b'Y')) {
                     return Ok(());
                 }
             } else {
-                eprintln!("{line}")
+                eprintln!()
             }
         }
         let mut cmd = Command::new(&words[0]);
@@ -287,15 +359,22 @@ impl Jobs<'_> {
         }
         match cmd.spawn() {
             Ok(child) => self.children.push((slot, child)),
+            Err(e)
+                if e.raw_os_error() == Some(7)
+                    && !o.strict
+                    && matches!(o.group, Group::Auto | Group::Args(_))
+                    && words.len() > o.cmd.len() + 1 =>
+            {
+                // The OS also charges for the argument pointer array. Divide
+                // only the unlaunched items, preserving the fixed command.
+                let mid = o.cmd.len() + (words.len() - o.cmd.len()) / 2;
+                self.launch(&words[..mid])?;
+                let mut rest = o.cmd.clone();
+                rest.extend_from_slice(&words[mid..]);
+                self.launch(&rest)?;
+            }
             Err(e) => {
-                DIAG.error(
-                    format!(
-                        "{}: {}",
-                        words[0].to_string_lossy(),
-                        bu_diag::file_error(&e)
-                    ),
-                    1,
-                );
+                message(&words[0], &bu_diag::file_error(&e));
                 self.status = if e.kind() == io::ErrorKind::NotFound {
                     127
                 } else {
@@ -303,8 +382,8 @@ impl Jobs<'_> {
                 };
             }
         }
-        if o.parallel == 1 && !self.children.is_empty() {
-            self.reap(true)?;
+        if o.parallel.is_none() && !self.children.is_empty() {
+            self.reap(true, true)?;
         }
         Ok(())
     }
@@ -342,8 +421,11 @@ impl Batch<'_, '_> {
         self.lines = 0;
         Ok(())
     }
-    fn item(&mut self, word: Vec<u8>) -> io::Result<bool> {
+    fn item(&mut self, mut word: Vec<u8>) -> io::Result<bool> {
         let o = self.jobs.o;
+        if let Some(end) = word.iter().position(|&b| b == 0) {
+            word.truncate(end);
+        }
         if o.delim.is_none() && o.end.as_ref() == Some(&word) {
             return Ok(false);
         }
@@ -408,8 +490,9 @@ impl Batch<'_, '_> {
                     started = true
                 }
             } else if b == 0 {
+                word.push(0);
                 if !warned {
-                    eprintln!("xargs: WARNING: a NUL character occurred in the input. It cannot be passed through in the argument list. Did you mean to use the --null option?");
+                    eprintln!("xargs: WARNING: a NUL character occurred in the input.  It cannot be passed through in the argument list.  Did you mean to use the --null option?");
                     warned = true
                 }
             } else if escaped {
@@ -451,7 +534,7 @@ impl Batch<'_, '_> {
         if let Some(q) = quote {
             return Err(unmatched(q));
         }
-        if started {
+        if started && (!escaped || !word.is_empty()) {
             self.item(word)?;
         }
         if self.words.len() > o.cmd.len() || (!self.seen && !o.skip && !replace) {
@@ -469,7 +552,17 @@ fn unmatched(q: u8) -> io::Error {
 fn run(o: &Options) -> io::Result<u8> {
     bu_sys::default_sigpipe()?;
     bu_sys::default_sigchld()?;
-    let input = bu_io::input(o.file.as_deref().unwrap_or(OsStr::new("-")))?;
+    if let Some(n) = o.parallel {
+        install(n)?;
+    }
+    let path = o.file.as_deref().unwrap_or(OsStr::new("-"));
+    let input = bu_io::input(path).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot open input file {}: {}",
+            String::from_utf8(bu_quote::Style::Locale.quote_bytes(path.as_bytes())).unwrap(),
+            bu_diag::file_error(&e)
+        ))
+    })?;
     let mut jobs = Jobs {
         o,
         children: vec![],
@@ -481,16 +574,23 @@ fn run(o: &Options) -> io::Result<u8> {
             "cannot fit single argument within argument list size limit",
         ));
     }
-    let result = Batch {
+    let mut batch = Batch {
         jobs: &mut jobs,
         words: o.cmd.clone(),
         bytes,
         lines: 0,
         seen: false,
+    };
+    let result = batch.read(input);
+    if result.is_err()
+        && batch.words.len() > o.cmd.len()
+        && !o.strict
+        && !matches!(o.group, Group::Lines(_))
+    {
+        batch.flush()?;
     }
-    .read(input);
     while !jobs.children.is_empty() {
-        jobs.reap(true)?;
+        jobs.reap(true, true)?;
     }
     result.map(|()| jobs.status)
 }
