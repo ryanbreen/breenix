@@ -67,7 +67,15 @@ impl Options {
             .as_bytes()
             .split(u8::is_ascii_whitespace)
             .filter(|a| !a.is_empty())
-            .map(|a| OsString::from_vec(a.to_vec()))
+            .map(|a| {
+                // LESS accepts bare option groups such as FRX. Keep argv
+                // operands and explicit + commands unchanged.
+                if !more && !matches!(a[0], b'-' | b'+') {
+                    OsString::from_vec([&b"-"[..], a].concat())
+                } else {
+                    OsString::from_vec(a.to_vec())
+                }
+            })
             .chain(env::args_os().skip(1));
         while let Some(arg) = args.next() {
             let bytes = arg.as_bytes();

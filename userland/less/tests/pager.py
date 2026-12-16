@@ -22,7 +22,7 @@ PAGES = Path(__file__).resolve().parents[1] / "suite/inputs/pipe.in"
 
 
 class Pager(unittest.TestCase):
-    def launch(self, *args, pipe=False):
+    def launch(self, *args, pipe=False, less=""):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
@@ -36,7 +36,7 @@ class Pager(unittest.TestCase):
 
         self.child = subprocess.Popen(
             [BINARY, *args], stdout=slave, stderr=slave, preexec_fn=session,
-            stdin=subprocess.PIPE if pipe else slave, env={"TERM": "xterm"})
+            stdin=subprocess.PIPE if pipe else slave, env={"TERM": "xterm", "LESS": less})
         self.addCleanup(self.finish)
 
     def finish(self):
@@ -67,6 +67,14 @@ class Pager(unittest.TestCase):
         self.assertIn(b"red fox", last)
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_less_defaults_without_dash(self):
+        self.launch(pipe=True, less="FRX")
+        self.child.stdin.write(b"\x1b[31mone\x1b[m\ntwo\n")
+        self.child.stdin.close()
+        self.assertEqual(self.child.wait(timeout=5), 0)
+        output = self.until(b"two")
+        self.assertIn(b"\x1b[31mone", output)
 
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:
