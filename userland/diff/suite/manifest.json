@@ -170,6 +170,46 @@
       ],
       "fixture": "tree",
       "source": "gnu"
+    },
+    {
+      "id": "forward",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "fixture": "forward",
+      "source": "gnu"
+    },
+    {
+      "id": "ranges",
+      "argv": [
+        "--forward-ed",
+        "a",
+        "b"
+      ],
+      "fixture": "ranges",
+      "source": "gnu"
+    },
+    {
+      "id": "incomplete",
+      "argv": [
+        "-f",
+        "a",
+        "b"
+      ],
+      "fixture": "incomplete",
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-ef",
+        "a",
+        "b"
+      ],
+      "fixture": "forward",
+      "source": "gnu"
     }
   ]
 }

@@ -69,6 +69,18 @@ fn show(b: u8) -> String {
     }
     s
 }
+fn position_unit(print_bytes: bool) -> &'static str {
+    // GNU uses the POSIX wording only in the plain first-difference message.
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    if !print_bytes && locale.is_none_or(|value| value == "C" || value == "POSIX") {
+        "char"
+    } else {
+        "byte"
+    }
+}
 fn run(p: bu_opt::Parsed) -> Result<u8, String> {
     let (mut list, mut quiet, mut bytes, mut limit, mut skip) =
         (false, false, false, u64::MAX, [0, 0]);
@@ -128,7 +140,6 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
         files.push(f);
     }
     let width = length.to_string().len();
-    let (a, b) = (names[0].to_string_lossy(), names[1].to_string_lossy());
     let (mut line, mut status) = (1u64, 0);
     let mut last_lf = false;
     let mut y = files.pop().unwrap().bytes();
@@ -142,16 +153,20 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
                 _ => {
                     status = 1;
                     if !quiet {
-                        let file = if pair.0.is_none() { &a } else { &b };
+                        let file = names[usize::from(pair.0.is_some())];
+                        let mut stderr = io::stderr().lock();
+                        stderr.write_all(b"cmp: EOF on ")?;
+                        stderr.write_all(file.as_encoded_bytes())?;
                         if i == 0 {
-                            eprintln!("cmp: EOF on {file} which is empty")
+                            writeln!(stderr, " which is empty")?
                         } else if list {
-                            eprintln!("cmp: EOF on {file} after byte {i}")
+                            writeln!(stderr, " after byte {i}")?
                         } else {
-                            eprintln!(
-                                "cmp: EOF on {file} after byte {i}, line {}",
+                            writeln!(
+                                stderr,
+                                " after byte {i}, line {}",
                                 line - u64::from(last_lf)
-                            )
+                            )?
                         }
                     }
                     break;
@@ -170,7 +185,10 @@ fn run(p: bu_opt::Parsed) -> Result<u8, String> {
                         writeln!(out, "{n:width$} {l:3o} {r:3o}")?
                     }
                 } else {
-                    write!(out, "{a} {b} differ: byte {n}, line {line}")?;
+                    out.write_all(names[0].as_encoded_bytes())?;
+                    out.write_all(b" ")?;
+                    out.write_all(names[1].as_encoded_bytes())?;
+                    write!(out, " differ: {} {n}, line {line}", position_unit(bytes))?;
                     if bytes {
                         write!(out, " is {l:3o} {} {r:3o} {}", show(l), show(r))?
                     }

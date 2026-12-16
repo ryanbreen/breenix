@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a",
+      "text": "A\n1\n2\nB\n3\n4\nC\n"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "hex": "6e65770a410a420a2e0aff0a430a"
+    }
+  ]
+}
