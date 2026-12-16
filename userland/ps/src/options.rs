@@ -145,13 +145,11 @@ impl Options {
         (!self.running || s.state == b'R') && ((selected || default) != self.invert)
     }
 
-    pub fn parse(args: Vec<&[u8]>) -> io::Result<Self> {
+    pub fn parse(args: Vec<&[u8]>, width: Option<usize>) -> io::Result<Self> {
         let mut opt = Self::default();
         let mut wide = false;
         let mut format = None;
-        opt.width = std::env::var("COLUMNS")
-            .ok()
-            .and_then(|v| dimension(v.as_bytes()).ok());
+        opt.width = width;
         opt.height = std::env::var("LINES")
             .ok()
             .and_then(|v| dimension(v.as_bytes()).ok());
@@ -237,7 +235,7 @@ impl Options {
                         opt.width = if wide {
                             None
                         } else {
-                            Some(opt.width.unwrap_or_default().max(132))
+                            opt.width.map(|n| n.max(132))
                         };
                         wide = true;
                     }

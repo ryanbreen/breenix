@@ -2,6 +2,13 @@ use super::*;
 use std::fs;
 
 #[test]
+fn terminal_width() {
+    let mut line = "a───\x1b[1mlongname\x1b[0m".as_bytes().to_vec();
+    clip(&mut line, 9);
+    assert_eq!(line, "a───\x1b[1mlo\x1b[0m...".as_bytes());
+}
+
+#[test]
 fn snapshot() {
     let root = std::env::temp_dir().join(format!("pstree-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -34,6 +41,7 @@ fn snapshot() {
             &proc,
             3,
             args.iter().map(|a| a.as_bytes()).collect(),
+            None,
             &mut out,
         )
         .unwrap();

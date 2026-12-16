@@ -207,8 +207,14 @@ fn line(out: &mut dyn Write, opt: &Options, row: Option<&Row>, prefix: &[u8]) ->
     out.write_all(b"\n")
 }
 
-fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::Result<bool> {
-    let opt = Options::parse(args)?;
+fn execute(
+    proc: &Proc,
+    me: u32,
+    args: Vec<&[u8]>,
+    width: Option<usize>,
+    out: &mut dyn Write,
+) -> io::Result<bool> {
+    let opt = Options::parse(args, width)?;
     if let Some(info) = opt.info {
         writeln!(out, "{info}")?;
         return Ok(true);
@@ -286,10 +292,24 @@ fn main() -> std::process::ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let words = args.iter().map(|arg| arg.as_encoded_bytes()).collect();
+    use std::{io::IsTerminal, os::fd::AsFd};
+    let width = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            io::stdout()
+                .is_terminal()
+                .then(|| bu_sys::terminal_columns(io::stdout().as_fd()))
+                .flatten()
+                .filter(|&n| n > 0)
+                .map(usize::from)
+        });
     match execute(
         &Proc::new("/"),
         std::process::id(),
         words,
+        width,
         &mut io::stdout().lock(),
     ) {
         Ok(true) => std::process::ExitCode::SUCCESS,

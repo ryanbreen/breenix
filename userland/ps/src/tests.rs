@@ -34,6 +34,7 @@ fn snapshot() {
             &proc,
             3,
             args.iter().map(|a| a.as_bytes()).collect(),
+            None,
             &mut out,
         )
         .unwrap();
@@ -94,6 +95,12 @@ fn snapshot() {
         run(&["-C", "persistent-install", "-o", "comm="]),
         b"persistent-inst\n"
     );
+    for (width, expected) in [(None, None), (Some(80), Some(132)), (Some(160), Some(160))] {
+        assert_eq!(
+            Options::parse(vec![b"auxw"], width).unwrap().width,
+            expected
+        );
+    }
     fs::write(
         proc.process(2).join("status"),
         b"Name:\tevil\nx\nPid:\t2\nUid:\t2 2\nGid:\t1 1\n",

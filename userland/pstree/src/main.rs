@@ -90,7 +90,48 @@ fn append_escaped(label: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::Result<bool> {
+// Labels are printable ASCII. Each UTF-8 tree joint occupies one cell,
+// and the highlighting sequences occupy none.
+fn clip(line: &mut Vec<u8>, width: usize) {
+    if line.len() <= width {
+        return;
+    }
+    let mut pos = 0;
+    let mut cells = 0;
+    let mut bold = false;
+    let mut cut = (0, false);
+    while pos < line.len() {
+        if line[pos..].starts_with(b"\x1b[1m") || line[pos..].starts_with(b"\x1b[0m") {
+            bold = line[pos + 2] == b'1';
+            pos += 4;
+            continue;
+        }
+        if cells == width.saturating_sub(3) {
+            cut = (pos, bold);
+        }
+        if cells == width {
+            line.truncate(cut.0);
+            if cut.1 {
+                line.extend(b"\x1b[0m");
+            }
+            line.extend(&b"..."[..width.min(3)]);
+            break;
+        }
+        pos += 1;
+        while pos < line.len() && line[pos] & 0xc0 == 0x80 {
+            pos += 1;
+        }
+        cells += 1;
+    }
+}
+
+fn execute(
+    proc: &Proc,
+    me: u32,
+    args: Vec<&[u8]>,
+    columns: Option<u16>,
+    out: &mut dyn Write,
+) -> io::Result<bool> {
     let mut opt = Options {
         unicode: ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
@@ -299,7 +340,10 @@ fn execute(proc: &Proc, me: u32, args: Vec<&[u8]>, out: &mut dyn Write) -> io::R
             let branches = kids.filter_map(|id| done.remove(id)).collect();
             done.insert(pid, opt.join(label, width, branches));
         }
-        for line in done.remove(&root).unwrap_or_default() {
+        for mut line in done.remove(&root).unwrap_or_default() {
+            if let Some(width) = columns {
+                clip(&mut line, width.into());
+            }
             out.write_all(&line)?;
             out.write_all(b"\n")?
         }
@@ -317,10 +361,17 @@ fn main() -> std::process::ExitCode {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let words = args.iter().map(|arg| arg.as_encoded_bytes()).collect();
+    use std::os::fd::AsFd;
+    let columns = io::stdout()
+        .is_terminal()
+        .then(|| bu_sys::terminal_columns(io::stdout().as_fd()))
+        .flatten()
+        .filter(|&n| n > 0);
     match execute(
         &Proc::new("/"),
         std::process::id(),
         words,
+        columns,
         &mut io::stdout().lock(),
     ) {
         Ok(true) => std::process::ExitCode::SUCCESS,
