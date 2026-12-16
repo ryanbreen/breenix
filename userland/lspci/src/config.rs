@@ -52,12 +52,11 @@ pub(super) fn show(
     write!(out, "\tFlags: ")?;
     for (set, flag) in [
         (command & 4 != 0, "bus master"),
-        (command & 8 != 0, "special cycles"),
-        (command & 16 != 0, "write and invalidate"),
         (command & 32 != 0, "VGA palette snoop"),
+        (command & (1 << 7) != 0, "stepping"),
         (status & 32 != 0, "66MHz"),
         (status & 64 != 0, "user-definable features"),
-        (status & 128 != 0, "fast Back2Back"),
+        (command & (1 << 9) != 0, "fast Back2Back"),
     ] {
         if set {
             write!(out, "{flag}, ")?
@@ -226,4 +225,37 @@ fn capabilities(out: &mut dyn Write, d: &[u8], start: usize) -> io::Result<()> {
         next = cap[1];
     }
     Ok(())
+}
+
+#[test]
+fn verbose_flags_distinguish_command_enables_from_status() {
+    // Single-bit headers from the pciutils 3.13.0 comparison in #3900.
+    let flags = |command: u16, status: u16| {
+        let mut header = [0; 64];
+        header[4..6].copy_from_slice(&command.to_le_bytes());
+        header[6..8].copy_from_slice(&status.to_le_bytes());
+        let mut out = Vec::new();
+        show(&mut out, &header, 0, true, true).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines()
+            .find_map(|s| s.strip_prefix("\tFlags: "))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        [
+            flags(0, 1 << 7),
+            flags(1 << 9, 0),
+            flags(1 << 7, 0),
+            flags(1 << 3, 0),
+            flags(1 << 4, 0)
+        ],
+        [
+            "fast devsel",
+            "fast Back2Back, fast devsel",
+            "stepping, fast devsel",
+            "fast devsel",
+            "fast devsel"
+        ]
+    );
 }
