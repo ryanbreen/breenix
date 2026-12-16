@@ -112,20 +112,26 @@ pub fn unlink_path(path: &str) -> Option<SyscallResult> {
     }))
 }
 
-pub fn stat_path(path: &str) -> Option<Result<Stat, u64>> {
+pub(crate) fn fill_queue_stat(file: &MqFile, st: &mut Stat) {
+    file.fill_stat(st);
+    st.st_dev = device();
+}
+
+pub fn stat_path(path: &str) -> Option<Result<(Stat, Option<MqFile>), u64>> {
     let mut st = Stat::zeroed();
     let filled = match entry(path)? {
         Entry::Directory => {
             fill_directory(&mut st);
-            Ok(())
+            Ok(None)
         }
         Entry::Name(name) => lookup(name).ok_or(ENOENT as u64).map(|queue| {
-            MqFile::new(queue).fill_stat(&mut st);
-            st.st_dev = device();
+            let file = MqFile::new(queue);
+            fill_queue_stat(&file, &mut st);
+            Some(file)
         }),
         Entry::Nothing => Err(ENOENT as u64),
     };
-    Some(filled.map(|()| st))
+    Some(filled.map(|file| (st, file)))
 }
 
 /// access(2): the directory's mode, or the queue's owner and mode.

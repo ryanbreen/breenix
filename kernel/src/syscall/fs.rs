@@ -519,20 +519,25 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         );
 
         if resolved.target == Target::Virtual {
-            if flags & (O_PATH | O_DIRECTORY) != 0 {
+            if flags & O_PATH != 0 {
+                let Ok(path) = String::from_utf8(resolved.path) else {
+                    return SyscallResult::Err(ENOENT as u64);
+                };
+                return match PathFile::lookup(path) {
+                    Ok(file) if flags & O_DIRECTORY != 0 && file.kind != S_IFDIR => {
+                        SyscallResult::Err(ENOTDIR as u64)
+                    }
+                    Ok(file) => install_path(file, flags, None),
+                    Err(e) => SyscallResult::Err(e),
+                };
+            }
+            if flags & O_DIRECTORY != 0 {
                 let stat = match virtual_node::stat(path) {
                     Ok(stat) => stat,
                     Err(e) => return SyscallResult::Err(e),
                 };
-                let directory = stat.st_mode & S_IFMT == S_IFDIR;
-                if !directory && flags & O_DIRECTORY != 0 {
+                if stat.st_mode & S_IFMT != S_IFDIR {
                     return SyscallResult::Err(ENOTDIR as u64);
-                }
-                if flags & O_PATH != 0 {
-                    let Ok(path) = String::from_utf8(resolved.path) else {
-                        return SyscallResult::Err(ENOENT as u64);
-                    };
-                    return install_path(PathFile { stat, path }, flags, None);
                 }
             }
             if flags & O_NOFOLLOW != 0 && path.starts_with("/proc/")
@@ -619,7 +624,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         if flags & O_PATH != 0 && !is_dir {
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             // Keep the VNode for live fstat without opening a FIFO or device.
-            return install_path(PathFile { stat: Stat::zeroed(), path: String::new() }, flags, Some((node, mount_flags)));
+            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::Held::Named };
+            return install_path(file, flags, Some((node, mount_flags)));
         }
         if attrs.kind == NodeKind::Symlink { return SyscallResult::Err(ELOOP as u64); }
         if is_dir && flags & 3 != O_RDONLY { return SyscallResult::Err(EISDIR as u64); }
@@ -681,8 +687,20 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
 // A metadata-only description. Native files use the descriptor's namespace
 // inode, synthetic files retain the identity seen during lookup.
 struct PathFile {
-    stat: Stat,
+    kind: u32,
+    node: virtual_node::Held,
     path: String,
+}
+
+impl PathFile {
+    fn lookup(path: String) -> Result<Self, u64> {
+        let (stat, node) = virtual_node::lookup(&path)?;
+        Ok(Self { kind: stat.st_mode & S_IFMT, node, path })
+    }
+
+    fn current_stat(&self) -> Result<Stat, u64> {
+        self.node.current_stat(&self.path)
+    }
 }
 
 impl core::fmt::Debug for PathFile {
@@ -693,9 +711,10 @@ impl core::fmt::Debug for PathFile {
 
 impl crate::ipc::object::IpcFile for PathFile {
     fn as_any(&self) -> &dyn core::any::Any { self }
-    fn fill_stat(&self, stat: &mut Stat) { *stat = self.stat; }
+    // Like UfsFile, fstat uses the fallible metadata path below.
+    fn fill_stat(&self, stat: &mut Stat) { stat.st_mode = self.kind; }
     fn virtual_directory(&self) -> Option<&str> {
-        (self.stat.st_mode & S_IFMT == S_IFDIR).then_some(self.path.as_str())
+        (self.kind == S_IFDIR).then_some(self.path.as_str())
     }
 }
 
@@ -978,6 +997,11 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
         FstatKind::Ipc(object) => {
             if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
                 if let Err(e) = fill_user_stat(file.mount, file.node, &mut stat) { return SyscallResult::Err(e); }
+            } else if let Some(file) = object.as_any().downcast_ref::<PathFile>() {
+                stat = match file.current_stat() {
+                    Ok(st) => st,
+                    Err(e) => return SyscallResult::Err(e),
+                };
             } else { object.fill_stat(&mut stat); }
         },
         FstatKind::Native(entry) => {
@@ -2032,7 +2056,7 @@ fn readlink_target(dirfd: i32, path: &[u8]) -> Result<alloc::vec::Vec<u8>, u64> 
             }
             if let FdKind::Ipc(object) = entry.kind {
                 if let Some(file) = object.as_any().downcast_ref::<PathFile>()
-                    .filter(|file| file.stat.st_mode & S_IFMT == S_IFLNK)
+                    .filter(|file| file.kind == S_IFLNK)
                 {
                     return crate::fs::procfs::readlink(&file.path);
                 }
@@ -4146,7 +4170,7 @@ pub fn sys_utimensat(dirfd: i32, path_ptr: u64, times_ptr: u64, flags: u32) -> S
             return SyscallResult::Err(super::errno::EBADF as u64);
         }
 
-        let entry = match super::metadata::descriptor_entry(dirfd) {
+        let entry = match super::metadata::io_entry(dirfd) {
             Ok(entry) => entry,
             Err(error) => return SyscallResult::Err(error),
         };
@@ -4222,7 +4246,7 @@ fn update_inode_timestamps(
 
 /// Flush the open inode's data and metadata through its filesystem.
 pub fn sys_fsync(fd: i32) -> SyscallResult {
-    let entry = match super::metadata::descriptor_entry(fd) {
+    let entry = match super::metadata::io_entry(fd) {
         Ok(entry) => entry,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -4470,7 +4494,7 @@ pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult
     if offset < 0 || len < 0 || !(0..=5).contains(&advice) {
         return SyscallResult::Err(EINVAL as u64);
     }
-    let entry = match super::metadata::descriptor_entry(fd) {
+    let entry = match super::metadata::io_entry(fd) {
         Ok(entry) => entry,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -4512,7 +4536,7 @@ pub fn sys_fallocate(fd: i32, mode: u32, offset: i64, len: i64) -> SyscallResult
     if mode != 0 {
         return SyscallResult::Err(EOPNOTSUPP as u64);
     }
-    let entry = match super::metadata::descriptor_entry(fd) {
+    let entry = match super::metadata::io_entry(fd) {
         Ok(entry) => entry,
         Err(errno) => return SyscallResult::Err(errno),
     };
@@ -4547,13 +4571,10 @@ pub fn sys_ftruncate(fd: i32, length: i64) -> SyscallResult {
     if length < 0 {
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
-    let entry = match super::metadata::descriptor_entry(fd) {
+    let entry = match super::metadata::io_entry(fd) {
         Ok(entry) => entry,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    if entry.status_flags() & O_PATH != 0 {
-        return SyscallResult::Err(super::errno::EBADF as u64);
-    }
     if let FdKind::Ipc(object) = &entry.kind {
         if !entry.writable() {
             return SyscallResult::Err(super::errno::EINVAL as u64);

@@ -217,7 +217,7 @@ fn snapshots(fds: &[PollFd]) -> Result<Vec<Option<FileDescriptor>>, u64> {
     // PROCESS_MANAGER (#1650), unless a hold of that lock is changing it.
     #[cfg(target_arch = "x86_64")]
     if let Some(entries) = super::handlers::current_fd_table().and_then(|table| {
-        table.try_read_lockless(|inner| FileDescriptor::try_snapshots(fds.iter().map(|f| inner.get(f.fd))))
+        table.try_read_lockless(|inner| inner.poll_snapshots(fds.iter().map(|f| f.fd)))
     }) {
         return entries.map_err(|error| error as u64);
     }
@@ -225,7 +225,7 @@ fn snapshots(fds: &[PollFd]) -> Result<Vec<Option<FileDescriptor>>, u64> {
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(3u64)?;
     let (_, process) = manager.find_process_by_thread(tid).ok_or(3u64)?;
-    FileDescriptor::try_snapshots(fds.iter().map(|f| process.fd_table.get(f.fd)))
+    process.fd_table.poll_snapshots(fds.iter().map(|f| f.fd))
         .map_err(|error| error as u64)
 }
 

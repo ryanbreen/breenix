@@ -576,7 +576,7 @@ fn mapping_source(
         .as_ref()
         .and_then(|manager| manager.find_process_by_thread(thread_id))
         .ok_or(bad_fd)?;
-    let descriptor = process.fd_table.get(fd).ok_or(bad_fd)?;
+    let descriptor = process.fd_table.get_io(fd).ok_or(bad_fd)?;
     mark(1);
     if length == 0 {
         return Err(ErrorCode::InvalidArgument as u64);
