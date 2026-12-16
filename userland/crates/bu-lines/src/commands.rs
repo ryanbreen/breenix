@@ -494,7 +494,7 @@ impl Editor {
                     }
                 }
             }
-            b'@' if ex => self.source(s.trim_ascii_start(), out)?,
+            b'@' if ex => self.source(&self.filename(s.trim_ascii_start())?, out)?,
             b'z' => {
                 let start = if ex && s.starts_with(b"+") {
                     s = &s[1..];

@@ -193,3 +193,17 @@ fn global_split_keeps_newlines_in_replacements_only() {
     e.buffer.undo().unwrap();
     assert_eq!(e.buffer.bytes(), b"one\ntwo\none more\n");
 }
+
+#[test]
+fn ex_filename_expands_only_unquoted_percent() {
+    let mut e = Editor::new(Options {
+        ex: true,
+        ..Default::default()
+    });
+    let mut out = Vec::new();
+    assert!(e.command(b"f %.bak", &mut io::empty(), &mut out).is_err());
+    e.name = b"my doc".to_vec();
+    e.command(br"f %.\%.bak", &mut io::empty(), &mut out)
+        .unwrap();
+    assert_eq!(e.name, b"my doc.%.bak");
+}

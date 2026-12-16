@@ -102,14 +102,16 @@ impl Editor {
             .map_err(|_| "Cannot execute shell")?;
         self.bang(out)
     }
-    fn read(&mut self, name: &[u8], startup: bool, out: &mut dyn Write) -> Result<Vec<u8>> {
+    fn read(
+        &mut self,
+        name: &[u8],
+        startup: bool,
+        pipe: bool,
+        out: &mut dyn Write,
+    ) -> Result<Vec<u8>> {
         self.checked(name)?;
-        // A file operand of ex is a literal path. Only a read command
-        // can provide an input pipe in that dialect.
-        let mut data = if let Some(cmd) = name
-            .strip_prefix(b"!")
-            .filter(|_| !(self.options.ex && startup))
-        {
+        let mut data = if pipe {
+            let cmd = &name[1..];
             let child = self
                 .shell(cmd, out)?
                 .stdout(Stdio::piped())
@@ -160,9 +162,29 @@ impl Editor {
         }
     }
     pub(crate) fn open(&mut self, name: &[u8], out: &mut dyn Write) -> Result<()> {
-        let data = self.read(name, true, out)?;
+        let data = self.read(name, true, !self.options.ex && name.starts_with(b"!"), out)?;
         self.load(name, &data);
         Ok(())
+    }
+    pub(crate) fn filename(&self, arg: &[u8]) -> Result<Vec<u8>> {
+        if !self.options.ex || !arg.contains(&b'%') {
+            return Ok(arg.to_vec());
+        }
+        let mut name = Vec::new();
+        let mut bytes = arg.iter().copied().peekable();
+        while let Some(b) = bytes.next() {
+            match b {
+                b'%' => {
+                    self.checked(&self.name)?;
+                    name.extend_from_slice(&self.name);
+                }
+                b'\\' if matches!(bytes.peek(), Some(b'%' | b'\\')) => {
+                    name.push(bytes.next().unwrap());
+                }
+                _ => name.push(b),
+            }
+        }
+        Ok(name)
     }
     pub(crate) fn file_command(
         &mut self,
@@ -172,14 +194,19 @@ impl Editor {
         force: bool,
         out: &mut dyn Write,
     ) -> Result<()> {
+        // Decide whether this is a shell command before expanding a
+        // pathname. The current file's name may itself begin with '!'.
+        let pipe = arg.starts_with(b"!")
+            || (!self.options.ex && arg.is_empty() && self.name.starts_with(b"!"));
         let name = if arg.is_empty() {
             self.name.clone()
-        } else {
+        } else if pipe {
             arg.to_vec()
+        } else {
+            self.filename(arg)?
         };
         self.checked(&name)?;
         let path = Path::new(OsStr::from_bytes(&name));
-        let pipe = name.starts_with(b"!") && (!self.options.ex || !arg.is_empty());
         match cmd {
             b'f' => {
                 if pipe {
@@ -200,7 +227,7 @@ impl Editor {
                 if cmd == b'e' && !force && self.buffer.modified() && !self.warned {
                     return Err(MODIFIED);
                 }
-                let data = self.read(&name, self.options.ex, out)?;
+                let data = self.read(&name, self.options.ex, pipe && !self.options.ex, out)?;
                 self.load(&name, &data);
             }
             b'r' => {
@@ -212,7 +239,7 @@ impl Editor {
                     },
                     |r| r.1,
                 );
-                let data = self.read(&name, false, out)?;
+                let data = self.read(&name, false, pipe, out)?;
                 self.buffer.replace(at, 0, buffer::split(&data));
                 if self.name.is_empty() && !pipe {
                     self.renamed = true;
