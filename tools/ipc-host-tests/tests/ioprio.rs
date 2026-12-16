@@ -103,7 +103,12 @@ fn selectors_ownership_and_priority() {
     assert_eq!(get(1, 1), Ok(16390));
     assert_eq!(get(1, 3), Ok(0));
     assert_eq!(set(1, 0, 8192), Err(errno::EPERM as u64));
-    for value in [1, 16392, 24577, 32768, 65536] {
+    // PR #3881's black-box probe: ionice -c 3 sends 24583 (idle, data 7).
+    for value in [24583, 24577, 24584] {
+        assert_eq!(set(1, 0, value), Ok(0));
+        assert_eq!(get(1, 0), Ok(value));
+    }
+    for value in [1, 8200, 16392, 32768, 65536] {
         assert_eq!(set(1, 0, value), Err(errno::EINVAL as u64));
     }
     assert_eq!(get(4, 0), Err(errno::EINVAL as u64));

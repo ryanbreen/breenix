@@ -21,7 +21,8 @@ fn validate(raw: u32) -> Result<u16, u64> {
         value >> IOPRIO_CLASS_SHIFT,
         value & ((1 << IOPRIO_CLASS_SHIFT) - 1),
     ) {
-        (NONE | IDLE, 0) | (RT | BE, 0..=7) => Ok(value),
+        // Idle has no scheduling level, but ionice supplies data that get must preserve.
+        (NONE, 0) | (IDLE, _) | (RT | BE, 0..=7) => Ok(value),
         _ => Err(EINVAL as u64),
     }
 }
