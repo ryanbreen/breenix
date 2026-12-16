@@ -2,13 +2,26 @@
 .SH NAME
 fgconsole \- print the foreground virtual terminal number
 .SH SYNOPSIS
-.B fgconsole [\-n]
+.B fgconsole
+.RB [ \-C " device" ]
+.RB [ \-n ]
 .SH DESCRIPTION
 Print the number of the virtual terminal currently on the display.
 This can differ from the terminal attached to the calling shell.
+.SH OPTIONS
 .TP
-.B \-n
+.BR \-n ", " \-\-next-available
 Report an available terminal number instead. The query does not
 reserve the terminal. Another program can claim it before you do.
+If every terminal is open, the command reports an error and exits 1.
+.TP
+.BR \-C ", " \-\-console= \fIdevice\fR
+Query this console device.
+.TP
+.BR \-h ", " \-\-help
+Show usage.
+.TP
+.BR \-V ", " \-\-version
+Show the release.
 .SH SEE ALSO
 .BR chvt (1), " " openvt (1)
