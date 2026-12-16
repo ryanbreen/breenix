@@ -34,6 +34,10 @@ impl Reader {
             self.buf.drain(..self.start);
             self.start = 0;
         }
+        // A prompt may have no newline when getline blocks on a tty.
+        if io::stdout().is_terminal() {
+            io::stdout().flush()?;
+        }
         let chunk = self.source.fill_buf()?;
         self.eof = chunk.is_empty();
         if bytes {
