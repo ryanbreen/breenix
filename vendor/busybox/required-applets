@@ -37,7 +37,6 @@ od
 paste
 patch
 printf
-ps
 readlink
 realpath
 rm
