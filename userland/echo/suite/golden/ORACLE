@@ -6,3 +6,4 @@ escapes	Homebrew gecho	echo (GNU coreutils) 9.12
 invalid	Homebrew gecho	echo (GNU coreutils) 9.12
 posix	Homebrew gecho	echo (GNU coreutils) 9.12
 posix-n	Homebrew gecho	echo (GNU coreutils) 9.12
+raw-bytes	Homebrew gecho	echo (GNU coreutils) 9.12

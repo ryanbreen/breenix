@@ -24,6 +24,7 @@
         "-ros"
       ],
       "source": "manual"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}], "source": "gnu"}
   ]
 }

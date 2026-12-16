@@ -1,13 +1,6 @@
 //! The three entry points differ only in their initial format and quoting.
 mod options;
 mod render;
-// Stage 2 removes this boundary when the command's formatter accepts bytes.
-fn legacy_text(value: std::ffi::OsString) -> String {
-    value
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
-}
-
 use bu_diag::Diagnostics;
 use bu_time::{TimeStyle, Timestamp, Zone};
 use bu_walk::Follow;
@@ -50,7 +43,16 @@ impl Entry {
         let meta = if o.follow == Some(Follow::Logical)
             || operand && o.follow == Some(Follow::Arguments)
         {
-            fs::metadata(&path)?
+            match fs::metadata(&path) {
+                Err(e)
+                    if !operand
+                        && o.format != Format::Long
+                        && e.kind() == io::ErrorKind::NotFound =>
+                {
+                    fs::symlink_metadata(&path)?
+                }
+                result => result?,
+            }
         } else {
             let m = fs::symlink_metadata(&path)?;
             if operand
@@ -107,11 +109,11 @@ impl Options {
                 Order::Time => b.timestamp(self.time).cmp(&a.timestamp(self.time)),
                 Order::Size => b.meta.len().cmp(&a.meta.len()),
                 Order::Version => {
-                    bu_collate::version(&a.name.to_string_lossy(), &b.name.to_string_lossy())
+                    bu_collate::version_bytes(a.name.as_encoded_bytes(), b.name.as_encoded_bytes())
                 }
                 Order::Extension => a.path.extension().cmp(&b.path.extension()),
-                Order::Width => render::width(&a.name.to_string_lossy())
-                    .cmp(&render::width(&b.name.to_string_lossy())),
+                Order::Width => render::width(a.name.as_encoded_bytes())
+                    .cmp(&render::width(b.name.as_encoded_bytes())),
                 _ => std::cmp::Ordering::Equal,
             }
             .then_with(|| match (a.name.to_str(), b.name.to_str()) {
@@ -134,7 +136,7 @@ struct Listing<'a> {
     position: usize,
     names: Vec<usize>,
     directories: Vec<usize>,
-    host: String,
+    host: OsString,
     link_target: bool,
 }
 
@@ -150,11 +152,11 @@ impl Listing<'_> {
             status,
         );
     }
-    fn entries(&mut self, dir: &Path) -> Option<Vec<Entry>> {
+    fn entries(&mut self, dir: &Path, operand: bool) -> Option<Vec<Entry>> {
         let iter = match fs::read_dir(dir) {
             Ok(i) => i,
             Err(e) => {
-                self.fail("open directory", dir, &e, 2);
+                self.fail("open directory", dir, &e, if operand { 2 } else { 1 });
                 return None;
             }
         };
@@ -219,14 +221,14 @@ impl Listing<'_> {
                 self.diag.error(
                     format_args!(
                         "{}: not listing already-listed directory",
-                        dir.name.to_string_lossy()
+                        bu_quote::diagnostic(&dir.path)
                     ),
                     2,
                 );
                 continue;
             }
             stack.push(Step::Leave(id));
-            let Some(entries) = self.entries(&dir.path) else {
+            let Some(entries) = self.entries(&dir.path, active.len() == 1) else {
                 continue;
             };
             if headers {
@@ -321,21 +323,30 @@ pub fn run(name: &str) -> ExitCode {
     if paths.is_empty() {
         paths.push(".".into())
     }
-    let style = match TimeStyle::resolve(None, o.style.as_deref()) {
+    let style = match TimeStyle::resolve(None, o.style.as_deref().and_then(std::ffi::OsStr::to_str))
+    {
         Ok(s) => s,
         Err(_) if o.format != Format::Long => TimeStyle::parse("locale").unwrap(),
         Err(_) => {
             return diag.usage(
                 format!(
                     "invalid time style '{}'",
-                    o.style.as_deref().unwrap_or_default()
+                    bu_quote::diagnostic(o.style.as_deref().unwrap_or_default())
                 ),
                 2,
             )
         }
     };
     let zone = Zone::load(env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc());
-    let spec = env::var("LS_COLORS").unwrap_or_default();
+    let raw = env::var_os("LS_COLORS").unwrap_or_default();
+    let mut spec = String::new();
+    for chunk in raw.as_encoded_bytes().utf8_chunks() {
+        spec.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            use std::fmt::Write;
+            let _ = write!(spec, "\\{byte:03o}");
+        }
+    }
     let colors = bu_color::Colors::parse(&spec);
     let enabled = o.color && colors.is_ok();
     if o.color && !enabled {
@@ -358,10 +369,10 @@ pub fn run(name: &str) -> ExitCode {
         directories: vec![],
         host: if o.hyperlink {
             bu_sys::system_fields()
-                .map(|[_, node, ..]| legacy_text(node))
+                .map(|[_, node, ..]| node)
                 .unwrap_or_default()
         } else {
-            String::new()
+            OsString::new()
         },
         link_target: colors.link_target(),
     };

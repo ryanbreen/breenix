@@ -1,3 +1,5 @@
 missing	Homebrew gprintenv	printenv (GNU coreutils) 9.12
 null	Homebrew gprintenv	printenv (GNU coreutils) 9.12
 invalid	Homebrew gprintenv	printenv (GNU coreutils) 9.12
+raw-bytes	Homebrew gprintenv	printenv (GNU coreutils) 9.12
+operand-order	Homebrew gprintenv	printenv (GNU coreutils) 9.12

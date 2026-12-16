@@ -1,0 +1,2 @@
+LS_COLORS='*.a=31:';
+export LS_COLORS

@@ -41,7 +41,8 @@ fn main() -> ExitCode {
         return diag.usage(
             format!(
                 "extra operand {}",
-                Style::Locale.quote(&arg.to_string_lossy())
+                String::from_utf8(Style::Locale.quote_bytes(arg.as_encoded_bytes()))
+                    .expect("locale quoting escapes invalid bytes")
             ),
             1,
         );
@@ -50,14 +51,21 @@ fn main() -> ExitCode {
     let mut ignore = 0;
     for option in parsed.options {
         if let Some(value) = option.value {
-            let value = value.to_string_lossy();
-            let Ok(n) = value.parse::<usize>() else {
+            let text = value.as_encoded_bytes().trim_ascii_start();
+            let digits = text.strip_prefix(b"+").unwrap_or(text);
+            if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
                 return diag.error(
-                    format!("invalid number: {}", Style::Locale.quote(&value)),
+                    format!(
+                        "invalid number: {}",
+                        String::from_utf8(Style::Locale.quote_bytes(value.as_encoded_bytes()))
+                            .expect("locale quoting escapes invalid bytes")
+                    ),
                     1,
                 );
-            };
-            ignore = n;
+            }
+            ignore = digits.iter().fold(0usize, |n, b| {
+                n.saturating_mul(10).saturating_add(usize::from(b - b'0'))
+            });
         } else {
             all = true;
         }

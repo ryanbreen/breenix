@@ -386,6 +386,7 @@ dependencies = [
 name = "df"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-diag",
  "bu-human",
  "bu-io",
@@ -422,7 +423,6 @@ dependencies = [
 name = "dircolors"
 version = "0.1.0"
 dependencies = [
- "bu-color",
  "bu-diag",
  "bu-io",
  "bu-opt",
@@ -727,6 +727,7 @@ dependencies = [
 name = "ls"
 version = "0.1.0"
 dependencies = [
+ "bu-bytes",
  "bu-collate",
  "bu-color",
  "bu-diag",

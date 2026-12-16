@@ -13,7 +13,7 @@ pub struct Fixture(BTreeMap<PathBuf, Entry>);
 enum Entry {
     Directory(Attributes),
     File(Attributes, Vec<u8>, usize),
-    Symlink(String),
+    Symlink(std::ffi::OsString),
 }
 
 struct Attributes {
@@ -57,19 +57,24 @@ impl Fixture {
         let mut bytes_left = FIXTURE_BYTES;
         for value in root.array("entries")? {
             let mut fields = Fields::new(value)?;
-            let name = fields.required_string("path")?;
-            if name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            let name = fields.native("path")?;
+            use std::os::unix::ffi::OsStrExt;
+            if name
+                .as_bytes()
+                .split(|&b| b == b'/')
+                .any(|part| matches!(part, b"" | b"." | b".."))
+            {
                 return Err(format!("invalid fixture path {name:?}"));
             }
             let entry = match fields.required_string("kind")?.as_str() {
                 "directory" => Entry::Directory(Attributes::parse(&mut fields, 0o755)?),
-                "symlink" => Entry::Symlink(fields.required_string("target")?),
+                "symlink" => Entry::Symlink(fields.native("target")?),
                 "file" => {
                     let bytes = match (fields.0.remove("text"), fields.string("hex")?) {
                         (Some(Json::String(text)), None) => text.into_bytes(),
                         (None, Some(hex)) => decode_hex(&hex)?,
                         (None, None) => Vec::new(),
-                        _ => return Err(format!("{name}: expected one of text or hex")),
+                        _ => return Err(format!("{name:?}: expected one of text or hex")),
                     };
                     let repeat = usize::try_from(fields.integer("repeat")?.unwrap_or(1))
                         .map_err(|_| "fixture repeat out of range")?;
@@ -82,7 +87,7 @@ impl Fixture {
                         .ok_or("fixture exceeds 16 MiB")?;
                     Entry::File(Attributes::parse(&mut fields, 0o644)?, bytes, repeat)
                 }
-                kind => return Err(format!("{name}: unknown fixture kind {kind:?}")),
+                kind => return Err(format!("{name:?}: unknown fixture kind {kind:?}")),
             };
             fields.finish()?;
             if entries.insert(PathBuf::from(&name), entry).is_some() {
@@ -139,7 +144,7 @@ impl Fixture {
     }
 }
 
-fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
+pub(super) fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid fixture hex".into());
     }

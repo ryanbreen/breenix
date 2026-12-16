@@ -6,3 +6,8 @@ long	Homebrew gls	ls (GNU coreutils) 9.12
 fallback	Homebrew gls	ls (GNU coreutils) 9.12
 colors	Homebrew gls	ls (GNU coreutils) 9.12
 offsets	Homebrew gls	ls (GNU coreutils) 9.12
+raw-bytes	Homebrew gls	ls (GNU coreutils) 9.12
+option-prefixes	Homebrew gls	ls (GNU coreutils) 9.12
+raw-entry	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e ls	ls (GNU coreutils) 9.1
+dangling-target	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e ls	ls (GNU coreutils) 9.1
+aligned-quotes	debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e ls	ls (GNU coreutils) 9.1

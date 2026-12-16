@@ -11,12 +11,12 @@ impl<'a> TimeStyle<'a> {
         Self::parse(option.or(env).unwrap_or("locale"))
     }
     pub fn parse(s: &'a str) -> Result<Self> {
+        let s = s.strip_prefix("posix-").unwrap_or(s);
         let (old, recent) = match s {
             "full-iso" => ("%F %T.%N %z", "%F %T.%N %z"),
             "long-iso" => ("%F %R", "%F %R"),
             "iso" => ("%F ", "%m-%d %R"),
             "locale" => ("%b %e  %Y", "%b %e %R"),
-            _ if s.starts_with("posix-") => return Self::parse("locale"),
             _ => {
                 let fmt = s.strip_prefix('+').ok_or(Error::Style)?;
                 let pair = fmt.split_once('\n').unwrap_or((fmt, fmt));
@@ -146,7 +146,7 @@ impl Zone {
                     let n = if width == 0 { 9 } else { width };
                     let mut v = format!("{:09}", t.nano);
                     v.truncate(n);
-                    if matches!(pad, Some('_' | '-')) {
+                    if matches!(pad, Some('_' | '-')) && t.nano != 0 {
                         v.truncate(v.trim_end_matches('0').len().max(1));
                     }
                     if pad != Some('-') {

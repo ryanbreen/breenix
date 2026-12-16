@@ -149,10 +149,10 @@ pub struct Options {
     pub zero: bool,
     pub width: usize,
     pub tab: usize,
-    pub style: Option<String>,
+    pub style: Option<std::ffi::OsString>,
     pub follow: Option<bu_walk::Follow>,
-    ignore: Vec<String>,
-    hide: Vec<String>,
+    ignore: Vec<std::ffi::OsString>,
+    hide: Vec<std::ffi::OsString>,
 }
 fn initial_width(terminal: Option<u16>, columns: Option<&str>) -> usize {
     terminal
@@ -210,8 +210,8 @@ impl Options {
             show_blocks: false,
             inode: false,
             quote: Style::for_ls(
-                (name != "ls").then_some("escape"),
                 get("QUOTING_STYLE"),
+                (name != "ls").then_some("escape"),
                 tty,
             )
             .unwrap_or(Style::Literal),
@@ -225,15 +225,95 @@ impl Options {
                 get("COLUMNS"),
             ),
             tab: 8,
-            style: get("TIME_STYLE").map(str::to_owned),
+            style: env::var_os("TIME_STYLE"),
             follow: None,
             ignore: vec![],
             hide: vec![],
         };
         let mut explicit = false;
         for opt in opts {
-            let v = opt.value.and_then(|x| x.to_str()).unwrap_or("");
-            let invalid = || format!("invalid argument '{v}' for '--{}'", opt.name);
+            let raw = opt.value.unwrap_or_default();
+            if opt.name == "time-style" && raw.as_encoded_bytes().starts_with(b"+") {
+                o.style = Some(raw.to_owned());
+                continue;
+            }
+            let word = raw.to_str().ok_or_else(|| {
+                format!(
+                    "invalid argument {} for '--{}'",
+                    bu_quote::diagnostic(raw),
+                    opt.name
+                )
+            });
+            let word = if matches!(opt.name, "hide" | "ignore") {
+                ""
+            } else {
+                word?
+            };
+            let choices: &[&str] = match opt.name {
+                "sort" => &[
+                    "size",
+                    "time",
+                    "version",
+                    "none",
+                    "extension",
+                    "width",
+                    "name",
+                ],
+                "time" => &[
+                    "atime",
+                    "access",
+                    "use",
+                    "ctime",
+                    "status",
+                    "birth",
+                    "creation",
+                    "mtime",
+                    "modification",
+                ],
+                "format" => &[
+                    "across",
+                    "horizontal",
+                    "commas",
+                    "long",
+                    "verbose",
+                    "single-column",
+                    "vertical",
+                ],
+                "color" | "hyperlink" | "classify" => &[
+                    "always", "auto", "never", "yes", "no", "force", "none", "tty", "if-tty",
+                ],
+                "indicator-style" => &["none", "slash", "file-type", "classify"],
+                "quoting-style" => &[
+                    "literal",
+                    "shell",
+                    "shell-always",
+                    "shell-escape",
+                    "c",
+                    "escape",
+                    "locale",
+                ],
+                "time-style" => &["full-iso", "long-iso", "iso", "locale"],
+                _ => &[],
+            };
+            let mut matches = choices.iter().copied().filter(|v| v.starts_with(word));
+            let v = match (matches.next(), matches.next()) {
+                (Some(one), None) => one,
+                _ => word,
+            };
+            let invalid = || {
+                let mut message = format!(
+                    "invalid argument {} for ‘--{}’",
+                    Style::Locale.quote(v),
+                    opt.name
+                );
+                if !choices.is_empty() {
+                    message.push_str("\nValid arguments are:");
+                    for choice in choices {
+                        message.push_str(&format!("\n  - ‘{choice}’"));
+                    }
+                }
+                message
+            };
             let when = || match v {
                 "" if opt.value.is_none() => Ok(true),
                 "yes" | "force" => Ok(true),
@@ -272,8 +352,8 @@ impl Options {
                     o.almost = true;
                     o.all = false
                 }
-                "ignore" => o.ignore.push(v.into()),
-                "hide" => o.hide.push(v.into()),
+                "ignore" => o.ignore.push(opt.value.unwrap_or_default().to_owned()),
+                "hide" => o.hide.push(opt.value.unwrap_or_default().to_owned()),
                 "ignore-backups" => o.ignore.push("*~".into()),
                 "reverse" => o.reverse = true,
                 "directory" => o.directory = true,
@@ -369,7 +449,20 @@ impl Options {
                         _ => return Err(invalid()),
                     }
                 }
-                "width" => o.width = v.parse().map_err(|_| invalid())?,
+                "width" => {
+                    o.width = if let Some(hex) = v.strip_prefix("0x") {
+                        usize::from_str_radix(hex, 16)
+                    } else {
+                        v.parse()
+                    }
+                    .or_else(|e| {
+                        if e.kind() == &std::num::IntErrorKind::PosOverflow {
+                            Ok(usize::MAX)
+                        } else {
+                            Err(invalid())
+                        }
+                    })?
+                }
                 "tabsize" => o.tab = v.parse().map_err(|_| invalid())?,
                 "zero" => {
                     o.zero = true;

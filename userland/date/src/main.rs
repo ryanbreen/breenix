@@ -2,6 +2,7 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
 use bu_time::{Timestamp, Zone};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
@@ -32,6 +33,9 @@ const OPTIONS: &[Spec] = &[
     Spec::new("file", Some('f'), Arg::Required),
     Spec::new("iso-8601", Some('I'), Arg::Optional),
     Spec::new("reference", Some('r'), Arg::Required),
+    Spec::new("rfc-2822", None, Arg::Flag),
+    Spec::new("rfc-822", None, Arg::Flag),
+    Spec::new("uct", None, Arg::Flag),
     Spec::new("rfc-email", Some('R'), Arg::Flag),
     Spec::new("rfc-3339", None, Arg::Required),
     Spec::new("resolution", None, Arg::Flag),
@@ -44,7 +48,7 @@ const OPTIONS: &[Spec] = &[
 ];
 
 fn preset(name: &str, unit: &str) -> Option<&'static str> {
-    if name == "rfc-email" {
+    if matches!(name, "rfc-email" | "rfc-2822" | "rfc-822") {
         return Some("%a, %d %b %Y %T %z");
     }
     let iso = name == "iso-8601";
@@ -63,14 +67,21 @@ fn preset(name: &str, unit: &str) -> Option<&'static str> {
     .map(|(_, fmt)| fmt)
 }
 
-fn invalid(input: &str) -> ExitCode {
-    DIAG.error(format!("invalid date {}", Style::Locale.quote(input)), 1)
+fn invalid(input: &[u8]) -> ExitCode {
+    DIAG.error(
+        format!(
+            "invalid date {}",
+            String::from_utf8(Style::Locale.quote_bytes(input))
+                .expect("locale quoting escapes invalid bytes")
+        ),
+        1,
+    )
 }
-fn file_error(name: &str, error: io::Error) -> ExitCode {
+fn file_error(name: &OsStr, error: io::Error) -> ExitCode {
     DIAG.error(
         format!(
             "{}: {}",
-            Style::Shell.quote(name),
+            bu_quote::diagnostic(name),
             bu_diag::file_error(&error)
         ),
         1,
@@ -81,20 +92,25 @@ struct DisplayDate<'a> {
     zone: Zone,
     now: Timestamp,
     debug: bool,
-    format: &'a str,
+    format: &'a [u8],
 }
 
 impl DisplayDate<'_> {
-    fn parse(&self, input: &str, numeric: bool) -> Result<Timestamp, ExitCode> {
+    fn parse(&self, input: &[u8], numeric: bool) -> Result<Timestamp, ExitCode> {
         if self.debug {
-            eprintln!("date: parsing {}", Style::Locale.quote(input));
+            eprintln!(
+                "date: parsing {}",
+                String::from_utf8(Style::Locale.quote_bytes(input))
+                    .expect("locale quoting escapes invalid bytes")
+            );
         }
+        let input = std::str::from_utf8(input).map_err(|_| invalid(input))?;
         let result = if numeric {
             self.zone.parse_numeric(input, self.now, false)
         } else {
             self.zone.parse(input, self.now)
         };
-        let time = result.map_err(|_| invalid(input))?;
+        let time = result.map_err(|_| invalid(input.as_bytes()))?;
         if self.debug {
             if let Ok(resolved) = self.zone.format(time, "%F %T.%N %:z (%Z)") {
                 eprintln!(
@@ -107,13 +123,17 @@ impl DisplayDate<'_> {
         Ok(time)
     }
     fn show(&self, time: Timestamp, out: &mut impl Write) -> io::Result<()> {
-        let text = self
-            .zone
-            .format(time, self.format)
-            .map_err(|_| io::Error::other("time format out of range"))?;
-        writeln!(out, "{text}")
+        for chunk in self.format.utf8_chunks() {
+            let text = self
+                .zone
+                .format(time, chunk.valid())
+                .map_err(|_| io::Error::other("time format out of range"))?;
+            out.write_all(text.as_bytes())?;
+            out.write_all(chunk.invalid())?;
+        }
+        writeln!(out)
     }
-    fn batch(&self, name: &str) -> ExitCode {
+    fn batch(&self, name: &OsStr) -> ExitCode {
         let reader: Box<dyn BufRead> = if name == "-" {
             Box::new(io::stdin().lock())
         } else {
@@ -124,7 +144,7 @@ impl DisplayDate<'_> {
         };
         let mut status = 0;
         let result = bu_io::stdout(|out| {
-            for line in reader.lines() {
+            for line in reader.split(b'\n') {
                 match self.parse(&line?, false) {
                     Ok(time) => self.show(time, out)?,
                     Err(_) => status = 1,
@@ -164,22 +184,22 @@ fn main() -> ExitCode {
     let (mut utc, mut debug) = (false, false);
     let (mut source, mut format) = (None, None);
     for opt in parsed.options {
-        let value = match opt.value {
-            Some(arg) => match arg.to_str() {
-                Some(text) => Some(text),
-                None => return invalid(&arg.to_string_lossy()),
-            },
-            None => None,
-        };
+        let value = opt.value;
         match opt.name {
-            "utc" | "universal" => utc = true,
+            "utc" | "uct" | "universal" => utc = true,
             "debug" => debug = true,
-            "iso-8601" | "rfc-email" | "rfc-3339" => {
+            "iso-8601" | "rfc-2822" | "rfc-822" | "rfc-email" | "rfc-3339" => {
                 if format.is_some() {
                     return DIAG.usage("multiple output formats specified", 1);
                 }
-                let unit = value.unwrap_or("date");
-                format = preset(opt.name, unit);
+                let unit = match value {
+                    None => "date",
+                    Some(v) => match v.to_str() {
+                        Some(s) => s,
+                        None => return invalid(v.as_encoded_bytes()),
+                    },
+                };
+                format = preset(opt.name, unit).map(str::as_bytes);
                 if format.is_none() {
                     return DIAG.usage(
                         format!(
@@ -204,7 +224,7 @@ fn main() -> ExitCode {
                         return DIAG.usage(error, 1);
                     }
                 }
-                source = Some((name, value.unwrap_or("")));
+                source = Some((name, value.unwrap_or_default()));
             }
         }
     }
@@ -212,16 +232,15 @@ fn main() -> ExitCode {
         return DIAG.usage(
             format!(
                 "extra operand {}",
-                Style::Locale.quote(&extra.to_string_lossy())
+                String::from_utf8(Style::Locale.quote_bytes(extra.as_encoded_bytes()))
+                    .expect("locale quoting escapes invalid bytes")
             ),
             1,
         );
     }
     if let Some(arg) = parsed.operands.first() {
-        let Some(value) = arg.to_str() else {
-            return invalid(&arg.to_string_lossy());
-        };
-        if let Some(fmt) = value.strip_prefix('+') {
+        let value = *arg;
+        if let Some(fmt) = value.as_encoded_bytes().strip_prefix(b"+") {
             if format.replace(fmt).is_some() {
                 return DIAG.usage("multiple output formats specified", 1);
             }
@@ -229,7 +248,8 @@ fn main() -> ExitCode {
             return DIAG.usage(
                 format!(
                     "the argument {} lacks a leading '+'",
-                    Style::Locale.quote(value)
+                    String::from_utf8(Style::Locale.quote_bytes(value.as_encoded_bytes()))
+                        .expect("locale quoting escapes invalid bytes")
                 ),
                 1,
             );
@@ -242,7 +262,7 @@ fn main() -> ExitCode {
     } else {
         match Zone::load(std::env::var("TZ").ok().as_deref()) {
             Ok(z) => z,
-            Err(_) => return DIAG.error("invalid time zone", 1),
+            Err(_) => Zone::utc(),
         }
     };
     let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH) else {
@@ -251,7 +271,7 @@ fn main() -> ExitCode {
     let Ok(now) = Timestamp::new(elapsed.as_secs() as i64, elapsed.subsec_nanos()) else {
         return DIAG.error("clock out of range", 1);
     };
-    let (mode, arg) = source.unwrap_or(("now", ""));
+    let (mode, arg) = source.unwrap_or(("now", OsStr::new("")));
     let default = if mode == "resolution" {
         "%s.%N"
     } else {
@@ -261,7 +281,7 @@ fn main() -> ExitCode {
         zone,
         now,
         debug,
-        format: format.unwrap_or(default),
+        format: format.unwrap_or(default.as_bytes()),
     };
     let time = match mode {
         "file" => return display.batch(arg),
@@ -274,7 +294,7 @@ fn main() -> ExitCode {
             Err(e) => return file_error(arg, e),
         },
         "now" => Ok(now),
-        _ => match display.parse(arg, mode == "numeric") {
+        _ => match display.parse(arg.as_encoded_bytes(), mode == "numeric") {
             Ok(t) => Ok(t),
             Err(code) => return code,
         },

@@ -4,6 +4,8 @@
   "format": 1,
   "provenance": "Without a controlling terminal, opening /dev/tty returns ENXIO. The diagnostic is specific to Breenix. The reset_termios test covers the line discipline and RIS bytes.",
   "cases": [
-    {"id": "no-terminal", "argv": [], "source": "manual"}
+    {"id": "no-terminal", "argv": [], "source": "manual"},
+    {"id": "native-name", "argv": [{"hex": "61ff62e9"}], "source": "gnu", "env": {}},
+    {"id": "short-version", "source": "manual", "argv": ["-V"]}
   ]
 }

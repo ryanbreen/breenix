@@ -125,6 +125,16 @@
         "-0xAp-1"
       ],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": ["%s:%q", {"hex": "61ff62e9"}, {"hex": "61ff62e9"}], "source": "gnu"},
+    {"id": "missing-quote", "argv": ["%q"], "source": "gnu"},
+    {"id": "empty-constant", "argv": ["%d", "'"], "source": "gnu"},
+    {"id": "bad-grouping", "argv": ["%'s", "a"], "source": "gnu"},
+    {"id": "vertical-tab", "argv": ["%d", "\u000b3"], "source": "gnu"},
+    {"id": "zero-index", "argv": ["%0$s", "x"], "source": "gnu"},
+    {"id": "float-range", "argv": ["%f", "1e400"], "source": "gnu"},
+    {"id": "universal-escapes", "argv": ["\\u0041\\u007f\\^@\\U00110000"], "source": "gnu"},
+    {"id": "short-escape", "argv": ["\\u41"], "source": "gnu"},
+    {"id": "raw-constant", "argv": ["%d", {"hex": "27ff"}], "source": "gnu", "env": {}}
   ]
 }

@@ -1,9 +1,13 @@
 use super::*;
+use bu_bytes::ByteSlice;
 use std::os::unix::fs::FileTypeExt;
 
-pub(super) fn width(s: &str) -> usize {
-    s.chars()
-        .map(|c| bu_locale::wcwidth(c).max(0) as usize)
+pub(super) fn width(s: &[u8]) -> usize {
+    s.units()
+        .map(|u| {
+            u.scalar()
+                .map_or(1, |c| bu_locale::wcwidth(c).max(0) as usize)
+        })
         .sum()
 }
 
@@ -85,8 +89,9 @@ impl Listing<'_> {
         let (key, mark) = m.map_or(("mi", ""), kind);
         let mut quoted = quoted_name(self.o.quote, name);
         if self.o.mask {
-            quoted = String::from_utf8_lossy(&quoted)
-                .chars()
+            quoted = quoted
+                .units()
+                .map(|u| u.scalar().unwrap_or('?'))
                 .map(|ch| if bu_locale::wcwidth(ch) < 0 { '?' } else { ch })
                 .collect::<String>()
                 .into_bytes()
@@ -102,7 +107,8 @@ impl Listing<'_> {
             .and_then(|p| std::path::absolute(p).ok());
         if let Some(p) = &link {
             use std::os::unix::ffi::OsStrExt;
-            let _ = write!(c.bytes, "\x1b]8;;file://{}", self.host);
+            c.append(b"\x1b]8;;file://", 0);
+            c.append(self.host.as_encoded_bytes(), 0);
             for &b in p.as_os_str().as_bytes() {
                 if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
                     c.bytes.push(b)
@@ -121,7 +127,7 @@ impl Listing<'_> {
                     .unwrap_or(0);
             c.span = (start, start + quoted.len());
         }
-        c.append(&painted, width(&String::from_utf8_lossy(&quoted)));
+        c.append(&painted, width(&quoted));
         if link.is_some() {
             c.append(b"\x1b]8;;\x1b\\", 0)
         }
@@ -131,30 +137,28 @@ impl Listing<'_> {
             Indicator::Type => mark != "*",
             Indicator::Classify => true,
         };
-        if show {
+        if show && !(mark == "@" && path.is_some() && self.o.format == Format::Long) {
             c.append(mark.as_bytes(), mark.len())
         }
     }
-    fn fields(&self, e: &Entry) -> Vec<(String, bool)> {
+    fn fields(&self, e: &Entry) -> Vec<(OsString, bool)> {
         let o = self.o;
         let m = &e.meta;
         let mut fields = Vec::new();
         if o.inode {
-            fields.push((m.ino().to_string(), false))
+            fields.push((m.ino().to_string().into(), false))
         }
         if o.show_blocks {
-            fields.push((o.blocks.format(u128::from(m.blocks()) * 512), false))
+            fields.push((o.blocks.format(u128::from(m.blocks()) * 512).into(), false))
         }
         if o.format == Format::Long {
-            fields.push((bu_sys::mode_string(m.mode()), true));
-            fields.push((m.nlink().to_string(), false));
+            fields.push((bu_sys::mode_string(m.mode()).into(), true));
+            fields.push((m.nlink().to_string().into(), false));
             let owner = || {
                 if o.numeric {
-                    m.uid().to_string()
+                    m.uid().to_string().into()
                 } else {
-                    bu_sys::owner_name(m.uid())
-                        .map(crate::legacy_text)
-                        .unwrap_or_else(|| m.uid().to_string())
+                    bu_sys::owner_name(m.uid()).unwrap_or_else(|| m.uid().to_string().into())
                 }
             };
             if o.owner {
@@ -162,11 +166,9 @@ impl Listing<'_> {
             }
             if o.group {
                 let group = if o.numeric {
-                    m.gid().to_string()
+                    m.gid().to_string().into()
                 } else {
-                    bu_sys::group_name(m.gid())
-                        .map(crate::legacy_text)
-                        .unwrap_or_else(|| m.gid().to_string())
+                    bu_sys::group_name(m.gid()).unwrap_or_else(|| m.gid().to_string().into())
                 };
                 fields.push((group, true))
             }
@@ -188,10 +190,41 @@ impl Listing<'_> {
             } else {
                 o.size.format(m.len().into())
             };
-            fields.push((size, false));
+            fields.push((size.into(), false));
             let time = e
                 .timestamp(o.time)
-                .and_then(|t| self.style.format(&self.zone, t, self.now).ok())
+                .and_then(|t| {
+                    if let Some(raw) = o.style.as_ref().filter(|s| s.to_str().is_none()) {
+                        use std::os::unix::ffi::OsStringExt;
+                        let fmt = raw.as_encoded_bytes().strip_prefix(b"+")?;
+                        let mut formats = fmt.splitn(2, |&b| b == b'\n');
+                        let old = formats.next()?;
+                        // Same half-year interval as TimeStyle, including subsecond boundaries.
+                        let age = (i128::from(self.now.seconds()) - i128::from(t.seconds()))
+                            * 1_000_000_000
+                            + i128::from(self.now.nanoseconds())
+                            - i128::from(t.nanoseconds());
+                        let recent = (0..15_778_476_000_000_000).contains(&age);
+                        let pattern = if recent {
+                            formats.next().unwrap_or(old)
+                        } else {
+                            old
+                        };
+                        let mut value = Vec::new();
+                        for chunk in pattern.utf8_chunks() {
+                            value.extend_from_slice(
+                                self.zone.format(t, chunk.valid()).ok()?.as_bytes(),
+                            );
+                            value.extend_from_slice(chunk.invalid());
+                        }
+                        Some(OsString::from_vec(value))
+                    } else {
+                        self.style
+                            .format(&self.zone, t, self.now)
+                            .ok()
+                            .map(Into::into)
+                    }
+                })
                 .unwrap_or_else(|| "-".into());
             fields.push((time, true))
         }
@@ -222,9 +255,17 @@ impl Listing<'_> {
         let mut widths = vec![0; rows.first().map_or(0, Vec::len)];
         for fields in &rows {
             for ((value, _), w) in fields.iter().zip(&mut widths) {
-                *w = (*w).max(width(value))
+                *w = (*w).max(width(value.as_encoded_bytes()))
             }
         }
+        let align = matches!(o.format, Format::Columns | Format::Across | Format::Long)
+            && matches!(
+                o.quote,
+                bu_quote::Style::Shell | bu_quote::Style::ShellEscape
+            )
+            && entries
+                .iter()
+                .any(|e| quoted_name(o.quote, &e.name) != e.name.as_encoded_bytes());
         let mut cells = Vec::new();
         for (entry, fields) in entries.iter().zip(rows) {
             let mut c = Cell {
@@ -236,15 +277,18 @@ impl Listing<'_> {
                 c.append(b"  ", 2)
             }
             for ((value, left), w) in fields.iter().zip(&widths) {
-                let pad = " ".repeat(w - width(value));
+                let pad = " ".repeat(w - width(value.as_encoded_bytes()));
                 if !left {
                     c.append(pad.as_bytes(), pad.len())
                 }
-                c.append(value.as_bytes(), width(value));
+                c.append(value.as_encoded_bytes(), width(value.as_encoded_bytes()));
                 if *left {
                     c.append(pad.as_bytes(), pad.len())
                 }
                 c.append(b" ", 1)
+            }
+            if align && quoted_name(o.quote, &entry.name) == entry.name.as_encoded_bytes() {
+                c.append(b" ", 1);
             }
             self.name(&mut c, &entry.name, Some(&entry.meta), Some(&entry.path));
             if o.format == Format::Long && entry.meta.is_symlink() {
@@ -345,7 +389,7 @@ fn columns(out: &mut impl Write, cells: &[Cell], o: &Options) -> io::Result<()> 
                 pos += c.width;
                 next += w + 2;
             }
-            out.write_all(b"\n")?;
+            out.write_all(if o.zero { b"\0" } else { b"\n" })?;
         }
         break;
     }

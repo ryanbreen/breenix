@@ -61,6 +61,7 @@ struct Terminal {
     explicit: bool,
     keep: bool,
     dumb: bool,
+    term: String,
 }
 impl Terminal {
     fn number(&self, index: usize) -> Option<u16> {
@@ -91,9 +92,20 @@ impl Terminal {
             })
             .or_else(|| self.number(if width { 0 } else { 2 }))
     }
-    fn request(&self, words: &[&str], out: &mut impl Write) -> io::Result<u8> {
+    fn request(&self, words: &[&[u8]], out: &mut impl Write) -> io::Result<u8> {
         let mut words = words.iter().copied();
         while let Some(code) = words.next() {
+            let Ok(code) = std::str::from_utf8(code) else {
+                let _ = io::stderr().lock().write_all(
+                    &[
+                        b"tput: unknown terminfo capability '".as_slice(),
+                        code,
+                        b"'\n",
+                    ]
+                    .concat(),
+                );
+                return Ok(4);
+            };
             match code {
                 "cols" | "lines" | "colors" => {
                     let number = if code == "colors" {
@@ -102,16 +114,13 @@ impl Terminal {
                         self.size(code == "cols")
                     };
                     writeln!(out, "{}", number.map(i32::from).unwrap_or(-1))?;
-                    if number.is_none() {
-                        return Ok(1);
-                    }
                 }
                 "longname" => {
                     let name = match &self.db {
                         Some(db) => db.name(),
-                        None => self.native.as_ref().unwrap().name,
+                        None => self.native.as_ref().unwrap().name.as_bytes(),
                     };
-                    out.write_all(name.as_bytes())?;
+                    out.write_all(name)?;
                 }
                 "init" | "reset" => {
                     let reset = code == "reset";
@@ -135,11 +144,7 @@ impl Terminal {
                     }
                     emit(out, bytes.unwrap_or(reset::RIS))?;
                 }
-                "am" => {
-                    if self.dumb {
-                        return Ok(1);
-                    }
-                }
+                "am" => {}
                 _ => {
                     let (index, count, default): (_, usize, &[u8]) = match code {
                         "clear" => (5, 0, clear::sequence(self.keep)),
@@ -189,7 +194,19 @@ impl Terminal {
                     };
                     let mut args = [0; 2];
                     for arg in &mut args[..count] {
-                        let Some(value) = words.next().and_then(|s| s.parse().ok()) else {
+                        let Some(word) = words.next() else {
+                            break;
+                        };
+                        let Some(value) = std::str::from_utf8(word).ok().and_then(|s| {
+                            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))
+                            {
+                                i32::from_str_radix(hex, 16).ok()
+                            } else if s.starts_with('0') {
+                                i32::from_str_radix(s, 8).ok()
+                            } else {
+                                s.parse().ok()
+                            }
+                        }) else {
                             eprintln!("tput: {code} requires numeric parameters");
                             return Ok(2);
                         };
@@ -207,7 +224,12 @@ impl Terminal {
                         {
                             return Ok(1);
                         }
-                        default
+                        match (self.term.as_str(), code) {
+                            ("vt100", "clear") => b"\x1b[H\x1b[J".as_slice(),
+                            ("vt100" | "ansi", "civis" | "cnorm") => return Ok(1),
+                            ("screen" | "screen-256color", "sgr0") => b"\x1b[m\x0f",
+                            _ => default,
+                        }
                     };
                     if count == 0 {
                         emit(out, template)?;
@@ -254,25 +276,37 @@ fn main() -> ExitCode {
         .iter()
         .rev()
         .find_map(|o| o.value)
-        .map(|s| s.to_string_lossy().into_owned())
-        .or_else(|| env::var("TERM").ok())
+        .map(ToOwned::to_owned)
+        .or_else(|| env::var_os("TERM"))
         .unwrap_or_default();
     if name.is_empty() {
         return diag.error("No value for $TERM and no -T specified", 2);
     }
+    let Some(name) = name.to_str() else {
+        let _ = io::stderr().lock().write_all(
+            &[
+                b"tput: unknown terminal \"".as_slice(),
+                name.as_encoded_bytes(),
+                b"\"\n",
+            ]
+            .concat(),
+        );
+        return 3.into();
+    };
     let terminal = Terminal {
-        db: Database::load(&name),
-        native: reset::entry(&name),
+        db: Database::load(name),
+        native: reset::entry(name),
         explicit: has("terminal"),
         keep: has("keep"),
         dumb: name == "dumb",
+        term: name.to_owned(),
     };
     if terminal.db.is_none() && terminal.native.is_none() {
         return diag.error(format!("unknown terminal \"{name}\""), 3);
     }
     let mut status = 0;
     let result = bu_io::stdout(|out| {
-        let mut run = |words: &[&str]| -> io::Result<()> {
+        let mut run = |words: &[&[u8]]| -> io::Result<bool> {
             let code = terminal.request(words, out)?;
             if code == 1 && has("verbose") {
                 eprintln!("tput: capability unavailable for {name}")
@@ -280,17 +314,23 @@ fn main() -> ExitCode {
             if code != 0 {
                 status = if script { 4 } else { code }
             }
-            Ok(())
+            Ok(code != 4)
         };
         if script {
-            for line in io::stdin().lock().lines() {
-                run(&line?.split_ascii_whitespace().collect::<Vec<_>>())?;
+            for line in io::stdin().lock().split(b'\n') {
+                if !run(&line?
+                    .split(u8::is_ascii_whitespace)
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>())?
+                {
+                    break;
+                }
             }
         } else {
             run(&p
                 .operands
                 .iter()
-                .map(|o| o.to_str().unwrap_or_default())
+                .map(|o| o.as_encoded_bytes())
                 .collect::<Vec<_>>())?;
         }
         Ok(())

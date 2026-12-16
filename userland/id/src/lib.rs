@@ -1,11 +1,7 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
-use bu_sys::accounts::{
-    self,
-    parse::{Group, Passwd},
-    session,
-};
+use bu_sys::accounts::{parse::id, session};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
@@ -82,7 +78,8 @@ pub fn run(name: &str) -> ExitCode {
             return diag.usage(
                 format!(
                     "extra operand {}",
-                    Style::Locale.quote(&arg.to_string_lossy())
+                    String::from_utf8(Style::Locale.quote_bytes(arg.as_encoded_bytes()))
+                        .expect("locale quoting escapes invalid bytes")
                 ),
                 1,
             );
@@ -100,25 +97,38 @@ pub fn run(name: &str) -> ExitCode {
     let zero = has("zero");
     let default = match u8::from(user) + u8::from(group) + u8::from(groups) {
         0 if names || real => {
-            return diag.error("cannot print only names or real IDs in default format", 1)
+            return diag.error("printing only names or real IDs requires -u, -g, or -G", 1)
         }
         0 if zero => return diag.error("option --zero not permitted in default format", 1),
         0 => true,
         1 => false,
         _ => return diag.error("cannot print \"only\" of more than one choice", 1),
     };
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let group_file = std::fs::read_to_string("/etc/group").unwrap_or_default();
-    let users: BTreeMap<_, _> = passwd
-        .lines()
-        .filter_map(|line| Passwd::parse(line.as_bytes()))
-        .map(|p| (p.uid, String::from_utf8_lossy(p.fields[0])))
-        .collect();
-    let group_names: BTreeMap<_, _> = group_file
-        .lines()
-        .filter_map(|line| Group::parse(line.as_bytes()))
-        .map(|g| (g.gid, String::from_utf8_lossy(g.fields[0])))
-        .collect();
+    // These are display records. The login parser also checks home and shell.
+    let passwd = std::fs::read("/etc/passwd").unwrap_or_default();
+    let group_file = std::fs::read("/etc/group").unwrap_or_default();
+    let mut users = BTreeMap::new();
+    let mut by_name = BTreeMap::new();
+    for line in passwd.split(|&b| b == b'\n') {
+        let fields: Vec<_> = line.split(|&b| b == b':').collect();
+        if let [key, _, uid, gid, _, _, _] = fields.as_slice() {
+            if let (Some(u), Some(g)) = (id(uid), id(gid)) {
+                users.entry(u).or_insert(*key);
+                by_name.entry(*key).or_insert((u, g));
+            }
+        }
+    }
+    let mut group_names = BTreeMap::new();
+    let mut members = Vec::new();
+    for line in group_file.split(|&b| b == b'\n') {
+        let fields: Vec<_> = line.split(|&b| b == b':').collect();
+        if let [key, _, gid, list] = fields.as_slice() {
+            if let Some(g) = id(gid) {
+                group_names.entry(g).or_insert(*key);
+                members.push((g, *list));
+            }
+        }
+    }
     let login = if name == "logname" {
         let owner = (0..=2).find_map(|fd| {
             login_owner(session::terminal_name(fd).as_deref(), || {
@@ -136,32 +146,41 @@ pub fn run(name: &str) -> ExitCode {
     let output = bu_io::stdout(|out| {
         for index in 0..operands.len().max(1) {
             let (uid, euid, gid, egid, supplementary) = if let Some(arg) = operands.get(index) {
-                let key = arg.to_string_lossy();
-                let lookup = |s: &str| accounts::lookup(&passwd, &group_file, s);
-                let account = lookup(&key).or_else(|| {
-                    let number = key.parse::<u32>().ok()?;
-                    lookup(users.get(&number)?)
+                let key = arg.as_encoded_bytes();
+                let account = by_name.get_key_value(key).or_else(|| {
+                    if name == "groups" {
+                        return None;
+                    }
+                    by_name.get_key_value(users.get(&id(key)?)?)
                 });
-                let Some(account) = account else {
+                let Some((&login, &(uid, gid))) = account else {
                     let reason = if name == "groups" {
                         "no such user"
                     } else {
                         "no such user: Invalid argument"
                     };
-                    diag.error(format!("{}: {reason}", Style::Locale.quote(&key)), 1);
+                    diag.error(
+                        format!(
+                            "{}: {reason}",
+                            String::from_utf8(Style::Locale.quote_bytes(key))
+                                .expect("locale quoting escapes invalid bytes")
+                        ),
+                        1,
+                    );
                     failed = true;
                     continue;
                 };
                 if name == "groups" {
-                    write!(out, "{key} : ")?;
+                    out.write_all(key)?;
+                    out.write_all(b" : ")?;
                 }
-                (
-                    account.uid,
-                    account.uid,
-                    account.gid,
-                    account.gid,
-                    account.groups,
-                )
+                let extra = members
+                    .iter()
+                    .filter_map(|&(g, list)| {
+                        list.split(|&b| b == b',').any(|v| v == login).then_some(g)
+                    })
+                    .collect();
+                (uid, uid, gid, gid, extra)
             } else {
                 let (uid, euid) = bu_sys::user_ids();
                 (
@@ -181,19 +200,19 @@ pub fn run(name: &str) -> ExitCode {
             let mut display = |id: u32, is_user: bool| {
                 let db = if is_user { &users } else { &group_names };
                 match db.get(&id) {
-                    Some(s) if names => s.to_string(),
-                    Some(s) if default => format!("{id}({s})"),
+                    Some(s) if names => s.to_vec(),
+                    Some(s) if default => [format!("{id}(").as_bytes(), *s, b")"].concat(),
                     None if names => {
                         let kind = if is_user { "user" } else { "group" };
                         diag.error(format!("cannot find name for {kind} ID {id}"), 1);
                         failed = true;
                         if matches!(name, "whoami" | "logname") {
-                            String::new()
+                            Vec::new()
                         } else {
-                            id.to_string()
+                            id.to_string().into_bytes()
                         }
                     }
-                    _ => id.to_string(),
+                    _ => id.to_string().into_bytes(),
                 }
             };
             if user {
@@ -201,22 +220,22 @@ pub fn run(name: &str) -> ExitCode {
                 if value.is_empty() {
                     continue;
                 }
-                write!(out, "{value}")?;
+                out.write_all(&value)?;
             } else if group {
-                write!(out, "{}", display(if real { gid } else { egid }, false))?;
+                out.write_all(&display(if real { gid } else { egid }, false))?;
             } else {
                 if default {
-                    write!(
-                        out,
-                        "uid={} gid={}",
-                        display(uid, true),
-                        display(gid, false)
-                    )?;
+                    out.write_all(b"uid=")?;
+                    out.write_all(&display(uid, true))?;
+                    out.write_all(b" gid=")?;
+                    out.write_all(&display(gid, false))?;
                     if uid != euid {
-                        write!(out, " euid={}", display(euid, true))?;
+                        out.write_all(b" euid=")?;
+                        out.write_all(&display(euid, true))?;
                     }
                     if gid != egid {
-                        write!(out, " egid={}", display(egid, false))?;
+                        out.write_all(b" egid=")?;
+                        out.write_all(&display(egid, false))?;
                     }
                     write!(out, " groups=")?;
                 }
@@ -231,7 +250,7 @@ pub fn run(name: &str) -> ExitCode {
                     if i != 0 {
                         write!(out, "{sep}")?;
                     }
-                    write!(out, "{}", display(g, false))?;
+                    out.write_all(&display(g, false))?;
                 }
                 if zero && operands.len() > 1 {
                     out.write_all(b"\0")?;

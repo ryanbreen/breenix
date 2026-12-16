@@ -38,12 +38,15 @@ impl Oracle {
             "sed" => "gnu-sed",
             "awk" => "gawk",
             "diff" | "diff3" | "sdiff" | "cmp" => "diffutils",
-            "clear" | "tput" | "tset" => "ncurses",
+            "clear" | "reset" | "tput" | "tset" => "ncurses",
             "which" => "gnu-which",
             "tree" => "tree",
             _ => "coreutils",
         };
-        let executable = if matches!(name, "bc" | "dc" | "clear" | "tput" | "tset" | "tree") {
+        let executable = if matches!(
+            name,
+            "bc" | "dc" | "clear" | "reset" | "tput" | "tset" | "tree"
+        ) {
             name.to_owned()
         } else {
             format!("g{name}")
@@ -93,9 +96,22 @@ impl Oracle {
             "TZ=UTC".into(),
         ];
         let mut locale = "C.UTF-8";
+        let mut native = Vec::new();
         if let Some(case) = case {
             for (key, value) in &case.env {
-                if key == "LC_ALL" && matches!(value.as_str(), "C" | "C.UTF-8") {
+                if value.to_str().is_none() {
+                    if matches!(key.as_str(), "PATH" | "HOME" | "TZ" | "LC_ALL" | "TMPDIR")
+                        || key.starts_with("DYLD_")
+                        || key.starts_with("LD_")
+                        || matches!(self, Self::Debian(_))
+                    {
+                        return Err(format!("unsupported native value for {key}").into());
+                    }
+                    native.push((key, value));
+                    continue;
+                }
+                let value = value.to_str().unwrap();
+                if key == "LC_ALL" && matches!(value, "C" | "C.UTF-8") {
                     locale = value;
                 } else if matches!(key.as_str(), "PATH" | "HOME" | "TZ" | "LC_ALL") {
                     if !env.contains(&format!("{key}={value}")) {
@@ -114,7 +130,7 @@ impl Oracle {
         match self {
             Self::Brew(path) => {
                 let mut cmd = Command::new("/usr/bin/sandbox-exec");
-                cmd.current_dir(scratch).env_clear();
+                cmd.current_dir(scratch).env_clear().envs(native);
                 for entry in env {
                     let (key, value) = entry.split_once('=').unwrap();
                     cmd.env(key, value);
@@ -165,7 +181,7 @@ impl Oracle {
                     self.image(),
                     "/bin/sh",
                     "-c",
-                    r#"cp -a /fixture/. . || exit 125; exec /usr/bin/env -i "$@""#,
+                    include_str!("debian.sh"),
                     "bcapture",
                 ])
                 .args(env);
@@ -176,7 +192,11 @@ impl Oracle {
                     cmd.args(["/usr/bin/timeout", "-s", "KILL"])
                         .arg(format!("{}s", case.timeout.as_secs_f64()));
                 }
-                cmd.arg(path);
+                if case.is_some() {
+                    cmd.arg(path).arg("--bcapture-args");
+                } else {
+                    cmd.arg(path);
+                }
                 Ok(cmd)
             }
         }
@@ -184,7 +204,7 @@ impl Oracle {
 
     fn version(&self) -> Result<String> {
         let scratch = tempdir()?;
-        let ncurses = matches!(self.name(), "clear" | "tput" | "tset");
+        let ncurses = matches!(self.name(), "clear" | "reset" | "tput" | "tset");
         // test treats --version as an expression. Its companion [ in the
         // same coreutils installation reports the release.
         let companion;
@@ -282,26 +302,89 @@ fn drain(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn octal(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut word = String::new();
+    for byte in bytes {
+        write!(word, "\\{byte:03o}").unwrap();
+    }
+    word
+}
+
+// APFS rejects non-UTF-8 directory entries. Stage regular files under
+// temporary names and rename them only inside the disposable tmpfs.
+fn stage_fixture(spec: &str, root: &Path, debian: bool) -> Result<Vec<(String, String)>> {
+    use bu_case::json::Json;
+    let original = Fixture::parse(spec)?;
+    let mut moves = Vec::new();
+    if debian {
+        let mut json = Json::parse(spec)?;
+        let Json::Object(fields) = &mut json else {
+            unreachable!()
+        };
+        let Some(Json::Array(entries)) = fields.get_mut("entries") else {
+            unreachable!()
+        };
+        for (index, entry) in entries.iter_mut().enumerate() {
+            let Json::Object(fields) = entry else {
+                unreachable!()
+            };
+            let Some(Json::Object(path)) = fields.get("path") else {
+                continue;
+            };
+            let Some(Json::String(hex)) = path.get("hex") else {
+                unreachable!()
+            };
+            // Fixture::parse has already validated the hex, the relative
+            // components, uniqueness, and every parent directory.
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if std::str::from_utf8(&bytes).is_ok() {
+                continue;
+            }
+            if !matches!(fields.get("kind"),Some(Json::String(k)) if k=="file") {
+                return Err("Debian native fixture names require regular files".into());
+            }
+            let temp = format!(".bcapture-file-{index}");
+            fields.insert("path".into(), Json::String(temp.clone()));
+            moves.push((temp, octal(&bytes)));
+        }
+        if !moves.is_empty() {
+            Fixture::parse(&json.to_string())?.materialize(root)?;
+            return Ok(moves);
+        }
+    }
+    original.materialize(root)?;
+    Ok(moves)
+}
+
 fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     if oracle.name() == "gfind"
-        && case
-            .argv
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+        && case.argv.iter().any(|arg| {
+            matches!(
+                arg.to_str().unwrap_or_default(),
+                "-exec" | "-execdir" | "-ok" | "-okdir"
+            )
+        })
     {
         return Err("find actions requiring subprocesses need --debian".into());
     }
     if case.argv.iter().any(|arg| {
-        matches!(arg.as_str(), "--help" | "--hel" | "--he" | "--h" | "-help")
-            || (oracle.name() == "gawk" && arg == "-h")
+        matches!(
+            arg.to_str().unwrap_or_default(),
+            "--help" | "--hel" | "--he" | "--h" | "-help"
+        ) || (oracle.name() == "gawk" && arg == "-h")
     }) {
         return Err("write help cases manually".into());
     }
     let tmp = tempdir()?;
     let root = scratch_tree(tmp.path())?;
+    let mut moves = Vec::new();
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
-        Fixture::parse(&spec)?.materialize(&root)?;
+        moves = stage_fixture(&spec, &root, matches!(oracle, Oracle::Debian(_)))?;
     }
     let stdin = match File::open(suite.join("inputs").join(format!("{}.in", case.id))) {
         Ok(file) => Stdio::from(file),
@@ -312,9 +395,28 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         Stdout::Closed => Stdio::from(io::pipe()?.0),
         _ => Stdio::piped(),
     };
-    let mut child = oracle
-        .command(&root, Some(case))?
-        .args(&case.argv)
+    let mut cmd = oracle.command(&root, Some(case))?;
+    match oracle {
+        Oracle::Brew(_) => {
+            cmd.args(&case.argv);
+        }
+        Oracle::Debian(_) => {
+            for (src, dst) in moves {
+                cmd.arg("m").arg(src).arg(dst);
+            }
+            cmd.arg("a");
+            // Docker serializes argv as JSON. Encode malformed arguments
+            // before crossing that boundary. The wrapper restores each word.
+            for arg in &case.argv {
+                if let Some(text) = arg.to_str() {
+                    cmd.arg(format!("s{text}"));
+                } else {
+                    cmd.arg(format!("b{}", octal(arg.as_encoded_bytes())));
+                }
+            }
+        }
+    }
+    let mut child = cmd
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped())

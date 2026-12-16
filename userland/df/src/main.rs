@@ -1,10 +1,3 @@
-// Stage 2 removes this boundary when the command's formatter accepts bytes.
-fn legacy_text(value: std::ffi::OsString) -> String {
-    value
-        .into_string()
-        .unwrap_or_else(|s| s.to_string_lossy().into_owned())
-}
-
 use bu_diag::Diagnostics;
 use bu_human::{BlockSize, Display, Scale};
 use bu_opt::{Arg, Spec};
@@ -77,11 +70,13 @@ struct Settings {
     types: bool,
     include: HashSet<std::ffi::OsString>,
     exclude: HashSet<std::ffi::OsString>,
+    custom: bool,
     fields: Vec<&'static str>,
 }
 
 impl Settings {
     fn output(&mut self, fields: Option<&str>) -> Result<(), String> {
+        self.custom = true;
         let list = fields.map_or_else(|| FIELDS.to_vec(), |s| s.split(',').collect());
         for name in list {
             let Some(&field) = FIELDS.iter().find(|&&f| f == name) else {
@@ -147,6 +142,12 @@ impl Settings {
                             BlockSize::Fixed(n, _) if self.portable => format!("{n}-blocks"),
                             BlockSize::Fixed(n, _) => {
                                 let mut count = n.get();
+                                if count == 1 {
+                                    return "1B-blocks".into();
+                                }
+                                if count == 1000 {
+                                    return "1kB-blocks".into();
+                                }
                                 let mut suffix = "";
                                 for label in ["K", "M", "G", "T", "P", "E", "Z", "Y", "R", "Q"] {
                                     if !count.is_multiple_of(1024) {
@@ -160,9 +161,9 @@ impl Settings {
                         }
                     }
                     "used" => "Used",
-                    "avail" if matches!(unit, BlockSize::Human(_)) => "Avail",
+                    "avail" if self.custom || matches!(unit, BlockSize::Human(_)) => "Avail",
                     "avail" => "Available",
-                    "pcent" if self.portable => "Capacity",
+                    "pcent" if self.portable && !matches!(unit, BlockSize::Human(_)) => "Capacity",
                     "pcent" => "Use%",
                     "file" => "File",
                     "target" => "Mounted on",
@@ -199,7 +200,13 @@ impl Counts {
         self.allocated += u128::from(s.f_files.saturating_sub(s.f_ffree));
         self.free += u128::from(s.f_ffree);
     }
-    fn row(&self, settings: &Settings, unit: &BlockSize, mount: &Mount, file: &str) -> Vec<String> {
+    fn row(
+        &self,
+        settings: &Settings,
+        unit: &BlockSize,
+        mount: &Mount,
+        file: &std::ffi::OsStr,
+    ) -> Vec<std::ffi::OsString> {
         let inode = |count: u128| match unit {
             BlockSize::Human(_) => unit.format(count),
             _ => count.to_string(),
@@ -208,18 +215,18 @@ impl Counts {
             .fields
             .iter()
             .map(|&field| match field {
-                "source" => legacy_text(mount.source.clone()),
-                "fstype" => legacy_text(mount.kind.clone()),
-                "target" => legacy_text(mount.target.clone()),
+                "source" => mount.source.clone(),
+                "fstype" => mount.kind.clone(),
+                "target" => mount.target.clone(),
                 "file" => file.to_owned(),
-                "size" => unit.format(self.size),
-                "used" => unit.format(self.used),
-                "avail" => unit.format(self.avail),
-                "pcent" => percent(self.used, self.used + self.avail),
-                "itotal" => inode(self.files),
-                "iused" => inode(self.allocated),
-                "iavail" => inode(self.free),
-                "ipcent" => percent(self.allocated, self.files),
+                "size" => unit.format(self.size).into(),
+                "used" => unit.format(self.used).into(),
+                "avail" => unit.format(self.avail).into(),
+                "pcent" => percent(self.used, self.used + self.avail).into(),
+                "itotal" => inode(self.files).into(),
+                "iused" => inode(self.allocated).into(),
+                "iavail" => inode(self.free).into(),
+                "ipcent" => percent(self.allocated, self.files).into(),
                 _ => unreachable!(),
             })
             .collect()
@@ -233,14 +240,33 @@ fn percent(used: u128, total: u128) -> String {
     }
 }
 
-fn width(s: &str) -> usize {
-    s.chars()
-        .map(|c| bu_locale::wcwidth(c).max(0) as usize)
+fn width(s: &std::ffi::OsStr) -> usize {
+    use bu_bytes::ByteSlice;
+    s.as_encoded_bytes()
+        .units()
+        .map(|u| {
+            u.scalar()
+                .map_or(1, |c| bu_locale::wcwidth(c).max(0) as usize)
+        })
         .sum()
 }
-fn table(out: &mut impl Write, fields: &[&str], rows: &[Vec<String>]) -> io::Result<()> {
+fn table(
+    out: &mut impl Write,
+    fields: &[&str],
+    rows: &[Vec<std::ffi::OsString>],
+) -> io::Result<()> {
     let widths: Vec<_> = (0..fields.len())
-        .map(|i| rows.iter().map(|r| width(&r[i])).max().unwrap_or(0))
+        .map(|i| {
+            rows.iter()
+                .map(|r| width(&r[i]))
+                .max()
+                .unwrap_or(0)
+                .max(match fields[i] {
+                    "source" => 14,
+                    "size" | "used" | "avail" => 5,
+                    _ => 0,
+                })
+        })
         .collect();
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
@@ -249,12 +275,13 @@ fn table(out: &mut impl Write, fields: &[&str], rows: &[Vec<String>]) -> io::Res
             }
             let padding = widths[i] - width(cell);
             if matches!(fields[i], "source" | "fstype" | "file" | "target") {
-                write!(out, "{cell}")?;
+                out.write_all(cell.as_encoded_bytes())?;
                 if i + 1 < fields.len() {
                     write!(out, "{:padding$}", "")?;
                 }
             } else {
-                write!(out, "{:padding$}{cell}", "")?;
+                write!(out, "{:padding$}", "")?;
+                out.write_all(cell.as_encoded_bytes())?;
             }
         }
         writeln!(out)?;
@@ -313,8 +340,20 @@ fn main() -> ExitCode {
     let mut settings = Settings::default();
     let mut requested = None;
     for opt in parsed.options {
-        let arg = opt.value.map(|s| s.to_string_lossy());
-        let text = arg.as_deref().unwrap_or_default();
+        let arg = opt.value.and_then(|s| s.to_str());
+        if opt.name == "output" && opt.value.is_some() && arg.is_none() {
+            return DIAG.usage(
+                format!(
+                    "option --output: field {} unknown",
+                    String::from_utf8(
+                        Style::Locale.quote_bytes(opt.value.unwrap().as_encoded_bytes())
+                    )
+                    .expect("locale quoting escapes invalid bytes")
+                ),
+                1,
+            );
+        }
+        let text = arg.unwrap_or_default();
         match opt.name {
             "help" => return DIAG.help(HELP, 0),
             "version" => return DIAG.version(env!("CARGO_PKG_VERSION"), 0),
@@ -340,7 +379,14 @@ fn main() -> ExitCode {
                 Some(unit) => requested = Some(unit),
                 None => {
                     return DIAG.error(
-                        format!("invalid -B argument {}", Style::Locale.quote(text)),
+                        format!(
+                            "invalid -B argument {}",
+                            String::from_utf8(
+                                Style::Locale
+                                    .quote_bytes(opt.value.unwrap_or_default().as_encoded_bytes())
+                            )
+                            .expect("locale quoting escapes invalid bytes")
+                        ),
                         1,
                     )
                 }
@@ -350,7 +396,7 @@ fn main() -> ExitCode {
             "-k" => requested = bu_human::parse("1024"),
             "-m" => requested = bu_human::parse("1048576"),
             "output" => {
-                if let Err(e) = settings.output(arg.as_deref()) {
+                if let Err(e) = settings.output(arg) {
                     return DIAG.usage(e, 1);
                 }
             }
@@ -365,7 +411,8 @@ fn main() -> ExitCode {
         return DIAG.error(
             format!(
                 "file system type {} both selected and excluded",
-                Style::Locale.quote(&legacy_text(kind.clone()))
+                String::from_utf8(Style::Locale.quote_bytes(kind.as_encoded_bytes()))
+                    .expect("locale quoting escapes invalid bytes")
             ),
             1,
         );
@@ -385,7 +432,11 @@ fn main() -> ExitCode {
         Err(e) => return DIAG.error(format!("cannot read table of mounted file systems: {e}"), 1),
     };
     let mut status = 0;
-    let mut rows = vec![settings.headers(&unit)];
+    let mut rows = vec![settings
+        .headers(&unit)
+        .into_iter()
+        .map(Into::into)
+        .collect()];
     let mut total = Counts::default();
     let mut seen = HashSet::new();
     let mut selected = Vec::new();
@@ -393,12 +444,12 @@ fn main() -> ExitCode {
     if explicit {
         for operand in parsed.operands {
             match find_mount(&mounts, Path::new(operand)) {
-                Ok(m) => selected.push((m, operand.to_string_lossy())),
+                Ok(m) => selected.push((m, operand)),
                 Err(e) => {
                     DIAG.error(
                         format!(
                             "{}: {}",
-                            Style::Locale.quote(&operand.to_string_lossy()),
+                            bu_quote::diagnostic(operand),
                             bu_diag::file_error(&e)
                         ),
                         1,
@@ -408,7 +459,7 @@ fn main() -> ExitCode {
             }
         }
     } else {
-        selected.extend(mounts.iter().map(|m| (m, "-".into())));
+        selected.extend(mounts.iter().map(|m| (m, std::ffi::OsStr::new("-"))));
     }
     if settings.sync {
         bu_sys::sync_storage();
@@ -433,7 +484,7 @@ fn main() -> ExitCode {
         }
         let mut counts = Counts::default();
         counts.add(&stat);
-        rows.push(counts.row(&settings, &unit, mount, &file));
+        rows.push(counts.row(&settings, &unit, mount, file));
         total.add(&stat);
     }
     if rows.len() == 1 {
@@ -453,7 +504,7 @@ fn main() -> ExitCode {
             }
             .into(),
         };
-        rows.push(total.row(&settings, &unit, &label, "-"));
+        rows.push(total.row(&settings, &unit, &label, std::ffi::OsStr::new("-")));
     }
     DIAG.finish(
         bu_io::stdout(|out| table(out, &settings.fields, &rows)),

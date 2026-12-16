@@ -67,3 +67,9 @@ Fedora's util-linux package because Debian's cal has a different interface.
 
 Use the Homebrew default for od, basenc, base32 and base64. For cases
 that seek, supply a named fixture file because Docker pipes standard input.
+
+For native argument bytes use the hex object in the btest suite format.
+Docker transports arguments as JSON, so the Debian wrapper decodes octal
+words inside the container. Use Debian for regular files whose names the
+host filesystem rejects. The temporary names are replaced inside the
+writable fixture copy. Use Homebrew for non-UTF-8 environment values.

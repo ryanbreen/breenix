@@ -23,6 +23,8 @@
       ],
       "source": "gnu",
       "fixture": "names"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "642f61ff62e9"}], "source": "gnu"},
+    {"id": "native-name", "argv": ["--format=single-column", "-N", "bytes"], "source": "gnu", "env": {}, "fixture": "native-name"}
   ]
 }

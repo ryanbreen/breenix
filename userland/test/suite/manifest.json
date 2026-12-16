@@ -188,6 +188,9 @@
         ")"
       ],
       "source": "manual"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e9"}, "=", {"hex": "61e962ff"}], "source": "gnu"},
+    {"id": "missing-right", "argv": ["a", "="], "source": "gnu"},
+    {"id": "native-name", "argv": ["-e", {"hex": "61ff62e9"}], "source": "gnu", "env": {}, "fixture": "native-name"}
   ]
 }

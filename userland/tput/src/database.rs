@@ -29,6 +29,13 @@ impl Database {
         for root in std::env::var_os("TERMINFO")
             .map(PathBuf::from)
             .into_iter()
+            .chain(std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".terminfo")))
+            .chain(
+                std::env::var_os("TERMINFO_DIRS")
+                    .iter()
+                    .flat_map(std::env::split_paths)
+                    .filter(|d| !d.as_os_str().is_empty()),
+            )
             .chain(roots.map(PathBuf::from))
         {
             for sub in [char::from(first).to_string(), format!("{first:x}")] {
@@ -68,10 +75,9 @@ impl Database {
             end,
         })
     }
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &[u8] {
         let bytes = &self.data[12..11 + self.names];
-        std::str::from_utf8(bytes.rsplit(|b| *b == b'|').next().unwrap_or_default())
-            .unwrap_or_default()
+        bytes.rsplit(|b| *b == b'|').next().unwrap_or_default()
     }
     fn numeric_start(&self) -> usize {
         (12 + self.names + self.flags).next_multiple_of(2)

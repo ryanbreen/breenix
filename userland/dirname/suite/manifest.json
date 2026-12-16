@@ -30,6 +30,7 @@
       "id": "missing",
       "argv": [],
       "source": "gnu"
-    }
+    },
+    {"id": "raw-bytes", "argv": [{"hex": "61ff62e92f66"}], "source": "gnu"}
   ]
 }

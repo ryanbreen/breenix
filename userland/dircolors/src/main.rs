@@ -53,12 +53,6 @@ EXEC 01;32
 .png 01;35
 ";
 fn key(s: &str) -> Option<String> {
-    if s.starts_with('.') {
-        return Some(format!("*{s}"));
-    }
-    if s.starts_with('*') {
-        return Some(s.to_string());
-    }
     Some(
         match s.to_ascii_uppercase().as_str() {
             "NORMAL" | "NORM" => "no",
@@ -90,39 +84,69 @@ fn key(s: &str) -> Option<String> {
     )
 }
 
-fn rules(input: &str, source: &str) -> Result<Vec<(String, String)>, String> {
-    let mut entries = vec![];
+type Rule = (Vec<u8>, Vec<u8>);
+fn rules(input: &[u8], source: &std::ffi::OsStr) -> Result<Vec<Rule>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut entries = Vec::new();
     let mut active = true;
     let mut in_terms = false;
-    for (idx, line) in input.lines().enumerate() {
-        let text = line.split('#').next().unwrap_or("").trim();
-        if text.is_empty() {
+    for (idx, line) in input.split(|&b| b == b'\n').enumerate() {
+        let line = line.trim_ascii();
+        if line.is_empty() || line.starts_with(b"#") {
             continue;
         }
-        let Some((word, value)) = text.split_once(char::is_whitespace) else {
-            return Err(format!(
-                "{source}:{}: invalid line;  missing second token",
-                idx + 1
-            ));
-        };
-        let value = value.trim();
+        let end = line
+            .windows(2)
+            .position(|w| w[0].is_ascii_whitespace() && w[1] == b'#')
+            .unwrap_or(line.len());
+        let mut parts = line[..end].trim_ascii().splitn(2, u8::is_ascii_whitespace);
+        let word = parts.next().unwrap_or_default();
+        let value = parts
+            .next()
+            .ok_or_else(|| {
+                format!(
+                    "{}:{}: invalid line;  missing second token",
+                    source.as_bytes().escape_ascii(),
+                    idx + 1
+                )
+            })?
+            .trim_ascii();
         let upper = word.to_ascii_uppercase();
-        if matches!(upper.as_str(), "TERM" | "COLORTERM") {
-            let terminal = env::var_os(&upper).unwrap_or_default();
-            active = (in_terms && active) || bu_walk::matches(value, &terminal);
+        if matches!(upper.as_slice(), b"TERM" | b"COLORTERM") {
+            let terminal = env::var_os(OsStr::from_bytes(&upper)).unwrap_or_default();
+            active = (in_terms && active) || bu_walk::matches(OsStr::from_bytes(value), &terminal);
             in_terms = true;
             continue;
         }
         in_terms = false;
-        if !active || matches!(upper.as_str(), "COLOR" | "OPTIONS" | "EIGHTBIT") {
+        if !active {
             continue;
         }
-        let Some(k) = key(word) else {
-            return Err(format!("{source}:{}: unrecognized keyword {word}", idx + 1));
+        let name = match word.first() {
+            Some(b'.') => [b"*".as_slice(), word].concat(),
+            Some(b'*') => word.to_vec(),
+            _ => match std::str::from_utf8(word).ok().and_then(key) {
+                Some(k) => k.into_bytes(),
+                None => continue,
+            },
         };
-        entries.push((k, value.into()));
+        entries.push((name, value.to_vec()));
     }
     Ok(entries)
+}
+
+use std::ffi::OsStr;
+fn escape(out: &mut Vec<u8>, input: &[u8], key: bool) {
+    for &b in input {
+        if b == b'\'' {
+            out.extend_from_slice(b"'\\''");
+            continue;
+        }
+        if b == b':' || (key && b == b'=') {
+            out.push(b'\\');
+        }
+        out.push(b);
+    }
 }
 
 fn main() -> ExitCode {
@@ -130,7 +154,10 @@ fn main() -> ExitCode {
     if let Err(e) = bu_sys::default_sigpipe() {
         return diag.error(e, 1);
     }
-    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| if arg == "--c" { "--csh".into() } else { arg })
+        .collect::<Vec<_>>();
     let parsed = match bu_opt::getopt_long(TABLE, &args) {
         Ok(p) => p,
         Err(e) => return diag.usage(e, 1),
@@ -154,24 +181,26 @@ fn main() -> ExitCode {
         );
     }
     if let Some(extra) = parsed.operands.get(usize::from(!database)) {
-        return diag.usage(format!("extra operand '{}'", extra.to_string_lossy()), 1);
+        return diag.usage(
+            format!(
+                "extra operand '{}'",
+                extra.as_encoded_bytes().escape_ascii()
+            ),
+            1,
+        );
     }
     if database {
         return diag.help(DATABASE, 0);
     }
-    let source = parsed
-        .operands
-        .first()
-        .map(|p| p.to_string_lossy())
-        .unwrap_or_default();
+    let source = parsed.operands.first().copied().unwrap_or_default();
     let input = match parsed.operands.first() {
-        None => DATABASE.to_string(),
+        None => DATABASE.as_bytes().to_vec(),
         Some(path) => {
-            let mut s = String::new();
+            let mut s = Vec::new();
             let result = if *path == "-" {
-                io::stdin().read_to_string(&mut s)
+                io::stdin().read_to_end(&mut s)
             } else {
-                fs::File::open(path).and_then(|mut f| f.read_to_string(&mut s))
+                fs::File::open(path).and_then(|mut f| f.read_to_end(&mut s))
             };
             if let Err(e) = result {
                 return diag.operand(path, bu_diag::file_error(&e));
@@ -179,7 +208,7 @@ fn main() -> ExitCode {
             s
         }
     };
-    let entries = match rules(&input, &source) {
+    let entries = match rules(&input, source) {
         Ok(r) => r,
         Err(e) => return diag.error(e, 1),
     };
@@ -187,7 +216,9 @@ fn main() -> ExitCode {
         return diag.finish(
             bu_io::stdout(|out| {
                 for (k, v) in entries {
-                    writeln!(out, "\x1b[{v}m{k}\t{v}\x1b[0m")?
+                    out.write_all(
+                        &[b"\x1b[".as_slice(), &v, b"m", &k, b"\t", &v, b"\x1b[0m\n"].concat(),
+                    )?
                 }
                 Ok(())
             }),
@@ -195,34 +226,38 @@ fn main() -> ExitCode {
         );
     }
     let Some(csh) = csh.or_else(|| {
-        env::var("SHELL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|s| matches!(s.rsplit('/').next(), Some("csh" | "tcsh")))
+        env::var_os("SHELL").filter(|s| !s.is_empty()).map(|s| {
+            matches!(
+                s.as_encoded_bytes().rsplit(|&b| b == b'/').next(),
+                Some(b"csh" | b"tcsh")
+            )
+        })
     }) else {
         return diag.error(
             "no SHELL environment variable, and no shell type option given",
             1,
         );
     };
-    let mut spec = String::new();
+    let mut spec = Vec::new();
     for (k, v) in entries {
-        spec.push_str(&k.replace(':', "\\:").replace('=', "\\="));
-        spec.push('=');
-        spec.push_str(&v.replace(':', "\\:"));
-        spec.push(':');
+        escape(&mut spec, &k, true);
+        spec.push(b'=');
+        escape(&mut spec, &v, false);
+        spec.push(b':');
     }
-    if bu_color::Colors::parse(&spec).is_err() {
-        return diag.error("invalid color rule", 1);
-    }
-    let escaped = spec.replace('\'', "'\\''");
     diag.finish(
         bu_io::stdout(|out| {
-            if csh {
-                writeln!(out, "setenv LS_COLORS '{escaped}'")
+            out.write_all(if csh {
+                b"setenv LS_COLORS '"
             } else {
-                writeln!(out, "LS_COLORS='{escaped}';\nexport LS_COLORS")
-            }
+                b"LS_COLORS='"
+            })?;
+            out.write_all(&spec)?;
+            out.write_all(if csh {
+                b"'\n"
+            } else {
+                b"';\nexport LS_COLORS\n"
+            })
         }),
         0,
     )
