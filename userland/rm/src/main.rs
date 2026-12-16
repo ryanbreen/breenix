@@ -151,12 +151,17 @@ fn main() -> ExitCode {
             );
             continue;
         }
-        if end < bytes.len() && !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-            status = diag.error(
-                format!("cannot remove {}: Not a directory", quote(Path::new(arg))),
-                1,
-            );
-            continue;
+        if end < bytes.len() {
+            let error = match fs::symlink_metadata(path) {
+                Ok(m) if m.is_dir() => None,
+                Ok(_) => Some(io::Error::from_raw_os_error(20)),
+                Err(e) if force && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => Some(e),
+            };
+            if let Some(e) = error {
+                status = diag.error(failure(Path::new(arg), &e), 1);
+                continue;
+            }
         }
         if all && recursive && path.file_name().is_some() {
             let parent = path

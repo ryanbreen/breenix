@@ -59,6 +59,11 @@ class Files(unittest.TestCase):
                 self.command("mkdir", "-m", mode, mode, umask=0o077)
                 self.assertEqual((self.root / mode).stat().st_mode & 0o7777, bits)
 
+    def test_rm_force_missing_directory(self):
+        for flag, path in [("-rf", "build/"), ("-f", "build//")]:
+            with self.subTest(flag=flag):
+                self.assertEqual(self.command("rm", flag, path).stderr, b"")
+
     def test_ln_symbolic_alias(self):
         src = self.root / "conf"
         src.write_bytes(b"precious")
