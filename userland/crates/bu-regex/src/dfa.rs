@@ -60,8 +60,28 @@ fn transition(
 }
 
 pub(super) fn find(p: &Prog, text: &str, from: usize, edges: (bool, bool)) -> Option<Range<usize>> {
-    let mut cache = HashMap::new();
-    let mut weight = 0;
+    cached(p, text, from, edges, &mut Cache::default())
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    transitions: HashMap<(Rc<[u32]>, Context), Edge>,
+    weight: usize,
+}
+
+// Cached edges carry origin indices. Byte offsets live in the local starts vector.
+// The caller binds a cache to one program and one pair of record edges.
+pub(super) fn cached(
+    p: &Prog,
+    text: &str,
+    from: usize,
+    edges: (bool, bool),
+    memo: &mut Cache,
+) -> Option<Range<usize>> {
+    let Cache {
+        transitions: cache,
+        weight,
+    } = memo;
     let mut state: Rc<[u32]> = Rc::from([]);
     let mut seen = vec![usize::MAX; p.insts.len()];
     let mut starts = Vec::new();
@@ -71,13 +91,13 @@ pub(super) fn find(p: &Prog, text: &str, from: usize, edges: (bool, bool)) -> Op
     loop {
         let cx = Context::at(text, pos);
         // Bound both the number and total width of cached subsets.
-        if weight >= 65536 || cache.len() >= 2048 {
+        if *weight >= 65536 || cache.len() >= 2048 {
             cache.clear();
-            weight = 0;
+            *weight = 0;
         }
         let edge = cache.entry((state.clone(), cx)).or_insert_with(|| {
             let edge = transition(p, &state, cx, &mut seen, pos, edges);
-            weight += state.len() + edge.next.len();
+            *weight += state.len() + edge.next.len();
             edge
         });
         starts.push(pos);

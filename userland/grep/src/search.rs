@@ -2,8 +2,7 @@ use crate::options::Options;
 use std::ops::Range;
 
 enum Pattern {
-    Literal(Vec<u8>),
-    Posix(bu_regex::Regex),
+    Posix(bu_regex::Union),
     Perl(bu_pcre::Regex),
 }
 
@@ -29,24 +28,13 @@ impl Pattern {
         bytes: &[u8],
         text: Option<&str>,
         from: usize,
-        record_end: bool,
     ) -> Result<Option<Range<usize>>, String> {
-        if let Self::Literal(p) = self {
-            if p.is_empty() {
-                return Ok(Some(from..from));
-            }
-            return Ok(bytes[from..]
-                .windows(p.len())
-                .position(|w| w == p)
-                .map(|at| from + at..from + at + p.len()));
-        }
         let find = |s: &str, pos, edges| match self {
             Self::Posix(re) => re.find_in_chunk(s, pos, edges).map_err(diagnostic),
             Self::Perl(re) => re.find_in_chunk(s, pos, edges).map_err(|e| e.to_string()),
-            Self::Literal(_) => unreachable!(),
         };
         if let Some(s) = text {
-            return find(s, from, (true, record_end));
+            return find(s, from, (true, true));
         }
         let mut base = 0;
         // Keep the original chunk start for anchors and lookbehind.
@@ -54,7 +42,7 @@ impl Pattern {
             let s = chunk.valid();
             let end = base + s.len();
             if end >= from {
-                let edges = (base == 0, record_end && end == bytes.len());
+                let edges = (base == 0, end == bytes.len());
                 let pos = from.saturating_sub(base);
                 let hit = find(s, pos, edges)?;
                 if let Some(r) = hit {
@@ -68,7 +56,9 @@ impl Pattern {
 }
 
 pub struct Search {
-    patterns: Vec<Pattern>,
+    literals: crate::literals::Trie,
+    regex: Option<Pattern>,
+    unfiltered: bool,
     word: bool,
     exact: bool,
 }
@@ -77,12 +67,12 @@ fn word(c: char) -> bool {
     c == '_' || bu_locale::Class::Alnum.matches(c)
 }
 
-fn starts_word(s: &[u8]) -> bool {
+pub(super) fn starts_word(s: &[u8]) -> bool {
     bu_locale::units(&s[..s.len().min(4)])
         .next()
         .is_some_and(|(c, _)| word(c))
 }
-fn ends_word(s: &[u8]) -> bool {
+pub(super) fn ends_word(s: &[u8]) -> bool {
     bu_locale::units(&s[s.len().saturating_sub(4)..])
         .last()
         .is_some_and(|(c, _)| word(c))
@@ -98,64 +88,66 @@ impl Search {
         if o.mode == 'P' && o.patterns.len() > 1 {
             return Err("the -P option only supports a single pattern".into());
         }
-        let mut patterns = Vec::new();
+        let mut literals = crate::literals::Trie::new(o.fold);
+        let mut regex = None;
+        let mut unfiltered = false;
+        let mut arms = Vec::new();
         for raw in &o.patterns {
-            let text = std::str::from_utf8(raw);
-            if !o.fold
-                && (o.mode == 'F'
-                    || (text.is_err()
-                        && o.mode != 'P'
-                        && !raw.iter().any(|b| br"\.^$[](){}*+?|".contains(b))))
+            if o.mode == 'F'
+                || (o.mode != 'P' && !raw.iter().any(|b| br"\.^$[](){}*+?|".contains(b)))
             {
-                patterns.push(Pattern::Literal(raw.clone()));
+                literals.insert(raw, false);
                 continue;
             }
-            let p = text.map_err(|_| "invalid UTF-8 in regular expression")?;
-            patterns.push(match o.mode {
-                'P' => {
-                    let mut expr = if o.exact {
-                        format!(r"\A(?:{p})\z")
-                    } else if o.word {
-                        format!(r"(?<!\w)(?:{p})(?!\w)")
-                    } else {
-                        p.to_owned()
-                    };
-                    if o.fold {
-                        expr.insert_str(0, "(?i)")
-                    }
-                    Pattern::Perl(bu_pcre::Regex::new(&expr).map_err(|e| e.to_string())?)
+            let p = std::str::from_utf8(raw).map_err(|_| "invalid UTF-8 in regular expression")?;
+            if o.mode == 'P' {
+                let mut expr = if o.exact {
+                    format!(r"\A(?:{p})\z")
+                } else if o.word {
+                    format!(r"(?<!\w)(?:{p})(?!\w)")
+                } else {
+                    p.to_owned()
+                };
+                if o.fold {
+                    expr.insert_str(0, "(?i)")
                 }
-                _ => {
-                    let mut escaped = String::new();
-                    let expr = if o.mode == 'F' {
-                        for c in p.chars() {
-                            if r"\.^$[](){}*+?|".contains(c) {
-                                escaped.push('\\')
-                            }
-                            escaped.push(c)
-                        }
-                        escaped.as_str()
-                    } else {
-                        p
-                    };
-                    Pattern::Posix(
-                        bu_regex::Regex::new(
-                            expr,
-                            bu_regex::Options {
-                                extended: matches!(o.mode, 'E' | 'F'),
-                                icase: o.fold,
-                                ..Default::default()
-                            },
-                        )
-                        .map_err(diagnostic)?,
-                    )
-                }
-            })
+                regex = Some(Pattern::Perl(
+                    bu_pcre::Regex::new(&expr).map_err(|e| e.to_string())?,
+                ));
+                unfiltered = true;
+                continue;
+            }
+            let arm = bu_regex::Regex::new(
+                p,
+                bu_regex::Options {
+                    extended: o.mode == 'E',
+                    icase: o.fold,
+                    ..Default::default()
+                },
+            )
+            .map_err(diagnostic)?;
+            let (key, literal) = arm.literal_prefix();
+            if literal || !key.is_empty() {
+                literals.insert(key.as_bytes(), !literal);
+            } else {
+                unfiltered = true;
+            }
+            if !literal {
+                arms.push(arm);
+            }
+        }
+        literals.finish();
+        if !arms.is_empty() {
+            regex = Some(Pattern::Posix(
+                bu_regex::Regex::union(arms, o.word, o.exact).map_err(diagnostic)?,
+            ));
         }
         Ok(Self {
-            patterns,
-            word: o.word && !o.exact && o.mode != 'P',
-            exact: o.exact && o.mode != 'P',
+            literals,
+            regex,
+            unfiltered,
+            word: o.word && !o.exact,
+            exact: o.exact,
         })
     }
 
@@ -163,57 +155,22 @@ impl Search {
         &self,
         s: &[u8],
         text: Option<&str>,
-        mut pos: usize,
+        pos: usize,
+        ascii: bool,
     ) -> Result<Option<Range<usize>>, String> {
-        loop {
-            let mut best: Option<Range<usize>> = None;
-            for p in &self.patterns {
-                if let Some(mut r) = p.find(s, text, pos, true)? {
-                    if self.exact && (r.start != 0 || r.end != s.len()) {
-                        continue;
-                    }
-                    // A shorter alternative at the same start can still end at a word boundary.
-                    if self.word && starts_word(&s[r.end..]) && matches!(p, Pattern::Posix(_)) {
-                        for (end, c) in std::str::from_utf8(&s[r.clone()])
-                            .expect("valid regex span")
-                            .char_indices()
-                            .rev()
-                        {
-                            if !word(c) {
-                                let end = r.start + end;
-                                if let Some(short) =
-                                    p.find(&s[..end], text.map(|t| &t[..end]), r.start, false)?
-                                {
-                                    if short == (r.start..end) {
-                                        r = short;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // At a common start, prefer a valid boundary, then length.
-                    let rank = |hit: &Range<usize>| {
-                        (
-                            std::cmp::Reverse(hit.start),
-                            !self.word || !starts_word(&s[hit.end..]),
-                            hit.end,
-                        )
-                    };
-                    if best.as_ref().is_none_or(|b| rank(&r) > rank(b)) {
-                        best = Some(r)
-                    }
-                }
-            }
-            let Some(r) = best else { return Ok(None) };
-            if !self.word || (!ends_word(&s[..r.start]) && !starts_word(&s[r.end..])) {
-                return Ok(Some(r));
-            }
-            let Some(next) = advance(s, r.start) else {
-                return Ok(None);
-            };
-            pos = next;
+        let (literal, prefix) = self.literals.find(s, pos, self.word, self.exact, ascii);
+        let from = if self.unfiltered { Some(pos) } else { prefix };
+        let (Some(re), Some(from)) = (&self.regex, from) else {
+            return Ok(literal);
+        };
+        if literal.as_ref().is_some_and(|r| r.start < from) {
+            return Ok(literal);
         }
+        let hit = re.find(s, text, from)?;
+        Ok(literal
+            .into_iter()
+            .chain(hit)
+            .max_by_key(|r| (std::cmp::Reverse(r.start), r.end)))
     }
 
     // An empty vector inside Some can represent a
@@ -222,7 +179,8 @@ impl Search {
         let mut spans = None;
         let mut pos = 0;
         let text = std::str::from_utf8(bytes).ok();
-        while let Some(r) = self.next(bytes, text, pos)? {
+        let ascii = bytes.is_ascii();
+        while let Some(r) = self.next(bytes, text, pos, ascii)? {
             let hits = spans.get_or_insert_with(Vec::new);
             if !all {
                 break;

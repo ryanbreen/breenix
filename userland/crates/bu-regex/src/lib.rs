@@ -6,7 +6,9 @@ mod capture;
 mod compile;
 mod dfa;
 mod separator;
+mod union;
 pub use separator::Separator;
+pub use union::Union;
 
 use bu_locale::Class;
 use compile::{Assert, Inst, Item, Prog};
@@ -167,6 +169,8 @@ impl Context {
             Assert::WordEnd => self.after_word && !right,
             Assert::TextStart => edges.0 && self.start,
             Assert::TextEnd => edges.1 && self.next.is_none(),
+            Assert::AfterNonWord => !self.after_word,
+            Assert::BeforeNonWord => !right,
         }
     }
 }
@@ -182,7 +186,8 @@ fn single(mut chars: impl Iterator<Item = char>, original: char) -> char {
     }
 }
 
-fn fold(c: char) -> char {
+/// One-scalar case mapping used by case-insensitive literal transitions.
+pub fn fold(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
     }
