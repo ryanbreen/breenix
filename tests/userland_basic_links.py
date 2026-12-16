@@ -14,7 +14,7 @@ class BasicLinks(unittest.TestCase):
             root = Path(work) / 'image'
             bins = Path(work) / 'bins'
             bins.mkdir()
-            names = 'basename dirname echo env printf sleep test'.split()
+            names = 'basename dirname echo env printf sleep test which'.split()
             names.extend('cp mv install dd chmod chown chgrp'.split())
             names.extend('date df du ls stat touch tree'.split())
             names += 'arch groups id link logname mkfifo mknod nproc sync tty uname unlink whoami'.split()
@@ -26,6 +26,8 @@ class BasicLinks(unittest.TestCase):
             for name in names:
                 (bins / f'userland-{name}.elf').write_text(name)
             (bins / 'bracket.elf').write_text('bracket')
+            for name in ('tput', 'tset', 'getconf'):
+                (bins / f'{name}.elf').write_text(name)
             subprocess.run(['sh', ROOT / 'scripts/install-libc-busybox.sh',
                             bins, required, root], check=True)
             (root / 'etc/breenix').mkdir(parents=True)
@@ -36,6 +38,8 @@ class BasicLinks(unittest.TestCase):
             original = root / 'bin/busybox'
             self.assertEqual(original.read_bytes(), b'original')
             self.assertTrue(original.samefile(root / 'bin/vi'))
+            for name in ('tput', 'tset', 'getconf'):
+                self.assertEqual((root / 'usr/bin' / name).read_text(), name)
             self.assertTrue((root / 'usr/bin/sync').samefile(root / 'bin/sync'))
             for name in [*names, '[']:
                 self.assertTrue(original.samefile(root / 'usr/libexec/breenix/libc/bin' / name))

@@ -41,7 +41,7 @@ for elf in "$binaries"/*.elf; do
     case "$name" in
         libc-busybox|suite-transfer-fixture|suite-toolchain|suite-rust-host|suite-cxx-runtime) continue ;;
         userland-mkdir|userland-rmdir|userland-rm|userland-ln|userland-cat|userland-head|userland-tail|userland-wc|userland-tee|userland-truncate|userland-mktemp|userland-readlink|userland-realpath|\
-        userland-cp|userland-mv|userland-install|userland-dd|userland-chmod|userland-chown|userland-chgrp|\
+        userland-which|userland-cp|userland-mv|userland-install|userland-dd|userland-chmod|userland-chown|userland-chgrp|\
         userland-date|userland-df|userland-dir|userland-dircolors|userland-du|userland-ls|userland-stat|userland-touch|userland-tree|userland-vdir|\
         userland-basename|userland-dirname|userland-echo|userland-env|userland-printf|userland-sleep|userland-test|\
         userland-arch|userland-groups|userland-id|userland-link|userland-logname|userland-mkfifo|userland-mknod|userland-nproc|userland-sync|userland-tty|userland-uname|userland-unlink|userland-whoami)

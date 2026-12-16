@@ -1,0 +1,13 @@
+{
+  "program": "which",
+  "binary": "which",
+  "format": 1,
+  "cases": [
+    {"id":"absolute","argv":["/bin/sh"],"source":"gnu"},
+    {"id":"all","argv":["-a","/bin/sh","/bin/sh"],"source":"gnu"},
+    {"id":"relative","argv":["--show-dot","./tool"],"env":{},"fixture":"tools","source":"gnu"},
+    {"id":"home","argv":["--show-tilde","tool"],"env":{"PATH":"."},"source":"manual","fixture":"tools"},
+    {"id":"skip","argv":["--skip-dot","--show-tilde","sh"],"env":{"PATH":".:/bin"},"source":"manual","fixture":"tools"},
+    {"id":"aliases","argv":["--read-alias","sh"],"env":{},"source":"manual"}
+  ]
+}

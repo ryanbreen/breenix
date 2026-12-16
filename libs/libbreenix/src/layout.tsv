@@ -96,6 +96,10 @@ bin stat bin 0755 0
 bin touch bin 0755 0
 bin tree bin 0755 0
 bin vdir usr/bin 0755 0
+bin which bin 0755 0
+bin getconf usr/bin 0755 0
+bin tput usr/bin 0755 0
+bin tset usr/bin 0755 0
 bin bsh bin 0755 0
 bin getty bin 0755 0
 bin login bin 0755 0

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "path": "tool",
+      "kind": "file",
+      "mode": "0755",
+      "text": "fixture"
+    },
+    {
+      "path": "sh",
+      "kind": "file",
+      "mode": "0755",
+      "text": "shadow"
+    }
+  ]
+}

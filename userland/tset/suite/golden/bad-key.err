@@ -1,0 +1,2 @@
+{prog}: invalid control character: abc
+Try '{prog} --help' for more information.

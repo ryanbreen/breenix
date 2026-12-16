@@ -297,6 +297,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "getconf"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "gpu-abi"
 version = "0.1.0"
 
@@ -506,6 +516,10 @@ dependencies = [
 name = "reset"
 version = "0.1.0"
 dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
  "libbreenix",
 ]
 
@@ -606,6 +620,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tput"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
+ "bu-opt",
+ "bu-sys",
+ "clear",
+ "reset",
+]
+
+[[package]]
 name = "tree"
 version = "0.1.0"
 dependencies = [
@@ -635,6 +661,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "tset"
+version = "0.1.0"
+dependencies = [
+ "reset",
 ]
 
 [[package]]
@@ -683,6 +716,16 @@ dependencies = [
  "bu-diag",
  "bu-io",
  "bu-locale",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
+name = "which"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-io",
  "bu-opt",
  "bu-sys",
 ]

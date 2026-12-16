@@ -37,16 +37,22 @@ impl Oracle {
             "sed" => "gnu-sed",
             "awk" => "gawk",
             "diff" | "diff3" | "sdiff" | "cmp" => "diffutils",
-            "clear" => "ncurses",
+            "clear" | "tput" | "tset" => "ncurses",
+            "which" => "gnu-which",
             "tree" => "tree",
             _ => "coreutils",
         };
-        let executable = if matches!(name, "clear" | "tree") {
+        let executable = if matches!(name, "clear" | "tput" | "tset" | "tree") {
             name.to_owned()
         } else {
             format!("g{name}")
         };
-        for prefix in ["/opt/homebrew", "/usr/local"] {
+        let custom = std::env::var("HOMEBREW_PREFIX").ok();
+        for prefix in custom
+            .iter()
+            .map(String::as_str)
+            .chain(["/opt/homebrew", "/usr/local"])
+        {
             let path = Path::new(prefix).join(format!("opt/{formula}/bin/{executable}"));
             if path.is_file() {
                 return Ok(Self::Brew(path));
@@ -164,7 +170,7 @@ impl Oracle {
 
     fn version(&self) -> Result<String> {
         let scratch = tempdir()?;
-        let ncurses = self.name() == "clear";
+        let ncurses = matches!(self.name(), "clear" | "tput" | "tset");
         // test treats --version as an expression. Its companion [ in the
         // same coreutils installation reports the release.
         let companion;
@@ -185,6 +191,9 @@ impl Oracle {
         let dd_prefix = "dd (coreutils) ";
         let verified = if ncurses {
             version.starts_with("ncurses ")
+        } else if self.name() == "getconf" {
+            version.starts_with("getconf (Debian GLIBC ")
+                || version.starts_with("getconf (GNU libc) ")
         } else if self.name() == "tree" {
             version.starts_with("tree v")
         } else if matches!(self.name(), "dd" | "gdd") && version.starts_with(dd_prefix) {
