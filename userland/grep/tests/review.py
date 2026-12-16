@@ -48,6 +48,18 @@ class Grep(unittest.TestCase):
             with self.subTest(flags=flags):
                 self.timed_list(flags, "needle{:03}" + suffix)
 
+    def test_folded_byte_list(self):
+        (self.root / "patterns").write_bytes(b"".join(
+            b"nom%05d\xe9\n" % i for i in range(500)))
+        data = b"caf\xe9 alpha beta zeta gamma caf\xe9 alpha\n" * 6500
+        # The same key can end on a standalone byte or inside a scalar.
+        start = time.monotonic()
+        self.check(["-ciFf", "patterns"], data + b"NOM00007\xe9\nnom00008\xe9\x80\x80\n",
+                   b"2\n")
+        elapsed = time.monotonic() - start
+        print("-Fi", f"{elapsed:.4f}s")
+        self.assertLess(elapsed, 0.100)
+
     def test_only_valid_spans(self):
         data = b"caf\xe9 id=42\nplain id=7\n"
         for flags in ("-o", "-oI"):

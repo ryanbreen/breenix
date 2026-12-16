@@ -1,6 +1,7 @@
 //! Aho & Corasick (1975), failure and output links. At the root only,
 //! use the bad-character shift of Commentz-Walter (1979) on a window
 //! as wide as the shortest key. No shift can discard a partial match.
+use bu_bytes::ByteSlice;
 use std::{
     collections::{HashMap, VecDeque},
     ops::Range,
@@ -23,11 +24,15 @@ pub struct Trie {
     shift: [usize; 128],
 }
 
+fn raw_key(b: u8) -> u32 {
+    0x110000 + u32::from(b)
+}
+
 fn folded(bytes: &[u8]) -> impl Iterator<Item = (u32, usize)> + '_ {
     bu_locale::units(bytes).map(|(c, raw)| {
         // Disjoint from Unicode scalars, including a real U+FFFD.
         let key = if raw.len() == 1 && !raw[0].is_ascii() {
-            0x110000 + u32::from(raw[0])
+            raw_key(raw[0])
         } else {
             bu_regex::fold(c) as u32
         };
@@ -115,11 +120,14 @@ impl Trie {
     pub fn find(
         &self,
         bytes: &[u8],
-        from: usize,
+        mut from: usize,
         word: bool,
         exact: bool,
         ascii: bool,
     ) -> Option<Range<usize>> {
+        while self.fold && !bytes.is_boundary(from) {
+            from += 1;
+        }
         if self.width > bytes.len() - from {
             return None;
         }
@@ -141,30 +149,37 @@ impl Trie {
             } else {
                 offsets[offsets.len() - 1]
             };
-            let mut output = Some(at);
-            while let Some(id) = output {
-                let node = &self.nodes[id];
-                output = node.output;
-                if !node.literal {
-                    continue;
+            let mut record = |state: usize, end: usize, partial: usize, stop: &mut usize| {
+                let mut output = Some(state);
+                while let Some(id) = output {
+                    let node = &self.nodes[id];
+                    if node.depth < partial {
+                        // This suffix would begin inside the scalar.
+                        break;
+                    }
+                    output = node.output;
+                    if !node.literal {
+                        continue;
+                    }
+                    let depth = node.depth - partial;
+                    let start = if !variable_width {
+                        end - depth
+                    } else {
+                        offsets[offsets.len() - 1 - depth]
+                    };
+                    if exact && start != 0 || word && super::search::ends_word(&bytes[..start]) {
+                        continue;
+                    }
+                    if (!exact || end == bytes.len())
+                        && (!word || !super::search::starts_word(&bytes[end..]))
+                        && best.as_ref().is_none_or(|r| start <= r.start)
+                    {
+                        best = Some(start..end);
+                        *stop = i - depth + self.longest;
+                    }
                 }
-                let start = if !variable_width {
-                    end - node.depth
-                } else {
-                    offsets[offsets.len() - 1 - node.depth]
-                };
-                if exact && start != 0 || word && super::search::ends_word(&bytes[..start]) {
-                    continue;
-                }
-                if node.literal
-                    && (!exact || end == bytes.len())
-                    && (!word || !super::search::starts_word(&bytes[end..]))
-                    && best.as_ref().is_none_or(|r| start <= r.start)
-                {
-                    best = Some(start..end);
-                    stop = i - node.depth + self.longest;
-                }
-            }
+            };
+            record(at, end, 0, &mut stop);
             if end == bytes.len() || i >= stop {
                 break;
             }
@@ -193,6 +208,17 @@ impl Trie {
                 let Some((key, len)) = units.next() else {
                     break;
                 };
+                // A folded literal can end on a proper byte prefix of this
+                // scalar. Follow the same trie for those endings only, then
+                // resume from the original state with the folded scalar.
+                let mut prefix = at;
+                for n in 1..len {
+                    prefix = self.step(prefix, raw_key(bytes[end + n - 1]));
+                    if self.nodes[prefix].depth < n {
+                        break;
+                    }
+                    record(prefix, end + n, n, &mut stop);
+                }
                 if offsets.len() > self.longest {
                     offsets.pop_front();
                 }

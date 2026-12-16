@@ -81,32 +81,7 @@ impl Search {
             if o.mode == 'F'
                 || (o.mode != 'P' && !raw.iter().any(|b| br"\.^$[](){}*+?|".contains(b)))
             {
-                if o.fold && std::str::from_utf8(raw).is_err() {
-                    // Quote BRE operators so fixed strings can share the
-                    // mixed byte/scalar matcher without changing syntax.
-                    let mut quoted = Vec::new();
-                    for &b in raw {
-                        if br"\.^$[*".contains(&b) {
-                            quoted.push(b'\\');
-                        }
-                        quoted.push(b);
-                    }
-                    fragments.push(
-                        bu_regex::Regex::new_bytes(
-                            &quoted,
-                            bu_regex::Options {
-                                extended: false,
-                                word_edges: bu_regex::WordEdges::Grep,
-                                icase: true,
-                                ..Default::default()
-                            },
-                        )
-                        .map_err(diagnostic)?,
-                    );
-                    prefixes = None;
-                } else {
-                    literals.insert(raw);
-                }
+                literals.insert(raw);
                 continue;
             }
             if o.mode == 'P' {
