@@ -3,9 +3,12 @@
 The command follows [top(1)](https://man7.org/linux/man-pages/man1/top.1.html).
 Use `top -h` for switches and keys. The default view uses the primary
 terminal. Pressing q leaves the most recent frame visible. Enter or space
-requests a new sample. The f menu selects visible columns and the sort key
-from the default table. The built-in defaults are the only configuration
-profile. This version does not read or write personal configuration files.
+requests a new sample. Interactive input requires a terminal. Redirected
+output keeps the screen controls and separates rows with newlines so
+`top -n1 | grep Cpu` selects the CPU summary. The f menu selects visible
+columns and the sort key from the default table. The built-in defaults
+are the only configuration profile. This version does not read or write
+personal configuration files.
 
 Field spelling and the default column widths come from the Linux captures
 recorded in `suite/golden/ORACLE`. The reference image predates -A. As in
