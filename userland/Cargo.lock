@@ -119,6 +119,10 @@ name = "bu-locale"
 version = "0.1.0"
 
 [[package]]
+name = "bu-num"
+version = "0.1.0"
+
+[[package]]
 name = "bu-opt"
 version = "0.1.0"
 
