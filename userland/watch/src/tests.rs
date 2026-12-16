@@ -66,3 +66,15 @@ fn charset_reset_is_invisible() {
         b"a b"
     );
 }
+
+#[test]
+fn padding_is_unchanged() {
+    let mut state = Display::default();
+    let opts = Options {
+        differences: true,
+        ..Options::default()
+    };
+    state.update(b"a", 2, 8, &opts);
+    let (rows, changed) = state.update(b"a  \n  ", 2, 8, &opts);
+    assert!(!changed && !rows.concat().contains(&27));
+}

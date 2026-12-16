@@ -168,22 +168,34 @@ impl Display {
         opts: &Options,
     ) -> (Vec<Vec<u8>>, bool) {
         let frame = layout(data, rows, cols, opts);
-        let changed = self.previous.as_ref().is_some_and(|last| last != &frame);
+        let mut changed = false;
         if !opts.permanent {
             self.marks.clear();
         }
-        if let Some(old) = self.previous.as_ref().filter(|_| opts.differences) {
-            self.marks
-                .resize_with(old.len().max(frame.len()).max(self.marks.len()), Vec::new);
-            for (y, marks) in self.marks.iter_mut().enumerate() {
+        if let Some(old) = &self.previous {
+            let height = old.len().max(frame.len());
+            if opts.differences {
+                self.marks
+                    .resize_with(height.max(self.marks.len()), Vec::new);
+            }
+            let blank = Cell {
+                text: vec![b' '],
+                ..Cell::default()
+            };
+            for y in 0..height {
                 let a = old.get(y).map_or(&[][..], Vec::as_slice);
                 let b = frame.get(y).map_or(&[][..], Vec::as_slice);
-                marks.resize(a.len().max(b.len()).max(marks.len()), false);
-                for (x, m) in marks.iter_mut().enumerate() {
-                    *m |= a.get(x) != b.get(x);
-                }
-                while marks.last() == Some(&false) {
-                    marks.pop();
+                for x in 0..a.len().max(b.len()) {
+                    if a.get(x).unwrap_or(&blank) != b.get(x).unwrap_or(&blank) {
+                        changed = true;
+                        if opts.differences {
+                            let marks = &mut self.marks[y];
+                            if marks.len() <= x {
+                                marks.resize(x + 1, false);
+                            }
+                            marks[x] = true;
+                        }
+                    }
                 }
             }
         }
