@@ -65,16 +65,22 @@ pub fn parse(args: &[&[u8]]) -> Result<Options, Vec<u8>> {
             let mut attached = None;
             if key == b'-' {
                 let mut pair = tail.splitn(2, |c| *c == b'=');
-                key = match pair.next().unwrap() {
-                    b"batch" => b'b',
-                    b"threads-show" => b'H',
-                    b"delay" => b'd',
-                    b"pid" => b'p',
-                    b"iterations" => b'n',
-                    b"sort-override" => b'o',
-                    b"help" => b'h',
-                    _ => return Err(bad(b"unknown option", arg)),
-                };
+                let name = pair.next().unwrap();
+                // Minimum prefixes also disambiguate deferred options such as
+                // --idle-processes, --secure-mode and --single-cpu.
+                key = [
+                    ("batch-mode", 1, b'b'),
+                    ("threads-show", 1, b'H'),
+                    ("delay", 1, b'd'),
+                    ("pid", 1, b'p'),
+                    ("iterations", 2, b'n'),
+                    ("sort-override", 2, b'o'),
+                    ("help", 1, b'h'),
+                ]
+                .into_iter()
+                .find(|(long, min, _)| name.len() >= *min && long.as_bytes().starts_with(name))
+                .map(|(_, _, short)| short)
+                .ok_or_else(|| bad(b"unknown option", arg))?;
                 attached = pair.next();
                 rest = b"";
             }

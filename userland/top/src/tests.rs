@@ -32,6 +32,11 @@ fn linux_errors() {
 
 #[test]
 fn combined_options() {
+    for flag in [b"--batch-mode".as_slice(), b"--batch"] {
+        let long = options(&[flag, b"--iter=1"]);
+        assert!(long.batch);
+        assert_eq!(long.frames, Some(1));
+    }
     let o = options(&[
         b"-bHn2",
         b"--delay=.25",
