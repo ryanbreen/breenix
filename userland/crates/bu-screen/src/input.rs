@@ -80,6 +80,10 @@ impl Terminal {
         )
     }
     pub fn wait(&mut self, timeout: Duration) -> io::Result<Event> {
+        // A prompt cannot receive a key once the input stream has ended.
+        if self.eof && timeout == Duration::MAX {
+            return Ok(Event::Eof);
+        }
         let start = Instant::now();
         loop {
             let sig = STOP.swap(0, Ordering::Relaxed);
