@@ -13,7 +13,7 @@ fn expand(out: &mut String, template: &str, text: &str, groups: &Captures, posix
         } else if ch == '\\' {
             let Some(code) = chars.next() else { break };
             match code {
-                '1'..='9' => group = Some(code as usize - '0' as usize),
+                '0'..='9' => group = Some(code as usize - '0' as usize),
                 'u' | 'l' if !posix => {
                     once = Some(code == 'u');
                     continue;
