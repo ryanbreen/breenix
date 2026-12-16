@@ -116,7 +116,7 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
                 deadline.saturating_duration_since(Instant::now())
             };
             match terminal.wait(remaining)? {
-                Event::Signal(n) => return Ok(128 + n as u8),
+                Event::Signal(_) => return Ok(0),
                 Event::Key(_) | Event::Eof if prompt => return Ok(8),
                 Event::Key(b'q' | 3) => return Ok(0),
                 Event::Key(b' ') | Event::Timeout => break,
