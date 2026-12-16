@@ -10,6 +10,25 @@ import unittest
 
 
 class StreamTests(unittest.TestCase):
+    def test_round_robin_stops_after_last_filter(self):
+        # Keep stdin open. Both filters exit after one line and the remaining
+        # data exceeds the pipe buffers, forcing a write to each closed pipe.
+        with subprocess.Popen(
+            [binary / "split", "-n", "r/2", "--filter=head -n1"],
+            env=dict(os.environ, SHELL="/bin/sh"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as child:
+            try:
+                child.stdin.write(b"a\nb\n" + b"x\n" * 524288)
+                child.stdin.flush()
+            except BrokenPipeError:
+                pass
+            try:
+                self.assertEqual(child.wait(timeout=3), 0)
+            finally:
+                child.stdin.close()
+            self.assertEqual(sorted(child.stdout.readlines()), [b"a\n", b"b\n"])
+
     def test_ignored_hangup_during_spill(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

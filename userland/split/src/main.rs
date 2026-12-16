@@ -115,11 +115,14 @@ struct Piece {
 }
 impl Piece {
     fn finish(&mut self) -> io::Result<()> {
-        let result = self.output.take().unwrap().flush();
+        let result = self.output.take().map_or(Ok(()), |mut out| out.flush());
         if let Some(mut child) = self.child.take() {
             let status = child.wait()?;
             if !status.success() {
                 return Err(io::Error::other(format!("filter exited with {status}")));
+            }
+            if matches!(&result, Err(e) if e.kind() == io::ErrorKind::BrokenPipe) {
+                return Ok(());
             }
         }
         result
@@ -127,7 +130,7 @@ impl Piece {
 }
 impl Drop for Piece {
     fn drop(&mut self) {
-        if self.output.is_some() {
+        if self.output.is_some() || self.child.is_some() {
             let _ = self.finish();
         }
     }
@@ -171,11 +174,11 @@ impl Names {
         Ok(name)
     }
     fn piece(&mut self, send: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
-        let mut piece = self.open()?;
+        let mut piece = self.open(false)?;
         send(piece.output.as_mut().unwrap())?;
         piece.finish()
     }
-    fn open(&mut self) -> io::Result<Piece> {
+    fn open(&mut self, round_robin: bool) -> io::Result<Piece> {
         let name = self.next()?;
         if self.verbose {
             bu_io::stdout(|w| {
@@ -207,7 +210,11 @@ impl Names {
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let pipe = child.stdin.take().unwrap();
             return Ok(Piece {
-                output: Some(BufWriter::new(Box::new(Filter(pipe)))),
+                output: Some(BufWriter::new(if round_robin {
+                    Box::new(pipe)
+                } else {
+                    Box::new(Filter(pipe))
+                })),
                 child: Some(child),
             });
         }
@@ -269,6 +276,7 @@ impl Chunks {
             let mut pieces = Vec::new();
             let mut record = Vec::new();
             let mut index = 0;
+            let mut closed = 0;
             // Round robin can consume an unbounded pipe. Open destinations lazily.
             while input.read_until(sep, &mut record)? != 0 {
                 if let Some(k) = self.pick {
@@ -277,12 +285,29 @@ impl Chunks {
                     }
                 } else {
                     if index == pieces.len() {
-                        pieces.push(names.open()?)
+                        pieces.push(names.open(true)?)
                     }
-                    let out = pieces[index].output.as_mut().unwrap();
-                    out.write_all(&record)?;
-                    if flush {
-                        out.flush()?
+                    let piece = &mut pieces[index];
+                    if let Some(out) = &mut piece.output {
+                        let result = out.write_all(&record).and_then(|()| {
+                            if flush {
+                                out.flush()
+                            } else {
+                                Ok(())
+                            }
+                        });
+                        if let Err(e) = result {
+                            if piece.child.is_none() || e.kind() != io::ErrorKind::BrokenPipe {
+                                return Err(e);
+                            }
+                            // Keep this slot in the rotation, but stop reading
+                            // once no filter can consume another record.
+                            piece.output = None;
+                            closed += 1;
+                            if closed == self.n {
+                                break;
+                            }
+                        }
                     }
                 }
                 record.clear();
