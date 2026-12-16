@@ -3,13 +3,41 @@
 use super::{fill_device_stat, fill_pty_slave_stat, Stat, S_IFDIR, S_IFLNK, S_IFREG};
 use crate::fs::{devfs, devptsfs, procfs};
 use crate::syscall::errno::ENOENT;
+use crate::ipc::{mqueue, shmem, object::IpcFile};
+
+/// Hold replaceable objects across unlink or PTY number reuse. The remaining
+/// synthetic names are stable (including process IDs, which are not reused).
+pub(super) enum Held {
+    Named,
+    Shared(shmem::ShmFile),
+    Queue(mqueue::MqFile),
+    Slave(alloc::sync::Arc<crate::tty::pty::PtyPair>),
+}
+
+impl Held {
+    pub(super) fn current_stat(&self, path: &str) -> Result<Stat, u64> {
+        let mut st = Stat::zeroed();
+        st.st_blksize = 4096;
+        match self {
+            Self::Named => return stat(path),
+            Self::Shared(file) => file.fill_stat(&mut st),
+            Self::Queue(file) => mqueue::dev::fill_queue_stat(file, &mut st),
+            Self::Slave(pair) => fill_pty_slave_stat(&mut st, pair),
+        }
+        Ok(st)
+    }
+}
 
 pub(super) fn stat(path: &str) -> Result<Stat, u64> {
+    lookup(path).map(|(st, _)| st)
+}
+
+pub(super) fn lookup(path: &str) -> Result<(Stat, Held), u64> {
     if let Some(result) = crate::ipc::mqueue::dev::stat_path(path) {
-        return result;
+        return result.map(|(st, file)| (st, file.map_or(Held::Named, Held::Queue)));
     }
     if let Some(result) = crate::ipc::shmem::stat_path(path) {
-        return result;
+        return result.map(|(st, file)| (st, file.map_or(Held::Named, Held::Shared)));
     }
     let mut st = Stat::zeroed();
     st.st_blksize = 4096;
@@ -24,6 +52,7 @@ pub(super) fn stat(path: &str) -> Result<Stat, u64> {
             let pair = devptsfs::lookup(&path[9..]).and_then(crate::tty::pty::get)
                 .ok_or(ENOENT as u64)?;
             fill_pty_slave_stat(&mut st, &pair);
+            return Ok((st, Held::Slave(pair)));
         }
         _ if path.starts_with("/dev/") => {
             let device = devfs::lookup(&path[5..]).ok_or(ENOENT as u64)?;
@@ -31,7 +60,7 @@ pub(super) fn stat(path: &str) -> Result<Stat, u64> {
         }
         _ => fill_proc(&mut st, path)?,
     }
-    Ok(st)
+    Ok((st, Held::Named))
 }
 
 pub(super) fn proc_mode(path: &str) -> u32 {

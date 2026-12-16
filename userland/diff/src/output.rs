@@ -142,7 +142,11 @@ impl Job<'_> {
                 out.extend_from_slice(&line[..prefix])
             }
             if self.has("expand-tabs")
-                && (prefix > 0 || matches!(self.format, Format::SideBySide(_) | Format::Ed))
+                && (prefix > 0
+                    || matches!(
+                        self.format,
+                        Format::SideBySide(_) | Format::Ed | Format::ForwardEd
+                    ))
             {
                 let mut col = 0;
                 for &c in data {

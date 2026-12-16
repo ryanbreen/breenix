@@ -2975,7 +2975,7 @@ fn fcntl_record_lock(thread_id: u64, fd: i32, cmd: i32, flock_ptr: u64) -> Sysca
         else {
             return SyscallResult::Err(EBADF as u64);
         };
-        let Some(entry) = process.fd_table.get(fd) else {
+        let Some(entry) = process.fd_table.get_io(fd) else {
             return SyscallResult::Err(EBADF as u64);
         };
         match &entry.kind {
@@ -3797,7 +3797,7 @@ pub fn sys_umask(mask: u32) -> SyscallResult {
 /// pread64 - Read from file at given offset without changing file position
 pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
-    let entry = match super::metadata::descriptor_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
+    let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !entry.readable() { return SyscallResult::Err(super::errno::EBADF as u64); }
@@ -3831,7 +3831,7 @@ pub fn sys_pread64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRes
             let manager_guard = crate::process::manager();
             if let Some(ref manager) = *manager_guard {
                 if let Some((_pid, process)) = manager.find_process_by_thread(thread_id) {
-                    if let Some(fd_entry) = process.fd_table.get(fd) {
+                    if let Some(fd_entry) = process.fd_table.get_io(fd) {
                         match &fd_entry.kind {
                             FdKind::RegularFile(_) if !fd_entry.readable() => {
                                 return Err(super::errno::EBADF as u64);
@@ -3890,7 +3890,7 @@ pub(super) fn read_positional_file(
 /// pwrite64 - Write to file at given offset without changing file position
 pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallResult {
     use crate::ipc::FdKind;
-    let entry = match super::metadata::descriptor_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
+    let entry = match super::metadata::io_entry(fd) { Ok(entry) => entry, Err(e) => return SyscallResult::Err(e) };
     if let FdKind::Ipc(object) = &entry.kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !entry.writable() { return SyscallResult::Err(super::errno::EBADF as u64); }

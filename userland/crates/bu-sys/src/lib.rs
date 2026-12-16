@@ -5,6 +5,8 @@ pub use libbreenix::crypto::rand::getrandom_bytes;
 pub use libbreenix::fs::{access, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, R_OK, W_OK, X_OK};
 pub use libbreenix::fs::{S_IFBLK, S_IFCHR, S_IFIFO};
 mod scratch;
+mod stdio;
+pub use stdio::{stderr, stdin, stdout_ready};
 mod system;
 pub use scratch::ScratchFile;
 mod pattern;
@@ -118,6 +120,7 @@ pub struct Stdout;
 
 impl Write for Stdout {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        stdout_ready()?;
         // SAFETY: bytes is readable for count bytes for the duration of write.
         let count = unsafe { write(STDOUT_FILENO, bytes.as_ptr(), bytes.len()) };
         if count < 0 {
@@ -136,10 +139,11 @@ pub fn finish(name: impl AsRef<std::ffi::OsStr>, result: io::Result<()>) -> Exit
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let mut out = io::stderr().lock();
-            let _ = out
-                .write_all(name.as_ref().as_encoded_bytes())
-                .and_then(|()| writeln!(out, ": {error}"));
+            if let Ok(mut out) = stderr() {
+                let _ = out
+                    .write_all(name.as_ref().as_encoded_bytes())
+                    .and_then(|()| writeln!(out, ": {error}"));
+            }
             ExitCode::FAILURE
         }
     }
