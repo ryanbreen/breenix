@@ -118,6 +118,22 @@ class Find(unittest.TestCase):
                 self.assertIn(b"Not a directory", p.stderr)
                 link.unlink()
 
+    def test_delete_followed_children(self):
+        target = self.root / "target"
+        target.mkdir()
+        (target / "file").touch()
+        tree = self.root / "tree"
+        tree.mkdir()
+        (tree / "dirlink").symlink_to("../target")
+        (tree / "filelink").symlink_to("../target/file")
+        p = subprocess.run([FIND, "-L", "tree", "-name", "*link", "-delete"],
+                           cwd=self.root, capture_output=True)
+        self.assertTrue((tree / "dirlink").is_symlink())
+        self.assertFalse((tree / "filelink").is_symlink())
+        self.assertTrue((target / "file").is_file())
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn(b"Not a directory", p.stderr)
+
     def test_swap(self):
         swap = ("-exec", "sh", "-c", 'mv top/d moved && ln -s "$PWD/victim" top/d', ";")
         for action in [("-delete",), ("-execdir", "cat", "{}", ";"),

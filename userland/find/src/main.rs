@@ -368,9 +368,9 @@ impl Expr {
                 if e.path.as_os_str() == "." {
                     return Ok(true);
                 }
-                // A directory operand reached through a link (including a
-                // trailing slash) must request rmdir, never unlink the link.
-                let result = if e.depth == 0 && m.is_dir() {
+                // A followed directory needs rmdir even below the start.
+                // A no-follow status would instead unlink the link itself.
+                let result = if (e.depth == 0 || e.follow) && m.is_dir() {
                     e.at().remove(true)
                 } else {
                     e.relative()
