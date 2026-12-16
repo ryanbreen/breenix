@@ -10,6 +10,29 @@ import unittest
 
 
 class StreamTests(unittest.TestCase):
+    def test_ignored_hangup_during_spill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            os.mkfifo(root / "release")
+            compressor = root / "compress"
+            compressor.write_text(
+                '#!/bin/sh\nif [ "$#" = 0 ]; then echo ready >&2; cat release >/dev/null; fi\ncat\n'
+            )
+            compressor.chmod(0o700)
+            with subprocess.Popen(
+                [binary / "sort", "-S1b", "-T.", f"--compress-program={compressor}"],
+                cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN),
+            ) as child:
+                child.stdin.write(b"one\n")
+                child.stdin.close()
+                self.assertEqual(child.stderr.readline(), b"ready\n")
+                with (root / "release").open("wb"):
+                    child.send_signal(signal.SIGHUP)
+                self.assertEqual(child.wait(), 0)
+                self.assertEqual(child.stdout.read(), b"one\n")
+                self.assertEqual(list(root.glob("sort-*")), [])
+
     def test_term_during_second_spill(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

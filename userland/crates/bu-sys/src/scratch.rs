@@ -63,8 +63,14 @@ fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Resul
     let mut installed = INSTALLED.lock().unwrap();
     if !*installed {
         OWNER.store(std::process::id() as i32, Ordering::Relaxed);
-        for sig in [1, 2, 15] {
-            // HUP, INT, TERM
+        use super::signals::{sigaction, Sigaction, SIGHUP, SIGINT, SIGTERM, SIG_IGN};
+        for sig in [SIGHUP, SIGINT, SIGTERM] {
+            // Preserve dispositions inherited from nohup or a background shell.
+            let mut old = Sigaction::default();
+            sigaction(sig, None, Some(&mut old)).map_err(|e| io::Error::other(e.to_string()))?;
+            if old.handler == SIG_IGN {
+                continue;
+            }
             // SAFETY: terminate has the C signal handler ABI and static lifetime.
             if unsafe { signal(sig, terminate as *const () as usize) } == SIG_ERR {
                 return Err(io::Error::last_os_error());
