@@ -69,6 +69,15 @@ Remove any abandoned `.<name>.btest-new`, `prev/<name>-<sha8>.new` and
 Each install adds a history entry, even when the bytes are identical.
 Rollback undoes one entry at a time.
 
+When a paired image replaces a package with different bytes, verification
+of the booted image moves its install history out of the active package
+list in `installed.json`. Each note in the reserved `.retired` array has
+the form `{"commit":"<image commit>","history":[...original installs...]}`.
+The last install names the package and its previous commit. Identical bytes
+and packages outside the image keep their active histories. For rollback,
+look for files set aside by the publisher under
+`/.breenix-carried/<previous generation>/` at their original relative paths.
+
 ## Provision the box once
 
 For an existing v1 setup, create and chown just the `passed` directory

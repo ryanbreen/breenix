@@ -387,8 +387,8 @@ impl<'w> Session<'w> {
             (&stage.0, Some(stage.1.as_path()))
         };
         root.file.sync_all().map_err(io_error)?;
-        let sha = inventory.verify(root)?;
-        if let Some(path) = path {
+        let sha = if let Some(path) = path {
+            let sha = inventory.verify(root)?;
             if root.info(OsStr::new(INCOMING)).map_err(io_error)?.is_some()
                 || root.read(OsStr::new(".complete")).map_err(io_error)?
                     != layout::record(id).as_bytes()
@@ -397,13 +397,15 @@ impl<'w> Session<'w> {
                 return Err("the staging root has not finished apply".into());
             }
             layout::check_setid(path, false)?;
-        }
-        toolchain(root, &self.rust_dir()?)?;
-        if !booted {
+            toolchain(root, &self.rust_dir()?)?;
             self.runtime
                 .write(OsStr::new(&format!("{id}.verified")), sha.as_bytes(), 0o600)
                 .map_err(io_error)?;
-        }
+            sha
+        } else {
+            toolchain(root, &self.rust_dir()?)?;
+            inventory.verify_booted(root, &self.var)?
+        };
         writeln!(
             out,
             "paired verify {id} rows={} sha256={sha}",
