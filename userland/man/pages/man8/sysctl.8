@@ -1,0 +1,32 @@
+.TH SYSCTL 8 "December 2026" Breenix "Administration"
+.SH NAME
+sysctl \- read or change kernel parameters
+.SH SYNOPSIS
+.B sysctl [OPTION]... KEY[=VALUE]...
+.SH DESCRIPTION
+Read named values under /proc/sys. An assignment requests a write and
+needs permission. Filenames and dotted names identify the parameter tree.
+.SH OPTIONS
+.TP
+.B \-a, \-A, \-X, \-r ERE
+Walk the tree or filter parameter names with an extended expression.
+.TP
+.B \-n, \-N, \-b
+Print values only, names only or data without a final newline.
+.TP
+.B \-w, \-q, \-e
+Require assignments, suppress successful write reports or ignore unknown
+names.
+.TP
+.B \-p, \-f, \-\-load, \-\-system
+Load files in order, reading - from standard input. --system reads
+sysctl.d settings before /etc/sysctl.conf.
+.TP
+.B \-o, \-x, \-\-deprecated
+Accepted without changing the operation.
+.SH EXAMPLE
+.EX
+sysctl -a -N
+.EE
+.SH SEE ALSO
+dmesg(1)

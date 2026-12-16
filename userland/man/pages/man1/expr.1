@@ -1,0 +1,31 @@
+.TH EXPR 1 "December 2026" Breenix "User Commands"
+.SH NAME
+expr \- evaluate integer or string expressions
+.SH SYNOPSIS
+.B expr EXPRESSION
+.SH DESCRIPTION
+Pass each operator as a separate word. Quote shell operators such as * and
+|. A zero or empty result gives status one.
+.SH OPTIONS
+.TP
+.B +, \-, *, /, %
+Perform integer arithmetic. Use a leading + before a token to quote a
+keyword.
+.TP
+.B =, !=, <, <=, >, >=
+Compare values. Combine expressions with & or | and use parentheses for
+grouping.
+.TP
+.B STRING : BRE, match STRING BRE
+Match at the start of the string. Return the matched length or the first
+captured part.
+.TP
+.B length, index, substr
+Count a string, locate the first member of a set or extract text given a
+one-based start and a length.
+.SH EXAMPLE
+.EX
+expr substr abcdef 2 3
+.EE
+.SH SEE ALSO
+test(1), printf(1)

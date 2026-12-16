@@ -1,0 +1,30 @@
+.TH BASE32 1 "December 2026" Breenix "User Commands"
+.SH NAME
+base32 \- encode bytes as base32 or decode base32 text
+.SH SYNOPSIS
+.B base32 [OPTION]... [FILE]
+.SH DESCRIPTION
+Read FILE or standard input. The alphabet uses capital letters and digits
+2 through 7. A short final group uses = padding. For the alternate
+alphabet use basenc --base32hex.
+.SH OPTIONS
+.TP
+.B \-d, \-\-decode
+Recover the original bytes. Invalid input can leave a partial result
+before the error.
+.TP
+.B \-i, \-\-ignore\-garbage
+Discard bytes outside the alphabet when decoding.
+.TP
+.B \-w N, \-\-wrap=N
+Break encoded lines at N columns instead of 76. Use zero for a continuous
+string.
+.SH LIMITS
+The encoding is fixed. Use basenc to select a different alphabet such as
+--base16 or --z85.
+.SH EXAMPLE
+.EX
+base32 -w 0 data
+.EE
+.SH SEE ALSO
+basenc(1), base64(1)

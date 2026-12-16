@@ -150,6 +150,13 @@
       "fixture": "catalog"
     },
     {
+      "id": "command-index",
+      "argv": ["-k", "^cat$|^sort$|^ps$"],
+      "env": {"MANPATH": "."},
+      "source": "gnu",
+      "fixture": "commands"
+    },
+    {
       "id": "native",
       "argv": [
         {

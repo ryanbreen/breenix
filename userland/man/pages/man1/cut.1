@@ -1,0 +1,30 @@
+.TH CUT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+cut \- select bytes, characters or fields from each record
+.SH SYNOPSIS
+.B cut [OPTION]... [FILE]...
+.SH DESCRIPTION
+Choose one unit and a comma list of positions starting at one. Use 2-5 for
+a range, -5 for a prefix or 2- for the rest. Output follows input order.
+.SH OPTIONS
+.TP
+.B \-b LIST, \-c LIST, \-n
+Count bytes or characters. With -b, -n selects whole characters whose
+final bytes are in the list.
+.TP
+.B \-f LIST, \-d CHAR, \-s
+Select fields separated by tabs or CHAR. Suppress lines without a
+delimiter with -s.
+.TP
+.B \-w, \-F LIST
+Split runs of blanks. Use --whitespace-delimited=trimmed to trim edges or
+-F to join selected fields with spaces.
+.TP
+.B \-\-complement, \-O TEXT, \-\-output\-delimiter=TEXT, \-z
+Invert the selection, choose an output separator or process NUL records.
+.SH EXAMPLE
+.EX
+cut -d: -f1,3 /etc/passwd
+.EE
+.SH SEE ALSO
+paste(1), join(1)

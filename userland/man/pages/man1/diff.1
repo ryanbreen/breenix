@@ -1,0 +1,69 @@
+.TH DIFF 1 "December 2026" Breenix "User Commands"
+.SH NAME
+diff \- compare files or directory trees line by line
+.SH SYNOPSIS
+.B diff [OPTION]... FILE1 FILE2
+.SH DESCRIPTION
+Use a dash for standard input. Status zero means equal, one means
+different and two indicates trouble. With no output style selected print
+normal edits, also selected by --normal.
+.SH OPTIONS
+.TP
+.B \-u, \-\-unified, \-U N, \-c, \-\-context, \-C N
+Choose unified or context output. The uppercase forms set the surrounding
+line count.
+.TP
+.B \-e, \-f, \-n, \-y, \-W N
+Produce ed commands, forward edits, RCS edits or parallel columns of width
+N. --left-column and --suppress-common-lines shorten shared rows.
+.TP
+.B \-q, \-s, \-r, \-N, \-P
+Just report differences, mention equal files, descend into directories or
+compare missing files as empty. -P does this for missing first-side
+entries only.
+.TP
+.B \-x GLOB, \-\-exclude=GLOB, \-X FILE, \-S NAME
+Exclude names by pattern or list, or start a directory comparison at NAME.
+--no-dereference compares links themselves.
+.TP
+.B \-i, \-E, \-Z, \-b, \-w, \-B, \-I RE
+Ignore case, tab expansion, trailing blanks, changed spacing, all
+whitespace, blank lines or edits matching an expression.
+.TP
+.B \-a, \-\-binary, \-\-strip\-trailing\-cr
+Force text, use binary mode or drop a final carriage return per line.
+.TP
+.B \-p, \-F RE, \-L LABEL, \-t, \-T
+Annotate changes with function lines or labels, expand tabs or use an
+initial tab.
+.TP
+.B \-D NAME, \-\-line\-format=FMT, \-\-changed\-group\-format=FMT
+Write conditional source or customize individual lines and change groups.
+.TP
+.B \-\-from\-file=FILE, \-\-to\-file=FILE
+Compare multiple operands against a common first or second file.
+.TP
+.B \-l, \-\-color[=WHEN], \-\-palette=SPEC
+Paginate or select terminal coloring and its palette.
+.TP
+.B \-d, \-H, \-\-horizon\-lines=N
+Request smaller edits, favor large inputs or keep extra boundary lines for
+matching.
+.TP
+.B \-\-ignore\-file\-name\-case, \-\-no\-ignore\-file\-name\-case
+Fold case when pairing names across directories or require matching case.
+.TP
+.B \-\-tabsize=N, \-\-suppress\-blank\-empty
+Set the distance between tab stops or omit the leading space on blank
+context lines.
+.TP
+.B \-\-old\-line\-format, \-\-new\-line\-format, \-\-unchanged\-line\-format
+Append =FMT to format removed, added and retained lines separately. For
+blocks use --old-group-format, --new-group-format and
+--unchanged-group-format with the same argument syntax.
+.SH EXAMPLE
+.EX
+diff -u old new
+.EE
+.SH SEE ALSO
+cmp(1), patch(1)

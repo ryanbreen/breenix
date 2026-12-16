@@ -1,0 +1,22 @@
+.TH GETCONF 1 "December 2026" Breenix "User Commands"
+.SH NAME
+getconf \- read system and path configuration values
+.SH SYNOPSIS
+.B getconf [\-v SPEC] NAME [PATH]
+.SH DESCRIPTION
+Supply a path for a filesystem limit such as PATH_MAX. System values such
+as _NPROCESSORS_ONLN need no path.
+.SH OPTIONS
+.TP
+.B \-a, \-\-all
+List the values together. The default path for this form is /.
+.TP
+.B \-v SPEC
+Select POSIX_V7_LP64_OFF64 or POSIX_V8_LP64_OFF64. Other data models such
+as ILP32_OFF32 are refused.
+.SH EXAMPLE
+.EX
+getconf PATH_MAX .
+.EE
+.SH SEE ALSO
+nproc(1)

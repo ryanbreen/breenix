@@ -1,0 +1,37 @@
+.TH [ 1 "December 2026" Breenix "User Commands"
+.SH NAME
+[ \- evaluate a condition enclosed in brackets
+.SH SYNOPSIS
+.B [ EXPRESSION ]
+.SH DESCRIPTION
+The opening bracket is the command name. The closing bracket must be a
+separate final argument. A missing closing bracket is an error.
+.PP
+Return 0 for true, 1 for false and 2 for malformed input. An empty
+expression is false. Give each operator and operand its own argument.
+.SH OPTIONS
+.TP
+.B \-n TEXT, \-z TEXT
+Test for nonempty or empty text. Compare strings with =, !=, < or >. Quote
+shell metacharacters.
+.TP
+.B \-e FILE, \-f FILE, \-d FILE
+Check for an existing path, regular file or directory. Use -L for a
+symbolic link including a dangling one.
+.TP
+.B A \-ef B, A \-nt B, A \-ot B
+Test for the same file or for A newer or older than B.
+.TP
+.B \-eq, \-ne, \-lt, \-le, \-gt, \-ge
+Place between two integers to compare for equality, inequality, less, at
+most, greater or at least.
+.TP
+.B !, \-a, \-o
+Negate a condition, require both or accept either. Group with separate
+parenthesis arguments.
+.SH EXAMPLE
+.EX
+[ -f report ]
+.EE
+.SH SEE ALSO
+test(1)

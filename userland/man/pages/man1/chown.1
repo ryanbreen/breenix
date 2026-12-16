@@ -1,0 +1,37 @@
+.TH CHOWN 1 "December 2026" Breenix "User Commands"
+.SH NAME
+chown \- change file ownership
+.SH SYNOPSIS
+.B chown [OPTION]... OWNER[:GROUP] FILE...
+.SH DESCRIPTION
+Use an account name or numeric ID. Add a colon and a group to set both. A
+trailing colon selects the primary group for a named account. A numeric ID
+with a trailing colon is refused. A leading colon changes only the group.
+.SH OPTIONS
+.TP
+.B \-\-from=OWNER[:GROUP]
+Leave entries alone unless their current ownership matches the given
+fields.
+.TP
+.B \-\-reference=FILE
+Take the new value from FILE instead of supplying it separately.
+.TP
+.B \-R, \-H, \-L, \-P
+Recurse with -R. When walking follow operand links only with -H, all links
+with -L or none with -P.
+.TP
+.B \-h, \-\-no\-dereference, \-\-dereference
+Select links themselves or their targets. Recursive --dereference needs -H
+or -L.
+.TP
+.B \-\-preserve\-root, \-\-no\-preserve\-root
+Forbid or allow a recursive operation on /.
+.TP
+.B \-v, \-c, \-f, \-\-quiet
+Report every decision, report changes only or silence file errors.
+.SH EXAMPLE
+.EX
+chown --reference=source copy
+.EE
+.SH SEE ALSO
+chgrp(1), chmod(1)

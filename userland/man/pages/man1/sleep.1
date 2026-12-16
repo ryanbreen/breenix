@@ -1,0 +1,15 @@
+.TH SLEEP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+sleep \- pause for the sum of several durations
+.SH SYNOPSIS
+.B sleep NUMBER[UNIT]...
+.SH DESCRIPTION
+Supply one or more nonnegative durations. Fractions are allowed. A bare
+number counts seconds. The suffixes s, m, h and d select seconds, minutes,
+hours and days. An unknown unit fails the command.
+.SH EXAMPLE
+.EX
+sleep 1m 0.5s
+.EE
+.SH SEE ALSO
+timeout(1)

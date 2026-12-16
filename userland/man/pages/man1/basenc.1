@@ -1,0 +1,36 @@
+.TH BASENC 1 "December 2026" Breenix "User Commands"
+.SH NAME
+basenc \- encode binary data using a selected alphabet
+.SH SYNOPSIS
+.B basenc ENCODING [OPTION]... [FILE]
+.SH DESCRIPTION
+Select an alphabet explicitly. Input defaults to the standard stream.
+.SH OPTIONS
+.TP
+.B \-\-base64, \-\-base64url, \-\-base32, \-\-base32hex
+Choose standard or URL-safe base64, or ordinary or extended hexadecimal
+base32.
+.TP
+.B \-\-base16, \-\-base58, \-\-z85
+Use hex digits, base58 or groups of four bytes encoded as five Z85
+characters.
+.TP
+.B \-\-base2msbf, \-\-base2lsbf
+Print bit digits starting with the high or low bit of each byte.
+.TP
+.B \-d, \-\-decode
+Recover the original bytes. Invalid input can leave a partial result
+before the error.
+.TP
+.B \-i, \-\-ignore\-garbage
+Discard bytes outside the alphabet when decoding.
+.TP
+.B \-w N, \-\-wrap=N
+Break encoded lines at N columns instead of 76. Use zero for a continuous
+string.
+.SH EXAMPLE
+.EX
+basenc --base16 data
+.EE
+.SH SEE ALSO
+base32(1), base64(1)

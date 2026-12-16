@@ -1,0 +1,47 @@
+.TH TOP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+top \- monitor resource use across live process samples
+.SH SYNOPSIS
+.B top [OPTION]...
+.SH DESCRIPTION
+The monitor refreshes a terminal until q or the frame limit. Press space
+for a new sample or h for the key guide. Use batch mode to save snapshots
+without interactive input.
+.SH OPTIONS
+.TP
+.B \-b, \-n N, \-d SECONDS, \-w[COLS]
+Select batch output, limit frames, set the sample interval or choose a
+display width.
+.TP
+.B \-p LIST, \-u USER, \-U USER
+Limit by PID, effective user or any user ID. Prefix a user with ! to
+exclude it.
+.TP
+.B \-H, \-c, \-i, \-1, \-S
+List threads, show arguments, hide idle tasks, split CPUs or include time
+from reaped children.
+.TP
+.B \-O, \-o FIELD, \-E UNIT, \-e UNIT
+List fields or select the sort field. Use -E for summary memory units and
+-e for task units.
+.TP
+.B \-A, \-s
+Use -A alone to ignore saved layouts. Secure mode bars signal, priority
+and delay changes and inspection pipes.
+.TP
+.B Keys
+P, M, N and T order by CPU, memory, PID and time. R reverses order. Use 1
+for cores, c for arguments, k to send a signal and r to adjust niceness.
+.TP
+.B Views
+Use f for fields, A for multiple windows, V for a tree, Y to inspect a
+process and Z to edit colors. W saves the settings.
+.SH LIMITS
+Unavailable fields such as WCHAN, CGROUPS and namespace IDs cannot be sort
+keys. A placeholder in a column is not a measurement.
+.SH EXAMPLE
+.EX
+top -b -n 1 -o %MEM
+.EE
+.SH SEE ALSO
+ps(1), free(1), watch(1)

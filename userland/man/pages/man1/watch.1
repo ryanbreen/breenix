@@ -1,0 +1,35 @@
+.TH WATCH 1 "December 2026" Breenix "User Commands"
+.SH NAME
+watch \- refresh a terminal with successive command results
+.SH SYNOPSIS
+.B watch [OPTION]... COMMAND [ARG]...
+.SH DESCRIPTION
+Show the first screen of output every two seconds. Press space for an
+immediate run or q to leave.
+.SH OPTIONS
+.TP
+.B \-n SECONDS, \-p, \-r
+Set a new interval, measure from the start of each run or retain the
+deadline on resize.
+.TP
+.B \-d, \-\-differences[=permanent]
+Highlight changed cells, optionally keeping the marks.
+.TP
+.B \-g, \-q COUNT
+Stop on a visible change or after COUNT unchanged updates.
+.TP
+.B \-b, \-e
+Ring on failure or wait for a key after failure and quit.
+.TP
+.B \-c, \-C, \-t, \-w
+Interpret color sequences, disable color, hide the title or clip long
+lines.
+.TP
+.B \-x
+Run the argument vector directly without shell processing.
+.SH EXAMPLE
+.EX
+watch -d -n 3 free -h
+.EE
+.SH SEE ALSO
+top(1)

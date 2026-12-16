@@ -1,0 +1,30 @@
+.TH HEXDUMP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+hexdump \- inspect input as bytes or formatted words
+.SH SYNOPSIS
+.B hexdump [OPTION]... [FILE]...
+.SH DESCRIPTION
+Read files in sequence or use standard input. Each row begins at an offset
+in the input. Use hd for the combined hex and text layout.
+.SH OPTIONS
+.TP
+.B \-b, \-X, \-c, \-C
+Print individual bytes in octal, hex or character notation. -C pairs
+hexadecimal bytes with a text column.
+.TP
+.B \-d, \-o, \-x
+Interpret two-byte words as decimal, octal or hexadecimal.
+.TP
+.B \-s N, \-n N, \-v
+Skip initial bytes, limit the bytes read or keep repeated rows instead of
+collapsing them.
+.TP
+.B \-e FORMAT, \-f FILE
+Give a format directly or load formats from a file. A count and slash size
+before a quoted conversion set repetitions and bytes per value.
+.SH EXAMPLE
+.EX
+hexdump -C -n 64 data
+.EE
+.SH SEE ALSO
+hd(1), od(1), xxd(1)

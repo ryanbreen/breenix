@@ -1,0 +1,15 @@
+.TH LOGNAME 1 "December 2026" Breenix "User Commands"
+.SH NAME
+logname \- print the login account for the terminal
+.SH SYNOPSIS
+.B logname
+.SH DESCRIPTION
+Look up the login associated with the terminal. A detached command can
+fail because it has no login to report. Use whoami to ask about effective
+credentials instead.
+.SH EXAMPLE
+.EX
+logname
+.EE
+.SH SEE ALSO
+whoami(1), id(1)

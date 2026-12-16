@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "man1"
+    },
+    {
+      "kind": "file",
+      "path": "man1/cat.1",
+      "text": ".TH CAT 1 \"December 2026\" Breenix \"User Commands\"\n.SH NAME\ncat \\- join files on standard output\n"
+    },
+    {
+      "kind": "file",
+      "path": "man1/ps.1",
+      "text": ".TH PS 1 \"December 2026\" Breenix \"User Commands\"\n.SH NAME\nps \\- show a snapshot of processes and threads\n"
+    },
+    {
+      "kind": "file",
+      "path": "man1/sort.1",
+      "text": ".TH SORT 1 \"December 2026\" Breenix \"User Commands\"\n.SH NAME\nsort \\- order, merge or check records by key\n"
+    },
+    {
+      "kind": "file",
+      "path": "whatis",
+      "text": "cat\t1\tjoin files on standard output\nps\t1\tshow a snapshot of processes and threads\nsort\t1\torder, merge or check records by key\n"
+    }
+  ]
+}

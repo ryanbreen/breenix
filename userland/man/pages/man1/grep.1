@@ -1,0 +1,62 @@
+.TH GREP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+grep \- search records for matching patterns
+.SH SYNOPSIS
+.B grep [OPTION]... PATTERN [FILE]...
+.SH DESCRIPTION
+Use basic expressions by default. -E selects extended syntax, -F literal
+text, -G basic syntax and -P Perl-style matching. Conflicting matchers
+fail. -P accepts one pattern only.
+.PP
+Read lines from files or standard input. Exit 0 for a selection, 1 for
+none or 2 for trouble. A successful -q search takes precedence over
+earlier errors.
+.SH OPTIONS
+.TP
+.B \-e PATTERN, \-f FILE
+Add patterns directly or one per line from a file. A record can match any
+of them.
+.TP
+.B \-i, \-y, \-v, \-w, \-x
+Fold case with -i or -y (--no-ignore-case cancels it), invert selection,
+require word boundaries or match only complete records.
+.TP
+.B \-c, \-l, \-L, \-o
+Print counts, names of files with or without selections, or each nonempty
+matching span.
+.TP
+.B \-q, \-\-silent, \-s, \-m N
+Stop quietly on a match, hide file errors or limit selections per input.
+.TP
+.B \-n, \-b, \-H, \-h, \-T
+Prefix record numbers or byte offsets, show or hide filenames or align
+text with tabs. --label=NAME gives standard input a name.
+.TP
+.B \-A N, \-B N, \-C N
+Show following, preceding or surrounding records. Choose
+--group-separator=TEXT or --no-group-separator between groups.
+.TP
+.B \-r, \-R, \-d ACTION, \-D ACTION
+Recurse following only operand links or all links. Directories allow read,
+skip or recurse. Devices allow read or skip.
+.TP
+.B \-\-include=GLOB, \-\-exclude=GLOB, \-\-exclude\-dir=GLOB
+Limit names during traversal. --exclude-from=FILE reads exclusion
+patterns.
+.TP
+.B \-a, \-I, \-U, \-\-binary\-files=TYPE
+Read binary data as text, treat it as having no matches or use native byte
+input. TYPE is binary, text or without-match.
+.TP
+.B \-z, \-Z
+Use NUL records with -z or end printed filenames with NUL using -Z.
+.TP
+.B \-\-color[=WHEN], \-\-colour[=WHEN], \-\-line\-buffered
+Apply GREP_COLORS always, never or automatically. Use line buffering to
+flush each result.
+.SH EXAMPLE
+.EX
+grep -rin --include='*.rs' TODO src
+.EE
+.SH SEE ALSO
+egrep(1), fgrep(1), find(1)

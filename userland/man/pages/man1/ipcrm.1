@@ -1,0 +1,26 @@
+.TH IPCRM 1 "December 2026" Breenix "User Commands"
+.SH NAME
+ipcrm \- remove System V shared memory, queues or semaphore sets
+.SH SYNOPSIS
+.B ipcrm [OPTION]...
+.SH DESCRIPTION
+Select objects by their identifiers or keys. Check the type and identifier
+with ipcs first. Removing an object can interrupt processes that depend on
+it.
+.SH OPTIONS
+.TP
+.B \-m ID, \-q ID, \-s ID
+Remove a memory segment, queue or semaphore set by ID.
+.TP
+.B \-M KEY, \-Q KEY, \-S KEY
+Use the key for the corresponding object type.
+.TP
+.B \-a, \-\-all[=TYPE], \-v
+Request removal of all accessible objects or limit the request to shm, msg
+or sem. Report actions with -v.
+.SH EXAMPLE
+.EX
+ipcrm --help
+.EE
+.SH SEE ALSO
+ipcs(1)

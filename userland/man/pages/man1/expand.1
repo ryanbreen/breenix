@@ -1,0 +1,22 @@
+.TH EXPAND 1 "December 2026" Breenix "User Commands"
+.SH NAME
+expand \- replace tabs with spaces at tab stops
+.SH SYNOPSIS
+.B expand [\-i] [\-t LIST] [FILE]...
+.SH DESCRIPTION
+Move to the next stop with spaces for every tab in a file or standard
+input. Default stops are eight columns apart.
+.SH OPTIONS
+.TP
+.B \-i, \-\-initial
+Leave tabs after the first nonblank unchanged.
+.TP
+.B \-t LIST
+Give one spacing or a list of increasing stops. End with /N to continue at
+multiples of N or +N to measure from the last stop.
+.SH EXAMPLE
+.EX
+expand -t 4 source
+.EE
+.SH SEE ALSO
+unexpand(1)

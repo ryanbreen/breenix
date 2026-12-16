@@ -1,0 +1,30 @@
+.TH CAL 1 "December 2026" Breenix "User Commands"
+.SH NAME
+cal \- print monthly or yearly calendars
+.SH SYNOPSIS
+.B cal [OPTION]... [[DAY] MONTH] [YEAR]
+.SH DESCRIPTION
+With no date use the current month. A year alone selects that year. Give a
+month and year to focus on a particular month.
+.SH OPTIONS
+.TP
+.B \-1, \-3, \-n N, \-S
+Print one, three or N months. Use -S to center the span.
+.TP
+.B \-y, \-Y, \-c N
+Show a calendar year, twelve consecutive months or set the number of
+columns.
+.TP
+.B \-m, \-s, \-t, \-j
+Start weeks on Monday, Sunday or Saturday. With -j count days from the
+start of the year.
+.TP
+.B \-\-reform=RULE, \-\-iso
+Use the 1752 transition, julian or gregorian rules. --iso selects
+Gregorian dates throughout.
+.SH EXAMPLE
+.EX
+cal -3 -m 2 2028
+.EE
+.SH SEE ALSO
+date(1)

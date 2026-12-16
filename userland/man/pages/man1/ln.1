@@ -1,0 +1,38 @@
+.TH LN 1 "December 2026" Breenix "User Commands"
+.SH NAME
+ln \- make hard links or symbolic links
+.SH SYNOPSIS
+.B ln [OPTION]... TARGET... [DEST]
+.SH DESCRIPTION
+A hard link gives the same file another name. With a directory destination
+each link takes the last component of its target.
+.SH OPTIONS
+.TP
+.B \-s, \-r
+Store a target path in a symbolic link. With -sr compute the path relative
+to the new link's directory.
+.TP
+.B \-L, \-P
+Hard link the referent or the symbolic link itself. Directory hard links
+are refused unless -d or -F requests an attempt.
+.TP
+.B \-f, \-i, \-n
+Replace an entry, ask first or treat a destination link to a directory as
+a link to replace.
+.TP
+.B \-t DIR, \-T
+Use DIR as the destination directory or treat DEST as the exact output
+name.
+.TP
+.B \-b, \-\-backup[=CONTROL], \-S TEXT
+Save replaced entries. Choose simple or numbered backups. Set the simple
+suffix with -S.
+.TP
+.B \-v, \-\-verbose
+Report each completed operation.
+.SH EXAMPLE
+.EX
+ln -sr data/latest current
+.EE
+.SH SEE ALSO
+link(1), readlink(1)

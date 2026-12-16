@@ -1,0 +1,32 @@
+.TH STAT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+stat \- show file metadata or filesystem statistics
+.SH SYNOPSIS
+.B stat [OPTION]... FILE...
+.SH DESCRIPTION
+Inspect the named entry, including a link itself. Use a dash for standard
+input in file mode.
+.SH OPTIONS
+.TP
+.B \-L, \-f, \-t
+Follow links, switch to the containing filesystem or request terse
+records.
+.TP
+.B \-c FORMAT, \-\-printf=FORMAT
+Expand fields for each operand. Only -c adds a newline. --printf
+interprets backslash escapes.
+.TP
+.B \-\-cached=MODE
+Request default, always or never caching.
+.TP
+.B % fields
+For files use %n for name, %s for bytes, %i for inode, %a for mode, %U and
+%G for owner and group, %x, %y and %z for access, modification and change
+times. With -f use %T for type and %b, %f and %a for total, free and
+available blocks.
+.SH EXAMPLE
+.EX
+stat -c '%n %s %y' report
+.EE
+.SH SEE ALSO
+ls(1), df(1)

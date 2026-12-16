@@ -1,0 +1,17 @@
+.TH REV 1 "December 2026" Breenix "User Commands"
+.SH NAME
+rev \- reverse the characters of each input line
+.SH SYNOPSIS
+.B rev [FILE]...
+.SH DESCRIPTION
+Keep the lines in their original order and reverse each line
+independently. Multibyte characters stay together. A dash or no files
+selects standard input.
+.SH LIMITS
+The record boundary is a newline. -0 is refused.
+.SH EXAMPLE
+.EX
+echo abc | rev
+.EE
+.SH SEE ALSO
+tac(1)
