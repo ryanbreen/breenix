@@ -9,9 +9,10 @@ is also restored at normal process exit and on catchable termination and
 job-control stops. Return normally to let the display guard leave the
 alternate screen. SIGKILL and SIGSTOP cannot run cleanup.
 
-The built-in descriptions live in `entry`. An unknown name or dumb
-terminal cannot open a full-screen session. The xterm family falls back
-to xterm. tput can also use its installed compiled entries.
+The built-in descriptions live in `entry`. Full-screen sessions reject
+`TERM=dumb` and use the usual xterm sequences for unlisted terminals.
+This fallback is local to the screen. tput can also use its installed
+compiled entries.
 
 * `Terminal::window()` reports physical rows and columns with the same
   fallback geometry, ignoring environment overrides.

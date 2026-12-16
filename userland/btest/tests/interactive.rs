@@ -13,6 +13,37 @@ use std::{
 };
 
 #[test]
+fn terminal_names() {
+    if let Ok(term) = std::env::var("PTY_TERM") {
+        assert_eq!(Terminal::open().is_ok(), term != "dumb", "{term}");
+        return;
+    }
+    for term in [
+        "vt220",
+        "rxvt",
+        "vt102",
+        "screen.xterm-256color",
+        "foot",
+        "alacritty",
+        "dumb",
+    ] {
+        let (_master, slave) = bu_sys::process::terminal_pair().unwrap();
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "terminal_names"])
+            .env("TERM", term)
+            .env("PTY_TERM", term)
+            .stdin(slave);
+        bu_sys::launch::new_session(&mut cmd, true);
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{term}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+}
+
+#[test]
 fn interactive() {
     if std::env::var_os("PTY_CHILD").is_some() {
         let mut tty = Terminal::open().unwrap();
