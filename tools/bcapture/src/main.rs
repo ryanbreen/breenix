@@ -15,6 +15,28 @@ const DEBIAN: &str =
 enum Oracle {
     Brew(PathBuf),
     Debian(String),
+    Linux {
+        path: String,
+        image: String,
+        version: String,
+    },
+}
+
+fn container() -> Command {
+    let mut cmd = Command::new("docker");
+    cmd.args([
+        "run",
+        "--rm",
+        "-i",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=16",
+        "--tmpfs=/work",
+        "--tmpfs=/tmp",
+    ]);
+    cmd
 }
 
 impl Oracle {
@@ -65,7 +87,67 @@ impl Oracle {
         Err(format!("install Homebrew {formula} for {executable}").into())
     }
 
-    fn image(&self) -> &'static str {
+    fn linux(binary: &str) -> Result<Self> {
+        let output = Command::new("docker")
+            .args([
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "breenix-bcapture-linux",
+            ])
+            .output()?;
+        let image = std::str::from_utf8(&output.stdout)?.trim();
+        if !output.status.success()
+            || !image
+                .strip_prefix("sha256:")
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("build breenix-bcapture-linux from linux.Dockerfile first".into());
+        }
+        let name = match binary {
+            "awk" => "gawk",
+            "bracket" => "[",
+            _ => binary,
+        };
+        // Resolve the actual file (including administrative tools) and its
+        // installed package. Some commands have no version flag.
+        let info = container()
+            .args([
+                image,
+                "/bin/sh",
+                "-c",
+                include_str!("linux.sh"),
+                "bcapture",
+                name,
+            ])
+            .stdin(Stdio::null())
+            .output()?;
+        if !info.status.success() {
+            return Err(format!(
+                "cannot identify Linux package for {name}: {}",
+                std::str::from_utf8(&info.stderr)?
+            )
+            .into());
+        }
+        let (path, version) = std::str::from_utf8(&info.stdout)?
+            .trim_end()
+            .split_once('\t')
+            .ok_or("missing Linux tool version")?;
+        if version.contains(['\t', '\n']) || !version.bytes().any(|b| b.is_ascii_digit()) {
+            return Err("invalid Linux tool version".into());
+        }
+        Ok(Self::Linux {
+            path: path.into(),
+            image: image.into(),
+            version: version.into(),
+        })
+    }
+
+    fn image(&self) -> &str {
+        if let Self::Linux { image, .. } = self {
+            return image;
+        }
         match self.name() {
             // The optional column image adds bsdextrautils to bookworm-slim.
             "column" => option_env!("BCAPTURE_COLUMN_IMAGE").unwrap_or(DEBIAN),
@@ -85,7 +167,7 @@ impl Oracle {
     fn path(&self) -> &str {
         match self {
             Self::Brew(path) => path.to_str().unwrap(),
-            Self::Debian(path) => path,
+            Self::Debian(path) | Self::Linux { path, .. } => path,
         }
     }
 
@@ -156,35 +238,27 @@ impl Oracle {
                     .arg(path);
                 Ok(cmd)
             }
-            Self::Debian(path) => {
-                let mut cmd = Command::new("docker");
-                cmd.args([
-                    "run",
-                    "--rm",
-                    "-i",
-                    "--network=none",
-                    "--read-only",
-                    "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges",
-                    "--pids-limit=16",
-                    "--tmpfs=/work",
-                    "--tmpfs=/tmp",
-                    "--mount",
-                ])
-                .arg(format!(
-                    "type=bind,src={},dst=/fixture,readonly",
-                    scratch.display()
-                ))
-                .args([
-                    "-w",
-                    "/work",
-                    self.image(),
-                    "/bin/sh",
-                    "-c",
-                    include_str!("debian.sh"),
-                    "bcapture",
-                ])
-                .args(env);
+            Self::Debian(path) | Self::Linux { path, .. } => {
+                let mut cmd = container();
+                cmd.arg("--mount")
+                    .arg(format!(
+                        "type=bind,src={},dst=/fixture,readonly",
+                        scratch.display()
+                    ))
+                    .args([
+                        "-w",
+                        "/work",
+                        self.image(),
+                        "/bin/sh",
+                        "-c",
+                        include_str!("debian.sh"),
+                        "bcapture",
+                    ])
+                    .args(env);
+                for (key, value) in native {
+                    cmd.arg("--bcapture-env")
+                        .arg(format!("{key}={}", octal(value.as_encoded_bytes())));
+                }
                 if let Some(case) = case {
                     if !matches!(case.stdout, Stdout::Capture) {
                         return Err("pipe-specific cases require Homebrew".into());
@@ -203,6 +277,9 @@ impl Oracle {
     }
 
     fn version(&self) -> Result<String> {
+        if let Self::Linux { image, version, .. } = self {
+            return Ok(format!("{image} {}\t{version}", self.name()));
+        }
         let scratch = tempdir()?;
         let ncurses = matches!(self.name(), "clear" | "reset" | "tput" | "tset");
         // test treats --version as an expression. Its companion [ in the
@@ -254,7 +331,7 @@ impl Oracle {
             // reported by GNU cp alongside this executable.
             let cp = match self {
                 Self::Brew(path) => Self::Brew(path.with_file_name("gcp")),
-                Self::Debian(_) => Self::Debian("/usr/bin/cp".into()),
+                Self::Debian(_) | Self::Linux { .. } => Self::Debian("/usr/bin/cp".into()),
             };
             cp.version()?.ends_with(&format!(
                 "cp (GNU coreutils) {}",
@@ -280,7 +357,7 @@ impl Oracle {
         }
         let source = match self {
             Self::Brew(_) => "Homebrew",
-            Self::Debian(_) => self.image(),
+            Self::Debian(_) | Self::Linux { .. } => self.image(),
         };
         Ok(format!("{source} {}\t{version}", self.name()))
     }
@@ -384,7 +461,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     let mut moves = Vec::new();
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
-        moves = stage_fixture(&spec, &root, matches!(oracle, Oracle::Debian(_)))?;
+        moves = stage_fixture(&spec, &root, !matches!(oracle, Oracle::Brew(_)))?;
     }
     let stdin = match File::open(suite.join("inputs").join(format!("{}.in", case.id))) {
         Ok(file) => Stdio::from(file),
@@ -400,7 +477,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         Oracle::Brew(_) => {
             cmd.args(&case.argv);
         }
-        Oracle::Debian(_) => {
+        Oracle::Debian(_) | Oracle::Linux { .. } => {
             for (src, dst) in moves {
                 cmd.arg("m").arg(src).arg(dst);
             }
@@ -439,7 +516,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
                 return Err("oracle timed out".into());
             }
         },
-        Oracle::Debian(_) => child.wait()?,
+        Oracle::Debian(_) | Oracle::Linux { .. } => child.wait()?,
     };
     let out = out.join().unwrap()?;
     let raw = err.join().unwrap()?;
@@ -457,7 +534,7 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     }) {
         return Err("usage text must be written manually".into());
     }
-    if matches!(oracle, Oracle::Debian(_)) && !matches!(status.code(), Some(0..=123)) {
+    if !matches!(oracle, Oracle::Brew(_)) && !matches!(status.code(), Some(0..=123)) {
         return Err(format!(
             "container or command failed ({status}): {}",
             String::from_utf8_lossy(&raw)
@@ -475,10 +552,10 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
 mod revisions;
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (debian, dir) = match args.as_slice() {
-        [dir] => (false, dir),
-        [flag, dir] if flag == "--debian" => (true, dir),
-        _ => return Err("usage: bcapture [--debian] SUITE_DIR".into()),
+    let (flag, dir) = match args.as_slice() {
+        [dir] => (None, dir),
+        [flag, dir] if flag == "--debian" || flag == "--linux" => (flag.to_str(), dir),
+        _ => return Err("usage: bcapture [--linux|--debian] SUITE_DIR".into()),
     };
     let dir = Path::new(dir);
     let suite = Suite::parse(&fs::read_to_string(dir.join("manifest.json"))?)?;
@@ -486,7 +563,12 @@ fn run() -> Result<()> {
     if cases.is_empty() {
         return Err("suite has no GNU cases".into());
     }
-    let oracle = Oracle::new(&suite.binary, debian)?;
+    let debian = flag == Some("--debian");
+    let oracle = if flag == Some("--linux") {
+        Oracle::linux(&suite.binary)?
+    } else {
+        Oracle::new(&suite.binary, debian)?
+    };
     let version = oracle.version()?;
     let golden = dir.join("golden");
     if !golden.exists() {

@@ -132,7 +132,7 @@
     {"id": "bad-grouping", "argv": ["%'s", "a"], "source": "gnu"},
     {"id": "vertical-tab", "argv": ["%d", "\u000b3"], "source": "gnu"},
     {"id": "zero-index", "argv": ["%0$s", "x"], "source": "gnu"},
-    {"id": "float-range", "argv": ["%f", "1e400"], "source": "gnu"},
+    {"id": "float-range", "argv": ["%f", "1e999999"], "source": "gnu"},
     {"id": "universal-escapes", "argv": ["\\u0041\\u007f\\^@\\U00110000"], "source": "gnu"},
     {"id": "short-escape", "argv": ["\\u41"], "source": "gnu"},
     {"id": "raw-constant", "argv": ["%d", {"hex": "27ff"}], "source": "gnu", "env": {}}
