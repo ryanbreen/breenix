@@ -222,6 +222,7 @@ name = "bu-pager"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-diag",
  "bu-locale",
  "bu-regex",
  "bu-screen",

@@ -463,8 +463,10 @@ fn execute(mode: Mode) -> io::Result<u8> {
             Err(e) => {
                 let mut err = io::stderr().lock();
                 err.write_all(name.as_bytes())?;
-                writeln!(err, ": {e}")?;
-                status = 1;
+                writeln!(err, ": {}", bu_diag::file_error(&e))?;
+                if interactive || opt.more {
+                    status = 1;
+                }
                 i += 1;
                 continue;
             }
@@ -500,7 +502,7 @@ pub fn run(mode: Mode) -> ExitCode {
     match execute(mode) {
         Ok(status) => ExitCode::from(status),
         Err(e) => {
-            eprintln!("{}: {e}", mode.name());
+            eprintln!("{}: {}", mode.name(), bu_diag::file_error(&e));
             ExitCode::FAILURE
         }
     }

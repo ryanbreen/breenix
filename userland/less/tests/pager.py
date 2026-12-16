@@ -91,6 +91,17 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_missing_before_file(self):
+        result = subprocess.run([BINARY, "nosuch", PAGES], capture_output=True, env={})
+        self.assertEqual(result.stdout, PAGES.read_bytes())
+        self.assertEqual((result.returncode, result.stderr),
+                         (0, b"nosuch: No such file or directory\n"))
+        self.launch("nosuch", PAGES)
+        output = self.until(b"pipe.in")
+        self.assertIn(b"nosuch: No such file or directory\r\n", output)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 1)
+
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sparse"
