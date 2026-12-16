@@ -150,3 +150,15 @@ fn ed_pipe_status_is_not_a_write_failure() {
         .unwrap();
     assert!(e.quit);
 }
+
+#[test]
+fn addressed_join_preserves_ed_lines_and_history() {
+    let mut e = Editor::new(Options::default());
+    e.buffer.load(b"a\nb\nc\n", false);
+    e.command(b"2j", &mut io::empty(), &mut io::sink()).unwrap();
+    assert!(!e.buffer.modified());
+    e.command(b"$j", &mut io::empty(), &mut io::sink()).unwrap();
+    e.command(b"1p", &mut io::empty(), &mut io::sink()).unwrap();
+    e.command(b"j", &mut io::empty(), &mut io::sink()).unwrap();
+    assert_eq!(e.buffer.bytes(), b"ab\nc\n");
+}

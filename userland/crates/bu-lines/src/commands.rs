@@ -376,10 +376,17 @@ impl Editor {
             }
             b'j' => {
                 print = suffix(s)?;
-                if lo == hi {
+                if lo == hi && (range.is_none() || ex) {
                     hi += 1
                 }
                 self.buffer.check(lo, hi)?;
+                if lo == hi {
+                    return if let Some(how) = print {
+                        self.print(dot, dot, how, out)
+                    } else {
+                        Ok(())
+                    };
+                }
                 let mut data = Vec::new();
                 for l in &self.buffer.lines[lo - 1..hi] {
                     let mut part = l.text.as_ref();
