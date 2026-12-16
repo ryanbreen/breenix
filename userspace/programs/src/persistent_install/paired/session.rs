@@ -404,7 +404,7 @@ impl<'w> Session<'w> {
             sha
         } else {
             toolchain(root, &self.rust_dir()?)?;
-            inventory.verify_booted(root, &self.var)?
+            inventory.verify_booted(root, &self.var, &self.flash, id)?
         };
         writeln!(
             out,

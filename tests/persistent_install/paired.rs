@@ -147,6 +147,23 @@ fn retires_replaced_btest_history_after_publication() {
     ]);
     f.apply(ID, OLD, &inventory, &mut || Ok(())).unwrap();
     assert_eq!(f.read(installed), records.to_string().as_bytes());
+    let token = "d".repeat(32);
+    let manifest = format!(
+        "BREENIX-FLASH 2\n{token}\n{commit}\n10000000\n{}\n{}\ngen-{ID}\n",
+        "e".repeat(64),
+        "f".repeat(64)
+    );
+    fs::create_dir_all(f.0.join("root/.breenix-flash")).unwrap();
+    f.write("root/.breenix-flash/manifest", manifest.as_bytes(), 0o600);
+    let receipt = "root/.breenix-flash/committed";
+    f.write(receipt, format!("{}\n", "a".repeat(32)).as_bytes(), 0o600);
+    installer::paired::verify_fixture(&f.0, &inventory).unwrap();
+    // A verified trial can still roll back to the old root with this same /var.
+    assert!(
+        f.read(installed) == records.to_string().as_bytes(),
+        "trial changed shared history"
+    );
+    f.write(receipt, format!("{token}\n").as_bytes(), 0o600);
     installer::paired::verify_fixture(&f.0, &inventory).unwrap();
     assert_eq!(f.read("usr/bin/clear"), b"image");
     assert_eq!(

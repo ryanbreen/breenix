@@ -816,14 +816,17 @@ def run_paired(runner, args):
                     command = f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && sudo -n /sbin/reboot'
                     return guest(command, timeout=70).returncode in (0, 124, 255)
 
-                def verify_trial(*words):
-                    if time.monotonic() >= deadline:
-                        raise ValueError('the paired trial reached its confirmation deadline')
+                def verify_booted(*words):
                     check = guest(f'sudo -n /bin/sha256sum {tool_path}')
                     if check.returncode or check.stdout.decode().split() != [tool_sha, tool_path]:
                         raise ValueError('the shared installer changed across the reboot')
                     return invoke_paired(guest, tool_path,
                         f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && ', *words)
+
+                def verify_trial(*words):
+                    if time.monotonic() >= deadline:
+                        raise ValueError('the paired trial reached its confirmation deadline')
+                    return verify_booted(*words)
 
                 outcome = None
                 trial_boot = None
@@ -932,6 +935,11 @@ def run_paired(runner, args):
                 service('tee', directory + '/live-flash.json', input=json.dumps(receipt) + '\n',
                         text=True, capture_output=True, check=True)
                 print(json.dumps(receipt), flush=True)
+                # Both normal acknowledgement and a lost bput reply reach here.
+                # Reconcile shared histories only after recording the durable outcome.
+                if outcome == 'committed':
+                    if not verify_line(verify_booted('verify', id, '--booted'), id, inventory_sha):
+                        raise ValueError('pair committed but post-commit verification failed')
                 # An undamaged pair must commit. A fault must roll back: paired-no-commit
                 # after writing its marker on a verified trial, an upgrade fault without
                 # its candidate answering SSH.

@@ -274,10 +274,32 @@ impl Inventory {
         Ok(self.sha.clone())
     }
 
-    fn verify_booted(&self, root: &Dir, var: &Dir) -> Result<String, String> {
+    fn verify_booted(&self, root: &Dir, var: &Dir, flash: &Dir, id: &str) -> Result<String, String> {
         let sha = self.verify(root)?;
-        // /var is shared. A draft can still be abandoned after staging verification.
-        reconcile_btest(root, var, self, BtestPhase::VerifiedBoot)?;
+        // The first readback can still roll back. Only the receipt for this
+        // manifest authorizes changing /var, which both generations share.
+        let receipt = OsStr::new("committed");
+        let manifest = OsStr::new("manifest");
+        if flash.info(receipt).map_err(io_error)?.is_some()
+            && flash.info(manifest).map_err(io_error)?.is_some()
+        {
+            let bytes = flash.read(manifest).map_err(io_error)?;
+            let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+            let fields: Vec<_> = text.lines().collect();
+            let token = match fields.as_slice() {
+                // Version 1 has no root field. Session already checked the booted ID.
+                ["BREENIX-FLASH 1", token, _, _, _, _] => *token,
+                ["BREENIX-FLASH 2", token, _, _, _, _, generation]
+                    if generation.strip_prefix("gen-") == Some(id) => *token,
+                _ => return Ok(sha),
+            };
+            if token.len() == 32
+                && is_hex(token)
+                && flash.read(receipt).map_err(io_error)? == format!("{token}\n").as_bytes()
+            {
+                reconcile_btest(root, var, self, BtestPhase::VerifiedBoot)?;
+            }
+        }
         Ok(sha)
     }
 }
@@ -945,7 +967,9 @@ pub(crate) fn verify_fixture(path: &Path, bytes: &[u8]) -> Result<String, String
     let root = Dir::open(path).map_err(io_error)?;
     if path.join("var").exists() {
         let var = Dir::open(&path.join("var")).map_err(io_error)?;
-        inventory.verify_booted(&root, &var)
+        let flash = Dir::open(&path.join("root/.breenix-flash")).map_err(io_error)?;
+        let id = std::fs::read_to_string(path.join(GENERATION)).map_err(io_error)?;
+        inventory.verify_booted(&root, &var, &flash, id.trim())
     } else {
         inventory.verify(&root)
     }
