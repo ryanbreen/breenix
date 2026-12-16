@@ -99,6 +99,12 @@ fn deltas_sort_and_reuse() {
     assert!(f.lines(&o, 160).last().unwrap().ends_with(b"worker 7"));
     sample(&p, 2, 60100);
     let mut f = history.read(&p, &o).unwrap();
+    assert!(f
+        .lines(&o, 160)
+        .last()
+        .unwrap()
+        .windows(4)
+        .any(|s| s == b"90.0"));
     assert!(!f.lines(&o, 160).concat().windows(4).any(|s| s == b"40.0"));
     fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
 }

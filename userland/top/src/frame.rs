@@ -227,11 +227,8 @@ impl History {
                 let ticks = (stat.field(14).unwrap_or(0) + stat.field(15).unwrap_or(0)) as u64;
                 let key = (stat.pid, stat.field(22).unwrap_or(0));
                 // top(1) Irix mode: one busy CPU is 100%, even on SMP.
-                let before = self
-                    .tasks
-                    .get(&key)
-                    .copied()
-                    .unwrap_or(if self.cpus.is_empty() { 0 } else { ticks });
+                // A new identity earned all its ticks since the preceding sample.
+                let before = self.tasks.get(&key).copied().unwrap_or_default();
                 let cpu = percent(ticks.saturating_sub(before), elapsed) * cores as f64;
                 tasks.insert(key, ticks);
                 rows.push(Row {
