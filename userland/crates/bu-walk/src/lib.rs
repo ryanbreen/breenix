@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod pattern;
-pub use pattern::{matches, matches_with_case};
+pub use pattern::{matches, matches_bytes, matches_with_case};
 
 /// A name can be replaced between lookup and open. Check the handle before use.
 pub fn verify_directory(dir: &fs::File, expected: (u64, u64)) -> io::Result<()> {

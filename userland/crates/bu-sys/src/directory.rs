@@ -22,7 +22,7 @@ const O_NOFOLLOW: u32 = 0x20000;
 const O_NOFOLLOW: u32 = 0x8000;
 
 /// A path relative to an open directory, or to the current one. No call
-/// except `is_writable` follows a symbolic link in the last component.
+/// except `is_writable` and `pin_directory` follows a final symbolic link.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub parent: Option<&'a File>,
@@ -48,7 +48,16 @@ impl Entry<'_> {
 
     /// Open a directory for reading its entries and addressing them.
     pub fn open_directory(&self) -> io::Result<File> {
-        let flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        self.open_dir(O_NOFOLLOW)
+    }
+
+    /// Resolve a supplied pathname normally, without requesting read access.
+    pub fn pin_directory(&self) -> io::Result<File> {
+        self.open_dir(libbreenix::fs::O_PATH)
+    }
+
+    fn open_dir(&self, mode: u32) -> io::Result<File> {
+        let flags = O_DIRECTORY | mode | O_CLOEXEC;
         // SAFETY: the name is NUL-terminated for the call.
         let fd = self
             .call(|dir, name| unsafe { raw::syscall4(nr::OPENAT, dir, name, flags.into(), 0) })?;

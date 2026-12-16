@@ -1,6 +1,7 @@
 """Run with python3 test_find.py /path/to/find on a byte-preserving filesystem."""
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,61 @@ class Find(unittest.TestCase):
             self.assertEqual(self.find(self.root / "q"), os.fsencode(self.root / "q") + b"\n")
         finally:
             self.root.chmod(0o700)
+
+    def test_proc_self(self):
+        self.assertEqual(self.find("/proc/self/status"), b"/proc/self/status\n")
+
+    def test_absolute_from_inaccessible_cwd(self):
+        with tempfile.TemporaryDirectory() as other:
+            try:
+                p = subprocess.run([FIND, other], cwd=self.root, capture_output=True,
+                                   preexec_fn=lambda: os.chmod(".", 0))
+                self.assertEqual(p.stdout, os.fsencode(other) + b"\n")
+                self.assertEqual(p.returncode, 0, p.stderr)
+            finally:
+                self.root.chmod(0o700)
+
+    def test_search_parent(self):
+        (self.root / "sub").mkdir()
+        (self.root / "sub/x").touch()
+        self.root.chmod(0o111)
+        try:
+            self.assertEqual(self.find("sub"), b"sub\nsub/x\n")
+        finally:
+            self.root.chmod(0o700)
+
+    def test_byte_arguments(self):
+        name = b"\xc3\xa9\xff"
+        (self.root / os.fsdecode(name)).touch()
+        for op, pattern in [("-regex", name), ("-name", b"?\xff")]:
+            with self.subTest(op=op):
+                self.assertEqual(self.find(name, op, pattern), name + b"\n")
+        self.assertEqual(self.find(name, "-execdir", "echo", b"\xfe{}", ";"),
+                         b"\xfe./" + name + b"\n")
+
+    def test_deep(self):
+        def limit():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+
+        path = self.root / "tree"
+        path.mkdir()
+        for _ in range(300):
+            path /= "d"
+            path.mkdir()
+        (path / "leaf").touch()
+        p = subprocess.run([FIND, "tree", "-depth", "-printf", "%f\\n", "-delete"],
+                           cwd=self.root, capture_output=True, preexec_fn=limit)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, b"leaf\n" + b"d\n" * 300 + b"tree\n")
+        self.assertFalse((self.root / "tree").exists())
+
+    def test_literal_bracket(self):
+        for name in ("=eq", "[br", ".dot"):
+            (self.root / name).touch()
+        for pattern, expected in [("[[=]*", b"=eq[br"), ("[[=.]*", b".dot=eq[br")]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.find(".", "-type", "f", "-name", pattern,
+                                           "-printf", "%f"), expected)
 
     def test_replace(self):
         replace = ("-execdir", "sh", "-c", 'echo new > tmp && mv tmp "$1"', "sh", "{}", ";")
