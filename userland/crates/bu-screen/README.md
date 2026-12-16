@@ -11,8 +11,9 @@ alternate screen. SIGKILL and SIGSTOP cannot run cleanup.
 
 Use `Terminal::open_in(InputMode::Cbreak)` for single keys with the
 terminal's interrupt, quit and suspend characters active. This is the
-mode for watch and the built-in dmesg pager. `InputMode::Prompt` keeps
-line-ending translation for top. Both modes keep ISIG on across resume.
+mode for watch. `InputMode::Prompt` preserves the terminal's line-ending
+translation for top and the built-in dmesg pager. Both modes keep ISIG
+on across resume.
 Use full raw input only when the program interprets the control bytes
 itself. The profiles follow termios(3) and the watch and top PTY captures.
 
