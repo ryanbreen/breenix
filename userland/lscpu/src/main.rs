@@ -86,7 +86,8 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
             _ => (),
         }
     }
-    let mut cpus = read(root)?;
+    let mut summary = BTreeMap::new();
+    let mut cpus = read(root, &mut summary)?;
     #[cfg(target_arch = "x86_64")]
     if !has("sysroot") {
         intel::probe(&mut cpus).map_err(|e| e.to_string())?
@@ -115,11 +116,19 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
     }
     let names = caches.keys().map(String::as_str).collect::<Vec<_>>();
     if mode == "summary" {
-        out.line(format_args!(
-            "Architecture:          {}\nCPU(s):                {}",
-            std::env::consts::ARCH,
-            cpus.len()
-        ));
+        let mut field = |label: &str, value: &[u8]| {
+            out.bytes(&[format!("{label:<21}").as_bytes(), value, b"\n"]);
+        };
+        field("Architecture:", std::env::consts::ARCH.as_bytes());
+        field(
+            "Byte Order:",
+            if cfg!(target_endian = "little") {
+                b"Little Endian"
+            } else {
+                b"Big Endian"
+            },
+        );
+        field("CPU(s):", cpus.len().to_string().as_bytes());
         let list = if has("hex") {
             let mut mask = 0u64;
             for c in &cpus {
@@ -134,14 +143,47 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        out.line(format_args!("On-line CPU(s) {}:     {list}\nThread(s) per core:    {}\nCore(s) per socket:    {}\nSocket(s):             {}",if has("hex"){"mask"}else{"list"},cpus.len()/cores.len(),cores.len()/sockets.len(),sockets.len()));
-        out.bytes(&[b"Model name:            " as &[u8], &cpus[0].model, b"\n"]);
+        field(
+            if has("hex") {
+                "On-line CPU(s) mask:"
+            } else {
+                "On-line CPU(s) list:"
+            },
+            list.as_bytes(),
+        );
+        if let Some(vendor) = summary.get("Vendor ID:") {
+            field("Vendor ID:", vendor);
+        }
+        if !cpus[0].model.is_empty() {
+            field("Model name:", &cpus[0].model);
+        }
+        if let Some(model) = summary.get("Model:") {
+            field("Model:", model);
+        }
+        field(
+            "Thread(s) per core:",
+            (cpus.len() / cores.len()).to_string().as_bytes(),
+        );
+        field(
+            "Core(s) per socket:",
+            (cores.len() / sockets.len()).to_string().as_bytes(),
+        );
+        field("Socket(s):", sockets.len().to_string().as_bytes());
+        for label in ["Stepping:", "BogoMIPS:", "Flags:"] {
+            if let Some(value) = summary.get(label) {
+                field(label, value);
+            }
+        }
         for (name, instances) in caches {
-            out.line(format_args!(
-                "{name} cache: {} ({} instances)",
-                size_text(instances.values().copied().sum(), has("bytes")),
-                instances.len()
-            ))
+            field(
+                &format!("{name} cache:"),
+                format!(
+                    "{} ({} instances)",
+                    size_text(instances.values().copied().sum(), has("bytes")),
+                    instances.len()
+                )
+                .as_bytes(),
+            );
         }
         return Ok(());
     }
@@ -157,16 +199,15 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         return Ok(());
     }
     let csv = mode == "parse";
-    let default = if csv {
-        "CPU,CORE,SOCKET,NODE,CACHE"
-    } else {
-        "CPU,NODE,SOCKET,CORE,CACHE,ONLINE"
-    };
-    let mut spec = if has("output-all") {
-        format!("{default},MODELNAME{}", if csv { ",ONLINE" } else { "" })
-    } else {
-        default.into()
-    };
+    let mut spec = match (csv, has("output-all"), names.is_empty()) {
+        (true, true, _) => "CPU,CORE,SOCKET,NODE,CACHE,MODELNAME,ONLINE",
+        (false, true, _) => "CPU,NODE,SOCKET,CORE,CACHE,ONLINE,MODELNAME",
+        (true, false, true) => "CPU,CORE,SOCKET,NODE",
+        (true, false, false) => "CPU,CORE,SOCKET,NODE,CACHE",
+        (false, false, true) => "CPU,SOCKET,CORE,ONLINE",
+        (false, false, false) => "CPU,SOCKET,CORE,CACHE,ONLINE",
+    }
+    .to_owned();
     if let Some(v) = columns {
         let s = v
             .to_str()
@@ -230,7 +271,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                             "CPU" => cpu.id.to_string(),
                             "Core" => cpu.core.to_string(),
                             "Socket" => cpu.socket.to_string(),
-                            "Node" => "0".into(),
+                            "Node" => if csv { "" } else { "-" }.into(),
                             "Online" => if csv { "Y" } else { "yes" }.into(),
                             "Modelname" => return cpu.model.clone(),
                             _ => {
@@ -284,7 +325,7 @@ fn size_text(bytes: u64, raw: bool) -> String {
     }
 }
 // proc_cpuinfo(5): ARM publishes one processor record per online CPU.
-fn read(root: &Path) -> Result<Vec<Cpu>, OsString> {
+fn read(root: &Path, summary: &mut BTreeMap<&'static str, Vec<u8>>) -> Result<Vec<Cpu>, OsString> {
     let data = std::fs::read(root.join("proc/cpuinfo")).map_err(|e| e.to_string())?;
     let mut rows = Vec::new();
     for line in data.split(|&b| b == b'\n') {
@@ -311,7 +352,17 @@ fn read(root: &Path) -> Result<Vec<Cpu>, OsString> {
                 b"core id" => cpu.core = number()?,
                 b"physical id" => cpu.socket = number()?,
                 b"model name" | b"Model name" => cpu.model = value.to_vec(),
-                _ => (),
+                _ => {
+                    let label = match key {
+                        b"vendor_id" | b"CPU implementer" => "Vendor ID:",
+                        b"model" | b"CPU part" => "Model:",
+                        b"stepping" | b"CPU revision" => "Stepping:",
+                        b"bogomips" | b"BogoMIPS" => "BogoMIPS:",
+                        b"flags" | b"Features" => "Flags:",
+                        _ => continue,
+                    };
+                    summary.entry(label).or_insert_with(|| value.to_vec());
+                }
             }
         }
     }
