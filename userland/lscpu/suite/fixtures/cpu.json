@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "kind": "directory",
+      "path": "proc"
+    },
+    {
+      "kind": "file",
+      "path": "proc/cpuinfo",
+      "text": "processor : 0\nModel name : Test\n\nprocessor : 1\nModel name : Test\n"
+    }
+  ]
+}

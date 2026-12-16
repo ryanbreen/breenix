@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "program": "ipcrm",
+  "binary": "ipcrm",
+  "cases": [
+    {
+      "id": "bad",
+      "argv": [
+        "-m",
+        "invalid"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "key",
+      "argv": [
+        "-Q",
+        "0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "-s",
+        "2147483647"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

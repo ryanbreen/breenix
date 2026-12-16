@@ -1,0 +1,10 @@
+
+------ Message Queues Creators/Owners --------
+msqid      perms      cuid       cgid       uid        gid       
+
+------ Shared Memory Segment Creators/Owners --------
+shmid      perms      cuid       cgid       uid        gid       
+
+------ Semaphore Arrays Creators/Owners --------
+semid      perms      cuid       cgid       uid        gid       
+
