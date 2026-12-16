@@ -154,3 +154,19 @@ fn prompt_actions() {
     }
     assert_eq!(o.key(b'\n'), Some(Action::Kill(73, b"9".to_vec())));
 }
+
+#[test]
+fn first_frame_uses_recent_activity() {
+    let p = fixture("first");
+    let o = options(&[]);
+    let mut history = History::start(&p, &o, |delay| {
+        assert_eq!(delay, 200_000_000);
+        sample(&p, 1, 1);
+        Ok(())
+    })
+    .unwrap();
+    let lines = history.read(&p, &o).unwrap().lines(&o, 160);
+    assert!(lines[2].windows(7).any(|s| s == b"25.0 us"));
+    assert!(lines[7].windows(4).any(|s| s == b"40.0"));
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}

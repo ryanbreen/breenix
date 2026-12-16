@@ -107,6 +107,17 @@ fn title(p: &Proc) -> io::Result<String> {
 }
 
 impl History {
+    pub fn start(
+        p: &Proc,
+        o: &Options,
+        wait: impl FnOnce(u64) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let mut history = Self::default();
+        history.read(p, o)?;
+        wait(200_000_000)?;
+        Ok(history)
+    }
+
     pub fn read(&mut self, p: &Proc, o: &Options) -> io::Result<Frame> {
         let mut current = BTreeMap::new();
         let mut cpus = Vec::new();

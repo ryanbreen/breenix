@@ -37,7 +37,7 @@ fn batch(p: &Proc, o: &Options) -> io::Result<()> {
         .and_then(|s| s.parse::<u16>().ok())
         .filter(|&n| n > 0)
         .unwrap_or(80);
-    let mut history = History::default();
+    let mut history = History::start(p, o, bu_sys::wait_interval)?;
     let mut out = io::stdout().lock();
     let mut count = 0u64;
     loop {
@@ -64,7 +64,7 @@ fn interactive(p: &Proc, mut o: Options) -> io::Result<()> {
     let mut tty = Terminal::open()?;
     o.monitor_pid = std::process::id().try_into().ok();
     let mut screen = Screen::new(io::stdout().lock(), false)?;
-    let mut history = History::default();
+    let mut history = History::start(p, &o, bu_sys::wait_interval)?;
     let mut count = 0u64;
     let mut message: Option<Vec<u8>> = None;
     loop {
