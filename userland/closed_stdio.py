@@ -13,6 +13,7 @@ def check(root, binaries):
     (root / "a").write_bytes(b"1\n")
     (root / "b").write_bytes(b"2\n")
     cases = [
+        (["cmp", "a", "b"], 1, 1, b""),
         (["diff", "a", "b"], 1, 2, b"diff: standard output: Bad file descriptor\n"),
         (["cat", "a"], 1, 1, b"cat: standard output: Bad file descriptor\n"),
         (["echo", "x"], 1, 1, b"echo: write error: Bad file descriptor\n"),
