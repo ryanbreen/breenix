@@ -342,6 +342,12 @@ fn page_file(opt: &Options, index: usize, mut src: Source) -> io::Result<Action>
             }
             let n = std::mem::take(&mut count);
             let default = |v| if n == 0 { v } else { n };
+            // less(1): with a count, G addresses the same line as g.
+            let key = if !opt.more && n != 0 && key == Key::Byte(b'G') {
+                Key::Byte(b'g')
+            } else {
+                key
+            };
             match key {
                 Key::Byte(b'q' | b'Q') => return Ok(Action::Quit),
                 Key::Byte(b':') => {

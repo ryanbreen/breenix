@@ -123,6 +123,18 @@ class Pager(unittest.TestCase):
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_counted_G(self):
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"10G")
+        page = self.until(b"\x1b[6;2H")
+        self.assertIn(b"red bird", page)
+        self.assertIn(b"fourteen", page)
+        os.write(self.master, b"G")
+        self.until(b"(END)")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_sparse_end_and_hangup(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sparse"
