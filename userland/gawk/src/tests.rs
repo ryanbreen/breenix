@@ -1,5 +1,30 @@
 use super::*;
 
+#[test]
+fn deep_calls_resume_the_caller() {
+    let vm = execute(
+        "function f(n){return n<=0?0:1+f(n-1)} BEGIN{answer=f(1000)}",
+        Default::default(),
+    );
+    assert_eq!(vm.get("answer").num(), 1000.);
+}
+
+#[test]
+fn assignment_order_and_record_separator() {
+    let vm = execute(
+        r#"BEGIN{
+        s="A"; s=s (s="B") s; result=(s=s "!")
+        $0="one two"; OFS=":"; $3=++i; OFS="-"; first=$0
+        NF=2; second=$0; NF=4; $4="end"; last=$0
+    }"#,
+        Default::default(),
+    );
+    assert_eq!(vm.get("result").text(), "ABB!");
+    assert_eq!(vm.get("first").text(), "one:two:1");
+    assert_eq!(vm.get("second").text(), "one-two");
+    assert_eq!(vm.get("last").text(), "one-two--end");
+}
+
 fn execute(source: &str, cfg: cli::Config) -> Vm {
     let mut vm = Vm::new(cfg, parser::parse(source).unwrap());
     vm.execute().unwrap();

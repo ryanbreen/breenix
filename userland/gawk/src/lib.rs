@@ -5,8 +5,10 @@ mod cli;
 mod eval;
 mod input;
 mod parser;
+mod stack;
 mod streams;
 use parser::{Expr, Pattern, Program, Stmt};
+use stack::Evaluator;
 use std::{
     cell::RefCell,
     cmp::Ordering,
@@ -154,6 +156,9 @@ struct Vm {
     // assignments to parameters are always local to the current call.
     aliases: Vec<HashMap<String, Place>>,
     fields: Vec<Value>,
+    // Capture OFS at the last field write. A subsequent OFS assignment
+    // must not change the pending record.
+    pending_ofs: Option<String>,
     mode: String,
     seed: u64,
     rng: u64,
@@ -171,6 +176,7 @@ impl Vm {
             frames: vec![],
             aliases: vec![],
             fields: vec![],
+            pending_ofs: None,
             mode: "FS".into(),
             seed: 1,
             rng: 1,
@@ -231,13 +237,14 @@ impl Vm {
         }
         vm
     }
-    fn get(&self, k: &str) -> Value {
+    fn lookup(&self, k: &str) -> Option<&Value> {
         self.frames
             .last()
             .and_then(|f| f.get(k))
             .or_else(|| self.globals.get(k))
-            .cloned()
-            .unwrap_or_default()
+    }
+    fn get(&self, k: &str) -> Value {
+        self.lookup(k).cloned().unwrap_or_default()
     }
     fn item(&self, name: &str, k: &str) -> Value {
         if let Arr(a) = self.get(name) {
@@ -272,6 +279,7 @@ impl Vm {
             .into_iter()
             .map(|s| self.input_value(s))
             .collect();
+        self.pending_ofs = None;
         self.set("$0", Input(s));
         self.set("NF", Num(self.fields.len() as f64));
         Ok(())
@@ -309,35 +317,44 @@ impl Vm {
             _ => Ok(v.text()),
         }
     }
-    fn key(&mut self, args: &[Expr]) -> Res<String> {
+}
+impl Evaluator<'_> {
+    async fn key(&mut self, args: &[Expr]) -> Res<String> {
         let mut parts = vec![];
         for arg in args {
-            let v = self.eval(arg)?;
+            let v = self.eval(arg).await?;
             parts.push(self.string(&v, "CONVFMT")?)
         }
         Ok(parts.join(&self.get("SUBSEP").text()))
     }
-    fn place(&mut self, e: &Expr) -> Res<Place> {
-        match e {
-            Expr::Var(k) => Ok(Place::Var(k.clone())),
-            Expr::Field(x) => {
-                let i = self.eval(x)?.num();
-                if !(0.0..=10_000_000.).contains(&i) {
-                    return Err("invalid field index".into());
+    async fn place(&mut self, e: &Expr) -> Res<Place> {
+        stack::boxed(self.stack, async move {
+            match e {
+                Expr::Var(k) => Ok(Place::Var(k.clone())),
+                Expr::Field(x) => {
+                    let i = self.eval(x).await?.num();
+                    if !(0.0..=10_000_000.).contains(&i) {
+                        return Err("invalid field index".into());
+                    }
+                    Ok(Place::Field(i as usize))
                 }
-                Ok(Place::Field(i as usize))
+                Expr::Index(base, args) => {
+                    Ok(Place::Item(self.array(base).await?, self.key(args).await?))
+                }
+                _ => Err("expected assignable expression".into()),
             }
-            Expr::Index(base, args) => Ok(Place::Item(self.array(base)?, self.key(args)?)),
-            _ => Err("expected assignable expression".into()),
-        }
+        })
+        .await
     }
-    fn read(&self, p: &Place) -> Value {
-        match p {
+}
+impl Vm {
+    fn read(&mut self, p: &Place) -> Res<Value> {
+        Ok(match p {
             Place::Var(k) => self.get(k),
-            Place::Field(0) => self.get("$0"),
+            Place::Field(0) => self.whole_record()?,
             Place::Field(i) => self.fields.get(i - 1).cloned().unwrap_or_default(),
             Place::Item(a, k) => a.borrow_mut().entry(k.clone()).or_default().clone(),
-        }
+        })
     }
     fn store(&mut self, p: Place, v: Value) -> Res<()> {
         match p {
@@ -364,23 +381,40 @@ impl Vm {
                 return Ok(());
             }
         }
-        let text = self
-            .fields
-            .iter()
-            .map(|v| self.string(v, "CONVFMT"))
-            .collect::<Res<Vec<_>>>()?
-            .join(&self.get("OFS").text());
         self.set("NF", Num(self.fields.len() as f64));
-        self.set("$0", Str(text));
+        self.pending_ofs = Some(self.get("OFS").text());
         Ok(())
     }
-    fn assign(&mut self, e: &Expr, v: Value) -> Res<()> {
-        let p = self.place(e)?;
+    fn whole_record(&mut self) -> Res<Value> {
+        if let Some(ofs) = &self.pending_ofs {
+            let text = self
+                .fields
+                .iter()
+                .map(|v| self.string(v, "CONVFMT"))
+                .collect::<Res<Vec<_>>>()?
+                .join(ofs);
+            self.set("$0", Str(text));
+            self.pending_ofs = None;
+        }
+        Ok(self.get("$0"))
+    }
+}
+impl Evaluator<'_> {
+    async fn assign(&mut self, e: &Expr, v: Value) -> Res<()> {
+        let p = self.place(e).await?;
         self.store(p, v)
     }
-    fn array(&mut self, e: &Expr) -> Res<Array> {
-        let p = self.place(e)?;
-        match self.read(&p) {
+    async fn array(&mut self, e: &Expr) -> Res<Array> {
+        stack::boxed(self.stack, async move {
+            let p = self.place(e).await?;
+            self.array_at(p)
+        })
+        .await
+    }
+}
+impl Vm {
+    fn array_at(&mut self, p: Place) -> Res<Array> {
+        match self.read(&p)? {
             Arr(a) => Ok(a),
             Unset => {
                 let a = Array::default();
@@ -428,18 +462,22 @@ impl Vm {
             _ => Err("attempt to use scalar as array".into()),
         }
     }
+}
+impl Vm {
     fn as_string(&self, v: &Value) -> Res<String> {
         self.string(v, "CONVFMT")
     }
-    fn eval_string(&mut self, e: &Expr) -> Res<String> {
-        let v = self.eval(e)?;
+}
+impl Evaluator<'_> {
+    async fn eval_string(&mut self, e: &Expr) -> Res<String> {
+        let v = self.eval(e).await?;
         self.as_string(&v)
     }
-    fn pattern(&mut self, e: &Expr) -> Res<String> {
+    async fn pattern(&mut self, e: &Expr) -> Res<String> {
         if let Expr::Regex(s) = e {
             Ok(s.clone())
         } else {
-            self.eval_string(e)
+            self.eval_string(e).await
         }
     }
 }
@@ -473,6 +511,12 @@ pub fn run() -> ExitCode {
         };
         eprintln!("{name}: cmd. line:{}: fatal: {msg}", vm.line);
         return 2.into();
+    }
+    if vm.cfg.dump.is_some() && vm.pending_ofs.is_some() {
+        if let Err(Flow::Error(msg)) = vm.whole_record() {
+            eprintln!("{name}: {msg}");
+            return 2.into();
+        }
     }
     if let Some(path) = &vm.cfg.dump {
         if let Err(e) = cli::dump(path, &vm.globals) {

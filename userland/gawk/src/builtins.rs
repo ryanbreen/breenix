@@ -213,10 +213,11 @@ impl Vm {
         }
         Ok(out)
     }
-
-    fn split_call(&mut self, args: &[Expr], by_field: bool) -> Res<Value> {
-        let s = self.eval_string(&args[0])?;
-        let dest = self.array(&args[1])?;
+}
+impl Evaluator<'_> {
+    async fn split_call(&mut self, args: &[Expr], by_field: bool) -> Res<Value> {
+        let s = self.eval_string(&args[0]).await?;
+        let dest = self.array(&args[1]).await?;
         let parts = if !by_field && args.len() == 2 && self.cfg.csv {
             Pieces {
                 fields: csv_fields(&s),
@@ -224,7 +225,7 @@ impl Vm {
             }
         } else {
             let spec = if let Some(arg) = args.get(2) {
-                self.pattern(arg)?
+                self.pattern(arg).await?
             } else {
                 self.get(if by_field { "FPAT" } else { "FS" }).text()
             };
@@ -237,7 +238,7 @@ impl Vm {
             )?
         };
         if let Some(arg) = args.get(3) {
-            let sep = self.array(arg)?;
+            let sep = self.array(arg).await?;
             if std::rc::Rc::ptr_eq(&sep, &dest) {
                 return Err("cannot use the same array for fields and separators".into());
             }
@@ -257,9 +258,9 @@ impl Vm {
         Ok(Num(n as f64))
     }
 
-    fn match_call(&mut self, args: &[Expr]) -> Res<Value> {
-        let s = self.eval_string(&args[0])?;
-        let pat = self.pattern(&args[1])?;
+    async fn match_call(&mut self, args: &[Expr]) -> Res<Value> {
+        let s = self.eval_string(&args[0]).await?;
+        let pat = self.pattern(&args[1]).await?;
         let caps = self
             .regex(&pat)?
             .captures(&s)
@@ -267,7 +268,11 @@ impl Vm {
             .unwrap_or_default();
         let mut start = 0.0;
         let mut length = -1.0;
-        let dest = args.get(2).map(|a| self.array(a)).transpose()?;
+        let dest = if let Some(a) = args.get(2) {
+            Some(self.array(a).await?)
+        } else {
+            None
+        };
         if let Some(a) = &dest {
             a.borrow_mut().clear();
         }
@@ -294,15 +299,15 @@ impl Vm {
         Ok(Num(start))
     }
 
-    fn substitute(&mut self, name: &str, args: &[Expr]) -> Res<Value> {
-        let pat = self.pattern(&args[0])?;
+    async fn substitute(&mut self, name: &str, args: &[Expr]) -> Res<Value> {
+        let pat = self.pattern(&args[0]).await?;
         let re = self.regex(&pat)?;
-        let replacement = self.eval_string(&args[1])?;
+        let replacement = self.eval_string(&args[1]).await?;
         let gensub = name == "gensub";
         let nth = match name {
             "sub" => 1,
             "gensub" => {
-                let how = self.eval(&args[2])?;
+                let how = self.eval(&args[2]).await?;
                 if how.text().starts_with(['g', 'G']) {
                     0
                 } else {
@@ -312,14 +317,15 @@ impl Vm {
             _ => 0,
         };
         let target = args.get(if gensub { 3 } else { 2 });
-        let place = target
-            .filter(|_| !gensub)
-            .map(|t| self.place(t))
-            .transpose()?;
+        let place = if let Some(t) = target.filter(|_| !gensub) {
+            Some(self.place(t).await?)
+        } else {
+            None
+        };
         let original = match (&place, target) {
-            (Some(p), _) => self.read(p),
-            (None, Some(t)) => self.eval(t)?,
-            _ => self.get("$0"),
+            (Some(p), _) => self.read(p)?,
+            (None, Some(t)) => self.eval(t).await?,
+            _ => self.whole_record()?,
         };
         let s = self.as_string(&original)?;
         let mut out = String::new();
@@ -366,97 +372,119 @@ impl Vm {
         Ok(Num(count as f64))
     }
 
-    pub(super) fn keys(&mut self, a: &Array, order: &str) -> Res<Vec<String>> {
-        // Release the borrow before invoking a user comparator: the function
-        // is free to look up other elements of the array being sorted.
-        let mut entries: Vec<_> = a
-            .borrow()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let icase = self.get("IGNORECASE").num() != 0.0;
-        let compare = |x: &str, y: &str| {
-            if icase {
-                x.to_lowercase()
-                    .cmp(&y.to_lowercase())
-                    .then_with(|| x.cmp(y))
-            } else {
-                x.cmp(y)
-            }
-        };
-        let desc = order.ends_with("_desc");
-        let key = order
-            .strip_suffix("_asc")
-            .or_else(|| order.strip_suffix("_desc"))
-            .unwrap_or(order);
-        let mut error = None;
-        entries.sort_by(|(i, v), (j, w)| {
-            let cmp = match key {
-                "" | "@unsorted" => return Ordering::Equal,
-                "@ind_str" => compare(i, j),
-                "@ind_num" => prefix(i).total_cmp(&prefix(j)),
-                "@val_str" => compare(&v.text(), &w.text()),
-                "@val_num" => v
-                    .num()
-                    .total_cmp(&w.num())
-                    .then_with(|| compare(&v.text(), &w.text())),
-                "@val_type" => {
-                    let rank = |v: &Value| match kind(v) {
-                        "unassigned" => 0,
-                        "number" | "strnum" => 1,
-                        "array" => 3,
-                        _ => 2,
-                    };
-                    rank(v).cmp(&rank(w)).then_with(|| {
-                        if rank(v) == 2 {
-                            compare(&v.text(), &w.text())
-                        } else {
-                            v.cmp_value(w)
-                        }
-                    })
+    pub(super) async fn keys(&mut self, a: &Array, order: &str) -> Res<Vec<String>> {
+        stack::boxed(self.stack, async move {
+            // Release the borrow before invoking a user comparator: the function
+            // is free to look up other elements of the array being sorted.
+            let mut entries: Vec<_> = a
+                .borrow()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let icase = self.get("IGNORECASE").num() != 0.0;
+            let compare = |x: &str, y: &str| {
+                if icase {
+                    x.to_lowercase()
+                        .cmp(&y.to_lowercase())
+                        .then_with(|| x.cmp(y))
+                } else {
+                    x.cmp(y)
                 }
-                _ => {
-                    if error.is_some() {
-                        return Ordering::Equal;
+            };
+            let desc = order.ends_with("_desc");
+            let key = order
+                .strip_suffix("_asc")
+                .or_else(|| order.strip_suffix("_desc"))
+                .unwrap_or(order);
+            if !key.is_empty()
+                && !matches!(
+                    key,
+                    "@unsorted" | "@ind_str" | "@ind_num" | "@val_str" | "@val_num" | "@val_type"
+                )
+            {
+                // A user comparator can itself call awk. Merge runs explicitly so
+                // no synchronous sort callback has to drive another interpreter.
+                let mut indices: Vec<_> = (0..entries.len()).collect();
+                let mut out = Vec::with_capacity(indices.len());
+                let mut width = 1;
+                while width < indices.len() {
+                    for run in indices.chunks(2 * width) {
+                        let (mut left, mut right) = run.split_at(width.min(run.len()));
+                        while let (Some(&a), Some(&b)) = (left.first(), right.first()) {
+                            let (i, v) = &entries[a];
+                            let (j, w) = &entries[b];
+                            let args = vec![Str(i.clone()), v.clone(), Str(j.clone()), w.clone()];
+                            if self.invoke(order, args, HashMap::new()).await?.num() > 0. {
+                                out.push(b);
+                                right = &right[1..];
+                            } else {
+                                out.push(a);
+                                left = &left[1..];
+                            }
+                        }
+                        out.extend_from_slice(left);
+                        out.extend_from_slice(right);
                     }
-                    let args = vec![Str(i.clone()), v.clone(), Str(j.clone()), w.clone()];
-                    return match self.call_values(order, args) {
-                        Ok(x) => x.num().partial_cmp(&0.0).unwrap_or(Ordering::Equal),
-                        Err(e) => {
-                            error = Some(e);
-                            Ordering::Equal
-                        }
-                    };
+                    std::mem::swap(&mut indices, &mut out);
+                    out.clear();
+                    width *= 2;
                 }
+                return Ok(indices.into_iter().map(|i| entries[i].0.clone()).collect());
             }
-            .then_with(|| i.cmp(j));
-            if desc {
-                cmp.reverse()
-            } else {
-                cmp
-            }
-        });
-        if let Some(e) = error {
-            return Err(e);
-        }
-        Ok(entries.into_iter().map(|(i, _)| i).collect())
+            entries.sort_by(|(i, v), (j, w)| {
+                let cmp = match key {
+                    "" | "@unsorted" => return Ordering::Equal,
+                    "@ind_str" => compare(i, j),
+                    "@ind_num" => prefix(i).total_cmp(&prefix(j)),
+                    "@val_str" => compare(&v.text(), &w.text()),
+                    "@val_num" => v
+                        .num()
+                        .total_cmp(&w.num())
+                        .then_with(|| compare(&v.text(), &w.text())),
+                    "@val_type" => {
+                        let rank = |v: &Value| match kind(v) {
+                            "unassigned" => 0,
+                            "number" | "strnum" => 1,
+                            "array" => 3,
+                            _ => 2,
+                        };
+                        rank(v).cmp(&rank(w)).then_with(|| {
+                            if rank(v) == 2 {
+                                compare(&v.text(), &w.text())
+                            } else {
+                                v.cmp_value(w)
+                            }
+                        })
+                    }
+                    _ => unreachable!(),
+                }
+                .then_with(|| i.cmp(j));
+                if desc {
+                    cmp.reverse()
+                } else {
+                    cmp
+                }
+            });
+            Ok(entries.into_iter().map(|(i, _)| i).collect())
+        })
+        .await
     }
 
-    fn sort_array(&mut self, args: &[Expr], indices: bool) -> Res<Value> {
-        let a = self.array(&args[0])?;
+    async fn sort_array(&mut self, args: &[Expr], indices: bool) -> Res<Value> {
+        let a = self.array(&args[0]).await?;
         let dest = if let Some(e) = args.get(1) {
-            self.array(e)?
+            self.array(e).await?
         } else {
             a.clone()
         };
         let order = if let Some(e) = args.get(2) {
-            self.eval(e)?.text()
+            self.eval(e).await?.text()
         } else if indices {
             "@ind_str_asc".to_owned()
         } else {
             "@val_type_asc".to_owned()
         };
-        let keys = self.keys(&a, &order)?;
+        let keys = self.keys(&a, &order).await?;
         let n = keys.len();
         let values = keys
             .into_iter()
@@ -474,149 +502,160 @@ impl Vm {
         Ok(Num(n as f64))
     }
 
-    pub(super) fn builtin(&mut self, name: &str, args: &[Expr]) -> Res<Value> {
-        let (min, max) = match name {
-            "rand" | "systime" => (0, 0),
-            "length" | "srand" => (0, 1),
-            "strftime" => (0, 3),
-            "mktime" => (1, 2),
-            "sprintf" => (1, usize::MAX),
-            "and" | "or" | "xor" => (2, usize::MAX),
-            "asort" | "asorti" => (1, 3),
-            "gensub" => (3, 4),
-            "gsub" | "sub" | "substr" | "match" => (2, 3),
-            "patsplit" | "split" => (2, 4),
-            "atan2" | "index" | "lshift" | "rshift" => (2, 2),
-            _ => (1, 1),
-        };
-        if !(min..=max).contains(&args.len()) {
-            return Err(format!("invalid number of arguments to {name}").into());
-        }
-        match name {
-            "split" | "patsplit" => return self.split_call(args, name == "patsplit"),
-            "match" => return self.match_call(args),
-            "gensub" | "gsub" | "sub" => return self.substitute(name, args),
-            "asort" | "asorti" => return self.sort_array(args, name == "asorti"),
-            _ => {}
-        }
-        let values = args.iter().map(|e| self.eval(e)).collect::<Res<Vec<_>>>()?;
-        let x = values.first().cloned().unwrap_or_else(|| self.get("$0"));
-        let n = x.num();
-        let second = || values[1].num();
-        Ok(match name {
-            "length" => Num(match x {
-                Arr(a) => a.borrow().len(),
-                _ => self.string(&x, "CONVFMT")?.chars().count(),
-            } as f64),
-            "typeof" => Str(kind(&x).to_owned()),
-            "isarray" => Value::from(matches!(x, Arr(_))),
-            "sprintf" => Str(self.format(&self.as_string(&x)?, &values[1..])?),
-            "substr" => Str(self
-                .as_string(&x)?
-                .chars()
-                .skip((second() as usize).saturating_sub(1))
-                .take(values.get(2).map_or(usize::MAX, |v| v.num() as usize))
-                .collect()),
-            "tolower" => Str(if self.cfg.bytes {
-                self.as_string(&x)?.to_ascii_lowercase()
-            } else {
-                self.as_string(&x)?.to_lowercase()
-            }),
-            "toupper" => Str(if self.cfg.bytes {
-                self.as_string(&x)?.to_ascii_uppercase()
-            } else {
-                self.as_string(&x)?.to_uppercase()
-            }),
-            "index" => {
-                let (mut s, mut needle) = (self.as_string(&x)?, self.as_string(&values[1])?);
-                if self.get("IGNORECASE").num() != 0.0 {
-                    s = s.to_lowercase();
-                    needle = needle.to_lowercase();
-                }
-                Num(s.find(&needle).map_or(0, |i| s[..i].chars().count() + 1) as f64)
+    pub(super) async fn builtin(&mut self, name: &str, args: &[Expr]) -> Res<Value> {
+        stack::boxed(self.stack, async move {
+            let (min, max) = match name {
+                "rand" | "systime" => (0, 0),
+                "length" | "srand" => (0, 1),
+                "strftime" => (0, 3),
+                "mktime" => (1, 2),
+                "sprintf" => (1, usize::MAX),
+                "and" | "or" | "xor" => (2, usize::MAX),
+                "asort" | "asorti" => (1, 3),
+                "gensub" => (3, 4),
+                "gsub" | "sub" | "substr" | "match" => (2, 3),
+                "patsplit" | "split" => (2, 4),
+                "atan2" | "index" | "lshift" | "rshift" => (2, 2),
+                _ => (1, 1),
+            };
+            if !(min..=max).contains(&args.len()) {
+                return Err(format!("invalid number of arguments to {name}").into());
             }
-            "int" => {
-                if let Big(s) = x {
-                    Big(s.split('.').next().unwrap_or("0").to_string())
+            match name {
+                "split" | "patsplit" => return self.split_call(args, name == "patsplit").await,
+                "match" => return self.match_call(args).await,
+                "gensub" | "gsub" | "sub" => return self.substitute(name, args).await,
+                "asort" | "asorti" => return self.sort_array(args, name == "asorti").await,
+                _ => {}
+            }
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.eval(arg).await?);
+            }
+            let x = match values.first() {
+                Some(v) => v.clone(),
+                None if name == "length" => self.whole_record()?,
+                None => Unset,
+            };
+            let n = x.num();
+            let second = || values[1].num();
+            Ok(match name {
+                "length" => Num(match x {
+                    Arr(a) => a.borrow().len(),
+                    _ => self.string(&x, "CONVFMT")?.chars().count(),
+                } as f64),
+                "typeof" => Str(kind(&x).to_owned()),
+                "isarray" => Value::from(matches!(x, Arr(_))),
+                "sprintf" => Str(self.format(&self.as_string(&x)?, &values[1..])?),
+                "substr" => Str(self
+                    .as_string(&x)?
+                    .chars()
+                    .skip((second() as usize).saturating_sub(1))
+                    .take(values.get(2).map_or(usize::MAX, |v| v.num() as usize))
+                    .collect()),
+                "tolower" => Str(if self.cfg.bytes {
+                    self.as_string(&x)?.to_ascii_lowercase()
                 } else {
-                    Num(n.trunc())
-                }
-            }
-            "sqrt" => Num(n.sqrt()),
-            "sin" => Num(n.sin()),
-            "cos" => Num(n.cos()),
-            "exp" => Num(n.exp()),
-            "log" => Num(n.ln()),
-            "atan2" => Num(n.atan2(second())),
-            "strtonum" => {
-                let text = x.text();
-                let s = text.trim_start();
-                let sign = if s.starts_with('-') { -1.0 } else { 1.0 };
-                let digits = s.trim_start_matches(['-', '+']);
-                let radix = if digits.starts_with("0x") || digits.starts_with("0X") {
-                    16
+                    self.as_string(&x)?.to_lowercase()
+                }),
+                "toupper" => Str(if self.cfg.bytes {
+                    self.as_string(&x)?.to_ascii_uppercase()
                 } else {
-                    8
-                };
-                if matches!(x, Str(_) | Input(_))
-                    && digits.starts_with('0')
-                    && !digits.contains(['.', 'e', 'E'])
-                    && radix == 8
-                    && !digits.contains(['8', '9'])
-                {
-                    Num(sign * radix_number(digits, 8))
-                } else if radix == 16 {
-                    Num(sign * radix_number(&digits[2..], 16))
-                } else {
-                    Num(n)
-                }
-            }
-            "srand" => {
-                let old = self.seed;
-                self.seed = if values.is_empty() {
-                    now() as u64
-                } else {
-                    n as u64
-                };
-                self.rng = self.seed;
-                Num(old as f64)
-            }
-            "rand" => {
-                // A full-period affine recurrence with multiplier 1 mod 4
-                // and odd increment. Use only its upper 53 bits.
-                self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-                Num((self.rng >> 11) as f64 / (1u64 << 53) as f64)
-            }
-            "systime" => Num(now() as f64),
-            "mktime" => {
-                Num(mktime(&x.text(), values.len() > 1 && second() != 0.0).unwrap_or(-1) as f64)
-            }
-            "strftime" => {
-                let fmt = if values.is_empty() {
-                    if let Arr(a) = self.get("PROCINFO") {
-                        a.borrow()
-                            .get("strftime")
-                            .map(Value::text)
-                            .unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".into())
-                    } else {
-                        "%a %b %e %H:%M:%S %Z %Y".into()
+                    self.as_string(&x)?.to_uppercase()
+                }),
+                "index" => {
+                    let (mut s, mut needle) = (self.as_string(&x)?, self.as_string(&values[1])?);
+                    if self.get("IGNORECASE").num() != 0.0 {
+                        s = s.to_lowercase();
+                        needle = needle.to_lowercase();
                     }
-                } else {
-                    x.text()
-                };
-                let t = Timestamp::new(values.get(1).map_or_else(now, |v| v.num() as i64), 0)
-                    .map_err(|_| "time out of range")?;
-                Str(zone(values.get(2).is_some_and(|v| v.num() != 0.0))
-                    .format(t, &fmt)
-                    .map_err(|_| "invalid time format")?)
-            }
-            "compl" | "and" | "or" | "xor" | "lshift" | "rshift" => {
-                bits(name, &values, self.cfg.big)?
-            }
-            _ => return Err(format!("function `{name}' not defined").into()),
+                    Num(s.find(&needle).map_or(0, |i| s[..i].chars().count() + 1) as f64)
+                }
+                "int" => {
+                    if let Big(s) = x {
+                        Big(s.split('.').next().unwrap_or("0").to_string())
+                    } else {
+                        Num(n.trunc())
+                    }
+                }
+                "sqrt" => Num(n.sqrt()),
+                "sin" => Num(n.sin()),
+                "cos" => Num(n.cos()),
+                "exp" => Num(n.exp()),
+                "log" => Num(n.ln()),
+                "atan2" => Num(n.atan2(second())),
+                "strtonum" => {
+                    let text = x.text();
+                    let s = text.trim_start();
+                    let sign = if s.starts_with('-') { -1.0 } else { 1.0 };
+                    let digits = s.trim_start_matches(['-', '+']);
+                    let radix = if digits.starts_with("0x") || digits.starts_with("0X") {
+                        16
+                    } else {
+                        8
+                    };
+                    if matches!(x, Str(_) | Input(_))
+                        && digits.starts_with('0')
+                        && !digits.contains(['.', 'e', 'E'])
+                        && radix == 8
+                        && !digits.contains(['8', '9'])
+                    {
+                        Num(sign * radix_number(digits, 8))
+                    } else if radix == 16 {
+                        Num(sign * radix_number(&digits[2..], 16))
+                    } else {
+                        Num(n)
+                    }
+                }
+                "srand" => {
+                    let old = self.seed;
+                    self.seed = if values.is_empty() {
+                        now() as u64
+                    } else {
+                        n as u64
+                    };
+                    self.rng = self.seed;
+                    Num(old as f64)
+                }
+                "rand" => {
+                    // A full-period affine recurrence with multiplier 1 mod 4
+                    // and odd increment. Use only its upper 53 bits.
+                    self.rng = self.rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    Num((self.rng >> 11) as f64 / (1u64 << 53) as f64)
+                }
+                "systime" => Num(now() as f64),
+                "mktime" => {
+                    Num(mktime(&x.text(), values.len() > 1 && second() != 0.0).unwrap_or(-1) as f64)
+                }
+                "strftime" => {
+                    let fmt = if values.is_empty() {
+                        if let Arr(a) = self.get("PROCINFO") {
+                            a.borrow()
+                                .get("strftime")
+                                .map(Value::text)
+                                .unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".into())
+                        } else {
+                            "%a %b %e %H:%M:%S %Z %Y".into()
+                        }
+                    } else {
+                        x.text()
+                    };
+                    let t = Timestamp::new(values.get(1).map_or_else(now, |v| v.num() as i64), 0)
+                        .map_err(|_| "time out of range")?;
+                    Str(zone(values.get(2).is_some_and(|v| v.num() != 0.0))
+                        .format(t, &fmt)
+                        .map_err(|_| "invalid time format")?)
+                }
+                "compl" | "and" | "or" | "xor" | "lshift" | "rshift" => {
+                    bits(name, &values, self.cfg.big)?
+                }
+                _ => return Err(format!("function `{name}' not defined").into()),
+            })
         })
+        .await
     }
-
+}
+impl Vm {
     pub(super) fn format(&self, fmt: &str, args: &[Value]) -> Res<String> {
         self.format_with(fmt, args, |v| self.as_string(v))
     }

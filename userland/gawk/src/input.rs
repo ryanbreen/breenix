@@ -10,12 +10,12 @@ pub(super) struct InputFiles {
     reader: Option<Reader>,
 }
 
-impl Vm {
-    fn hook(&mut self, which: Pattern) -> Res<()> {
+impl Evaluator<'_> {
+    async fn hook(&mut self, which: Pattern) -> Res<()> {
         let program = self.program.clone();
         for (p, b) in &program.rules {
             if *p == which {
-                self.block(b)?
+                self.block(b).await?
             }
         }
         Ok(())
@@ -42,13 +42,13 @@ impl Vm {
         }
         Ok((!self.input.opened).then(|| "-".into()))
     }
-    fn end_file(&mut self) -> Res<()> {
+    async fn end_file(&mut self) -> Res<()> {
         if self.input.reader.take().is_some() {
-            self.hook(Pattern::EndFile)?
+            self.hook(Pattern::EndFile).await?
         }
         Ok(())
     }
-    fn main_record(&mut self) -> Res<Option<String>> {
+    async fn main_record(&mut self) -> Res<Option<String>> {
         loop {
             if self.input.reader.is_none() {
                 let Some(path) = self.next_path()? else {
@@ -69,7 +69,7 @@ impl Vm {
                 if let Err(Flow::Error(msg)) = &reader {
                     self.set("ERRNO", Str(msg.clone()))
                 }
-                match self.hook(Pattern::BeginFile) {
+                match self.hook(Pattern::BeginFile).await {
                     Err(Flow::NextFile) => continue,
                     r => r?,
                 }
@@ -81,76 +81,80 @@ impl Vm {
             if let Some((s, rt)) = next? {
                 self.set("RT", Str(rt));
                 for k in ["NR", "FNR"] {
-                    self.set(k, Num(self.get(k).num() + 1.))
+                    let n = self.get(k).num() + 1.;
+                    self.set(k, Num(n))
                 }
                 return Ok(Some(s));
             }
-            self.end_file()?;
+            self.end_file().await?;
         }
     }
-    pub(super) fn getline(
+    pub(super) async fn getline(
         &mut self,
         target: Option<&Expr>,
         src: Option<&(String, Box<Expr>)>,
     ) -> Res<Value> {
-        let result = if let Some((op, e)) = src {
-            if self.cfg.sandbox {
-                return Err("redirection not allowed in sandbox mode".into());
-            }
-            let path = self.eval_string(e)?;
-            let mut streams = std::mem::take(&mut self.streams);
-            let record = streams.reader(op, &path).and_then(|r| r.next(self));
-            self.streams = streams;
-            record.map(|row| {
-                row.map(|(s, rt)| {
-                    self.set("RT", Str(rt));
-                    s
-                })
-            })
-        } else {
-            self.main_record()
-        };
-        match result {
-            Ok(Some(s)) => {
-                match target {
-                    Some(e) => self.assign(e, self.input_value(s))?,
-                    None => self.record(s)?,
+        stack::boxed(self.stack, async move {
+            let result = if let Some((op, e)) = src {
+                if self.cfg.sandbox {
+                    return Err("redirection not allowed in sandbox mode".into());
                 }
-                Ok(Num(1.))
+                let path = self.eval_string(e).await?;
+                let mut streams = std::mem::take(&mut self.streams);
+                let record = streams.reader(op, &path).and_then(|r| r.next(self));
+                self.streams = streams;
+                record.map(|row| {
+                    row.map(|(s, rt)| {
+                        self.set("RT", Str(rt));
+                        s
+                    })
+                })
+            } else {
+                self.main_record().await
+            };
+            match result {
+                Ok(Some(s)) => {
+                    match target {
+                        Some(e) => self.assign(e, self.input_value(s)).await?,
+                        None => self.record(s)?,
+                    }
+                    Ok(Num(1.))
+                }
+                Ok(None) => Ok(Num(0.)),
+                Err(Flow::Error(e)) => {
+                    self.set("ERRNO", Str(e));
+                    Ok(Num(-1.))
+                }
+                Err(f) => Err(f),
             }
-            Ok(None) => Ok(Num(0.)),
-            Err(Flow::Error(e)) => {
-                self.set("ERRNO", Str(e));
-                Ok(Num(-1.))
-            }
-            Err(f) => Err(f),
-        }
+        })
+        .await
     }
-    fn rules(&mut self) -> Res<()> {
-        self.hook(Pattern::Begin)?;
+    async fn rules(&mut self) -> Res<()> {
+        self.hook(Pattern::Begin).await?;
         let program = self.program.clone();
         if program.rules.iter().all(|(p, _)| *p == Pattern::Begin) {
             return Ok(());
         }
         let mut active = vec![false; program.rules.len()];
-        while let Some(s) = self.main_record()? {
+        while let Some(s) = self.main_record().await? {
             self.record(s)?;
             for (i, (p, b)) in program.rules.iter().enumerate() {
                 let selected = match p {
                     Pattern::Always => true,
-                    Pattern::Test(x) => self.eval(x)?.truth(),
+                    Pattern::Test(x) => self.eval(x).await?.truth(),
                     Pattern::Range(a, z) => {
-                        let hit = active[i] || self.eval(a)?.truth();
-                        active[i] = hit && !self.eval(z)?.truth();
+                        let hit = active[i] || self.eval(a).await?.truth();
+                        active[i] = hit && !self.eval(z).await?.truth();
                         hit
                     }
                     _ => false,
                 };
                 if selected {
-                    match self.block(b) {
+                    match self.block(b).await {
                         Err(Flow::Next) => break,
                         Err(Flow::NextFile) => {
-                            self.end_file()?;
+                            self.end_file().await?;
                             break;
                         }
                         r => r?,
@@ -160,12 +164,12 @@ impl Vm {
         }
         Ok(())
     }
-    pub(super) fn execute(&mut self) -> Res<()> {
-        match self.rules() {
+    pub(super) async fn run_rules(&mut self) -> Res<()> {
+        match self.rules().await {
             Err(Flow::Exit) => (),
             r => r?,
         }
-        match self.hook(Pattern::End) {
+        match self.hook(Pattern::End).await {
             Err(Flow::Exit) => Ok(()),
             r => r,
         }
