@@ -152,6 +152,7 @@ fn split(bytes: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 fn play(
+    path: &OsStr,
     timing: BufReader<File>,
     mut logs: Logs,
     stream: u8,
@@ -162,8 +163,18 @@ fn play(
     let mut out = io::stdout().lock();
     let mut buf = [0; 8192];
     let mut delay = 0.0;
-    for line in timing.split(b'\n') {
+    for (index, line) in timing.split(b'\n').enumerate() {
         let line = line?;
+        let invalid = |field: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: line {}: timing file error: invalid {field}",
+                    path.to_string_lossy(),
+                    index + 1
+                ),
+            )
+        };
         let (first, rest) = split(&line);
         let (kind, time, body) = match first {
             [k @ (b'H' | b'S' | b'I' | b'O')] => {
@@ -172,7 +183,21 @@ fn play(
             }
             _ => (if stream == b'I' { b'I' } else { b'O' }, first, rest),
         };
-        let Some(seconds) = decimal(time) else { break };
+        let Some(seconds) = decimal(time) else {
+            // The reference treats an unrecognized first line as an empty replay.
+            if index == 0 && !matches!(first, b"I" | b"O") {
+                break;
+            }
+            return Err(invalid("delay"));
+        };
+        let mut count = if matches!(kind, b'I' | b'O') {
+            std::str::from_utf8(body.trim_ascii())
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+                .ok_or_else(|| invalid("byte count"))?
+        } else {
+            0
+        };
         delay += seconds;
         let show = kind == stream;
         if show && !summary {
@@ -203,12 +228,6 @@ fn play(
         };
         let Some(reader) = logs.combined.as_mut().or(separate.as_mut()) else {
             continue;
-        };
-        let Some(mut count) = std::str::from_utf8(body.trim_ascii())
-            .ok()
-            .and_then(|n| n.parse::<usize>().ok())
-        else {
-            break;
         };
         // In a combined file the unselected stream still advances the offset.
         while count > 0 {
@@ -287,11 +306,10 @@ fn run() -> Result<(), OsString> {
         }
     }
     let mut words = parsed.operands.into_iter();
-    let times = open(
-        timing
-            .or_else(|| words.next())
-            .ok_or("timing file not specified")?,
-    )?;
+    let path = timing
+        .or_else(|| words.next())
+        .ok_or("timing file not specified")?;
+    let times = open(path)?;
     if output.is_none() && combined.is_none() {
         output = words.next();
     }
@@ -335,6 +353,7 @@ fn run() -> Result<(), OsString> {
         None
     };
     play(
+        path,
         times,
         logs,
         kind,

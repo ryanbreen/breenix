@@ -54,3 +54,24 @@ fn suspend_in_an_orphaned_group_resumes_replay() {
     assert_eq!(result.stdout, b"B\n");
     assert!(result.stderr.is_empty());
 }
+
+#[test]
+fn corrupt_timing_reports_line_and_preserves_only_replayed_bytes() {
+    let dir = std::env::temp_dir().join(format!("bad-time-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("log"), b"head\nA\xffB\r\n").unwrap();
+    for bad in ["zz", "0.0 no-count"] {
+        fs::write(dir.join("bad2"), format!("0.0 2\n{bad}\n0.0 1\n")).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_scriptreplay"))
+            .current_dir(&dir)
+            .args(["-t", "bad2", "-s", "log"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(result.stdout, b"A\xff");
+        assert!(result
+            .stderr
+            .starts_with(b"scriptreplay: bad2: line 2: timing file error: "));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
