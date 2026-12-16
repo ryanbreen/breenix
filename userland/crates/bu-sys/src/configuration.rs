@@ -5,6 +5,7 @@ extern "C" {
     fn sysconf(name: i32) -> i64;
     fn pathconf(path: *const u8, name: i32) -> i64;
     fn confstr(name: i32, buf: *mut u8, len: usize) -> usize;
+    #[cfg_attr(target_os = "macos", link_name = "__error")]
     fn __errno_location() -> *mut i32;
 }
 
