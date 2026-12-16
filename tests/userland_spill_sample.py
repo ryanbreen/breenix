@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pass the directory containing host builds of sort and shuf."""
+"""Pass the directory containing host builds of sort, shuf and split."""
 import os
 from pathlib import Path
 import signal
@@ -10,6 +10,23 @@ import unittest
 
 
 class StreamTests(unittest.TestCase):
+    def test_redirected_chunk_uses_remaining_file_length(self):
+        with tempfile.TemporaryFile() as source:
+            source.write(b"skip")
+            source.truncate(4 + 64 * 1024 * 1024)
+            source.seek(4)
+            with subprocess.Popen(
+                [binary / "split", "-n1/4", "-"], stdin=source, stdout=subprocess.PIPE,
+            ) as child:
+                size = sum(len(block) for block in iter(lambda: child.stdout.read(65536), b""))
+                _, status, usage = os.wait4(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+                self.assertEqual(child.returncode, 0)
+                self.assertEqual(size, 16 * 1024 * 1024)
+                rss = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+                print(f"split peak RSS {rss} bytes")
+                self.assertLess(rss, 32 * 1024 * 1024)
+
     def test_round_robin_stops_after_last_filter(self):
         # Keep stdin open. Both filters exit after one line and the remaining
         # data exceeds the pipe buffers, forcing a write to each closed pipe.

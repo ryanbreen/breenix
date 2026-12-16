@@ -67,7 +67,8 @@ fn main() -> ExitCode {
 
 use bu_quote::Style;
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek};
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 
@@ -144,7 +145,7 @@ struct Names {
     exhausted: bool,
     filter: Option<String>,
     verbose: bool,
-    original: Option<Metadata>,
+    original: Option<(Metadata, u64)>,
 }
 impl Names {
     fn next(&mut self) -> io::Result<String> {
@@ -227,7 +228,7 @@ impl Names {
         if self
             .original
             .as_ref()
-            .is_some_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+            .is_some_and(|(m, _)| m.dev() == meta.dev() && m.ino() == meta.ino())
         {
             return Err(io::Error::other(format!("‘{name}’ would overwrite input")));
         }
@@ -327,8 +328,8 @@ impl Chunks {
         let mut data = Vec::new();
         let mut slice;
         let (input, len): (&mut dyn BufRead, usize) =
-            if let Some(file) = names.original.as_ref().filter(|m| m.is_file()) {
-                (input, file.len() as usize)
+            if let Some((file, offset)) = names.original.as_ref().filter(|(m, _)| m.is_file()) {
+                (input, file.len().saturating_sub(*offset) as usize)
             } else {
                 input.read_to_end(&mut data)?;
                 slice = data.as_slice();
@@ -477,10 +478,20 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let mut input: Box<dyn BufRead> = match p.operands.first() {
         Some(&path) if path != "-" => {
             let file = File::open(path)?;
-            names.original = Some(file.metadata()?);
+            names.original = Some((file.metadata()?, 0));
             Box::new(BufReader::new(file))
         }
-        _ => Box::new(io::stdin().lock()),
+        _ => {
+            if chunks.as_ref().is_some_and(|c| c.kind != 'r') {
+                // Redirection can start partway through a regular file.
+                let mut file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+                let meta = file.metadata()?;
+                if meta.is_file() {
+                    names.original = Some((meta, file.stream_position()?));
+                }
+            }
+            Box::new(io::stdin().lock())
+        }
     };
     if let Some(c) = chunks {
         if c.pick.is_some() && names.filter.is_some() {
