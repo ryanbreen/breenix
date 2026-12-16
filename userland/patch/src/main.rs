@@ -482,6 +482,7 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
     let (mut old, mut new, mut pos) = (0usize, 0usize, 0);
     let mut start = None;
     let mut parts = vec![];
+    let mut after_separator = false;
     while let Some(line) = rows.next() {
         if old > 0 || new > 0 {
             if line[0] != b'+' && line[0] != b'\\' {
@@ -505,12 +506,13 @@ fn sections(data: &[u8]) -> Vec<&[u8]> {
             }
         } else if rows.peek().is_some_and(|next| {
             line.starts_with(b"--- ") && next.starts_with(b"+++ ")
-                || line.starts_with(b"*** ") && next.starts_with(b"--- ")
+                || !after_separator && line.starts_with(b"*** ") && next.starts_with(b"--- ")
         }) {
             if let Some(begin) = start.replace(pos) {
                 parts.push(&data[begin..pos]);
             }
         }
+        after_separator = line.starts_with(b"***************");
         pos += line.len();
     }
     if let Some(begin) = start {
