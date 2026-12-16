@@ -1,4 +1,5 @@
 mod cases;
+mod clock;
 mod fixture;
 mod install;
 mod kmsg;
