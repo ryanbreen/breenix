@@ -9,6 +9,7 @@ pub struct Database {
     numbers: usize,
     strings: usize,
     width: usize,
+    end: usize,
 }
 fn word(bytes: &[u8], offset: usize) -> Option<usize> {
     let pair = bytes.get(offset..offset + 2)?;
@@ -64,6 +65,7 @@ impl Database {
             numbers,
             strings,
             width,
+            end,
         })
     }
     pub fn name(&self) -> &str {
@@ -98,5 +100,29 @@ impl Database {
             .data
             .get(table + offset..table + word(&self.data, 10)?)?;
         Some(&bytes[..bytes.iter().position(|b| *b == 0)?])
+    }
+
+    pub fn scrollback(&self) -> Option<&[u8]> {
+        // term(5): extended value offsets precede name offsets. The latter
+        // count from the end of the packed string values, not the table start.
+        let ext = self.data.get(self.end.next_multiple_of(2)..)?;
+        let flags = word(ext, 0)?;
+        let numbers = word(ext, 2)?;
+        let strings = word(ext, 4)?;
+        let start = 10 + flags.next_multiple_of(2) + numbers * self.width;
+        let table = start + 2 * (flags + numbers + 2 * strings);
+        let values = ext.get(table..table + word(ext, 8)?)?;
+        let last = (0..strings).rev().find_map(|i| word(ext, start + 2 * i))?;
+        let names = values.get(last + values.get(last..)?.iter().position(|b| *b == 0)? + 1..)?;
+        let name_start = table - 2 * strings;
+        for i in 0..strings {
+            let name = names.get(word(ext, name_start + 2 * i)?..)?;
+            if name.starts_with(b"E3\0") {
+                let offset = word(ext, start + 2 * i)?;
+                let bytes = values.get(offset..values.len() - names.len())?;
+                return Some(&bytes[..bytes.iter().position(|b| *b == 0)?]);
+            }
+        }
+        None
     }
 }

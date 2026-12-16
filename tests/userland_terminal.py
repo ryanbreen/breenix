@@ -65,5 +65,11 @@ def capabilities():
     assert compiled(source, *args) == "".join(names).encode()
 
 
+def scrollback():
+    source = "clear=CLS, AX, U8#1, BD=other, E3=HISTORY"
+    assert compiled(source, "clear") == b"CLSHISTORY"
+    assert compiled(source, "-x", "clear") == b"CLS"
+
+
 if __name__ == "__main__":
     globals()[sys.argv[1]]()

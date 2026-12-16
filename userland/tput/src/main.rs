@@ -184,7 +184,12 @@ impl Terminal {
                         default
                     };
                     if count == 0 {
-                        out.write_all(template)?
+                        out.write_all(template)?;
+                        if code == "clear" && !self.keep {
+                            if let Some(e3) = self.db.as_ref().and_then(Database::scrollback) {
+                                out.write_all(e3)?;
+                            }
+                        }
                     } else if let Some(bytes) = expand::expand(template, args) {
                         out.write_all(&bytes)?
                     } else {
