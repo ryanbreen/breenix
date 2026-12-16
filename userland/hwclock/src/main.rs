@@ -198,19 +198,10 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
         msg
     })?;
     let read = || rtc_read(file.as_fd()).map_err(|e| e.to_string());
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut target = if matches!(action, "set" | "systohc") {
-        let measured = if update {
-            Some(decode(scale, read()?, initial)?)
-        } else {
-            None
-        };
-        let t = date.unwrap_or(initial);
-        adj.set(t, measured)?;
-        t
-    } else {
+    let sample = |wait: bool| -> Result<_, OsString> {
+        let deadline = Instant::now() + Duration::from_secs(2);
         let mut t = read()?;
-        if action == "hctosys" && !dry {
+        if wait {
             // RTC_RD_TIME is the only read interface. Bound the wait for
             // a tick and discard a sample spanning a scheduling delay.
             loop {
@@ -226,7 +217,28 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                 }
             }
         }
-        let raw = decode(scale, t, initial)?;
+        let at = Instant::now();
+        Ok((decode(scale, t, initial)?, at))
+    };
+    let mut target = if matches!(action, "set" | "systohc") {
+        let t = date.unwrap_or(initial);
+        if update {
+            let (rtc, at) = sample(true)?;
+            // Compare both clocks at the tick, including time spent waiting
+            // since the supplied date or initial system time.
+            let elapsed = at.duration_since(start) + Duration::from_nanos(t.nanoseconds().into());
+            let reference = Timestamp::new(
+                t.seconds() + elapsed.as_secs() as i64,
+                elapsed.subsec_nanos(),
+            )
+            .map_err(|_| "date out of range")?;
+            adj.set(reference, Some(rtc))?;
+        } else {
+            adj.set(t, None)?;
+        }
+        t
+    } else {
+        let (raw, _) = sample(action == "hctosys" && !dry)?;
         let corrected = if action == "show" {
             raw
         } else {
