@@ -834,7 +834,9 @@ fn reopen_held(
                 fd.mount_flags,
             )?)
         }
-        FdKind::PipeRead(_) | FdKind::PipeWrite(_) => {
+        FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => {
+            let (uid, gid) = pipe.lock().owner;
+            check_open_access(crate::fs::attrs::InodeAttrs::new(0o600, uid, gid), flags, cred)?;
             if (flags & 3) != (fd.status_flags() & 3) {
                 return Err(13);
             }
@@ -851,6 +853,23 @@ fn reopen_held(
         | FdKind::FifoReadWrite(..) => {
             if (flags & 3) != (fd.status_flags() & 3) || fd.terminal_revoked() {
                 return Err(13);
+            }
+            // Inspection alone never authorizes a second open. In particular,
+            // a FIFO pathname may already refer to a different inode.
+            match &fd.kind {
+                FdKind::Device(device) => {
+                    if !device.is_writable() && flags & 3 != O_RDONLY {
+                        return Err(13);
+                    }
+                    check_open_access(device.attrs(), flags, cred)?;
+                }
+                FdKind::PtySlave(pair) => {
+                    let (uid, gid, mode) = pair.slave_owner();
+                    check_open_access(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), flags, cred)?;
+                }
+                FdKind::PtyMaster(_) | FdKind::StdIo(_) => return Err(13),
+                _ if fd.namespace_node.is_none() => return Err(13),
+                _ => {}
             }
             if let Some(node) = &fd.namespace_node {
                 check_open_access(node.filesystem.getattr(node.ino)?.attrs, flags, cred)?;
@@ -1154,7 +1173,9 @@ fn fstat_into(fd: i32, out: StatOutput) -> SyscallResult {
         }
         FstatKind::Pipe(pipe) => {
             stat.st_dev = 0xffff0001; // anonymous pipefs, separate from ext2 mounts
-            stat.st_ino = pipe.lock().inode();
+            let pipe = pipe.lock();
+            stat.st_ino = pipe.inode();
+            (stat.st_uid, stat.st_gid) = pipe.owner;
             stat.st_mode = S_IFIFO | 0o600; // FIFO with rw-------
             stat.st_nlink = 1;
             stat.st_size = 0;

@@ -67,7 +67,10 @@ pub fn sys_pipe(pipefd_ptr: u64) -> SyscallResult {
 
         // Create the pipe buffer (shared between read and write ends)
         let (read_buffer, write_buffer) = match create_pipe() {
-            Ok(ends) => ends,
+            Ok(ends) => {
+                ends.0.lock().owner = (process.cred.euid, process.cred.egid);
+                ends
+            },
             Err(errno) => return SyscallResult::Err(errno as u64),
         };
 
@@ -333,7 +336,10 @@ pub fn sys_pipe2(pipefd_ptr: u64, pipe_flags: u64) -> SyscallResult {
 
         // Create the pipe buffer (shared between read and write ends)
         let (read_buffer, write_buffer) = match create_pipe() {
-            Ok(ends) => ends,
+            Ok(ends) => {
+                ends.0.lock().owner = (process.cred.euid, process.cred.egid);
+                ends
+            },
             Err(errno) => return SyscallResult::Err(errno as u64),
         };
 

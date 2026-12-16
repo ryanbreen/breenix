@@ -1398,6 +1398,15 @@ fn renice_other() -> CaseResult {
 // proc-dev
 
 fn proc_fd_other() -> CaseResult {
+    let (reader, writer) = io::pipe()?;
+    let inherited = format!("/proc/self/fd/{}", reader.raw());
+    let result = as_user(B, || {
+        readlink(&inherited).map_err(|e| format!("inspect inherited pipe: {e}"))?;
+        refused("reopen root pipe", try_open(&inherited, O_RDONLY), EACCES)
+    });
+    let _ = io::close(reader);
+    let _ = io::close(writer);
+    result?;
     // proc_pid_fd(5). A replacement at the same name must not be opened.
     let dir = Dir::new("proc-fd", 0o700, 0, 0)?;
     let path = dir.file("held", 0, 0, 0o600, b"original")?;
