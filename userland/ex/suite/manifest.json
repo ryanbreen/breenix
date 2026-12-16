@@ -1,0 +1,93 @@
+{
+  "program": "ex",
+  "binary": "ex",
+  "format": 1,
+  "cases": [
+    {
+      "id": "script",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "reload",
+      "argv": [
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "number",
+      "argv": [
+        "-s",
+        "-c",
+        "set nu",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "readonly",
+      "argv": [
+        "-Rs",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "commands",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "source",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "window",
+      "argv": [
+        "-s",
+        "-w",
+        "2",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "chain",
+      "argv": [
+        "-s",
+        "-c",
+        "%s/one/ONE/g|w",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    },
+    {
+      "id": "history",
+      "argv": [
+        "-s",
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines"
+    }
+  ]
+}

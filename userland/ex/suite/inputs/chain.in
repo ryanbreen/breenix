@@ -1,0 +1,3 @@
+:edit doc
+:%print
+:q

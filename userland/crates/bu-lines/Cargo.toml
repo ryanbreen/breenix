@@ -1,0 +1,13 @@
+[package]
+name = "bu-lines"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-bytes = { path = "../bu-bytes" }
+bu-diag = { path = "../bu-diag" }
+bu-regex = { path = "../bu-regex" }
+
+[lints]
+workspace = true

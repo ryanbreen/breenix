@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "doc",
+      "text": "one\ntwo\none more\nfour\n"
+    },
+    {
+      "kind": "file",
+      "path": "src",
+      "text": "tail\n"
+    },
+    {
+      "kind": "file",
+      "path": "edits",
+      "text": "1,2change\nheading\n.\n%s/o/O/g\n"
+    }
+  ]
+}
