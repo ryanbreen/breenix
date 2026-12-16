@@ -56,3 +56,13 @@ fn color_is_opt_out() {
         );
     }
 }
+
+#[test]
+fn charset_reset_is_invisible() {
+    assert_eq!(
+        Display::default()
+            .update(b"a\x1b(B\x1b[m b", 1, 8, &Options::default())
+            .0[0],
+        b"a b"
+    );
+}

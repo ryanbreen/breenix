@@ -12,6 +12,9 @@ type Frame = Vec<Vec<Cell>>;
 // console_codes(4) CSI and SGR. Only numeric rendition sequences may
 // reach the terminal. Never replay a command's cursor or erase requests.
 fn escape(data: &[u8], style: &mut Rc<Vec<u8>>, color: bool) -> usize {
+    if data.starts_with(b"\x1b(B") {
+        return 3;
+    }
     if data.starts_with(b"\x1b]") {
         return data
             .windows(2)
