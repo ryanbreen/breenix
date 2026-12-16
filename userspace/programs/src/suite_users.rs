@@ -1416,9 +1416,13 @@ fn proc_fd_other() -> CaseResult {
     let dir = Dir::new("proc-fd", 0o700, 0, 0)?;
     let path = dir.file("held", 0, 0, 0o600, b"original")?;
     let held = ok("open held file", open(&path, O_RDONLY, 0))?;
+    let rotated = dir.path("rotated");
+    ok("rotate held file", rename(&path, &rotated))?;
+    let link = format!("/proc/self/fd/{held}");
+    check(readlink(&link).ok().as_ref() == Some(&rotated), "renamed fd link")?;
+    ok("restore held name", rename(&rotated, &path))?;
     ok("unlink held file", unlink(&path))?;
     make_file(&path, b"replacement")?;
-    let link = format!("/proc/self/fd/{held}");
     check(readlink(&link).ok() == Some(format!("{path} (deleted)")), "deleted fd link")?;
     let bytes = std::fs::read(&link).map_err(|e| e.to_string())?;
     check(bytes == b"original", "reopened a replacement")?;

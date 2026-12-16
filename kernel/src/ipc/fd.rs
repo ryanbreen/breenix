@@ -95,12 +95,24 @@ impl OpenName {
             mount: Mount(self.mount),
             dir: self.parent.clone(),
         })?;
-        path.try_reserve(self.leaf.len() + 11).map_err(|_| 12u64)?;
+        let fs = &self.parent.filesystem;
+        let mut deleted = false;
+        let renamed;
+        let leaf = if fs.lookup(self.parent.ino, &self.leaf).ok() == Some(self.ino) {
+            &self.leaf
+        } else if fs.getattr(self.ino)?.nlink == 0 {
+            deleted = true;
+            &self.leaf
+        } else {
+            renamed = crate::fs::vfs::names::child_name(&self.parent, self.ino)?;
+            &renamed
+        };
+        path.try_reserve(leaf.len() + 11).map_err(|_| 12u64)?;
         if !path.ends_with(b"/") {
             path.push(b'/');
         }
-        path.extend_from_slice(&self.leaf);
-        if self.parent.filesystem.lookup(self.parent.ino, &self.leaf).ok() != Some(self.ino) {
+        path.extend_from_slice(leaf);
+        if deleted {
             path.extend_from_slice(b" (deleted)");
         }
         Ok(path)
