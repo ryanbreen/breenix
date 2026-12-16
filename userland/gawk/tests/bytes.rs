@@ -64,3 +64,16 @@ fn unmatched_sub() {
         .unwrap();
     assert_eq!(r.stdout, b"5 a  b c\n");
 }
+
+#[test]
+fn generated_sum() {
+    let sum = (1..=600)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("+");
+    let r = Command::new(env!("CARGO_BIN_EXE_gawk"))
+        .arg(format!("BEGIN{{print {sum}}}"))
+        .output()
+        .unwrap();
+    assert_eq!(r.stdout, b"180300\n");
+}

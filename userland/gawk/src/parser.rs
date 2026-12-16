@@ -542,7 +542,7 @@ impl<'a> Parser<'a> {
                 return Err("syntax error".into());
             }
             chain += 1;
-            if chain > 512 {
+            if chain > 1024 {
                 return Err("expression too long".into());
             }
             if power != 9 {
