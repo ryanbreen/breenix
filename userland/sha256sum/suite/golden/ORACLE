@@ -1,0 +1,5 @@
+binary	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+tag	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+verify	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+ignored	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12
+silent	Homebrew gsha256sum	sha256sum (GNU coreutils) 9.12

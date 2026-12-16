@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "program": "sha256sum",
+  "binary": "sha256sum",
+  "cases": [
+    {
+      "id": "binary",
+      "argv": [
+        "-b",
+        "data",
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "tag",
+      "argv": [
+        "--tag",
+        "a\\b"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "verify",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "ignored",
+      "argv": [
+        "--check",
+        "--ignore-missing"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "silent",
+      "argv": [
+        "--status",
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    }
+  ]
+}

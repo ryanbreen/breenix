@@ -1,0 +1,17 @@
+[package]
+name = "cksum"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../crates/bu-diag" }
+bu-io = { path = "../crates/bu-io" }
+bu-hash = { path = "../crates/bu-hash" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-sys = { path = "../crates/bu-sys" }
+bu-quote = { path = "../crates/bu-quote" }
+libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+
+[lints]
+workspace = true

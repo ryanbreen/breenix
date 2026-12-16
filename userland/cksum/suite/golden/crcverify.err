@@ -1,0 +1,1 @@
+{prog}: --check is not supported with --algorithm={bsd,sysv,crc,crc32b}

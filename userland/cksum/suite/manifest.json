@@ -1,0 +1,319 @@
+{
+  "format": 1,
+  "program": "cksum",
+  "binary": "cksum",
+  "cases": [
+    {
+      "id": "crc",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "crc32b",
+      "argv": [
+        "-a",
+        "crc32b"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha2",
+      "argv": [
+        "-a",
+        "sha2",
+        "-l224"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha3",
+      "argv": [
+        "-a",
+        "sha3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha3bits",
+      "argv": [
+        "-a",
+        "sha3",
+        "-l384"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sha256",
+      "argv": [
+        "-a",
+        "sha256",
+        "--tag"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "b64",
+      "argv": [
+        "--base64",
+        "-a",
+        "md5"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "raw",
+      "argv": [
+        "--raw",
+        "-a",
+        "sha1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "rawcrc",
+      "argv": [
+        "--raw"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "blake",
+      "argv": [
+        "-a",
+        "blake2b",
+        "-l",
+        "160",
+        "--untagged"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        "-a",
+        "bogus"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-a",
+        "sha2",
+        "-l128"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "reverse",
+      "argv": [
+        "--untagged",
+        "-a",
+        "sha256"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "rawmix",
+      "argv": [
+        "--base64",
+        "--raw"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "nocheck",
+      "argv": [
+        "--quiet"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crcverify",
+      "argv": [
+        "-a",
+        "crc",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "crc64",
+      "argv": [
+        "--base64"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "defaultsha",
+      "argv": [
+        "-a",
+        "sha2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "fixed",
+      "argv": [
+        "-a",
+        "sha256",
+        "-l",
+        "256"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sysvraw",
+      "argv": [
+        "-a",
+        "sysv",
+        "--raw"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "badcheck",
+      "argv": [
+        "--check"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tagcheck",
+      "argv": [
+        "--tag",
+        "--check"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "checkzero",
+      "argv": [
+        "-cz"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "sysv",
+      "argv": [
+        "-a",
+        "sysv",
+        "data",
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "bsd",
+      "argv": [
+        "-a",
+        "bsd",
+        "data",
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "-z",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "--raw",
+        "data",
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "dash",
+      "argv": [
+        "-",
+        "data"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "mixed",
+      "argv": [
+        "--check"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "untagged",
+      "argv": [
+        "--check",
+        "-a",
+        "sha256"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "encoded",
+      "argv": [
+        "--check"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "blakecheck",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "shortcheck",
+      "argv": [
+        "-a",
+        "sha2",
+        "-c"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "restrict",
+      "argv": [
+        "-c",
+        "-a",
+        "sha256"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-c",
+        "sums"
+      ],
+      "source": "gnu",
+      "fixture": "lists"
+    },
+    {
+      "id": "warnlist",
+      "argv": [
+        "-cw",
+        "sums"
+      ],
+      "source": "gnu",
+      "fixture": "lists"
+    }
+  ]
+}

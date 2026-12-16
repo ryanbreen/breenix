@@ -1,0 +1,2 @@
+{prog}: the --warn option is meaningful only when verifying checksums
+Try '{prog} --help' for more information.
