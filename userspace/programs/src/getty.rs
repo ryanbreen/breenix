@@ -35,7 +35,9 @@ fn check<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, String> {
 fn run(log: &mut Option<std::fs::File>) -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let path = match args.as_slice() {
-        [] => "/dev/console".to_string(),
+        // Keep the login's inherited descriptors on its numbered terminal.
+        // /dev/console is a redirectable alias (console contract 1.2).
+        [] => "/dev/tty1".to_string(),
         [tty] if matches!(tty.as_str(), "tty1" | "tty2" | "tty3" | "tty4" | "tty5" | "tty6") => format!("/dev/{tty}"),
         [tty] if tty.strip_prefix("pts/").is_some_and(|n| !n.is_empty() && n.len() < 6 && n.bytes().all(|b| b.is_ascii_digit())) => format!("/dev/{tty}"),
         _ => return Err("usage: getty [tty1..tty6 | pts/N]".into()),
@@ -69,6 +71,9 @@ fn run(log: &mut Option<std::fs::File>) -> Result<(), String> {
         | termios::lflag::ECHO | termios::lflag::ECHOE | termios::lflag::ECHOK;
     t.c_cc[0] = 3; t.c_cc[1] = 28; t.c_cc[2] = 127; t.c_cc[3] = 21;
     t.c_cc[4] = 4; t.c_cc[10] = 26;
+    // Login defaults for a subsequent noncanonical read (console contract 1.1).
+    t.c_cc[termios::cc::VMIN] = 1;
+    t.c_cc[termios::cc::VTIME] = 0;
     check(termios::tcsetattr(Fd::STDIN, termios::TCSAFLUSH, &t))?;
     if console { check(termios::console_input_proof(Fd::STDIN, 0))?; }
     // The acquisition marker is for the service log only; the terminal gets

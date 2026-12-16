@@ -9,7 +9,7 @@ use crate::syscall::errno::{EINTR, ENOMEM};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 /// Maximum number of file descriptors per process
@@ -273,8 +273,35 @@ impl core::fmt::Debug for FdKind {
 /// A device node's inode and the options of the mount it was opened through.
 pub type MountedNode = (Arc<crate::fs::vfs::VNode>, crate::fs::attrs::MountFlags);
 
+/// Contract 4.1 counts descriptions, including references in a rights
+/// message or a running syscall. Only the last release decrements the count.
+static OPENS: [AtomicUsize; crate::console::vt::VT_COUNT] = [const { AtomicUsize::new(0) }; crate::console::vt::VT_COUNT];
+
+struct VtOpen(usize);
+
+impl VtOpen {
+    fn new(number: usize) -> Self {
+        OPENS[number - 1].fetch_add(1, Ordering::AcqRel);
+        Self(number)
+    }
+}
+
+impl Drop for VtOpen {
+    fn drop(&mut self) {
+        OPENS[self.0 - 1].fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn vt_open_mask() -> u16 {
+    OPENS.iter().enumerate().fold(0, |mask, (index, count)| {
+        mask | (u16::from(count.load(Ordering::Acquire) != 0) << (index + 1))
+    })
+}
+
 /// State shared by descriptors created by dup, fork and descriptor passing.
 pub(crate) struct OpenFileDescription {
+    /// Contract 4.1. Shared across dup, fork, blocked I/O and SCM_RIGHTS.
+    vt: Option<VtOpen>,
     status: AtomicU32,
     /// Shared /dev/kmsg sequence or /proc/sys write offset across dup and fork.
     pub(crate) stream_cursor: AtomicU64,
@@ -287,6 +314,7 @@ pub(crate) struct OpenFileDescription {
 impl OpenFileDescription {
     fn new(status: u32) -> Self {
         Self {
+            vt: None,
             status: AtomicU32::new(status),
             stream_cursor: AtomicU64::new(0),
             flock: spin::Once::new(),
@@ -415,28 +443,15 @@ impl FileDescriptor {
     /// the kind's inherent one; `status_flags` supplies O_APPEND/O_NONBLOCK.
     pub fn with_flags(kind: FdKind, flags: u32, status_flags: u32) -> Self {
         let word = inherent_access_mode(&kind) | (status_flags & SETTABLE_STATUS_FLAGS);
-        FileDescriptor {
-            kind,
-            flags,
-            description: Arc::new(OpenFileDescription::new(word)),
-            namespace_node: None,
-            mount_flags: Default::default(),
-            opened: crate::tty::revoke::now(),
-        }
+        PreparedOpen { flags, description: Arc::new(OpenFileDescription::new(word)) }.finish(kind)
     }
 
     /// `with_flags`, giving ENOMEM rather than a panic when the open file
     /// description cannot be allocated.
     pub fn try_with_flags(kind: FdKind, flags: u32, status_flags: u32) -> Result<Self, i32> {
         let word = inherent_access_mode(&kind) | (status_flags & SETTABLE_STATUS_FLAGS);
-        Ok(FileDescriptor {
-            kind,
-            flags,
-            description: Arc::try_new(OpenFileDescription::new(word)).map_err(|_| 12)?,
-            namespace_node: None,
-            mount_flags: Default::default(),
-            opened: crate::tty::revoke::now(),
-        })
+        let description = Arc::try_new(OpenFileDescription::new(word)).map_err(|_| 12)?;
+        Ok(PreparedOpen { flags, description }.finish(kind))
     }
 
     /// This entry on an open file description of its own, so a path-only
@@ -592,7 +607,19 @@ pub(crate) struct PreparedOpen {
 }
 
 impl PreparedOpen {
-    pub(crate) fn finish(self, kind: FdKind) -> FileDescriptor {
+    pub(crate) fn finish(mut self, kind: FdKind) -> FileDescriptor {
+        use crate::fs::devfs::DeviceType;
+        // Only a newly prepared description acquires a count. Path handles
+        // and the dynamic foreground alias own no numbered terminal.
+        let number = match &kind {
+            FdKind::Device(DeviceType::Console | DeviceType::Tty) | FdKind::StdIo(_) => Some(1),
+            FdKind::Device(DeviceType::Vt(n)) => Some(usize::from(*n)),
+            _ => None,
+        };
+        if let Some(n) = number.filter(|_| self.description.status_flags() & super::fd_flags::O_PATH == 0) {
+            Arc::get_mut(&mut self.description).expect("private prepared open").vt =
+                Some(VtOpen::new(n));
+        }
         FileDescriptor {
             kind,
             flags: self.flags,

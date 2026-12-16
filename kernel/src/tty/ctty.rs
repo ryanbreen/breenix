@@ -167,7 +167,7 @@ pub fn ioctl_with_access(t: &TtyRef, side: Side, request: u64, arg: u64, readabl
     const TIOCSCTTY: u64 = 0x540e;
     const TIOCNOTTY: u64 = 0x5422;
     const TIOCGSID: u64 = 0x5429;
-    // Linux's hung-up slave file operations return EIO before job-control
+    // Breenix returns EIO for a hung-up slave before ioctl_tty(2) job-control
     // dispatch. Healthy terminals detached with TIOCNOTTY still use ENOTTY.
     if matches!(side, Side::Slave) && matches!(t, TtyRef::Pty(pair) if pair.master_closed()) {
         return Err(EIO);
@@ -199,7 +199,7 @@ pub fn ioctl_with_access(t: &TtyRef, side: Side, request: u64, arg: u64, readabl
             if sid.as_u64() != group || ctty.is_some() {
                 return Err(EPERM);
             }
-            // Linux permits effective-root acquisition on a write-only fd,
+            // For TIOCSCTTY (ioctl_tty(2)), Breenix lets root use a write-only fd,
             // but ordinary callers must have read access to the terminal.
             if !readable && !privileged {
                 return Err(EPERM);
@@ -215,7 +215,7 @@ pub fn ioctl_with_access(t: &TtyRef, side: Side, request: u64, arg: u64, readabl
             Ok(0)
         }
         TIOCGSID => {
-            // Linux permits this query on a PTY master regardless of the
+            // Breenix allows TIOCGSID (ioctl_tty(2)) on a master regardless of the
             // caller's ctty, but the slave/console must be its own terminal.
             if !matches!(side, Side::Master) && ctty != Some(id) {
                 return Err(ENOTTY);
@@ -336,8 +336,8 @@ fn finish_session_exit(exit: SessionExit) {
         }
     };
     if detached && matches!(exit.tty.id(), TtyId::Vt(_)) {
-        // Linux's non-PTY exit hangs up the session: clear every association,
-        // signal the session leader, then SIGHUP the foreground group.
+        // Breenix VT hangup follows detach (ioctl_tty(2), TIOCNOTTY).
+        // Signal the session leader, then SIGHUP the foreground group.
         crate::syscall::signal::signal_process_from_kernel(exit.sid, crate::signal::constants::SIGHUP);
         crate::syscall::signal::signal_process_from_kernel(exit.sid, crate::signal::constants::SIGCONT);
     }

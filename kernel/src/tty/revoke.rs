@@ -18,8 +18,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 static CLOCK: AtomicU64 = AtomicU64::new(0);
 
-/// When each of tty1 to tty6 was last revoked.
-static VT_REVOKED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// When each of tty1 to tty8 was last revoked.
+static VT_REVOKED: [AtomicU64; crate::console::vt::VT_COUNT] = [const { AtomicU64::new(0) }; crate::console::vt::VT_COUNT];
 
 /// The open clock: the stamp a description created now carries.
 pub fn now() -> u64 {
@@ -33,6 +33,16 @@ pub fn vt_revoked_since(number: usize, opened: u64) -> bool {
         .checked_sub(1)
         .and_then(|index| VT_REVOKED.get(index))
         .is_some_and(|at| at.load(Ordering::SeqCst) > opened)
+}
+
+/// Contract 4.1. The process manager still excludes the next open here.
+/// Defer scheduler work while holding that lock.
+pub(super) fn retire_and_wake(number: usize) {
+    let at = CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
+    VT_REVOKED[number - 1].fetch_max(at, Ordering::SeqCst);
+    if let Some(input) = crate::ipc::stdin::vt_input(number - 1) {
+        input.readers.wake_up_deferred();
+    }
 }
 
 /// Revoke `terminal` from the descriptions open on it now, then wake its
@@ -50,6 +60,7 @@ pub fn revoke(terminal: &TtyRef) {
             if let Some(stamp) = VT_REVOKED.get(number - 1) {
                 stamp.fetch_max(at, Ordering::SeqCst);
             }
+            tty.screen_writers.wake_up();
             match crate::ipc::stdin::vt_input(number - 1) {
                 Some(input) => input.readers.wake_up(),
                 None => crate::ipc::stdin::INPUT_READERS.wake_up(),

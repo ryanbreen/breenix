@@ -3,6 +3,40 @@
 #![feature(allocator_api)]
 extern crate alloc;
 
+pub mod console {
+    pub mod vt {
+        // Console contract 1.1.
+        pub const VT_COUNT: usize = 8;
+    }
+}
+
+#[test]
+fn spare_counts_the_description_until_the_last_io_or_rights_reference() {
+    use fd::{FdKind, FileDescriptor, vt_open_mask};
+    use fs::devfs::DeviceType;
+    let open = || FileDescriptor::try_opened(FdKind::Device(DeviceType::Vt(7)), 2).unwrap();
+    let busy = || vt_open_mask() & (1 << 7) != 0;
+    for rights_last in [false, true] {
+        let entry = open();
+        let other = open();
+        let read = entry.open_description();
+        let rights = FileDescriptor::try_counted_copies([Ok(&entry)].into_iter()).unwrap();
+        drop(entry);
+        drop(other);
+        assert!(busy());
+        if rights_last {
+            drop(read);
+            assert!(busy());
+            drop(rights);
+        } else {
+            drop(rights);
+            assert!(busy());
+            drop(read);
+        }
+        assert!(!busy());
+    }
+}
+
 #[test]
 fn virtual_directory_survives_descriptor_snapshot() {
     use fd::{FdKind, FileDescriptor};
@@ -120,6 +154,8 @@ pub mod fs {
         pub enum DeviceType {
             Null,
             Console,
+            Tty,
+            Vt(u8),
             /// A terminal logged in to this user.
             Owned(u32),
         }
@@ -127,7 +163,7 @@ pub mod fs {
             pub fn attrs(&self) -> crate::attrs::InodeAttrs {
                 let (mode, uid) = match self {
                     Self::Null => (0o666, 0),
-                    Self::Console => (0o600, 0),
+                    Self::Console | Self::Tty | Self::Vt(_) => (0o600, 0),
                     Self::Owned(uid) => (0o620, *uid),
                 };
                 crate::attrs::InodeAttrs::new(0o020000 | mode, uid, 0)
@@ -136,7 +172,7 @@ pub mod fs {
                 true
             }
             pub fn terminal(self) -> Option<u8> {
-                None
+                match self { Self::Vt(n) => Some(n), _ => None }
             }
         }
     }
