@@ -96,6 +96,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     let strip = number("strip")?;
     let mut status = 0;
     let mut combined = vec![];
+    let mut pending_rejects = vec![];
     let chunks = if has("ed") {
         vec![data.as_slice()]
     } else {
@@ -141,6 +142,11 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 .ok_or_else(|| invalid(GARBAGE))?
         };
         let name = target.display();
+        if fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file()) {
+            message(format!("Skipping non-regular file {name}."))?;
+            status = 1;
+            continue;
+        }
         let mut exists = true;
         let source = match fs::read(&target) {
             Ok(s) => s,
@@ -277,7 +283,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                     }
                     .into_bytes();
                     content.extend(rejects);
-                    publish(&path, &content, None)?;
+                    pending_rejects.push((path.clone(), content));
                     text.push_str(&format!(" -- saving rejects to file {}", path.display()));
                 }
                 message(text)?;
@@ -334,14 +340,31 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
     if !dry {
         match output {
             Some("-") => bu_io::stdout(|out| out.write_all(&combined))?,
-            Some(path) => publish(Path::new(path), &combined, None)?,
+            Some(path) => write_output(Path::new(path), &combined)?,
             None => {}
+        }
+        for (path, content) in pending_rejects {
+            write_output(&path, &content)?;
         }
     }
     Ok(status)
 }
+// Explicit output streams must keep their directory entries.
+fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)?
+            .write_all(bytes);
+    }
+    publish(path, bytes, None)
+}
 // Write beside the destination. A short write must leave the old file intact.
 fn publish(path: &Path, bytes: &[u8], original: Option<&Path>) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+        return Err(invalid(format!("not a regular file: {}", path.display())));
+    }
     let tmp = path.with_file_name(format!(".patch-{}", std::process::id()));
     use std::os::unix::fs::OpenOptionsExt;
     // Keep even new outputs and rejects private while writing.
