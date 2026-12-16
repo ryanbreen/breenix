@@ -13,6 +13,6 @@
     {"id":"unknown","argv":["-T","no-such-terminal","bold"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
     {"id":"init","argv":["init"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
     {"id":"reset","argv":["reset"],"env":{"TERM":"xterm-256color"},"source":"gnu"},
-    {"id":"database","argv":["-T","sample","longname","cols","lines","clear"],"env":{"TERMINFO":"."},"source":"manual","fixture":"sample"}
+    {"id":"database","argv":["-T","sample","longname","cols","lines","clear"],"env":{"TERMINFO":"."},"source":"gnu","fixture":"sample"}
   ]
 }

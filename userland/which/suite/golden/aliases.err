@@ -1,2 +1,2 @@
 {prog}: --read-alias is not supported
-Try 'which --help' for more information.
+Try '{prog} --help' for more information.
