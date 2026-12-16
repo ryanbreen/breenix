@@ -179,6 +179,24 @@
       ],
       "source": "gnu",
       "timeout_ms": 2000
+    },
+    {
+      "id": "email-65536",
+      "argv": [
+        "-Po",
+        "[\\w.+-]{1,64}@[\\w.-]+"
+      ],
+      "source": "gnu",
+      "timeout_ms": 250
+    },
+    {
+      "id": "hex-65536",
+      "argv": [
+        "-Po",
+        "[0-9a-f]{32,64}:"
+      ],
+      "source": "gnu",
+      "timeout_ms": 250
     }
   ]
 }
