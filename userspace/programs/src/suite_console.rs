@@ -988,12 +988,24 @@ fn chvt_chvt_switches() -> CaseResult {
 }
 
 fn chvt_chvt_bad_number() -> CaseResult {
+    use std::os::unix::process::ExitStatusExt;
+
     chvt_case(|chvt| {
         let before = foreground()?;
         for number in ["0", "7", "8", "9", "18446744073709551615", "abc"] {
-            let mut child = VtChild::spawn(chvt, &["chvt", number])?;
-            require(child.wait()? == 256, "invalid chvt did not exit 1")?;
+            // The child's diagnostic is evidence for this case. Keep it
+            // distinct from a failure reported by the case itself.
+            let output = std::process::Command::new(chvt).arg(number).output()
+                .map_err(|e| format!("chvt {number}: {e}"))?;
+            require(output.status.into_raw() == 256, "invalid chvt did not exit 1")?;
             require(foreground()? == before, "invalid chvt changed the foreground")?;
+            let expected = match number {
+                "0" | "abc" => format!("chvt: invalid terminal number: {number}\n"),
+                _ => "chvt: /dev/tty0: No such device or address\n".into(),
+            };
+            require(output.stdout.is_empty(), "invalid chvt wrote to stdout")?;
+            require(output.stderr == expected.as_bytes(),
+                &format!("chvt {number}: unexpected stderr {:?}", output.stderr))?;
         }
         Ok(())
     })
