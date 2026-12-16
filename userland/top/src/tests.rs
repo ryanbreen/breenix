@@ -690,3 +690,19 @@ fn saved_styles_stay_interactive() {
     assert!(f.lines(&live, 120).concat().contains(&27));
     fs::remove_dir_all(etc).unwrap();
 }
+
+#[test]
+fn filters_apply_only_while_the_column_is_in_view() {
+    let p = fixture("visible-filter");
+    let mut o = options(&[]);
+    let mut f = History::default().read(&p, &o).unwrap();
+    keys(&mut o, b"oPPID=99999\n");
+    assert_eq!(f.lines(&o, 120).len(), 9);
+    keys(&mut o, b"oPID=99999\n");
+    assert_eq!(f.lines(&o, 120).len(), 7);
+    keys(&mut o, b"\x1b[C");
+    assert_eq!(f.lines(&o, 120).len(), 9);
+    keys(&mut o, b"\x1b[D");
+    assert_eq!(f.lines(&o, 120).len(), 7);
+    fs::remove_dir_all(p.procfs().parent().unwrap()).unwrap();
+}

@@ -654,12 +654,11 @@ impl Frame {
                     .format(name, n, o, self.total, cores)
             };
             if !w.predicates.iter().all(|p| {
-                let n = table
+                table
                     .0
                     .iter()
                     .find(|(name, _)| *name == p.name)
-                    .map_or(width, |(_, n)| *n);
-                p.accepts(&cell(p.name, n))
+                    .is_none_or(|&(_, n)| p.accepts(&cell(p.name, n)))
             }) {
                 continue;
             }
