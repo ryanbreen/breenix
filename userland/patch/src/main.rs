@@ -136,7 +136,14 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
                 .collect::<Vec<_>>();
             candidates
                 .iter()
-                .find(|f| f.exists())
+                .filter(|f| f.exists())
+                .min_by_key(|f| {
+                    (
+                        f.components().count(),
+                        f.file_name().unwrap_or_default().len(),
+                        f.as_os_str().len(),
+                    )
+                })
                 .or_else(|| candidates.first())
                 .cloned()
                 .ok_or_else(|| invalid(GARBAGE))?
