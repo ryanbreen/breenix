@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "program": "chrt",
+  "binary": "chrt",
+  "cases": [
+    {
+      "id": "other",
+      "argv": [
+        "-o",
+        "0",
+        "echo",
+        "ok"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "query",
+      "argv": [
+        "-p",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive"
+      }
+    },
+    {
+      "id": "refuse-d",
+      "argv": [
+        "-d",
+        "0",
+        "true"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "refuse-e",
+      "argv": [
+        "-e",
+        "0",
+        "true"
+      ],
+      "source": "manual"
+    }
+  ]
+}

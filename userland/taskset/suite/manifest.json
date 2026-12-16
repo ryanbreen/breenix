@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "program": "taskset",
+  "binary": "taskset",
+  "cases": [
+    {
+      "id": "invalid",
+      "argv": [
+        "-c",
+        "3-1",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pin",
+      "argv": [
+        "-c",
+        "0",
+        "echo",
+        {
+          "hex": "ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mask",
+      "argv": [
+        "1",
+        "true"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "set",
+      "argv": [
+        "-pc",
+        "0",
+        "{pid}"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_PROCESS": "alive",
+        "BTEST_TIME": "1"
+      }
+    }
+  ]
+}
