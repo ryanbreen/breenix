@@ -273,8 +273,13 @@ fn run(p: bu_opt::Parsed, args: &[std::ffi::OsString]) -> Result<u8> {
                 } else {
                     (&mut b, &a)
                 };
-                if let Some(name) = Path::new(file).file_name() {
-                    dir.push(name);
+                if !(job.has("new-file")
+                    && file != Path::new("-")
+                    && matches!(fs::metadata(file), Err(e) if e.kind() == io::ErrorKind::NotFound))
+                {
+                    if let Some(name) = Path::new(file).file_name() {
+                        dir.push(name);
+                    }
                 }
             }
             match job.compare(&a, &b, true, out) {
@@ -319,8 +324,13 @@ impl Job<'_> {
                 fs::metadata(s)
             }
         };
-        let ma = meta(left).ok();
-        let mb = meta(right).ok();
+        let (ma, mb) = match (meta(left), meta(right)) {
+            (Err(l), Err(r)) if root && self.has("new-file") && a != b"-" && b != b"-" => {
+                report_error(&file_error(left, l));
+                return Err(file_error(right, r));
+            }
+            (ma, mb) => (ma.ok(), mb.ok()),
+        };
         let da = ma.as_ref().is_some_and(fs::Metadata::is_dir);
         let db = mb.as_ref().is_some_and(fs::Metadata::is_dir);
         let emit = |out: &mut dyn Write, parts: &[&[u8]]| {
@@ -605,7 +615,11 @@ impl Job<'_> {
         for (i, dir) in [a, b].into_iter().enumerate() {
             let list = match fs::read_dir(dir) {
                 Ok(l) => l,
-                Err(e) if !root && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e)
+                    if (!root || self.has("new-file")) && e.kind() == io::ErrorKind::NotFound =>
+                {
+                    continue
+                }
                 Err(e) => return Err(file_error(dir, e)),
             };
             for item in list {

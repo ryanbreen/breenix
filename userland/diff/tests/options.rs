@@ -44,3 +44,24 @@ fn changed_format() {
     assert_eq!(r.stdout, b"1\n");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn missing_directory() {
+    let root = std::env::temp_dir().join(format!("diff-dir-{}", std::process::id()));
+    fs::create_dir_all(root.join("d")).unwrap();
+    fs::write(root.join("d/f"), "1\n").unwrap();
+    let run = |a: &str, b: &str| {
+        Command::new(env!("CARGO_BIN_EXE_diff"))
+            .current_dir(&root)
+            .args(["-rN", a, b])
+            .output()
+            .unwrap()
+    };
+    let r = run("d", "absent");
+    assert_eq!(r.status.code(), Some(1));
+    assert!(r.stdout.ends_with(b"1d0\n< 1\n"));
+    let missing = run("x", "y");
+    assert_eq!(missing.status.code(), Some(2));
+    assert_eq!(missing.stderr.split(|&b| b == b'\n').count(), 3);
+    fs::remove_dir_all(root).unwrap();
+}
