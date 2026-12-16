@@ -58,6 +58,7 @@ pub struct Editor {
     warned: bool,
     depth: usize,
     quit: bool,
+    visual: bool,
     failed: bool,
 }
 
@@ -122,8 +123,20 @@ impl Editor {
         self.warned = matches!(result, Err(MODIFIED));
         result
     }
+    pub fn numbered(&self) -> bool {
+        self.numbered
+    }
+    pub fn readonly(&self) -> bool {
+        self.options.readonly
+    }
+    pub fn done(&self) -> bool {
+        self.quit
+    }
+    pub fn take_visual(&mut self) -> bool {
+        std::mem::take(&mut self.visual)
+    }
     pub fn run(&mut self, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<()> {
-        while !self.quit {
+        while !self.quit && !self.visual {
             if self.prompt {
                 out.write_all(self.options.prompt.as_deref().unwrap_or(b"*"))
                     .map_err(|_| WRITE)?;

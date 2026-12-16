@@ -70,7 +70,7 @@ pub(crate) fn field(s: &mut &[u8], delim: u8, pattern: bool) -> Result<(Vec<u8>,
 }
 
 impl Editor {
-    pub(crate) fn regex(&mut self, pattern: &[u8], icase: bool) -> Result<Regex> {
+    pub fn regex(&mut self, pattern: &[u8], icase: bool) -> Result<Regex> {
         let p = if pattern.is_empty() {
             self.last_pattern.as_slice()
         } else {

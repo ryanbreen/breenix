@@ -118,6 +118,28 @@ impl<W: Write> Screen<W> {
         lines: &[Vec<u8>],
         prompt: bool,
     ) -> io::Result<()> {
+        self.paint(rows, cols, lines, prompt)?;
+        self.out.flush()
+    }
+    /// Flush the frame and its final cursor position together.
+    pub fn draw_at(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        lines: &[Vec<u8>],
+        row: usize,
+        col: usize,
+    ) -> io::Result<()> {
+        self.paint(rows, cols, lines, true)?;
+        self.cursor(row, col)
+    }
+    fn paint(
+        &mut self,
+        rows: usize,
+        cols: usize,
+        lines: &[Vec<u8>],
+        prompt: bool,
+    ) -> io::Result<()> {
         let first = self.size != (rows, cols);
         if first {
             self.previous.clear();
@@ -180,7 +202,7 @@ impl<W: Write> Screen<W> {
             }
             self.previous = lines.to_vec();
         }
-        self.out.flush()
+        Ok(())
     }
 }
 // Count display cells, skipping SGR and the xterm ASCII charset selector.

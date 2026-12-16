@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "view",
+  "binary": "view",
+  "cases": [
+    {
+      "id": "readonly",
+      "argv": [
+        "doc"
+      ],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {
+        "TERM": "xterm",
+        "VIMINIT": "set nocompatible"
+      },
+      "steps": [
+        {"wait": "one", "row": 1, "col": 1},
+        {"send": ":w\r"},
+        {"wait": "E45", "row": 24, "col": 1},
+        {"screen": true},
+        {"send": "\r:q!\r"},
+        {"exit": true}
+      ]
+    }
+  ]
+}

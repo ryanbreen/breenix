@@ -106,6 +106,8 @@ pub enum Event {
 pub enum InputMode {
     /// Deliver even the terminal's interrupt, quit and suspend bytes.
     Raw,
+    /// Raw keystrokes with output processing but no newline expansion.
+    Editor,
     /// Single keys, with signal generation and literal CR and LF.
     Cbreak,
     /// Single keys, with signal generation and normal line endings.
@@ -190,8 +192,14 @@ impl Terminal {
         // termios(3), TCGETS bits as in stty/src/modes.rs. The two
         // noncanonical profiles follow the watch and top key captures.
         match self.mode {
-            InputMode::Raw => {
+            InputMode::Raw | InputMode::Editor => {
                 cfmakeraw(&mut attrs);
+                // termios(3), vi/suite Linux PTY captures. The editor
+                // addresses the cursor itself and reads the signal keys.
+                if matches!(self.mode, InputMode::Editor) {
+                    attrs.c_lflag &= !lflag::ECHOE;
+                    attrs.c_oflag = (self.saved.c_oflag | oflag::OPOST) & !oflag::ONLCR;
+                }
                 const IGNBRK_BRKINT_PARMRK: u32 = 1 | 2 | 8;
                 const CSIZE_PARENB: u32 = 0x30 | 0x100;
                 attrs.c_iflag &=
