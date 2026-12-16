@@ -6,6 +6,12 @@ pub struct Options {
     pub columns: Vec<Column>,
     pub sort: Vec<(Column, bool)>,
     pub threads: bool,
+    pub mixed: bool,
+    pub environment: bool,
+    pub signames: bool,
+    pub date: Option<Vec<u8>>,
+    pub quick: Vec<u32>,
+    pub list_fields: bool,
     pub forest: bool,
     pub indent: bool,
     pub repeat: bool,
@@ -30,7 +36,10 @@ pub struct Options {
 }
 
 const HELP: &str = "Usage: ps [aux | -ef | -eo FIELDS] [SELECTION] [--sort KEY,...]
--L list threads
+-L or -T list tasks    m or -m include process summaries    H show each task
+-q PID,... read only these processes, in order
+-F extra columns   -l or l long output   s signals   v memory   X registers
+-O fields add columns   e append environment   -D format start dates
 -e all processes    -p PID,...     -u effective user    -U real user
 -C command names    --ppid parents  -t terminals         -s sessions
 -o fields with optional =heading   --no-headers         --forest
@@ -59,6 +68,67 @@ fn dimension(v: &[u8]) -> io::Result<usize> {
         .ok_or_else(|| Error::other("invalid screen dimension"))
 }
 impl Options {
+    pub fn needs(&self, keys: &[&str]) -> bool {
+        self.columns
+            .iter()
+            .chain(self.sort.iter().map(|(c, _)| c))
+            .any(|c| keys.contains(&c.key.as_str()))
+    }
+    fn quick_list(&mut self, list: &[u8]) -> io::Result<()> {
+        let before = self.quick.len();
+        for item in parts(list) {
+            self.quick.push(
+                std::str::from_utf8(item)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| Error::other("invalid process ID"))?,
+            );
+        }
+        if before == self.quick.len() {
+            return Err(Error::other("empty PID list"));
+        }
+        Ok(())
+    }
+    // ps(1), obsolete BSD sort keys.
+    fn old_order(&mut self, list: &[u8]) -> io::Result<()> {
+        let mut desc = false;
+        for &key in list {
+            let field = match key {
+                b'+' | b'-' => {
+                    desc = key == b'-';
+                    continue;
+                }
+                b'c' => "comm",
+                b'C' => "pcpu",
+                b'f' => "flags",
+                b'g' => "pgrp",
+                b'G' => "tpgid",
+                b'j' => "cutime",
+                b'J' => "cstime",
+                b'k' => "utime",
+                b'm' => "min_flt",
+                b'M' => "maj_flt",
+                b'n' => "cmin_flt",
+                b'N' => "cmaj_flt",
+                b'o' => "session",
+                b'p' => "pid",
+                b'P' => "ppid",
+                b'r' | b'R' => "rss",
+                b's' => "size",
+                b'S' => "share",
+                b't' => "tty",
+                b'T' => "start_time",
+                b'U' | b'u' => "uid",
+                b'v' => "vsize",
+                b'y' => "priority",
+                _ => return Err(Error::other("invalid sort key")),
+            };
+            self.sort.push((Column::new(field.as_bytes())?, desc));
+            desc = false;
+        }
+        Ok(())
+    }
     fn order(&mut self, list: &[u8]) -> io::Result<()> {
         if list.trim_ascii().is_empty() {
             return Err(Error::other("missing sort key"));
@@ -151,6 +221,10 @@ impl Options {
         let mut opt = Self::default();
         let mut wide = false;
         let mut format = None;
+        let (mut extra, mut full, mut long, mut scheduler, mut rss, mut processor, mut jobs) =
+            (false, false, false, false, false, false, false);
+        let mut task_column = None;
+        let mut preload = false;
         opt.width = width;
         opt.height = std::env::var("LINES")
             .ok()
@@ -172,6 +246,9 @@ impl Options {
                 match key {
                     b"--help" => opt.info = Some(HELP),
                     b"--version" => opt.info = Some(concat!("ps ", env!("CARGO_PKG_VERSION"))),
+                    b"--quick-pid" => opt.quick_list(take()?)?,
+                    b"--date-format" => opt.date = Some(take()?.to_vec()),
+                    b"--signames" => opt.signames = true,
                     b"--forest" => opt.forest = true,
                     b"--deselect" => opt.invert = true,
                     b"--no-headers" | b"--no-heading" => opt.hide = true,
@@ -254,8 +331,63 @@ impl Options {
                     (false, b'c') => opt.comm = true,
                     (false, b'h') => opt.hide = true,
                     (false, b'f') => opt.forest = true,
-                    (true, b'f') => format = Some("user=UID,pid,ppid,c,stime,tty,time,args=CMD"),
-                    (true, b'j') => format = Some("pid,pgid,sid,tty,time,ucmd"),
+                    (true, b'f') => full = true,
+                    (true, b'F') => {
+                        extra = true;
+                        full = true
+                    }
+                    (true, b'j') => jobs = true,
+                    (true, b'l') => long = true,
+                    (true, b'c') => scheduler = true,
+                    (true, b'y') => rss = true,
+                    (true, b'P') => processor = true,
+                    (false, b'g') => {} // ps(1) obsolete, meaningful only with SunOS personality
+                    (false, b'L') => opt.list_fields = true,
+                    (false, b'l') => {
+                        format =
+                            Some("f,uid,pid,ppid,priority,ni,vsz,rss,wchan,stat,tty,bsdtime,args")
+                    }
+                    (false, b's') => {
+                        format =
+                            Some("uid,pid,pending,blocked,ignored,caught,stat,tty,bsdtime,args")
+                    }
+                    (false, b'v') => {
+                        format = Some("pid,tty,stat,bsdtime,maj_flt,trs,drs,rss,pmem,args")
+                    }
+                    (false, b'X') => {
+                        format = Some("pid,stackp,esp,eip,tmout,alarm,stat,tty,bsdtime,args")
+                    }
+                    (true, b'D') => {
+                        opt.date = Some(value(&flags[i + 1..], &mut words)?.to_vec());
+                        break;
+                    }
+                    (_, b'q') => {
+                        opt.quick_list(value(&flags[i + 1..], &mut words)?)?;
+                        break;
+                    }
+                    (_, b'O') => {
+                        let fields = value(&flags[i + 1..], &mut words)?;
+                        if !unix
+                            && (fields.starts_with(b"-")
+                                || fields.starts_with(b"+")
+                                || Column::list(fields).is_err())
+                        {
+                            opt.old_order(fields)?;
+                        } else {
+                            opt.columns.extend(Column::list(fields)?);
+                            preload = true;
+                        }
+                        break;
+                    }
+                    (false, b't')
+                        if i + 1 == flags.len()
+                            && words
+                                .as_slice()
+                                .first()
+                                .is_none_or(|v| v.starts_with(b"-") && *v != b"-") =>
+                    {
+                        opt.terminal = true
+                    }
                     (false, b'u') => {
                         format = Some("user,pid,%cpu,%mem,vsz,rss,tty,stat,start_time,bsdtime,args")
                     }
@@ -285,35 +417,141 @@ impl Options {
                         break;
                     }
                     (_, b'V') => opt.info = Some(concat!("ps ", env!("CARGO_PKG_VERSION"))),
-                    (true, b'L') => opt.threads = true,
-                    (true, b'T') | (_, b'm') | (false, b'H') => {
-                        return Err(Error::other("thread data unavailable (/proc/PID/task)"))
+                    (true, b'L' | b'T') => {
+                        opt.threads = true;
+                        task_column = Some(if flag == b'T' { "spid" } else { "lwp" });
+                    }
+                    (_, b'm') | (false, b'H') => {
+                        opt.threads = true;
+                        opt.mixed = flag == b'm';
                     }
                     (_, b'Z') | (true, b'M') => return Err(Error::other("SELinux unavailable")),
-                    (false, b'e') => {
-                        return Err(Error::other("environment unavailable (/proc/PID/environ)"))
-                    }
+                    (false, b'e') => opt.environment = true,
                     _ => return Err(Error::other("unknown option")),
                 }
             }
         }
+        if !opt.quick.is_empty()
+            && (opt.all
+                || opt.others
+                || opt.detached
+                || opt.nonleaders
+                || opt.attached
+                || opt.terminal
+                || opt.running
+                || opt.invert
+                || !opt.filters.is_empty()
+                || !opt.sort.is_empty()
+                || opt.forest)
+        {
+            return Err(Error::other(
+                "quick selection conflicts with sorting, hierarchy or other selectors",
+            ));
+        }
+        if opt.threads && opt.forest {
+            return Err(Error::other("thread listing conflicts with hierarchy"));
+        }
+        if rss && !long {
+            return Err(Error::other("-y requires -l"));
+        }
+        if preload {
+            opt.columns.insert(0, Column::new(b"pid")?);
+            opt.columns.extend(Column::list(b"s,tty,time,args")?);
+        }
         if opt.columns.is_empty() {
-            let default = if opt.threads {
-                "pid,lwp,tty,time,ucmd"
-            } else if opt.bsd {
-                "pid,tty,stat,bsdtime,args"
+            let bsd = opt.bsd && !full && !long && !jobs && task_column.is_none() && !processor;
+            let mut fields = if let Some(f) = format {
+                f.split(',').collect::<Vec<_>>()
+            } else if bsd {
+                vec!["pid", "tty", "stat", "bsdtime", "args"]
             } else {
-                "pid,tty,time,ucmd"
+                let mut keys = Vec::new();
+                if long {
+                    if !rss {
+                        keys.push("f")
+                    }
+                    keys.push("s");
+                }
+                if full {
+                    keys.push("user=UID")
+                } else if long {
+                    keys.push("uid")
+                }
+                keys.push("pid");
+                if full || long {
+                    keys.push("ppid")
+                }
+                if jobs {
+                    keys.extend(["pgid", "sid"])
+                }
+                if scheduler {
+                    keys.extend(["cls", "pri"])
+                } else if full || long {
+                    keys.push("c");
+                    if long {
+                        keys.extend(["pri", "ni"])
+                    }
+                }
+                if long {
+                    if rss {
+                        keys.extend(["rss", "sz"])
+                    } else {
+                        keys.extend(["addr", "sz:2"])
+                    }
+                    keys.push("wchan");
+                } else if extra {
+                    keys.extend(["sz", "rss"])
+                }
+                if processor || extra {
+                    keys.push("psr")
+                }
+                if full {
+                    keys.push("stime")
+                }
+                keys.extend(["tty", "time", if full { "args=CMD" } else { "ucmd" }]);
+                keys
             };
-            let fields = format.unwrap_or(default);
-            opt.columns = Column::list(fields.as_bytes())?;
-            if opt.threads && format.is_some() {
-                let keys = fields.split(',').collect::<Vec<_>>();
-                if let Some(c) = keys.iter().position(|&k| k == "c") {
-                    opt.columns.insert(c + 1, Column::new(b"nlwp")?);
-                    opt.columns.insert(c, Column::new(b"lwp")?);
-                } else if let Some(pid) = keys.iter().position(|&k| k == "pid") {
-                    opt.columns.insert(pid + 1, Column::new(b"lwp")?);
+            if let Some(task) = task_column {
+                if task == "lwp" && full {
+                    let pos = fields
+                        .iter()
+                        .position(|&k| k == "c" || k == "cls")
+                        .unwrap_or(0);
+                    fields.insert(pos, task);
+                    fields.insert(pos + 2, "nlwp");
+                } else if let Some(pos) = fields.iter().position(|&k| k == "pid") {
+                    fields.insert(pos + 1, task)
+                }
+            }
+            opt.columns = Column::list(fields.join(",").as_bytes())?;
+            // System V long format offsets the raw priority. Keep -c and
+            // explicit -o pri on the inverse scale.
+            if long && !scheduler {
+                if let Some(pri) = opt.columns.iter_mut().find(|c| c.key == "pri") {
+                    pri.key = "sysv_pri".into();
+                }
+            }
+        }
+        // Keep the fixed fields and the last heading visible on narrow terminals.
+        let required = opt.columns.iter().map(|c| c.width + 1).sum::<usize>();
+        let narrow = opt.columns.last().is_some_and(|last| {
+            opt.width
+                .is_some_and(|w| required - last.width - 1 + last.header.len() > w)
+        });
+        if narrow && !opt.signames {
+            for c in &mut opt.columns {
+                if c.signal().is_some() && c.width == 16 {
+                    c.width = 9.max(c.header.len());
+                }
+            }
+        }
+        if opt.signames {
+            for c in &mut opt.columns {
+                if c.signal().is_some() {
+                    c.left = true;
+                    if c.width == 16 {
+                        c.width = 27
+                    }
                 }
             }
         }
