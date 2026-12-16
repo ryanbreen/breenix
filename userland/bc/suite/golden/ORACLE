@@ -1,0 +1,14 @@
+corpus	Homebrew bc	bc 1.08.2
+function	Homebrew bc	bc 1.08.2
+math	Homebrew bc	bc 1.08.2
+extensions	Homebrew bc	bc 1.08.2
+bases	Homebrew bc	bc 1.08.2
+strict	Homebrew bc	bc 1.08.2
+warn	Homebrew bc	bc 1.08.2
+warnings	Homebrew bc	bc 1.08.2
+loop	Homebrew bc	bc 1.08.2
+condition	Homebrew bc	bc 1.08.2
+range	Homebrew bc	bc 1.08.2
+posix-loop	Homebrew bc	bc 1.08.2
+array	Homebrew bc	bc 1.08.2
+comments	Homebrew bc	bc 1.08.2

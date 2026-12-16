@@ -1,0 +1,21 @@
+[package]
+name = "expr"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "expr"
+path = "src/main.rs"
+
+[dependencies]
+bu-sys = { path = "../crates/bu-sys" }
+bu-diag = { path = "../crates/bu-diag" }
+bu-opt = { path = "../crates/bu-opt" }
+bu-io = { path = "../crates/bu-io" }
+bu-quote = { path = "../crates/bu-quote" }
+bu-num = { path = "../crates/bu-num" }
+bu-regex = { path = "../crates/bu-regex" }
+
+[lints]
+workspace = true

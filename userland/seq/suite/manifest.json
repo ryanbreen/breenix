@@ -1,0 +1,122 @@
+{
+  "format": 1,
+  "program": "seq",
+  "binary": "seq",
+  "cases": [
+    {
+      "id": "reverse",
+      "argv": [
+        "-w",
+        "-s",
+        ",",
+        "2.0",
+        "-.5",
+        "-1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "format",
+      "argv": [
+        "-f",
+        "[%+06.2f]%%",
+        "1",
+        ".25",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "hex",
+      "argv": [
+        "-f",
+        "%a",
+        "0x1p-1",
+        "0x1p-1",
+        "2"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "large",
+      "argv": [
+        "99999999999999999999",
+        "100000000000000000002"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zero",
+      "argv": [
+        "1",
+        "0",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        "2",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "exp",
+      "argv": [
+        "1e-2",
+        "2e-2",
+        ".08"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bad-format",
+      "argv": [
+        "-f",
+        "%d",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "-w",
+        "-f",
+        "%g",
+        "1"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "precision",
+      "argv": [
+        "-w",
+        "1",
+        "0.50",
+        "2.9"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "hex-default",
+      "argv": [
+        "0x1.8p+0",
+        "0x1p-1",
+        "3"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing-field",
+      "argv": [
+        "-f",
+        "literal",
+        "3"
+      ],
+      "source": "gnu"
+    }
+  ]
+}
