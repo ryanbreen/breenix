@@ -3,7 +3,7 @@ use bu_diag::Diagnostics;
 use bu_num::Number;
 use bu_quote::Style::Locale;
 use bu_regex::{Options, Regex};
-use std::{io::Write, process::ExitCode};
+use std::{io::Write, os::unix::ffi::OsStrExt, process::ExitCode};
 
 fn integer(s: &str) -> Option<Number> {
     if s.starts_with('+') || s.contains('.') {
@@ -193,7 +193,20 @@ fn main() -> ExitCode {
         Some(bu_opt::Info::Version) => return d.version(env!("CARGO_PKG_VERSION"), 0),
         None => (),
     }
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    // Keep comparisons and regex captures reversible even for malformed argv.
+    // Use the same one-to-one byte alphabet for every operand in that case.
+    let bytes = raw.iter().any(|s| s.to_str().is_none());
+    let args: Vec<String> = raw
+        .iter()
+        .map(|s| {
+            if bytes {
+                s.as_bytes().iter().copied().map(char::from).collect()
+            } else {
+                s.to_str().unwrap().to_owned()
+            }
+        })
+        .collect();
     let args = args.strip_prefix(&[String::from("--")]).unwrap_or(&args);
     if args.is_empty() {
         return d.usage("missing operand", 2);
@@ -208,7 +221,14 @@ fn main() -> ExitCode {
             ),
             2,
         ),
-        Ok(v) => match bu_io::stdout(|w| writeln!(w, "{v}")) {
+        Ok(v) => match bu_io::stdout(|w| {
+            if bytes {
+                w.write_all(&v.chars().map(|c| c as u8).collect::<Vec<_>>())?;
+                writeln!(w)
+            } else {
+                writeln!(w, "{v}")
+            }
+        }) {
             Ok(()) => u8::from(!truth(&v)).into(),
             Err(e) => d.error(e, 3),
         },
