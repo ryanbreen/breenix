@@ -615,17 +615,17 @@ fn run() -> Result<ExitCode> {
             }
         }
     }
-    if !used && opts.operands.is_empty() {
-        m.file("-".as_ref(), io::stdin().lock())?;
-    }
     for path in opts.operands {
         let Ok(input) = bu_io::input(path) else {
             open_error(path);
             continue;
         };
         if m.file(path, input)? {
-            break;
+            return Ok(ExitCode::SUCCESS);
         }
+    }
+    if !used {
+        m.file("-".as_ref(), io::stdin().lock())?;
     }
     Ok(ExitCode::SUCCESS)
 }

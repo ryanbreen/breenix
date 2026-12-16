@@ -148,6 +148,14 @@
         "10 2.5^p"
       ],
       "source": "manual"
+    },
+    {
+      "id": "library",
+      "argv": [
+        "lib"
+      ],
+      "source": "manual",
+      "fixture": "library"
     }
   ],
   "provenance": "GNU via bcapture. Corpus uses Python Random(417), 32 triples from [1,999], [1,39], [1,9], in order. Each evaluates (x*y+z)/z at scale 4."
