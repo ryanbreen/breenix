@@ -154,6 +154,22 @@ fn fd_links_retain_identity_and_propagate_inspection_failure() {
 }
 
 #[test]
+fn fd_directory_walk_uses_held_node() {
+    use crate::fs::procfs::HELD_NODE;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let child = root.file(dir, b"child");
+    *HELD_NODE.lock().unwrap() = Some(root.fs.open(dir).unwrap());
+    let walk = |path: &[u8]| resolve_from(path, true,
+        Some(WorkingDir::Virtual("/proc/1/fd".into())), &Credentials::kernel());
+    let nested = walk(b"5/child");
+    let slash = walk(b"5/");
+    HELD_NODE.lock().unwrap().take();
+    assert_eq!(nested.unwrap().handle().unwrap().ino, child);
+    assert_eq!(slash.unwrap().handle().unwrap().ino, dir);
+}
+
+#[test]
 fn virtual_dirfd_walks_children_without_native_inodes() {
     use crate::open_directory::{self, DirectoryOpen, O_NOFOLLOW};
     let (_registry, _root) = fixture();

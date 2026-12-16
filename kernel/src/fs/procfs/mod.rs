@@ -46,7 +46,7 @@ mod pid_stat;
 pub mod report;
 mod pid_path;
 mod holds;
-pub(crate) use holds::{authorize, follow_fd, list_fds, HeldFd};
+pub(crate) use holds::{authorize, follow_fd, held_node, list_fds, HeldFd};
 mod maps;
 pub use pid_path::Hold;
 mod system;

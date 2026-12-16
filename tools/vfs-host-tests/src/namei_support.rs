@@ -57,9 +57,16 @@ pub mod procfs {
     }
     #[derive(Debug)]
     pub struct HeldFd(pub u64);
+    pub static HELD_NODE: std::sync::Mutex<Option<std::sync::Arc<crate::vfs::VNode>>> =
+        std::sync::Mutex::new(None);
+    pub fn held_node(fd: &HeldFd) -> Option<(usize, std::sync::Arc<crate::vfs::VNode>)> {
+        if fd.0 != 5 { return None; }
+        HELD_NODE.lock().unwrap().clone().map(|node| (node.mount, node))
+    }
     pub fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
         match path {
             "/proc/1/fd/3" => Some(Ok(HeldFd(73))),
+            "/proc/1/fd/5" => Some(Ok(HeldFd(5))),
             "/proc/1/fd/4" => Some(Err(13)),
             _ => None,
         }

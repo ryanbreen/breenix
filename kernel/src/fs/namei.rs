@@ -843,8 +843,20 @@ fn walk_in(
                         // walk/open boundary. The display bytes are for readlink only.
                         if let Some(fd) = crate::fs::procfs::follow_fd(path) {
                             let held = fd?;
+                            links += 1;
+                            if links > MAX_SYMLINKS {
+                                return Err(ELOOP as u64);
+                            }
                             if !is_final || trailing_slash {
-                                return Err(ENOTDIR as u64);
+                                let (mount, dir) = crate::fs::procfs::held_node(&held)
+                                    .ok_or(ENOTDIR as u64)?;
+                                let start = WorkingDir::Fs { mount: Mount(mount), dir };
+                                stack = frames_with_cache(&start, open_cache)?;
+                                // Reject jumps outside the caller's root before processing '..'.
+                                relative_path(&stack, &root)?;
+                                top_is_dir = true;
+                                last = Last::Dot;
+                                continue;
                             }
                             return Ok(Some(Resolved {
                                 path: joined,

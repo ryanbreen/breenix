@@ -88,6 +88,16 @@ pub(crate) fn follow_fd(path: &str) -> Option<Result<HeldFd, u64>> {
     Some(descriptor(pid, n))
 }
 
+pub(crate) fn held_node(fd: &HeldFd) -> Option<(usize, alloc::sync::Arc<crate::fs::vfs::VNode>)> {
+    match &fd.kind {
+        FdKind::Directory(d) => {
+            let dir = d.lock();
+            Some((dir.namespace_mount, dir.open.node.clone()))
+        }
+        _ => None,
+    }
+}
+
 fn directory(mount: usize, dir: alloc::sync::Arc<crate::fs::vfs::VNode>) -> WorkingDir {
     WorkingDir::Fs {
         mount: Mount(mount),
