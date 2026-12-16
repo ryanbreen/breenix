@@ -2,10 +2,11 @@
 use breenfs::commit::{Committer, DeviceStore};
 use breenfs::format::*;
 use breenfs::ops::{Files, SetAttr};
+use breenfs::populate::ImageRuns;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -230,7 +231,7 @@ impl Source {
 
 fn import_source(
     files: &mut Files<'_, DeviceStore<'_>>,
-    device: &ImageDevice,
+    runs: &mut ImageRuns<'_>,
     source: &Source,
     ino: u64,
     now: Time,
@@ -258,10 +259,10 @@ fn import_source(
             } else {
                 files.create(ino, name, child.meta.mode(), now)
             })?;
-            if !child.meta.is_dir() {
+            if !child.meta.is_dir() && child.meta.nlink() > 1 {
                 links.insert(identity, child_ino);
             }
-            import_source(files, device, child, child_ino, now, fixed_time, links)?;
+            import_source(files, runs, child, child_ino, now, fixed_time, links)?;
         }
     } else if source.meta.is_file() {
         let mut input = io(File::open(&source.path), &source.path)?;
@@ -272,14 +273,14 @@ fn import_source(
             while offset < end.min(source.meta.len()) {
                 let len = (end.min(source.meta.len()) - offset).min(bytes.len() as u64) as usize;
                 io(input.read_exact(&mut bytes[..len]), &source.path)?;
-                let count = operation(files.write(device, ino, offset, &bytes[..len], now))?;
+                let count = operation(runs.write(files, ino, offset, &bytes[..len], now))?;
                 if count != len {
                     return Err("short writer import".into());
                 }
                 offset += len as u64;
             }
         }
-        operation(files.truncate(device, ino, source.meta.len(), now))?;
+        operation(files.truncate(runs.device(), ino, source.meta.len(), now))?;
         if io(input.metadata(), &source.path)?.len() != source.meta.len() {
             return Err(format!(
                 "{}: source size changed while formatting",
@@ -358,7 +359,7 @@ fn mkfs(a: Args) -> Result<()> {
     let device = ImageDevice {
         file: Mutex::new(file),
         blocks: total,
-        written: Mutex::new(a.extents.then(BTreeSet::new)),
+        written: Mutex::new(a.extents.then(BTreeMap::new)),
     };
     let mut writer = [0; 32];
     let writer_name = if a.journal { b"breenfs-mkfs v2" } else { b"breenfs-mkfs v1" };
@@ -389,14 +390,15 @@ fn mkfs(a: Args) -> Result<()> {
         // The image's hole supplies zeroes. Include that range when a
         // sparse installer copies the image onto an existing device.
         if let Some(written) = device.written.lock().map_err(|_| "image write ledger poisoned")?.as_mut() {
-            written.extend(journal.start..journal.start + journal.blocks);
+            written.insert(journal.start, journal.start + journal.blocks);
         }
     }
-    if let Some(source) = &source {
+    let mut runs = ImageRuns::new(&device);
+    if let Some(source) = source {
         import_source(
             &mut files,
-            &device,
-            source,
+            &mut runs,
+            &source,
             2,
             now,
             a.time,
@@ -404,11 +406,13 @@ fn mkfs(a: Args) -> Result<()> {
         )?;
     }
     if let Some(path) = &a.owners {
-        if source.is_none() {
-            return Err("--owners requires --populate".into());
-        }
-        let data = io(fs::read(path), path)?;
-        for line in data.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+        let source_root = a.populate.as_ref().ok_or("--owners requires --populate")?;
+        let owners = BufReader::new(io(File::open(path), path)?);
+        for line in owners.split(b'\n') {
+            let line = io(line, path)?;
+            if line.is_empty() {
+                continue;
+            }
             let split = line
                 .iter()
                 .position(|&b| b == b'\t')
@@ -433,7 +437,6 @@ fn mkfs(a: Args) -> Result<()> {
             if !path.starts_with(b"/") {
                 return Err("owner path must be absolute".into());
             }
-            let source_root = &source.as_ref().ok_or("--owners requires --populate")?.path;
             let path = Path::new(OsStr::from_bytes(path));
             let relative = path.strip_prefix(source_root).unwrap_or(path);
             let mut ino = 2;
@@ -460,28 +463,12 @@ fn mkfs(a: Args) -> Result<()> {
             ))?;
         }
     }
-    operation(files.fsync(&device, &mut committer))?;
+    operation(runs.commit(files, &mut committer))?;
     if a.extents {
-        let mut merged: Vec<(u64, u64)> = Vec::new();
-        for start in device
-            .written
-            .lock()
-            .map_err(|_| "image write ledger poisoned")?
-            .as_ref()
-            .expect("extent recording enabled")
-            .iter()
-            .copied()
-        {
-            let len = 1;
-            if let Some(last) = merged.last_mut().filter(|last| last.0 + last.1 == start) {
-                last.1 += len;
-            } else {
-                merged.push((start, len));
-            }
-        }
         let mut stdout = std::io::stdout().lock();
-        for (start, len) in merged {
-            writeln!(stdout, "{start} {len}").map_err(|e| e.to_string())?;
+        let written = device.written.lock().map_err(|_| "image write ledger poisoned")?;
+        for (&start, &end) in written.as_ref().expect("extent recording enabled") {
+            writeln!(stdout, "{start} {}", end - start).map_err(|e| e.to_string())?;
         }
     }
     Ok(())

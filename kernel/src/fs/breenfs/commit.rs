@@ -441,7 +441,8 @@ impl FrozenCommit {
             preemption_point();
             let r = super::space::reference(&view, space_root, start, length)
                 .map_err(space_error)?.ok_or(Error::EIO)?;
-            let bytes = data.run(start).ok_or(Error::EIO)?;
+            let run = data.run(start)?;
+            let bytes = run.as_ref();
             if r.kind != 3 || r.alloc_generation != generation
                 || length != r.crcs.len() as u64 || bytes.len() != r.crcs.len() * BLOCK_SIZE {
                 return Err(Error::EIO);
@@ -780,7 +781,7 @@ impl PreparedCommit {
         device: &dyn BlockDevice,
         data: &impl DataRuns,
     ) -> Result<(), Error> {
-        for (addr, bytes) in self.encoded_nodes().map(|(ptr, bytes)| (ptr.addr, bytes)).chain(data.each()) {
+        for (addr, bytes) in self.encoded_nodes().map(|(ptr, bytes)| (ptr.addr, bytes)).chain(data.pending_writes()) {
             write(device, addr, bytes)?;
         }
         device.flush().map_err(|_| Error::EIO)?;
@@ -1216,25 +1217,25 @@ fn fill_finish(
     }
 }
 /// A generation's private data runs by starting block, as `prepare` reads
-/// them: the publication's reservable map, or a caller's BTreeMap.
+/// them. The formatter reads back one run at a time; mounted writers borrow it.
 pub trait DataRuns {
-    fn run(&self, start: u64) -> Option<&[u8]>;
+    fn run(&self, start: u64) -> Result<impl AsRef<[u8]>, Error>;
     fn count(&self) -> usize;
     /// Each run's start and length in bytes, in block order.
     fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_;
-    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_;
+    fn pending_writes(&self) -> impl Iterator<Item = (u64, &[u8])> + '_;
 }
 impl DataRuns for BTreeMap<u64, Vec<u8>> {
-    fn run(&self, start: u64) -> Option<&[u8]> { self.get(&start).map(Vec::as_slice) }
+    fn run(&self, start: u64) -> Result<impl AsRef<[u8]>, Error> { self.get(&start).map(Vec::as_slice).ok_or(Error::EIO) }
     fn count(&self) -> usize { self.len() }
     fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
-    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
+    fn pending_writes(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
 }
 impl<T: core::ops::Deref<Target = [u8]>> DataRuns for OrderedMap<u64, T> {
-    fn run(&self, start: u64) -> Option<&[u8]> { self.get(&start).map(core::ops::Deref::deref) }
+    fn run(&self, start: u64) -> Result<impl AsRef<[u8]>, Error> { self.get(&start).map(core::ops::Deref::deref).ok_or(Error::EIO) }
     fn count(&self) -> usize { self.len() }
     fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
-    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, &**bytes)) }
+    fn pending_writes(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, &**bytes)) }
 }
 
 /// A transaction or SPACE failure during preparation: a refused allocation

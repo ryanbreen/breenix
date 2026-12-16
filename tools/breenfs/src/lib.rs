@@ -25,6 +25,7 @@ pub mod siphash;
 #[cfg_attr(test, allow(dead_code))]
 #[path = "../../../kernel/src/fs/breenfs/commit.rs"]
 pub mod commit;
+pub mod populate;
 #[cfg_attr(test, allow(dead_code))]
 #[path = "../../../kernel/src/fs/breenfs/ops.rs"]
 pub mod ops;
