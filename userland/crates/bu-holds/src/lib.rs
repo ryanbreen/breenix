@@ -146,12 +146,13 @@ fn number(s: &[u8], radix: u32) -> Option<u64> {
     u64::from_str_radix(std::str::from_utf8(s.trim_ascii()).ok()?, radix).ok()
 }
 pub fn uid(p: &Proc, pid: u32) -> Option<u32> {
-    // proc_pid_status(5), first Uid entry is the real ID.
+    // proc_pid_status(5), second Uid entry is the effective ID.
     let fields = p.status(pid).ok()?;
     let raw = fields
         .get(b"Uid".as_slice())?
         .split(u8::is_ascii_whitespace)
-        .next()?;
+        .filter(|field| !field.is_empty())
+        .nth(1)?;
     number(raw, 10)?.try_into().ok()
 }
 pub fn user(p: &Proc, id: Option<u32>) -> Vec<u8> {

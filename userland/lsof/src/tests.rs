@@ -41,3 +41,11 @@ fn internet_refusal() {
         )
     );
 }
+
+#[test]
+fn effective_owner() {
+    let f = Fixture::new("effective");
+    std::fs::write(f.0.process(27).join("status"), b"Uid:\t42\t13\t13\t13\n").unwrap();
+    assert_eq!(check(&f.0, &[b"-tu13"]).1, b"27\n");
+    assert_eq!(check(&f.0, &[b"-tu42"]).0, 1);
+}
