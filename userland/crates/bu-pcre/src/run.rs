@@ -88,9 +88,13 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
         atom: Atom::Char(set),
         min,
         max,
+        lazy,
         ..
     }) = leading
     {
+        if *min > 0 && (2..usize::MAX).contains(max) {
+            return state.counted_prefix(set, *min, *max, *lazy, &re.branches[0][1..]);
+        }
         if *min > 0 {
             first = Some(set);
         } else if *max == usize::MAX && !set.inverted {
@@ -134,6 +138,70 @@ pub fn search(re: &Regex, text: &str, offset: usize, steps: usize) -> Result<Opt
     Ok(None)
 }
 impl State<'_> {
+    // For the first start in a run, try exits in quantifier order. Once
+    // the window is full, shifting it one scalar exposes just one new exit.
+    // A leading character set cannot capture or reset the match start,
+    // so even a suffix with backreferences sees identical state at an
+    // already failed exit. A failed run restores its own capture changes.
+    fn counted_prefix(
+        &mut self,
+        set: &class::Set,
+        min: usize,
+        max: usize,
+        lazy: bool,
+        tail: &[Piece],
+    ) -> Result<Option<Range<usize>>> {
+        let mut stack = Stack::default();
+        let mut start = self.origin;
+        let mut count = 0;
+        let mut pos = start;
+        loop {
+            self.tick()?;
+            let next = self.text[pos..].chars().next();
+            let matched = match next {
+                Some(c) if self.matches(set, c)? => {
+                    pos += c.len_utf8();
+                    count += 1;
+                    true
+                }
+                _ => false,
+            };
+            if matched && count > max {
+                start += self.text[start..].chars().next().unwrap().len_utf8();
+            }
+            let try_exit = if matched {
+                count >= max || (lazy && count >= min)
+            } else {
+                !lazy && (min..max).contains(&count)
+            };
+            if try_exit {
+                // Lazy exits were visited as the window grew. Greedy
+                // exits below max are due only at the first full window
+                // or at the end of a shorter run.
+                let mut exit = pos;
+                let retries = if !lazy && count <= max {
+                    count - min
+                } else {
+                    0
+                };
+                for i in 0..=retries {
+                    if let Some(end) = self.run(tail, exit, &mut stack)? {
+                        return Ok(Some(self.slots[0].as_ref().map_or(start, |r| r.start)..end));
+                    }
+                    if i < retries {
+                        exit -= self.text[..exit].chars().next_back().unwrap().len_utf8();
+                    }
+                }
+            }
+            if !matched {
+                let Some(c) = next else { return Ok(None) };
+                pos += c.len_utf8();
+                start = pos;
+                count = 0;
+            }
+        }
+    }
+
     fn matches(&mut self, set: &class::Set, c: char) -> Result<bool> {
         self.steps = self
             .steps

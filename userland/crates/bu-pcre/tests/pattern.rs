@@ -1,6 +1,23 @@
 use bu_pcre::{Error, Regex};
 
 #[test]
+fn counted_prefix_preserves_exit_order_and_byte_offsets() {
+    for (pattern, text, offset, want) in [
+        ("π{2,3}π", "ππππ", 0, 0..8),
+        ("π{2,3}?π", "ππππ", 0, 0..6),
+        ("π{2,3}π", "πππ", 0, 0..6),
+        (r"[πa]{2,3}(.)\1", "xπaπabb", 1, 3..9),
+        (r"a{2,4}\Kb", "a ab aab", 0, 7..8),
+    ] {
+        assert_eq!(
+            Regex::new(pattern).unwrap().find_at(text, offset),
+            Ok(Some(want)),
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
 fn grouped_repeats_share_failed_suffixes() {
     let word = "a".repeat(65_536);
     let miss = format!("{word} :");

@@ -26,9 +26,16 @@ A leading `.*` needs one attempt per line, or one per search in dotall
 mode. Without backreferences, the matcher remembers up to 500,000
 outer unbounded repeat states by loop and byte offset once the minimum
 is met. This includes loops inside ordinary groups that run exactly
-once. Bounded repeats and loops inside repeated groups still use
-ordinary backtracking because the remaining counts can differ at the
-same offset.
+once.
+
+For a single alternative starting with a bounded character repeat
+with a positive minimum and maximum above one, the search slides a
+window over each matching run. It tries the first window's exits in
+greedy or lazy order. Each subsequent window adds only one possible
+suffix position. The prefix leaves captures untouched, so a failed
+suffix at the same position stays failed even with backreferences.
+Other bounded repeats and loops inside repeated groups retain ordinary
+backtracking.
 
 The binary adapts suite input to this API. To refresh the GNU fixtures,
 use bcapture on a suite copy with the manifest binary set to `grep`,
