@@ -16,6 +16,7 @@ use std::{
 
 fn execute(
     terminal: &Terminal,
+    screen: &mut Screen<impl Write>,
     words: &[&OsStr],
     shell: &OsStr,
     direct: bool,
@@ -51,6 +52,9 @@ fn execute(
             let _ = child.kill();
             child.wait()?;
             return Ok((data, false));
+        }
+        if terminal.suspend_requested() {
+            screen.suspend(terminal, false)?;
         }
         if eof {
             if let Some(status) = child.try_wait()? {
@@ -143,7 +147,14 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
     loop {
         let (rows, cols) = terminal.size();
         let start = Instant::now();
-        let (data, failed) = execute(&terminal, words, &shell, opts.exec, (rows, cols))?;
+        let (data, failed) = execute(
+            &terminal,
+            &mut screen,
+            words,
+            &shell,
+            opts.exec,
+            (rows, cols),
+        )?;
         if terminal.stopping() {
             return Ok(0);
         }
@@ -187,6 +198,7 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
                 Event::Key(_) | Event::Eof if prompt => return Ok(8),
                 Event::Key(b'q' | 3) => return Ok(0),
                 Event::Key(b' ') | Event::Timeout => break,
+                Event::Suspend => screen.suspend(&terminal, prompt)?,
                 Event::Resize => {
                     screen.invalidate();
                     if terminal.size() == (rows, cols) {

@@ -32,6 +32,23 @@ impl<W: Write> Screen<W> {
     pub fn invalidate(&mut self) {
         self.size = (0, 0);
     }
+    fn leave(&mut self) -> io::Result<()> {
+        write!(self.out, "\x1b[{};1H", self.size.0.max(1))?;
+        self.out.write_all(LEAVE)?;
+        self.out.flush()
+    }
+    pub fn suspend(&mut self, terminal: &Terminal, prompt: bool) -> io::Result<()> {
+        self.leave()?;
+        terminal.suspend()?;
+        self.out.write_all(ENTER)?;
+        let (rows, cols) = self.size;
+        self.invalidate();
+        if rows > 0 {
+            let lines = std::mem::take(&mut self.previous);
+            self.draw(rows, cols, &lines, prompt)?;
+        }
+        self.out.flush()
+    }
     pub fn bell(&mut self) {
         self.ring = true;
     }
@@ -135,9 +152,7 @@ fn columns(mut row: &[u8]) -> usize {
 }
 impl<W: Write> Drop for Screen<W> {
     fn drop(&mut self) {
-        let _ = write!(self.out, "\x1b[{};1H", self.size.0.max(1));
-        let _ = self.out.write_all(LEAVE);
-        let _ = self.out.flush();
+        let _ = self.leave();
     }
 }
 #[cfg(test)]

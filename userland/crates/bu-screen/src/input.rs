@@ -12,10 +12,13 @@ use std::{
 };
 
 static RESIZED: AtomicBool = AtomicBool::new(false);
+static SUSPEND: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicI32 = AtomicI32::new(0);
 extern "C" fn notify(sig: i32) {
     if sig == SIGWINCH {
         RESIZED.store(true, Ordering::Relaxed)
+    } else if sig == SIGTSTP {
+        SUSPEND.store(true, Ordering::Relaxed)
     } else {
         STOP.store(sig, Ordering::Relaxed)
     }
@@ -28,6 +31,7 @@ fn error(Error::Os(e): Error) -> io::Error {
 pub enum Event {
     Key(u8),
     Resize,
+    Suspend,
     Timeout,
     Signal(i32),
     Eof,
@@ -46,8 +50,9 @@ impl Terminal {
             eof: false,
         };
         RESIZED.store(false, Ordering::Relaxed);
+        SUSPEND.store(false, Ordering::Relaxed);
         STOP.store(0, Ordering::Relaxed);
-        for sig in [SIGWINCH, SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
+        for sig in [SIGWINCH, SIGTSTP, SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
             let mut old = Sigaction::default();
             sigaction(sig, Some(&Sigaction::new(notify)), Some(&mut old)).map_err(error)?;
             tty.actions.push((sig, old));
@@ -57,12 +62,29 @@ impl Terminal {
         if isatty(Fd::STDIN) {
             tcgetattr(Fd::STDIN, &mut attrs).map_err(error)?;
             tty.saved = Some(attrs);
+        }
+        tty.raw()?;
+        Ok(tty)
+    }
+    fn raw(&self) -> io::Result<()> {
+        if let Some(mut attrs) = self.saved {
             attrs.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::ECHONL);
             attrs.c_cc[cc::VMIN] = 1;
             attrs.c_cc[cc::VTIME] = 0;
             tcsetattr(Fd::STDIN, TCSANOW, &attrs).map_err(error)?;
         }
-        Ok(tty)
+        Ok(())
+    }
+    pub fn suspend_requested(&self) -> bool {
+        SUSPEND.swap(false, Ordering::Relaxed)
+    }
+    pub(super) fn suspend(&self) -> io::Result<()> {
+        if let Some(attrs) = self.saved {
+            tcsetattr(Fd::STDIN, TCSANOW, &attrs).map_err(error)?;
+        }
+        // SIGCONT resumes execution here, outside the signal handler.
+        kill(std::process::id() as i32, SIGSTOP).map_err(error)?;
+        self.raw()
     }
     pub fn size(&self) -> (usize, usize) {
         let w = get_winsize(Fd::STDOUT).unwrap_or_default();
@@ -102,6 +124,9 @@ impl Terminal {
             let sig = STOP.swap(0, Ordering::Relaxed);
             if sig != 0 {
                 return Ok(Event::Signal(sig));
+            }
+            if self.suspend_requested() {
+                return Ok(Event::Suspend);
             }
             if RESIZED.swap(false, Ordering::Relaxed) {
                 return Ok(Event::Resize);

@@ -11,8 +11,11 @@ Both guards restore state on return, including error returns. Avoid
 * `Terminal::wait(duration)` reports one `Event`. Key carries a raw byte.
   Assemble escape sequences and multibyte characters in the caller. Timeout
   uses a monotonic deadline. Eof is reported once, then the descriptor is
-  excluded. Resize means SIGWINCH arrived. Query size again before drawing.
+  excluded. Indefinite key waits still return Eof after closure. Resize means SIGWINCH arrived. Query size again before drawing.
   Signal carries INT, QUIT, HUP or TERM so the caller can return cleanly.
+  On Suspend call `screen.suspend(&terminal, prompt)?` to restore the tty
+  before stopping and repaint after continuation. Call `invalidate()` on
+  resize even if the dimensions are unchanged.
   The handlers set atomic flags. A 100 ms poll ceiling bounds the gap
   between checking a flag and entering the kernel.
 * `Screen::new(writer, color)` selects the xterm alternate screen. Color
