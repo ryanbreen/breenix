@@ -1,0 +1,14 @@
+crc	Homebrew gcksum	cksum (GNU coreutils) 9.12
+crc32b	Homebrew gcksum	cksum (GNU coreutils) 9.12
+md5	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha1	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha224	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha256	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha384	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha512	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha3-224	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha3-256	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha3-384	Homebrew gcksum	cksum (GNU coreutils) 9.12
+sha3-512	Homebrew gcksum	cksum (GNU coreutils) 9.12
+blake2b	Homebrew gcksum	cksum (GNU coreutils) 9.12
+blake2b-160	Homebrew gcksum	cksum (GNU coreutils) 9.12
