@@ -162,7 +162,7 @@ fn main() -> ExitCode {
     let status = std::cell::Cell::new(0);
     d.finish(
         bu_sys::default_sigpipe().and_then(|()| {
-            bu_io::stdout(|out| {
+            bu_diag::stdout(|out| {
                 if parsed.operands.is_empty() {
                     return s.scan(io::stdin().lock(), b"{standard input}", out);
                 }
@@ -171,7 +171,15 @@ fn main() -> ExitCode {
                         continue;
                     }
                     match std::fs::File::open(f) {
-                        Ok(file) => s.scan(file, f.as_encoded_bytes(), out)?,
+                        Ok(file) => {
+                            if let Err(e) = s.scan(file, f.as_encoded_bytes(), out) {
+                                if bu_diag::is_write_error(&e) {
+                                    return Err(e);
+                                }
+                                d.operand(f, bu_diag::file_error(&e));
+                                status.set(1);
+                            }
+                        }
                         Err(e) => {
                             status.set(1);
                             let mut err = io::stderr().lock();

@@ -182,23 +182,32 @@ fn dump(
         Ok(())
     };
     for path in paths {
+        let report = |e: io::Error| -> io::Result<()> {
+            status.set(1);
+            let mut err = io::stderr().lock();
+            write!(err, "{name}: ")?;
+            err.write_all(path.as_encoded_bytes())?;
+            writeln!(err, ": {}", bu_diag::file_error(&e))
+        };
         let mut input: Box<dyn Read + '_> = if path == "-" {
             Box::new(io::stdin().lock())
         } else {
             match fs::File::open(path) {
                 Ok(f) => Box::new(f),
                 Err(e) => {
-                    let mut err = io::stderr().lock();
-                    write!(err, "{name}: ")?;
-                    err.write_all(path.as_encoded_bytes())?;
-                    writeln!(err, ": {}", bu_diag::file_error(&e))?;
-                    status.set(1);
+                    report(e)?;
                     continue;
                 }
             }
         };
         opened = true;
-        let skipped = io::copy(&mut input.by_ref().take(skip), &mut io::sink())?;
+        let skipped = match io::copy(&mut input.by_ref().take(skip), &mut io::sink()) {
+            Ok(n) => n,
+            Err(e) => {
+                report(e)?;
+                continue;
+            }
+        };
         offset += skipped;
         skip -= skipped;
         loop {
@@ -206,7 +215,13 @@ fn dump(
             let n = if want == 0 {
                 0
             } else {
-                input.read(&mut block[filled..filled + want])?
+                match input.read(&mut block[filled..filled + want]) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        report(e)?;
+                        break;
+                    }
+                }
             };
             length -= n as u64;
             filled += n;
