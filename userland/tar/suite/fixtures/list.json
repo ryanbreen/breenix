@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {
+      "path": "files",
+      "kind": "file",
+      "text": "dir/a\ndir/b\ndir/c\n"
+    },
+    {
+      "path": "ignore",
+      "kind": "file",
+      "text": "b\n"
+    },
+    {
+      "path": "dir",
+      "kind": "directory"
+    },
+    {
+      "path": "dir/a",
+      "kind": "file",
+      "text": "abc",
+      "mtime": 946684800,
+      "mode": "0644"
+    }
+  ]
+}

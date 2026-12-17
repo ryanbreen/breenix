@@ -1,0 +1,223 @@
+{
+  "program": "cpio",
+  "binary": "cpio",
+  "format": 1,
+  "cases": [
+    {
+      "id": "newc",
+      "argv": [
+        "-o0",
+        "-H",
+        "newc",
+        "--renumber-inodes",
+        "--ignore-devno",
+        "-R",
+        "0:0"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "odc",
+      "argv": [
+        "-o0",
+        "-H",
+        "odc",
+        "--renumber-inodes",
+        "--ignore-devno",
+        "-R",
+        "0:0"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "crc",
+      "argv": [
+        "-o0",
+        "-H",
+        "crc",
+        "--renumber-inodes",
+        "--ignore-devno",
+        "-R",
+        "0:0"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "bin",
+      "argv": [
+        "-o0",
+        "-H",
+        "bin",
+        "--renumber-inodes",
+        "--ignore-devno",
+        "-R",
+        "0:0"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "unpack-newc",
+      "argv": [
+        "-idmv",
+        "--no-absolute-filenames"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "unpack-odc",
+      "argv": [
+        "-idmv",
+        "--no-absolute-filenames"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "unpack-crc",
+      "argv": [
+        "-idmv",
+        "--no-absolute-filenames"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "unpack-bin",
+      "argv": [
+        "-idmv",
+        "--no-absolute-filenames"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-it"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "verify",
+      "argv": [
+        "-i",
+        "--only-verify-crc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "-i"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "truncate",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-i"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "flip",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-i"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "length",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432,
+        "offset": 94
+      }
+    },
+    {
+      "id": "native",
+      "argv": [
+        "-idm",
+        {
+          "hex": "66fffe696c65"
+        }
+      ],
+      "tree": [
+        {
+          "hex": "66fffe696c65"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "newer",
+      "argv": [
+        "-im"
+      ],
+      "source": "gnu",
+      "fixture": "newer",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "-ium"
+      ],
+      "source": "gnu",
+      "fixture": "newer",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    }
+  ]
+}
