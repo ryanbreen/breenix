@@ -1,0 +1,2 @@
+# The decoded payload contains a run of text before pseudorandom bytes.
+golden/clear.out binary

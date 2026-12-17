@@ -1,0 +1,52 @@
+.TH ZCAT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+zcat \- write decompressed files to standard output
+.SH SYNOPSIS
+.B zcat
+.RI [ OPTION ]... " " [ FILE ]...
+.SH DESCRIPTION
+Read the named streams in order and send the expanded bytes to standard
+output, like
+.BR "gzip \-dc" .
+A suffix is optional. Files remain in place. A later error can leave
+a valid prefix on standard output.
+.PP
+An omitted file list or a single dash selects standard input and
+standard output. Decoding accepts concatenated gzip members, Unix
+compress streams, and single-entry deflated ZIP files. Use standard
+input or standard output for ZIP. Encrypted archives, pack, and
+SCO compress \-H are unsupported.
+.SH OPTIONS
+.TP
+.B \-d, \-\-decompress, \-\-uncompress
+Decode the input (the default).
+.TP
+.B \-c, \-\-stdout, \-\-to-stdout
+Send the result to standard output and leave the input alone (the default).
+.TP
+.B \-k, \-\-keep
+Retain input files when writing to disk.
+.TP
+.B \-r, \-\-recursive
+Process directory contents, including subdirectories. Skip symbolic links.
+.TP
+.B \-l, \-\-list
+Show sizes, savings, and output names. For a sequence of gzip members,
+the expanded size describes the last member.
+.TP
+.B \-t, \-\-test
+Decode without writing the contents. Check stored checksums where present.
+.TP
+.B \-n, \-\-no-name
+Omit the name and time when compressing. Decoding already ignores both.
+.TP
+.B \-1, \-\-fast ... \-9, \-\-best
+Select compression effort. This has no effect when decoding.
+.SH EXIT STATUS
+Return 0 on success, 1 on error, or 2 for a warning.
+.SH EXAMPLE
+.EX
+zcat part1.gz part2.Z > combined
+.EE
+.SH SEE ALSO
+gzip(1), gunzip(1), uncompress(1)

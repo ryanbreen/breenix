@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "program": "gunzip",
+  "binary": "gunzip",
+  "provenance": "bcapture --linux. RFC 1952 extra, name, comment, and header CRC on a gzip 1.13 member, then a second member.",
+  "cases": [
+    {
+      "id": "members",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "dynamic",
+      "argv": [
+        "--stdout"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "-dk",
+        "archive.tgz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "archive.tgz",
+        {
+          "path": "archive.tar",
+          "mtime": true
+        }
+      ],
+      "fixture": "suffix"
+    },
+    {
+      "id": "bad-crc",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "truncated",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "mutation": "truncate",
+        "seed": 17,
+        "count": 3,
+        "status": 1,
+        "steps": 500000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "--test"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "mutation": "length",
+        "seed": 402,
+        "count": 1,
+        "status": 1,
+        "steps": 500000,
+        "memory": 33554432,
+        "offset": 20
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "mutation": "flip",
+        "seed": 0,
+        "count": 1,
+        "status": 1,
+        "steps": 500000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "no-replace",
+      "argv": [
+        "a.gz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "a.gz",
+        "a"
+      ],
+      "fixture": "no-replace"
+    }
+  ]
+}
