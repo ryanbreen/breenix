@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "x.bin",
+      "hex": "1f8b08084e61bc0000036f72696700cbc8fccf050033e421eb04000000",
+      "mode": "0640",
+      "mtime": 1234567890
+    },
+    {
+      "kind": "file",
+      "path": "orig",
+      "hex": "73616665",
+      "mode": "0640",
+      "mtime": 1234567890
+    }
+  ]
+}

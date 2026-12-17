@@ -96,6 +96,68 @@
         "a"
       ],
       "fixture": "no-replace"
+    },
+    {
+      "id": "restore",
+      "argv": [
+        "-Nf",
+        "--synchronous",
+        "-S.bin",
+        "x.bin"
+      ],
+      "source": "gnu",
+      "fixture": "restore",
+      "tree": [
+        "x.bin",
+        {
+          "path": "orig",
+          "mtime": true
+        },
+        "x"
+      ]
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "--verbose",
+        "-t",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "no-replace"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "--quiet",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "no-replace",
+      "tree": [
+        "a.gz",
+        "a"
+      ]
+    },
+    {
+      "id": "suffix-bytes",
+      "argv": [
+        "--suffix",
+        {
+          "hex": "2eff"
+        },
+        {
+          "hex": "612eff"
+        }
+      ],
+      "source": "gnu",
+      "fixture": "native",
+      "tree": [
+        "a",
+        {
+          "hex": "612eff"
+        }
+      ]
     }
   ]
 }

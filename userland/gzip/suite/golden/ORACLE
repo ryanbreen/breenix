@@ -21,3 +21,15 @@ sizes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gz
 multi	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
 empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
 width-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+vlist	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+qlist	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+ascii	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+env	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+badenv	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+vdecode	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+env-rsync	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+verbose-file	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+verbose-totals	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+empty-suffix	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+extra-list	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1
+rsync	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 gzip	gzip 1.13-1+deb13u1

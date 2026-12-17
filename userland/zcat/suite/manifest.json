@@ -26,6 +26,20 @@
       "id": "plain",
       "argv": [],
       "source": "gnu"
+    },
+    {
+      "id": "forced",
+      "argv": [
+        "--force"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "tiny",
+      "argv": [
+        "-f"
+      ],
+      "source": "gnu"
     }
   ]
 }

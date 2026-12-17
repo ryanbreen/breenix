@@ -38,6 +38,13 @@
         "-dc"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "verify",
+      "argv": [
+        "-tv"
+      ],
+      "source": "gnu"
     }
   ]
 }

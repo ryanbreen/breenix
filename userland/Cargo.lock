@@ -945,6 +945,7 @@ dependencies = [
  "bu-flate",
  "bu-lzw",
  "bu-sys",
+ "bu-time",
 ]
 
 [[package]]

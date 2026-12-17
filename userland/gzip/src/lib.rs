@@ -1,4 +1,4 @@
-//! Daily options from GNU gzip, chapters 1, 3, and 4. The four
+//! GNU gzip manual, chapters 1, 3, and 5. The four
 //! entry points use gzip's diagnostic name (bcapture --linux 1.13).
 use bu_flate::{Format, Stats, Work};
 use std::{
@@ -13,107 +13,10 @@ use std::{
     process::ExitCode,
 };
 
-#[derive(Default)]
-struct Options {
-    decode: bool,
-    stdout: bool,
-    keep: bool,
-    recursive: bool,
-    list: bool,
-    test: bool,
-    no_name: bool,
-    level: u8,
-}
-
-impl Options {
-    fn parse(command: &str) -> Result<(Self, Vec<OsString>), OsString> {
-        let mut opts = Self {
-            decode: command != "gzip",
-            stdout: command == "zcat",
-            level: 6,
-            ..Self::default()
-        };
-        let mut files = Vec::new();
-        let mut options = true;
-        for arg in std::env::args_os().skip(1) {
-            let bytes = arg.as_bytes();
-            if !options || !bytes.starts_with(b"-") || bytes == b"-" {
-                files.push(arg);
-                continue;
-            }
-            let flags = match bytes {
-                b"--" => {
-                    options = false;
-                    continue;
-                }
-                b"--decompress" | b"--uncompress" => &b"d"[..],
-                b"--keep" => b"k",
-                b"--stdout" | b"--to-stdout" => b"c",
-                b"--recursive" => b"r",
-                b"--list" => b"l",
-                b"--test" => b"t",
-                b"--no-name" => b"n",
-                b"--fast" => b"1",
-                b"--best" => b"9",
-                _ => &bytes[1..],
-            };
-            for &b in flags {
-                match b {
-                    b'd' => opts.decode = true,
-                    b'k' => opts.keep = true,
-                    b'c' => opts.stdout = true,
-                    b'r' => opts.recursive = true,
-                    b'l' => opts.list = true,
-                    b't' => opts.test = true,
-                    b'n' => opts.no_name = true,
-                    b'1'..=b'9' => opts.level = b - b'0',
-                    _ => return Err(arg),
-                }
-            }
-        }
-        if opts.test || opts.list {
-            opts.decode = true;
-            opts.stdout = true;
-        }
-        if files.is_empty() {
-            files.push("-".into())
-        }
-        Ok((opts, files))
-    }
-}
-
-// GNU gzip §1. Strip only a suffix of the final path component.
-// Derive the destination from the operand alone.
-fn suffix(path: &Path) -> Option<&[u8]> {
-    let name = path.file_name()?.as_bytes();
-    [
-        b".tgz".as_slice(),
-        b".taz",
-        b".gz",
-        b"-gz",
-        b".z",
-        b"-z",
-        b"_z",
-    ]
-    .into_iter()
-    .find(|s| name.len() > s.len() && name[name.len() - s.len()..].eq_ignore_ascii_case(s))
-}
-fn target(path: &Path, decode: bool) -> Option<PathBuf> {
-    let mut name = path.file_name()?.as_bytes().to_vec();
-    if decode {
-        let extension = suffix(path)?;
-        name.truncate(name.len() - extension.len());
-        if extension.len() == 4 {
-            name.extend_from_slice(b".tar")
-        }
-    } else {
-        name.extend_from_slice(b".gz")
-    }
-    if matches!(name.as_slice(), b"." | b".." | b"") {
-        return None;
-    }
-    Some(path.with_file_name(OsString::from_vec(name)))
-}
+mod options;
+use bu_time::{Timestamp, Zone};
+use options::Options;
+use std::time::{Duration, SystemTime};
 
 struct Count<R> {
     inner: R,
@@ -143,37 +46,130 @@ struct Totals {
     plain: u64,
     overhead: u64,
 }
+fn ratio(size: u64, plain: u64, overhead: u64) -> String {
+    // gzip 1.13 --list rounds to tenths and excludes framing.
+    let saved = i128::from(plain) + i128::from(overhead) - i128::from(size);
+    let tenths = if plain == 0 {
+        0
+    } else {
+        (1000 * saved + saved.signum() * i128::from(plain / 2)) / i128::from(plain)
+    };
+    format!(
+        "{}{}.{:01}",
+        if tenths < 0 { "-" } else { "" },
+        tenths.abs() / 10,
+        tenths.abs() % 10
+    )
+}
+
+struct Conversion {
+    stats: Stats,
+    compressed: u64,
+    plain: u64,
+    lzw: bool,
+}
+
+impl Conversion {
+    fn restored_time(&self, opts: &Options) -> Option<u32> {
+        (opts.decode && opts.name == Some(true) && self.stats.mtime != 0)
+            .then_some(self.stats.mtime)
+    }
+    fn restored_name(&self, opts: &Options, path: &Path) -> Option<PathBuf> {
+        (opts.decode && opts.name == Some(true) && !self.stats.basename.is_empty())
+            .then(|| path.with_file_name(OsStr::from_bytes(&self.stats.basename)))
+    }
+    fn report(&self, opts: &Options, path: Option<&Path>, dest: Option<&Path>) -> io::Result<()> {
+        if !opts.verbose || self.stats.members == 0 {
+            return Ok(());
+        }
+        let mut err = bu_sys::stderr()?;
+        if let Some(n) = self.stats.extra {
+            err.write_all(b"gzip: ")?;
+            err.write_all(path.map_or(b"stdin".as_slice(), |p| p.as_os_str().as_bytes()))?;
+            writeln!(err, ": extra field of {n} bytes ignored")?;
+        }
+        if opts.list {
+            return Ok(());
+        }
+        if let Some(p) = path {
+            err.write_all(p.as_os_str().as_bytes())?;
+            err.write_all(b":\t")?;
+        }
+        if opts.test {
+            return err.write_all(b" OK\n");
+        }
+        if path.is_none() && opts.decode {
+            return Ok(());
+        }
+        write!(
+            err,
+            "{:>5}%",
+            ratio(self.compressed, self.plain, self.stats.header)
+        )?;
+        if path.is_some() {
+            err.write_all(if opts.keep {
+                b" -- created "
+            } else {
+                b" -- replaced with "
+            })?;
+            err.write_all(dest.map_or(b"stdout".as_slice(), |p| p.as_os_str().as_bytes()))?;
+        }
+        err.write_all(b"\n")
+    }
+}
+
 impl Totals {
     fn line(size: u64, plain: u64, overhead: u64, name: &OsStr) -> io::Result<()> {
-        // gzip 1.13 --list rounds to tenths and excludes framing for
-        // a single gzip member. Keep the sign for expanding streams.
-        let saved = i128::from(plain) + i128::from(overhead) - i128::from(size);
-        let tenths = if plain == 0 {
-            0
-        } else {
-            (1000 * saved + saved.signum() * i128::from(plain / 2)) / i128::from(plain)
-        };
-        let ratio = format!(
-            "{}{}.{:01}",
-            if tenths < 0 { "-" } else { "" },
-            tenths.abs() / 10,
-            tenths.abs() % 10
-        );
         let mut out = bu_sys::Stdout;
-        write!(out, "{size:19} {plain:19} {ratio:>5}% ")?;
+        write!(
+            out,
+            "{size:19} {plain:19} {:>5}% ",
+            ratio(size, plain, overhead)
+        )?;
         out.write_all(name.as_bytes())?;
         out.write_all(b"\n")
     }
-    fn add(&mut self, size: u64, stats: &Stats, name: &OsStr) -> io::Result<()> {
-        if self.files == 0 {
-            bu_sys::Stdout
-                .write_all(b"         compressed        uncompressed  ratio uncompressed_name\n")?;
+    fn add(
+        &mut self,
+        opts: &Options,
+        result: &Conversion,
+        path: Option<&Path>,
+        meta: Option<&Metadata>,
+    ) -> io::Result<()> {
+        let mut out = bu_sys::Stdout;
+        if self.files == 0 && !opts.quiet {
+            if opts.verbose {
+                out.write_all(b"method  crc     date  time  ")?;
+            }
+            out.write_all(b"         compressed        uncompressed  ratio uncompressed_name\n")?;
+        }
+        let stats = &result.stats;
+        if opts.verbose {
+            let seconds = result
+                .restored_time(opts)
+                .map(i64::from)
+                .unwrap_or_else(|| meta.map_or(0, MetadataExt::mtime));
+            let zone =
+                Zone::load(std::env::var("TZ").ok().as_deref()).unwrap_or_else(|_| Zone::utc());
+            let date = Timestamp::new(seconds, 0)
+                .and_then(|t| zone.format(t, "%b %e %R"))
+                .map_err(|_| io::Error::other("time out of range"))?;
+            if result.lzw {
+                write!(out, "compr ffffffffffffffff {date} ")?;
+            } else {
+                write!(out, "defla {:08x} {date} ", stats.checksum)?;
+            }
         }
         self.files += 1;
-        self.compressed += size;
+        self.compressed += result.compressed;
         self.plain += stats.size;
         self.overhead = stats.header;
-        Self::line(size, stats.size, self.overhead, name)
+        let dest = path.and_then(|p| result.restored_name(opts, p).or_else(|| opts.target(p)));
+        let name = dest
+            .as_deref()
+            .or(path)
+            .map_or(OsStr::new("stdout"), Path::as_os_str);
+        Self::line(result.compressed, stats.size, self.overhead, name)
     }
 }
 
@@ -187,6 +183,9 @@ impl Run {
     fn message(&mut self, name: &OsStr, reason: &str, status: u8, newline: bool) {
         if self.status == 0 || status == 1 {
             self.status = status
+        }
+        if self.opts.quiet && status != 1 && !reason.starts_with(" already exists") {
+            return;
         }
         if let Ok(mut err) = bu_sys::stderr() {
             if newline {
@@ -213,12 +212,16 @@ impl Run {
     fn convert(
         &mut self,
         input: impl Read,
-        out: &mut impl Write,
+        output: &mut impl Write,
         path: Option<&Path>,
         meta: Option<&Metadata>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Conversion> {
+        let out = &mut Count {
+            inner: output,
+            size: 0,
+        };
         if !self.opts.decode {
-            let (name, time) = if self.opts.no_name {
+            let (name, time) = if self.opts.name == Some(false) {
                 (None, 0)
             } else {
                 (
@@ -227,15 +230,19 @@ impl Run {
                         .unwrap_or(0),
                 )
             };
-            bu_flate::encode(
-                &mut BufReader::new(input),
-                out,
-                Format::Gzip,
-                self.opts.level,
-                name,
-                time,
-            )?;
-            return Ok(());
+            let mut reader = BufReader::new(input);
+            let mut stats = if self.opts.rsyncable {
+                bu_flate::encode_rsyncable(&mut reader, out, self.opts.level, name, time)?
+            } else {
+                bu_flate::encode(&mut reader, out, Format::Gzip, self.opts.level, name, time)?
+            };
+            stats.header += 8; // RFC 1952 section 2.3.1, CRC32 and ISIZE.
+            return Ok(Conversion {
+                plain: stats.size,
+                compressed: out.size,
+                stats,
+                lzw: false,
+            });
         }
         self.work.charge(1)?;
         let mut counted = Count {
@@ -243,11 +250,24 @@ impl Run {
             size: 0,
         };
         let mut magic = [0; 2];
-        counted.read_exact(&mut magic)?;
+        let force_copy = self.opts.force && (self.opts.stdout || path.is_none()) && !self.opts.list;
+        if let Err(e) = counted.read_exact(&mut magic) {
+            if !force_copy || e.kind() != io::ErrorKind::UnexpectedEof {
+                return Err(e);
+            }
+            out.write_all(&magic[..counted.size as usize])?;
+            return Ok(Conversion {
+                stats: Stats::default(),
+                plain: out.size,
+                compressed: counted.size,
+                lzw: false,
+            });
+        }
         let mut reader = BufReader::with_capacity(65536, magic.as_slice().chain(&mut counted));
         let stats = match magic {
             [31, 139] => {
-                let mut info = bu_flate::decode(&mut reader, out, Format::Gzip, &mut self.work)?;
+                let mut info =
+                    bu_flate::decode(&mut reader, &mut *out, Format::Gzip, &mut self.work)?;
                 info.header = if info.members == 1 {
                     info.header + 8
                 } else {
@@ -258,14 +278,11 @@ impl Run {
             // ArchiveTeam "Compress (Unix)", 0x1f compression family,
             // and Library of Congress FDD000531 (LZW and SCO LZH).
             [31, 157] => {
-                let mut buf = Count {
-                    inner: BufWriter::new(out),
-                    size: 0,
-                };
+                let mut buf = BufWriter::new(&mut *out);
                 bu_lzw::decode(&mut reader, &mut buf, |n| self.work.charge(n))?;
                 buf.flush()?;
                 Stats {
-                    size: buf.size,
+                    size: buf.get_ref().size,
                     members: 1,
                     ..Stats::default()
                 }
@@ -273,6 +290,10 @@ impl Run {
             [31, 30 | 31] => return Err(io::Error::other("pack format is unsupported")),
             [31, 160] => return Err(io::Error::other("SCO compress -H format is unsupported")),
             [b'P', b'K'] => bu_flate::unzip(&mut reader, out, &mut self.work)?,
+            _ if force_copy => {
+                io::copy(&mut reader, &mut *out)?;
+                Stats::default()
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -288,14 +309,12 @@ impl Run {
                 true,
             );
         }
-        if self.opts.list {
-            let dest = path.and_then(|p| target(p, true));
-            let name = dest
-                .as_deref()
-                .map_or(OsStr::new("stdout"), Path::as_os_str);
-            self.totals.add(counted.size, &stats, name)?;
-        }
-        Ok(())
+        Ok(Conversion {
+            stats,
+            plain: out.size,
+            compressed: counted.size,
+            lzw: magic == [31, 157],
+        })
     }
 
     fn filter(
@@ -304,15 +323,20 @@ impl Run {
         path: Option<&Path>,
         meta: Option<&Metadata>,
     ) -> io::Result<()> {
-        if self.opts.test || self.opts.list {
-            return self.convert(input, &mut io::sink(), path, meta);
+        let result = if self.opts.test || self.opts.list {
+            self.convert(input, &mut io::sink(), path, meta)?
+        } else {
+            if !self.opts.decode && !self.opts.force && io::stdout().is_terminal() {
+                return Err(io::Error::other(
+                    "compressed data not written to a terminal",
+                ));
+            }
+            self.convert(input, &mut bu_sys::Stdout, path, meta)?
+        };
+        if self.opts.list {
+            self.totals.add(&self.opts, &result, path, meta)?;
         }
-        if !self.opts.decode && io::stdout().is_terminal() {
-            return Err(io::Error::other(
-                "compressed data not written to a terminal",
-            ));
-        }
-        self.convert(input, &mut bu_sys::Stdout, path, meta)
+        result.report(&self.opts, path, None)
     }
 
     fn file(&mut self, path: &Path, meta: &Metadata) -> io::Result<()> {
@@ -350,25 +374,22 @@ impl Run {
                 return Ok(());
             }
         }
-        if meta.nlink() > 1 {
+        if meta.nlink() > 1 && !self.opts.force {
             self.message(name, " has other links -- unchanged", 2, false);
             return Ok(());
         }
-        if !self.opts.decode {
-            if let Some(s) = suffix(path) {
-                self.message(
-                    name,
-                    &format!(
-                        " already has {} suffix -- unchanged",
-                        std::str::from_utf8(s).unwrap()
-                    ),
-                    0,
-                    false,
-                );
+        if !self.opts.decode && !self.opts.force {
+            if let Some(s) = self.opts.suffix(path) {
+                if !self.opts.quiet {
+                    let mut message = name.to_owned();
+                    message.push(" already has ");
+                    message.push(OsStr::from_bytes(s));
+                    self.message(&message, " suffix -- unchanged", 0, false);
+                }
                 return Ok(());
             }
         }
-        let Some(dest) = target(path, self.opts.decode) else {
+        let Some(mut dest) = self.opts.target(path) else {
             if !self.opts.recursive {
                 self.message(name, ": unknown suffix -- ignored", 2, false);
             }
@@ -378,48 +399,91 @@ impl Run {
         if !same(&input.metadata()?, meta) {
             return Err(io::Error::other("input changed"));
         }
-        // Exclusive creation also rejects dangling links. On failure,
-        // remove only the output created here and retain the input.
+        // With -N the final basename is unknown until decoding. With -f
+        // an existing output must survive corrupt data or a failed write.
+        // Stage either operation in a sibling opened with create_new.
+        let staged = self.opts.force || (self.opts.decode && self.opts.name == Some(true));
+        let output = if staged {
+            path.with_file_name(format!(".gzip-{}.tmp", std::process::id()))
+        } else {
+            dest.clone()
+        };
         let mut out = match OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(&dest)
+            .open(&output)
         {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                self.message(
-                    dest.as_os_str(),
-                    " already exists;\tnot overwritten",
-                    2,
-                    false,
-                );
+            Err(e) if !staged && e.kind() == io::ErrorKind::AlreadyExists => {
+                self.exists(&dest);
                 return Ok(());
             }
             Err(e) => return Err(e),
         };
         let created = out.metadata()?;
         let result = (|| {
-            self.convert(input, &mut out, Some(path), Some(meta))?;
+            let conversion = self.convert(input, &mut out, Some(path), Some(meta))?;
+            if let Some(restored) = conversion.restored_name(&self.opts, path) {
+                dest = restored;
+            }
             out.flush()?;
             if created.uid() != meta.uid() || created.gid() != meta.gid() {
                 // An unprivileged caller may be unable to restore the input's group.
                 let _ = std::os::unix::fs::fchown(&out, Some(meta.uid()), Some(meta.gid()));
             }
             out.set_permissions(Permissions::from_mode(meta.mode() & 0o777))?;
+            let modified = match conversion.restored_time(&self.opts) {
+                Some(t) => SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(t)),
+                None => meta.modified()?,
+            };
             out.set_times(
                 fs::FileTimes::new()
                     .set_accessed(meta.accessed()?)
-                    .set_modified(meta.modified()?),
+                    .set_modified(modified),
             )?;
-            Ok(())
+            if self.opts.synchronous {
+                out.sync_all()?;
+            }
+            if !same(&created, &fs::symlink_metadata(&output)?) {
+                return Err(io::Error::other("output changed"));
+            }
+            if staged {
+                if fs::symlink_metadata(&dest).is_ok_and(|m| same(meta, &m) || same(&created, &m)) {
+                    return Err(io::Error::other("input and output are the same file"));
+                }
+                if self.opts.force {
+                    fs::rename(&output, &dest)?;
+                } else {
+                    // Link publishes without clobbering even a dangling symlink.
+                    fs::hard_link(&output, &dest)?;
+                    fs::remove_file(&output)?;
+                }
+            }
+            Ok(conversion)
         })();
+        let conversion = match result {
+            Ok(c) => c,
+            Err(e) => {
+                if fs::symlink_metadata(&output).is_ok_and(|m| same(&created, &m)) {
+                    fs::remove_file(&output)?;
+                }
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    self.exists(&dest);
+                    return Ok(());
+                }
+                return Err(e);
+            }
+        };
         if !same(&created, &fs::symlink_metadata(&dest)?) {
             return Err(io::Error::other("output changed"));
         }
-        if let Err(e) = result {
-            fs::remove_file(&dest)?;
-            return Err(e);
+        if self.opts.synchronous {
+            let parent = dest
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            File::open(parent)?.sync_all()?;
         }
         if !self.opts.keep {
             if !same(meta, &fs::symlink_metadata(path)?) {
@@ -427,18 +491,32 @@ impl Run {
             }
             fs::remove_file(path)?;
         }
-        Ok(())
+        conversion.report(&self.opts, Some(path), Some(&dest))
+    }
+    fn exists(&mut self, path: &Path) {
+        self.message(
+            path.as_os_str(),
+            " already exists;\tnot overwritten",
+            2,
+            false,
+        )
     }
     fn operand(&mut self, path: &Path) {
         let mut path = path.to_owned();
         let mut meta = fs::symlink_metadata(&path);
         if self.opts.decode
-            && suffix(&path).is_none()
+            && self.opts.suffix(&path).is_none()
             && meta
                 .as_ref()
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         {
-            for ext in [".gz", ".z", "-z", ".Z"] {
+            for ext in [
+                self.opts.suffix.as_os_str(),
+                OsStr::new(".gz"),
+                OsStr::new(".z"),
+                OsStr::new("-z"),
+                OsStr::new(".Z"),
+            ] {
                 let mut candidate = path.clone();
                 candidate.as_mut_os_string().push(ext);
                 meta = fs::symlink_metadata(&candidate);
@@ -448,7 +526,7 @@ impl Run {
                 }
             }
             if meta.is_err() {
-                path.as_mut_os_string().push(".gz");
+                path.as_mut_os_string().push(&self.opts.suffix);
             }
         }
         if let Err(e) = meta.and_then(|m| self.file(&path, &m)) {
@@ -467,14 +545,7 @@ pub fn run(command: &str) -> ExitCode {
     }
     let (opts, files) = match Options::parse(command) {
         Ok(parsed) => parsed,
-        Err(flag) => {
-            if let Ok(mut err) = bu_sys::stderr() {
-                let _ = err.write_all(b"gzip: unsupported option ");
-                let _ = err.write_all(flag.as_bytes());
-                let _ = err.write_all(b"\n");
-            }
-            return ExitCode::FAILURE;
-        }
+        Err(code) => return code,
     };
     let limit = std::env::var_os("BTEST_STEP_LIMIT").and_then(|n| n.to_str()?.parse().ok());
     let mut state = Run {
@@ -486,7 +557,7 @@ pub fn run(command: &str) -> ExitCode {
     for file in files {
         if file == "-" {
             let input = bu_sys::stdin().and_then(|stdin| {
-                if state.opts.decode && stdin.is_terminal() {
+                if state.opts.decode && !state.opts.force && stdin.is_terminal() {
                     return Err(io::Error::other("compressed data not read from a terminal"));
                 }
                 state.filter(stdin, None, None)
@@ -499,7 +570,10 @@ pub fn run(command: &str) -> ExitCode {
         }
     }
     let t = &state.totals;
-    if t.files > 1 {
+    if t.files > 1 && !state.opts.quiet {
+        if state.opts.verbose {
+            let _ = bu_sys::Stdout.write_all(b"                            ");
+        }
         if let Err(e) = Totals::line(t.compressed, t.plain, t.overhead, OsStr::new("(totals)")) {
             state.error(OsStr::new("stdout"), e)
         }
