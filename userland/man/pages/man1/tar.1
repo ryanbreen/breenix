@@ -422,7 +422,8 @@ stays writable until the link is installed.
 Confine extraction to DIR under the destination. Use the archive basename
 without its recognized archive and compression suffixes if DIR is omitted.
 Specify DIR for standard input. A name already under DIR after rewriting
-and stripping keeps a single prefix.
+and stripping keeps a single prefix. A file named exactly DIR is
+extracted as that file. Later members cannot descend through it.
 .TP
 .B \-\-keep\-directory\-symlink
 Retain existing directory links whose relative targets resolve within

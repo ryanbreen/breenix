@@ -323,12 +323,7 @@ impl Root {
                 return Err(bad("-R requires privilege on copy-in"));
             }
         }
-        let mut root = File::open(dir)?;
-        if let Some(top) = &opts.extraction.top {
-            for part in top.split(|&b| b == b'/') {
-                root = directory(&root, &CString::new(part)?, true)?;
-            }
-        }
+        let root = File::open(dir)?;
         let mask = bu_sys::replace_umask(0);
         bu_sys::replace_umask(mask);
         Ok(Self {
@@ -344,6 +339,18 @@ impl Root {
             dirs: BTreeMap::new(),
             active: vec![],
         })
+    }
+    pub(super) fn enter_top(&mut self, top: &[u8]) -> Result<()> {
+        // Never descend through a leaf supplied by an earlier member.
+        if self.files.contains(top) || self.symlinks.contains_key(top) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        let mut dir = self.root.try_clone()?;
+        for part in top.split(|&b| b == b'/') {
+            dir = directory(&dir, &CString::new(part)?, true)?;
+        }
+        self.root = dir;
+        Ok(())
     }
     fn parent(&self, name: &[u8], create: bool) -> Result<(File, CString)> {
         let mut pieces = name.split(|&c| c == b'/');

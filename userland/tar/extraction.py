@@ -115,6 +115,24 @@ class Extraction(unittest.TestCase):
                         "--no-ignore-command-error", status=2)
         self.assertRegex(p.stderr, rb"^tar: [0-9]+: Child returned status 7\n")
 
+    def test_top_is_file(self):
+        self.unpack("--one-top-level=member")
+        self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+
+    def test_top_file_blocks_child_link(self):
+        self.file.write_bytes(b"data")
+        alias = self.dest / "alias"
+        os.link(self.file, alias)
+        subprocess.run([TAR, "-cf", "links.tar", "member", "alias"],
+                       cwd=self.dest, check=True, timeout=5)
+        self.file.unlink()
+        alias.unlink()
+        p = subprocess.run([TAR, "-xf", "links.tar", "--one-top-level=member"],
+                           cwd=self.dest, capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertEqual(self.file.read_bytes(), b"data")
+        self.assertFalse(alias.exists())
+
     def test_container_boundary(self):
         archive = self.dest / "tree.tar"
         archive.write_bytes((INPUT / "command.in").read_bytes())

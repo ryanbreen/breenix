@@ -141,6 +141,7 @@ fn members<R: Read>(
     // member. This bounds deferred metadata even on streams of tiny files.
     let mut budget = METADATA_LIMIT;
     let mut requests = selection::Requests::new(o);
+    let mut pending_top = o.extraction.top.as_deref();
     while !requests.complete() {
         let next = if o.tar {
             tar::next(r, &mut global, failure, o)?
@@ -211,8 +212,16 @@ fn members<R: Read>(
                 } else if e.kind() == SYM {
                     e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
                 }
-                if let Some(dest) = root.as_ref() {
-                    if !e.name.is_empty() {
+                if let Some(dest) = root.as_mut() {
+                    // An exact non-directory match is the leaf itself. Only
+                    // a directory or a child needs the top directory opened.
+                    if let Some(top) = pending_top {
+                        if root_dir || !e.name.is_empty() && (e.name != top || e.kind() == DIR) {
+                            dest.enter_top(top)?;
+                            pending_top = None;
+                        }
+                    }
+                    if !e.name.is_empty() && pending_top.is_none() {
                         o.extraction.relative(&mut e.name);
                         if e.name.is_empty() {
                             if e.kind() != DIR {
