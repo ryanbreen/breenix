@@ -102,6 +102,16 @@
       ],
       "source": "gnu",
       "fixture": "late"
+    },
+    {
+      "id": "directory",
+      "argv": [
+        "hi",
+        "a.gz",
+        "d"
+      ],
+      "source": "gnu",
+      "fixture": "directory"
     }
   ]
 }

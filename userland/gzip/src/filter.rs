@@ -35,6 +35,12 @@ pub fn filter(name: &OsStr, output: impl Write) -> io::Result<()> {
     } else {
         let meta;
         (path, meta) = state.resolve(Path::new(name));
+        if meta
+            .as_ref()
+            .is_ok_and(|m| m.is_dir() || (m.is_symlink() && path.is_dir()))
+        {
+            return Ok(());
+        }
         meta.and_then(|_| File::open(&path))
             .and_then(|file| state.convert(file, &mut out, Some(&path), None))
     };
