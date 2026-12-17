@@ -1,0 +1,301 @@
+//! GNU tar manual, Invoking GNU tar and Choosing Files and Names.
+//! GNU cpio manual, Copy-in Mode and Copy-out Mode.
+use super::*;
+use names::Transform;
+use std::os::unix::ffi::OsStringExt;
+use std::{collections::VecDeque, path::PathBuf};
+
+#[derive(Default)]
+pub struct Options {
+    pub tar: bool,
+    pub op: u8,
+    pub archive: Vec<u8>,
+    pub format: Option<Format>,
+    pub dir: PathBuf,
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+    pub exclude: Vec<Vec<u8>>,
+    pub rewrite: Vec<Transform>,
+    pub strip: usize,
+    pub absolute: bool,
+    pub preserve: bool,
+    pub numeric: bool,
+    pub sparse: bool,
+    pub verbose: bool,
+    pub sort: bool,
+    pub parents: bool,
+    pub times: bool,
+    pub null: bool,
+    pub quiet: bool,
+    pub verify: bool,
+    pub renumber: bool,
+    pub ignore_dev: bool,
+    pub no_owner: bool,
+    pub unconditional: bool,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    pub mtime: Option<i64>,
+}
+fn fmt(value: &[u8], tar: bool) -> Result<Format> {
+    use Format::*;
+    Ok(match (tar, value) {
+        (true, b"gnu" | b"oldgnu") => Gnu,
+        (true, b"posix" | b"pax") => Pax,
+        (true, b"ustar") => Ustar,
+        (true, b"v7") => V7,
+        (false, b"newc") => Newc,
+        (false, b"crc") => Crc,
+        (false, b"odc") => Odc,
+        (false, b"bin") => Bin,
+        _ => return Err(bad("unsupported archive format")),
+    })
+}
+fn help(tar: bool) {
+    if tar {
+        println!(
+            "Usage: tar -c|-t|-x [-f ARCHIVE] [OPTION]... [NAME]...
+Create, list, or unpack an uncompressed archive. Use - for the stream.
+  -C DIR   resolve following names under DIR     -v   show members
+  -T LIST  read more names                       -X   read exclusion patterns
+  --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
+  --strip-components=N   remove N leading parts on extraction
+  --format=gnu|ustar|pax|v7   select output layout
+  -S, --sparse   scan for holes (--hole-detection=raw)
+  -p   restore permissions                       --numeric-owner   use IDs"
+        )
+    } else {
+        println!(
+            "Usage: cpio -o|-i|-t [OPTION]... [PATTERN]...
+Create from a name list, unpack from stdin, or list an archive.
+  -H bin|odc|newc|crc   select format     -0   read NUL-delimited names
+  -d   make parents   -m   keep times    -v   show processed names
+  --no-absolute-filenames   strip roots   -F FILE   use FILE as archive
+  --reproducible   normalize inode and device numbers"
+        )
+    }
+}
+impl Options {
+    fn operation(&mut self, op: u8) -> Result<()> {
+        if !self.tar && matches!((self.op, op), (b'x', b't') | (b't', b'x')) {
+            self.op = b't'
+        } else if self.op != 0 && self.op != op {
+            return Err(bad("conflicting archive operations"));
+        } else {
+            self.op = op
+        }
+        Ok(())
+    }
+    fn names(&mut self, file: &[u8], exclude: bool) -> Result<()> {
+        let mut input: Box<dyn Read> = if file == b"-" {
+            Box::new(io::stdin().lock())
+        } else {
+            Box::new(std::fs::File::open(path(file))?)
+        };
+        let mut buf = vec![];
+        input
+            .by_ref()
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() > 8 * 1024 * 1024 {
+            return Err(bad("file list too large"));
+        }
+        for line in buf
+            .split(|&b| b == if self.null && !exclude { 0 } else { b'\n' })
+            .filter(|s| !s.is_empty())
+        {
+            if line.len() > PATH_LIMIT {
+                return Err(bad("file name too long"));
+            }
+            if exclude {
+                self.exclude.push(line.to_vec())
+            } else if self.tar && line.starts_with(b"-C ") {
+                self.dir.push(path(&line[3..]))
+            } else {
+                self.files.push((self.dir.clone(), line.to_vec()))
+            }
+        }
+        Ok(())
+    }
+    fn file(&mut self, name: Vec<u8>) -> Result<()> {
+        if name
+            .split(|&c| c == b'/')
+            .next()
+            .is_some_and(|s| s.contains(&b':'))
+        {
+            return Err(bad("remote archives (rmt) are not supported"));
+        }
+        self.archive = name;
+        Ok(())
+    }
+    pub fn parse(tar: bool) -> Result<Option<Self>> {
+        let mut o = Self {
+            tar,
+            dir: PathBuf::from("."),
+            archive: b"-".to_vec(),
+            ..Self::default()
+        };
+        let mut args: VecDeque<_> = std::env::args_os().skip(1).map(|s| s.into_vec()).collect();
+        let mut first = true;
+        let mut literal = false;
+        while let Some(word) = args.pop_front() {
+            let old = first && tar && !word.starts_with(b"-");
+            first = false;
+            if literal || word == b"-" || (!old && !word.starts_with(b"-")) {
+                o.files.push((o.dir.clone(), word));
+                continue;
+            }
+            if word == b"--" {
+                literal = true;
+                continue;
+            }
+            if let Some(long) = word.strip_prefix(b"--") {
+                let mut pieces = long.splitn(2, |&b| b == b'=');
+                let key = pieces.next().unwrap_or_default();
+                let mut inline = pieces.next();
+                let mut arg = || {
+                    inline
+                        .take()
+                        .map(<[u8]>::to_vec)
+                        .or_else(|| args.pop_front())
+                        .ok_or_else(|| bad("option requires an argument"))
+                };
+                match key {
+                    b"help" => {
+                        help(tar);
+                        return Ok(None);
+                    }
+                    b"version" => {
+                        println!(
+                            "{} (Breenix) {}",
+                            if tar { "tar" } else { "cpio" },
+                            env!("CARGO_PKG_VERSION")
+                        );
+                        return Ok(None);
+                    }
+                    b"create" => o.operation(b'c')?,
+                    b"extract" => o.operation(b'x')?,
+                    b"list" => o.operation(b't')?,
+                    b"verbose" => o.verbose = true,
+                    b"file" => o.file(arg()?)?,
+                    b"format" => o.format = Some(fmt(&arg()?, tar)?),
+                    b"directory" => o.dir.push(path(&arg()?)),
+                    b"numeric-owner" if tar => o.numeric = true,
+                    b"absolute-names" if tar => o.absolute = true,
+                    b"same-permissions" | b"preserve-permissions" if tar => o.preserve = true,
+                    b"strip-components" if tar => o.strip = number(digits(&arg()?, 10)?)?,
+                    b"exclude" if tar => o.exclude.push(arg()?),
+                    b"files-from" if tar => o.names(&arg()?, false)?,
+                    b"exclude-from" if tar => o.names(&arg()?, true)?,
+                    b"transform" | b"xform" if tar => o.rewrite.extend(Transform::parse(&arg()?)?),
+                    b"sparse" if tar => o.sparse = true,
+                    b"hole-detection" if tar => {
+                        if arg()? != b"raw" {
+                            return Err(bad("only raw hole detection is supported"));
+                        }
+                    }
+                    b"sort" if tar => {
+                        if arg()? == b"name" {
+                            o.sort = true
+                        } else {
+                            return Err(bad("only name sorting is supported"));
+                        }
+                    }
+                    b"owner" if tar => o.uid = Some(number(digits(&arg()?, 10)?)?),
+                    b"group" if tar => o.gid = Some(number(digits(&arg()?, 10)?)?),
+                    b"mtime" if tar => {
+                        o.mtime = Some(number(digits(
+                            arg()?
+                                .strip_prefix(b"@")
+                                .ok_or_else(|| bad("expected @seconds"))?,
+                            10,
+                        )?)?)
+                    }
+                    b"pax-option" if tar => {
+                        if arg()? != b"delete=atime,delete=ctime" {
+                            return Err(bad("unsupported pax keyword option"));
+                        }
+                    }
+                    b"acls" => return Err(bad("ACLs are not supported")),
+                    b"selinux" => return Err(bad("SELinux are not supported")),
+                    b"rmt-command" | b"rsh-command" => {
+                        return Err(bad("remote archives (rmt) are not supported"))
+                    }
+                    b"null" if !tar => o.null = true,
+                    b"make-directories" if !tar => o.parents = true,
+                    b"preserve-modification-time" if !tar => o.times = true,
+                    b"no-absolute-filenames" if !tar => o.absolute = false,
+                    b"quiet" if !tar => o.quiet = true,
+                    b"only-verify-crc" if !tar => o.verify = true,
+                    b"no-preserve-owner" if !tar => o.no_owner = true,
+                    b"unconditional" if !tar => o.unconditional = true,
+                    b"renumber-inodes" if !tar => o.renumber = true,
+                    b"ignore-devno" if !tar => o.ignore_dev = true,
+                    b"reproducible" if !tar => {
+                        o.ignore_dev = true;
+                        o.renumber = true
+                    }
+                    _ => return Err(bad("unsupported archive option")),
+                }
+                if inline.is_some() {
+                    return Err(bad("unexpected option value"));
+                }
+                continue;
+            }
+            let flags = &word[usize::from(!old)..];
+            for (i, &c) in flags.iter().enumerate() {
+                let takes = if tar {
+                    b"fCTXH".contains(&c)
+                } else {
+                    b"HDFIOR".contains(&c)
+                };
+                let mut arg = || {
+                    if !old && i + 1 < flags.len() {
+                        Ok(flags[i + 1..].to_vec())
+                    } else {
+                        args.pop_front().ok_or_else(|| bad("missing argument"))
+                    }
+                };
+                match (tar, c) {
+                    (true, b'c') | (false, b'o') => o.operation(b'c')?,
+                    (true, b'x') | (false, b'i') => o.operation(b'x')?,
+                    (_, b't') => o.operation(b't')?,
+                    (_, b'v') => o.verbose = true,
+                    (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
+                    (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
+                    (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
+                    (true, b'p') => o.preserve = true,
+                    (true, b'P') => o.absolute = true,
+                    (true, b'S') => o.sparse = true,
+                    (true, b'T' | b'X') => o.names(&arg()?, c == b'X')?,
+                    (false, b'0') => o.null = true,
+                    (false, b'd') => o.parents = true,
+                    (false, b'm') => o.times = true,
+                    (false, b'u') => o.unconditional = true,
+                    (false, b'c') => o.format = Some(Format::Odc),
+                    (false, b'R') => {
+                        let v = arg()?;
+                        let mut fields = v.splitn(2, |&c| c == b':');
+                        o.uid = Some(number(digits(fields.next().unwrap_or_default(), 10)?)?);
+                        if let Some(gid) = fields.next() {
+                            o.gid = Some(number(digits(gid, 10)?)?)
+                        }
+                    }
+                    _ => return Err(bad("unsupported archive option")),
+                }
+                if takes && !old {
+                    break;
+                }
+            }
+        }
+        if o.op == 0 {
+            return Err(bad("choose an archive operation"));
+        }
+        if o.op == b'c' {
+            if !tar {
+                o.names(b"-", false)?
+            } else if o.files.is_empty() {
+                return Err(bad("refusing to create an empty archive"));
+            }
+        }
+        Ok(Some(o))
+    }
+}

@@ -131,6 +131,18 @@ name = "bu-ar"
 version = "0.1.0"
 
 [[package]]
+name = "bu-archive"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-regex",
+ "bu-sys",
+ "bu-time",
+ "bu-walk",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-bytes"
 version = "0.1.0"
 
@@ -527,6 +539,13 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "chown",
+]
+
+[[package]]
+name = "cpio"
+version = "0.1.0"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
@@ -1736,6 +1755,13 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "tar"
+version = "0.1.0"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]
