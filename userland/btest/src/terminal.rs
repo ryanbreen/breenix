@@ -56,7 +56,7 @@ fn settings(master: &File, out: &mut Vec<u8>, phase: &str) -> io::Result<()> {
     writeln!(out)
 }
 
-fn matches_text(vt: &TermEmu, row: usize, mut col: usize, text: &str) -> bool {
+fn text_end(vt: &TermEmu, row: usize, mut col: usize, text: &str) -> Option<usize> {
     let (cols, rows) = vt.size();
     for c in text.chars() {
         if row >= rows
@@ -64,11 +64,74 @@ fn matches_text(vt: &TermEmu, row: usize, mut col: usize, text: &str) -> bool {
             || vt.cell(col, row).raw_byte.is_some()
             || vt.cell(col, row).ch != c
         {
-            return false;
+            return None;
         }
         col += bu_locale::wcwidth(c).max(1) as usize;
     }
-    true
+    Some(col)
+}
+
+fn wait_matches(vt: &TermEmu, step: &Step) -> bool {
+    let Step::Wait {
+        row,
+        col,
+        text,
+        prompt,
+    } = step
+    else {
+        return false;
+    };
+    if let Some(prompt) = prompt {
+        if vt.cursor() != (prompt.cursor_col, prompt.row) {
+            return false;
+        }
+        let Some(end) = text_end(vt, prompt.row, 0, &prompt.text) else {
+            return false;
+        };
+        for x in end..vt.size().0 {
+            let cell = vt.cell(x, prompt.row);
+            if cell.ch != ' ' || cell.raw_byte.is_some() {
+                return false;
+            }
+        }
+    }
+    match col {
+        Some(col) => text_end(vt, *row, *col, text).is_some(),
+        None => (0..vt.size().0).any(|x| text_end(vt, *row, x, text).is_some()),
+    }
+}
+
+#[test]
+fn incremental_search_waits_for_the_complete_prompt() {
+    let suite = bu_case::Suite::parse(include_str!("../../less/suite/manifest.json")).unwrap();
+    let case = suite.cases.iter().find(|c| c.id == "incremental").unwrap();
+    let steps = &case.script.as_ref().unwrap().steps;
+    let wait = steps
+        .windows(3)
+        .find_map(|steps| match steps {
+            [Step::Send(keys), wait, Step::Screen { .. }] if keys == b"/bir" => Some(wait),
+            _ => None,
+        })
+        .unwrap();
+    let mut vt = TermEmu::new_wide(64, 6);
+    // The result already matches after the first byte of the query (#3926).
+    vt.feed(b"red bird\x1b[6;1H/b");
+    let old = Script::parse(
+        bu_case::json::Json::parse(r#"[{"wait":"red bird","row":1,"any_col":true},{"exit":true}]"#)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(wait_matches(&vt, &old.steps[0]));
+    assert_eq!(vt.cursor(), (2, 5));
+    assert!(!wait_matches(&vt, wait), "captured /b");
+    vt.feed(b"\x1b[6;5H");
+    assert!(!wait_matches(&vt, wait), "prompt still reads /b");
+    vt.feed(b"\x1b[6;3Hir\x1b[6;3H");
+    assert!(!wait_matches(&vt, wait), "cursor still at column 3");
+    vt.feed(b"\x1b[6;5H");
+    assert!(wait_matches(&vt, wait));
+    vt.feed(b"\x1b[1;1Halpha\x1b[6;5H");
+    assert!(!wait_matches(&vt, wait), "lost the result");
 }
 
 fn screen(vt: &TermEmu, colors: bool) -> String {
@@ -338,14 +401,14 @@ pub fn run(
         }
         if vt.replies.is_empty() {
             match step {
-                Step::Wait { row, col, text }
-                    if match col {
-                        Some(col) => matches_text(&vt, *row, *col, text),
-                        None => (0..vt.size().0).any(|x| matches_text(&vt, *row, x, text)),
-                    } =>
-                {
+                Step::Wait { prompt, .. } if wait_matches(&vt, step) => {
                     settings(&master, &mut out, "during")?;
                     index += 1;
+                    // Capture the matched prompt before another PTY read can move it.
+                    if let (Some(_), Step::Screen { colors }) = (prompt, &script.steps[index]) {
+                        out.extend_from_slice(screen(&vt, *colors).as_bytes());
+                        index += 1;
+                    }
                     continue;
                 }
                 Step::Exit {

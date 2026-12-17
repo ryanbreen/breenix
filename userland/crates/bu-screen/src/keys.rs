@@ -20,6 +20,9 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    Function(u8),
+    /// XTerm modifier bits (Shift 1, Alt 2, Control 4).
+    Modified(Box<Key>, u8),
     Paste(Vec<u8>),
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +51,10 @@ const KEYS: &[(&[u8], Key)] = &[
     (b"\x1b[F", Key::End),
     (b"\x1bOH", Key::Home),
     (b"\x1bOF", Key::End),
+    (b"\x1bOP", Key::Function(1)),
+    (b"\x1bOQ", Key::Function(2)),
+    (b"\x1bOR", Key::Function(3)),
+    (b"\x1bOS", Key::Function(4)),
     (b"\x1b[1~", Key::Home),
     (b"\x1b[2~", Key::Insert),
     (b"\x1b[3~", Key::Delete),
@@ -56,7 +63,42 @@ const KEYS: &[(&[u8], Key)] = &[
     (b"\x1b[6~", Key::PageDown),
     (b"\x1b[7~", Key::Home),
     (b"\x1b[8~", Key::End),
+    (b"\x1b[15~", Key::Function(5)),
+    (b"\x1b[17~", Key::Function(6)),
+    (b"\x1b[18~", Key::Function(7)),
+    (b"\x1b[19~", Key::Function(8)),
+    (b"\x1b[20~", Key::Function(9)),
+    (b"\x1b[21~", Key::Function(10)),
+    (b"\x1b[23~", Key::Function(11)),
+    (b"\x1b[24~", Key::Function(12)),
 ];
+
+// XTerm Control Sequences, PC-style function keys. Modified keys insert
+// ";modifier" before the final byte, with parameter 1 for CSI letters.
+// bcapture --linux infocmp -1 -x xterm-256color also gives kcbt (Shift-Tab).
+fn modified(bytes: &[u8]) -> Option<(Key, usize)> {
+    let body = bytes.strip_prefix(b"\x1b[")?;
+    if body.starts_with(b"Z") {
+        return Some((Key::Modified(Box::new(Key::Byte(b'\t')), 1), 3));
+    }
+    let split = body.iter().take(3).position(|&b| b == b';')?;
+    let [modifier @ b'2'..=b'8', end, ..] = body[split + 1..] else {
+        return None;
+    };
+    let code = &body[..split];
+    let (_, key) = KEYS.iter().find(|(sequence, _)| {
+        sequence.last() == Some(&end)
+            && if end == b'~' {
+                &sequence[2..sequence.len() - 1] == code
+            } else {
+                code == b"1"
+            }
+    })?;
+    Some((
+        Key::Modified(Box::new(key.clone()), modifier - b'1'),
+        split + 5,
+    ))
+}
 
 #[derive(Default)]
 pub struct Decoder {
@@ -85,8 +127,18 @@ impl Decoder {
             )
         } else if let Some((seq, key)) = KEYS.iter().find(|(s, _)| self.pending.starts_with(s)) {
             (key.clone(), seq.len())
+        } else if let Some(event) = modified(&self.pending) {
+            event
         } else if !expired
             && (START.starts_with(&self.pending)
+                || self.pending.strip_prefix(b"\x1b[").is_some_and(|body| {
+                    let code = match body {
+                        [code @ .., b';'] | [code @ .., b';', b'2'..=b'8'] => code,
+                        _ => return false,
+                    };
+                    KEYS.iter()
+                        .any(|(s, _)| s.ends_with(b"~") && &s[2..s.len() - 1] == code)
+                })
                 || KEYS.iter().any(|(s, _)| s.starts_with(&self.pending)))
         {
             return None;

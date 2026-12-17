@@ -1,5 +1,67 @@
 use bu_screen::{Decoder, Key, Prompt, Screen};
 
+// bcapture --linux infocmp -1 -x xterm-256color, ncurses-bin 6.5.
+// kcbt, kf1..kf63 and the modified cursor and editing keypad entries.
+#[test]
+fn terminal_keys_are_single_events() {
+    let check = |sequence: &str, key: Key| {
+        let mut keys = Decoder::default();
+        let (last, prefix) = sequence.as_bytes().split_last().unwrap();
+        for b in prefix {
+            keys.push(&[*b]);
+            assert_eq!(keys.take(false), None, "{sequence:?}");
+        }
+        keys.push(&[*last, b'x']);
+        assert_eq!(keys.take(false), Some(key), "{sequence:?}");
+        assert_eq!(keys.take(false), Some(Key::Byte(b'x')));
+    };
+    check("\x1b[Z", Key::Modified(Box::new(Key::Byte(b'\t')), 1));
+    let letters = [
+        Key::Up,
+        Key::Down,
+        Key::Right,
+        Key::Left,
+        Key::End,
+        Key::Home,
+        Key::Function(1),
+        Key::Function(2),
+        Key::Function(3),
+        Key::Function(4),
+    ];
+    let numbered = [
+        (2, Key::Insert),
+        (3, Key::Delete),
+        (5, Key::PageUp),
+        (6, Key::PageDown),
+        (15, Key::Function(5)),
+        (17, Key::Function(6)),
+        (18, Key::Function(7)),
+        (19, Key::Function(8)),
+        (20, Key::Function(9)),
+        (21, Key::Function(10)),
+        (23, Key::Function(11)),
+        (24, Key::Function(12)),
+    ];
+    for (end, key) in "ABCDFHPQRS".chars().zip(letters) {
+        check(&format!("\x1bO{end}"), key.clone());
+        for modifier in 2..=7 {
+            check(
+                &format!("\x1b[1;{modifier}{end}"),
+                Key::Modified(Box::new(key.clone()), modifier - 1),
+            );
+        }
+    }
+    for (n, key) in numbered {
+        check(&format!("\x1b[{n}~"), key.clone());
+        for modifier in 2..=7 {
+            check(
+                &format!("\x1b[{n};{modifier}~"),
+                Key::Modified(Box::new(key.clone()), modifier - 1),
+            );
+        }
+    }
+}
+
 #[test]
 fn ambiguous_escape_and_paste() {
     let mut keys = Decoder::default();

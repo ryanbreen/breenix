@@ -30,6 +30,7 @@ TERM screen*
 TERM tmux*
 TERM linux
 TERM breenix*
+TERM bterm
 TERM *color*
 COLORTERM ?*
 RESET 0

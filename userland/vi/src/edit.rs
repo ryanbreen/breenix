@@ -252,6 +252,7 @@ impl Visual {
             Key::Insert => b'i',
             Key::PageUp => 2,
             Key::PageDown => 6,
+            Key::Function(_) | Key::Modified(..) => return Ok(()),
             Key::Paste(data) => {
                 self.reset();
                 self.keys.push(Key::Paste(data.clone()));
