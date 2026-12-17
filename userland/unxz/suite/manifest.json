@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "program": "unxz",
+  "binary": "unxz",
+  "cases": [
+    {
+      "id": "keep",
+      "argv": [
+        "--keep",
+        "a.txz"
+      ],
+      "source": "gnu",
+      "fixture": "keep",
+      "tree": [
+        "a.txz",
+        "a.tar"
+      ]
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "replace",
+      "tree": [
+        "b.xz",
+        "b"
+      ]
+    },
+    {
+      "id": "damaged",
+      "argv": [
+        "c.xz"
+      ],
+      "source": "gnu",
+      "fixture": "damaged",
+      "tree": [
+        "c.xz",
+        "c"
+      ]
+    },
+    {
+      "id": "collision",
+      "argv": [
+        "out.xz"
+      ],
+      "tree": [
+        "out.xz",
+        "out",
+        "protected"
+      ],
+      "fixture": "collision",
+      "source": "gnu"
+    }
+  ]
+}

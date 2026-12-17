@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "lzcat",
+  "binary": "lzcat",
+  "cases": [
+    {
+      "id": "marker",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "known",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "short",
+      "argv": [],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 7,
+        "mutation": "truncate",
+        "count": 3,
+        "status": 1,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    }
+  ]
+}
