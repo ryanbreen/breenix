@@ -378,6 +378,23 @@ impl<W: Write> Writer<'_, W> {
         // With -G or -g, append and update visit the children without
         // appending directory headers (GNU 1.35 appinc and updinc).
         let edit_dir = self.o.incremental && self.o.op != b'c' && kind == DIR;
+        let recurse =
+            self.o.tar && (!self.o.incremental || edit_dir) && m.is_dir() && root.recursive();
+        // Open the directory before emitting its header or queuing removal.
+        // Keep the iterator so traversal uses the same successful open.
+        let mut entries = None;
+        let mut names = None;
+        if recurse && !boundary && tag.is_none() {
+            let metadata = &self.o.metadata;
+            match metadata.directory(&p, |err| self.reject_source(name, "utime", err)) {
+                Ok(Some(list)) => names = Some(list),
+                Ok(None) => match fs::read_dir(&p) {
+                    Ok(dir) => entries = Some(dir),
+                    Err(e) => return self.reject_source(name, "open", e),
+                },
+                Err(e) => return self.reject_source(name, "open", e),
+            }
+        }
         if !edit_dir && self.previous.older(&e.name, &m) {
             // Read the target, but remove only the directory entry originally named.
             let link = if self.o.dereference && self.o.metadata.remove {
@@ -400,7 +417,7 @@ impl<W: Write> Writer<'_, W> {
                     .stored += 1;
             }
         }
-        if self.o.tar && (!self.o.incremental || edit_dir) && m.is_dir() && root.recursive() {
+        if recurse {
             let mut prefix = name.to_vec();
             if !prefix.ends_with(b"/") {
                 prefix.push(b'/');
@@ -426,10 +443,7 @@ impl<W: Write> Writer<'_, W> {
                 next.extend_from_slice(leaf.as_bytes());
                 children.push((next, ino));
             };
-            let metadata = &self.o.metadata;
-            if let Some(names) =
-                metadata.directory(&p, |err| self.reject_source(name, "utime", err))?
-            {
+            if let Some(names) = names {
                 for leaf in names {
                     let ino = if self.o.metadata.sort == tar::metadata::Sort::Inode {
                         fs::symlink_metadata(p.join(&leaf))?.ino()
@@ -438,12 +452,8 @@ impl<W: Write> Writer<'_, W> {
                     };
                     add(&leaf, ino);
                 }
-            } else {
+            } else if let Some(entries) = entries {
                 use std::os::unix::fs::DirEntryExt;
-                let entries = match fs::read_dir(p) {
-                    Err(e) if self.o.ignore_failed => return self.reject_source(name, "open", e),
-                    result => result?,
-                };
                 for child in entries {
                     match child {
                         Ok(child) => add(&child.file_name(), child.ino()),

@@ -70,6 +70,17 @@ class Creation(unittest.TestCase):
                 expected.extend("d/" + name for name in names if name not in omitted)
                 self.assertEqual(self.tar("-tf", "a").stdout.decode().splitlines(), expected)
 
+    def test_unreadable_directory(self):
+        # Run as an unprivileged owner so mode 000 denies directory access.
+        locked = self.d / "x"
+        locked.mkdir()
+        (locked / "b").touch()
+        self.addCleanup(locked.chmod, 0o700)
+        locked.chmod(0)
+        p = self.tar("-cf", "a", "--sort=name", "--ignore-failed-read", "d")
+        self.assertEqual(p.stderr, b"tar: d/x: Warning: Cannot open: Permission denied\n")
+        self.assertEqual(self.tar("-tf", "a").stdout, b"d/\nd/file\n")
+
     def test_snapshot(self):
         snap = self.root / "snap"
         m = self.d.stat()
