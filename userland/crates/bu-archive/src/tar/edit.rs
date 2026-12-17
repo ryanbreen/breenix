@@ -321,7 +321,11 @@ fn delete_file(o: &Options, file: &mut File) -> Result<()> {
     selection.finish()
 }
 
-pub(crate) fn run(o: &mut Options, rejected: &mut Option<io::Error>) -> Result<()> {
+pub(crate) fn run(
+    o: &mut Options,
+    rejected: &mut Option<io::Error>,
+    status: &mut ExitCode,
+) -> Result<()> {
     if o.compression.is_some() {
         return Err(bad("Cannot update compressed archives\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));
     }
@@ -358,7 +362,11 @@ pub(crate) fn run(o: &mut Options, rejected: &mut Option<io::Error>) -> Result<(
     if o.op == DELETE {
         probe(&mut file)?;
         file.rewind()?;
-        return delete_file(o, &mut file);
+        delete_file(o, &mut file)?;
+        if o.verify {
+            *status = compare::verify(o, &mut file)?;
+        }
+        return Ok(());
     }
     let dest = (meta.dev(), meta.ino());
     let (pos, previous) = end(&mut file, o)?;
@@ -367,5 +375,9 @@ pub(crate) fn run(o: &mut Options, rejected: &mut Option<io::Error>) -> Result<(
         concatenate(o, dest, &mut file, pos)
     } else {
         create::archive(o, Some(dest), &mut file, pos, &previous, None, rejected)
+    }?;
+    if o.verify {
+        *status = compare::verify(o, &mut file)?;
     }
+    Ok(())
 }

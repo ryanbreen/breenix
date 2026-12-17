@@ -6,8 +6,10 @@ mod create;
 mod display;
 mod extract;
 mod filter;
+mod ignore;
 mod names;
 mod progress;
+mod reporting;
 mod selection;
 mod tar;
 mod unpack;
@@ -209,15 +211,17 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     let mut rejected = opts.list_error.take();
     let writing = matches!(opts.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE);
     let result = match opts.op {
-        b'c' => create::run(&opts, &mut rejected),
-        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts, &mut rejected),
+        b'c' => create::run(&opts, &mut rejected, &mut status),
+        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts, &mut rejected, &mut status),
         _ => filter::read(&opts, |stream, file| {
             status = read_archive(&opts, stream, file, steps)?;
             Ok(())
         }),
     };
     result.and(opts.progress.report(writing, true))?;
-    opts.metadata.remove_sources()?;
+    if status == ExitCode::SUCCESS {
+        opts.metadata.remove_sources()?;
+    }
     rejected.map_or(Ok(status), Err)
 }
 
@@ -243,7 +247,7 @@ fn read_archive(
         steps: 0,
     };
     let res = match opts.op {
-        b'd' => tar::compare::run(opts, &mut input),
+        _ if is_tar && (opts.op == b'd' || opts.verify) => tar::compare::run(opts, &mut input),
         tar::TEST_LABEL => tar::test_label(opts, &mut input),
         _ => unpack::run(opts, &mut input, file).map(|()| ExitCode::SUCCESS),
     };

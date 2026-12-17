@@ -1,8 +1,40 @@
 # Tar options and reference cases
 
-**Daily 10/10, full 128/150** after part 2 of the remaining options.
-[REMAINING.md](REMAINING.md) records the stage 3 baseline of 94, the 15
-additions in part 1, the 19 in part 2, the 18 left, and four uncounted refusals.
+**Daily 10/10, full 146/150** after part 3.
+[REMAINING.md](REMAINING.md) records the stage 3 baseline of 94, additions
+of 15, 19, and 18, and four uncounted refusals.
+
+## Creation, snapshots, verification, and reporting
+
+See GNU tar 1.35 on [checkpoints and warnings](https://www.gnu.org/software/tar/manual/tar.pdf#page=61),
+[ID translation](https://www.gnu.org/software/tar/manual/tar.pdf#page=81),
+[snapshots](https://www.gnu.org/software/tar/manual/tar.pdf#page=98),
+[ignore files](https://www.gnu.org/software/tar/manual/tar.pdf#page=117),
+[quoting](https://www.gnu.org/software/tar/manual/tar.pdf#page=123),
+[verification](https://www.gnu.org/software/tar/manual/tar.pdf#page=194),
+and [tar(1)](https://man7.org/linux/man-pages/man1/tar.1.html).
+
+Use `bcapture --linux` for the part 3 manifest rows and add
+`--cross-decode tar` for `checked-links`. The `ignores` fixture records
+that GNU tar 1.35 matches the local `*.tmp` glob against nested paths
+too. The VCS case reads both a Git rule and a CVS rule below it.
+The ID maps cover the reference account and the first sixteen IDs
+allocated by the account store, starting at 1000. Explicit owner and
+group values exercise the precedence of a matching rule.
+
+The `check-link` capture creates a second link at record 32, inside
+the preceding file. GNU reports the first name without a count.
+The `raw-link` tree checks both names after removal. With a directory
+link, Breenix refuses removal before walking the target to avoid
+deleting its contents. Run `python3 userland/tar/creation.py PATH_TO_BUILT_TAR`
+on Linux for link identities, directory cycles, ignore scope, snapshot
+device changes, level zero, raw map bytes, and changed payloads.
+
+The quoting inputs reuse `native`, `command`, and `list`. The warning
+cases reuse `one-zero`. For the diagnostic class list, capture
+`-t --warning=oops`. For verification after append, capture
+`-rWvf a new` with `edit`. The reference lists the new member and
+then checks both the original member and the addition.
 
 ## Archive reads and extraction
 

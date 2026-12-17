@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "path": "s",
+      "kind": "symlink",
+      "target": "x"
+    },
+    {
+      "path": "x",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "6869"
+    }
+  ]
+}

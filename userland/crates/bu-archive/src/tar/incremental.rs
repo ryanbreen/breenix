@@ -190,8 +190,11 @@ impl Backup {
                     {
                         return Err(bad("archive is the snapshot"));
                     }
-                    let input = bytes(&mut File::open(snapshot)?, m.len(), unpack::METADATA_LIMIT)?;
-                    previous = Snapshot::parse(&input)?;
+                    if o.level != Some(0) {
+                        let input =
+                            bytes(&mut File::open(snapshot)?, m.len(), unpack::METADATA_LIMIT)?;
+                        previous = Snapshot::parse(&input)?;
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e),
@@ -254,11 +257,14 @@ impl Backup {
         writer: &mut create::Writer<'_, impl Write>,
     ) -> Result<()> {
         let mut headers = vec![];
+        // Ignore only the device part of snapshot comparisons. Keep
+        // physical identities for cycle checks, output, and mount boundaries.
+        let key = |id: Identity| if o.no_device { (0, id.1) } else { id };
         let by_id: BTreeMap<_, _> = self
             .previous
             .dirs
             .iter()
-            .map(|(name, dir)| (dir.id, name))
+            .map(|(name, dir)| (key(dir.id), name))
             .collect();
         let mut inventories = vec![];
         let mut budget = unpack::METADATA_LIMIT;
@@ -267,7 +273,7 @@ impl Backup {
             if root.excluded(&o.selection, name) {
                 continue;
             }
-            let m = match fs::symlink_metadata(root.base.join(path(name))) {
+            let m = match o.source_metadata(&root.base.join(path(name))) {
                 Ok(m) => m,
                 Err(e) => {
                     writer.reject_source(name, "stat", e)?;
@@ -287,6 +293,7 @@ impl Backup {
             while name.len() > 1 && name.ends_with(b"/") {
                 name.pop();
             }
+            let mut walk = ignore::Walk::default();
             let mut dirs = vec![(name.clone(), name, m, false)];
             while let Some((name, prior, m, boundary)) = dirs.pop() {
                 let p = root.base.join(path(&name));
@@ -295,18 +302,27 @@ impl Backup {
                     continue;
                 }
                 let id = identity(&m);
-                let old = self.previous.dirs.get(&prior).filter(|d| d.id == id);
-                if o.verbose && (old.is_none() || prior != name) {
-                    let msg: &[u8] = if old.is_none() && !self.previous.dirs.contains_key(&name) {
-                        b": Directory is new\n"
-                    } else {
-                        b": Directory has been renamed\n"
-                    };
-                    io::stderr().write_all(&[b"tar: ", &name[..], msg].concat())?;
+                walk.parent(&name);
+                walk.enter(o, root, &p, &name, id)?;
+                let old = self
+                    .previous
+                    .dirs
+                    .get(&prior)
+                    .filter(|d| key(d.id) == key(id));
+                if old.is_none() || prior != name {
+                    let (class, msg): (&str, &[u8]) =
+                        if old.is_none() && !self.previous.dirs.contains_key(&name) {
+                            ("new-directory", b": Directory is new\n")
+                        } else {
+                            ("rename-directory", b": Directory has been renamed\n")
+                        };
+                    if o.warn(class, o.verbose) {
+                        io::stderr().write_all(&[b"tar: ", &name[..], msg].concat())?;
+                    }
                 }
                 let tag = root.marker(&o.selection, &p);
                 if let Some(tag) = tag {
-                    if o.verbose {
+                    if o.warn("cachedir", o.verbose) {
                         tag.report(&name)?;
                     }
                     if tag.keep == selection::Keep::Nothing {
@@ -352,7 +368,11 @@ impl Backup {
                         complete = false;
                         continue;
                     }
-                    let child = match fs::symlink_metadata(p.join(path(leaf))) {
+                    if root.excluded(&o.selection, &next) || walk.ignored(&next)? {
+                        record(&mut data, b'N', leaf);
+                        continue;
+                    }
+                    let child = match o.source_metadata(&p.join(path(leaf))) {
                         Ok(child) => child,
                         Err(e) => {
                             writer.reject_source(&next, "stat", e)?;
@@ -360,20 +380,22 @@ impl Backup {
                             continue;
                         }
                     };
-                    let skipped = root.excluded(&o.selection, &next)
-                        || tag
-                            .is_some_and(|t| t.keep != selection::Keep::Marker || t.name() != leaf)
+                    let skipped = tag
+                        .is_some_and(|t| t.keep != selection::Keep::Marker || t.name() != leaf)
                         || [self.file, dest].contains(&Some(identity(&child)))
                         || child.mode() & TYPE == SOCKET;
                     let cross = o.selection.one_fs && child.dev() != m.dev();
                     let code = if skipped {
                         b'N'
                     } else if child.is_dir() {
+                        if o.dereference {
+                            walk.check_cycle(identity(&child))?;
+                        }
                         let mut source = join(&prior, leaf);
                         // Only move a vanished sibling into a fresh name. For
                         // overlapping moves, store a full copy instead.
                         if old.is_some() && !self.previous.dirs.contains_key(&source) {
-                            if let Some(&from) = by_id.get(&identity(&child)) {
+                            if let Some(&from) = by_id.get(&key(identity(&child))) {
                                 if let Some(old_leaf) = path(from).file_name().filter(|s| {
                                     path(from).parent() == Some(path(&prior))
                                         && !children.contains(s.as_bytes())

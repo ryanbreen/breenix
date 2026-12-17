@@ -24,11 +24,16 @@ pub struct Operand {
     pattern: Pattern,
     excludes: usize,
     tags: usize,
+    ignores: usize,
 }
 
 impl Operand {
     pub fn name(&self) -> &[u8] {
         &self.pattern.text
+    }
+
+    pub(super) fn ignore_sources<'a>(&self, s: &'a Selection) -> &'a [ignore::Source] {
+        &s.ignores[..self.ignores]
     }
 
     pub fn recursive(&self) -> bool {
@@ -232,6 +237,7 @@ pub struct Selection {
     flags: Flags,
     exclude: Vec<Pattern>,
     tags: Vec<Tag>,
+    ignores: Vec<ignore::Source>,
     pub one_fs: bool,
     date: Option<Vec<u8>>,
     mtime_only: bool,
@@ -250,6 +256,7 @@ impl Selection {
             },
             excludes: self.exclude.len(),
             tags: self.tags.len(),
+            ignores: self.ignores.len(),
         }
     }
 
@@ -276,6 +283,20 @@ impl Selection {
         Ok(())
     }
 
+    pub fn ignore(&mut self, key: &[u8], file: Vec<u8>) -> Result<()> {
+        if matches!(&file[..], b"" | b"." | b"..") || file.contains(&b'/') {
+            return Err(bad("expected an ignore file name"));
+        }
+        self.unused
+            .push([b"--", key, " ‘".as_bytes(), &file, "’".as_bytes()].concat());
+        self.ignores.push(if key == b"exclude-ignore" {
+            ignore::Source::Local(file)
+        } else {
+            ignore::Source::Recursive(file)
+        });
+        Ok(())
+    }
+
     pub fn flag(&mut self, key: &[u8]) -> bool {
         let flags = &mut self.flags;
         match key {
@@ -289,6 +310,7 @@ impl Selection {
             b"no-wildcards-match-slash" => flags.component_only = true,
             b"recursion" => flags.shallow = false,
             b"no-recursion" => flags.shallow = true,
+            b"exclude-vcs-ignores" => self.ignores.push(ignore::Source::Vcs),
             b"exclude-vcs" => {
                 for name in VCS {
                     self.add_pattern(name.to_vec())
@@ -318,6 +340,9 @@ impl Selection {
             self.exclude(p.to_vec());
         } else if let Some(i) = option.iter().position(|&b| b == b'=') {
             let key = &option[..i];
+            if matches!(key, b"exclude-ignore" | b"exclude-ignore-recursive") {
+                return self.ignore(key, option[i + 1..].to_vec());
+            }
             if !matches!(
                 key,
                 b"exclude-tag" | b"exclude-tag-under" | b"exclude-tag-all"

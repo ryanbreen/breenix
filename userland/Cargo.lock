@@ -141,6 +141,7 @@ dependencies = [
  "bu-flate",
  "bu-fmt",
  "bu-lzw",
+ "bu-quote",
  "bu-regex",
  "bu-sys",
  "bu-time",
