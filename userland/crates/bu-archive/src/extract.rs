@@ -486,6 +486,7 @@ impl Root {
             if !self.tar {
                 unlink(&parent, &leaf, false)?;
             }
+            let clear_old = existing.is_some() && e.has_xattrs;
             let mut file = match existing {
                 Some(file) => file,
                 None => open(&parent, &leaf, NEW)?,
@@ -499,6 +500,9 @@ impl Root {
                 file.set_len(e.size)?
             } else {
                 exact(r, &mut file, e.stored)?
+            }
+            if clear_old {
+                o.xattrs.clear_old(&file, e);
             }
             tar::xattrs::restore(&file, e);
             attr.apply_member(&file, self.tar.then_some(&e.name))?;

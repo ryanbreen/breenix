@@ -99,7 +99,7 @@ fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
 
 #[derive(Default, Clone)]
 pub struct Pax {
-    xattrs: Vec<xattrs::Attribute>,
+    xattrs: Option<Vec<xattrs::Attribute>>,
     dumpdir: Option<Vec<u8>>,
     extended: bool,
     atime: Option<(i64, i64)>,
@@ -185,9 +185,11 @@ impl Pax {
                     }
                 }
                 key => {
-                    if let Some(policy) = attrs {
-                        if let Some(attr) = policy.decode(key, v)? {
-                            self.xattrs.push(attr);
+                    if let (Some(policy), Some(name)) = (attrs, key.strip_prefix(xattrs::PREFIX)) {
+                        // Even a fully filtered set replaces old attributes on overwrite.
+                        let records = self.xattrs.get_or_insert_with(Vec::new);
+                        if let Some(attr) = policy.decode(name, v)? {
+                            records.push(attr);
                         }
                     }
                 }
@@ -423,7 +425,8 @@ fn scan(
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
-            xattrs: std::mem::take(&mut local.xattrs),
+            has_xattrs: local.xattrs.is_some(),
+            xattrs: local.xattrs.take().unwrap_or_default(),
             tar_format: if local.extended {
                 "posix"
             } else {

@@ -1,4 +1,4 @@
-//! Descriptor-only listxattr(2), getxattr(2), and setxattr(2).
+//! Descriptor-only listxattr(2), getxattr(2), setxattr(2), and removexattr(2).
 //! A zero flags argument creates or replaces the value.
 use super::*;
 use std::os::fd::AsRawFd;
@@ -22,6 +22,10 @@ mod native {
 
     pub fn set(file: &File, name: &[u8], value: &[u8]) -> Result<()> {
         fs::fsetxattr(Fd::from_raw(file.as_raw_fd() as u64), name, value, 0).map_err(error)
+    }
+
+    pub fn remove(file: &File, name: &[u8]) -> Result<()> {
+        fs::fremovexattr(Fd::from_raw(file.as_raw_fd() as u64), name).map_err(error)
     }
 }
 
@@ -53,6 +57,11 @@ mod native {
             size: usize,
             #[cfg(target_os = "macos")] position: u32,
             flags: i32,
+        ) -> i32;
+        fn fremovexattr(
+            fd: i32,
+            name: *const c_char,
+            #[cfg(target_os = "macos")] options: i32,
         ) -> i32;
     }
 
@@ -106,9 +115,23 @@ mod native {
         } as isize)
         .map(|_| ())
     }
+
+    pub fn remove(file: &File, name: &[u8]) -> Result<()> {
+        let name = CString::new(name)?;
+        // SAFETY: the descriptor and terminated name remain live through the call.
+        count(unsafe {
+            fremovexattr(
+                file.as_raw_fd(),
+                name.as_ptr(),
+                #[cfg(target_os = "macos")]
+                0,
+            )
+        } as isize)
+        .map(|_| ())
+    }
 }
 
-pub(super) use native::{get, set};
+pub(super) use native::{get, remove, set};
 
 pub(super) fn list(file: &File, names: &mut [u8]) -> Result<usize> {
     match native::list(file, names) {

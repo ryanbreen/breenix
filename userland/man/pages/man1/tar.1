@@ -309,6 +309,10 @@ and directories. When reading, list or restore only
 by default. With \-tv, a star after the mode marks members with selected
 attributes. With \-tvv, each name and its value length in bytes follows
 the member.
+If a set fails, tar warns and continues restoring the member.
+With \-\-overwrite, a file carrying attribute records replaces old
+user attributes even when the filters select no incoming values.
+Old attributes in other namespaces are cleared only when selected.
 .TP
 .B \-\-xattrs\-include=GLOB
 Select a complete attribute name, including its namespace. Repeat to

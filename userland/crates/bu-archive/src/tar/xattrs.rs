@@ -10,7 +10,7 @@ mod fd;
 const NAME_MAX: usize = 255;
 const SIZE_MAX: usize = 64 * 1024;
 // GNU tar 1.35 pax keyword and escapes, checked by the x-escaped capture.
-const PREFIX: &[u8] = b"SCHILY.xattr.";
+pub(super) const PREFIX: &[u8] = b"SCHILY.xattr.";
 
 #[derive(Default)]
 pub(crate) struct Policy {
@@ -59,10 +59,28 @@ impl Policy {
         Ok(attrs)
     }
 
-    pub(super) fn decode(&self, key: &[u8], value: &[u8]) -> Result<Option<Attribute>> {
-        let Some(mut encoded) = key.strip_prefix(PREFIX) else {
-            return Ok(None);
+    pub fn clear_old(&self, file: &File, e: &Entry) {
+        let mut names = vec![0; SIZE_MAX];
+        let n = match fd::list(file, &mut names) {
+            Ok(n) => n,
+            Err(err) => return warn(e, b"listxattrat: Cannot list", &err),
         };
+        for name in names[..n].split(|&c| c == 0).filter(|n| !n.is_empty()) {
+            // Filters choose incoming values. Only touch privileged namespaces
+            // when the caller explicitly requested them.
+            if name.starts_with(b"user.") || self.selected(name, false) {
+                if let Err(err) = fd::remove(file, name) {
+                    warn(
+                        e,
+                        &[b"removexattrat: Cannot remove '", name, b"'"].concat(),
+                        &err,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn decode(&self, mut encoded: &[u8], value: &[u8]) -> Result<Option<Attribute>> {
         let mut name = Vec::new();
         while let Some((&c, rest)) = encoded.split_first() {
             let (byte, tail) = match encoded {
@@ -107,23 +125,31 @@ pub(crate) fn restore(file: &File, e: &Entry) {
     // A refused attribute must not prevent later sets, metadata, or hard links.
     for attr in &e.xattrs {
         if let Err(err) = fd::set(file, &attr.name, &attr.value) {
-            let name = if e.name.is_empty() {
-                b".".as_slice()
-            } else {
-                &e.name
-            };
-            let _ = io::stderr().write_all(
-                &[
-                    b"tar: setxattrat: Cannot set '".as_slice(),
-                    &attr.name,
-                    b"' extended attribute for file '",
-                    name,
-                    b"': ",
-                    bu_diag::file_error(&err).as_bytes(),
-                    b"\n",
-                ]
-                .concat(),
+            warn(
+                e,
+                &[b"setxattrat: Cannot set '".as_slice(), &attr.name, b"'"].concat(),
+                &err,
             );
         }
     }
+}
+
+fn warn(e: &Entry, action: &[u8], err: &io::Error) {
+    let name = if e.name.is_empty() {
+        b".".as_slice()
+    } else {
+        &e.name
+    };
+    let _ = io::stderr().write_all(
+        &[
+            b"tar: ",
+            action,
+            b" extended attribute for file '",
+            name,
+            b"': ",
+            bu_diag::file_error(err).as_bytes(),
+            b"\n",
+        ]
+        .concat(),
+    );
 }

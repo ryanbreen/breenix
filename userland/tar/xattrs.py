@@ -59,6 +59,23 @@ class Attributes(unittest.TestCase):
                 attr(self.file, name)
         self.assertEqual(attr(outside, b"user.first"), b"old")
 
+    def test_overwrite(self):
+        self.file.write_bytes(b"old")
+        attr(self.file, b"user.old", b"9")
+        with self.file.open("rb") as opened:
+            self.tar("-xf", "-", "--overwrite", "--xattrs", data=self.archive)
+            self.assertEqual(opened.read(), b"hi\0\xff\n")
+        self.assertEqual(attr(self.file, b"user.first"), VALUE)
+        with self.assertRaises(OSError):
+            attr(self.file, b"user.old")
+        self.tar("-xf", "-", "--overwrite", "--xattrs",
+                 data=(INPUT / "unpack-gnu.in").read_bytes())
+        self.assertEqual(attr(self.file, b"user.first"), VALUE)
+        self.tar("-xf", "-", "--overwrite", "--xattrs-include=user.none",
+                 data=self.archive)
+        with self.assertRaises(OSError):
+            attr(self.file, b"user.first")
+
     def test_create(self):
         self.file.write_bytes(b"hello")
         attr(self.file, b"user.a=b%", VALUE)
