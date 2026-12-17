@@ -178,6 +178,19 @@ class Archive(unittest.TestCase):
             self.invoke('cpio', '-i', '-D', dest, data=archive)
             self.assertEqual((dest / 'empty').read_bytes(), b'')
 
+    def test_cpio_copy_in_owner(self):
+        item = self.root / 'file'
+        item.touch()
+        archive = self.invoke('cpio', '-oHnewc', '-R', '12:34', data=b'file\n')
+        item.unlink()
+        if os.geteuid():
+            self.invoke('cpio', '-iR', '1234:5678', data=archive, status=2)
+        else:
+            for owner, gid in [('1234:5678', 5678), ('1234', 34)]:
+                self.invoke('cpio', '-iR', owner, data=archive)
+                self.assertEqual((item.stat().st_uid, item.stat().st_gid), (1234, gid))
+                item.unlink()
+
     def test_cpio_bounds_links_and_crc(self):
         src = self.root / 'src'
         src.mkdir()

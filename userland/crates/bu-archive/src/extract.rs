@@ -179,12 +179,21 @@ pub struct Root {
 }
 impl Root {
     pub fn new(dir: &Path, opts: &Options) -> Result<Self> {
+        let privileged = bu_sys::user_ids().1 == 0;
+        if !opts.tar && opts.uid.is_some() {
+            if opts.no_owner {
+                return Err(bad("-R conflicts with --no-preserve-owner"));
+            }
+            if !privileged {
+                return Err(bad("-R requires privilege on copy-in"));
+            }
+        }
         let mask = bu_sys::replace_umask(0);
         bu_sys::replace_umask(mask);
         Ok(Self {
             root: File::open(dir)?,
             mask,
-            privileged: bu_sys::user_ids().1 == 0,
+            privileged,
             parents: opts.tar || opts.parents,
             files: BTreeSet::new(),
             symlinks: BTreeMap::new(),
@@ -237,9 +246,14 @@ impl Root {
         if o.tar && !o.preserve && !self.privileged {
             mode &= !self.mask
         }
+        let owner = if o.tar {
+            (e.uid, e.gid)
+        } else {
+            (o.uid.unwrap_or(e.uid), o.gid.unwrap_or(e.gid))
+        };
         let attr = Attr {
             mode,
-            owner: (self.privileged && !o.no_owner).then_some((e.uid, e.gid)),
+            owner: (self.privileged && !o.no_owner).then_some(owner),
             time: (o.tar || o.times).then_some(e.mtime),
         };
         if e.hard && e.name == e.link && self.files.contains(&e.name) {

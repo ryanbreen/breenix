@@ -40,6 +40,12 @@ Create missing parents while unpacking.
 .B \-m, \-\-preserve\-modification\-time
 Set modification times from the archive.
 .TP
+.B \-R UID[:GID]
+Override the numeric owner on copy-out or privileged copy-in.
+Omitting GID keeps the original group. On copy-in this option
+conflicts with
+.BR \-\-no\-preserve\-owner .
+.TP
 .B \-u, \-\-unconditional
 Replace files even when the destination has the same or a newer timestamp.
 .TP
