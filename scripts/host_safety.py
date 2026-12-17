@@ -123,6 +123,9 @@ def root_test(target, build, harness):
     if b"/libstd-" not in dependencies or os.fsencode(exe) + b":" not in dependencies:
         raise ValueError("missing binary dependencies for root test")
     if b"libbreenix" not in dependencies:
+        # Direct execution bypasses Cargo's runtime setup for the root package.
+        os.environ["CARGO_MANIFEST_DIR"] = str(ROOT)
+        os.environ["CARGO_PKG_NAME"] = "breenix"
         os.execv(exe, [str(exe), *harness[1:]])
 
 

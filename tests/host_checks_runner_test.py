@@ -66,7 +66,14 @@ class HostSafetyTests(unittest.TestCase):
                 self.safety.root_test(*args)
                 execute.assert_not_called()
                 info.write_text(f"{exe}: /deps/libstd-a.rlib\n")
-                self.safety.root_test(*args)
+                exe.write_text(
+                    '#!/bin/sh\n'
+                    'test "$CARGO_MANIFEST_DIR" = "$PWD" && test "$CARGO_PKG_NAME" = breenix\n'
+                )
+                exe.chmod(0o755)
+                execute.side_effect = lambda path, argv: subprocess.run(argv, executable=path, cwd=ROOT, check=True)
+                with patch.dict(os.environ, CARGO_MANIFEST_DIR="other", CARGO_PKG_NAME="other"):
+                    self.safety.root_test(*args)
                 execute.assert_called_once_with(exe, [str(exe), "--exact", "x"])
 
     def test_portable_closures(self):
