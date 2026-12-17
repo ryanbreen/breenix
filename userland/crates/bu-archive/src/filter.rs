@@ -3,7 +3,7 @@
 use super::*;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Seek};
+use std::io::{BufReader, BufWriter, ErrorKind, Seek};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 
@@ -110,7 +110,8 @@ impl Codec {
                     &mut w,
                     bu_flate::Format::Gzip,
                     &mut bu_flate::Work::limited(limit),
-                )?;
+                )
+                .map_err(|e| decoder_error("\ngzip: stdin", e))?;
                 if stats.trailing {
                     w.flush()?;
                     eprintln!("\ngzip: stdin: decompression OK, trailing garbage ignored");
@@ -118,36 +119,84 @@ impl Codec {
                 }
             }
             Bzip => {
-                use bu_bzip2::DecodeError;
                 let trailing = bu_bzip2::decode(r, &mut w, &mut bu_bzip2::Meter::limited(limit))
-                    .map_err(|e| match e {
-                        DecodeError::Io(err) => err,
-                        DecodeError::Randomised => {
-                            bad("randomised bzip2 blocks lack a published decoding table")
-                        }
-                        DecodeError::Limit => bad("decoder step limit exceeded"),
-                        _ => bad("invalid or truncated bzip2 stream"),
-                    })?;
+                    .map_err(bzip_error)?;
                 if trailing {
                     eprintln!("\nbzip2: (stdin): trailing garbage after EOF ignored");
                 }
             }
             Xz | Lzma => {
-                bu_xz::decode(r, &mut w, self.xz_options(), &mut bu_xz::Meter::new(limit))?
+                // Both flags read through xz's format probe. A forced legacy
+                // decoder could interpret a plain member name as a dictionary.
+                let mut opts = self.xz_options();
+                opts.format = bu_xz::Format::Auto;
+                bu_xz::decode(r, &mut w, opts, &mut bu_xz::Meter::new(limit))
+                    .map_err(|e| decoder_error("xz: (stdin)", e))?;
             }
             Compress => {
+                // Distinguish a missing compress header from corrupt LZW codes.
+                let mut header = [0; 3];
+                match r.read_exact(&mut header) {
+                    Ok(()) if header[..2] == [0x1f, 0x9d] => {}
+                    Err(e) if e.kind() != ErrorKind::UnexpectedEof => return Err(e),
+                    _ => {
+                        eprintln!("stdin: not in compressed format");
+                        return Err(child_error(1));
+                    }
+                }
                 let mut remaining = limit;
-                bu_lzw::decode(&mut r, &mut w, |n| {
+                bu_lzw::decode(&mut header.as_slice().chain(r), &mut w, |n| {
                     remaining = remaining
                         .checked_sub(n)
                         .ok_or_else(|| bad("decoder step limit exceeded"))?;
                     Ok(())
-                })?;
+                })
+                .map_err(|e| decoder_error("stdin", e))?;
             }
             Program(_) => return Err(bad("expected an internal decompressor")),
         }
         w.flush()
     }
+}
+
+// Match the filter's stderr and tar's exit tail. Preserve transport errors,
+// especially BrokenPipe when the archive reader has already failed.
+fn decoder_error(label: &str, err: io::Error) -> io::Error {
+    match err.kind() {
+        ErrorKind::UnexpectedEof => eprintln!("{label}: unexpected end of file"),
+        ErrorKind::InvalidData => eprintln!("{label}: {err}"),
+        _ => return err,
+    }
+    child_error(1)
+}
+
+fn bzip_error(err: bu_bzip2::DecodeError) -> io::Error {
+    use bu_bzip2::DecodeError::*;
+    match err {
+        Io(err) => return err,
+        Randomised => return bad("randomised bzip2 blocks lack a published decoding table"),
+        Limit => return bad("decoder step limit exceeded"),
+        Magic => eprintln!("bzip2: (stdin) is not a bzip2 file."),
+        Truncated | Corrupt => {
+            if matches!(err, Truncated) {
+                eprintln!(
+                    "\nbzip2: Compressed file ends unexpectedly;\n\
+                           \tperhaps it is corrupted?  *Possible* reason follows.\n\
+                           bzip2: Inappropriate ioctl for device"
+                );
+            } else {
+                eprintln!("\nbzip2: Data integrity error when decompressing.");
+            }
+            eprintln!(
+                "\tInput file = (stdin), output file = (stdout)\n\n\
+                       It is possible that the compressed file(s) have become corrupted.\n\
+                       You can use the -tvv option to test integrity of such files.\n\n\
+                       You can use the `bzip2recover' program to attempt to recover\n\
+                       data from undamaged sections of corrupted files.\n"
+            );
+        }
+    }
+    child_error(2)
 }
 
 // GNU tar manual §3.11. Only the explicit -I command is shell text.
@@ -269,6 +318,17 @@ pub fn read(o: &Options, consume: impl FnOnce(&mut dyn Read) -> Result<()>) -> R
             io::stdin().lock().take(512).read_to_end(&mut prefix)?;
         }
         codec = detect(&prefix, &o.archive);
+        // The initial probe reports EOF before a suffix-selected decoder
+        // runs. An empty .Z has only the ordinary empty archive diagnostic.
+        if prefix.is_empty() {
+            match codec {
+                Some(Compress) => codec = None,
+                Some(Gzip | Bzip | Xz | Lzma) => {
+                    eprintln!("tar: This does not look like a tar archive")
+                }
+                _ => {}
+            }
+        }
         if let Some(c) = &codec {
             if file.as_mut().is_none_or(|f| f.rewind().is_err()) {
                 return Err(io::Error::other(format!(

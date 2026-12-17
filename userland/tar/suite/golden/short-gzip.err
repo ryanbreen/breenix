@@ -1,0 +1,4 @@
+
+gzip: stdin: unexpected end of file
+{prog}: Child returned status 1
+{prog}: Error is not recoverable: exiting now

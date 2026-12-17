@@ -568,6 +568,21 @@
       "fixture": "auto-z"
     },
     {"id": "extra-gzip", "argv": ["-tf", "extra.gz"], "source": "gnu", "fixture": "trailing"},
-    {"id": "extra-bzip2", "argv": ["-tf", "extra.bz2"], "source": "gnu", "fixture": "trailing"}
+    {"id": "extra-bzip2", "argv": ["-tf", "extra.bz2"], "source": "gnu", "fixture": "trailing"},
+    {"id": "empty-gzip", "argv": ["-tf", "empty.gz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-gzip", "argv": ["-z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-gzip", "argv": ["-tf", "short.gz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-bzip2", "argv": ["-tf", "empty.bz2"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-bzip2", "argv": ["-j", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-bzip2", "argv": ["-tf", "short.bz2"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-xz", "argv": ["-tf", "empty.xz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-xz", "argv": ["-J", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-xz", "argv": ["-tf", "short.xz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-lzma", "argv": ["-tf", "empty.lzma"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-lzma", "argv": ["--lzma", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-lzma", "argv": ["-tf", "short.lzma"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-compress", "argv": ["-tf", "empty.Z"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-compress", "argv": ["-Z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"}
   ]
 }
