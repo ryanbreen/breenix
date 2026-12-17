@@ -1,28 +1,16 @@
 //! Terminal state is copied by field. The kernel's shorter ioctl record stays private.
 #[cfg(target_os = "linux")]
-pub use crate::os::abi::{
-    tty::{cfmakeraw, poll_terminal, pty_closed, set_window_size, window_size},
-    TCSANOW,
-};
+pub use crate::os::abi::tty::{cfmakeraw, poll_terminal, pty_closed, set_window_size, window_size};
 #[cfg(target_os = "linux")]
-// The remaining stty flags and slots move with PU3-C2.
-pub use crate::os::tty::{iflag, oflag, TCSADRAIN, TCSAFLUSH};
-#[cfg(target_os = "linux")]
-pub mod cc {
-    pub use crate::os::abi::{NCCS, VEOF, VERASE};
-    pub use crate::os::tty::cc::*;
-}
-#[cfg(target_os = "linux")]
-pub mod lflag {
-    pub use crate::os::abi::ECHO;
-    pub use crate::os::tty::lflag::*;
-}
+pub use crate::os::posix::flags::*;
 #[cfg(target_os = "breenix")]
 use crate::{
     descriptor,
     os::{self, tty},
     os_error,
 };
+#[cfg(target_os = "breenix")]
+pub use libbreenix::pty::O_NOCTTY;
 #[cfg(target_os = "breenix")]
 use std::{io, os::fd::BorrowedFd};
 

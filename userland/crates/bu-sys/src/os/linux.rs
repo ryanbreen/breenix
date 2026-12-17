@@ -224,6 +224,70 @@ table! {
         VLNEXT: usize = 15;
         DISABLED: u8 = 0;
     }
+    "termios(3)" => control_slots {
+        VINTR: usize = 0;
+        VQUIT: usize = 1;
+        VKILL: usize = 3;
+        VEOL: usize = 11;
+        VEOL2: usize = 16;
+        VSUSP: usize = 10;
+        VWERASE: usize = 14;
+        VREPRINT: usize = 12;
+        VSWTC: usize = 7;
+    }
+    "open(2)" => no_controlling_tty {
+        O_NOCTTY: i32 = 0x100;
+    }
+    "termios(3)" => baud_rates {
+        BAUD: u32 = 0x100f;
+        RATES: &[u32] = &[
+            0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 0, 57600,
+            115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000,
+            3000000, 3500000, 4000000,
+        ];
+    }
+    "termios(3)" => terminal_flags {
+        TCSADRAIN: i32 = 1;
+        TCSAFLUSH: i32 = 2;
+        IGNBRK: u32 = 1;
+        ISTRIP: u32 = 32;
+        INLCR: u32 = 64;
+        IGNCR: u32 = 128;
+        IXON: u32 = 0x400;
+        IEXTEN: u32 = 0x8000;
+        NOFLSH: u32 = 0x80;
+        TOSTOP: u32 = 0x100;
+        TAB_BITS: [u32; 4] = [0, 0x800, 0x1000, EXPAND_TABS];
+        CSIZE: u32 = 48;
+        CREAD: u32 = 128;
+        PARENB: u32 = 256;
+        CONTROL: &[(&str, u32)] = &[
+            ("parenb", PARENB), ("parodd", 512), ("cmspar", 1 << 30),
+            ("cs", CSIZE), ("hupcl", 1024), ("cstopb", 64),
+            ("cread", CREAD), ("clocal", 2048), ("crtscts", 1 << 31),
+        ];
+        INPUT: &[(&str, u32)] = &[
+            ("ignbrk", IGNBRK), ("brkint", BRKINT), ("ignpar", 4),
+            ("parmrk", 8), ("inpck", 16), ("istrip", ISTRIP),
+            ("inlcr", INLCR), ("igncr", IGNCR), ("icrnl", ICRNL),
+            ("ixon", IXON), ("ixoff", 4096), ("iuclc", 512),
+            ("ixany", 2048), ("imaxbel", 8192), ("iutf8", 16384),
+        ];
+        OUTPUT: &[(&str, u32)] = &[
+            ("opost", OPOST), ("olcuc", 2), ("ocrnl", 8),
+            ("onlcr", ONLCR), ("onocr", 16), ("onlret", 32),
+            ("ofill", 64), ("ofdel", 128), ("nl", 256),
+            ("cr", 0x600), ("tab", EXPAND_TABS), ("bs", 8192),
+            ("vt", 16384), ("ff", 32768),
+        ];
+        LOCAL: &[(&str, u32)] = &[
+            ("isig", ISIG), ("icanon", ICANON), ("iexten", IEXTEN),
+            ("echo", ECHO), ("echoe", ECHOE), ("echok", ECHOK),
+            ("echonl", ECHONL), ("noflsh", NOFLSH), ("xcase", 4),
+            ("tostop", TOSTOP), ("echoprt", 1024), ("echoctl", ECHOCTL),
+            ("echoke", 2048), ("flusho", 4096), ("extproc", 65536),
+        ];
+    }
     "tcflush(3)" => input_readiness { TCIFLUSH: i32 = 0; }
     "sigaction(2), kill(2)" => job_signals {
         SIGSTOP: i32 = 19;

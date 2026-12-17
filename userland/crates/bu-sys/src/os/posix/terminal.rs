@@ -11,18 +11,8 @@ use std::{
     },
 };
 
-pub use abi::{TCSADRAIN, TCSAFLUSH, TCSANOW};
-pub mod lflag {
-    pub use super::abi::{ECHO, ECHOE, ECHOK, ICANON};
-}
-pub mod iflag {
-    pub use super::abi::IGNBRK;
-}
-pub mod cc {
-    // Capacity of the owned Termios, including the unused tail.
-    pub const NCCS: usize = 32;
-    pub use super::abi::VEOF;
-}
+pub use super::flags::*;
+pub use abi::NATIVE_NCCS;
 
 extern "C" {
     fn posix_openpt(flags: i32) -> i32;
@@ -110,7 +100,7 @@ impl Termios {
             ospeed: self.c_ospeed.into(),
             ..Default::default()
         };
-        v.chars.copy_from_slice(&self.c_cc[..20]);
+        v.chars.copy_from_slice(&self.c_cc[..abi::NATIVE_NCCS]);
         v
     }
     fn from_native(v: abi::Attributes) -> io::Result<Self> {
@@ -135,7 +125,16 @@ pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     Termios::from_native(v)
 }
 pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, t: &Termios) -> io::Result<()> {
-    set_number(fd.as_raw_fd(), action, t)
+    // The PTY driver owns EXTPROC independently of tcsetattr. Do not
+    // request a PTY-specific operation on ordinary mode updates.
+    let previous = terminal_attributes(fd)?;
+    set_number(fd.as_raw_fd(), action, t)?;
+    if (previous.c_lflag ^ t.c_lflag) & abi::EXTPROC != 0 {
+        let enabled = i32::from(t.c_lflag & abi::EXTPROC != 0);
+        // SAFETY: the request reads one live int from the caller.
+        checked(unsafe { ioctl(fd.as_raw_fd(), abi::TIOCEXT, &enabled) })?;
+    }
+    Ok(())
 }
 
 pub(crate) fn set_number(fd: i32, action: i32, t: &Termios) -> io::Result<()> {

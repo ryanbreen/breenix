@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 bu-screen = { path = "../crates/bu-screen" }
 bu-sys = { path = "../crates/bu-sys" }
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 
 [lints]
 workspace = true

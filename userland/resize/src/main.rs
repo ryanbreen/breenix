@@ -1,14 +1,11 @@
 //! resize(1), XTerm Control Sequences (XTWINOPS, DECSC/DECRC, CUP, DSR).
 use bu_screen::{Event, Terminal};
-use libbreenix::{
-    termios::{get_winsize, set_winsize, Winsize},
-    Fd,
-};
+use bu_sys::terminal::{set_window_size, window_size, Winsize};
 use std::{
     env,
     fs::File,
     io::{self, Write},
-    os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    os::{fd::AsFd, unix::ffi::OsStrExt},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -62,8 +59,7 @@ fn query(
 
 fn measure(sun: bool, request: Option<(u16, u16)>) -> io::Result<Winsize> {
     let mut tty = File::options().read(true).write(true).open("/dev/tty")?;
-    let fd = Fd::from_raw(tty.as_raw_fd() as u64);
-    let old = get_winsize(fd).unwrap_or_default();
+    let old = window_size(tty.as_fd()).unwrap_or_default();
     let mut keys = Terminal::open()?;
     if let Some((r, c)) = request {
         write!(tty, "\x1b[8;{r};{c}t")?;
@@ -105,7 +101,7 @@ fn measure(sun: bool, request: Option<(u16, u16)>) -> io::Result<Winsize> {
             Err(e) => return Err(e),
         }
     }
-    set_winsize(fd, &size).map_err(|_| io::Error::other("cannot set window size"))?;
+    set_window_size(tty.as_fd(), &size).map_err(|_| io::Error::other("cannot set window size"))?;
     Ok(size)
 }
 

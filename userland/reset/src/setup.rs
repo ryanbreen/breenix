@@ -1,7 +1,7 @@
 use super::*;
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
-use libbreenix::termios::{get_winsize, set_winsize, Winsize};
+use bu_sys::terminal::{set_window_size, window_size};
 use std::{env, process::ExitCode};
 
 const HELP: &str = "Usage: tset [OPTIONS] [TERM]
@@ -33,8 +33,8 @@ const OPTIONS: &[Spec] = &[
     Spec::new("map", Some('m'), Arg::Required),
 ];
 
-fn key(s: &str) -> Option<u8> {
-    match s.as_bytes() {
+fn key(s: &[u8]) -> Option<u8> {
+    match s {
         [b'^', b'?'] => Some(127),
         [b'^', c] => Some(c & 31),
         [c] => Some(*c),
@@ -74,18 +74,20 @@ pub fn tset() -> ExitCode {
     let mut keys = Vec::new();
     for o in &parsed.options {
         let Some(value) = o.value else { continue };
-        let Some(v) = value.to_str() else {
-            let _ = std::io::stderr().lock().write_all(
-                &[
-                    b"tset: invalid option value: ".as_slice(),
-                    value.as_encoded_bytes(),
-                    b"\n",
-                ]
-                .concat(),
-            );
-            return 1.into();
-        };
-        if o.name == "map" {
+        if o.name == "map"
+            || (!cfg!(any(target_os = "linux", target_os = "macos")) && value.to_str().is_none())
+        {
+            let Some(v) = value.to_str() else {
+                let _ = std::io::stderr().lock().write_all(
+                    &[
+                        b"tset: invalid option value: ".as_slice(),
+                        value.as_encoded_bytes(),
+                        b"\n",
+                    ]
+                    .concat(),
+                );
+                return 1.into();
+            };
             let (from, to) = v.split_once(':').unwrap_or(("", v));
             if from.contains(['<', '>', '=', '!', '@']) || to.is_empty() {
                 return diag.error(format!("invalid mapping: {v}"), 1);
@@ -95,8 +97,14 @@ pub fn tset() -> ExitCode {
                 mapped = true
             }
         } else {
-            let Some(value) = key(v) else {
-                return diag.usage(format!("invalid control character: {v}"), 1);
+            let Some(value) = key(value.as_encoded_bytes()) else {
+                return diag.usage(
+                    format!(
+                        "invalid control character: {}",
+                        bu_diag::option_value(value)
+                    ),
+                    1,
+                );
             };
             let index = match o.name {
                 "erase" => cc::VERASE,
@@ -113,11 +121,11 @@ pub fn tset() -> ExitCode {
             return diag.error(reason, status);
         }
     };
-    let fd = Fd::from_raw(tty.as_raw_fd() as u64);
-    let mut attrs = Termios::default();
-    if let Err(e) = tcgetattr(fd, &mut attrs) {
-        return diag.error(format!("terminal attributes: {e}"), 1);
-    }
+    let fd = tty.as_fd();
+    let mut attrs = match terminal_attributes(fd) {
+        Ok(t) => t,
+        Err(e) => return diag.error(format!("terminal attributes: {}", attribute_error(&e)), 1),
+    };
     let Some(term) = term.to_str() else {
         let _ = std::io::stderr().lock().write_all(
             &[
@@ -152,17 +160,12 @@ pub fn tset() -> ExitCode {
             }
             attrs.c_cc[index] = value;
         }
-        if let Err(e) = tcsetattr(fd, TCSANOW, &attrs) {
-            return diag.error(e, 1);
+        if let Err(e) = set_terminal_attributes(fd, TCSANOW, &attrs) {
+            return diag.error(attribute_error(&e), 1);
         }
     }
     if has("window") || !has("modes") {
-        let mut ws = get_winsize(fd).unwrap_or(Winsize {
-            ws_row: 0,
-            ws_col: 0,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        });
+        let mut ws = window_size(fd).unwrap_or_default();
         if ws.ws_col == 0 || ws.ws_row == 0 {
             if ws.ws_col == 0 {
                 ws.ws_col = 80
@@ -170,8 +173,8 @@ pub fn tset() -> ExitCode {
             if ws.ws_row == 0 {
                 ws.ws_row = entry.rows
             }
-            if let Err(e) = set_winsize(fd, &ws) {
-                return diag.error(e, 1);
+            if let Err(e) = set_window_size(fd, &ws) {
+                return diag.error(attribute_error(&e), 1);
             }
         }
     }

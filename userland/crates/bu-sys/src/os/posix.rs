@@ -20,6 +20,8 @@ use std::{
 mod deferred;
 mod directory;
 mod filesystem;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod flags;
 #[cfg(not(target_os = "linux"))]
 pub use abi::device;
 pub use directory::{directory_names, Entry};
