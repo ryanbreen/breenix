@@ -12,6 +12,22 @@ fn probe() {
     let args: Vec<_> = env::args_os().collect();
     let open_rw = |path: &str| fs::File::options().read(true).write(true).open(path);
     match args[1].as_bytes() {
+        #[cfg(target_os = "linux")]
+        b"accounts" => {
+            for path in ["/etc/passwd", "/etc/group"] {
+                assert!(fs::File::open(path).is_ok());
+            }
+            assert!(fs::read_dir("/etc").is_err());
+        }
+        #[cfg(target_os = "linux")]
+        b"helper" => {
+            assert!(fs::File::open("/etc/passwd").is_err());
+            assert!(Command::new(&args[2])
+                .arg("child")
+                .status()
+                .unwrap()
+                .success());
+        }
         b"devices" => {
             // A detached session gets ENXIO for /dev/tty on both hosts.
             for path in ["/dev/null", "/dev/tty"] {
@@ -92,6 +108,12 @@ fn probe() {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if env::args_os().nth(1).as_deref() == Some("child".as_ref()) {
+        assert!(env::current_exe().unwrap().ends_with("echo"));
+        println!("private helper");
+        return;
+    }
     if env::args_os()
         .next()
         .is_some_and(|a| Path::new(&a).ends_with("probe"))
@@ -109,6 +131,31 @@ fn main() {
         }
     };
     let root = dir.join("private");
+    #[cfg(target_os = "linux")]
+    {
+        // Stand in for each command in the pinned image. The child has to
+        // find the separate executable through PATH under the same rules.
+        let source = dir.join("probe");
+        fs::copy(env::current_exe().unwrap(), &source).unwrap();
+        fs::copy(&source, dir.join("echo")).unwrap();
+        for (program, args, expected) in [
+            ("find", r#""helper","echo""#, "private helper\n"),
+            ("id", r#""accounts""#, ""),
+        ] {
+            golden("access", expected.as_bytes(), b"", "0\n");
+            fs::write(
+                dir.join("manifest.json"),
+                format!(r#"{{"format":1,"program":"{program}","binary":"probe","cases":[{{"id":"access","source":"manual","argv":[{args}]}}]}}"#),
+            )
+            .unwrap();
+            let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+                .args([&source, &dir, &root])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{program}: {result:?}");
+        }
+        println!("ok private helper execution and scoped account reads");
+    }
     let run = |cases: &str, code: i32, counts: [u64; 3]| {
         fs::write(
             dir.join("manifest.json"),

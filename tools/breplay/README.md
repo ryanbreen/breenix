@@ -26,6 +26,18 @@ working directory, HOME, and TMPDIR. Manifest environment values override defaul
 The runner removes scratch after comparison and removes the root on return.
 It refuses an existing root, including a symlink.
 
+For suites that launch external `echo`, build the userland `echo` beside the
+command with the same target and profile. For example, build `-p find -p echo`
+and pass the path to `find` as usual. The runner copies the sibling executable
+into the private PATH and applies the same native safety checks to both files.
+It also stages `echo` for `xargs`, whose default command is implicit. An alias
+cannot replace the helper.
+
+Linux grants read and execute access to the staged helper for those cases.
+The `id`, `groups`, `whoami`, and `logname` suites can read the pinned image's
+`/etc/passwd` and `/etc/group`. The rules grant neither directory access nor
+write access. Cases requiring the guest account still report unsupported.
+
 The `script` suite sets `SHELL=/bin/sh` for cases that record a command.
 Those cases need a second PTY inside the supervisor's sandbox. Linux uses
 the pinned container's private devpts mount. The macOS profile permits

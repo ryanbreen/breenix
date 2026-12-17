@@ -67,6 +67,29 @@ fn recorder_shell(program: &str, case: &Case) -> bool {
     program == "script" && case.env.get("SHELL").is_some_and(|path| path == "/bin/sh")
 }
 
+fn identity(program: &str) -> bool {
+    matches!(program, "whoami" | "groups" | "id" | "logname")
+}
+
+// xargs also defaults to echo when the command is omitted. Shell builtins
+// and arbitrary operands in other suites do not require a PATH helper.
+fn needs_echo(program: &str, case: &Case) -> bool {
+    program == "xargs"
+        || matches!(
+            program,
+            "chrt"
+                | "find"
+                | "flock"
+                | "nice"
+                | "nohup"
+                | "setsid"
+                | "stdbuf"
+                | "taskset"
+                | "timeout"
+                | "watch"
+        ) && case.argv.iter().any(|arg| arg == "echo")
+}
+
 fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     if matches!(program, "adjtimex" | "hwclock") {
         return Some(Reason::Clock);
@@ -85,7 +108,7 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
             return Some(Reason::MissingFacility);
         }
     }
-    if matches!(program, "whoami" | "groups" | "id" | "logname") && case.argv.is_empty()
+    if identity(program) && case.argv.is_empty()
         || matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
             && case.argv.iter().any(|s| s == "btest")
     {
@@ -192,7 +215,7 @@ fn run_case(
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
-    let mut cmd = host::command(binary, dir, case, recorder_shell(program, case))?;
+    let mut cmd = host::command(binary, dir, case, program)?;
     let io_start = Instant::now();
     cmd.current_dir(dir)
         .env_clear()
@@ -262,6 +285,31 @@ fn run_case(
     Ok(diff.map_or(Outcome::Pass, Outcome::Fail))
 }
 
+fn stage(program: &str, binary: &Path, exe: &Path) -> Result<()> {
+    // Copy without inheriting set-id bits. Check the bytes we will run.
+    let mut input = File::open(binary).map_err(|e| format!("open {program} executable: {e}"))?;
+    let mut output = File::create_new(exe)?;
+    io::copy(&mut input, &mut output)?;
+    output.set_permissions(fs::Permissions::from_mode(0o555))?;
+    drop(output);
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    if !std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/host_safety.py"
+        ))
+        .arg("replay")
+        .arg(program)
+        .arg(exe)
+        .arg(binary)
+        .status()?
+        .success()
+    {
+        return Err("native host safety check failed".into());
+    }
+    Ok(())
+}
+
 fn replay(
     path: &Path,
     suite: Suite,
@@ -273,26 +321,13 @@ fn replay(
     let bin = root.join("bin");
     fs::create_dir(&bin)?;
     let exe = bin.join(&suite.binary);
-    // Copy the executable once, without inheriting set-id bits. The
-    // aliases refer to this same private, read-only inode.
-    let mut output = File::create_new(&exe)?;
-    io::copy(&mut File::open(binary)?, &mut output)?;
-    output.set_permissions(fs::Permissions::from_mode(0o555))?;
-    drop(output);
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    if !std::process::Command::new("python3")
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../scripts/host_safety.py"
-        ))
-        .arg("replay")
-        .arg(&suite.program)
-        .arg(&exe)
-        .arg(binary)
-        .status()?
-        .success()
+    stage(&suite.program, binary, &exe)?;
+    if suite
+        .cases
+        .iter()
+        .any(|case| needs_echo(&suite.program, case))
     {
-        return Err("native host safety check failed".into());
+        stage("echo", &binary.with_file_name("echo"), &bin.join("echo"))?;
     }
     for alias in aliases {
         if Path::new(&alias).file_name() != Some(alias.as_os_str())
