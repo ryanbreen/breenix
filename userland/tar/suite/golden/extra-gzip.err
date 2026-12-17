@@ -1,0 +1,4 @@
+
+gzip: stdin: decompression OK, trailing garbage ignored
+{prog}: Child returned status 2
+{prog}: Error is not recoverable: exiting now

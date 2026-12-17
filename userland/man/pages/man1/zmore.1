@@ -1,0 +1,28 @@
+.TH ZMORE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+zmore \- page compressed or plain text with more
+.SH SYNOPSIS
+.B zmore [\-\-] [FILE]...
+.SH DESCRIPTION
+Expand each file and send the contents to more.
+A dash or no operands reads standard input.
+A heading identifies each file when several are given.
+Input errors appear in the pager. Its exit status determines the result.
+Use Space for the next screen, Return for a line, and q to leave.
+.SH OPTIONS
+Use \-\- before a leading file name that starts with a dash.
+Names beginning with a plus sign are file operands.
+Supply pager options through PAGER.
+.SH ENVIRONMENT
+.B PAGER
+selects the pager and its whitespace-separated arguments.
+The default is more. No shell is invoked.
+The pager receives LESSOPEN set to
+.BR "|gzip \-cdfq \-\- %s" .
+The input stream is already expanded, so more need not run the preprocessor.
+.SH EXAMPLE
+.EX
+zmore first.gz second.Z
+.EE
+.SH SEE ALSO
+gzip(1), more(1), zless(1)

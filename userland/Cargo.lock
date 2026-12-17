@@ -138,6 +138,7 @@ dependencies = [
  "bu-bzip2",
  "bu-crc",
  "bu-flate",
+ "bu-lzw",
  "bu-regex",
  "bu-sys",
  "bu-time",
@@ -2186,4 +2187,58 @@ name = "zcat"
 version = "0.1.0"
 dependencies = [
  "gzip",
+]
+
+[[package]]
+name = "zcmp"
+version = "0.1.0"
+dependencies = [
+ "zdiff",
+]
+
+[[package]]
+name = "zdiff"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-sys",
+ "gzip",
+]
+
+[[package]]
+name = "zegrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "zfgrep"
+version = "0.1.0"
+dependencies = [
+ "zgrep",
+]
+
+[[package]]
+name = "zgrep"
+version = "0.1.0"
+dependencies = [
+ "bu-opt",
+ "bu-sys",
+ "grep",
+ "gzip",
+]
+
+[[package]]
+name = "zless"
+version = "0.1.0"
+dependencies = [
+ "gzip",
+]
+
+[[package]]
+name = "zmore"
+version = "0.1.0"
+dependencies = [
+ "zless",
 ]

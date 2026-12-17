@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "program": "zegrep",
+  "binary": "zegrep",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams.",
+  "cases": [
+    {
+      "id": "alternation",
+      "argv": [
+        "-ao",
+        "(hi|bye)+"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "names",
+      "argv": [
+        "-l",
+        "hi|bye",
+        "a.gz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "names"
+    }
+  ]
+}

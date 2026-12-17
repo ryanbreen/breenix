@@ -100,12 +100,12 @@ impl Destination {
         } else {
             let mut f = open(&parent, &tmp, NEW)?;
             if let Err(err) = decode(&mut f).and_then(|_| attr.apply(&f)) {
-                unlink(&parent, &tmp)?;
+                unlink(&parent, &tmp, false)?;
                 return Err(err);
             }
         }
         if let Err(err) = publish(parent.as_raw_fd(), &tmp, &leaf, self.replace) {
-            unlink(&parent, &tmp)?;
+            unlink(&parent, &tmp, false)?;
             if err.kind() == io::ErrorKind::AlreadyExists && !self.replace {
                 return Err(bad("destination exists (use -o to replace)"));
             }

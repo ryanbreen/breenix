@@ -44,6 +44,11 @@ named `member`. Leave `cross_decode` unset on these file-based rows.
 The reference produces the golden. The workspace encoder must match
 it byte for byte, and the reference must recover the file on stdout.
 
+For compressed tar output use the fixture name `compressed-member` and
+a separate `-z`, `-j`, `-J`, or `--lzma` argument. Run with
+`--linux --cross-decode tar`. The workspace supplies the compressed
+bytes, and reference tar must extract the complete `member` file.
+
 For streams the decoder name is gzip, bzip2, xz, lzma, base64, or uudecode.
 A marked row runs the workspace encoder. Other GNU rows still run the
 reference. The encoder must succeed. For compressed streams the named

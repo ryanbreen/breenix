@@ -305,6 +305,284 @@
         }
       ],
       "source": "gnu"
-    }
+    },
+    {
+      "id": "extract-gzip",
+      "argv": [
+        "-xpf",
+        "-",
+        "-z"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "extract-bzip2",
+      "argv": [
+        "-xpf",
+        "-",
+        "-j"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "extract-xz",
+      "argv": [
+        "-xpf",
+        "-",
+        "-J"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "extract-compress",
+      "argv": [
+        "-xpf",
+        "-",
+        "-Z"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "pipe-gzip",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "filter",
+      "argv": [
+        "-tf",
+        "-",
+        "-I",
+        "gzip -c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "legacy-read",
+      "argv": [
+        "--lzma",
+        "-xpf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "transform-tail",
+      "argv": [
+        "-xf",
+        "-",
+        "--transform=s,.*$,X,g"
+      ],
+      "source": "gnu",
+      "tree": [
+        "X"
+      ]
+    },
+    {
+      "id": "missing-program",
+      "argv": [
+        "-cf",
+        "-",
+        "-Iabsent-filter",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing-read",
+      "argv": [
+        "-tf",
+        "-",
+        "-Iabsent-filter"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty-dir",
+      "argv": [
+        "-xf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        "member"
+      ],
+      "fixture": "empty-dir"
+    },
+    {
+      "id": "hard-sym",
+      "argv": [
+        "-xf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        "s",
+        "h"
+      ]
+    },
+    {
+      "id": "one-zero",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "global",
+      "argv": [
+        "-tvf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "signed",
+      "argv": [
+        "-xf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "hex": "66ff"
+        }
+      ]
+    },
+    {
+      "id": "create-gzip",
+      "argv": [
+        "-cf",
+        "-",
+        "-z",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "create-bzip2",
+      "argv": [
+        "-cf",
+        "-",
+        "-j",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "create-xz",
+      "argv": [
+        "-cf",
+        "-",
+        "-J",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "create-lzma",
+      "argv": [
+        "-cf",
+        "-",
+        "--lzma",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "auto-xz",
+      "argv": [
+        "-tf",
+        "wrong.gz"
+      ],
+      "source": "gnu",
+      "fixture": "auto-xz"
+    },
+    {
+      "id": "auto-z",
+      "argv": [
+        "-tf",
+        "opaque"
+      ],
+      "source": "gnu",
+      "fixture": "auto-z"
+    },
+    {"id": "extra-gzip", "argv": ["-tf", "extra.gz"], "source": "gnu", "fixture": "trailing"},
+    {"id": "extra-bzip2", "argv": ["-tf", "extra.bz2"], "source": "gnu", "fixture": "trailing"},
+    {"id": "empty-gzip", "argv": ["-tf", "empty.gz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-gzip", "argv": ["-z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-gzip", "argv": ["-tf", "short.gz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-bzip2", "argv": ["-tf", "empty.bz2"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-bzip2", "argv": ["-j", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-bzip2", "argv": ["-tf", "short.bz2"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-xz", "argv": ["-tf", "empty.xz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-xz", "argv": ["-J", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-xz", "argv": ["-tf", "short.xz"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-lzma", "argv": ["-tf", "empty.lzma"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-lzma", "argv": ["--lzma", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-lzma", "argv": ["-tf", "short.lzma"], "source": "gnu", "fixture": "decoder"},
+    {"id": "empty-compress", "argv": ["-tf", "empty.Z"], "source": "gnu", "fixture": "decoder"},
+    {"id": "wrong-compress", "argv": ["-Z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
+    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"}
   ]
 }

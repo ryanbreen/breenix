@@ -1,0 +1,3 @@
+/bin/sh: 1: absent-filter: not found
+{prog}: Child returned status 127
+{prog}: Error is not recoverable: exiting now

@@ -13,8 +13,10 @@ use std::{
     process::ExitCode,
 };
 
+mod filter;
 mod options;
 use bu_time::{Timestamp, Zone};
+pub use filter::{comparison_base, filter, page, Input};
 use options::Options;
 use std::time::{Duration, SystemTime};
 
@@ -197,16 +199,29 @@ impl Run {
         }
     }
     fn error(&mut self, name: &OsStr, e: io::Error) {
+        self.status = 1;
+        Self::report_error(name, e);
+    }
+    fn report_error(name: &OsStr, e: io::Error) {
+        if let Ok(mut err) = bu_sys::stderr() {
+            let _ = Self::write_error(&mut err, name, e);
+        }
+    }
+    fn write_error(mut out: impl Write, name: &OsStr, e: io::Error) -> io::Result<()> {
         let reason = if e.kind() == io::ErrorKind::UnexpectedEof {
             "unexpected end of file".to_string()
         } else {
             bu_diag::file_error(&e)
         };
-        let newline = matches!(
+        if matches!(
             e.kind(),
             io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
-        );
-        self.message(name, &format!(": {reason}"), 1, newline);
+        ) {
+            writeln!(out)?;
+        }
+        out.write_all(b"gzip: ")?;
+        out.write_all(name.as_bytes())?;
+        writeln!(out, ": {reason}")
     }
 
     fn convert(
@@ -515,7 +530,7 @@ impl Run {
             false,
         )
     }
-    fn operand(&mut self, path: &Path) {
+    fn resolve(&self, path: &Path) -> (PathBuf, io::Result<Metadata>) {
         let mut path = path.to_owned();
         let mut meta = fs::symlink_metadata(&path);
         if self.opts.decode
@@ -543,6 +558,10 @@ impl Run {
                 path.as_mut_os_string().push(&self.opts.suffix);
             }
         }
+        (path, meta)
+    }
+    fn operand(&mut self, path: &Path) {
+        let (path, meta) = self.resolve(path);
         if let Err(e) = meta.and_then(|m| self.file(&path, &m)) {
             self.error(path.as_os_str(), e)
         }

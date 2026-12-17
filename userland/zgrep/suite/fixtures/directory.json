@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a.gz",
+      "hex": "1f8b0800000000000003cbc8e402007a7a6fed03000000"
+    },
+    {
+      "kind": "directory",
+      "path": "d"
+    }
+  ]
+}

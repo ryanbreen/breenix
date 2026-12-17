@@ -4,6 +4,7 @@ mod args;
 mod cpio;
 mod create;
 mod extract;
+mod filter;
 mod names;
 mod tar;
 mod unpack;
@@ -193,11 +194,11 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<()> {
     if opts.op == b'c' {
         return create::run(&opts);
     }
-    let stream: Box<dyn Read> = if opts.archive == b"-" {
-        Box::new(io::stdin().lock())
-    } else {
-        Box::new(std::fs::File::open(path(&opts.archive))?)
-    };
+    filter::read(&opts, |stream| read_archive(&opts, stream, steps))
+}
+
+fn read_archive(opts: &Options, stream: &mut dyn Read, steps: &mut Option<u64>) -> Result<()> {
+    let is_tar = opts.tar;
     let mut input = Input {
         inner: io::BufReader::new(stream),
         pos: 0,
@@ -206,7 +207,7 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<()> {
             .and_then(|s| s.parse().ok()),
         steps: 0,
     };
-    let res = unpack::run(&opts, &mut input);
+    let res = unpack::run(opts, &mut input);
     *steps = input.limit.map(|_| input.steps);
     if res
         .as_ref()
