@@ -32,6 +32,17 @@ class Extraction(unittest.TestCase):
         self.unpack("--touch")
         self.assertGreaterEqual(int(self.file.stat().st_mtime), start)
 
+    def test_same_owner(self):
+        # The GNU input requests UID and GID zero. An unprivileged caller
+        # must see the failure and still get the file's data and mode.
+        privileged = os.geteuid() == 0
+        p = self.unpack("--same-owner", status=0 if privileged else 2)
+        if not privileged:
+            self.assertIn(b"member: Cannot change ownership to uid 0, gid 0", p.stderr)
+        self.assertEqual(self.file.stat().st_uid, os.geteuid())
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o751)
+        self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+
     def test_overwrite(self):
         self.file.write_bytes(b"old")
         with self.file.open("rb") as opened:

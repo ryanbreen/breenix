@@ -1,7 +1,9 @@
-//! Pass one validated component to each *at call. Unlink
-//! existing leaves before exclusive creation. Hard links refer only to materialized
-//! members, and symlinks are installed after the last data write.
+//! Pass one validated component to each *at call. Replace leaves by
+//! exclusive creation unless safely overwriting. Hard links refer only to
+//! materialized members, and symlinks are installed after the last data write.
 use super::*;
+pub(crate) mod policy;
+mod replace;
 pub(crate) mod zip;
 #[cfg(target_os = "breenix")]
 use libbreenix::syscall::{nr, raw};
@@ -121,6 +123,7 @@ fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
             } else {
                 0x200
             };
+            // SAFETY: name remains a single terminated component under the live parent.
             check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), remove_dir) })
         }
         r => r,
@@ -174,11 +177,34 @@ impl Attr {
         }
         Ok(())
     }
-    fn apply(&self, file: &File) -> Result<()> {
+    fn apply_member(&self, file: &File, tar_name: Option<&[u8]>) -> Result<()> {
         if let Some((uid, gid)) = self.owner {
             // SAFETY: open descriptor and scalar account IDs.
-            check(unsafe { fchown(file.as_raw_fd(), uid, gid) })?
+            if let Err(err) = check(unsafe { fchown(file.as_raw_fd(), uid, gid) }) {
+                let Some(name) = tar_name else {
+                    return Err(err);
+                };
+                let failure = replace::message(
+                    name,
+                    &format!(
+                        "Cannot change ownership to uid {uid}, gid {gid}: {}",
+                        bu_diag::file_error(&err)
+                    ),
+                );
+                // Still restore ordinary permissions and times. Never
+                // activate set-ID bits under a different owner.
+                let safe = Self {
+                    mode: self.mode & !0o6000,
+                    owner: None,
+                    time: self.time,
+                };
+                safe.apply(file)?;
+                return Err(failure);
+            }
         }
+        self.apply(file)
+    }
+    fn apply(&self, file: &File) -> Result<()> {
         file.set_permissions(Permissions::from_mode(self.mode))?;
         if let Some(t) = self.time {
             bu_sys::datetime::set_fd_times(file.as_raw_fd(), t, t)?
@@ -193,35 +219,57 @@ impl Attr {
 pub(super) struct Accounts(OnceCell<BTreeMap<Vec<u8>, u32>>);
 impl Accounts {
     pub(super) fn resolve(&self, file: &str, name: &[u8], fallback: u32) -> u32 {
+        use std::io::BufRead;
         if name.is_empty() {
             return fallback;
         }
-        self.0
-            .get_or_init(|| {
-                let mut ids = BTreeMap::new();
-                let mut data = Vec::new();
-                if let Ok(f) = File::open(file) {
-                    if f.take(EXT_LIMIT as u64 + 1).read_to_end(&mut data).is_ok()
-                        && data.len() <= EXT_LIMIT
-                    {
-                        for line in data.split(|&c| c == b'\n') {
-                            let mut fields = line.split(|&c| c == b':');
-                            let key = fields.next().unwrap_or_default();
-                            if let Some(id) = fields
-                                .nth(1)
-                                .and_then(|n| digits(n, 10).ok())
-                                .and_then(|n| u32::try_from(n).ok())
-                            {
-                                ids.entry(key.to_vec()).or_insert(id);
-                            }
-                        }
-                    }
+        if let Some(ids) = self.0.get() {
+            return ids.get(name).copied().unwrap_or(fallback);
+        }
+        let mut cache = BTreeMap::new();
+        let Ok(table) = File::open(file) else {
+            return fallback;
+        };
+        // Bound individual records and the reverse cache independently.
+        // When it fills, keep scanning for the requested name.
+        let mut input = io::BufReader::new(table);
+        let mut budget = Some(EXT_LIMIT);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match input
+                .by_ref()
+                .take(EXT_LIMIT as u64)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) => break,
+                Err(_) => return fallback,
+                _ => {}
+            }
+            if line.len() == EXT_LIMIT && !line.ends_with(b"\n") {
+                if input.skip_until(b'\n').is_err() {
+                    return fallback;
                 }
-                ids
-            })
-            .get(name)
-            .copied()
-            .unwrap_or(fallback)
+                continue;
+            }
+            let mut fields = line.trim_ascii_end().split(|&b| b == b':');
+            let key = fields.next().unwrap_or_default();
+            let Some(id) = fields.nth(1).and_then(bu_sys::accounts::parse::id) else {
+                continue;
+            };
+            // Use the same per-name overhead as unpack::charge.
+            budget = budget.and_then(|n| n.checked_sub(96 + key.len()));
+            if budget.is_some() {
+                cache.entry(key.to_vec()).or_insert(id);
+            } else if name == key {
+                return cache.get(name).copied().unwrap_or(id);
+            }
+        }
+        let id = cache.get(name).copied().unwrap_or(fallback);
+        if budget.is_some() {
+            self.0.get_or_init(|| cache);
+        }
+        id
     }
 }
 
@@ -242,6 +290,7 @@ struct PendingLink {
     installed: OnceCell<Vec<u8>>,
 }
 fn hard_link(source: &File, old: &CStr, parent: &File, leaf: &CStr) -> Result<()> {
+    // SAFETY: both names remain terminated under live directory descriptors.
     // linkat(2) without AT_SYMLINK_FOLLOW links the leaf itself.
     check(unsafe {
         linkat(
@@ -265,6 +314,7 @@ pub struct Root {
     files: BTreeSet<Vec<u8>>,
     symlinks: BTreeMap<Vec<u8>, Rc<PendingLink>>,
     dirs: BTreeMap<Vec<u8>, Attr>,
+    active: Vec<Vec<u8>>,
 }
 impl Root {
     pub fn new(dir: &Path, opts: &Options) -> Result<Self> {
@@ -290,6 +340,7 @@ impl Root {
             files: BTreeSet::new(),
             symlinks: BTreeMap::new(),
             dirs: BTreeMap::new(),
+            active: vec![],
         })
     }
     fn parent(&self, name: &[u8], create: bool) -> Result<(File, CString)> {
@@ -313,6 +364,9 @@ impl Root {
         Ok((dir, CString::new(leaf)?))
     }
     pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
+        if o.tar && !o.extraction.delay {
+            self.restore_before(&e.name)?;
+        }
         let (parent, leaf) = self.parent(&e.name, self.parents)?;
         if !o.tar && !o.unconditional && e.kind() != DIR {
             match open(&parent, &leaf, INSPECT) {
@@ -335,10 +389,11 @@ impl Root {
         if !self.privileged || !o.preserve || o.no_owner {
             mode &= !0o6000
         }
-        if o.tar && !o.preserve && !self.privileged {
+        if o.tar && !o.preserve && (!self.privileged || o.extraction.mask) {
             mode &= !self.mask
         }
-        let owner = if o.tar && self.privileged && !o.numeric {
+        let restore_owner = (self.privileged || o.extraction.same_owner) && !o.no_owner;
+        let owner = if o.tar && restore_owner && !o.numeric {
             (
                 self.users.resolve("/etc/passwd", &e.user, e.uid),
                 self.groups.resolve("/etc/group", &e.group, e.gid),
@@ -350,26 +405,47 @@ impl Root {
         };
         let attr = Attr {
             mode,
-            owner: (self.privileged && !o.no_owner).then_some(owner),
-            time: (o.tar || o.times).then_some(e.mtime),
+            owner: restore_owner.then_some(owner),
+            time: (o.tar && !o.extraction.touch || o.times).then_some(e.mtime),
         };
         if e.hard && e.name == e.link && self.files.contains(&e.name) {
             return Ok(());
         }
-        if e.kind() != DIR && self.tar {
-            self.dirs.remove(&e.name);
-        }
-        if e.hard {
-            if let Some(link) = self.symlinks.get(&e.link).cloned() {
-                self.files.remove(&e.name);
-                self.symlinks.insert(e.name.clone(), link);
-                return Ok(());
+        let pending = if e.hard {
+            let link = self.symlinks.get(&e.link).cloned();
+            if link.is_none() && !self.files.contains(&e.link) {
+                return Err(bad("hard link target is not an extracted file"));
             }
+            link
+        } else {
+            None
+        };
+        if matches!(e.kind(), CHAR | BLOCK) && !self.privileged {
+            return Err(bad("device requires privilege"));
+        }
+        let mut existing = None;
+        if o.tar {
+            match self.prepare(&o.extraction, e, &parent, &leaf)? {
+                replace::Action::Skip => return Ok(()),
+                replace::Action::Reuse(file) => existing = Some(file),
+                replace::Action::Create => {}
+            }
+            if e.kind() != DIR {
+                self.dirs.remove(&e.name);
+            }
+        }
+        if let Some(link) = pending {
+            self.files.remove(&e.name);
+            self.symlinks.insert(e.name.clone(), link);
+            return Ok(());
         }
         self.symlinks.remove(&e.name);
         self.files.remove(&e.name);
         if e.kind() == DIR {
             directory(&parent, &leaf, true)?;
+            if self.tar && !o.extraction.delay && self.active.last() != Some(&e.name) {
+                self.active.push(e.name.clone());
+            }
             self.dirs.insert(e.name.clone(), attr);
             return Ok(());
         }
@@ -385,15 +461,19 @@ impl Root {
             return Ok(());
         }
         if e.hard {
-            if !self.files.contains(&e.link) {
-                return Err(bad("hard link target is not an extracted file"));
-            }
             let (source, old) = self.parent(&e.link, false)?;
-            unlink(&parent, &leaf, self.tar)?;
+            if !self.tar {
+                unlink(&parent, &leaf, false)?;
+            }
             hard_link(&source, &old, &parent, &leaf)?;
         } else if e.kind() == FILE {
-            unlink(&parent, &leaf, self.tar)?;
-            let mut file = open(&parent, &leaf, NEW)?;
+            if !self.tar {
+                unlink(&parent, &leaf, false)?;
+            }
+            let mut file = match existing {
+                Some(file) => file,
+                None => open(&parent, &leaf, NEW)?,
+            };
             if let Some(map) = &e.spans {
                 use io::{Seek, SeekFrom};
                 for &(offset, len) in map {
@@ -404,15 +484,14 @@ impl Root {
             } else {
                 exact(r, &mut file, e.stored)?
             }
-            attr.apply(&file)?;
+            attr.apply_member(&file, self.tar.then_some(&e.name))?;
         } else {
             if !matches!(e.kind(), CHAR | BLOCK | FIFO | SOCKET) {
                 return Err(bad("unknown special file"));
             }
-            if matches!(e.kind(), CHAR | BLOCK) && !self.privileged {
-                return Err(bad("device requires privilege"));
+            if !self.tar {
+                unlink(&parent, &leaf, false)?;
             }
-            unlink(&parent, &leaf, self.tar)?;
             // Only the extraction thread creates files. Apply the masked mode
             // at creation to avoid a symlink-following chmod.
             let previous = bu_sys::replace_umask(0);
@@ -441,7 +520,9 @@ impl Root {
             let result = (|| {
                 let (parent, leaf) = self.parent(&name, false)?;
                 let target = CString::new(link.target.as_slice())?;
-                unlink(&parent, &leaf, self.tar)?;
+                if !self.tar {
+                    unlink(&parent, &leaf, false)?;
+                }
                 if let Some(first) = link.installed.get() {
                     let (dir, old) = self.parent(first, false)?;
                     return hard_link(&dir, &old, &parent, &leaf);
@@ -467,9 +548,9 @@ impl Root {
         }
         // Reverse byte order places descendants before parents.
         for (name, attr) in self.dirs.iter().rev() {
-            let result = self
-                .parent(name, false)
-                .and_then(|(parent, leaf)| attr.apply(&directory(&parent, &leaf, false)?));
+            let result = self.parent(name, false).and_then(|(parent, leaf)| {
+                attr.apply_member(&directory(&parent, &leaf, false)?, self.tar.then_some(name))
+            });
             if let Err(err) = result {
                 failure.get_or_insert(err);
             }
