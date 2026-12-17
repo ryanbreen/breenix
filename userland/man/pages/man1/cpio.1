@@ -21,7 +21,8 @@ expansion. A block count goes to standard error.
 Write the named files to the archive.
 .TP
 .B \-i, \-\-extract
-Restore selected members.
+Restore selected members. Copy-in clears set-user-ID and set-group-ID
+bits even for the superuser. This differs from GNU cpio.
 .TP
 .B \-t, \-\-list
 Print selected names without extracting them.
