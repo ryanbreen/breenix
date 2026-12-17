@@ -1,4 +1,4 @@
-//! deallocvt(1). Zero is the kernel's all-unused request, never a named VT.
+//! deallocvt(1). Reserve VT 0 for the untargeted release (console contract §4.1).
 use bu_vt as vt;
 use std::process::ExitCode;
 

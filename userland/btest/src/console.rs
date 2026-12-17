@@ -38,7 +38,7 @@ fn write(path: &str, mark: &str) -> io::Result<()> {
 }
 
 // Executed on the new VT by openvt. Inject only after checking ownership,
-// all three standard descriptors, and the foreground in the child itself.
+// stdin, stdout, stderr, and the foreground in the child itself.
 fn keys() -> io::Result<()> {
     let dev = fs::metadata("/dev/tty8")?.rdev();
     check(
@@ -132,7 +132,7 @@ impl<'a> Console<'a> {
         let (active, mask) = vt::state(&control)?;
         let log = vt::log(&control)?;
         // The login VTs must be held and the two spares idle. In particular
-        // release-all must not clear a login screen (contract §4.1).
+        // the untargeted release must preserve login screens (contract §4.1).
         check(
             active <= 6 && log <= 6 && mask == (1..=6).fold(0, |mask, n| mask | (1 << n)),
             "need six login terminals and two idle spares",
@@ -247,7 +247,7 @@ impl<'a> Console<'a> {
             }
             Ok(result)
         })();
-        // Try every restoration even if a previous one failed. The font
+        // Continue cleanup after a restoration error. The font
         // is fixed at boot (§1.5). Only these key positions are exercised.
         let mut restored = Ok(());
         if installed {

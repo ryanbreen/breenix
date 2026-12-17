@@ -218,7 +218,7 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   tty7 and tty8 reserved for the fixture. The supervisor compares
   /dev/vcsN and console requests against docs/console/contract.md.
   The openvt probe injects A and Enter through /dev/uinput only after
-  checking the session and all three standard streams. The supervisor
+  checking the session, stdin, stdout and stderr. The supervisor
   restores foreground and log routing outside the case process group.
   The font is fixed at boot. The fixture protects the keyboard mode
   and the two key positions it exercises.

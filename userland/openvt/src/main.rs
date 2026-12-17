@@ -150,7 +150,7 @@ fn main() {
     } else if !vt::checked("openvt", "getpgrp", launch::group_leader()) {
         vt::checked("openvt", "setsid", launch::session(false));
     }
-    // TIOCSCTTY with argument zero resolves concurrent free-VT claims
+    // TIOCSCTTY with argument 0 resolves concurrent free-VT claims
     // without stealing a terminal. -f on a busy VT redirects stdio only.
     if !busy {
         launch::controlling_stdout(&mut cmd)
