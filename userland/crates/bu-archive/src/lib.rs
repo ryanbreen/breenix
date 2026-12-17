@@ -8,6 +8,7 @@ mod extract;
 mod filter;
 mod names;
 mod progress;
+mod selection;
 mod tar;
 mod unpack;
 pub mod zip;

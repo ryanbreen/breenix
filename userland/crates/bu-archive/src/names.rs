@@ -169,9 +169,4 @@ impl Options {
         }
         Ok(s)
     }
-    pub fn excluded(&self, name: &[u8]) -> bool {
-        self.exclude
-            .iter()
-            .any(|p| bu_walk::matches_path_suffix(std::ffi::OsStr::from_bytes(p), path(name)))
-    }
 }
