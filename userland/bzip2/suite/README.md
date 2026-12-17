@@ -32,7 +32,7 @@ decoder supplies the golden expansion.
 The bzip2 1.0.8 manual §§2.3–2.5 defines the options and environment.
 With the pinned bzip2 1.0.8-6, `--fast -8c` emits a level 1 header,
 so short options precede long ones in the parser. The encoder rows cover
-all nine header digits, including the level 2 limit from `--best -sc`.
+9/9 header digits, including the level 2 limit from `--best -sc`.
 The verbose captures retain spaces after the input name. Repeated
 `-v` reports blocks as they finish. Higher encoder detail describes
 the tables and origin chosen by this encoder.
