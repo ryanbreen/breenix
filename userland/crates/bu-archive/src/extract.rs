@@ -363,10 +363,11 @@ impl Root {
         }
         Ok((dir, CString::new(leaf)?))
     }
+    fn restore_directory(&self, name: &[u8], attr: &Attr) -> Result<()> {
+        let (parent, leaf) = self.parent(name, false)?;
+        attr.apply_member(&directory(&parent, &leaf, false)?, self.tar.then_some(name))
+    }
     pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
-        if o.tar && !o.extraction.delay {
-            self.restore_before(&e.name)?;
-        }
         let (parent, leaf) = self.parent(&e.name, self.parents)?;
         if !o.tar && !o.unconditional && e.kind() != DIR {
             match open(&parent, &leaf, INSPECT) {
@@ -548,10 +549,7 @@ impl Root {
         }
         // Reverse byte order places descendants before parents.
         for (name, attr) in self.dirs.iter().rev() {
-            let result = self.parent(name, false).and_then(|(parent, leaf)| {
-                attr.apply_member(&directory(&parent, &leaf, false)?, self.tar.then_some(name))
-            });
-            if let Err(err) = result {
+            if let Err(err) = self.restore_directory(name, attr) {
                 failure.get_or_insert(err);
             }
         }

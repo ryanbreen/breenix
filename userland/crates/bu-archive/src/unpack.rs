@@ -215,6 +215,10 @@ fn members<R: Read>(
                         let group = links.entry(e.id).or_default();
                         link_group(dest, o, &mut e, group, &mut body)?
                     } else {
+                        if o.tar {
+                            // A previous directory's failure must not reject this member.
+                            dest.restore_before(&e.name, failure);
+                        }
                         dest.add(o, &e, &mut body)?
                     }
                 }

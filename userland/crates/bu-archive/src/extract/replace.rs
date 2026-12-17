@@ -167,7 +167,7 @@ impl Root {
 
     // The default ordering assumes contiguous subtrees. Directories
     // containing deferred symlinks must stay writable until finish().
-    pub(super) fn restore_before(&mut self, next: &[u8]) -> Result<()> {
+    pub(crate) fn restore_before(&mut self, next: &[u8], failure: &mut Option<io::Error>) {
         while let Some(name) = self.active.last() {
             if next
                 .strip_prefix(name.as_slice())
@@ -187,11 +187,11 @@ impl Root {
                 continue;
             }
             if let Some(attr) = self.dirs.remove(&name) {
-                let (parent, leaf) = self.parent(&name, false)?;
-                attr.apply_member(&directory(&parent, &leaf, false)?, Some(&name))?;
+                if let Err(err) = self.restore_directory(&name, &attr) {
+                    failure.get_or_insert(err);
+                }
             }
         }
-        Ok(())
     }
 }
 

@@ -43,6 +43,16 @@ class Extraction(unittest.TestCase):
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o751)
         self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
 
+    def test_same_owner_across_directories(self):
+        # The command archive leaves src/ after src/A.txt to write member.
+        privileged = os.geteuid() == 0
+        p = self.unpack("--same-owner", archive="command", status=0 if privileged else 2)
+        self.assertEqual((self.dest / "src/A.txt").read_bytes(), b"A")
+        self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+        if not privileged:
+            for name in (b"src/A.txt", b"src", b"member"):
+                self.assertIn(name + b": Cannot change ownership to uid 0, gid 0", p.stderr)
+
     def test_overwrite(self):
         self.file.write_bytes(b"old")
         with self.file.open("rb") as opened:
