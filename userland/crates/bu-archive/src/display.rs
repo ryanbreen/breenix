@@ -244,6 +244,9 @@ pub fn listing(o: &Options, e: &Entry, block: u64, name: &[u8]) -> Result<()> {
             time.push_str(format!(".{:09}", e.mtime.1).trim_end_matches('0'));
         }
         out.write_all(&mode(e))?;
+        if o.xattrs.enabled {
+            out.write_all(if e.xattrs.is_empty() { b" " } else { b"*" })?;
+        }
         if o.tar {
             out.write_all(&[b" ", &user[..], b"/", &group[..]].concat())?;
             // The list golden places the units digit in column 30.
@@ -275,5 +278,13 @@ pub fn listing(o: &Options, e: &Entry, block: u64, name: &[u8]) -> Result<()> {
         out.write_all(if e.hard { b" link to " } else { b" -> " })?;
         out.write_all(&e.link)?
     }
-    out.write_all(b"\n")
+    out.write_all(b"\n")?;
+    if o.op == b't' && o.display.detailed {
+        for attr in &e.xattrs {
+            write!(out, "  x: {} ", attr.value.len())?;
+            out.write_all(&attr.name)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    Ok(())
 }

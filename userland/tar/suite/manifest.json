@@ -685,6 +685,15 @@
     {"id": "del-first", "argv": ["--delete", "-i", "-b2", "-f", "-", "member"], "source": "gnu"},
     {"id": "size-zero", "argv": ["-t", "--record-size=0"], "source": "gnu"},
     {"id": "i-damage", "argv": ["-tiR"], "source": "gnu"},
-    {"id": "large-miss", "argv": ["--delete", "-f", "-", "--record-size=1025K", "absent"], "source": "gnu"}
+    {"id": "large-miss", "argv": ["--delete", "-f", "-", "--record-size=1025K", "absent"], "source": "gnu"},
+    {"id": "x-list", "argv": ["-tvvf", "-", "--xattrs", "--numeric-owner"], "source": "gnu"},
+    {"id": "x-mask", "argv": ["-tvvf", "-", "--xattrs", "--xattrs-exclude=user.s*", "--xattrs-include=user.*", "--xattrs-include=trusted.*"], "source": "gnu"},
+    {"id": "x-restore", "argv": ["-xf", "-", "--xattrs", "--xattrs-include=user.*", "--xattrs-exclude=user.s*"], "source": "gnu", "tree": [{"path": "member", "mtime": true}, "bare"]},
+    {"id": "x-implicit", "argv": ["-tvvf", "-", "--xattrs-include=user.*"], "source": "gnu"},
+    {"id": "x-global", "argv": ["-tvvf", "-", "--xattrs"], "source": "gnu"},
+    {"id": "x-verbose", "argv": ["-tvf", "-", "--xattrs"], "source": "gnu"},
+    {"id": "x-create", "argv": ["-cf", "-", "--xattrs", "--pax-option=delete=atime,delete=ctime", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "x-format", "argv": ["-cf", "-", "--xattrs", "--format=gnu", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "x-escaped", "argv": ["-tvvf", "-", "--xattrs"], "source": "gnu"}
   ]
 }

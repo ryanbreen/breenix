@@ -1,0 +1,5 @@
+-rwxr-x--x* 0/0               5 2000-01-01 00:00 member
+  x: 6 user.first
+  x: 3 user.second
+  x: 0 user.empty
+-rwxr-x--x  0/0               0 2000-01-01 00:00 bare

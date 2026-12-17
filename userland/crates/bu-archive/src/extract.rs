@@ -368,6 +368,15 @@ impl Root {
         let (parent, leaf) = self.parent(name, false)?;
         attr.apply_member(&directory(&parent, &leaf, false)?, self.tar.then_some(name))
     }
+    pub(super) fn root_xattrs(&self, o: &Options, e: &Entry) -> Result<()> {
+        if !matches!(
+            o.extraction.choice,
+            Some("no-overwrite-dir" | "keep-old-files" | "skip-old-files")
+        ) {
+            tar::xattrs::restore(&self.root, e)?;
+        }
+        Ok(())
+    }
     pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
         let (parent, leaf) = self.parent(&e.name, self.parents)?;
         if !o.tar && !o.unconditional && e.kind() != DIR {
@@ -444,7 +453,8 @@ impl Root {
         self.symlinks.remove(&e.name);
         self.files.remove(&e.name);
         if e.kind() == DIR {
-            directory(&parent, &leaf, true)?;
+            let dir = directory(&parent, &leaf, true)?;
+            tar::xattrs::restore(&dir, e)?;
             self.dirs.insert(e.name.clone(), attr);
             // Incremental archives put directory inventories before file
             // bodies. Apply the inventory now and leave attributes for finish.
@@ -491,6 +501,7 @@ impl Root {
             } else {
                 exact(r, &mut file, e.stored)?
             }
+            tar::xattrs::restore(&file, e)?;
             attr.apply_member(&file, self.tar.then_some(&e.name))?;
         } else {
             if !matches!(e.kind(), CHAR | BLOCK | FIFO | SOCKET) {

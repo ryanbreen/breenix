@@ -58,6 +58,7 @@ impl Format {
 type Identity = (u64, u64);
 #[derive(Default)]
 struct Entry {
+    xattrs: Vec<tar::xattrs::Attribute>,
     tar_format: &'static str,
     atime: Option<(i64, i64)>,
     ctime: Option<(i64, i64)>,

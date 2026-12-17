@@ -181,8 +181,8 @@ fn members<R: Read>(
             let result = (|| -> Result<()> {
                 let original =
                     (o.tar && o.verbose && !o.display.transformed).then(|| e.name.clone());
-                let root_dump = o.incremental
-                    && e.dumpdir.is_some()
+                let root_dir = e.kind() == DIR
+                    && (o.incremental && e.dumpdir.is_some() || !e.xattrs.is_empty())
                     && o.strip == 0
                     && e.name
                         .split(|&c| c == b'/')
@@ -208,10 +208,13 @@ fn members<R: Read>(
                 } else if e.kind() == SYM {
                     e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
                 }
-                if root_dump && e.name.is_empty() {
+                if root_dir && e.name.is_empty() {
                     if let Some(dest) = root {
                         if o.confirm("extract", b".")? {
-                            dest.restore(o, &e)?;
+                            if o.incremental {
+                                dest.restore(o, &e)?;
+                            }
+                            dest.root_xattrs(o, &e)?;
                         }
                     }
                 }
