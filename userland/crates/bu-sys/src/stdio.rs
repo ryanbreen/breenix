@@ -8,7 +8,7 @@ extern "C" fn snapshot() {
     let mut closed = 0;
     for fd in 0..=2 {
         // SAFETY: F_GETFD takes no pointer and accepts an invalid descriptor.
-        if unsafe { super::fcntl(fd, libbreenix::io::fcntl_cmd::F_GETFD, 0_u64) } < 0 {
+        if unsafe { super::fcntl(fd, crate::os::F_GETFD, 0_u64) } < 0 {
             closed |= 1 << fd;
         }
     }
@@ -31,19 +31,22 @@ core::arch::global_asm!(
     snapshot = sym snapshot,
 );
 
-// ELF executable preinitializers and Mach-O module initializers also run
-// before C main. Neither path needs allocation or any Rust stdio handle.
+// The static ARM64 musl probe with a callback in each ELF section ran
+// only .init_array. Use its early constructor slot before Rust starts.
+// tests/posix.rs checks the inherited EBADF across exec.
 #[cfg(not(target_os = "breenix"))]
 #[used]
 #[cfg_attr(target_vendor = "apple", link_section = "__DATA,__mod_init_func")]
-#[cfg_attr(not(target_vendor = "apple"), link_section = ".preinit_array")]
+#[cfg_attr(target_env = "musl", link_section = ".init_array.00001")]
+#[cfg_attr(
+    not(any(target_vendor = "apple", target_env = "musl")),
+    link_section = ".preinit_array"
+)]
 static SNAPSHOT: extern "C" fn() = snapshot;
 
 fn ready(fd: u8) -> io::Result<()> {
     if CLOSED.load(Ordering::Relaxed) & (1 << fd) != 0 {
-        return Err(io::Error::from_raw_os_error(
-            libbreenix::errno::Errno::EBADF as i32,
-        ));
+        return Err(io::Error::from_raw_os_error(crate::os::EBADF));
     }
     Ok(())
 }

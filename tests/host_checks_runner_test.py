@@ -30,6 +30,52 @@ hc = load_runner()
 
 
 class HostSafetyTests(unittest.TestCase):
+    def test_root_tests_and_members_go_through_the_guard(self):
+        checks, _ = hc.discover(ROOT)
+        commands = {c.id: c.argv for c in checks}
+        for check in ("rust-root-units:libsmb", "rust-root-units:smbfs",
+                      "rust-root-tests:ui_captures", "rust-root-tests:bfontpicker_save"):
+            self.assertEqual(commands[check][:3], ["python3", "scripts/host_safety.py", "test"])
+
+    def test_only_examples_and_tests_include_dev_edges(self):
+        safety = self.safety
+        for action, args, dev in [
+            ("run", ["--example", "demo"], True), ("run", ["--example=demo"], True),
+            ("test", ["--lib"], True), ("run", ["--bin", "main", "--", "--example"], False)
+        ]:
+            with (patch.object(sys, "platform", "darwin"),
+                  patch.object(safety, "native_target", return_value="aarch64-apple-darwin"),
+                  patch.object(safety, "linked", return_value=False) as tree,
+                  patch.object(os, "execvp", side_effect=SystemExit)):
+                with self.assertRaises(SystemExit):
+                    safety.cargo(action, ["-p", "fixture", *args])
+                tree.assert_called_once_with("aarch64-apple-darwin", ["-p", "fixture"], tests=dev)
+
+    def test_root_test_requires_matching_compiler_evidence(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(os, "execv") as execute:
+            exe = Path(temp) / "fixture-abc"
+            artifact = json.dumps({"reason": "compiler-artifact", "target": {"kind": ["test"]},
+                                   "profile": {"test": True}, "executable": str(exe)})
+            args = ("aarch64-apple-darwin", ["-p", "breenix", "--test", "fixture"], ["--", "--exact", "x"])
+            info = exe.with_suffix(".d")
+            with patch.object(subprocess, "check_output", return_value=artifact.encode()):
+                info.write_text(f"{exe}: tests/fixture.rs\n")
+                with self.assertRaises(ValueError):
+                    self.safety.root_test(*args)
+                info.write_text(f"{exe}: /deps/libstd-a.rlib /deps/liblibbreenix-b.rlib\n")
+                self.safety.root_test(*args)
+                execute.assert_not_called()
+                info.write_text(f"{exe}: /deps/libstd-a.rlib\n")
+                self.safety.root_test(*args)
+                execute.assert_called_once_with(exe, [str(exe), "--exact", "x"])
+
+    def test_portable_closures(self):
+        for target in ("aarch64-apple-darwin", "x86_64-unknown-freebsd"):
+            for name in ("bu-sys", "cat", "cp", "sort"):
+                self.assertFalse(self.safety.linked(target, [
+                    "--manifest-path", str(ROOT / "userland/Cargo.toml"), "-p", name
+                ], tests=True), (name, target))
+
     @classmethod
     def setUpClass(cls):
         spec = importlib.util.spec_from_file_location("host_safety", ROOT / "scripts/host_safety.py")

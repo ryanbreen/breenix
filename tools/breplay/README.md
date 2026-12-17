@@ -22,7 +22,7 @@ Choose a fresh leaf in a trusted directory on an executable filesystem.
 The runner creates it with mode 0700, stages a read-only copy under the
 manifest's binary name, and hard-links optional aliases in the same private
 bin directory. This directory is the default PATH. Each case has its own
-working directory and HOME. Manifest environment values override defaults.
+working directory, HOME, and TMPDIR. Manifest environment values override defaults.
 The runner removes scratch after comparison and removes the root on return.
 It refuses an existing root, including a symlink.
 

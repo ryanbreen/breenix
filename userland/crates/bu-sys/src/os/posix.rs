@@ -1,0 +1,243 @@
+//! Shared command edges on macOS and FreeBSD. The C calls below use the
+//! POSIX interfaces. Native records stay on this side of the boundary.
+use super::abi;
+use crate::Timespec;
+use std::{
+    ffi::{c_char, CStr, CString},
+    fs::File,
+    io::{self, IsTerminal, Read},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd},
+        unix::{ffi::OsStrExt, process::CommandExt},
+    },
+    path::Path,
+    process::Command,
+};
+
+mod deferred;
+pub use deferred::*;
+pub mod identity;
+#[cfg(all(test, target_os = "macos"))]
+mod mac_times;
+
+extern "C" {
+    #[link_name = "access"]
+    fn path_access(path: *const c_char, mode: i32) -> i32;
+    fn utimensat(dir: i32, path: *const c_char, times: *const abi::Time, flags: i32) -> i32;
+    fn futimens(fd: i32, times: *const abi::Time) -> i32;
+    // mkfifo(2) and umask(2), mode_t. files checks creation and mode.
+    fn mkfifo(path: *const c_char, mode: u16) -> i32;
+    fn umask(mode: u16) -> u16;
+    fn fchdir(fd: i32) -> i32;
+    #[link_name = "isatty"]
+    fn terminal_fd(fd: i32) -> i32;
+    fn getgid() -> u32;
+    fn dup2(from: i32, to: i32) -> i32;
+}
+
+fn checked(result: i32) -> io::Result<()> {
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
+    // random(4). An interrupted or short read cannot become a partial seed.
+    File::open("/dev/urandom")?.read_exact(buf)?;
+    Ok(buf.len())
+}
+
+pub fn access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+    let path = CString::new(path.as_ref())?;
+    // SAFETY: the terminated path lives through access(2).
+    checked(unsafe { path_access(path.as_ptr(), mode as i32) })
+}
+
+pub fn make_node(path: &Path, mode: u32, _device: u64) -> io::Result<()> {
+    // cp needs unprivileged FIFO creation. Device nodes require the
+    // host-specific dev_t interface in the directory and node lane.
+    if mode & abi::S_IFMT != abi::S_IFIFO {
+        return unsupported();
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: mkfifo takes the permissions and a terminated path.
+    checked(unsafe { mkfifo(path.as_ptr(), (mode & 0o7777) as u16) })
+}
+
+pub fn replace_umask(mask: u32) -> u32 {
+    // SAFETY: only permission bits are passed to umask(2).
+    u32::from(unsafe { umask((mask & 0o777) as u16) })
+}
+
+fn times([a, b]: [(i64, i64); 2]) -> [abi::Time; 2] {
+    [a, b].map(|(sec, nsec)| abi::Time { sec, nsec })
+}
+
+fn set_times(dir: i32, path: &CStr, values: [abi::Time; 2], no_follow: bool) -> io::Result<()> {
+    let flags = if no_follow {
+        abi::AT_SYMLINK_NOFOLLOW
+    } else {
+        0
+    };
+    // SAFETY: the name and two native timestamps remain live during utimensat.
+    checked(unsafe { utimensat(dir, path.as_ptr(), values.as_ptr(), flags) })
+}
+
+pub fn set_file_times(
+    path: &Path,
+    accessed: (i64, i64),
+    modified: (i64, i64),
+    no_follow: bool,
+) -> io::Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    set_times(abi::AT_FDCWD, &path, times([accessed, modified]), no_follow)
+}
+
+pub fn set_link_times_at(dir: BorrowedFd<'_>, path: &CStr, time: Timespec) -> io::Result<()> {
+    set_times(
+        dir.as_raw_fd(),
+        path,
+        times([(time.tv_sec, time.tv_nsec); 2]),
+        true,
+    )
+}
+
+pub mod datetime {
+    use super::*;
+    pub fn resolution() -> io::Result<Timespec> {
+        unsupported()
+    }
+    pub fn set_fd_times(fd: i32, accessed: (i64, i64), modified: (i64, i64)) -> io::Result<()> {
+        let values = times([accessed, modified]);
+        // SAFETY: futimens checks the raw descriptor. No Rust borrow is forged.
+        checked(unsafe { futimens(fd, values.as_ptr()) })
+    }
+}
+
+pub fn isatty(fd: BorrowedFd<'_>) -> bool {
+    fd.is_terminal()
+}
+pub fn isatty_fd(fd: u32) -> bool {
+    // SAFETY: isatty(3) checks even closed descriptors.
+    unsafe { terminal_fd(fd as i32) == 1 }
+}
+
+pub fn real_gid() -> u32 {
+    // SAFETY: getgid(2) has no arguments.
+    unsafe { getgid() }
+}
+
+pub fn wait_interval(ns: u64) -> io::Result<()> {
+    std::thread::sleep(std::time::Duration::from_nanos(ns));
+    Ok(())
+}
+pub fn process_gone(pid: i32) -> bool {
+    process::kill(pid, 0).is_err_and(|e| e.raw_os_error() == Some(abi::ESRCH))
+}
+
+pub fn change_directory(dir: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: fchdir borrows the live descriptor for this call.
+    checked(unsafe { fchdir(dir.as_raw_fd()) })
+}
+pub fn child_directory(cmd: &mut Command, dir: File) {
+    // SAFETY: only fchdir and raw errno conversion after fork.
+    unsafe {
+        cmd.pre_exec(move || change_directory(dir.as_fd()));
+    }
+}
+
+pub fn errno_name(error: &io::Error) -> String {
+    error.to_string()
+}
+
+pub mod process {
+    use super::*;
+    pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
+        // SAFETY: kill(2) takes two signed scalar arguments.
+        checked(unsafe { crate::kill(pid, signal) })
+    }
+    pub fn flock(fd: BorrowedFd<'_>, operation: i32) -> io::Result<()> {
+        launch::lock_number(fd.as_raw_fd(), operation)
+    }
+    #[derive(Clone, Copy)]
+    pub enum Scope {
+        Process,
+        Group,
+        User,
+    }
+    pub fn terminal_pair() -> io::Result<(File, File)> {
+        unsupported()
+    }
+    pub fn setsid() -> io::Result<u64> {
+        unsupported()
+    }
+    pub fn getpriority(_: Scope, _: u32) -> io::Result<i32> {
+        unsupported()
+    }
+    pub fn setpriority(_: Scope, _: u32, _: i32) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn chroot(_: &CStr) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn setgroups(_: &[u32]) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn setuid(_: u32) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn setgid(_: u32) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn setresuid(_: u32, _: u32, _: u32) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn setresgid(_: u32, _: u32, _: u32) -> io::Result<()> {
+        unsupported()
+    }
+}
+
+pub mod launch {
+    use super::*;
+    use std::time::Duration;
+    pub fn redirect(from: &impl AsFd, to: u32) -> io::Result<()> {
+        // SAFETY: dup2 validates the destination and borrows the source.
+        checked(unsafe { dup2(from.as_fd().as_raw_fd(), to as i32) })
+    }
+    pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
+        // SAFETY: flock(2) checks a numeric descriptor without a Rust borrow.
+        checked(unsafe { crate::flock(number, op) })
+    }
+    pub fn ignore_hangup() -> io::Result<()> {
+        unsupported()
+    }
+    pub fn with_pager_signals(_: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn group_leader() -> io::Result<bool> {
+        unsupported()
+    }
+    pub fn session(_: bool) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn new_session(cmd: &mut Command, _: bool) {
+        refuse_spawn(cmd)
+    }
+    pub fn inherit(_: i32, _: bool) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn monitor(_: &mut Command, _: u64, _: bool) -> io::Result<fn()> {
+        unsupported()
+    }
+    pub fn wait_signal(_: u64, _: Option<Duration>) -> io::Result<Option<i32>> {
+        unsupported()
+    }
+    pub fn controlling_stdout(cmd: &mut Command) {
+        refuse_spawn(cmd)
+    }
+    pub fn on_exit(_: extern "C" fn()) -> io::Result<()> {
+        unsupported()
+    }
+}

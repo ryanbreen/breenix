@@ -1,7 +1,5 @@
-//! Keep this probe outside the libbreenix closure during the host migration.
-#![cfg(target_os = "macos")]
-#[path = "../../../userland/crates/bu-sys/src/os/macos.rs"]
-mod macos;
+//! Probe the native flag directly, including the null-times form.
+use super::{abi, utimensat};
 
 use std::{
     fs::{self, File},
@@ -12,14 +10,6 @@ use std::{
 
 #[test]
 fn nofollow_updates_the_link_only() -> io::Result<()> {
-    extern "C" {
-        fn utimensat(
-            dir: i32,
-            path: *const std::ffi::c_char,
-            times: *const std::ffi::c_void,
-            flags: i32,
-        ) -> i32;
-    }
     let root = std::env::temp_dir().join(format!("bu-utimens-{}", std::process::id()));
     fs::create_dir(&root)?;
     let file = root.join("file");
@@ -34,7 +24,7 @@ fn nofollow_updates_the_link_only() -> io::Result<()> {
             dir.as_raw_fd(),
             c"link".as_ptr(),
             std::ptr::null(),
-            macos::AT_SYMLINK_NOFOLLOW,
+            abi::AT_SYMLINK_NOFOLLOW,
         )
     };
     if rc != 0 {

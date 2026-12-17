@@ -1,0 +1,19 @@
+// The source and behavioral test travel with each group of ABI values.
+// Only manual sections and the named probes belong in the source column.
+macro_rules! table {
+    ($($source:literal => $probe:ident { $($name:ident : $ty:ty = $value:expr;)* })*) => {
+        $($(#[doc = concat!($source, ", tested by ", stringify!($probe))]
+             pub const $name: $ty = $value;)*)*
+        #[test]
+        fn cited_rows_have_probes() {
+            let probes = include_str!("../../tests/posix.rs");
+            $(
+                assert!($source.split(", ").all(|page| {
+                    page.ends_with(')') && page.split_once('(').is_some_and(|(name, section)|
+                        name.bytes().all(|b| b.is_ascii_alphanumeric()) && matches!(section, "2)" | "3)"))
+                }));
+                assert!(probes.contains(concat!("fn ", stringify!($probe), "(")));
+            )*
+        }
+    };
+}

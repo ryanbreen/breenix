@@ -128,6 +128,8 @@ fn run_case(
         .env_clear()
         .env("PATH", binary.parent().unwrap())
         .env("HOME", dir)
+        // Spill files belong under the case's write policy and scratch budget.
+        .env("TMPDIR", dir)
         .env("TZ", "UTC")
         .env("LC_ALL", "C.UTF-8")
         .envs(case.env.iter().filter(|(k, _)| !k.starts_with("BTEST_")))

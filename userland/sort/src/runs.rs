@@ -87,10 +87,7 @@ impl Storage {
     fn create(&mut self, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Run> {
         let dir = &self.dirs[self.serial % self.dirs.len()];
         let mut bytes = [0; 8];
-        #[cfg(target_os = "macos")]
-        std::io::Read::read_exact(&mut File::open("/dev/urandom")?, &mut bytes)?;
-        #[cfg(not(target_os = "macos"))]
-        if !matches!(libbreenix::crypto::rand::getrandom_bytes(&mut bytes), Ok(8)) {
+        if !matches!(bu_sys::random_bytes(&mut bytes), Ok(8)) {
             return Err(io::Error::other("cannot obtain random bytes"));
         }
         let path = dir.join(format!(
