@@ -4,7 +4,9 @@ use super::*;
 use filter::Codec;
 use names::Transform;
 use std::os::unix::ffi::OsStringExt;
-use std::{collections::VecDeque, path::PathBuf};
+use std::{collections::VecDeque, path::PathBuf, rc::Rc};
+
+const LIST_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Options {
@@ -19,7 +21,7 @@ pub struct Options {
     pub op: u8,
     pub archive: Vec<u8>,
     pub format: Option<Format>,
-    pub dir: PathBuf,
+    pub dir: Rc<PathBuf>,
     pub files: Vec<selection::Operand>,
     pub selection: selection::Selection,
     pub rewrite: Vec<Transform>,
@@ -36,6 +38,12 @@ pub struct Options {
     pub parents: bool,
     pub times: bool,
     pub null: bool,
+    pub(super) verbatim: bool,
+    pub(super) no_unquote: bool,
+    pub(super) has_list: bool,
+    pub(super) list_error: Option<io::Error>,
+    pub(super) operand_bytes: usize,
+    pub hard_dereference: bool,
     pub quiet: bool,
     pub verify: bool,
     pub renumber: bool,
@@ -89,14 +97,24 @@ fn help(tar: bool) {
   -B, --read-full-records   combine short reads (automatic on standard input)
   -i, --ignore-zeros   read past zero blocks between archives
   -T LIST  read more names                       -X   read exclusion patterns
+  --add-file=NAME   accept a name beginning with a dash
+  --[no-]null   switch following lists between NUL and newline separators
+  --[no-]verbatim-files-from   read list entries literally or interpret options
+  --[no-]unquote   decode backslash escapes or keep them in input names
+  --force-local   allow colons in local archive paths
+  --hard-dereference   store the data for each name of a linked file
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
   --[no-]wildcards   treat names as patterns (on by default for exclusions)
   --[no-]wildcards-match-slash   let patterns span path components
   --[no-]anchored   start at the first component   --[no-]ignore-case   fold case
   --[no-]recursion   include descendants         --one-file-system   stay on device
   -N DATE, --newer=DATE, --after-date=DATE   select changes since DATE
+  --newer-mtime=DATE   compare modification times only
+  --exclude-backups   omit editor backups and lock files
   --exclude-vcs   skip version control files
   --exclude-caches, --exclude-tag=FILE   keep only the tag in marked directories
+  --exclude-caches-under, --exclude-tag-under=FILE   keep just the directory
+  --exclude-caches-all, --exclude-tag-all=FILE   skip the directory too
   --strip-components=N   remove N leading parts on extraction
   --format=gnu|ustar|pax|v7   select output layout
   --owner=NAME[:ID], --group=NAME[:ID]   store names or numeric IDs
@@ -156,9 +174,40 @@ impl Options {
         }
         Ok(())
     }
-    fn operand(&mut self, name: Vec<u8>) {
+    fn operand(&mut self, mut name: Vec<u8>, literal: bool) -> Result<()> {
+        if self.tar && !literal && !self.no_unquote {
+            names::unquote(&mut name);
+        }
+        if self.tar {
+            // Count input bytes and a separator per name. The first operand
+            // after -C retains the directory shared by subsequent operands.
+            let mut charge = name.capacity() + 1;
+            if Rc::strong_count(&self.dir) == 1 {
+                charge += self.dir.as_os_str().len();
+            }
+            self.operand_bytes = self
+                .operand_bytes
+                .checked_add(charge)
+                .filter(|&size| size <= 2 * LIST_LIMIT)
+                .ok_or_else(|| bad("file list too large"))?;
+        }
         self.files
             .push(self.selection.operand(self.dir.clone(), name));
+        Ok(())
+    }
+    fn list_flag(&mut self, key: &[u8]) -> bool {
+        match key {
+            b"null" | b"no-null" => {
+                self.null = key == b"null";
+                self.verbatim = self.null;
+            }
+            b"verbatim-files-from" => self.verbatim = true,
+            b"no-verbatim-files-from" => self.verbatim = false,
+            b"unquote" => self.no_unquote = false,
+            b"no-unquote" => self.no_unquote = true,
+            _ => return false,
+        }
+        true
     }
     fn names(&mut self, file: &[u8], exclude: bool) -> Result<()> {
         let mut input: Box<dyn Read> = if file == b"-" {
@@ -170,32 +219,56 @@ impl Options {
         let mut buf = vec![];
         input
             .by_ref()
-            .take(8 * 1024 * 1024 + 1)
+            .take(LIST_LIMIT as u64 + 1)
             .read_to_end(&mut buf)?;
-        if buf.len() > 8 * 1024 * 1024 {
+        if buf.len() > LIST_LIMIT {
             return Err(bad("file list too large"));
         }
         let delimiter = if self.null && !exclude { 0 } else { b'\n' };
-        for line in buf.split(|&b| b == delimiter).filter(|s| !s.is_empty()) {
+        self.has_list |= !exclude;
+        for (index, line) in buf.split(|&b| b == delimiter).enumerate() {
+            if line.is_empty() {
+                continue;
+            }
             if line.len() > PATH_LIMIT {
                 return Err(bad("file name too long"));
             }
             if exclude {
                 self.selection.add_pattern(line.to_vec())
-            } else if self.tar && line.starts_with(b"-C ") {
-                self.dir.push(path(&line[3..]))
-            } else if self.tar && line.starts_with(b"--") {
-                self.selection.list_option(&line[2..])?
+            } else if self.tar && !self.verbatim && line.starts_with(b"--") {
+                let option = &line[2..];
+                if let Some(name) = option.strip_prefix(b"add-file=") {
+                    self.operand(name.to_vec(), false)?;
+                } else if !self.list_flag(option) {
+                    self.selection.list_option(option)?
+                }
+            } else if self.tar && !self.verbatim && line.starts_with(b"-") {
+                // Only positional options belong in a list. For example,
+                // -v here is an error even though it is valid on argv.
+                if let Some(dir) = line
+                    .strip_prefix(b"-C")
+                    .map(<[u8]>::trim_ascii_start)
+                    .filter(|dir| !dir.is_empty())
+                {
+                    Rc::make_mut(&mut self.dir).push(path(dir));
+                } else {
+                    let location = [file, b":", (index + 1).to_string().as_bytes()].concat();
+                    self.list_error =
+                        Some(tar::edit::operand_error(&location, "unrecognized option")?);
+                }
             } else {
-                self.operand(line.to_vec())
+                self.operand(line.to_vec(), self.verbatim)?
             }
         }
         Ok(())
     }
     fn file(&mut self, name: Vec<u8>) -> Result<()> {
-        tar::volume::local(&name)?;
-        if self.tar && self.volume.add_file(&name) {
-            return Ok(());
+        if self.tar {
+            if self.volume.add_file(&name) {
+                return Ok(());
+            }
+        } else {
+            tar::volume::local(&name)?;
         }
         self.archive = name;
         Ok(())
@@ -203,7 +276,7 @@ impl Options {
     pub fn parse(tar: bool) -> Result<Option<Self>> {
         let mut o = Self {
             tar,
-            dir: PathBuf::from("."),
+            dir: Rc::new(PathBuf::from(".")),
             archive: b"-".to_vec(),
             ..Self::default()
         };
@@ -214,7 +287,7 @@ impl Options {
             let old = first && tar && !word.starts_with(b"-");
             first = false;
             if literal || word == b"-" || (!old && !word.starts_with(b"-")) {
-                o.operand(word);
+                o.operand(word, false)?;
                 continue;
             }
             if word == b"--" {
@@ -258,6 +331,8 @@ impl Options {
                     b"listed-incremental" if tar => o.listed(&arg()?),
                     b"incremental" if tar => o.incremental = true,
                     b"file" => o.file(arg()?)?,
+                    b"force-local" if tar => o.volume.force_local = true,
+                    b"hard-dereference" if tar => o.hard_dereference = true,
                     b"multi-volume" if tar => o.volume.multi = true,
                     b"tape-length" if tar => o.volume.length(&arg()?)?,
                     b"info-script" | b"new-volume-script" if tar => o.volume.script(arg()?),
@@ -273,7 +348,7 @@ impl Options {
                             _ => {}
                         }
                     }
-                    b"directory" => o.dir.push(path(&arg()?)),
+                    b"directory" => Rc::make_mut(&mut o.dir).push(path(&arg()?)),
                     b"auto-compress" if tar => o.auto = true,
                     b"no-auto-compress" if tar => o.auto = false,
                     b"gzip" | b"gunzip" | b"ungzip" if tar => o.compress(Codec::Gzip)?,
@@ -310,10 +385,16 @@ impl Options {
                     _ if tar && o.extraction.flag(key)? => {}
                     b"strip-components" if tar => o.strip = number(digits(&arg()?, 10)?)?,
                     b"exclude" if tar => o.selection.exclude(arg()?),
-                    b"exclude-tag" if tar => o.selection.tag(arg()?)?,
+                    b"exclude-tag" | b"exclude-tag-all" | b"exclude-tag-under" if tar => {
+                        o.selection.tag(key, arg()?)?
+                    }
                     b"one-file-system" if tar => o.selection.one_fs = true,
-                    b"newer" | b"after-date" if tar => o.selection.date(arg()?)?,
+                    b"newer" | b"after-date" | b"newer-mtime" if tar => {
+                        o.selection.date(arg()?, key == b"newer-mtime")?
+                    }
                     _ if tar && o.selection.flag(key) => {}
+                    _ if tar && o.list_flag(key) => {}
+                    b"add-file" if tar => o.operand(arg()?, false)?,
                     b"files-from" if tar => o.names(&arg()?, false)?,
                     b"exclude-from" if tar => o.names(&arg()?, true)?,
                     b"transform" | b"xform" if tar => o.rewrite.extend(Transform::parse(&arg()?)?),
@@ -380,7 +461,7 @@ impl Options {
                     (true, b'F') => o.volume.script(arg()?),
                     (true, b'V') => o.volume.label = Some(arg()?),
                     (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
-                    (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
+                    (true, b'C') | (false, b'D') => Rc::make_mut(&mut o.dir).push(path(&arg()?)),
                     (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
                     (true, b'a') => o.auto = true,
                     (true, b'z') => o.compress(Codec::Gzip)?,
@@ -401,7 +482,7 @@ impl Options {
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,
                     (true, b'T' | b'X') => o.names(&arg()?, c == b'X')?,
-                    (true, b'N') => o.selection.date(arg()?)?,
+                    (true, b'N') => o.selection.date(arg()?, false)?,
                     (false, b'0') => o.null = true,
                     (false, b'd') => o.parents = true,
                     (false, b'm') => o.times = true,
@@ -434,7 +515,7 @@ impl Options {
         if o.op == b'c' {
             if !tar {
                 o.names(b"-", false)?
-            } else if o.files.is_empty() {
+            } else if o.files.is_empty() && !o.has_list {
                 return Err(bad("refusing to create an empty archive"));
             }
         }

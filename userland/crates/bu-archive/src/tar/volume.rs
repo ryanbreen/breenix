@@ -26,6 +26,7 @@ const COMPRESSED: &str = "Cannot use multi-volume compressed archives";
 #[derive(Default)]
 pub(crate) struct Config {
     pub multi: bool,
+    pub force_local: bool,
     pub label: Option<Vec<u8>>,
     pub counter: Option<Vec<u8>>,
     command: Option<Vec<u8>>,
@@ -95,6 +96,12 @@ impl Config {
     }
 
     pub fn validate(&self, o: &Options) -> Result<()> {
+        // --force-local can follow -f, as in the colon-name capture.
+        if !self.force_local {
+            for file in &self.files {
+                local(file)?;
+            }
+        }
         if !self.multi && self.files.len() > 1 {
             return Err(usage("Multiple archive files require '-M' option"));
         }
@@ -413,7 +420,10 @@ impl<'a> Media<'a> {
                 self.prompt()?;
             }
         }
-        local(&self.name)
+        if !self.o.volume.force_local {
+            local(&self.name)?;
+        }
+        Ok(())
     }
 
     fn prompt(&mut self) -> Result<()> {

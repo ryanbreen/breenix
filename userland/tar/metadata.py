@@ -27,6 +27,44 @@ class Metadata(unittest.TestCase):
             self.assertIn(b"Child returned status 1", result.stderr)
         return result.stdout
 
+    def test_large_file_list(self):
+        # Repeat one empty file to exercise list expansion without a large tree.
+        (self.root / "big").mkdir()
+        (self.root / "big/f000001").touch()
+        count = 210_000
+        self.run_tar("-cf", "out", "-b1", "--numeric-owner", "--null", "-T", "-",
+                     stdin=b"big/f000001\0" * count)
+        self.assertEqual((self.root / "out").stat().st_size, (count + 2) * 512)
+
+    def test_backup_flags(self):
+        directory = self.root / "dir"
+        directory.mkdir()
+        for name in ("a~", "#a#", ".#a", "keep"):
+            (directory / name).touch()
+        out = self.run_tar("-cf", "-", "--anchored", "--no-wildcards-match-slash",
+                           "--exclude-backups", "dir")
+        self.assertEqual(self.run_tar("-tf", "-", stdin=out), b"dir/\ndir/keep\n")
+
+    def test_ordinary_list_options(self):
+        (self.root / "-dash").touch()
+        (self.root / "literal").write_bytes(b"-dash\n")
+        (self.root / "normal").write_bytes(b"\n-dash\n-v\n-Csub\nin\n")
+        (self.root / "sub").mkdir()
+        (self.root / "sub/in").touch()
+        result = subprocess.run([TAR, "-cf", "out", "--verbatim-files-from", "-T", "literal",
+                                 "--no-verbatim-files-from", "-T", "normal"],
+                                cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, b"tar: normal:2: unrecognized option\n"
+                         b"tar: normal:3: unrecognized option\n"
+                         b"tar: Exiting with failure status due to previous errors\n")
+        self.assertEqual(self.run_tar("-tf", "out"), b"-dash\nin\n")
+
+    def test_hard_dereference(self):
+        os.link(self.member, self.root / "copy")
+        archive = self.run_tar("-cf", "-", "--hard-dereference", "member", "copy")
+        self.assertEqual(self.run_tar("-xOf", "-", "copy", stdin=archive), b"DATA")
+
     def test_sparse(self):
         with self.member.open("ab") as f:
             f.truncate(65536)

@@ -1,0 +1,7 @@
+{prog}: Option --mtime: Treating date '@946684800' as 2000-01-01 00:00:00
+{prog}: cache/: contains a cache directory tag CACHEDIR.TAG; directory not dumped
+plain/
+plain/CACHEDIR.TAG
+plain/keep
+work/
+{prog}: work/: contains a cache directory tag marker; contents not dumped
