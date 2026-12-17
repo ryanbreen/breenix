@@ -684,7 +684,7 @@
         {"wait":"pages","row":6,"any_col":true},
         {"screen":true},
         {"send":"/bir"},
-        {"wait":"red bird","row":1,"any_col":true},
+        {"wait":"red bird","row":1,"any_col":true,"prompt":{"row":6,"text":"/bir","cursor_col":5}},
         {"screen":true},
         {"send":"\r"},
         {"wait":":","row":6,"any_col":true},

@@ -2,7 +2,9 @@
   "format": 1,
   "program": "dircolors",
   "binary": "dircolors",
+  "provenance": "bterm uses bcapture --linux dircolors -b - with our palette including TERM bterm. The guest uses its built-in palette.",
   "cases": [
+    {"id":"bterm","argv":["-b"],"source":"manual","env":{"TERM":"bterm","COLORTERM":""}},
     {
       "id": "sh",
       "argv": [

@@ -1,11 +1,19 @@
 use super::{fixture::decode_hex, Fields, Json};
 
 #[derive(Debug)]
+pub struct Prompt {
+    pub row: usize,
+    pub text: String,
+    pub cursor_col: usize,
+}
+
+#[derive(Debug)]
 pub enum Step {
     Wait {
         row: usize,
         col: Option<usize>,
         text: String,
+        prompt: Option<Prompt>,
     },
     Send(Vec<u8>),
     Resize {
@@ -35,6 +43,17 @@ fn dimension(fields: &mut Fields, name: &str) -> Result<u16, String> {
     }
 }
 
+fn parse_prompt(value: Json) -> Result<Prompt, String> {
+    let mut fields = Fields::new(value)?;
+    let prompt = Prompt {
+        row: usize::from(dimension(&mut fields, "row")? - 1),
+        text: fields.required_string("text")?,
+        cursor_col: usize::from(dimension(&mut fields, "cursor_col")? - 1),
+    };
+    fields.finish()?;
+    Ok(prompt)
+}
+
 impl Script {
     pub fn parse(value: Json) -> Result<Self, String> {
         let json = value.to_string();
@@ -59,6 +78,7 @@ impl Script {
                         Some(usize::from(dimension(&mut f, "col")? - 1))
                     },
                     text,
+                    prompt: f.0.remove("prompt").map(parse_prompt).transpose()?,
                 }
             } else if let Some(keys) = f.0.remove("send") {
                 Step::Send(match keys {
