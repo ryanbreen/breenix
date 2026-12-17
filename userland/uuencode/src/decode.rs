@@ -178,6 +178,9 @@ impl Stream<'_> {
                 out.flush()?;
                 return result;
             }
+            if output.is_some() && path == "/dev/stderr" {
+                return self.body(&mut bu_sys::stderr()?, mime);
+            }
             return destination(Path::new(path), output.is_some(), mode, ignore, |out| {
                 self.body(out, mime)
             });
@@ -285,6 +288,14 @@ fn destination(
     if path.as_os_str().as_bytes().ends_with(b"/") || leaf.as_bytes().contains(&0) {
         return Err(Failure::Unsafe);
     }
+    // Only the caller can select a device or pipe. Never rename over it
+    // or apply the attachment's permissions to it.
+    if explicit && fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        let mut out = BufWriter::new(OpenOptions::new().write(true).open(path)?);
+        write(&mut out)?;
+        out.flush()?;
+        return Ok(());
+    }
     let mut parent = None;
     for part in path.parent().ok_or(Failure::Unsafe)?.components() {
         if part == Component::CurDir {
@@ -293,14 +304,16 @@ fn destination(
         if !explicit && !matches!(part, Component::Normal(_)) {
             return Err(Failure::Unsafe);
         }
-        parent = Some(
-            bu_sys::Entry {
-                parent: parent.as_ref(),
-                name: Path::new(part.as_os_str()),
-            }
-            .open_directory()
-            .map_err(|_| Failure::Unsafe)?,
-        );
+        let entry = bu_sys::Entry {
+            parent: parent.as_ref(),
+            name: Path::new(part.as_os_str()),
+        };
+        let dir = if explicit {
+            entry.pin_directory()
+        } else {
+            entry.open_directory()
+        };
+        parent = Some(dir.map_err(|_| Failure::Unsafe)?);
     }
     let saved = if let Some(parent) = parent {
         let saved = File::open(".")?;

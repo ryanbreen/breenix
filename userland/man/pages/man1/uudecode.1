@@ -12,6 +12,8 @@ output.
 .TP
 .B \-o OUTPUT, \-\-output\-file=OUTPUT
 Choose the destination for a single input, overriding the embedded name.
+Directory links are followed. Devices and pipes receive the data directly
+and retain their permissions.
 .TP
 .B \-c, \-\-ignore\-chmod
 Keep the file after a permission change fails and print a warning.
@@ -24,7 +26,7 @@ Print usage.
 Print the release.
 .SH LIMITS
 An embedded path must be relative and cannot contain a parent component.
-Directories must exist. Symbolic links and special files are refused.
+Directories must exist. Embedded names cannot use links or special files.
 A regular file is replaced after the trailer is checked. This requires
 write access to the containing directory. Only the nine access bits
 are restored. Input lines are limited to 8192 bytes including the newline.
