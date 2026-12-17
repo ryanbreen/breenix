@@ -135,6 +135,13 @@ name = "bu-bytes"
 version = "0.1.0"
 
 [[package]]
+name = "bu-bzip2"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+]
+
+[[package]]
 name = "bu-case"
 version = "0.1.0"
 dependencies = [
@@ -358,6 +365,29 @@ version = "0.1.0"
 dependencies = [
  "bu-crc",
  "bu-hash",
+]
+
+[[package]]
+name = "bunzip2"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+]
+
+[[package]]
+name = "bzcat"
+version = "0.1.0"
+dependencies = [
+ "bzip2",
+]
+
+[[package]]
+name = "bzip2"
+version = "0.1.0"
+dependencies = [
+ "bu-bzip2",
+ "bu-diag",
+ "bu-sys",
 ]
 
 [[package]]

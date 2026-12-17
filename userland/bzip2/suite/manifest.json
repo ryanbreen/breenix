@@ -1,0 +1,164 @@
+{
+  "format": 1,
+  "program": "bzip2",
+  "binary": "bzip2",
+  "cases": [
+    {
+      "id": "empty",
+      "argv": [
+        "-9c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "members",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "integrity",
+      "argv": [
+        "--test"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "edge",
+      "argv": [
+        "--decompress",
+        "--stdout"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "keep",
+      "argv": [
+        "--keep",
+        "empty"
+      ],
+      "source": "gnu",
+      "fixture": "empty",
+      "tree": [
+        "empty",
+        {
+          "path": "empty.bz2",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "conflict",
+      "argv": [
+        "x"
+      ],
+      "source": "gnu",
+      "fixture": "conflict",
+      "tree": [
+        "x",
+        "x.bz2"
+      ]
+    },
+    {
+      "id": "combined",
+      "argv": [
+        "-ct"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        {
+          "hex": "78ff"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "truncate",
+        "status": 2,
+        "steps": 1000000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 43,
+        "count": 3,
+        "mutation": "length",
+        "status": 2,
+        "steps": 1000000,
+        "memory": 33554432,
+        "offset": 15
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 94,
+        "count": 3,
+        "mutation": "flip",
+        "status": 2,
+        "steps": 1000000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "randomised",
+      "argv": [
+        "-dc"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "level-1",
+      "argv": [
+        "-1c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level-6",
+      "argv": [
+        "-6c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level-9",
+      "argv": [
+        "-9c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "compact",
+      "argv": [
+        "-sdc"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

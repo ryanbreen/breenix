@@ -96,6 +96,9 @@ bin cal usr/bin 0755 0
 bin cp bin 0755 0
 bin mv bin 0755 0
 bin install bin 0755 0
+bin bzip2 bin 0755 0
+bin bunzip2 bin 0755 0
+bin bzcat bin 0755 0
 bin dd bin 0755 0
 bin chmod bin 0755 0
 bin chown bin 0755 0
