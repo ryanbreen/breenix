@@ -271,6 +271,7 @@ fn scan(
     // POSIX pax extended header precedence. A later global record
     // changes defaults. Apply this member's local keys last.
     let mut extensions = Vec::new();
+    let mut long_header = None;
     let mut budget = EXT_LIMIT;
     loop {
         let start = r.pos;
@@ -321,6 +322,7 @@ fn scan(
             // The size and per-member extensions belong to a lost header.
             // Scan aligned blocks without trusting that size or seeking.
             extensions.clear();
+            long_header = None;
             budget = EXT_LIMIT;
             loop {
                 let start = r.pos;
@@ -354,6 +356,10 @@ fn scan(
             skip(r, pad(size, 512))?;
             if matches!(flag, b'g' | b'V') {
                 preserve(start..r.pos);
+            } else if matches!(flag, b'L' | b'K') {
+                // GNU tar 1.35 counts from the first long-name or long-link
+                // header. A pax extension does not move the displayed block.
+                long_header.get_or_insert(start / 512);
             }
             match flag {
                 b'g' => global.parse(&payload)?,
@@ -390,7 +396,7 @@ fn scan(
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
-            header_block: r.pos / 512 - 1,
+            header_block: long_header.unwrap_or(r.pos / 512 - 1),
             name,
             mode: kind | (unsigned(&h[100..108])? as u32 & 0o7777),
             uid: number(unsigned(&h[108..116])?)?,

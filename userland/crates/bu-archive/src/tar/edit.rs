@@ -81,7 +81,9 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
     let mut failure = None;
     loop {
         let mut start = r.pos;
-        let entry = scan(&mut r, &mut global, &mut failure, o, |range| start = range.end)?;
+        let entry = scan(&mut r, &mut global, &mut failure, o, |range| {
+            start = range.end
+        })?;
         if let Some(error) = failure {
             return Err(error);
         }

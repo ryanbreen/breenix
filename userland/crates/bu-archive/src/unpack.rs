@@ -164,7 +164,6 @@ fn members<R: Read>(
             skip_payload(o, r, file, e.stored + pad(e.stored, 512))?;
             continue;
         }
-        let data_block = r.pos / 512;
         let mut body = Body {
             inner: r.take(e.stored),
             check: e.check.map(|_| 0),
@@ -209,7 +208,7 @@ fn members<R: Read>(
                             display::listing(
                                 o,
                                 &e,
-                                data_block,
+                                e.header_block + 1,
                                 original.as_deref().unwrap_or(&e.name),
                             )?;
                         }

@@ -77,6 +77,19 @@ class Progress(unittest.TestCase):
         self.assertEqual(result.stderr, b"tar: Removing leading `../' from member names\n"
                          b"tar: Removing leading `../' from hard link targets\n")
 
+    def test_long_header_blocks(self):
+        name = "n" * 120
+        (self.root / name).write_bytes(b"hello")
+        (self.root / "link").symlink_to(name)
+        subprocess.run([TAR, "-cf", "a", "--format=gnu", name, "link"], cwd=self.root, check=True)
+        (self.root / "out").mkdir()
+        for args, offset in [(["-tRf", "a"], 0), (["-xvRf", "a", "-C", "out"], 1)]:
+            with self.subTest(args=args):
+                result = subprocess.run([TAR, *args], cwd=self.root, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, (f"block {offset}: {name}\nblock {4 + offset}: link\n"
+                                 "block 7: ** Block of NULs **\n").encode())
+
     def test_byte_names(self):
         name = b"data-\xff"
         (self.root / "data").write_bytes(b"x")
