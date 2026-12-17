@@ -69,7 +69,7 @@ impl Policy {
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
             .arg(OsStr::from_bytes(script))
-            .current_dir(&o.dir)
+            .current_dir(o.dir.as_path())
             .env("TAR_FILETYPE", "f")
             .env("TAR_MODE", format!("0{:o}", e.mode & 0o7777))
             .env("TAR_FILENAME", OsStr::from_bytes(&e.name))

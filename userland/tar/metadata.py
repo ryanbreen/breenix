@@ -27,6 +27,15 @@ class Metadata(unittest.TestCase):
             self.assertIn(b"Child returned status 1", result.stderr)
         return result.stdout
 
+    def test_large_file_list(self):
+        # Repeat one empty file to exercise list expansion without a large tree.
+        (self.root / "big").mkdir()
+        (self.root / "big/f000001").touch()
+        count = 210_000
+        self.run_tar("-cf", "out", "-b1", "--numeric-owner", "--null", "-T", "-",
+                     stdin=b"big/f000001\0" * count)
+        self.assertEqual((self.root / "out").stat().st_size, (count + 2) * 512)
+
     def test_hard_dereference(self):
         os.link(self.member, self.root / "copy")
         archive = self.run_tar("-cf", "-", "--hard-dereference", "member", "copy")

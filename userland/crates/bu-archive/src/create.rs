@@ -499,7 +499,7 @@ fn one_file_system_keeps_mount_point_without_children() -> Result<()> {
     o.selection.one_fs = true;
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dev = fs::symlink_metadata(base.join("fixtures"))?.dev();
-    let root = o.selection.operand(base, b"fixtures".to_vec());
+    let root = o.selection.operand(base.into(), b"fixtures".to_vec());
     let mut writer = Writer {
         o: &o,
         previous: &tar::edit::Times::default(),

@@ -68,6 +68,9 @@ Resolve subsequent input names under DIR or unpack there.
 .B \-T FILE, \-\-files\-from=FILE
 Read one member name per line. Use a dash for standard input.
 An empty list allows creation of an empty archive.
+Each list may contain up to 8 MiB. Across lists and command arguments,
+tar allows 16 MiB for input names, one separator per name, and the
+directory paths retained by \-C. Names under the same \-C share its path.
 .TP
 .B \-\-add\-file=NAME
 Supply a single name, even if it starts with a dash.

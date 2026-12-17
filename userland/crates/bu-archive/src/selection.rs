@@ -3,7 +3,7 @@
 //! lengths of the exclusion lists, so later options cannot affect earlier roots.
 use super::*;
 use bu_bytes::ByteSlice;
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{fs, os::unix::fs::MetadataExt, path::PathBuf, rc::Rc};
 
 #[derive(Clone, Copy, Default)]
 struct Flags {
@@ -20,7 +20,7 @@ struct Pattern {
 }
 
 pub struct Operand {
-    pub base: PathBuf,
+    pub base: Rc<PathBuf>,
     pattern: Pattern,
     excludes: usize,
     tags: usize,
@@ -240,7 +240,7 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub fn operand(&mut self, base: PathBuf, text: Vec<u8>) -> Operand {
+    pub fn operand(&mut self, base: Rc<PathBuf>, text: Vec<u8>) -> Operand {
         self.unused.clear();
         Operand {
             base,

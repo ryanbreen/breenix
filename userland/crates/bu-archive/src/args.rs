@@ -4,7 +4,9 @@ use super::*;
 use filter::Codec;
 use names::Transform;
 use std::os::unix::ffi::OsStringExt;
-use std::{collections::VecDeque, path::PathBuf};
+use std::{collections::VecDeque, path::PathBuf, rc::Rc};
+
+const LIST_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Options {
@@ -19,7 +21,7 @@ pub struct Options {
     pub op: u8,
     pub archive: Vec<u8>,
     pub format: Option<Format>,
-    pub dir: PathBuf,
+    pub dir: Rc<PathBuf>,
     pub files: Vec<selection::Operand>,
     pub selection: selection::Selection,
     pub rewrite: Vec<Transform>,
@@ -176,14 +178,16 @@ impl Options {
             names::unquote(&mut name);
         }
         if self.tar {
-            // Short names can repeat a long -C prefix many times.
-            let charge = std::mem::size_of::<selection::Operand>()
-                + self.dir.as_os_str().len()
-                + name.capacity();
+            // Count input bytes and a separator per name. The first operand
+            // after -C retains the directory shared by subsequent operands.
+            let mut charge = name.capacity() + 1;
+            if Rc::strong_count(&self.dir) == 1 {
+                charge += self.dir.as_os_str().len();
+            }
             self.operand_bytes = self
                 .operand_bytes
                 .checked_add(charge)
-                .filter(|&size| size <= unpack::METADATA_LIMIT)
+                .filter(|&size| size <= 2 * LIST_LIMIT)
                 .ok_or_else(|| bad("file list too large"))?;
         }
         self.files
@@ -214,9 +218,9 @@ impl Options {
         let mut buf = vec![];
         input
             .by_ref()
-            .take(8 * 1024 * 1024 + 1)
+            .take(LIST_LIMIT as u64 + 1)
             .read_to_end(&mut buf)?;
-        if buf.len() > 8 * 1024 * 1024 {
+        if buf.len() > LIST_LIMIT {
             return Err(bad("file list too large"));
         }
         let delimiter = if self.null && !exclude { 0 } else { b'\n' };
@@ -228,7 +232,7 @@ impl Options {
             if exclude {
                 self.selection.add_pattern(line.to_vec())
             } else if self.tar && !self.verbatim && line.starts_with(b"-C ") {
-                self.dir.push(path(&line[3..]))
+                Rc::make_mut(&mut self.dir).push(path(&line[3..]))
             } else if self.tar && !self.verbatim && line.starts_with(b"--") {
                 let option = &line[2..];
                 if let Some(name) = option.strip_prefix(b"add-file=") {
@@ -256,7 +260,7 @@ impl Options {
     pub fn parse(tar: bool) -> Result<Option<Self>> {
         let mut o = Self {
             tar,
-            dir: PathBuf::from("."),
+            dir: Rc::new(PathBuf::from(".")),
             archive: b"-".to_vec(),
             ..Self::default()
         };
@@ -328,7 +332,7 @@ impl Options {
                             _ => {}
                         }
                     }
-                    b"directory" => o.dir.push(path(&arg()?)),
+                    b"directory" => Rc::make_mut(&mut o.dir).push(path(&arg()?)),
                     b"auto-compress" if tar => o.auto = true,
                     b"no-auto-compress" if tar => o.auto = false,
                     b"gzip" | b"gunzip" | b"ungzip" if tar => o.compress(Codec::Gzip)?,
@@ -441,7 +445,7 @@ impl Options {
                     (true, b'F') => o.volume.script(arg()?),
                     (true, b'V') => o.volume.label = Some(arg()?),
                     (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
-                    (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
+                    (true, b'C') | (false, b'D') => Rc::make_mut(&mut o.dir).push(path(&arg()?)),
                     (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
                     (true, b'a') => o.auto = true,
                     (true, b'z') => o.compress(Codec::Gzip)?,
