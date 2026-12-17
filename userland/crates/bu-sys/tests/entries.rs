@@ -132,6 +132,34 @@ fn pinned_entries() -> io::Result<()> {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn search_only_pin() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = Temp::new("search")?;
+    let child = tmp.0.join("child");
+    fs::create_dir(&child)?;
+    let expected = fs::metadata(&child)?.ino();
+    let parent = Entry {
+        parent: None,
+        name: &tmp.0,
+    };
+    let lookup = || -> io::Result<_> {
+        let pin = parent.pin_directory()?;
+        let child = entry(&pin, "child");
+        Ok((
+            child.status()?.st_ino,
+            child.open_directory()?.metadata()?.ino(),
+        ))
+    };
+    fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o311))?;
+    let result = lookup();
+    fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(result?, (expected, expected));
+    Ok(())
+}
+
+#[test]
 fn remaining_names() -> io::Result<()> {
     let tmp = Temp::new("names")?;
     let root = &tmp.0;

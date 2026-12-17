@@ -101,6 +101,12 @@ pub mod device {
 // accounts found the home pointer at byte 48. resolver found the canonical
 // name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
+    // On macOS 27.0.1, adding 0x40000000 to O_DIRECTORY allowed a
+    // 0311 directory open that otherwise failed with EACCES. The bit
+    // alone also opened an executable file, so keep O_DIRECTORY.
+    "open(2)" => search_only_pin {
+        O_SEARCH: u32 = 0x4000_0000 | O_DIRECTORY;
+    }
     "open(2), unlinkat(2)" => pinned_entries {
         O_CLOEXEC: u32 = 0x1000000;
         AT_REMOVEDIR: i32 = 0x80;

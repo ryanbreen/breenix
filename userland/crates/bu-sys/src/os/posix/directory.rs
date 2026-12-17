@@ -113,8 +113,8 @@ impl Entry<'_> {
         self.open_dir(abi::O_NOFOLLOW)
     }
 
-    /// Linux O_PATH only needs search permission on ancestors. The other
-    /// hosts pin with a read-only open and require a readable directory.
+    /// Linux O_PATH and macOS O_SEARCH allow lookup without directory
+    /// read permission. FreeBSD still uses a read-only open.
     pub fn pin_directory(&self) -> io::Result<File> {
         self.open_dir(PIN)
     }
@@ -150,7 +150,9 @@ impl Entry<'_> {
 
 #[cfg(target_os = "linux")]
 const PIN: u32 = abi::O_PATH;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+const PIN: u32 = abi::O_SEARCH;
+#[cfg(target_os = "freebsd")]
 const PIN: u32 = 0;
 
 struct Stream(*mut c_void);
