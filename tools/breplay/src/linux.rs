@@ -36,6 +36,14 @@ pub fn invalid_name(error: &io::Error) -> bool {
     error.raw_os_error() == Some(EILSEQ)
 }
 
+pub fn priority() -> io::Result<(i32, i32)> {
+    // Linux getpriority(2), priority_from_the_launcher.
+    Ok((
+        bu_sys::process::getpriority(bu_sys::process::Scope::Process, 0)?,
+        19,
+    ))
+}
+
 pub fn unprivileged() -> io::Result<()> {
     let (real, effective) = bu_sys::user_ids();
     if real == 0 || real != effective {
@@ -57,6 +65,7 @@ pub fn pair() -> io::Result<(File, File)> {
 // Linux arm64 and x86-64 syscall ABI. landlock_create_ruleset(2),
 // landlock_add_rule(2), landlock_restrict_self(2), and PR_SET_NO_NEW_PRIVS(2).
 unsafe extern "C" {
+    fn open(path: *const std::ffi::c_char, flags: i32, ...) -> i32;
     fn syscall(n: i64, ...) -> i64;
     fn prctl(option: i32, ...) -> i32;
 }
@@ -79,6 +88,11 @@ fn allow(rules: &OwnedFd, path: &Path, access: u64) -> io::Result<()> {
 }
 
 fn allow_fd(rules: &OwnedFd, path: &Path, parent_fd: i32, access: u64) -> io::Result<()> {
+    add_rule(rules, parent_fd, access)
+        .map_err(|e| io::Error::other(format!("Landlock rule {path:?}: {e}")))
+}
+
+fn add_rule(rules: &OwnedFd, parent_fd: i32, access: u64) -> io::Result<()> {
     // landlock_add_rule(2), struct landlock_path_beneath_attr.
     #[repr(C, packed)]
     struct Beneath {
@@ -91,16 +105,25 @@ fn allow_fd(rules: &OwnedFd, path: &Path, parent_fd: i32, access: u64) -> io::Re
     };
     // SAFETY: Both descriptors and the packed record live through the call.
     if unsafe { syscall(ADD, rules.as_raw_fd(), PATH_BENEATH, &attr, 0u32) } < 0 {
-        return Err(io::Error::other(format!(
-            "Landlock rule {path:?}: {}",
-            io::Error::last_os_error()
-        )));
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
 pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
     let mut cmd = terminal::command(binary.as_os_str(), case.script.as_ref())?;
+    if cmd.get_program() != binary {
+        // The job supervisor re-execs breplay. Like the command, it must
+        // run from the private executable volume, outside the writable case.
+        let supervisor = dir.with_file_name(".pty-job");
+        if !supervisor.try_exists()? {
+            crate::stage("breplay", Path::new(cmd.get_program()), &supervisor)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        let mut staged = Command::new(supervisor);
+        staged.args(cmd.get_args());
+        cmd = staged;
+    }
     bu_sys::prepare_case_child(
         &mut cmd,
         &[
@@ -124,8 +147,8 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
     };
     allow(&rules, dir, ALL)?;
     allow(&rules, binary, READ_FILE | EXECUTE)?;
-    if crate::needs_echo(program, case) {
-        allow(&rules, &binary.with_file_name("echo"), READ_FILE | EXECUTE)?;
+    for helper in crate::helpers(program, case) {
+        allow(&rules, &binary.with_file_name(helper), READ_FILE | EXECUTE)?;
     }
     if crate::identity(program) {
         for path in ["/etc/passwd", "/etc/group"] {
@@ -139,6 +162,8 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
     if crate::recorder_shell(program, case) {
         // The pinned container has a private devpts mount, including ptmx.
         allow(&rules, Path::new("/dev/pts"), READ_FILE | WRITE_FILE)?;
+    }
+    if crate::shell(program, case) {
         allow(&rules, Path::new("/bin/sh"), READ_FILE | EXECUTE)?;
     }
     // open(2): O_PATH names the device without opening it. The runner
@@ -159,9 +184,22 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             allow(&rules, Path::new(path), READ_FILE | READ_DIR | EXECUTE)?;
         }
     }
-    // SAFETY: scalar calls with an owned fd, without allocations after fork.
+    let mounts = program == "df";
+    // SAFETY: static C string and owned fds, without allocations after fork.
     unsafe {
         cmd.pre_exec(move || {
+            if mounts {
+                // proc_pid_mounts(5): /proc/mounts resolves via self. Pin the
+                // child's file after fork, before applying its Landlock rules.
+                // Linux open(2) O_RDONLY, checked by mount_read_is_local_to_df.
+                const O_RDONLY: i32 = 0;
+                let fd = open(c"/proc/self/mounts".as_ptr(), O_RDONLY);
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let table = OwnedFd::from_raw_fd(fd);
+                add_rule(&rules, table.as_raw_fd(), READ_FILE)?;
+            }
             if prctl(NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize) < 0
                 || syscall(RESTRICT, rules.as_raw_fd(), 0u32) < 0
             {

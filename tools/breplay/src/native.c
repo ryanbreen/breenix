@@ -14,6 +14,13 @@
 
 int invalid_name(int error) { return error == EILSEQ; }
 
+// getpriority(2) may return a valid -1. See priority_from_the_launcher.
+int inherited_priority(int *value) {
+    errno = 0;
+    *value = getpriority(PRIO_PROCESS, 0);
+    return *value == -1 && errno != 0 ? -1 : 0;
+}
+
 // getrlimit(2), setrlimit(2). Never raise a stricter inherited limit.
 static int cap(int resource, rlim_t value) {
     struct rlimit pair;
