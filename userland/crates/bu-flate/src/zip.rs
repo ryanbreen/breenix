@@ -1,6 +1,6 @@
-//! Single-file conversion as in the GNU gzip manual §1. All signatures,
+//! Single-file conversion as in the GNU gzip manual §1. Signatures,
 //! flag bits, sizes, and field offsets follow PKWARE APPNOTE §§4.3.7–16,
-//! 4.4.4–5, and 4.5.3. Never extract a name from the archive.
+//! 4.4.4–5, and 4.5.3. Skip the archive name before decoding.
 use super::*;
 
 fn word(b: &[u8], p: usize) -> u16 {

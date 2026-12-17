@@ -1,5 +1,5 @@
-//! Streaming RFC 1950, 1951, and 1952 codecs. All wire integers are
-//! little-endian except the zlib dictionary identifier and Adler-32.
+//! Streaming RFC 1950, 1951, and 1952 codecs. Gzip uses little-endian
+//! integers. The zlib dictionary identifier and Adler-32 are big-endian.
 use std::io::{self, BufRead, Read, Write};
 mod deflate;
 mod framing;

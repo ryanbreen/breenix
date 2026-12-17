@@ -88,7 +88,7 @@ fn gzip_header(input: &mut impl Read, work: &mut Work) -> io::Result<u64> {
     Ok(size)
 }
 
-/// Decode raw DEFLATE, a zlib stream, or all members of a gzip stream.
+/// Decode raw DEFLATE, a zlib stream, or concatenated gzip members.
 /// Raw and zlib leave subsequent bytes in the caller's buffered reader.
 /// Size and checksum describe the final member, as in gzip --list.
 pub fn decode(

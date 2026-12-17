@@ -1,4 +1,4 @@
-//! Daily options from GNU gzip, chapters 1, 3, and 4. All four
+//! Daily options from GNU gzip, chapters 1, 3, and 4. The four
 //! entry points use gzip's diagnostic name (bcapture --linux 1.13).
 use bu_flate::{Format, Stats, Work};
 use std::{
@@ -83,7 +83,7 @@ impl Options {
 }
 
 // GNU gzip §1. Strip only a suffix of the final path component.
-// File names stored inside a stream never reach the filesystem.
+// Derive the destination from the operand alone.
 fn suffix(path: &Path) -> Option<&[u8]> {
     let name = path.file_name()?.as_bytes();
     [
@@ -368,8 +368,8 @@ impl Run {
         if !same(&input.metadata()?, meta) {
             return Err(io::Error::other("input changed"));
         }
-        // Exclusive creation also rejects dangling links. A failed stream
-        // never replaces a pre-existing file or removes its input.
+        // Exclusive creation also rejects dangling links. On failure,
+        // remove only the output created here and retain the input.
         let mut out = match OpenOptions::new()
             .create_new(true)
             .write(true)

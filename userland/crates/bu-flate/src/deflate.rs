@@ -3,7 +3,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 // RFC 1951 §4 suggests chained hashes and lazy matching. Our levels
 // specify a chain budget, an early exit length, and the longest match
-// for which we will look one byte ahead. Level zero bypasses search.
+// for which we will look one byte ahead. Level 0 bypasses search.
 const SEARCH: [(usize, usize, usize); 10] = [
     (0, 0, 0),
     (8, 32, 0),
@@ -157,7 +157,7 @@ impl Block {
 // Huffman, "A Method for the Construction of Minimum-Redundancy
 // Codes" (1952). Rebalance over-deep trees by rounding nonzero weights
 // up after division by two, until the RFC 1951 length bound holds.
-// Ties use symbol and creation order so all architectures agree.
+// Break ties by symbol and creation order for reproducible output.
 fn lengths(freq: &[u32], limit: u8) -> Vec<u8> {
     let mut weights = freq.to_vec();
     for i in 0..2 {

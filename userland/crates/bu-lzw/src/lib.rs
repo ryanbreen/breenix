@@ -75,7 +75,7 @@ pub fn decode(
                 return Err(invalid());
             }
             // Welch's missing-code case is the previous phrase with its
-            // first character appended. Every prefix is strictly older.
+            // first character appended. Prefix links point to older codes.
             let mut index = if code == next {
                 previous.ok_or_else(invalid)?
             } else {

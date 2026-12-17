@@ -1,7 +1,7 @@
 use super::*;
 
 // Keep only the unused high bits of the last consumed byte. Looking ahead
-// in fill_buf never takes bytes belonging to a trailer or the next member.
+// in fill_buf leaves the trailer and the next member in the reader.
 struct Bits<'a, R> {
     input: &'a mut R,
     low: u32,
@@ -21,7 +21,7 @@ impl<R: BufRead> Bits<'_, R> {
 }
 
 // Linear lookup tables, at most 2^15 entries per alphabet (RFC 1951
-// §3.2.2). A zero length marks an invalid prefix.
+// §3.2.2). A length of 0 marks an invalid prefix.
 struct Tree {
     table: Vec<(u16, u8)>,
     width: u8,
