@@ -114,11 +114,18 @@ impl Config {
             return Err(usage("GNU features wanted on incompatible archive format"));
         }
         if let Some(name) = &self.label {
-            if name.len() > PATH_LIMIT
-                || o.op == b'c'
-                    && o.format != Some(Format::Pax)
-                    && name.len() + if self.multi { b" Volume 1".len() } else { 0 } > 100
-            {
+            if o.op == b'c' && o.format != Some(Format::Pax) {
+                // GNU tar 1.35 reserves a terminator and, with -M, space
+                // for the volume suffix even on the first tape.
+                let limit = if self.multi { 81 } else { 99 };
+                if name.len() > limit {
+                    return Err(usage(&format!(
+                        "{}: Volume label is too long (limit is {limit} bytes)",
+                        name.diagnostic()
+                    )));
+                }
+            }
+            if name.len() > PATH_LIMIT {
                 return Err(bad("volume label too long"));
             }
         }

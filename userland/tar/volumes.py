@@ -24,6 +24,23 @@ class Volumes(unittest.TestCase):
         self.assertEqual(result.returncode, status, (args, result.stderr))
         return result
 
+    def test_label_limits(self):
+        # GNU tar 1.35 checks the byte limit before opening the first tape.
+        (self.root / "small").write_bytes(b"x")
+        archive = self.root / "out"
+        for options, limit in [([], 99), (["-M"], 81)]:
+            with self.subTest(limit=limit):
+                args = ["-c", "--format=gnu", *options, "-fout", "-V"]
+                self.tar(*args, "L" * limit, "small")
+                label = b"L" * (limit + 1)
+                archive.write_bytes(b"keep")
+                p = self.tar(*args, label, "small", status=2)
+                self.assertEqual(archive.read_bytes(), b"keep")
+                self.assertEqual(p.stderr, b"tar: %s: Volume label is too long (limit is %d bytes)\n"
+                                 b"Try 'tar --help' or '/usr/bin/tar --usage' for more information.\n"
+                                 % (label, limit))
+        self.tar("-c", "--format=pax", "-V", "L" * 200, "-fout", "small")
+
     def test_numbered(self):
         (self.root / "n").write_bytes(b"17\n")
         hook = 'echo "part-$TAR_VOLUME" >&$TAR_FD'
