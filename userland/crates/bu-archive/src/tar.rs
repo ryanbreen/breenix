@@ -12,6 +12,7 @@ mod keywords;
 pub(crate) mod metadata;
 pub(crate) mod sparse;
 mod write;
+pub(super) mod xattrs;
 pub use write::header;
 
 // Internal operation tags for the two long-only operations.
@@ -101,6 +102,7 @@ fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
 
 #[derive(Default, Clone)]
 pub struct Pax {
+    xattrs: Option<Vec<xattrs::Attribute>>,
     dumpdir: Option<Vec<u8>>,
     extended: bool,
     atime: Option<(i64, i64)>,
@@ -142,7 +144,12 @@ fn timestamp(s: &[u8]) -> Result<(i64, i64)> {
     Ok((sec.try_into().map_err(|_| bad("pax time overflow"))?, nano))
 }
 impl Pax {
-    fn parse(&mut self, mut b: &[u8], rules: Option<&keywords::Keywords>) -> Result<()> {
+    fn parse(
+        &mut self,
+        mut b: &[u8],
+        rules: Option<&keywords::Keywords>,
+        attrs: Option<&xattrs::Policy>,
+    ) -> Result<()> {
         self.extended = true;
         while !b.is_empty() {
             let split = b
@@ -188,7 +195,15 @@ impl Pax {
                         self.map.push(digits(field, 10)?)
                     }
                 }
-                _ => {}
+                key => {
+                    if let (Some(policy), Some(name)) = (attrs, key.strip_prefix(xattrs::PREFIX)) {
+                        // Even a fully filtered set replaces old attributes on overwrite.
+                        let records = self.xattrs.get_or_insert_with(Vec::new);
+                        if let Some(attr) = policy.decode(name, v)? {
+                            records.push(attr);
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -289,7 +304,7 @@ fn scan(
     // changes defaults. Apply this member's local keys last.
     let rules = &o.metadata.pax;
     if r.pos == 0 && !rules.global.is_empty() {
-        global.parse(&rules.global, None)?;
+        global.parse(&rules.global, None, None)?;
     }
     let mut extensions = Vec::new();
     let mut long_header = None;
@@ -393,7 +408,8 @@ fn scan(
             }
             match flag {
                 b'g' => {
-                    global.parse(&payload, Some(rules))?;
+                    // Only per-member headers supply xattrs (x-global).
+                    global.parse(&payload, Some(rules), None)?;
                     if start == 0 {
                         label_check(o, global.label.as_deref(), value(&h[136..148])?)?;
                     }
@@ -411,11 +427,11 @@ fn scan(
             match kind {
                 b'L' => local.path = Some(field(&payload).to_vec()),
                 b'K' => local.link = Some(field(&payload).to_vec()),
-                _ => local.parse(&payload, Some(rules))?,
+                _ => local.parse(&payload, Some(rules), o.xattrs.enabled.then_some(&o.xattrs))?,
             }
         }
         if !rules.local.is_empty() {
-            local.parse(&rules.local, None)?;
+            local.parse(&rules.local, None, None)?;
         }
         let mut name = field(&h[..100]).to_vec();
         if &h[257..263] == b"ustar\0" && h[345] != 0 {
@@ -433,6 +449,8 @@ fn scan(
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
+            has_xattrs: local.xattrs.is_some(),
+            xattrs: local.xattrs.take().unwrap_or_default(),
             tar_format: if local.extended {
                 "posix"
             } else {
@@ -545,7 +563,7 @@ pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
             b'V' => Some(field(&h[..100]).to_vec()),
             b'g' => {
                 let mut global = Pax::default();
-                global.parse(&bytes(r, unsigned(&h[124..136])?, EXT_LIMIT)?, None)?;
+                global.parse(&bytes(r, unsigned(&h[124..136])?, EXT_LIMIT)?, None, None)?;
                 global.label
             }
             _ => None,

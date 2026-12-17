@@ -350,12 +350,37 @@ its bytes on standard input. Read member details from the environment,
 including TAR_FILENAME, TAR_SIZE, TAR_MODE, TAR_UID, TAR_GID, and TAR_MTIME.
 Quote variable expansions in the command. A failing child makes tar
 return status 2. Both output modes leave extraction paths untouched.
+.SH EXTENDED ATTRIBUTES
+.TP
+.B \-\-xattrs
+Use pax format to store the extended attributes visible on regular files
+and directories. When reading, list or restore only
+.B user.*
+by default. With \-tv, a star after the mode marks members with selected
+attributes. With \-tvv, each name and its value length in bytes follows
+the member.
+If a set fails, tar warns and continues restoring the member.
+With \-\-overwrite, a file carrying attribute records replaces old
+user attributes even when the filters select no incoming values.
+Old attributes in other namespaces are cleared only when selected.
+.TP
+.B \-\-xattrs\-include=GLOB
+Select a complete attribute name, including its namespace. Repeat to
+accept matches of any pattern. An explicit include list replaces the
+default namespace selection. Only restore privileged attributes from a
+trusted archive on a compatible system.
+.TP
+.B \-\-xattrs\-exclude=GLOB
+Drop matching names after applying the include list, regardless of option
+order. Either filter enables extended attributes. Quote patterns to keep
+the shell from expanding them.
 .SH EXAMPLES
 .EX
 tar -caf work.tar.gz -C project src
 tar -tf work.tar.gz
 tar -tf work.tar.gz --wildcards --no-anchored '*.txt'
 tar -xpf work.tar.gz -C copy
+tar -x --xattrs --xattrs-exclude='user.cache.*' -f work.tar -C copy
 tar -uf work.tar -C project src
 tar -df work.tar -C project src
 tar -g history -cf base.tar src

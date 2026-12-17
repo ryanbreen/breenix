@@ -234,6 +234,12 @@ pub fn header(
                 }
             }
         }
+        for attr in &e.xattrs {
+            let key = attr.keyword();
+            if !rules.deleted(&key) {
+                raw_record(&mut p, &key, &attr.value)?;
+            }
+        }
         rules.extended(w, e, p)?;
     }
     emit(w, &mut h)?;

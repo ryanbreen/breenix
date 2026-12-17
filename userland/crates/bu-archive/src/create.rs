@@ -70,20 +70,25 @@ impl<W: Write> Writer<'_, W> {
 
     fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<()> {
         let mut data = None;
-        if e.stored > 0 {
+        let collect = self.o.xattrs.enabled && matches!(e.kind(), FILE | DIR) && !e.hard;
+        if e.stored > 0 || collect {
             let mut file = self.o.metadata.open(p)?;
             let source = file.metadata()?;
             if (source.dev(), source.ino()) != e.id && self.o.tar {
                 return Err(bad("source changed before reading"));
             }
-            if self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
+            if collect {
+                e.xattrs = self.o.xattrs.collect(&file)?;
+            }
+            let has_data = e.stored > 0;
+            if has_data && self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
                 tar::sparse::scan(&mut file, &mut e, self.o.metadata.raw)?
             }
             if self.format == Format::Crc {
                 e.check = Some(cpio::sum((&mut file).take(e.size))?);
                 file.rewind()?
             }
-            data = Some((file, source))
+            data = has_data.then_some((file, source));
         }
         e.validate()?;
         if self.o.tar {

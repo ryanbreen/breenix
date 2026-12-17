@@ -1,10 +1,10 @@
 # Tar options and reference cases
 
-Stage 3 groups (a), (b), (d), (e), (f), (g), and (h) bring tar to **daily 10/10, full 87/150**.
+Stage 3 groups (a), (b), (d), (e), (f), (g), (h), and (i) bring tar to **daily 10/10, full 90/150**.
 
 ## Creation metadata
 
-Group (h) adds 12 options to 75. Count `--owner`, `--group`, `--mode`,
+Group (h) adds 12 options to 78. Count `--owner`, `--group`, `--mode`,
 `--mtime`, `--sort`, `--pax-option`, `--clamp-mtime`, `--label`, `--remove-files`,
 `--atime-preserve`, `--hole-detection`, and `--sparse-version`. The short
 spelling of the volume label shares its count. Stage 1 used numeric IDs,
@@ -38,6 +38,30 @@ either side of the local extension from `fraction`. Append the member
 header and data from `fraction` twice, followed by 1,024 NUL bytes. The local
 time applies only to the first member. The command overrides the UID
 of both. The label and path checks reuse `label-gnu` and `fraction`.
+
+## Extended attributes
+
+Group (i) adds `--xattrs`, `--xattrs-include`, and `--xattrs-exclude`.
+See [GNU tar 1.35, section 4.3.2](https://www.gnu.org/software/tar/manual/tar.pdf#page=82)
+and [xattr(7)](https://man7.org/linux/man-pages/man7/xattr.7.html).
+
+The read fixtures use the first two blocks of the pax golden with
+length-prefixed `SCHILY.xattr.` records and a second empty member.
+`x-global` puts a global attribute before a local record with the same
+key (#3956). GNU tar lists the local value on the first member and
+neither value on the second. `x-escaped` uses a single member and
+checks the escapes for equals and percent. `x-create` cross-decodes
+a fixed-metadata file without attributes. `x-restore` checks the output
+tree, including the member's timestamp. `x-refused` uses two unsupported
+`none.*` names on a file and a directory. The four warnings leave the
+exit status, modes, timestamps, and a later hard link intact.
+`x-unsupported` archives the procfs directory and its version file.
+Like ext2, procfs lacks an attribute backend. Both members must be written.
+
+Run `python3 userland/tar/xattrs.py PATH_TO_BUILT_TAR` on a host with
+writable user attributes. The tree format omits xattrs, so these checks
+read back values, inspect the encoded records, and check the destination
+of a pre-existing symlink.
 
 ## Blocking
 

@@ -701,6 +701,17 @@
     {"id": "restore-gap-00", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
     {"id": "restore-gap-01", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
     {"id": "restore-gap-10", "argv": ["-xf", "-", "--format=pax", "--pax-option=delete=atime"], "source": "gnu", "tree": [{"path": "member", "mtime": true}]},
-    {"id": "interleave", "argv": ["-tvf", "-", "--numeric-owner", "--full-time", "--format=pax", "--pax-option=uid:=123"], "source": "gnu"}
+    {"id": "interleave", "argv": ["-tvf", "-", "--numeric-owner", "--full-time", "--format=pax", "--pax-option=uid:=123"], "source": "gnu"},
+    {"id": "x-list", "argv": ["-tvvf", "-", "--xattrs", "--numeric-owner"], "source": "gnu"},
+    {"id": "x-mask", "argv": ["-tvvf", "-", "--xattrs", "--xattrs-exclude=user.s*", "--xattrs-include=user.*", "--xattrs-include=trusted.*"], "source": "gnu"},
+    {"id": "x-restore", "argv": ["-xf", "-", "--xattrs", "--xattrs-include=user.*", "--xattrs-exclude=user.s*"], "source": "gnu", "tree": [{"path": "member", "mtime": true}, "bare"]},
+    {"id": "x-implicit", "argv": ["-tvvf", "-", "--xattrs-include=user.*"], "source": "gnu"},
+    {"id": "x-global", "argv": ["-tvvf", "-", "--xattrs"], "source": "gnu"},
+    {"id": "x-verbose", "argv": ["-tvf", "-", "--xattrs"], "source": "gnu"},
+    {"id": "x-create", "argv": ["-cf", "-", "--xattrs", "--pax-option=delete=atime,delete=ctime", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "x-format", "argv": ["-cf", "-", "--xattrs", "--format=gnu", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "x-escaped", "argv": ["-tvvf", "-", "--xattrs"], "source": "gnu"},
+    {"id": "x-refused", "argv": ["-xf", "-", "--xattrs-include=none.*", "--xattrs-include=user.*"], "source": "gnu", "tree": [{"path": "member", "mtime": true}, "alias", {"path": "dir", "mtime": true}]},
+    {"id": "x-unsupported", "argv": ["-cvf", "out.tar", "--xattrs", "--no-recursion", "-C", "/", "proc", "proc/version"], "source": "gnu"}
   ]
 }
