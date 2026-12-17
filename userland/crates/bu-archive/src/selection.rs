@@ -65,11 +65,33 @@ impl Pattern {
         } else {
             trim_dir(&self.text)
         };
-        loop {
-            if self.at_start(text, name, exclude) {
+        let flags = self.flags;
+        let anchored = flags.anchored.unwrap_or(!exclude);
+        let wild = flags.wild.unwrap_or(exclude) && text.iter().any(|b| b"*?[\\".contains(b));
+        if wild && !flags.component_only {
+            // Stars span slashes. Match the optional leading directories and
+            // descendants directly instead of scanning every prefix of every suffix.
+            let matches = |p: &[u8]| {
+                bu_walk::matches_bytes(p, name, flags.fold)
+                    || (!anchored
+                        && !p.starts_with(b"*")
+                        && bu_walk::matches_bytes(&[b"*/", p].concat(), name, flags.fold))
+            };
+            if matches(text) {
                 return true;
             }
-            if self.flags.anchored.unwrap_or(!exclude) {
+            // Appending a slash must not complete a dangling escape.
+            let escapes = text.iter().rev().take_while(|&&b| b == b'\\').count();
+            return !flags.shallow
+                && name.contains(&b'/')
+                && escapes.is_multiple_of(2)
+                && matches(&[text, b"/*"].concat());
+        }
+        loop {
+            if self.at_start(text, name, wild) {
+                return true;
+            }
+            if anchored {
                 return false;
             }
             let Some(i) = name.iter().position(|&b| b == b'/') else {
@@ -79,9 +101,9 @@ impl Pattern {
         }
     }
 
-    fn at_start(&self, text: &[u8], name: &[u8], exclude: bool) -> bool {
+    fn at_start(&self, text: &[u8], name: &[u8], wild: bool) -> bool {
         let flags = self.flags;
-        if !flags.wild.unwrap_or(exclude) || !text.iter().any(|b| b"*?[\\".contains(b)) {
+        if !wild {
             let rest = if flags.fold {
                 let mut rest = name;
                 for a in text.units() {
@@ -101,24 +123,16 @@ impl Pattern {
             };
             return rest.is_empty() || (!flags.shallow && rest.starts_with(b"/"));
         }
-        if flags.component_only {
-            let mut components = name.split(|&b| b == b'/');
-            for p in text.split(|&b| b == b'/') {
-                if !components
-                    .next()
-                    .is_some_and(|c| bu_walk::matches_bytes(p, c, flags.fold))
-                {
-                    return false;
-                }
+        let mut components = name.split(|&b| b == b'/');
+        for p in text.split(|&b| b == b'/') {
+            if !components
+                .next()
+                .is_some_and(|c| bu_walk::matches_bytes(p, c, flags.fold))
+            {
+                return false;
             }
-            return !flags.shallow || components.next().is_none();
         }
-        // Explicit --wildcards spans slashes too (cross-slash, GNU tar 1.35).
-        bu_walk::matches_bytes(text, name, flags.fold)
-            || (!flags.shallow
-                && name.iter().enumerate().any(|(i, &b)| {
-                    b == b'/' && bu_walk::matches_bytes(text, &name[..i], flags.fold)
-                }))
+        !flags.shallow || components.next().is_none()
     }
 }
 

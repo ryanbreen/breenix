@@ -73,6 +73,13 @@ class Archive(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['a', 'c'])
         self.assertEqual((self.root / 'c').read_bytes(), b'last')
 
+    def test_deep_exclusion(self):
+        name = b'a/' * 2000 + b'x000'
+        archive = (record(b'././@LongLink', name + b'\0', kind=b'L') +
+                   record(name[:100]) + record(b'src/lib/sub/file') + bytes(1024))
+        out = self.invoke('tar', '-tf', '-', '--exclude=*b', data=archive)
+        self.assertEqual(out, name + b'\n')
+
     def test_bounded_headers(self):
         for body in [record(b'ext', kind=b'x', size=2**32),
                      record(b'ext', b'0 path=x\n', b'x'),
