@@ -1,0 +1,3 @@
+# The reference pads names with spaces before the newline.
+golden/extract.out binary
+golden/stored-file.out binary

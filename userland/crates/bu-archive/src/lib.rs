@@ -7,6 +7,7 @@ mod extract;
 mod names;
 mod tar;
 mod unpack;
+pub mod zip;
 
 use args::Options;
 use io::Result;

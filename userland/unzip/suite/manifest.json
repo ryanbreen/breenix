@@ -1,0 +1,221 @@
+{
+  "format": 1,
+  "program": "unzip",
+  "binary": "unzip",
+  "cases": [
+    {
+      "id": "bzip",
+      "argv": [
+        "-p",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "bzip"
+    },
+    {
+      "id": "zip64",
+      "argv": [
+        "-p",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "zip64"
+    },
+    {
+      "id": "stored",
+      "argv": [
+        "-p",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "stored"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "mixed"
+    },
+    {
+      "id": "quiet",
+      "argv": [
+        "-ql",
+        "files.zip",
+        "src/t*"
+      ],
+      "source": "gnu",
+      "fixture": "mixed"
+    },
+    {
+      "id": "pipe",
+      "argv": [
+        "-p",
+        "files.zip",
+        "src/?ext"
+      ],
+      "source": "gnu",
+      "fixture": "mixed"
+    },
+    {
+      "id": "extract",
+      "argv": [
+        "files.zip",
+        "-d",
+        "out"
+      ],
+      "source": "gnu",
+      "fixture": "mixed",
+      "tree": [
+        "out",
+        {
+          "path": "out/src/text",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "junk",
+      "argv": [
+        "-qjo",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "mixed",
+      "tree": [
+        {
+          "path": "text",
+          "mtime": true
+        },
+        "café",
+        "src"
+      ]
+    },
+    {
+      "id": "stored-file",
+      "argv": [
+        "-dout",
+        "files.zip"
+      ],
+      "source": "gnu",
+      "fixture": "stored",
+      "tree": [
+        "out"
+      ]
+    },
+    {
+      "id": "lzma",
+      "argv": [
+        "-p",
+        "-",
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "xz",
+      "argv": [
+        "-p",
+        "-",
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "deflate64",
+      "argv": [
+        "-p",
+        "-"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "encrypted",
+      "argv": [
+        "-p",
+        "-"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "method",
+      "argv": [
+        "-p",
+        "-"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "-q",
+        "-"
+      ],
+      "source": "manual",
+      "fuzz": {
+        "seed": 1,
+        "count": 3,
+        "mutation": "truncate",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-q",
+        "-"
+      ],
+      "source": "manual",
+      "fuzz": {
+        "seed": 1,
+        "count": 3,
+        "mutation": "length",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432,
+        "offset": 22
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-q",
+        "-"
+      ],
+      "source": "manual",
+      "fuzz": {
+        "seed": 4,
+        "count": 3,
+        "mutation": "flip",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "native",
+      "argv": [
+        "-q",
+        "native.zip",
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "manual",
+      "fixture": "native",
+      "tree": [
+        {
+          "hex": "61ff"
+        }
+      ]
+    }
+  ]
+}

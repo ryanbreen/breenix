@@ -135,10 +135,14 @@ name = "bu-archive"
 version = "0.1.0"
 dependencies = [
  "bu-bytes",
+ "bu-bzip2",
+ "bu-crc",
+ "bu-flate",
  "bu-regex",
  "bu-sys",
  "bu-time",
  "bu-walk",
+ "bu-xz",
  "libbreenix",
 ]
 
@@ -2021,6 +2025,13 @@ name = "unxz"
 version = "0.1.0"
 dependencies = [
  "xz",
+]
+
+[[package]]
+name = "unzip"
+version = "0.1.0"
+dependencies = [
+ "bu-archive",
 ]
 
 [[package]]

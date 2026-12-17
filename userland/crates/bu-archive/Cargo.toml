@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bu-bzip2 = { path = "../bu-bzip2" }
+bu-crc = { path = "../bu-crc" }
+bu-flate = { path = "../bu-flate" }
+bu-xz = { path = "../bu-xz" }
 bu-sys = { path = "../bu-sys" }
 bu-bytes = { path = "../bu-bytes" }
 bu-time = { path = "../bu-time" }
