@@ -359,7 +359,8 @@ pub fn run(name: &str) -> ExitCode {
         };
         if let Err(e) = result {
             let mut err = io::stderr().lock();
-            let msg = e.to_string();
+            // Short errno descriptions, as the other file commands print.
+            let msg = bu_diag::file_error(&e);
             if msg.starts_with("BCJ ") {
                 let _ = writeln!(err, "{name}: {msg}");
             } else {
