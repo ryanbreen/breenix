@@ -246,6 +246,13 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_less_prompt_spaces(self):
+        self.launch(PAGES, less="-PsFile %f$ -N")
+        frame = self.until(b"File " + os.fsencode(PAGES))
+        self.assertIn(b"1\x1b[m alpha", frame)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"

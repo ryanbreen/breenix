@@ -236,6 +236,54 @@ fn short(name: &[u8]) -> Option<u8> {
     })
 }
 
+// In LESS a string argument runs to an unquoted '$' or the end of
+// the variable. Only the next option starts a new argv-like word.
+fn defaults(mut rest: &[u8], more: bool) -> impl Iterator<Item = OsString> + '_ {
+    let mut backslash = false;
+    std::iter::from_fn(move || {
+        rest = rest.trim_ascii_start();
+        if !more {
+            while let Some(tail) = rest.strip_prefix(b"$") {
+                rest = tail.trim_ascii_start();
+            }
+        }
+        if rest.is_empty() {
+            return None;
+        }
+        let word = rest.split(u8::is_ascii_whitespace).next()?;
+        let mut end = word.len();
+        if !more && !word.starts_with(b"+") {
+            let strings = b"DjpPtTx\"#";
+            let string = if let Some(long) = word.strip_prefix(b"--") {
+                let name = long.split(|&c| c == b'=').next()?;
+                backslash |= name == b"use-backslash";
+                short(name).is_some_and(|c| strings.contains(&c))
+                    || matches!(name, b"lesskey-content" | b"lesskey-src" | b"rscroll")
+            } else {
+                word.iter().any(|c| strings.contains(c))
+            };
+            if string {
+                let mut quoted = false;
+                end = rest
+                    .iter()
+                    .position(|&c| {
+                        let stop = c == b'$' && !quoted;
+                        quoted = backslash && !quoted && c == b'\\';
+                        stop
+                    })
+                    .unwrap_or(rest.len());
+            }
+        }
+        let (arg, tail) = rest.split_at(end);
+        rest = tail;
+        Some(if !more && !matches!(arg[0], b'-' | b'+') {
+            OsString::from_vec([b"-".as_slice(), arg].concat())
+        } else {
+            OsString::from_vec(arg.to_vec())
+        })
+    })
+}
+
 impl Options {
     pub fn parse(mode: Mode) -> io::Result<Option<Self>> {
         let more = mode == Mode::More;
@@ -256,19 +304,8 @@ impl Options {
             secure: env::var_os("LESSSECURE").is_some_and(|s| !s.is_empty()),
             ..Self::default()
         };
-        let defaults = env::var_os(if more { "MORE" } else { "LESS" }).unwrap_or_default();
-        let mut args = defaults
-            .as_bytes()
-            .split(u8::is_ascii_whitespace)
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                if !more && !matches!(s[0], b'-' | b'+') {
-                    OsString::from_vec([b"-".as_slice(), s].concat())
-                } else {
-                    OsString::from_vec(s.to_vec())
-                }
-            })
-            .chain(env::args_os().skip(1));
+        let env_args = env::var_os(if more { "MORE" } else { "LESS" }).unwrap_or_default();
+        let mut args = defaults(env_args.as_bytes(), more).chain(env::args_os().skip(1));
         while let Some(arg) = args.next() {
             match arg.as_bytes() {
                 b"--" => {
