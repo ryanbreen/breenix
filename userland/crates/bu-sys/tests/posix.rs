@@ -1,0 +1,270 @@
+//! Black-box probes. Run with the guard on macOS, or in the Linux container.
+use bu_sys::{Access, OpenFlags};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    os::{
+        fd::AsFd,
+        unix::{
+            fs::{symlink, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            process::ExitStatusExt,
+        },
+    },
+    process::Command,
+};
+
+#[test]
+fn files() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("bu-flags-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let file = root.join("plain");
+    let link = root.join("link");
+    let fifo = root.join("pipe");
+    fs::write(&file, b"bytes")?;
+    symlink("plain", &link)?;
+    let open = |path: &std::path::Path, flags: u32| {
+        File::options()
+            .read(true)
+            .custom_flags(flags as i32)
+            .open(path)
+    };
+    assert_eq!(
+        open(&file, OpenFlags::DIRECTORY).unwrap_err().kind(),
+        io::ErrorKind::NotADirectory
+    );
+    open(&root, OpenFlags::DIRECTORY)?;
+    symlink("loop", root.join("loop"))?;
+    assert_eq!(
+        open(&link, OpenFlags::NOFOLLOW).unwrap_err().raw_os_error(),
+        File::open(root.join("loop")).unwrap_err().raw_os_error()
+    );
+    open(&file, OpenFlags::NOFOLLOW)?;
+    bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0)?;
+    assert!(fs::metadata(&fifo)?.file_type().is_fifo());
+    assert_eq!(fs::metadata(&fifo)?.mode() & 0o170000, bu_sys::S_IFIFO);
+    assert_eq!(
+        fs::metadata("/dev/null")?.mode() & 0o170000,
+        bu_sys::S_IFCHR
+    );
+    assert!(bu_sys::mode_string(bu_sys::S_IFBLK).starts_with('b'));
+    for (path, kind) in [(&root, 'd'), (&link, 'l'), (&file, '-')] {
+        let status = bu_sys::Status {
+            st_mode: fs::symlink_metadata(path)?.mode(),
+            ..Default::default()
+        };
+        assert_eq!(
+            (status.is_dir(), status.is_symlink(), status.is_file()),
+            (kind == 'd', kind == 'l', kind == '-')
+        );
+    }
+    // A writer with no reader would block without NONBLOCK.
+    assert!(File::options()
+        .write(true)
+        .custom_flags(OpenFlags::NONBLOCK as i32)
+        .open(&fifo)
+        .is_err());
+    let mut reader = open(&fifo, OpenFlags::NONBLOCK)?;
+    let _writer = File::options().write(true).open(&fifo)?;
+    assert_eq!(
+        reader.read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let name = file.as_os_str().as_encoded_bytes();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    bu_sys::access(name, Access::READ | Access::WRITE)?;
+    assert!(bu_sys::access(name, Access::EXECUTE).is_err());
+    if bu_sys::user_ids().1 != 0 {
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o400))?;
+        bu_sys::access(name, Access::READ)?;
+        assert!(bu_sys::access(name, Access::WRITE).is_err());
+    }
+    assert!(bu_sys::access(b"a\0b", Access::READ).is_err());
+    assert_eq!(fs::metadata(&file)?.uid(), bu_sys::user_ids().1);
+    assert_eq!(fs::metadata(&file)?.gid(), bu_sys::effective_gid());
+    fs::remove_dir_all(root)
+}
+
+#[test]
+fn timestamps() -> io::Result<()> {
+    if let Some(leaf) = std::env::var_os("BU_TIMES") {
+        return bu_sys::set_file_times(
+            leaf.as_ref(),
+            (1234567890, 123456789),
+            (1234567891, 987654321),
+            false,
+        );
+    }
+    let dir = std::env::temp_dir();
+    let leaf = format!("bu-times-{}", std::process::id());
+    let file = dir.join(&leaf);
+    let link = file.with_extension("link");
+    let f = File::create_new(&file)?;
+    symlink(&file, &link)?;
+    let a = (1234567890, 123456789);
+    let b = (1234567891, 987654321);
+    let stamp = |path: &std::path::Path| -> io::Result<_> {
+        let m = fs::symlink_metadata(path)?;
+        Ok(((m.atime(), m.atime_nsec()), (m.mtime(), m.mtime_nsec())))
+    };
+    // Relative names exercise AT_FDCWD. Use a child to isolate its cwd.
+    let mut child = Command::new(std::env::current_exe()?);
+    bu_sys::child_directory(&mut child, File::open(&dir)?);
+    assert!(child
+        .env("BU_TIMES", &leaf)
+        .args(["--exact", "timestamps"])
+        .status()?
+        .success());
+    assert_eq!(stamp(&file)?, (a, b));
+    let name = std::ffi::CString::new(format!("{leaf}.link"))?;
+    bu_sys::set_link_times_at(
+        File::open(dir)?.as_fd(),
+        &name,
+        bu_sys::Timespec {
+            tv_sec: b.0,
+            tv_nsec: b.1,
+        },
+    )?;
+    assert_eq!(stamp(&link)?, (b, b));
+    assert_eq!(stamp(&file)?, (a, b));
+    use std::os::fd::AsRawFd;
+    bu_sys::datetime::set_fd_times(f.as_raw_fd(), b, a)?;
+    assert_eq!(stamp(&file)?, (b, a));
+    fs::remove_file(link)?;
+    fs::remove_file(file)
+}
+
+#[test]
+fn scratch_cleanup() -> io::Result<()> {
+    if let Some(path) = std::env::var_os("BU_RUN") {
+        let (_run, _file) = bu_sys::ScratchFile::create(path.into())?;
+        bu_sys::process::kill(std::process::id() as i32, bu_sys::signal::SIGTERM)?;
+        panic!("SIGTERM returned");
+    }
+    let path = std::env::temp_dir().join(format!("bu-run-{}", std::process::id()));
+    let status = Command::new(std::env::current_exe()?)
+        .env("BU_RUN", &path)
+        .args(["--exact", "scratch_cleanup"])
+        .status()?;
+    assert_eq!(status.signal(), Some(bu_sys::signal::SIGTERM));
+    assert!(!path.try_exists()?);
+    Ok(())
+}
+
+#[test]
+fn process_and_descriptors() -> io::Result<()> {
+    if std::env::var_os("BU_CLOSED").is_some() {
+        let error = bu_sys::stdout_ready().unwrap_err();
+        extern "C" {
+            fn close(fd: i32) -> i32;
+        }
+        // SAFETY: -1 cannot designate an open file.
+        assert_eq!(unsafe { close(-1) }, -1);
+        assert_eq!(
+            error.raw_os_error(),
+            io::Error::last_os_error().raw_os_error()
+        );
+        return Ok(());
+    }
+    use std::os::unix::process::CommandExt;
+    let mut closed = Command::new(std::env::current_exe()?);
+    closed
+        .env("BU_CLOSED", "1")
+        .args(["--exact", "process_and_descriptors"]);
+    // SAFETY: close only the child's stdout between fork and exec.
+    unsafe {
+        closed.pre_exec(|| {
+            extern "C" {
+                fn close(fd: i32) -> i32;
+            }
+            if close(1) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    assert!(closed.status()?.success());
+    bu_sys::stdout_ready()?;
+    let pid = std::process::id() as i32;
+    bu_sys::process::kill(pid, 0)?;
+    assert!(!bu_sys::process_gone(pid));
+    let (mut r, mut w) = io::pipe()?;
+    bu_sys::nonblocking(r.as_fd())?;
+    assert_eq!(
+        r.read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    w.write_all(b"x")?;
+    assert_eq!(r.read(&mut [0])?, 1);
+    assert!(!bu_sys::isatty(r.as_fd()));
+    assert!(!bu_sys::isatty_fd(u32::MAX));
+    let status = Command::new(env!("CARGO_BIN_EXE_bu-sys"))
+        .arg("pipe")
+        .status()?;
+    assert_eq!(status.signal(), Some(bu_sys::signal::SIGPIPE));
+    let exe = std::env::current_exe()?;
+    let lock = File::open(&exe)?;
+    bu_sys::lock_exclusive(lock.as_fd())?;
+    assert_eq!(
+        bu_sys::lock_exclusive(File::open(&exe)?.as_fd())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let mut child = Command::new(exe)
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+    assert!(child.wait()?.success());
+    assert!(bu_sys::process_gone(child.id() as i32));
+    Ok(())
+}
+
+#[test]
+fn random_fills_requested_slice() -> io::Result<()> {
+    let mut bytes = [0xa5; 34];
+    assert_eq!(bu_sys::random_bytes(&mut bytes[1..33])?, 32);
+    assert_eq!((bytes[0], bytes[33]), (0xa5, 0xa5));
+    assert_ne!(&bytes[1..17], &bytes[17..33]);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn dispositions() -> io::Result<()> {
+    use bu_sys::signal::*;
+    for (number, name) in [
+        (SIGHUP, "HUP"),
+        (SIGINT, "INT"),
+        (SIGQUIT, "QUIT"),
+        (SIGKILL, "KILL"),
+        (SIGPIPE, "PIPE"),
+        (SIGALRM, "ALRM"),
+        (SIGTERM, "TERM"),
+        (SIGCHLD, "CHLD"),
+        (SIGXCPU, "XCPU"),
+        (SIGXFSZ, "XFSZ"),
+    ] {
+        let result = Command::new("/bin/kill")
+            .arg("-l")
+            .arg(number.to_string())
+            .output()?;
+        assert!(result.status.success());
+        assert_eq!(result.stdout.trim_ascii(), name.as_bytes());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn deferred_apis_refuse_native_calls() {
+    for error in [
+        bu_sys::process::terminal_pair().unwrap_err(),
+        bu_sys::tcgetattr(io::stdin().as_fd()).unwrap_err(),
+        bu_sys::statfs("/".as_ref()).unwrap_err(),
+        bu_sys::system_fields().unwrap_err(),
+        bu_sys::SignalSet::current().unwrap_err(),
+        bu_sys::wait_for_child::<()>(|| panic!("unexpected scan")).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+}

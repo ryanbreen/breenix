@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,15 +117,17 @@ def console_function():
     raise ValueError("unterminated run_console_mode")
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="breenix-boot-hygiene-") as directory:
+    (ROOT / "target").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="breenix-boot-hygiene-") as directory:
         crate = Path(directory)
         (crate / "src").mkdir()
         (crate / "src/lib.rs").write_text(RUST_TEST + CONSOLE_TEST.replace("__CONSOLE_FUNCTION__", console_function()))
         library = ROOT / "libs/libbreenix"
         (crate / "Cargo.toml").write_text(
             '[package]\nname = "boot-hygiene-check"\nversion = "0.1.0"\nedition = "2021"\n'
-            f'[dependencies]\nlibbreenix = {{ path = "{library}", features = ["std"] }}\n'
+            f'[workspace]\n[dependencies]\nlibbreenix = {{ path = "{library}", features = ["std"] }}\n'
         )
         env = os.environ.copy()
         env["BREENIX_ROOT"] = str(ROOT)
-        raise SystemExit(subprocess.call(["cargo", "test", "--release", "--manifest-path", str(crate / "Cargo.toml")], env=env))
+        raise SystemExit(subprocess.call([sys.executable, str(ROOT / "scripts/host_safety.py"),
+                                         "test", "--release", "--manifest-path", str(crate / "Cargo.toml")], env=env))

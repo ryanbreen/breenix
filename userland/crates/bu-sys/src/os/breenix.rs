@@ -94,3 +94,12 @@ pub(crate) fn native_attributes(t: &Termios) -> tty::Termios {
         c_ospeed: t.c_ospeed,
     }
 }
+
+pub(crate) const AT_SYMLINK_NOFOLLOW: i32 = fs::AT_SYMLINK_NOFOLLOW as i32;
+pub(crate) const F_GETFD: i32 = libbreenix::io::fcntl_cmd::F_GETFD;
+pub(crate) const EBADF: i32 = libbreenix::errno::Errno::EBADF as i32;
+pub(crate) const F_GETFL: i32 = 3;
+pub(crate) const F_SETFL: i32 = 4;
+pub(crate) const ESRCH: i32 = 3;
+pub(crate) const LOCK_EX: i32 = 2;
+pub(crate) const LOCK_NB: i32 = 4;

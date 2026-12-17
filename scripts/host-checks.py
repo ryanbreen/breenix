@@ -90,10 +90,6 @@ X86_TARGET = ["--target", "x86_64-unknown-none", "-p", "kernel", "--bin", "kerne
 # The host inventory is the pre-merge runner for these full-kernel cases.
 ROOT_PREMERGE_TARGETS = {"coreproof_production_clean", "kernel_build_test", "xhci_fault_production_clean"}
 
-# The root package has no normal libbreenix edge. These integration targets
-# import it through dev-dependencies, independently of the userland workspace.
-ROOT_LIBBREENIX_TESTS = {"input_hardware", "input_host_runtime", "libc_shell_foundation_host", "ui_input_ledger"}
-
 # The kernel profiles the gate, metal and launch scripts build, each with the script that builds
 # it. "" is the shipped profile with no features. uncovered_features() refuses a run when a kernel
 # feature those scripts name is neither built here nor listed in FEATURES_NOT_BUILT.
@@ -629,7 +625,7 @@ def discover(root=ROOT):
             test_args = ["--", "--include-ignored"]
         elif name == "exec_segments":
             test_args = ["--", "--show-output"]
-        driver = ["python3", "scripts/host_safety.py"] if name in ROOT_LIBBREENIX_TESTS else ["cargo"]
+        driver = ["python3", "scripts/host_safety.py"]
         checks.append(Check(id=f"rust-root-tests:{name}", group="rust-root-tests",
                             argv=[*driver, "test", "-p", "breenix", "--test", name] + test_args, timeout=1800,
                             lock="cargo:root", after=[root_build.id]))
@@ -643,10 +639,10 @@ def discover(root=ROOT):
             exclusions.append(("rust-root-units", rel, "no host target; the kernel-* groups build it and tools/*-host-tests test it"))
             continue
         if _has_rust_tests(crate):
-            checks.append(Check(id=f"rust-root-units:{name}", group="rust-root-units", argv=["cargo", "test", "-p", name],
+            checks.append(Check(id=f"rust-root-units:{name}", group="rust-root-units", argv=["python3", "scripts/host_safety.py", "test", "-p", name],
                                 timeout=1800, lock="cargo:root"))
     if any("#[test]" in p.read_text(errors="replace") for p in (root / "src").rglob("*.rs")):
-        checks.append(Check(id="rust-root-units:breenix", group="rust-root-units", argv=["cargo", "test", "-p", "breenix", "--bins"],
+        checks.append(Check(id="rust-root-units:breenix", group="rust-root-units", argv=["python3", "scripts/host_safety.py", "test", "-p", "breenix", "--bins"],
                             timeout=1800, lock="cargo:root"))
 
     # rust: the other workspaces

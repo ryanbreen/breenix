@@ -292,10 +292,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             File::open(path)
                 .map_err(|e| failure("open", path, e))?
                 .read_exact(&mut order.seed)?
-        } else if !matches!(
-            libbreenix::crypto::rand::getrandom_bytes(&mut order.seed),
-            Ok(16)
-        ) {
+        } else if !matches!(bu_sys::random_bytes(&mut order.seed), Ok(16)) {
             return Err(io::Error::other("cannot obtain random bytes"));
         }
     }

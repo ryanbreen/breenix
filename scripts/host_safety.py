@@ -100,6 +100,35 @@ def linux_runner(image, binary, *args):
     os.execvp(command[0], command)
 
 
+def root_test(target, build, harness):
+    # Root integration tests share dev-dependencies. Ask rustc which ones
+    # this target actually used, including #[path] modules and transitive
+    # crates. Only execute the exact artifact whose dep-info we inspected.
+    env = os.environ.copy()
+    if "CARGO_ENCODED_RUSTFLAGS" in env:
+        env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Zbinary-dep-depinfo"
+    else:
+        env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " -Zbinary-dep-depinfo"
+    output = subprocess.check_output([
+        "cargo", "test", "--target", target, "--no-run", "--message-format=json-render-diagnostics",
+        *build,
+    ], env=env)
+    artifacts = [Path(msg["executable"]) for msg in map(json.loads, output.splitlines())
+                 if msg["reason"] == "compiler-artifact" and msg.get("executable")
+                 and msg["target"]["kind"] == ["test"] and msg["profile"]["test"]]
+    if len(artifacts) != 1:
+        raise ValueError("expected one root test artifact")
+    exe = artifacts[0]
+    dependencies = exe.with_suffix(".d").read_bytes()
+    if b"/libstd-" not in dependencies or os.fsencode(exe) + b":" not in dependencies:
+        raise ValueError("missing binary dependencies for root test")
+    if b"libbreenix" not in dependencies:
+        # Direct execution bypasses Cargo's runtime setup for the root package.
+        os.environ["CARGO_MANIFEST_DIR"] = str(ROOT)
+        os.environ["CARGO_PKG_NAME"] = "breenix"
+        os.execv(exe, [str(exe), *harness[1:]])
+
+
 def cargo(action, args):
     if sys.platform != "darwin" and not sys.platform.startswith("freebsd"):
         os.execvp("cargo", ["cargo", action, *args])
@@ -107,9 +136,14 @@ def cargo(action, args):
     split = args.index("--") if "--" in args else len(args)
     build, harness = args[:split], args[split:]
     selection = []
+    dev = action == "test"
     flags = iter(build)
     for arg in flags:
-        if arg in ("--test", "--bin", "--example", "-j", "--jobs"):
+        if arg == "--example" or arg.startswith("--example="):
+            dev = True
+            if arg == "--example":
+                next(flags)
+        elif arg in ("--test", "--bin", "-j", "--jobs"):
             next(flags)
         elif arg in ("-p", "--package", "--manifest-path", "--features", "-F"):
             selection.extend([arg, next(flags)])
@@ -117,7 +151,11 @@ def cargo(action, args):
                 "--offline", "--release", "--quiet", "--bins", "--lib", "--tests", "--no-fail-fast"):
             selection.append(arg)
     target = native_target()
-    unsafe = linked(target, selection, tests=action == "test")
+    unsafe = linked(target, selection, tests=dev)
+    if (unsafe and action == "test" and selection == ["-p", "breenix"]
+            and build[:3] == ["-p", "breenix", "--test"] and len(build) == 4
+            and not linked(target, selection)):
+        root_test(target, build, harness)
     # top's terminal dependencies are available only on Linux and Breenix.
     if not unsafe and selection != ["-p", "top"]:
         os.execvp("cargo", ["cargo", action, "--target", target, *args])

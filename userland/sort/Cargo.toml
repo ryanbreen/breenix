@@ -12,7 +12,6 @@ bu-sys = { path = "../crates/bu-sys" }
 bu-collate = { path = "../crates/bu-collate" }
 bu-human = { path = "../crates/bu-human" }
 bu-quote = { path = "../crates/bu-quote" }
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 
 [lints]
 workspace = true

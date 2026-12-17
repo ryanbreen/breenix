@@ -88,7 +88,8 @@ mod collab_palette {
         scenario = scenario.replace('DRAG_START', item(source('libs/libuitest/src/app.rs'), 'pub fn drag_start('))
         scenario = scenario.replace('STROKE', item(source('userspace/programs/src/guiapps_suite/guskit_collab.rs'), '    fn stroke('))
         code += scenario
-        with tempfile.TemporaryDirectory(prefix='guskit-collab-palette-') as directory:
+        (ROOT / 'target').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / 'target', prefix='guskit-collab-palette-') as directory:
             path = Path(directory)
             (path / 'src').mkdir()
             (path / 'src/lib.rs').write_text(code)
@@ -106,7 +107,8 @@ serde_json = "=1.0.154"
             env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
                        CARGO_TARGET_DIR=str(ROOT / 'tools/ui-host-tests/target'))
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-            result = subprocess.run(priority + ['cargo', 'test', '--offline', '--manifest-path', str(path / 'Cargo.toml'),
+            result = subprocess.run(priority + [sys.executable, str(ROOT / 'scripts/host_safety.py'),
+                                               'test', '--offline', '--manifest-path', str(path / 'Cargo.toml'),
                                                '--lib', 'collab_palette_colour', '--', '--nocapture'], env=env)
             self.assertEqual(result.returncode, 0)
 

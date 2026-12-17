@@ -1719,7 +1719,6 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
