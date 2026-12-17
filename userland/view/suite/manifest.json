@@ -3,6 +3,7 @@
   "program": "view",
   "binary": "view",
   "cases": [
+    {"id": "named", "argv": ["doc"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": "\"ayyG\"ap:set nu\r:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
     {
       "id": "readonly",
       "argv": [

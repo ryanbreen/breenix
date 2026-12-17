@@ -1,0 +1,43 @@
+.TH SED 1 "December 2026" Breenix "User Commands"
+.SH NAME
+sed \- edit a stream with addressed commands
+.SH SYNOPSIS
+.B sed [OPTION]... SCRIPT [FILE]...
+.SH DESCRIPTION
+Read a record into the pattern space, run the script and normally print
+the result. Use a line number, /pattern/ or a range before a command. 0~3
+selects every third line and an address followed by ,+N includes N more
+lines.
+.PP
+Use s/old/new/g to replace every match, y/abc/ABC/ to map characters, p to
+print and d to discard. Commands a, i and c append, insert and replace
+text. F prints the file name, z clears the pattern space and e runs a
+shell command.
+.SH OPTIONS
+.TP
+.B \-e SCRIPT, \-f FILE
+Append instructions in option order in place of the positional script.
+.TP
+.B \-n, \-\-silent, \-E, \-r
+Disable automatic printing with -n. Use -E or -r for extended expressions.
+.TP
+.B \-i[SUFFIX], \-\-follow\-symlinks
+Replace each file. Attach a suffix for a backup. A star in it expands to
+the file name. Request link following to edit the target.
+.TP
+.B \-s, \-z, \-u, \-b
+Restart ranges for each file, read NUL records, flush promptly or select
+native byte streams.
+.TP
+.B \-l N, \-\-debug, \-\-posix
+Set the wrap width of the l command, trace execution or restrict
+extensions.
+.TP
+.B \-\-sandbox
+Reject script commands that read files, write files or execute shell text.
+.SH EXAMPLE
+.EX
+sed -n '2,5p' notes
+.EE
+.SH SEE ALSO
+grep(1), awk(1)

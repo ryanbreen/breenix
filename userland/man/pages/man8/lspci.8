@@ -1,0 +1,22 @@
+.TH LSPCI 8 "December 2026" Breenix "Administration"
+.SH NAME
+lspci \- list PCI functions and their bound drivers
+.SH SYNOPSIS
+.B lspci [\-v] [\-nn] [\-k]
+.SH DESCRIPTION
+Report PCI functions in address order. Breenix has no pci.ids name
+database. Use the numeric codes to distinguish devices.
+.SH OPTIONS
+.TP
+.B \-n, \-nn
+Print numeric codes alone or put them in brackets.
+.TP
+.B \-k, \-v
+Add subsystem and driver information. Verbose output includes these plus
+configuration details.
+.SH EXAMPLE
+.EX
+lspci -nnk
+.EE
+.SH SEE ALSO
+lsusb(8), lscpu(1)

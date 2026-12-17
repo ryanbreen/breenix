@@ -1,9 +1,11 @@
 //! less(1) INPUT PREPROCESSOR. Keep the file name out of shell source:
 //! substitute a quoted positional parameter and pass the original bytes as argv.
+use super::options::{Options, Processing};
 use libbreenix::{
     io::{poll, poll_events::POLLIN, PollFd},
     Fd,
 };
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeMap,
     env,
@@ -63,6 +65,9 @@ impl Drop for InputFile {
 }
 
 impl InputFile {
+    pub fn special(&self) -> io::Result<bool> {
+        Ok(self.child.is_none() && !self.file.metadata()?.is_file())
+    }
     fn plain(name: &OsStr) -> io::Result<Self> {
         let file = if name == "-" {
             File::from(io::stdin().as_fd().try_clone_to_owned()?)
@@ -81,9 +86,16 @@ impl InputFile {
         })
     }
 
-    pub fn open(name: &OsStr, more: bool) -> io::Result<Self> {
-        let spec = env::var_os("LESSOPEN").unwrap_or_default();
-        if more || spec.is_empty() || env::var_os("LESSSECURE").is_some_and(|v| !v.is_empty()) {
+    pub fn open(name: &OsStr, opt: &Options) -> io::Result<Self> {
+        let spec = opt
+            .keys
+            .vars
+            .get(b"LESSOPEN".as_slice())
+            .cloned()
+            .map(OsString::from_vec)
+            .or_else(|| env::var_os("LESSOPEN"))
+            .unwrap_or_default();
+        if opt.more || opt.no_open || spec.is_empty() || opt.secure {
             return Self::plain(name);
         }
         let mut template = spec.as_bytes();
@@ -162,6 +174,11 @@ pub(crate) struct Source {
     data: Vec<u8>,
     base: usize,
     origin: usize,
+    block_size: usize,
+    pipe_limit: usize,
+    discarded: usize,
+    trim_cr: bool,
+    pub total: Option<usize>,
     index: BTreeMap<usize, Vec<u16>>,
     pub len: usize,
     pub pipe: bool,
@@ -169,7 +186,7 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    pub fn new(mut input: InputFile) -> io::Result<Self> {
+    pub fn new(mut input: InputFile, opt: &Options) -> io::Result<Self> {
         let meta = input.file.metadata()?;
         // procfs files can report size 0 and still supply data on read.
         let pipe = !meta.is_file() || meta.len() == 0;
@@ -181,6 +198,11 @@ impl Source {
         Ok(Self {
             input,
             origin,
+            block_size: BLOCK.min(opt.buffers),
+            pipe_limit: if opt.bounded { opt.buffers } else { usize::MAX },
+            discarded: 0,
+            trim_cr: opt.cr.unwrap_or(opt.special) == Processing::Normal,
+            total: None,
             data: Vec::new(),
             base: usize::MAX,
             index: BTreeMap::new(),
@@ -192,6 +214,45 @@ impl Source {
             pipe,
             eof: !pipe,
         })
+    }
+
+    pub fn rotated(&self, name: &OsStr) -> bool {
+        if name == "-" || self.input.child.is_some() {
+            return false;
+        }
+        match (self.input.file.metadata(), std::fs::metadata(name)) {
+            (Ok(old), Ok(new)) => old.ino() != new.ino() || old.dev() != new.dev(),
+            _ => false,
+        }
+    }
+
+    pub fn line(&mut self, mut at: usize, count: usize) -> io::Result<usize> {
+        for _ in 0..count {
+            if at >= self.len {
+                break;
+            }
+            at = self.next(at, false)?;
+        }
+        Ok(at)
+    }
+
+    pub fn count_lines(&mut self) -> io::Result<()> {
+        if self.total.is_none() && self.eof {
+            let mut count = 0;
+            for base in (0..self.len).step_by(self.block_size) {
+                count += self.offsets(base)?.len();
+            }
+            if self.len > 0
+                && self
+                    .block((self.len - 1) / self.block_size * self.block_size)?
+                    .last()
+                    != Some(&b'\n')
+            {
+                count += 1
+            }
+            self.total = Some(count);
+        }
+        Ok(())
     }
 
     /// Read at most one available block per event turn. A slow writer
@@ -213,10 +274,12 @@ impl Source {
             if len < self.len {
                 self.index.clear();
             } else {
-                self.index.remove(&(self.len / BLOCK * BLOCK));
+                self.index
+                    .remove(&(self.len / self.block_size * self.block_size));
             }
             self.base = usize::MAX;
             self.len = len;
+            self.total = None;
             return Ok(true);
         }
         if self.eof {
@@ -231,18 +294,32 @@ impl Source {
             _ => (),
         }
         let mut buf = [0; BLOCK];
-        let n = self.input.read(&mut buf)?;
+        let n = self.input.read(&mut buf[..self.block_size])?;
         self.eof = n == 0;
-        self.index.remove(&(self.len / BLOCK * BLOCK));
+        self.index
+            .remove(&(self.len / self.block_size * self.block_size));
         self.data.extend_from_slice(&buf[..n]);
         self.len += n;
+        if self.data.len() > self.pipe_limit {
+            // Evict whole blocks. Preserve logical offsets for backward
+            // navigation and use the less(1) -B placeholder for lost data.
+            let drop =
+                (self.data.len() - self.pipe_limit).div_ceil(self.block_size) * self.block_size;
+            self.data.drain(..drop);
+            self.discarded += drop;
+            self.index.retain(|&base, _| base >= self.discarded);
+        }
         Ok(true)
     }
 
     fn block(&mut self, base: usize) -> io::Result<&[u8]> {
-        let size = (self.len - base).min(BLOCK);
+        let size = (self.len - base).min(self.block_size);
         if self.pipe {
-            return Ok(&self.data[base..base + size]);
+            if base < self.discarded {
+                return Ok(&[b'?'; BLOCK][..size]);
+            }
+            let offset = base - self.discarded;
+            return Ok(&self.data[offset..offset + size]);
         }
         if self.base != base {
             self.input
@@ -278,12 +355,12 @@ impl Source {
         };
         let mut pos = start;
         while pos < stop {
-            let base = pos / BLOCK * BLOCK;
+            let base = pos / self.block_size * self.block_size;
             let nl = self.offsets(base)?;
             if let Some(&i) = nl.get(nl.partition_point(|&i| base + (i as usize) < pos)) {
                 return Ok(stop.min(base + i as usize + 1));
             }
-            pos = base + BLOCK;
+            pos = base + self.block_size;
         }
         Ok(stop)
     }
@@ -296,7 +373,7 @@ impl Source {
         };
         let mut pos = end.saturating_sub(1);
         while pos > stop {
-            let base = (pos - 1) / BLOCK * BLOCK;
+            let base = (pos - 1) / self.block_size * self.block_size;
             let nl = self.offsets(base)?;
             let n = nl.partition_point(|&i| base + (i as usize) < pos);
             if n > 0 {
@@ -319,8 +396,8 @@ impl Source {
     // absolute number is shown as '?' until that prefix has been indexed.
     pub fn number(&mut self, start: usize) -> io::Result<Option<usize>> {
         let mut n = 1;
-        for base in (0..start).step_by(BLOCK) {
-            if !self.pipe && base + BLOCK <= start && !self.index.contains_key(&base) {
+        for base in (0..start).step_by(self.block_size) {
+            if !self.pipe && base + self.block_size <= start && !self.index.contains_key(&base) {
                 return Ok(None);
             }
             n += self
@@ -333,7 +410,7 @@ impl Source {
     pub fn text(&mut self, mut start: usize, end: usize) -> io::Result<Vec<u8>> {
         let mut text = Vec::new();
         while start < end {
-            let base = start / BLOCK * BLOCK;
+            let base = start / self.block_size * self.block_size;
             let block = self.block(base)?;
             let stop = (end - base).min(block.len());
             text.extend_from_slice(&block[start - base..stop]);
@@ -341,7 +418,7 @@ impl Source {
         }
         if text.last() == Some(&b'\n') {
             text.pop();
-            if text.last() == Some(&b'\r') {
+            if self.trim_cr && text.last() == Some(&b'\r') {
                 text.pop();
             }
         }

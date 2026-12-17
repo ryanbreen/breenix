@@ -1,0 +1,26 @@
+.TH WC 1 "December 2026" Breenix "User Commands"
+.SH NAME
+wc \- count lines, words, characters and bytes
+.SH SYNOPSIS
+.B wc [OPTION]... [FILE]...
+.SH DESCRIPTION
+Read files or standard input. With no selectors print newline, word and
+byte counts. A final line without a newline adds no newline to the count.
+.SH OPTIONS
+.TP
+.B \-l, \-w, \-c, \-m, \-L
+Select newlines, words, bytes, characters or the greatest display width of
+any line.
+.TP
+.B \-\-files0\-from=FILE
+Take NUL-delimited input names from FILE.
+.TP
+.B \-\-total=WHEN, \-\-debug
+Use auto, always, only or never for the totals row. --debug reports how
+counts are computed.
+.SH EXAMPLE
+.EX
+wc -lwm notes
+.EE
+.SH SEE ALSO
+du(1)

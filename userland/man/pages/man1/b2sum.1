@@ -1,0 +1,34 @@
+.TH B2SUM 1 "December 2026" Breenix "User Commands"
+.SH NAME
+b2sum \- compute or verify BLAKE2b file digests
+.SH SYNOPSIS
+.B b2sum [OPTION]... [FILE]...
+.SH DESCRIPTION
+Read each file as bytes and print its BLAKE2b digest with its name. A dash
+or no file selects standard input. Save the output to check the same files
+later.
+.SH OPTIONS
+.TP
+.B \-l BITS, \-\-length=BITS
+Choose a digest length in whole bytes up to 512 bits.
+.TP
+.B \-b, \-t, \-\-tag, \-z
+Mark binary files with an asterisk or text files with a space. Use --tag
+to include the algorithm or -z to output literal names terminated by NUL.
+.TP
+.B \-c, \-\-check
+Read a checksum list, recompute the named files and report mismatches. Use
+--ignore-missing to skip absent files.
+.TP
+.B \-\-quiet, \-\-status, \-\-strict, \-w
+Hide successful checks, rely on exit status alone, fail on malformed
+records or warn with their line numbers.
+.SH LIMITS
+Verification refuses -z, -b, -t and --tag. The --tag and --text options
+conflict. For --raw, --untagged or an algorithm choice with -a use cksum.
+.SH EXAMPLE
+.EX
+b2sum -c sums
+.EE
+.SH SEE ALSO
+cksum(1)

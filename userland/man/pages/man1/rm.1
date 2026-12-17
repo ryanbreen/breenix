@@ -1,0 +1,34 @@
+.TH RM 1 "December 2026" Breenix "User Commands"
+.SH NAME
+rm \- remove file names and directory trees
+.SH SYNOPSIS
+.B rm [OPTION]... FILE...
+.SH DESCRIPTION
+Removing a symbolic link leaves its target in place. The names . and ..
+are refused.
+.SH OPTIONS
+.TP
+.B \-r, \-R, \-\-recursive
+Remove children before their directories. Use -d for empty directories
+only.
+.TP
+.B \-i, \-I, \-\-interactive[=WHEN]
+Ask for each removal or ask once for recursion or more than three files.
+WHEN is always, once or never.
+.TP
+.B \-f, \-\-force
+Skip missing names without error and turn off prompts.
+.TP
+.B \-\-one\-file\-system, \-\-preserve\-root[=all]
+Stay on the starting device during recursion. Root protection covers / and
+with all also checks operand mount boundaries. --no-preserve-root disables
+that protection.
+.TP
+.B \-v, \-\-verbose
+Report removed names.
+.SH EXAMPLE
+.EX
+rm -i draft.old
+.EE
+.SH SEE ALSO
+rmdir(1), unlink(1)

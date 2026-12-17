@@ -1,0 +1,25 @@
+.TH TPUT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+tput \- query terminal features or emit control sequences
+.SH SYNOPSIS
+.B tput [\-xv] [\-T TYPE] CAPABILITY [PARAMETER ...]
+.SH DESCRIPTION
+Ask for cols, lines, colors or longname to obtain a value. Use clear,
+bold, sgr0, setaf N, setab N or cup ROW COL to write terminal controls.
+init and reset also consult terminal settings.
+.SH OPTIONS
+.TP
+.B \-T TYPE
+Select a terminal explicitly and disregard LINES and COLUMNS.
+.TP
+.B \-S
+Read a sequence of requests from standard input, one per line.
+.TP
+.B \-x, \-v
+Keep scrollback on clear or warn when a capability is missing.
+.SH EXAMPLE
+.EX
+tput setaf 2
+.EE
+.SH SEE ALSO
+clear(1), reset(1), tset(1)

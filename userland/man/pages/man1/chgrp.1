@@ -1,0 +1,34 @@
+.TH CHGRP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+chgrp \- change the group of a file
+.SH SYNOPSIS
+.B chgrp [OPTION]... GROUP FILE...
+.SH DESCRIPTION
+Give a group name or numeric ID. The file owner stays the same.
+.SH OPTIONS
+.TP
+.B \-\-from=GROUP
+Change only entries currently carrying this group.
+.TP
+.B \-\-reference=FILE
+Take the new value from FILE instead of supplying it separately.
+.TP
+.B \-R, \-H, \-L, \-P
+Recurse with -R. When walking follow operand links only with -H, all links
+with -L or none with -P.
+.TP
+.B \-h, \-\-no\-dereference, \-\-dereference
+Select links themselves or their targets. Recursive --dereference needs -H
+or -L.
+.TP
+.B \-\-preserve\-root, \-\-no\-preserve\-root
+Forbid or allow a recursive operation on /.
+.TP
+.B \-v, \-c, \-f, \-\-quiet
+Report every decision, report changes only or silence file errors.
+.SH EXAMPLE
+.EX
+chgrp --reference=source copy
+.EE
+.SH SEE ALSO
+chown(1), groups(1)

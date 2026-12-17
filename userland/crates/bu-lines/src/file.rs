@@ -18,6 +18,28 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
+pub(crate) fn save_recovery(dir: &Path, current: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = dir.join("ed.hup");
+    // POSIX ed, Asynchronous Events. Reject a destination that names
+    // the remembered file, even if the editor opened it through a symlink.
+    match fs::symlink_metadata(&target) {
+        Ok(old) if old.is_file() && !fs::metadata(current).is_ok_and(|m| same(&m, &old)) => {}
+        Ok(_) => return Err(io::Error::other("Recovery path in use")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let tmp = dir.join(format!(".bu-lines-{}", std::process::id()));
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let guard = Stage(tmp);
+    copy.write_all(bytes)?;
+    copy.sync_all()?;
+    fs::rename(&guard.0, target)
+}
+
 pub(crate) fn replace(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,

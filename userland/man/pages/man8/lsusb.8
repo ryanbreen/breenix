@@ -1,0 +1,23 @@
+.TH LSUSB 8 "December 2026" Breenix "Administration"
+.SH NAME
+lsusb \- list USB devices, ports and descriptors
+.SH SYNOPSIS
+.B lsusb [\-vt]
+.SH DESCRIPTION
+List devices by bus and address. Descriptive strings come from the
+devices. Breenix has no usb.ids name database. An empty list returns
+status one. An empty tree returns zero.
+.SH OPTIONS
+.TP
+.B \-t, \-\-tree
+Group active interfaces under the bus and port where they are connected.
+.TP
+.B \-v, \-\-verbose
+Show device descriptors. In the tree view include identifiers alongside
+each entry.
+.SH EXAMPLE
+.EX
+lsusb -tv
+.EE
+.SH SEE ALSO
+lspci(8)

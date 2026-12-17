@@ -1,0 +1,22 @@
+.TH CHROOT 8 "December 2026" Breenix "Administration"
+.SH NAME
+chroot \- run a program with a different filesystem root
+.SH SYNOPSIS
+.B chroot [OPTION]... ROOT [COMMAND [ARG]...]
+.SH DESCRIPTION
+Change the root and start COMMAND in its root directory. With no command
+start an interactive shell. The executable must be available under the
+selected root.
+.SH OPTIONS
+.TP
+.B \-\-userspec=USER[:GROUP], \-\-groups=LIST
+Choose the identity and a comma-separated list of supplementary groups.
+.TP
+.B \-\-skip\-chdir
+Keep the working directory. This is refused unless ROOT is the old root.
+.SH EXAMPLE
+.EX
+chroot / pwd
+.EE
+.SH SEE ALSO
+pwd(1), env(1)

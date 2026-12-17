@@ -1,0 +1,51 @@
+.TH PKILL 1 "December 2026" Breenix "User Commands"
+.SH NAME
+pkill \- signal processes selected by name and attributes
+.SH SYNOPSIS
+.B pkill [OPTION]... [ERE]
+.SH DESCRIPTION
+Match an extended expression against process names. Check a selection with
+pgrep first. The default signal is TERM. Signal zero checks for a match
+and permission without delivering a signal.
+.SH OPTIONS
+.TP
+.B \-f, \-x, \-i, \-A
+Match the command line, require a whole match, fold case or skip
+ancestors.
+.TP
+.B \-p LIST, \-P LIST, \-g LIST, \-s LIST
+Select process IDs, parents, process groups or sessions.
+.TP
+.B \-u LIST, \-U LIST, \-G LIST
+Select effective users, real users or real groups.
+.TP
+.B \-t LIST, \-r LIST, \-O SECONDS
+Select terminals, process states or processes older than a given age.
+.TP
+.B \-F FILE, \-L
+Read IDs from a file. -L requires that file to be locked and fails without
+-F.
+.TP
+.B \-\-env LIST, \-H
+Match environment names or NAME=VALUE entries. -H requires a handler for
+the chosen signal, normally TERM.
+.TP
+.B \-n, \-o, \-\-inverse
+Choose the newest match, the oldest match or the complement. These choices
+are mutually exclusive.
+.TP
+.B \-SIGNAL, \-\-signal SIGNAL, \-q INTEGER
+Choose the signal or queue it with a signed integer value.
+.TP
+.B \-e, \-c
+Report deliveries or print a count.
+.SH LIMITS
+Breenix refuses --cgroup, --ns, --nslist and -m (--mrelease). Thread
+selection with -w and pgrep output options -l, -a, -d, -Q and --quiet are
+refused. Use --inverse for inversion.
+.SH EXAMPLE
+.EX
+pkill -0 -x screen
+.EE
+.SH SEE ALSO
+pgrep(1), kill(1)

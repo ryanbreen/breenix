@@ -1,0 +1,15 @@
+.TH UNLINK 1 "December 2026" Breenix "User Commands"
+.SH NAME
+unlink \- remove a single file name
+.SH SYNOPSIS
+.B unlink NAME
+.SH DESCRIPTION
+Remove one directory entry. For a symbolic link this removes the link
+itself. Other hard links still name the file. A missing name, directory or
+extra operand produces an error.
+.SH EXAMPLE
+.EX
+unlink old-link
+.EE
+.SH SEE ALSO
+link(1), rm(1)

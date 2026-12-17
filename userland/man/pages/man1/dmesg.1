@@ -1,0 +1,42 @@
+.TH DMESG 1 "December 2026" Breenix "User Commands"
+.SH NAME
+dmesg \- read kernel messages or change console logging
+.SH SYNOPSIS
+.B dmesg [OPTION]...
+.SH DESCRIPTION
+Print stored messages. Use -w to continue with new messages or -W to wait
+for new messages alone.
+.SH OPTIONS
+.TP
+.B \-k, \-u, \-f LIST, \-l LIST
+Select kernel or userspace records, facilities or severity levels. err+
+includes more severe messages and +err includes less severe ones.
+.TP
+.B \-\-since TIME, \-\-until TIME
+Bound the report with absolute or relative dates.
+.TP
+.B \-T, \-e, \-d, \-t, \-\-time\-format FMT
+Show local time, relative time, gaps or no time. Repeat --time-format to
+combine raw, ctime, reltime, iso and delta.
+.TP
+.B \-H, \-P, \-L
+Use human-readable times with terminal colors and paging, bypass the pager
+or select --color=auto, always or never.
+.TP
+.B \-x, \-r, \-p, \-J
+Decode facility and level, retain numeric priorities, prefix continuation
+lines or emit JSON. --noescape allows terminal escapes through.
+.TP
+.B \-F FILE, \-K FILE, \-S, \-s SIZE
+Read saved syslog text, NUL-separated device records or the syslog
+interface. Its read limit has a 4096 byte minimum and is ignored for -c.
+.TP
+.B \-c, \-C, \-D, \-E, \-n LEVEL
+Read then clear, clear without reading, silence console logging, restore
+it or set its threshold by level name or number from 1 through 8.
+.SH EXAMPLE
+.EX
+dmesg -T -l err+
+.EE
+.SH SEE ALSO
+sysctl(8)

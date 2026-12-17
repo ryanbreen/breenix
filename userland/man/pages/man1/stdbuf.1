@@ -1,0 +1,21 @@
+.TH STDBUF 1 "December 2026" Breenix "User Commands"
+.SH NAME
+stdbuf \- request stream buffering for a command
+.SH SYNOPSIS
+.B stdbuf [\-i MODE] [\-o MODE] [\-e MODE] COMMAND [ARG]...
+.SH DESCRIPTION
+Choose at least one stream. The command inherits the settings through
+_STDBUF_I, _STDBUF_O and _STDBUF_E. Programs that bypass or override those
+settings may buffer differently.
+.SH OPTIONS
+.TP
+.B \-i MODE, \-o MODE, \-e MODE
+Select standard input, output or error. Use 0 for immediate transfers, L
+for line buffering or a byte count with optional units such as KiB. Input
+refuses L.
+.SH EXAMPLE
+.EX
+stdbuf -oL printenv
+.EE
+.SH SEE ALSO
+env(1)

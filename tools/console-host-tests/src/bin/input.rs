@@ -19,6 +19,33 @@ mod input {
 use input_event as event;
 #[path = "../../../../kernel/src/console/keymap.rs"]
 mod keymap;
+#[path = "../../../../kernel/src/console/kbd.rs"]
+mod kbd;
+#[path = "../keyboard_checks.rs"]
+mod keyboard_checks;
+
+mod sync { pub type SpinLock<T> = spin::Mutex<T>; }
+fn arch_without_interrupts<R>(run: impl FnOnce() -> R) -> R { run() }
+mod syscall {
+    pub mod errno {
+        pub const EIO: i32 = 5;
+        pub const EFAULT: i32 = 14;
+        pub const EINVAL: i32 = 22;
+        pub const EPERM: i32 = 1;
+    }
+    pub mod userptr {
+        // Host callers supply live wire objects or a null fault probe.
+        pub fn copy_from_user<T: Copy>(p: *const T) -> Result<T, u64> {
+            if p.is_null() { return Err(14); }
+            Ok(unsafe { p.read_unaligned() })
+        }
+        pub fn copy_to_user<T: Copy>(p: *mut T, value: &T) -> Result<(), u64> {
+            if p.is_null() { return Err(14); }
+            unsafe { p.write_unaligned(*value) };
+            Ok(())
+        }
+    }
+}
 #[path = "../../../../kernel/src/console/keys.rs"]
 mod keys;
 #[path = "../../../../kernel/src/tty/keyboard_input.rs"]
@@ -31,6 +58,7 @@ use console::{splash, vt};
 mod tty {
     pub use crate::InputSource;
     pub fn push_char_nonblock_from(byte: u8, _: InputSource) -> bool {
+        if crate::REFUSE_ONCE.swap(false, crate::Ordering::Relaxed) { return false; }
         if !crate::ACCEPT.load(crate::Ordering::Relaxed) { return false; }
         crate::BYTES.lock().unwrap().push(byte);
         true
@@ -51,6 +79,7 @@ mod console {
     }
 }
 static BYTES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static REFUSE_ONCE: AtomicBool = AtomicBool::new(false);
 static ACCEPT: AtomicBool = AtomicBool::new(true);
 static FG: AtomicUsize = AtomicUsize::new(1);
 static GRAPHICS: AtomicBool = AtomicBool::new(false);
@@ -147,5 +176,6 @@ fn main() {
     assert_eq!(got, [(b'x', InputSource::UsbKeyboard as u8)]);
     for _ in 0..256 { assert!(pending.push(b'x', InputSource::UsbKeyboard)); }
     assert!(!pending.push(b'y', InputSource::UsbKeyboard));
+    keyboard_checks::check();
     println!("input: device modifiers, Super, reservations, consumed repeats, admission count and retry passed");
 }

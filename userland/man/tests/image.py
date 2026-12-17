@@ -73,14 +73,38 @@ class Image(unittest.TestCase):
         subprocess.run([sys.executable, HERE / "install.py", self.root], check=True)
         names = set("ed vi ex view less more stty man script scriptreplay resize chvt "
                     "fgconsole openvt deallocvt setconsole setlogcons loadkeys dumpkeys "
-                    "kbd_mode showkey setkeycodes setfont fbset passwd".split())
+                    "kbd_mode showkey setkeycodes setfont fbset passwd "
+                    "[ arch basename cat chgrp chmod chown clear cp date dd df dir dircolors "
+                    "dirname du echo env getconf groups head id install link ln logname ls mkdir "
+                    "mkfifo mknod mktemp mv nproc printenv printf pwd readlink realpath reset rm "
+                    "rmdir sleep stat sync tail tee test touch tput tree truncate tset tty uname "
+                    "unlink vdir wc which whoami yes "
+                    "awk b2sum base32 base64 basenc bc cal cksum cmp column comm cut dc diff "
+                    "dos2unix egrep expand expr fgrep find fold gawk getopt grep hd hexdump join "
+                    "md5sum nl od paste patch rev sed seq sha1sum sha224sum sha256sum sha384sum "
+                    "sha512sum shuf sort split strings tac tr unexpand uniq unix2dos xargs xxd "
+                    "adjtimex chroot chrt dmesg flock free fuser hwclock ionice ipcrm ipcs kill "
+                    "killall lscpu lsof lspci lsusb nice nohup pgrep pidof pidwait pkill pmap ps "
+                    "pstree pwdx renice setsid stdbuf sysctl taskset time timeout top uptime "
+                    "vmstat watch".split())
         self.assertEqual({p.stem for p in self.root.glob("man*/*")}, names)
+        catalog = self.read("-k", ".").splitlines()
+        self.assertEqual({row.split()[0].decode() for row in catalog}, names)
+        # Run the guest query against the image too, so its small fixture
+        # cannot keep passing after a shipped NAME entry changes.
+        self.assertEqual(self.read("-k", "^cat$|^sort$|^ps$"),
+                         (HERE / "suite/golden/command-index.out").read_bytes())
         for path in sorted(self.root.glob("man*/*")):
             name, section = path.name.split(".")
-            result = self.read(section, name)
-            self.assertIn(b"\nNAME\n       " + name.encode() + b" - ", result)
-            self.assertTrue(result.isascii())
-            self.assertTrue(all(len(line) <= 60 for line in result.splitlines()), path)
+            for width in (60, 80):
+                with self.subTest(page=path.name, width=width):
+                    page = subprocess.run([MAN, section, name], capture_output=True,
+                                          env=dict(self.env, MANWIDTH=str(width)), check=True)
+                    self.assertEqual(page.stderr, b"")
+                    self.assertIn(b"\nNAME\n       " + name.encode() + b" - ", page.stdout)
+                    self.assertTrue(page.stdout.isascii())
+                    for line in page.stdout.splitlines():
+                        self.assertLessEqual(len(line), width, line)
             description = path.read_bytes().split(b"\\- ", 1)[1].splitlines()[0]
             self.assertTrue(self.read("-f", name).endswith(b" - " + description + b"\n"))
         # Queries must work with the index alone.

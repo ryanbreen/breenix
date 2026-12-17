@@ -4,6 +4,60 @@
   "format": 1,
   "cases": [
     {
+      "id": "sigint",
+      "argv": ["-p", ">", "doc"],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"wait": ">", "row": 2, "col": 1},
+        {"send": "1d\r"},
+        {"wait": ">", "row": 3, "col": 1},
+        {"signal": 2},
+        {"wait": "?", "row": 4, "col": 1},
+        {"wait": ">", "row": 5, "col": 1},
+        {"send": "1p\r"},
+        {"wait": ">", "row": 7, "col": 1},
+        {"send": "w\r"},
+        {"wait": ">", "row": 9, "col": 1},
+        {"send": "q\r"},
+        {"exit": true}
+      ]
+    },
+    {
+      "id": "sigquit",
+      "argv": ["-p", ">", "doc"],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"wait": ">", "row": 2, "col": 1},
+        {"send": "1d\r"},
+        {"wait": ">", "row": 3, "col": 1},
+        {"signal": 3},
+        {"send": "1p\r"},
+        {"wait": ">", "row": 5, "col": 1},
+        {"send": "w\r"},
+        {"wait": ">", "row": 7, "col": 1},
+        {"send": "q\r"},
+        {"exit": true}
+      ]
+    },
+    {
+      "id": "hangup",
+      "argv": ["-p", ">", "doc"],
+      "source": "gnu",
+      "fixture": "lines",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"wait": ">", "row": 2, "col": 1},
+        {"send": "1d\r"},
+        {"wait": ">", "row": 3, "col": 1},
+        {"signal": 1},
+        {"exit": true}
+      ]
+    },
+    {
       "id": "edit",
       "argv": [
         "-s",

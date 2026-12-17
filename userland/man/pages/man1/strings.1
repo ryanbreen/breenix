@@ -1,0 +1,26 @@
+.TH STRINGS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+strings \- locate printable runs in binary input
+.SH SYNOPSIS
+.B strings [OPTION]... [FILE]...
+.SH DESCRIPTION
+Read files or standard input and print each qualifying run separately.
+.SH OPTIONS
+.TP
+.B \-a, \-n COUNT, \-w
+Scan whole files, set the minimum run length or include whitespace within
+runs.
+.TP
+.B \-e CODE
+Use s or S for seven or eight bits. Use b or l for big or little endian
+16-bit units and B or L for 32-bit units.
+.TP
+.B \-f, \-t RADIX, \-o, \-s TEXT
+Prefix names, show offsets in d, o or x notation, select octal offsets or
+change the string terminator.
+.SH EXAMPLE
+.EX
+strings -n 8 -t x data
+.EE
+.SH SEE ALSO
+od(1), hexdump(1)

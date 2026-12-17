@@ -1,0 +1,25 @@
+.TH RENICE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+renice \- change niceness for existing processes
+.SH SYNOPSIS
+.B renice [OPTION] N [\-p PID | \-g GROUP | \-u USER]...
+.SH DESCRIPTION
+Report the old and new nice values for selected targets. Give process IDs
+by default. The selection switches can change the interpretation of later
+operands.
+.SH OPTIONS
+.TP
+.B \-\-priority, \-\-relative, \-n
+Set N directly or add N to each old value. -n sets an absolute value
+unless POSIXLY_CORRECT is set, when it adds N.
+.TP
+.B \-p, \-g, \-u
+Choose processes, process groups or users.
+.SH LIMITS
+The new value is recorded but does not yet affect CPU weighting.
+.SH EXAMPLE
+.EX
+renice --relative 1 -p $$
+.EE
+.SH SEE ALSO
+nice(1), ionice(1)

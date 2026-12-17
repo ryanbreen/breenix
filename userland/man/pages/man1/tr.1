@@ -1,0 +1,28 @@
+.TH TR 1 "December 2026" Breenix "User Commands"
+.SH NAME
+tr \- translate, delete or squeeze input bytes
+.SH SYNOPSIS
+.B tr [OPTION]... ARRAY1 [ARRAY2]
+.SH DESCRIPTION
+Read standard input. Each byte in the first array maps to the byte at the
+same position in the second. Quote ranges, character classes and
+repetitions such as [x*] to keep the shell from expanding them.
+.SH OPTIONS
+.TP
+.B \-c, \-C
+Use bytes outside the first array.
+.TP
+.B \-d
+Remove selected bytes instead of translating them.
+.TP
+.B \-s
+After processing, collapse runs of a repeated byte from the last array.
+.TP
+.B \-t
+Limit translation to the length of the shorter array.
+.SH EXAMPLE
+.EX
+tr '[:lower:]' '[:upper:]'
+.EE
+.SH SEE ALSO
+cut(1), sed(1)

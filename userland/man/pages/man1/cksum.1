@@ -1,0 +1,40 @@
+.TH CKSUM 1 "December 2026" Breenix "User Commands"
+.SH NAME
+cksum \- compute checksums or verify saved digests
+.SH SYNOPSIS
+.B cksum [OPTION]... [FILE]...
+.SH DESCRIPTION
+With no algorithm print a CRC and byte count. A dash or no files selects
+standard input.
+.SH OPTIONS
+.TP
+.B \-a NAME, \-l BITS
+Choose bsd, sysv, crc, crc32b, md5, sha1, sha224, sha256, sha384, sha512,
+sha2, sha3 or blake2b. For sha2 and sha3 choose 224, 256, 384 or 512 bits.
+BLAKE2b accepts whole bytes through 512 bits.
+.TP
+.B \-\-base64, \-\-raw, \-\-untagged, \-\-debug
+Encode a digest in base64, emit bytes for one input, put the digest first
+or report the computation on standard error.
+.TP
+.B \-b, \-t, \-\-tag, \-z
+Mark binary files with an asterisk or text files with a space. Use --tag
+to include the algorithm or -z to output literal names terminated by NUL.
+.TP
+.B \-c, \-\-check
+Read a checksum list, recompute the named files and report mismatches. Use
+--ignore-missing to skip absent files.
+.TP
+.B \-\-quiet, \-\-status, \-\-strict, \-w
+Hide successful checks, rely on exit status alone, fail on malformed
+records or warn with their line numbers.
+.SH LIMITS
+SM3 is refused. Verification excludes bsd, sysv, crc, crc32b and NUL
+records. Do not use --tag, -b or -t with -c. --raw and --base64 conflict.
+Use --untagged for text mode.
+.SH EXAMPLE
+.EX
+cksum -a sha256 data
+.EE
+.SH SEE ALSO
+sha256sum(1), b2sum(1)

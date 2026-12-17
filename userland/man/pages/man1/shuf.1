@@ -1,0 +1,25 @@
+.TH SHUF 1 "December 2026" Breenix "User Commands"
+.SH NAME
+shuf \- sample records in random order
+.SH SYNOPSIS
+.B shuf [OPTION]... [FILE]
+.SH DESCRIPTION
+Draw without replacement from a file or standard input. With no count
+limit print a permutation of the input.
+.SH OPTIONS
+.TP
+.B \-e, \-i LO\-HI
+Draw from the argument list or from the inclusive integer range.
+.TP
+.B \-n N, \-r
+Stop after N draws or return each selection to the pool. With -r use a
+limit for finite output.
+.TP
+.B \-z, \-o FILE, \-\-random\-source=FILE
+Use NUL records, write to a named file or read randomness from a file.
+.SH EXAMPLE
+.EX
+shuf -i 1-20 -n 3
+.EE
+.SH SEE ALSO
+sort(1), seq(1)

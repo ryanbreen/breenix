@@ -1,0 +1,28 @@
+.TH PSTREE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+pstree \- display process families as a tree
+.SH SYNOPSIS
+.B pstree [OPTION]... [PID | USER]
+.SH DESCRIPTION
+Start at a process or select an account's trees. Branches connect parents
+with their children.
+.SH OPTIONS
+.TP
+.B \-p, \-a, \-u, \-g
+Add process IDs, arguments, changes of user or process group IDs.
+.TP
+.B \-s, \-h, \-n, \-c
+Trace ancestors, highlight the caller, order by PID or expand identical
+branches.
+.TP
+.B \-A, \-U
+Choose plain ASCII or Unicode branches.
+.SH LIMITS
+The -T option is accepted without changing the display. The reader refuses
+thread names (-t), security labels (-Z) and namespace views (-N and -S).
+.SH EXAMPLE
+.EX
+pstree -p 1
+.EE
+.SH SEE ALSO
+ps(1), pgrep(1)

@@ -172,6 +172,120 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_follow_name_replaced(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "active"
+            replacement = Path(root) / "replacement"
+            path.write_bytes(b"first\n")
+            replacement.write_bytes(b"other\n")
+            self.launch("--follow-name", "+F", path)
+            self.until(b"Waiting")
+            # Equal lengths force detection by identity, without another write.
+            replacement.replace(path)
+            self.until(b"other")
+            os.write(self.master, b"\x18q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_option_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.fsencode(root) + b"/log\xff"
+            with open(path, "wb") as stream:
+                stream.write(b"before\nhit\xfe\nthree\nfour\nfive\nsix\nseven\n")
+            self.launch(b"-p\xfe", b"-Ps%f \xfd", path)
+            frame = self.until(b"log\xff \xfd")
+            self.assertIn(b"hit\x1b[7m\xfe\x1b[27m", frame)
+            self.assertNotIn(b"before", frame)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_tag_declaration(self):
+        with tempfile.TemporaryDirectory() as root:
+            src = Path(root) / "src.c"
+            src.write_bytes(b"int p;\nwrong\nint *p;\n" + b"body\n" * 6)
+            tags = Path(root) / "tags"
+            tags.write_text(f'p\t{src}\t/^int *p;$/;"\tv\n')
+            self.launch("-T", tags, "-tp")
+            frame = self.until(b"src.c")
+            self.assertIn(b"int *p;", frame)
+            self.assertNotIn(b"wrong", frame)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_failed_examine(self):
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"10g")
+        self.until(b"fourteen")
+        os.write(self.master, b":enosuch\r")
+        self.until(b"nosuch: No such file or directory  (press RETURN)")
+        os.write(self.master, b"\rj")
+        self.until(b"fifteen")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_unknown_tag(self):
+        self.launch("-T", PAGES, PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b":tnosuch\r")
+        self.until(b"No such tag in tags file  (press RETURN)")
+        os.write(self.master, b"\rj")
+        self.until(b"red fox")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_search_past_missing(self):
+        with tempfile.TemporaryDirectory() as root:
+            last = Path(root) / "last"
+            last.write_bytes(b"bar\nmatched here\n")
+            self.launch("--search-options=E", PAGES, "missing", last)
+            self.until(b"pipe.in")
+            os.write(self.master, b"/bar\r")
+            self.until(b"missing: No such file or directory  (press RETURN)")
+            os.write(self.master, b"\r")
+            self.until(b"matched here")
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_less_prompt_spaces(self):
+        self.launch(PAGES, less="-PsFile %f$ -N")
+        frame = self.until(b"File " + os.fsencode(PAGES))
+        self.assertIn(b"1\x1b[m alpha", frame)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_typed_search_modifier(self):
+        with tempfile.TemporaryDirectory() as root:
+            last = Path(root) / "last"
+            last.write_bytes(b"bar\nsecond file\n")
+            self.launch(PAGES, last)
+            self.until(b"pipe.in")
+            os.write(self.master, b"/\x05bar\r")
+            frame = self.until(b"second file")
+            self.assertIn(b"EOF-ignore /bar", frame)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_search_modifier_prompt(self):
+        self.launch("--search-options=E", PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"?")
+        self.until(b"EOF-ignore ?")
+        os.write(self.master, b"\x05five\r")
+        frame = self.until(b"\x1b[6;2H")
+        self.assertIn(b"\x1b[K?five", frame)
+        self.assertIn(b"\x1b[7mf\x1b[27m", frame)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_plain_headers(self):
+        self.launch("--header=1,2", PAGES)
+        frame = self.until(b"pipe.in")
+        self.assertIn(b"alpha", frame)
+        self.assertIn(b"THREE", frame)
+        self.assertNotIn(b"\x1b[7m", frame.split(b"\x1b[6;1H")[0])
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"

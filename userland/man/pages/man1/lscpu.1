@@ -1,0 +1,29 @@
+.TH LSCPU 1 "December 2026" Breenix "User Commands"
+.SH NAME
+lscpu \- inspect CPU topology and cache information
+.SH SYNOPSIS
+.B lscpu [OPTION]...
+.SH DESCRIPTION
+With no view selected print a processor summary. Choose a single detailed
+view. Known columns can be empty when the machine supplies no data.
+.SH OPTIONS
+.TP
+.B \-e[=LIST], \-p[=LIST], \-C[=LIST], \-H
+Choose an extended table, parseable rows, cache view or column inventory.
+Use --output-all to request every column.
+.TP
+.B \-a, \-b, \-c
+Include all, online or offline processors. These choices conflict.
+.TP
+.B \-r, \-x, \-y, \-B
+Use raw values, hexadecimal masks, physical IDs or byte units.
+.TP
+.B \-s ROOT, \-J, \-\-hierarchic[=WHEN]
+Read under another root, produce JSON or group summary fields. WHEN is
+auto, always or never.
+.SH EXAMPLE
+.EX
+lscpu -e=CPU,CORE,SOCKET
+.EE
+.SH SEE ALSO
+nproc(1), taskset(1)

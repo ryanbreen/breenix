@@ -23,6 +23,8 @@ const HELP: &str = "Use i to type, Escape to finish, :w to save and :q to quit.
 In ex, enter line commands or type visual to start screen editing.
 view starts read-only. Use :w! for an explicit write.
   -c COMMAND   run COMMAND before reading standard input
+  -r           recover saved edits, or list available recovery files
+  -t TAG       open the definition named by TAG
   -R           require an explicit override to write the current file
   -s           suppress prompts and notices (ex)
   -v           start in screen mode (ex)
@@ -45,6 +47,8 @@ pub fn run(name: &str) -> ExitCode {
     let diag = Diagnostics(name);
     let mut visual = name != "ex";
     let mut silent = false;
+    let mut recover = false;
+    let mut tag = None;
     let args: Vec<_> = env::args_os().skip(1).collect();
     let parsed = match bu_opt::getopt_native(OPTIONS, &args) {
         Ok(p) => p,
@@ -61,7 +65,7 @@ pub fn run(name: &str) -> ExitCode {
             "help" => {
                 let flags = if name == "ex" { "[-s|-v] " } else { "" };
                 return diag.help(
-                    &format!("Usage: {name} [-R] {flags}[-c COMMAND] [-w ROWS] [FILE]\n{HELP}"),
+                    &format!("Usage: {name} [-rR] {flags}[-c COMMAND] [-t TAG] [-w ROWS] [FILE ...]\n{HELP}"),
                     0,
                 );
             }
@@ -81,14 +85,13 @@ pub fn run(name: &str) -> ExitCode {
             "visual" if name == "ex" => visual = true,
             "visual" => return diag.error("-v is an ex option", 1),
             "silent" => return diag.error("-s is an ex option", 1),
-            "recover" => return diag.error("-r requires recovery files", 1),
-            "tag" => return diag.error("-t requires tag navigation", 1),
+            "recover" => recover = true,
+            "tag" if tag.is_none() => tag = opt.value,
+            "tag" => return diag.error("Only one -t tag is allowed", 1),
             _ => unreachable!(),
         }
     }
-    if silent && visual {
-        return diag.error("-s and -v cannot be combined", 1);
-    }
+
     opts.script = silent || (!visual && !io::stdin().is_terminal());
     if !opts.script {
         opts.prompt = Some(b":".to_vec())
@@ -102,51 +105,78 @@ pub fn run(name: &str) -> ExitCode {
         });
         files = &files[1..]
     }
-    if files.len() > 1 {
-        return diag.error(
-            "Multiple file arguments require the argument list commands",
-            1,
-        );
-    }
-    let file = files.first().map(|s| s.as_bytes());
     let script = opts.script;
     let window = opts.window;
     let mut editor = Editor::new(opts);
-    if script {
-        return editor.session(file, &initial).into();
+    if recover && files.is_empty() && tag.is_none() {
+        return match editor.list_recovery(&mut io::stdout()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => diag.error(e, 1),
+        };
     }
-    if let Some(file) = file {
-        if let Err(e) = editor.open(file, &mut io::sink()) {
-            return diag.operand(std::ffi::OsStr::from_bytes(file), e);
-        }
+    if silent && visual {
+        return diag.error("-s and -v cannot be combined", 1);
     }
-    if visual {
-        editor.buffer.focus(1)
+    if let Err(e) = editor.initialize(&mut io::stdout()) {
+        return diag.error(e, 1);
     }
-    for line in initial {
-        if let Err(e) = editor.command(&line, &mut io::empty(), &mut io::sink()) {
+    if editor.done() {
+        return ExitCode::SUCCESS;
+    }
+    editor.arguments(
+        files.iter().map(|s| s.as_bytes().to_vec()).collect(),
+        recover,
+    );
+    if let Some(tag) = tag {
+        if let Err(e) = editor.tag(tag.as_bytes(), false) {
             return diag.error(e, 1);
         }
-        if editor.done() {
-            return ExitCode::SUCCESS;
+    } else if let Some(file) = files.first() {
+        let result = if recover {
+            editor.recover(file.as_bytes(), true)
+        } else {
+            editor.open(file.as_bytes(), &mut io::sink())
+        };
+        if let Err(e) = result {
+            return diag.operand(file, e);
+        }
+        if visual {
+            editor.buffer.focus(1);
         }
     }
-    visual |= editor.take_visual();
+    if script {
+        return editor.session(None, &initial).into();
+    }
+    if visual {
+        if files.len() > 1 {
+            println!("{} files to edit", files.len());
+        }
+        for line in initial.drain(..) {
+            if let Err(e) = editor.command(&line, &mut io::empty(), &mut io::sink()) {
+                return diag.error(e, 1);
+            }
+            if editor.done() {
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
     let mut vi = Visual::new(editor);
     while !vi.editor.done() {
         if !visual {
-            if let Err(e) = vi
-                .editor
-                .run(&mut io::stdin().lock(), &mut io::stdout().lock())
-            {
-                return diag.error(e, 1);
-            }
+            let status = vi.editor.session(None, &initial);
+            initial.clear();
             if !vi.editor.take_visual() {
-                break;
+                return status.into();
             }
             vi.sync();
         }
-        match screen(&mut vi, window) {
+        let result = screen(&mut vi, window);
+        if !matches!(result, Ok(None)) && vi.editor.buffer.modified() {
+            if let Err(e) = vi.editor.preserve() {
+                let _ = writeln!(io::stderr(), "{e}");
+            }
+        }
+        match result {
             Ok(Some(sig)) => {
                 // Both RAII guards have restored the tty and signal actions.
                 let _ = io::stderr().write_all(b"\r\n");
@@ -200,11 +230,27 @@ fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
     let mut tty = Terminal::open_in(InputMode::Editor)?;
     let mut screen = Some(enter()?);
     let mut decoder = Decoder::default();
+    let mut previous = Vec::<Vec<u8>>::new();
     vi.line_mode = false;
     while !vi.editor.done() && !vi.line_mode {
         if let Some(active) = &mut screen {
-            let (rows, cols) = tty.window();
-            let (lines, row, col) = vi.frame(rows, cols, window);
+            let (rows, cols) = tty.size();
+            let (mut lines, row, col) = vi.frame(rows, cols, window);
+            if vi.inserting && vi.editor.flag("slowopen") && previous.len() == lines.len() {
+                for (i, line) in lines.iter_mut().enumerate() {
+                    if i + 1 != row && i + 1 != rows {
+                        line.clone_from(&previous[i]);
+                    }
+                }
+            }
+            if vi.editor.flag("slowopen") {
+                previous.clone_from(&lines);
+            } else {
+                previous.clear();
+            }
+            if std::mem::take(&mut vi.alert) {
+                active.bell();
+            }
             active.draw_at(rows, cols, &lines, row, col)?;
         }
         match decoder.read(&mut tty, Duration::MAX)? {
@@ -216,7 +262,21 @@ fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
                     tty: &tty,
                 };
                 vi.key(key, &mut out);
-                if vi.message.is_empty() && !out.text.is_empty() {
+                if let Err(e) = vi.editor.checkpoint_recovery() {
+                    vi.message = e.as_bytes().to_vec();
+                }
+                if vi.redraw || vi.editor.flag("redraw") {
+                    if let Some(active) = &mut out.screen {
+                        active.invalidate();
+                    }
+                    vi.redraw = false;
+                }
+                if vi.message == bu_lines::FILTER_FAILED.as_bytes() {
+                    if let Some(line) = out.text.split(|&b| b == b'\n').find(|s| !s.is_empty()) {
+                        vi.message.extend_from_slice(b": ");
+                        vi.message.extend_from_slice(line);
+                    }
+                } else if vi.message.is_empty() && !out.text.is_empty() {
                     vi.message = out.text.trim_ascii_end().to_vec();
                 }
                 if screen.is_none() {

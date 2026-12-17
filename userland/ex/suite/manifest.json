@@ -3,6 +3,12 @@
   "binary": "ex",
   "format": 1,
   "cases": [
+    {"id": "regions", "argv": ["-v", "doc"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": ":1y a\r:2y A\r:4pu a\r:2,3>\r:3<\r:1ka\r:'as/o/X/\r:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
+    {"id": "files", "argv": ["-v", "doc", "other"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": ":n\rA next\u001b:w\r:rew\r:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
+    {"id": "filter", "argv": ["-v", "doc"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": ":2,3!tr a-z A-Z\r:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
+    {"id": "switch", "argv": ["-v", "doc"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": ":e other\rA!\u001b:w\r:e #\r:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
+    {"id": "options", "argv": ["-v", "doc"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": ":set ic nu sw=2 ts=4\r:/FOUR/s/o/X/\r:1>\r:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
+    {"id": "sub-repeat", "argv": ["-v", "doc"], "source": "gnu", "fixture": "stage", "env": {"TERM": "xterm", "VIMINIT": "set nocompatible"}, "steps": [{"wait": "one", "row": 1, "col": 1}, {"send": ":s/o/X/\rj&:q!"}, {"wait": ":q!", "row": 24, "col": 1}, {"screen": true}, {"send": "\r"}, {"exit": true}]},
     {
       "id": "visual",
       "argv": ["-v", "doc"],

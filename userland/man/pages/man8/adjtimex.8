@@ -1,0 +1,29 @@
+.TH ADJTIMEX 8 "December 2026" Breenix "Administration"
+.SH NAME
+adjtimex \- inspect or adjust the running clock rate
+.SH SYNOPSIS
+.B adjtimex [\-q] [\-o USEC] [\-f FREQ] [\-t USEC]
+.SH DESCRIPTION
+With no options report the remaining correction, frequency, clock status
+and tick length. Changes require privilege.
+.SH OPTIONS
+.TP
+.B \-o USEC
+Replace the pending correction with a signed microsecond adjustment
+applied gradually.
+.TP
+.B \-f FREQ
+Set the signed frequency adjustment. A change of 65536 units represents
+one part per million.
+.TP
+.B \-t USEC
+Set the number of microseconds in a clock tick.
+.TP
+.B \-q
+Omit the report even after changing settings.
+.SH EXAMPLE
+.EX
+adjtimex
+.EE
+.SH SEE ALSO
+date(1), hwclock(8)

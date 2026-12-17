@@ -1,0 +1,37 @@
+.TH DD 1 "December 2026" Breenix "User Commands"
+.SH NAME
+dd \- copy blocks with optional conversion and padding
+.SH SYNOPSIS
+.B dd [NAME=VALUE]...
+.SH DESCRIPTION
+Read standard input and write standard output unless if=FILE or of=FILE
+selects a file. Counts are in blocks unless marked as bytes.
+.SH OPTIONS
+.TP
+.B bs=N, ibs=N, obs=N
+Set both block lengths or set input and output separately. The default is
+512 bytes.
+.TP
+.B skip=N, seek=N, count=N
+Skip input, advance output or limit input. Append B for a byte count.
+.TP
+.B conv=LIST
+Separate conversions with commas. Use sync to pad short blocks, swab to
+exchange adjacent bytes, lcase or ucase for case conversion, notrunc to
+retain trailing data, sparse for holes and fsync or fdatasync to flush.
+Other modes include excl, nocreat and noerror.
+.TP
+.B iflag=LIST, oflag=LIST
+Use fullblock to gather short reads, append for output or sync and dsync
+for synchronous writes. Both sides accept nonblock and nofollow.
+count_bytes and skip_bytes apply to input, seek_bytes to output.
+.TP
+.B status=LEVEL
+Use none to suppress statistics, noxfer to omit the rate report or
+progress for running totals.
+.SH EXAMPLE
+.EX
+dd if=data bs=4K count=1 status=none
+.EE
+.SH SEE ALSO
+cat(1), truncate(1)

@@ -200,6 +200,8 @@ dependencies = [
  "bu-bytes",
  "bu-diag",
  "bu-regex",
+ "bu-screen",
+ "bu-sys",
 ]
 
 [[package]]

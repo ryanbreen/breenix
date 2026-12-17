@@ -1,0 +1,50 @@
+.TH PS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+ps \- show a snapshot of processes and threads
+.SH SYNOPSIS
+.B ps [OPTION]...
+.SH DESCRIPTION
+Choose processes and output columns independently. For a broad view use
+aux or -ef. Use a comma list for multiple IDs, fields or sort keys.
+.SH OPTIONS
+.TP
+.B \-e, \-p LIST, \-q LIST, \-\-ppid LIST
+Select all processes, named PIDs or children of given parents. Quick
+selection with -q reads just the requested PIDs in order.
+.TP
+.B \-u LIST, \-U LIST, \-C LIST, \-t LIST, \-s LIST
+Select by effective user, real user, command name, terminal or session.
+.TP
+.B \-o FIELDS, \-O FIELDS, \-\-no\-headers
+Set columns or add to the defaults. Fields include pid, ppid, user, %cpu,
+%mem, etime and comm. Append =TEXT to rename a column.
+.TP
+.B \-\-sort KEYS, \-\-forest
+Prefix a sort key with - for descending order. Use --forest to show parent
+and child relationships.
+.TP
+.B \-L, \-T, H, m, \-m
+Show individual tasks. The m forms include process summaries too.
+.TP
+.B \-f, \-F, \-l, l, s, v, X
+Choose full, extra, long, signal, memory or register views. Bare e appends
+the environment. -D sets the start date format.
+.TP
+.B \-\-group LIST, \-\-Group LIST, \-\-deselect
+Match effective or real group IDs. --deselect inverts the selection.
+.TP
+.B \-\-width N, \-\-rows N, \-\-headers, \-\-delimiter BYTE
+Set display dimensions, repeat headings or choose a single byte to
+separate fields.
+.TP
+.B \-\-signames, \-\-cumulative
+Show named signals or include the CPU time of completed children.
+.SH LIMITS
+Security context requests (-Z, M and --context), cgroup fields and
+namespace columns are refused.
+.SH EXAMPLE
+.EX
+ps -eo pid,ppid,comm --sort=-pid
+.EE
+.SH SEE ALSO
+top(1), pgrep(1), pstree(1)

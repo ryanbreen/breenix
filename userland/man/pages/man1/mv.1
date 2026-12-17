@@ -1,0 +1,43 @@
+.TH MV 1 "December 2026" Breenix "User Commands"
+.SH NAME
+mv \- rename files or move them between directories
+.SH SYNOPSIS
+.B mv [OPTION]... SOURCE... DEST
+.SH DESCRIPTION
+With several sources DEST must be a directory. Across filesystems the move
+copies data before removing the source.
+.SH OPTIONS
+.TP
+.B \-\-no\-copy
+Fail if the move cannot be done by renaming.
+.TP
+.B \-i, \-n, \-f
+Prompt before overwriting, leave existing files alone or force
+replacement.
+.TP
+.B \-u, \-\-update[=WHEN]
+Replace only older files by default. Choose all, none or none-fail to
+replace unconditionally, skip or fail on a skip.
+.TP
+.B \-\-strip\-trailing\-slashes
+Trim slashes from the ends of source names.
+.TP
+.B \-t DIR, \-T
+Use DIR as the destination directory or treat DEST as the exact output
+name.
+.TP
+.B \-b, \-\-backup[=CONTROL], \-S TEXT
+Save replaced entries. Choose simple or numbered backups. Set the simple
+suffix with -S.
+.TP
+.B \-v, \-\-verbose
+Report each completed operation.
+.SH LIMITS
+Combining --backup with --no-clobber fails. Breenix sets no security
+labels. -Z has no effect and --context=LABEL gives a warning.
+.SH EXAMPLE
+.EX
+mv -iv draft report
+.EE
+.SH SEE ALSO
+cp(1), ln(1)

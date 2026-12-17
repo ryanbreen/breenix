@@ -6,6 +6,46 @@ use std::{
 };
 
 #[test]
+fn ex_filter_merges_streams_and_reports_completion() {
+    let mut e = Editor::new(Options {
+        ex: true,
+        ..Default::default()
+    });
+    e.load(b"doc", b"old\n");
+    let mut out = Vec::new();
+    e.command(
+        br"%!printf 'first\r\n'; printf 'err\r\n' >&2; printf 'last\r.'",
+        &mut io::empty(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(e.buffer.bytes(), b"first\nerr\nlast\r.\n");
+    assert_eq!(out, b"!\n");
+    out.clear();
+    assert!(e
+        .command(b"%!echo bad >&2; exit 1", &mut io::empty(), &mut out)
+        .is_err());
+    assert!(out.starts_with(b"bad\n"));
+}
+
+#[test]
+fn ex_cd_protects_modified_relative_path() {
+    let mut e = Editor::new(Options {
+        ex: true,
+        ..Default::default()
+    });
+    e.load(b"doc", b"original\n");
+    let mut out = io::sink();
+    e.command(b"a", &mut &b"x\n.\n"[..], &mut out).unwrap();
+    // Stay in the test process's directory even if the guard fails.
+    let plain = e.command(b"cd .", &mut io::empty(), &mut out);
+    let forced = e.command(b"cd! .", &mut io::empty(), &mut out);
+    assert_eq!((plain, forced), (Err(MODIFIED), Ok(())));
+    e.name = b"/doc".to_vec();
+    e.command(b"chdir .", &mut io::empty(), &mut out).unwrap();
+}
+
+#[test]
 fn ex_requires_force_after_rename_or_in_readonly_mode() {
     // POSIX.1-2024 ex, Write, rules 2 and 5 (including append).
     let path = std::env::temp_dir().join(format!("ex-write-{}", std::process::id()));

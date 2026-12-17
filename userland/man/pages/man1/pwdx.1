@@ -1,0 +1,15 @@
+.TH PWDX 1 "December 2026" Breenix "User Commands"
+.SH NAME
+pwdx \- show the working directories of running processes
+.SH SYNOPSIS
+.B pwdx PID...
+.SH DESCRIPTION
+Supply one or more numeric process IDs. Each result pairs an ID with the
+path reached through its working directory link in /proc. Missing
+processes and unreadable links produce diagnostics.
+.SH EXAMPLE
+.EX
+pwdx 1
+.EE
+.SH SEE ALSO
+pwd(1), ps(1)
