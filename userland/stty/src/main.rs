@@ -223,7 +223,6 @@ fn run(o: Options<'_>) -> Result<()> {
     // GNU diagnoses malformed settings even on a pipe. Validate them
     // before reporting the read error, without publishing any changes.
     let attributes = tcgetattr(fd, &mut t);
-    let original = t;
     if o.settings.is_empty() {
         attributes.map_err(problem)?;
         if o.save {
@@ -251,13 +250,6 @@ fn run(o: Options<'_>) -> Result<()> {
             w.ws_col,
             width as usize,
         ));
-    }
-    // Breenix fill_pty_slave_stat and make_dev encode major 136 above
-    // the low eight minor bits. A previous TCSETS may have left stale
-    // format bits that settings such as raw and sane would inherit.
-    let pty = libbreenix::fs::fstat(fd).is_ok_and(|st| st.st_rdev >> 8 == 136);
-    if pty {
-        t = modes::pty_settings(t);
     }
     let window = get_winsize(fd);
     let mut w = window.as_ref().copied().unwrap_or_default();
@@ -351,17 +343,11 @@ fn run(o: Options<'_>) -> Result<()> {
         output.clear();
     }
     if changed {
-        // Keep explicit unsupported settings in t for readback diagnostics.
-        let request = if pty { modes::pty_settings(t) } else { t };
-        let applied = tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &request);
+        let applied = tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &t);
         write_output(&output)?;
         applied.map_err(problem)?;
         let mut actual = Termios::default();
         tcgetattr(fd, &mut actual).map_err(problem)?;
-        // tcsetattr(3) can succeed after applying only a subset.
-        if modes::invalid_format(&t, &actual) && modes::save(&actual) == modes::save(&original) {
-            return Err(problem(Error::Os(Errno::EINVAL)));
-        }
         // The reference reports a readback failure for B0 and ispeed 0
         // after applying the change. See the izero and ozero captures.
         if rates[0] == Some(0)

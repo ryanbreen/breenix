@@ -1,7 +1,7 @@
 //! Retained terminal cells and streaming UTF-8/control-function decoding.
 //!
 //! The contract is docs/console/contract.md section 5. Cells live in storage the
-//! grid is given once (`set_storage`), not allocated while writing: kernel
+//! grid is given before a resize, not allocated while writing: kernel
 //! records and TTY echo can arrive with IRQs masked. The alternate screen has
 //! separate storage; full-screen scrolling rotates rows and partial-region
 //! scrolling moves only those rows.
@@ -180,6 +180,8 @@ pub struct Grid {
     utf_min: u32,
     utf_left: u8,
     generation: u64,
+    /// Loaded fonts can address the full BMP through their Unicode map.
+    pub bitmap: bool,
 }
 
 impl Grid {
@@ -212,6 +214,7 @@ impl Grid {
             utf_min: 0,
             utf_left: 0,
             generation: 0,
+            bitmap: false,
         }
     }
 
@@ -755,6 +758,7 @@ impl Grid {
         }
         let glyph = match value {
             0x20..=0x7e | 0xa0..=0x17f | 0x2500..=0x257f => value as u16,
+            0xa0..=0xffff if self.bitmap => value as u16,
             _ => b'?' as u16,
         };
         let cursor = self.state.cursor;
@@ -1069,4 +1073,80 @@ fn indexed_colour(index: u16) -> Option<u8> {
         _ => return None,
     };
     Some(super::raster::nearest_colour(rgb))
+}
+
+/// Contract 1.5. Allocate the replacement storage before taking the console lock.
+/// On return the plan owns the displaced buffers for destruction outside it.
+pub struct Resize(alloc::vec::Vec<Grid>);
+
+impl Resize {
+    pub fn prepare(count: usize, cols: usize, rows: usize) -> Result<Self, i32> {
+        if !(1..=MAX_COLS).contains(&cols) || !(1..=MAX_ROWS).contains(&rows) {
+            return Err(22);
+        }
+        let mut grids = alloc::vec::Vec::new();
+        grids.try_reserve_exact(count).map_err(|_| 12)?;
+        for _ in 0..count {
+            grids.push(Grid::allocated(cols, rows)?);
+        }
+        Ok(Self(grids))
+    }
+
+    pub fn commit<'a>(&mut self, grids: impl ExactSizeIterator<Item = &'a mut Grid>) {
+        assert_eq!(grids.len(), self.0.len());
+        for (grid, fresh) in grids.zip(&mut self.0) {
+            if grid.rows != 0 && grid.cols != 0 {
+                grid.retain_into(fresh);
+            }
+        }
+    }
+}
+
+impl Grid {
+    fn retain_into(&mut self, next: &mut Grid) {
+        let (cols, rows) = (next.cols, next.rows);
+        let width = self.cols.min(cols);
+        // Keep the cursor visible. Discard blank space below it first.
+        let copy = |src: &[Cell], dst: &mut [Cell], state: &mut State| {
+            let skip = (state.cursor.row + 1).saturating_sub(rows);
+            for row in 0..rows.min(self.rows - skip) {
+                let start = ((state.top + skip + row) % self.rows) * self.cols;
+                dst[row * cols..row * cols + width].copy_from_slice(&src[start..start + width]);
+            }
+            state.top = 0;
+            state.first = 0;
+            state.last = rows - 1;
+            for cursor in [&mut state.cursor, &mut state.saved] {
+                cursor.row = cursor.row.saturating_sub(skip).min(rows - 1);
+                cursor.col = cursor.col.min(cols - 1);
+                cursor.pending_wrap = false;
+            }
+            skip
+        };
+        let main = if self.alt { &mut self.main } else { &mut self.state };
+        let top = main.top;
+        let removed = copy(&self.cells, &mut next.cells, main);
+        if self.alt {
+            copy(&self.alternate, &mut next.alternate, &mut self.state);
+        }
+        let total = self.history_len + removed;
+        let keep = total.min(HISTORY_LINES);
+        for (row, i) in (total - keep..total).enumerate() {
+            let source = if i < self.history_len {
+                &self.history[((self.history_start + i) % HISTORY_LINES) * self.cols..]
+            } else {
+                &self.cells[((top + i - self.history_len) % self.rows) * self.cols..]
+            };
+            next.history[row * cols..row * cols + width].copy_from_slice(&source[..width]);
+        }
+        self.history_start = 0;
+        self.history_len = keep;
+        if self.view != 0 { self.view = (self.view + removed).min(keep); }
+        core::mem::swap(&mut self.cells, &mut next.cells);
+        core::mem::swap(&mut self.alternate, &mut next.alternate);
+        core::mem::swap(&mut self.history, &mut next.history);
+        self.cols = cols;
+        self.rows = rows;
+        self.generation = self.generation.wrapping_add(1);
+    }
 }

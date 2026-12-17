@@ -32,6 +32,13 @@ pub mod devptsfs {
 }
 
 pub mod procfs {
+    // This fixture registers no bus nodes or tunable sysctls.
+    pub mod bus {
+        pub struct Node;
+        impl Node { pub fn directory(self) -> bool { true } }
+        pub fn lookup(_: &str) -> Option<Node> { None }
+    }
+    pub fn sysctl_attrs(_: &str) -> Option<crate::attrs::InodeAttrs> { None }
     include!(concat!(env!("OUT_DIR"), "/file_entry.rs"));
     pub struct ProcEntry {
         pub entry_type: Node,
@@ -77,7 +84,17 @@ pub mod procfs {
         lookup_by_path(&format!("/proc/breenix/{name}"))
     }
     pub fn owner(_: &str) -> (u32, u32) { (42, 7) }
-    pub fn link_owner(_: &str) -> Option<(u64, u32, u32)> { None }
+    pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
+        Some((8, 42, 7, Some(fd_access(path)?)))
+    }
+    pub fn fd_access(path: &str) -> Option<(bool, bool)> {
+        match path {
+            "/proc/1/fd/0" => Some((true, false)),
+            "/proc/1/fd/1" => Some((false, true)),
+            "/proc/1/fd/2" => Some((true, true)),
+            _ => None,
+        }
+    }
     pub fn receive_counters_attrs(_: &str) -> Option<crate::attrs::InodeAttrs> { None }
 }
 

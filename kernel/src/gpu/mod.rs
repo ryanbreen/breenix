@@ -73,6 +73,7 @@ use crate::gk208::timing::{Submit as SubmitTrace, submit_cost::Phase as SubmitPh
 mod present_answers;
 pub(crate) mod rows;
 mod display;
+mod text_mode;
 mod progress;
 mod retire;
 pub mod console;

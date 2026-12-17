@@ -248,9 +248,8 @@ pub fn handle_tiocspgrp(tty: &Arc<TtyDevice>, arg: u64) -> Result<(), i32> {
 /// A virtual terminal's size (`docs/console/contract.md` section 1.5): its
 /// grid, and the grid's size in pixels. Without a screen console, 80x25.
 fn terminal_winsize(tty: &Arc<TtyDevice>) -> Winsize {
-    let (cols, rows) = crate::console::vt::size(tty.vt());
-    match crate::console::cell_size() {
-        Some((width, height)) if cols != 0 && rows != 0 => Winsize {
+    match crate::console::window(tty.vt()) {
+        Some((cols, rows, width, height)) if cols != 0 && rows != 0 => Winsize {
             ws_row: rows as u16,
             ws_col: cols as u16,
             ws_xpixel: (cols * width) as u16,
@@ -346,6 +345,7 @@ fn pty_termios_ioctl(
             // there is no hardware transmitter to drain.
             {
                 let mut ldisc = pair.ldisc.lock();
+                let termios = termios.for_pty(ldisc.termios())?;
                 if request == TCSETSF { ldisc.flush_input(); }
                 ldisc.set_termios(termios);
             }

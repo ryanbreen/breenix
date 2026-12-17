@@ -109,7 +109,12 @@ impl Display {
     }
     fn flush(&self, _lines: Range<usize>) -> Result<(), &'static str> { Ok(()) }
 }
+extern crate alloc;
 mod raster {
+    pub struct Typeface;
+    pub fn draw_text(frame: &mut [u8], layout: &super::Layout, row: usize, text: &[super::grid::Cell], cursor: Option<usize>, _: &Typeface) {
+        draw_row(frame, layout, row, text, cursor)
+    }
     pub fn clear(_frame: &mut [u8], _layout: &super::Layout) {}
     pub fn draw_row(_frame: &mut [u8], _layout: &super::Layout, row: usize, _text: &[super::grid::Cell], _cursor: Option<usize>) {
         super::DRAWN.with(|d| d.borrow_mut().push(row));
@@ -133,6 +138,7 @@ const COLS: usize = 200;
 
 fn screen() -> Screen {
     Screen {
+        face: None,
         display: Box::leak(Box::new(Display)),
         layout: Layout { height: ROWS * LINE, font: Font },
         shadow: vec![0u8; 64],

@@ -33,7 +33,10 @@ impl Panel {
 
     fn fonts(&self, layout: &Layout) -> (Font, Font, usize) {
         let scale = self.geometry.stage_scale;
-        if scale == 0 { (layout.font, layout.font, 1) }
+        if scale == 0 {
+            let font = Font::for_display(layout.width, layout.height);
+            (font, font, 1)
+        }
         else { (Font::new(RasterHeight::Size20), Font::new(RasterHeight::Size16), scale) }
     }
 

@@ -30,54 +30,7 @@ pub const CHARS: &[(&str, usize, u8)] = &[
 // termios(3) control flags, libbreenix TCGETS layout.
 const PARENB: u32 = 256;
 const CSIZE: u32 = 48;
-const CS8: u32 = 48;
 const CREAD: u32 = 128;
-
-const SERIAL_FORMAT: u32 = PARENB | CSIZE | CREAD;
-
-// PTYs are eight-bit receivers without parity. Other changes, including
-// PARODD, still take effect (see the oddp capture).
-pub fn pty_settings(mut t: Termios) -> Termios {
-    t.c_cflag = (t.c_cflag & !SERIAL_FORMAT) | CS8 | CREAD;
-    t
-}
-
-#[test]
-fn repairs_stale_pty_format() {
-    // CS7 and parity at 38400 baud, with the receiver also off for raw.
-    for (flags, settings) in [
-        (0x1af, "cs8 -parenb"),
-        (0x1af, "sane"),
-        (0x12f, "raw"),
-        (0x1af, "cs8"),
-        (0x1af, "oddp"),
-    ] {
-        let original = Termios {
-            c_cflag: flags,
-            ..Termios::default()
-        };
-        let mut wanted = pty_settings(original);
-        for word in settings.split_whitespace() {
-            assert!(apply(&mut wanted, word));
-        }
-        let request = pty_settings(wanted);
-        if settings == "oddp" {
-            assert_eq!(request.c_cflag, 0x2bf);
-            assert!(invalid_format(&wanted, &request));
-        } else {
-            assert_eq!(request.c_cflag, 0xbf, "{settings}");
-            assert_eq!(wanted.c_cflag, request.c_cflag, "{settings}");
-        }
-    }
-}
-
-// bcapture --linux: with unchanged attributes, a rejected CS6, CS7,
-// parity enable or receiver flag yields EINVAL. CS5 clears the size
-// bits and is diagnosed by the ordinary readback comparison.
-pub fn invalid_format(wanted: &Termios, actual: &Termios) -> bool {
-    let changed = (wanted.c_cflag ^ actual.c_cflag) & SERIAL_FORMAT;
-    changed & (PARENB | CREAD) != 0 || (changed & CSIZE != 0 && wanted.c_cflag & CSIZE != 0)
-}
 
 const CONTROL: &[(&str, u32)] = &[
     ("parenb", PARENB),

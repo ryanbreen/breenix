@@ -79,3 +79,12 @@ fn diagnostics_need_no_content() {
     }
     assert_eq!(fill_proc(&mut Stat::zeroed(), "/proc/missing"), Err(ENOENT as u64));
 }
+
+#[test]
+fn kc_descriptor_link_permissions_and_size() {
+    for (fd, perms) in [(0, 0o500), (1, 0o300), (2, 0o700)] {
+        let mut st = Stat::zeroed();
+        fill_proc(&mut st, &format!("/proc/1/fd/{fd}")).unwrap();
+        assert_eq!((st.st_mode, st.st_size), (S_IFLNK | perms, 64));
+    }
+}

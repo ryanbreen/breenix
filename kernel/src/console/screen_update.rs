@@ -28,7 +28,10 @@ impl Screen {
             if self.shown.get(row).is_some_and(|s| s.cursor == cursor && s.text == text) {
                 continue;
             }
-            raster::draw_row(&mut self.shadow, &self.layout, row, text, cursor);
+            match self.face.as_deref() {
+                Some(face) => raster::draw_text(&mut self.shadow, &self.layout, row, text, cursor, face),
+                None => raster::draw_row(&mut self.shadow, &self.layout, row, text, cursor),
+            }
             let band = self.layout.band(row);
             if self.display.write(&self.shadow, band.clone(), may_draw) {
                 self.shown.set(row, text, cursor);

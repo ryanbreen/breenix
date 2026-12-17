@@ -60,11 +60,12 @@ pub const MAX_CELLS: usize = 255;
 #[derive(Clone, Copy, Debug)]
 pub struct Font {
     size: RasterHeight,
+    bitmap_height: usize,
 }
 
 impl PartialEq for Font {
     fn eq(&self, other: &Self) -> bool {
-        self.size() == other.size()
+        self.size() == other.size() && self.bitmap_height == other.bitmap_height
     }
 }
 
@@ -79,7 +80,7 @@ impl Font {
     ];
 
     pub const fn new(size: RasterHeight) -> Self {
-        Self { size }
+        Self { size, bitmap_height: 0 }
     }
 
     /// The largest size whose grid on a `width` x `height` display is at least
@@ -97,15 +98,17 @@ impl Font {
 
     /// The font size `S`, in pixels.
     pub fn size(&self) -> usize {
-        self.size.val()
+        self.glyph_height()
     }
 
+    pub fn loaded(&self) -> bool { self.bitmap_height != 0 }
+
     pub fn glyph_width(&self) -> usize {
-        get_raster_width(WEIGHT, self.size)
+        if self.bitmap_height != 0 { 8 } else { get_raster_width(WEIGHT, self.size) }
     }
 
     pub fn glyph_height(&self) -> usize {
-        self.size.val()
+        if self.bitmap_height != 0 { self.bitmap_height } else { self.size.val() }
     }
 
     /// A cell's height: the glyph and the cursor band under it.
@@ -131,6 +134,53 @@ impl Font {
     }
 }
 
+/// ioctl_kd(2) consolefontdesc and unipair. The unmodified 32-byte
+/// slots support exact read-back, including unused scan lines.
+#[derive(Default)]
+pub struct Typeface {
+    height: usize,
+    data: alloc::vec::Vec<u8>,
+    pairs: alloc::vec::Vec<[u16; 2]>,
+}
+
+impl Typeface {
+    pub fn load(count: usize, height: usize, data: alloc::vec::Vec<u8>) -> Result<Self, i32> {
+        if !matches!(count, 256 | 512) || !(1..=32).contains(&height) || data.len() != count * 32 {
+            return Err(22);
+        }
+        Ok(Self { height, data, pairs: alloc::vec::Vec::new() })
+    }
+
+    pub fn bytes(&self) -> &[u8] { &self.data }
+    pub fn height(&self) -> usize { self.height }
+    pub fn pairs(&self) -> &[[u16; 2]] { &self.pairs }
+
+    pub fn font(&self, width: usize, height: usize) -> Font {
+        Font { bitmap_height: self.height, ..Font::for_display(width, height) }
+    }
+
+    pub fn map(&mut self, mut pairs: alloc::vec::Vec<[u16; 2]>) -> Result<(), i32> {
+        let slots = if self.data.is_empty() { 512 } else { self.data.len() / 32 };
+        if pairs.iter().any(|p| usize::from(p[1]) >= slots) { return Err(22); }
+        pairs.sort_unstable_by_key(|p| p[0]);
+        if pairs.windows(2).any(|p| p[0][0] == p[1][0]) { return Err(22); }
+        self.pairs = pairs;
+        Ok(())
+    }
+
+    fn position(&self, glyph: u16) -> u16 {
+        self.pairs.binary_search_by_key(&glyph, |p| p[0])
+            .map_or(glyph, |i| self.pairs[i][1])
+    }
+
+    pub fn bitmap(&self, glyph: u16) -> Option<&[u8]> {
+        if self.data.is_empty() { return None; }
+        let slot = usize::from(self.position(glyph));
+        let start = if slot < self.data.len() / 32 { slot } else { usize::from(b'?') } * 32;
+        Some(&self.data[start..start + self.height])
+    }
+}
+
 /// A framebuffer's shape and the font drawn on it. Pixels are 3 or 4 bytes;
 /// `stride_bytes` is the distance between pixel rows, and `reserved` the value
 /// of a pixel's fourth byte.
@@ -151,8 +201,9 @@ impl Layout {
     }
 
     pub fn panel(&self) -> Option<super::status::PanelGeometry> {
+        let font = Font::for_display(self.width, self.height);
         super::status::PanelGeometry::for_display(self.width, self.height,
-            self.font.glyph_width(), self.font.line_height())
+            font.glyph_width(), font.line_height())
     }
 
     pub fn rows(&self) -> usize {
@@ -219,6 +270,11 @@ pub fn draw_row(
     text: &[Cell],
     cursor: Option<usize>,
 ) {
+    draw_text(frame, layout, row, text, cursor, &Typeface::default())
+}
+
+pub fn draw_text(frame: &mut [u8], layout: &Layout, row: usize, text: &[Cell],
+                 cursor: Option<usize>, face: &Typeface) {
     let font = layout.font;
     let band = layout.band(row);
     let bpp = layout.bytes_per_pixel;
@@ -228,7 +284,9 @@ pub fn draw_row(
     }
     for (col, &cell) in text.iter().take(layout.cols()).enumerate() {
         let (fg, bg) = cell.displayed_colours();
-        let raster = font.glyph(cell);
+        let bits = face.bitmap(cell.glyph);
+        let glyph = face.position(cell.glyph);
+        let raster = bits.is_none().then(|| font.glyph(Cell { glyph, ..cell }));
         for y in band.clone() {
             let dy = y - band.start;
             let start = layout.line(y).start + col * width * bpp;
@@ -240,10 +298,14 @@ pub fn draw_row(
                     || (cell.flags & UNDERLINE != 0 && dy == font.glyph_height())
                 {
                     255
-                } else if (0x2500..=0x257f).contains(&cell.glyph) {
-                    boxdraw::coverage(cell.glyph, width, font.line_height(), dx, dy)
+                } else if let Some(bits) = bits {
+                    if dy < font.glyph_height() && bits[dy * bits.len() / font.glyph_height()]
+                        & (0x80 >> (dx * 8 / width)) != 0 { 255 } else { 0 }
+                } else if (0x2500..=0x257f).contains(&glyph) {
+                    boxdraw::coverage(glyph, width, font.line_height(), dx, dy)
                 } else if dy < font.glyph_height() {
-                    raster.raster()[dy][dx]
+                    let image = raster.as_ref().unwrap().raster();
+                    image[dy * image.len() / font.glyph_height()][dx * image[0].len() / width]
                 } else {
                     0
                 };
@@ -262,6 +324,11 @@ pub fn expected_colour(
     x: usize,
     y: usize,
 ) -> [u8; 3] {
+    expected_text(font, text, cursor, x, y, &Typeface::default())
+}
+
+pub fn expected_text(font: Font, text: &[Cell], cursor: Option<usize>, x: usize, y: usize,
+                     face: &Typeface) -> [u8; 3] {
     let col = x / font.glyph_width();
     let Some(&cell) = text.get(col) else {
         return PALETTE[0];
@@ -271,16 +338,23 @@ pub fn expected_colour(
         && (cursor == Some(col) || (cell.flags & UNDERLINE != 0 && y == font.glyph_height()))
     {
         255
-    } else if (0x2500..=0x257f).contains(&cell.glyph) {
+    } else if let Some(bits) = face.bitmap(cell.glyph) {
+        let line = y * bits.len() / font.glyph_height();
+        let bit = (x % font.glyph_width()) * 8 / font.glyph_width();
+        if bits.get(line).is_some_and(|byte| (byte >> (7 - bit)) & 1 != 0) { 255 } else { 0 }
+    } else if (0x2500..=0x257f).contains(&face.position(cell.glyph)) {
         boxdraw::coverage(
-            cell.glyph,
+            face.position(cell.glyph),
             font.glyph_width(),
             font.line_height(),
             x % font.glyph_width(),
             y,
         )
     } else if y < font.glyph_height() {
-        font.glyph(cell).raster()[y][x % font.glyph_width()]
+        let glyph = font.glyph(Cell { glyph: face.position(cell.glyph), ..cell });
+        let image = glyph.raster();
+        image[y * image.len() / font.glyph_height()]
+            [(x % font.glyph_width()) * image[0].len() / font.glyph_width()]
     } else {
         0
     };

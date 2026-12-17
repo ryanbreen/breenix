@@ -194,6 +194,34 @@
       "title": "Text terminal I/O",
       "cases": [
         {
+          "id": "font-resize",
+          "title": "FONTX preserves text, updates every grid, and signals a background terminal group"
+        },
+        {
+          "id": "unicode-map",
+          "title": "A Unicode map selects a high glyph slot, reads back, and clears"
+        },
+        {
+          "id": "font-reset",
+          "title": "VT_FONTRESET returns to Noto Sans Mono and its grid"
+        },
+        {
+          "id": "text-mode",
+          "title": "Root selects a listed GPU mode and restores the previous text screen"
+        },
+        {
+          "id": "font-permission",
+          "title": "An inherited descriptor grants no foreign font or text mode authority"
+        },
+        {
+          "id": "ls-proc-fd",
+          "title": "ls proc-self-fd matches the Linux descriptor link golden"
+        },
+        {
+          "id": "stty-pty",
+          "title": "stty reports PTY refusals and partial changes from the kernel"
+        },
+        {
           "id": "loaded-key",
           "title": "A loaded key reaches the foreground text terminal"
         },

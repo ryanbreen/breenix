@@ -3,6 +3,13 @@
 /// declared table. The runner keeps the original order, deadlines and verdicts.
 pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'static str]> {
     if suite != "console" { return None; }
+    if only == Some("font-acceptance") {
+        return Some(&[
+            "text/font-resize", "text/unicode-map", "text/font-reset", "text/text-mode",
+            "text/font-permission", "text/ls-proc-fd", "text/stty-pty", "text/redirect-root",
+            "getty/prompt-each-vt", "getty/login-on-vt",
+        ]);
+    }
     if only == Some("keyboard-acceptance") {
         return Some(&[
             "text/loaded-key", "text/keyboard-mode", "text/function-string", "text/dead-accent",

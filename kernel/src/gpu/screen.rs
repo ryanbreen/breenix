@@ -20,13 +20,16 @@ use core::ops::Range;
 use display::Binding;
 
 /// The admitted device's kernel mode and the backing reserved for that extent.
-/// Modes remain fixed for the lifetime of the admitted device, including resets.
+#[derive(Clone)]
 struct Backing {
     mode: abi::Mode,
     pages: Arc<Pages>,
 }
 
-static BACKING: spin::Once<Backing> = spin::Once::new();
+static BACKING: crate::irq_safe_mutex::IrqSafeMutex<Option<Backing>> = crate::irq_safe_mutex::IrqSafeMutex::new(None);
+static MODE: AtomicU32 = AtomicU32::new(display::KERNEL_MODE as u32);
+
+pub(super) fn mode_index() -> u32 { MODE.load(Ordering::Acquire) }
 static TARGET: crate::irq_safe_mutex::IrqSafeMutex<Option<Target>> = crate::irq_safe_mutex::IrqSafeMutex::new(None);
 /// The device resource of the kernel's screen, for MODES' `console_resource`.
 static RESOURCE: AtomicU64 = AtomicU64::new(0);
@@ -48,7 +51,11 @@ struct Target {
 impl Target {
     fn new() -> Result<Target, i64> {
         open().ok_or(ENOMEM)?;
-        let backing = BACKING.get().ok_or(ENODEV)?;
+        let backing = super::panic::lock_irq(&BACKING).clone().ok_or(ENODEV)?;
+        Self::create(&backing)
+    }
+
+    fn create(backing: &Backing) -> Result<Target, i64> {
         let mode = backing.mode;
         let pages = backing.pages.clone();
         let (handle, _) = create_kernel_context()?;
@@ -66,7 +73,6 @@ impl Target {
                 return Err(e);
             }
         };
-        RESOURCE.store(id as u64, Ordering::Release);
         Ok(Target { epoch, context, handle, id, pages: backing.pages.clone(), mode })
     }
 
@@ -151,15 +157,13 @@ impl Target {
     /// Show the kernel's screen: bind it, the first time ending the firmware framebuffer's
     /// part (`console::retire_firmware`, then `console::handed_off` once a frame is shown).
     fn show(&self) -> Result<(), i64> {
-        let change = with_core(|c| c.display.mode != display::KERNEL_MODE as u32).unwrap_or(false);
+        let change = with_core(|c| c.display.mode != mode_index()).unwrap_or(false);
         #[cfg(target_arch = "x86_64")]
         let change = change || crate::gk208::console_state().is_some_and(|(mode, _, _, _)| {
             (mode.width, mode.height) != (self.mode.width, self.mode.height)
         });
         if change {
-            // A released graphics VT may have left the low logical mode active.
-            // The foreground text VT still draws the shared high-mode screen.
-            display::activate_mode(display::KERNEL_MODE as u32)?;
+            display::activate_mode(mode_index())?;
         }
         console::retire_firmware();
         self.bind(Binding { id: self.id, fence: 0, answer: 0 })?;
@@ -200,6 +204,7 @@ impl Lease {
             self.0 = None;
             let target = Target::new()?;
             target.upload(0..target.mode.height)?;
+            RESOURCE.store(target.id as u64, Ordering::Release);
             self.0 = Some(target);
         }
         self.0.as_ref().ok_or(EIO)
@@ -217,23 +222,55 @@ impl Drop for Lease {
     }
 }
 
-/// Reserve the backing of the kernel's screen, once, on a boot whose display the core owns,
-/// and give its size when the core owns the display and the frames were reserved.
+fn allocate(mode: abi::Mode) -> Result<Backing, i64> {
+    let bytes = mode.width as usize * mode.height as usize * 4;
+    let pages = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
+    Ok(Backing { mode, pages })
+}
+
+pub fn geometry() -> Option<(usize, usize)> {
+    let mode = super::panic::lock_irq(&BACKING).as_ref()?.mode;
+    Some((mode.width as usize, mode.height as usize))
+}
+
+/// First open reserves the boot backing. Later opens use the published extent.
 pub fn open() -> Option<(usize, usize)> {
+    if let Some(size) = geometry() { return Some(size); }
     let mode = with_core(|c| (c.status == abi::status::ADMITTED)
         .then_some(c.display.modes[display::KERNEL_MODE])).flatten()?;
-    let bytes = mode.width as usize * mode.height as usize * 4;
-    let backing = BACKING.try_call_once(|| {
-        let pages = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?)
-            .map_err(|_| ENOMEM)?;
-        Ok::<_, i64>(Backing { mode, pages })
-    }).ok()?;
-    if backing.mode != mode || backing.pages.bytes() < bytes {
-        return None;
+    let fresh = allocate(mode).ok()?;
+    {
+        let mut slot = super::panic::lock_irq(&BACKING);
+        if slot.is_none() { *slot = Some(fresh); }
     }
-    // The pointer moves over this screen, not the firmware framebuffer it replaced.
+    let (width, height) = geometry()?;
+    super::arch::set_screen(width as u32, height as u32);
+    Some((width, height))
+}
+
+/// Under a canvas hold and an exclusive display transition. Prepare the
+/// device resource before changing scanout. Keep the old target for rollback.
+pub(super) fn change_mode(index: u32, mode: abi::Mode) -> Result<(), i64> {
+    let old = mode_index();
+    if index == old { return Ok(()); }
+    let backing = allocate(mode)?;
+    let target = Target::create(&backing)?;
+    target.upload(0..mode.height)?;
+    let mut lease = Lease::take();
+    if let Err(error) = display::activate_mode(index)
+        .and_then(|()| target.bind(Binding { id: target.id, fence: 0, answer: 0 }))
+    {
+        display::activate_mode(old)?;
+        lease.ensure()?.show()?;
+        return Err(error);
+    }
+    let displaced = super::panic::lock_irq(&BACKING).replace(backing);
+    MODE.store(index, Ordering::Release);
+    RESOURCE.store(target.id as u64, Ordering::Release);
+    lease.0 = Some(target);
+    drop(displaced);
     super::arch::set_screen(mode.width, mode.height);
-    Some((mode.width as usize, mode.height as usize))
+    Ok(())
 }
 
 /// The first native owner/observer must inherit a completed core resource,
@@ -249,7 +286,8 @@ pub(super) fn await_binding() -> Result<(), i64> {
 
 /// Copy `bytes` into the backing at byte `offset` (rows laid out at the kernel mode's pitch).
 pub fn write(offset: usize, bytes: &[u8]) {
-    if let Some(backing) = BACKING.get() {
+    let current = super::panic::lock_irq(&BACKING).clone();
+    if let Some(backing) = current {
         let len = backing.mode.width as usize * backing.mode.height as usize * 4;
         if offset.checked_add(bytes.len()).is_some_and(|end| end <= len) {
             backing.pages.write(offset, bytes);

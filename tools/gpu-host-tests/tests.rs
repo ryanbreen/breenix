@@ -269,3 +269,17 @@ fn suite_backend_values_are_backend_specific() {
     for value in [0x1200, 0x12ff, 3, 0x6000ffff, 0x60010010] { assert!(!device_error(6, value)); }
     assert!(backend_values(99).is_none());
 }
+
+#[path = "../../kernel/src/gpu/text_mode.rs"]
+mod text_mode;
+
+#[test]
+fn kc_only_root_can_select_a_listed_text_mode_without_an_owner() {
+    use gpu_abi::Plain;
+    use text_mode::select;
+    let modes = [gpu_abi::Mode::ZERO, gpu_abi::Mode { width: 1280, height: 800, ..gpu_abi::Mode::ZERO }];
+    assert_eq!(select(&modes, 1, true, true).unwrap().width, 1280);
+    assert!(select(&modes, 2, true, true).is_err());
+    assert!(select(&modes, 1, false, true).is_err());
+    assert!(select(&modes, 1, true, false).is_err());
+}

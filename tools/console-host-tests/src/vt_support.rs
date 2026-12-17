@@ -96,6 +96,31 @@ pub fn with_grid<R>(f: impl FnOnce(&mut Console) -> R) -> Option<R> {
 pub fn wait_until_not_presenting() {}
 
 #[test]
+fn own_vt_font_changes_must_preserve_the_shared_layout() {
+    use raster::{Font, Layout, Typeface};
+    use std::sync::Arc;
+
+    let mut tty = vt::Vt::new();
+    let mut layout = Layout {
+        width: 1920, height: 1080, stride_bytes: 7680, bytes_per_pixel: 4,
+        reserved: 255, bgr: true, font: Font::for_display(1920, 1080),
+    };
+    let bitmap = Arc::new(Typeface::load(256, 1, vec![0x81; 256 * 32]).unwrap());
+    let builtin = Arc::new(Typeface::default());
+    assert_eq!(tty.set_local_face(layout, true, &None, &bitmap), Err(1));
+    assert!(tty.face.is_none() && !tty.grid.bitmap);
+
+    // Once root selects this layout, a matching bitmap is local, but a reset is not.
+    layout.font = bitmap.font(layout.width, layout.height);
+    tty.set_local_face(layout, true, &None, &bitmap).unwrap();
+    let saved = tty.face.clone();
+    assert_eq!(tty.set_local_face(layout, true, &saved, &builtin), Err(1));
+    assert!(tty.grid.bitmap && Arc::ptr_eq(tty.face.as_ref().unwrap(), &bitmap));
+    // A map copied before the load must not restore the previous face.
+    assert_eq!(tty.set_local_face(layout, false, &None, &builtin), Err(16));
+}
+
+#[test]
 fn kd_changes_update_the_pending_frame_obligation() {
     let mut vts = [const { vt::Vt::new() }; vt::VT_COUNT];
     let mut sw = vt::Switching::new();

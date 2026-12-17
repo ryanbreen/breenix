@@ -626,7 +626,11 @@ pub(super) fn modes(arg: u64, len: u64) -> Result<u64, i64> {
 }
 pub(super) fn set_mode(arg: u64, len: u64) -> Result<u64, i64> {
     let tgid = caller()?;
-    if !owner(tgid) { return Err(EPERM); }
+    let text = !owner(tgid);
+    let root = text && crate::process::privilege::current_identity().is_ok_and(|c| c.euid == 0);
+    if text && (!root || !with_core(|c| c.display.stack.is_empty()).unwrap_or(false)) {
+        return Err(EPERM);
+    }
     let detailed = len == core::mem::size_of::<abi::ModeReport>() as u64;
     let a = if detailed {
         let input: abi::ModeReport = read_arg(arg, len)?;
@@ -643,6 +647,29 @@ pub(super) fn set_mode(arg: u64, len: u64) -> Result<u64, i64> {
     let outcome = (|| {
         if a.reserved != [0; 3] || !with_core(|c| (a.index as usize) < c.display.modes.len()).unwrap_or(false) {
             return Err(refusal(EINVAL, abi::mode_phase::VALIDATION, "unsupported display mode"));
+        }
+        if text {
+            let select = || {
+                let mode = with_core(|c| super::text_mode::select(&c.display.modes, a.index, root,
+                    c.display.stack.is_empty())).ok_or(ENODEV)??;
+                // Hold the canvas before acquiring the GPU transition. The
+                // renderer can finish its in-flight pass without waiting on us.
+                let mut transition = None;
+                crate::console::font::set_mode(mode.width as usize, mode.height as usize, || {
+                    transition = Some(Transition::acquire(None)?);
+                    if !crate::console::has_screen()
+                        || !with_core(|c| c.display.stack.is_empty()).unwrap_or(false) {
+                        return Err(EPERM);
+                    }
+                    super::screen::change_mode(a.index, mode)
+                })?;
+                Ok::<_, i64>(0)
+            };
+            #[cfg(target_arch = "x86_64")]
+            let result = arch::with_interrupts(select);
+            #[cfg(target_arch = "aarch64")]
+            let result = select();
+            return result.map_err(|e| refusal(e, abi::mode_phase::RECORD, "text mode change failed"));
         }
         #[cfg(target_arch = "x86_64")]
         let _transition = Transition::for_mutation(tgid).map_err(|errno| {

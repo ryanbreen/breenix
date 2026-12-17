@@ -2,7 +2,7 @@
   "format": 1,
   "program": "ls",
   "binary": "ls",
-  "provenance": "proc-self-fd is a Breenix expectation pending #3904 item 1. Our descriptor links report mode 0777 and size 0. btest supplies /dev/null on stdin and {time} matches pipe inodes and the PID. The fd-* captures isolate the directory descriptor from those standard streams.",
+  "provenance": "proc-self-fd uses bcapture --linux with stdin redirected from /dev/null inside the container to match btest. Only the pipe inode numbers and PID use {time}.",
   "cases": [
     {
       "id": "versions",
@@ -100,7 +100,7 @@
     {
       "id": "proc-self-fd",
       "argv": ["-l", "-gG", "--time-style=+fixed", "/proc/self/fd"],
-      "source": "manual",
+      "source": "gnu",
       "env": {"BTEST_TIME": "1"}
     },
     {

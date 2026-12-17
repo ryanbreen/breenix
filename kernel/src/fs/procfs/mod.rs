@@ -2679,7 +2679,7 @@ pub fn readlink(path: &str) -> Result<Vec<u8>, u64> {
 }
 
 /// Ownership of a procfs link for lstat: the process's effective IDs.
-pub fn link_owner(path: &str) -> Option<(u64, u32, u32)> {
+pub fn link_owner(path: &str) -> Option<(u64, u32, u32, Option<(bool, bool)>)> {
     let entry = lookup_by_path(path)?;
     let pid = match entry.entry_type {
         ProcEntryType::SelfLink => current_pid()?,
@@ -2689,5 +2689,13 @@ pub fn link_owner(path: &str) -> Option<(u64, u32, u32)> {
     };
     let guard = crate::process::manager();
     let process = guard.as_ref()?.get_process(crate::process::ProcessId::new(pid))?;
-    Some((entry.entry_type.inode(), process.cred.euid, process.cred.egid))
+    // proc_pid_fd(5). Snapshot access with ownership under the same
+    // process lock so fd reuse cannot mix two open descriptions.
+    let access = if let ProcEntryType::Holds(_, Hold::Link(fd)) = entry.entry_type {
+        let file = process.fd_table.get(fd)?;
+        Some((file.readable(), file.writable()))
+    } else {
+        None
+    };
+    Some((entry.entry_type.inode(), process.cred.euid, process.cred.egid, access))
 }
