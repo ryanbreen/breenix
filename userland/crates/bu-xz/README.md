@@ -51,7 +51,7 @@ input with -c, the named format, and each listed preset. The decoder
 fixtures use -c with checks disabled or CRC32, CRC64, or SHA256, --delta=dist=3
 followed by --lzma2, -T2 --block-size=4096, --x86 --lzma2, or --format=lzma.
 The small stream uses -0 and the first 30 bytes. The concatenation has
-eight zero bytes before an empty stream and four after it. The known-size
+eight NUL bytes before an empty stream and four after it. The known-size
 legacy case wraps the first compressed packet of crc64.in in a legacy
 header using its properties and unpacked size, omitting the packet header
 and terminator. The reference decoder accepts both legacy forms.
