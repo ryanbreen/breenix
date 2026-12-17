@@ -27,6 +27,15 @@
         "test.tlz",
         "test.tar"
       ]
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-t",
+        "--memlimit-decompress=12MiB",
+        "--memlimit-mt-decompress=1MiB"
+      ],
+      "source": "gnu"
     }
   ]
 }

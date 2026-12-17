@@ -25,6 +25,13 @@
         "steps": 100000,
         "memory": 33554432
       }
+    },
+    {
+      "id": "trailing",
+      "argv": [
+        "--single-stream"
+      ],
+      "source": "gnu"
     }
   ]
 }

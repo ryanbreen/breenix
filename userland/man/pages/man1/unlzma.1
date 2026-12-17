@@ -6,44 +6,103 @@ unlzma \- unpack legacy LZMA files
 [OPTION]... [FILE]...
 .SH DESCRIPTION
 Decode legacy LZMA input. Remove .lzma from the output name or replace
-.tlz with .tar. The legacy container has no integrity check.
+\&.tlz with .tar. The legacy container has no integrity check.
 .PP
-A dash or an empty operand list selects standard input and standard output.
-For file output, an existing destination is never overwritten. A failed
-conversion leaves its source in place.
+A dash or no operands selects standard input. File output normally
+requires a new destination. Conversion errors leave the source in place.
 .SH OPTIONS
 .TP
-.B \-d, \-\-decompress
-Decode the input.
+.B \-z, \-d, \-t, \-l
+Compress, decompress, test by decoding without writing, or list XZ indexes.
+The last mode option takes effect.
 .TP
 .B \-c, \-\-stdout
-Write to standard output and keep named inputs.
+Use standard output and retain the input.
 .TP
 .B \-k, \-\-keep
-Keep the input after creating an output file.
+Retain the input after writing a file.
 .TP
-.B \-l, \-\-list
-Report streams, blocks, sizes, ratio, and checks for named XZ files.
+.B \-f, \-\-force
+Allow linked inputs and replace an existing destination. With
+.B \-dc
+copy unrecognized input unchanged.
 .TP
-.B \-\-format=lzma
-Select legacy LZMA. Use \-\-format=auto to detect either format on input.
+.B \-S SUFFIX, \-\-suffix=SUFFIX
+Append this suffix for compression or recognize it on input.
+Raw file output needs a suffix.
+.TP
+.B \-\-files[=FILE], \-\-files0[=FILE]
+After the operands, read names terminated by newline or NUL respectively.
+Omit FILE to read names from standard input. A listed dash names a file.
+.TP
+.B \-F TYPE, \-\-format=TYPE
+Choose auto, xz, lzma, raw, or lzip. Auto writes XZ and recognizes
+containers on input. Lzip is read only. Raw decoding needs matching filters.
+.TP
+.B \-C TYPE, \-\-check=TYPE
+Select none, crc32, crc64 (default), or sha256 for XZ block integrity.
+.TP
+.B \-\-ignore\-check
+Skip the payload check when recovering data. Header checks still apply.
+.TP
+.B \-\-single\-stream
+Stop after one stream and keep the original.
+.TP
+.B \-\-no\-sparse
+Write zero runs in full when unpacking to a file.
 .TP
 .B \-0 through \-9, \-e
-Choose the compression preset and enable a deeper match search with
-\-e. The default preset is 6. These choices do not affect decoding.
+Choose a compression preset (default 6) and optionally increase search effort.
 .TP
-.B \-T0
-Choose XZ compression workers according to available CPUs and memory.
-Legacy LZMA uses one stream.
+.B \-T N, \-\-threads=N
+Use up to N workers within the memory budget. Zero chooses automatically.
+One uses a single stream encoder, while +1 retains threaded block headers.
 .TP
-.B \-h, \-\-help
-Display help and exit.
+.B \-\-block\-size=SIZE, \-\-block\-list=SIZES
+Split XZ at a size limit or a comma-separated sequence of lengths.
+An empty entry repeats the last length. Repeat the final length until EOF,
+or end with zero for the remainder. The size limit can split an interval.
+.TP
+.B \-\-flush\-timeout=MS
+Flush pending LZMA2 data when input stalls after this many milliseconds.
+Zero disables the timer.
 .TP
 .B \-M SIZE, \-\-memlimit=SIZE
-Set the decoder memory bound and the compression worker budget.
-By default, decoding has no memory limit, and compression uses a soft
-worker budget of 256 MiB. A single worker can exceed that budget.
-Use zero to restore both defaults.
+Set memory budgets in bytes, KiB, MiB, GiB, or a percentage of RAM.
+Zero restores defaults. Decoding grows history on demand up to the
+dictionary size. The default worker budget is 256 MiB.
+.TP
+.B \-\-memlimit\-compress=SIZE, \-\-memlimit\-decompress=SIZE
+Set a budget for one direction only.
+.TP
+.B \-\-memlimit\-mt\-decompress=SIZE
+Limit parallel decoding. Blocks can still decode sequentially.
+.TP
+.B \-\-no\-adjust
+Fail if compression must change stream settings to fit the budget.
+.TP
+.B \-\-delta[=dist=N]
+Difference bytes N positions apart (1 through 256). Place before LZMA.
+.TP
+.B \-\-lzma1[=OPTIONS], \-\-lzma2[=OPTIONS]
+End a filter chain with LZMA1 for legacy or raw data, or LZMA2 for XZ
+or raw data. Separate settings with commas. Select preset and dict,
+literal and position bits (lc, lp, and pb), mode (fast or normal),
+match finder (mf=hc3, hc4, bt2, bt3, or bt4), nice length, and depth.
+The sum of lc and lp must be at most four.
+.TP
+.B \-q, \-v, \-Q
+Reduce messages, increase detail, or suppress warning exit status.
+Use \-qq to silence errors during conversion and \-lvv for block details.
+.TP
+.B \-\-robot
+Use machine-readable output for listings, memory, and version reports.
+.TP
+.B \-h, \-H, \-V, \-\-info\-memory
+Show brief help, extended help, the version, or memory limits.
+.SH ENVIRONMENT
+Read whitespace-separated options from XZ_DEFAULTS, then XZ_OPT,
+then the command line. Environment operands are ignored.
 .SH LIMITATIONS
 BCJ filters (\-\-x86, \-\-powerpc, \-\-ia64, \-\-arm, \-\-armthumb, \-\-arm64, \-\-sparc, and \-\-riscv) are refused with an error, because the .xz format document does not specify their conversions.
 .SH EXIT STATUS
