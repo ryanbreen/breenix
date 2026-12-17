@@ -35,7 +35,7 @@ For `interleave`, capture `sample` using `-cf - --format=pax` and
 `--pax-option=uid=11,gid=22,uname:=project` or `--pax-option=uid=11,gid=22`
 before `member`. Place the two global headers and their records on
 either side of the local extension from `fraction`. Append the member
-header and data from `fraction` twice and two zero blocks. The local
+header and data from `fraction` twice, followed by 1,024 NUL bytes. The local
 time applies only to the first member. The command overrides the UID
 of both. The label and path checks reuse `label-gnu` and `fraction`.
 

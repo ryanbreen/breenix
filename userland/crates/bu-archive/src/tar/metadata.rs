@@ -215,7 +215,7 @@ impl Settings {
 
     pub(crate) fn restore(&self, file: &File, m: &Metadata) -> Result<()> {
         if self.atime == Atime::Replace {
-            // Restore on the open object, never a path substituted during the read.
+            // Use the open descriptor in case the path changed during the read.
             #[cfg(target_os = "breenix")]
             {
                 use std::os::fd::AsRawFd;
@@ -260,8 +260,8 @@ impl Settings {
         }
     }
 
-    // The final flush, compressor exit, and snapshot commit can all fail
-    // after a member was written. Delete only after all have succeeded.
+    // Wait for the final flush, compressor exit, and snapshot commit before
+    // deleting sources. A member write can succeed before a later failure.
     pub(crate) fn remove_sources(&mut self) -> Result<()> {
         let pending = self.pending.get_mut();
         pending.sort_by_cached_key(|s| std::cmp::Reverse(s.path.components().count()));
