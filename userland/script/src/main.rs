@@ -3,6 +3,7 @@ mod log;
 #[cfg(not(target_os = "freebsd"))]
 mod options;
 #[cfg(not(target_os = "freebsd"))]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 mod platform;
 #[cfg(not(target_os = "freebsd"))]
