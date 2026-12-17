@@ -560,6 +560,30 @@ mod tests {
         assert_eq!(m, copy);
     }
     #[test]
+    fn layout_modifiers_and_backslash() {
+        for (name, plain, shifted) in [
+            ("us", '\\', '|'),
+            ("uk", '#', '~'),
+            ("de", '#', '\''),
+            ("fr", '*', 'µ'),
+            ("dvorak", '\\', '|'),
+        ] {
+            let mut m = Map::default();
+            m.parse(builtin(name.as_bytes()).unwrap()).unwrap();
+            for (key, modifier) in [
+                (29, CONTROL),
+                (42, SHIFT),
+                (54, SHIFT),
+                (56, ALT),
+                (97, CONTROL),
+            ] {
+                assert_eq!(m.keys[&(0, key)], modifier, "{name} keycode {key}");
+            }
+            assert_eq!(m.keys[&(0, 43)], plain as u16, "{name}");
+            assert_eq!(m.keys[&(1, 43)], shifted as u16, "{name}");
+        }
+    }
+    #[test]
     fn chart_positions() {
         for (name, key, table, expected) in [
             ("us", 16, 0, "+q"),
