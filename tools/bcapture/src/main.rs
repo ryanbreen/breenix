@@ -699,9 +699,8 @@ fn run() -> Result<()> {
         }
     };
     let dir = Path::new(dir);
-    let suite = Suite::parse(&fs::read_to_string(dir.join("manifest.json"))?)?;
-    let cases: Vec<_> = suite.cases.iter().filter(|c| c.source == "gnu").collect();
-    if cases.is_empty() {
+    let mut suite = Suite::parse(&fs::read_to_string(dir.join("manifest.json"))?)?;
+    if !suite.cases.iter().any(|c| c.source == "gnu") {
         return Err("suite has no GNU cases".into());
     }
     let debian = flag == Some("--debian");
@@ -731,17 +730,33 @@ fn run() -> Result<()> {
         && suite.binary == "diff"
         && std::env::var_os("BCAPTURE_DIFF_HISTORY").is_some()
     {
+        let cases: Vec<_> = suite.cases.iter().filter(|c| c.source == "gnu").collect();
         Some(revisions::capture(dir, &cases)?.into_iter())
     } else {
         None
     };
-    for case in cases {
+    for case in suite.cases.iter_mut().filter(|c| c.source == "gnu") {
         let id = &case.id;
         let result = if let Some(results) = &mut batch {
             results.next().ok_or("missing revision")?
         } else {
             capture(dir, &oracle, case, support.as_ref()).map_err(|e| format!("{id}: {e}"))?
         };
+        let archive = cross::archive_member(case, &suite.binary);
+        if archive {
+            // Preserve the reference bytes as the golden. Require both exact
+            // encoding and independent recovery of the fixture contents.
+            case.cross_decode = true;
+            let ours = capture(dir, &oracle, case, support.as_ref())?;
+            if ours.status != "0" || ours.out != result.out {
+                return Err(format!(
+                    "{id}: archive differs from reference at byte {:?}, status {}",
+                    ours.out.iter().zip(&result.out).position(|(a, b)| a != b),
+                    ours.status
+                )
+                .into());
+            }
+        }
         let provenance = if case.cross_decode {
             if result.status != "0" {
                 return Err(format!("{id}: encoder failed with status {}", result.status).into());

@@ -91,7 +91,10 @@ impl Support {
             .cases
             .iter()
             .any(|c| c.source == "gnu" && !c.tree.is_empty());
-        let cross = suite.cases.iter().any(|c| c.cross_decode);
+        let cross = suite
+            .cases
+            .iter()
+            .any(|c| c.cross_decode || archive_member(c, &suite.binary));
         if cross != decoder.is_some() {
             return Err("cross_decode cases require --linux --cross-decode DECODER".into());
         }
@@ -128,7 +131,11 @@ impl Support {
             None
         };
         let (decoder, encoder) = if let Some(name) = decoder {
-            if !matches!(name, "gzip" | "bzip2" | "xz" | "lzma" | "base64") {
+            let supported = match suite.binary.as_str() {
+                "tar" | "cpio" => name == suite.binary,
+                _ => matches!(name, "gzip" | "bzip2" | "xz" | "lzma" | "base64"),
+            };
+            if !supported {
                 return Err("unsupported reference decoder".into());
             }
             let decoder = Oracle::linux(name)?;
@@ -160,22 +167,39 @@ impl Support {
         let decoder = self.decoder.as_ref().ok_or("missing decoder")?;
         let mut encoded = tempfile::tempfile()?;
         encoded.write_all(data)?;
-        let mut decode = |flag: &str, output: Stdio| -> Result<_> {
+        let mut decode = |flags: &[&str], output: Stdio| -> Result<_> {
             encoded.rewind()?;
             Ok(container()
                 .args([decoder.image(), "/usr/bin/timeout", "-s", "KILL"])
                 .arg(format!("{}s", case.timeout.as_secs_f64()))
-                .args([decoder.path(), flag])
+                .arg(decoder.path())
+                .args(flags)
                 .stdin(encoded.try_clone()?)
                 .stdout(output)
                 .spawn()?)
         };
-        let base64 = decoder.name() == "base64";
-        if !base64 && !decode("-t", Stdio::null())?.wait()?.success() {
+        let flags: &[&str] = match decoder.name() {
+            "tar" => &["-xOf", "-", "member"],
+            "cpio" => &["-i", "--to-stdout", "--quiet", "member"],
+            "base64" => &["-d"],
+            _ => &["-dc"],
+        };
+        if flags == ["-dc"] && !decode(&["-t"], Stdio::null())?.wait()?.success() {
             return Err("reference integrity check failed".into());
         }
-        let mut input = File::open(dir.join("inputs").join(format!("{}.in", case.id)))?;
-        let mut child = decode(if base64 { "-d" } else { "-dc" }, Stdio::piped())?;
+        let mut input = if archive_member(case, name) {
+            let root = tempfile::tempdir()?;
+            let spec = std::fs::read_to_string(dir.join("fixtures/archive-member.json"))?;
+            bu_case::Fixture::parse(&spec)?.materialize(root.path())?;
+            let path = root.path().join("member");
+            if !path.symlink_metadata()?.is_file() {
+                return Err("expected regular file member".into());
+            }
+            File::open(path)?
+        } else {
+            File::open(dir.join("inputs").join(format!("{}.in", case.id)))?
+        };
+        let mut child = decode(flags, Stdio::piped())?;
         let mut output = child.stdout.take().unwrap();
         // Compare in bounded chunks, including the final EOF on both sides.
         let equal = (|| -> std::io::Result<bool> {
@@ -202,4 +226,8 @@ impl Support {
             decoder.version()?
         ))
     }
+}
+
+pub fn archive_member(case: &Case, binary: &str) -> bool {
+    matches!(binary, "tar" | "cpio") && case.fixture.as_deref() == Some("archive-member")
 }

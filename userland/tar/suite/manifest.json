@@ -1,0 +1,310 @@
+{
+  "program": "tar",
+  "binary": "tar",
+  "format": 1,
+  "cases": [
+    {
+      "id": "gnu",
+      "argv": [
+        "-cf",
+        "-",
+        "--format=gnu",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "--sort=name",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "ustar",
+      "argv": [
+        "-cf",
+        "-",
+        "--format=ustar",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "--sort=name",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "pax",
+      "argv": [
+        "-cf",
+        "-",
+        "--format=pax",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "--sort=name",
+        "--pax-option=delete=atime,delete=ctime",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "v7",
+      "argv": [
+        "-cf",
+        "-",
+        "--format=v7",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "--sort=name",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "archive-member"
+    },
+    {
+      "id": "unpack-gnu",
+      "argv": [
+        "-xpf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "unpack-ustar",
+      "argv": [
+        "-xpf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "unpack-pax",
+      "argv": [
+        "-xpf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "unpack-v7",
+      "argv": [
+        "-xpf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-tvf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "rename",
+      "argv": [
+        "-xf",
+        "-",
+        "--transform=s,^,out/,",
+        "-C",
+        "dest"
+      ],
+      "source": "gnu",
+      "fixture": "dest",
+      "tree": [
+        "dest/out/member"
+      ]
+    },
+    {
+      "id": "select",
+      "argv": [
+        "-cvf",
+        "-",
+        "--numeric-owner",
+        "--owner=0",
+        "--group=0",
+        "--exclude=c",
+        "-X",
+        "ignore",
+        "-T",
+        "files"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "acls",
+      "argv": [
+        "-t",
+        "--acls"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "selinux",
+      "argv": [
+        "-t",
+        "--selinux"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "rmt-command",
+      "argv": [
+        "-t",
+        "--rmt-command=unused"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "rsh-command",
+      "argv": [
+        "-t",
+        "--rsh-command=unused"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "remote",
+      "argv": [
+        "-t",
+        "-fremote:archive"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "truncate",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "truncate",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "flip",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "flip",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432
+      }
+    },
+    {
+      "id": "length",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "seed": 17,
+        "count": 3,
+        "mutation": "length",
+        "status": 2,
+        "steps": 100000,
+        "memory": 33554432,
+        "offset": 124
+      }
+    },
+    {
+      "id": "make-gnu",
+      "argv": [
+        "-xpf",
+        "-",
+        "--strip-components=1"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+          "mtime": true
+        },
+        "alias"
+      ]
+    },
+    {
+      "id": "make-pax",
+      "argv": [
+        "-xpf",
+        "-",
+        "--strip-components=1"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+          "mtime": true
+        },
+        "alias"
+      ]
+    },
+    {
+      "id": "native",
+      "argv": [
+        "-xf",
+        "-",
+        {
+          "hex": "66fffe696c65"
+        }
+      ],
+      "tree": [
+        {
+          "hex": "66fffe696c65"
+        }
+      ],
+      "source": "gnu"
+    }
+  ]
+}
