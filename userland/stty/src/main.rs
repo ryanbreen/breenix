@@ -343,7 +343,7 @@ fn run(o: Options<'_>) -> Result<()> {
         // PTYs are eight-bit receivers with no parity. Keep other changes
         // even when these fields cannot stick (bcapture --linux oddp).
         // Breenix fill_pty_slave_stat and make_dev encode major 136
-        // above the low eight minor bits. Never restrict a serial device.
+        // above the low eight minor bits. Serial devices keep their request.
         if modes::serial_format(&t) != modes::serial_format(&original)
             && libbreenix::fs::fstat(fd).is_ok_and(|st| st.st_rdev >> 8 == 136)
         {
@@ -356,8 +356,8 @@ fn run(o: Options<'_>) -> Result<()> {
         if modes::invalid_format(&t, &actual) && modes::save(&actual) == modes::save(&original) {
             return Err(problem(Error::Os(Errno::EINVAL)));
         }
-        // The reference applies B0 but cannot verify a zero input rate,
-        // including an explicit ispeed 0. An output-only B0 is accepted.
+        // The reference reports a readback failure for B0 and ispeed 0
+        // after applying the change. See the izero and ozero captures.
         if rates[0] == Some(0)
             || modes::save(&actual) != modes::save(&t)
             || t.c_line != actual.c_line

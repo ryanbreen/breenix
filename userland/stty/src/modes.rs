@@ -38,9 +38,9 @@ pub fn serial_format(t: &Termios) -> u32 {
     t.c_cflag & SERIAL_FORMAT
 }
 
-// bcapture --linux: when none of the changes take effect, a rejected
-// nonzero size, parity enable or receiver flag yields EINVAL. CS5 has
-// zero size bits and is diagnosed by the ordinary readback comparison.
+// bcapture --linux: with unchanged attributes, a rejected CS6, CS7,
+// parity enable or receiver flag yields EINVAL. CS5 clears the size
+// bits and is diagnosed by the ordinary readback comparison.
 pub fn invalid_format(wanted: &Termios, actual: &Termios) -> bool {
     let changed = serial_format(wanted) ^ serial_format(actual);
     changed & (PARENB | CREAD) != 0 || (changed & CSIZE != 0 && wanted.c_cflag & CSIZE != 0)
