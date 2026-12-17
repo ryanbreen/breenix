@@ -1,0 +1,3 @@
+{prog}: The following options were used after non-option arguments.  These options are positional and affect only arguments that follow them.  Please, rearrange them properly.
+{prog}: --no-recursion has no effect
+{prog}: Exiting with failure status due to previous errors
