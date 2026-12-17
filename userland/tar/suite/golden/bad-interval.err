@@ -1,0 +1,2 @@
+{prog}: --checkpoint value is not an integer
+{prog}: Error is not recoverable: exiting now

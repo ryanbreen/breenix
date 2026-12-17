@@ -81,7 +81,9 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
     let mut failure = None;
     loop {
         let mut start = r.pos;
-        let entry = scan(&mut r, &mut global, &mut failure, |range| start = range.end)?;
+        let entry = scan(&mut r, &mut global, &mut failure, o, |range| {
+            start = range.end
+        })?;
         if let Some(error) = failure {
             return Err(error);
         }
@@ -229,7 +231,7 @@ fn delete(o: &Options, source: impl Read, sink: impl Write) -> Result<Selection<
         let mut keep = Vec::new();
         let start = r.pos;
         r.inner.raw.clear();
-        let entry = scan(&mut r, &mut global, &mut failure, |range| {
+        let entry = scan(&mut r, &mut global, &mut failure, o, |range| {
             keep.push((range.start - start) as usize..(range.end - start) as usize)
         })?;
         if let Some(error) = failure {
