@@ -47,8 +47,9 @@ failure stops publication of the batch. ORACLE records the encoder,
 musl target, decoder, image ID, and installed decoder package version.
 
 Tree and encoder captures use Cargo with rust-lld and the Linux musl target
-matching the reference image architecture. Build bcapture from the current
-checkout. The build uses the locked userland workspace offline.
+matching the reference image architecture. The build uses the locked
+userland workspace in the suite's checkout offline. For a temporary
+manifest outside a checkout, run bcapture from the intended working tree.
 The image records the installed package versions in
 `/usr/share/bcapture-versions`. The archive tools in the initial capture
 image (see `userland/crates/bu-crc/suite/golden/ORACLE`) were

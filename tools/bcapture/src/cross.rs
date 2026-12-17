@@ -1,5 +1,30 @@
 //! Linux helpers are built from the same locked workspace as the guest.
 use super::{container, Case, Oracle, Result, Suite};
+
+#[test]
+fn installed_capture_builds_the_suite_worktree() {
+    let checkout = tempfile::tempdir().unwrap();
+    let workspace = checkout.path().join("userland");
+    let suite = workspace.join("gzip/suite");
+    std::fs::create_dir_all(&suite).unwrap();
+    std::fs::write(workspace.join("Cargo.toml"), "[workspace]").unwrap();
+    assert_eq!(
+        workspace_for(&suite).unwrap(),
+        workspace.canonicalize().unwrap()
+    );
+}
+
+fn workspace_for(suite: &Path) -> std::io::Result<PathBuf> {
+    // A cargo-installed bcapture may outlive its original checkout.
+    // For a temporary manifest copy, use the caller's working tree.
+    let dir = suite.canonicalize()?;
+    let cwd = std::env::current_dir()?;
+    dir.ancestors()
+        .chain(cwd.ancestors())
+        .map(|root| root.join("userland"))
+        .find(|path| path.join("Cargo.toml").is_file())
+        .ok_or_else(|| std::io::Error::other("cannot locate userland workspace for capture"))
+}
 use std::{
     fs::File,
     io::{Read, Seek, Write},
@@ -14,13 +39,16 @@ pub struct Support {
     target: String,
 }
 
-fn build(target: &str, package: &str, kind: &str, binary: &str) -> Result<PathBuf> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../userland")
-        .canonicalize()?;
+fn build(
+    workspace: &Path,
+    target: &str,
+    package: &str,
+    kind: &str,
+    binary: &str,
+) -> Result<PathBuf> {
     let dest = workspace.join("target");
     let status = Command::new("cargo")
-        .current_dir(&workspace)
+        .current_dir(workspace)
         .env(
             format!(
                 "CARGO_TARGET_{}_LINKER",
@@ -90,9 +118,10 @@ impl Support {
             b"amd64" => "x86_64-unknown-linux-musl",
             _ => return Err("unsupported image architecture".into()),
         };
+        let workspace = workspace_for(dir)?;
         let tree = if tree {
             Some((
-                build(target, "bu-case", "--example", "bcapture-tree")?,
+                build(&workspace, target, "bu-case", "--example", "bcapture-tree")?,
                 dir.join("manifest.json").canonicalize()?,
             ))
         } else {
@@ -108,7 +137,13 @@ impl Support {
             }
             (
                 Some(decoder),
-                Some(build(target, &suite.program, "--bin", &suite.binary)?),
+                Some(build(
+                    &workspace,
+                    target,
+                    &suite.program,
+                    "--bin",
+                    &suite.binary,
+                )?),
             )
         } else {
             (None, None)
