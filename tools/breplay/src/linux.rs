@@ -14,6 +14,28 @@ use std::{
     process::Command,
 };
 
+#[test]
+fn unencodable_character_errno() {
+    // POSIX wcrtomb(3) sets EILSEQ for an unrepresentable character.
+    unsafe extern "C" {
+        fn wcrtomb(out: *mut u8, wc: i32, state: *mut std::ffi::c_void) -> usize;
+    }
+    let mut buf = [0; 64];
+    // SAFETY: the C locale needs one byte, and this is the sole caller
+    // using the implicit conversion state. A surrogate cannot be encoded.
+    let n = unsafe { wcrtomb(buf.as_mut_ptr(), 0xd800, std::ptr::null_mut()) };
+    let error = io::Error::last_os_error();
+    assert_eq!(n, usize::MAX);
+    assert!(invalid_name(&error), "{error:?}");
+}
+
+pub fn invalid_name(error: &io::Error) -> bool {
+    // wcrtomb(3), unencodable_character_errno: 0xd800 on ARM64 Linux
+    // in the pinned bcapture image returned errno 84 (uncategorized by std).
+    const EILSEQ: i32 = 84;
+    error.raw_os_error() == Some(EILSEQ)
+}
+
 pub fn unprivileged() -> io::Result<()> {
     let (real, effective) = bu_sys::user_ids();
     if real == 0 || real != effective {

@@ -47,6 +47,10 @@ fn probe() {
             eprintln!(": bad");
             process::exit(7);
         }
+        b"fixture" => {
+            let name = std::ffi::OsStr::from_bytes(b"a\xff");
+            io::stdout().write_all(&fs::read(name).unwrap()).unwrap();
+        }
         b"tty" => {
             use std::io::IsTerminal;
             assert!(io::stdin().is_terminal() && io::stdout().is_terminal());
@@ -133,6 +137,44 @@ fn main() {
         [1, 0, 0],
     );
     println!("ok device opens in a detached session");
+    // Probe the same volume independently. A representable byte name must
+    // reach the command and compare against its golden on both invocations.
+    let name = dir.join(std::ffi::OsStr::from_bytes(b"a\xff"));
+    let accepts_bytes = fs::File::create_new(&name).is_ok();
+    if accepts_bytes {
+        fs::remove_file(name).unwrap();
+    }
+    fs::write(
+        dir.join("fixtures/bytes.json"),
+        r#"{"entries":[{"kind":"file","path":{"hex":"61ff"},"hex":"ff"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("fixtures/long.json"),
+        format!(
+            r#"{{"entries":[{{"kind":"file","path":"{}"}}]}}"#,
+            "a".repeat(4096)
+        ),
+    )
+    .unwrap();
+    for id in ["one", "two", "long"] {
+        golden(id, b"\xff", b"", "0\n");
+    }
+    let counts = if accepts_bytes { [3, 0, 1] } else { [1, 0, 3] };
+    let out = run(
+        r#"{"id":"one","source":"manual","fixture":"bytes","argv":["fixture"]},
+        {"id":"two","source":"manual","fixture":"bytes","argv":["fixture"]},
+        {"id":"long","source":"manual","fixture":"long","argv":["fixture"]},
+        {"id":"devices","source":"manual","argv":["devices"]}"#,
+        0,
+        counts,
+    );
+    assert_eq!(
+        out.matches(r#""detail":"host lacks the facility""#).count() as u64,
+        counts[2],
+        "{out}"
+    );
+    println!("ok refused fixture names count as complete and preserve runnable cases");
     fs::write(
         dir.join("fixtures/data.json"),
         r#"{"entries":[{"path":"data","kind":"file","hex":"80"},{"path":"outside","kind":"symlink","target":"../escaped"}]}"#,
