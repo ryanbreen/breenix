@@ -50,3 +50,23 @@ class BenchTest(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0)
             self.assertIn(b"grep output mismatch", run.stderr)
             self.assertEqual(run.stdout, b"")
+
+    def test_wrong_bytes_rejected_during_timing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.write_bytes(b"good\n")
+            # Skip /dev/null, then corrupt only the first timed file, keeping its size.
+            candidate = root / "tool"
+            candidate.write_text(
+                "#!/bin/sh\n"
+                "test -f /dev/stdout || exit 0\n"
+                "printf x >>calls\n"
+                'if [ "$(cat calls)" = xxx ]; then echo oops; else cat; fi\n'
+            )
+            candidate.chmod(0o755)
+            run = subprocess.run(["bash", bench.WORKER, source, candidate, "/bin/cat",
+                                  "grep", "RO"], cwd=root, capture_output=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(b"timed candidate output mismatch", run.stderr)
+            self.assertEqual((root / "calls").read_bytes(), b"xxx")

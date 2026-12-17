@@ -38,24 +38,26 @@ esac
 wc -c <candidate
 wc -c <reference
 
-# Warm both execution paths with the same file descriptors as the samples.
-"$ours" "$@" <input >/dev/null
-"$ref" "$@" <input >/dev/null
+# Use a regular file throughout so tools cannot skip work on /dev/null.
+"$ours" "$@" <input >sample
+"$ref" "$@" <input >sample
 exec 3>&2
 TIMEFORMAT='%3U %3S'
 measure_command() {
-    local start end
+    local expected=$1 start end
+    shift
     start=$EPOCHREALTIME
-    { time "$@" <input >/dev/null 2>&3; } 2>&1
+    { time "$@" <input >sample 2>&3; } 2>&1
     end=$EPOCHREALTIME
+    cmp -s sample "$expected" || { echo "timed $expected output mismatch" >&2; exit 1; }
     printf '%s\n' "$(( 10#${end/./} - 10#${start/./} ))"
 }
 for (( i=0; i<${#order}; ++i )); do
     if [[ ${order:i:1} == O ]]; then
-        measure_command "$ours" "$@"
-        measure_command "$ref" "$@"
+        measure_command candidate "$ours" "$@"
+        measure_command reference "$ref" "$@"
     else
-        measure_command "$ref" "$@"
-        measure_command "$ours" "$@"
+        measure_command reference "$ref" "$@"
+        measure_command candidate "$ours" "$@"
     fi
 done

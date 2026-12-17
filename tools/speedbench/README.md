@@ -37,8 +37,11 @@ For grep the two outputs must match byte for byte. A command failure or
 mismatch fails the run and leaves the row without a score. A speed or size
 miss is a valid measurement.
 
-After a warm pass per side, each pair uses a seeded random order and
-redirects stdout directly to `/dev/null`. Tools may optimize that destination.
+After a warm pass per side, each pair uses a seeded random order.
+Warm-ups and timed commands truncate a regular file for stdout so tools
+cannot skip work on `/dev/null`. After stopping the timer, the worker compares
+each sample byte for byte with that side's verified output. Compare timings
+only with other regular-file runs.
 A fresh output directory gets `results.json` with raw pairs in seconds and
 byte counts, plus `table.md` with wall and CPU medians. CPU is user plus
 system time at millisecond resolution. The score is the median of within-pair
