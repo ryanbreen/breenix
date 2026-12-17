@@ -41,7 +41,7 @@ extern "C" {
     // by remaining_names after a failed directory open.
     #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
     #[cfg_attr(not(target_os = "linux"), link_name = "__error")]
-    fn errno_slot() -> *mut i32;
+    pub(super) fn errno_slot() -> *mut i32;
 }
 
 #[derive(Clone, Copy)]

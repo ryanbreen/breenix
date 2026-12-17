@@ -2,8 +2,12 @@
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::signals::{sigaction, sigprocmask};
 #[cfg(target_os = "linux")]
-pub use crate::os::abi::{SIG_BLOCK, SIG_IGN, SIG_SETMASK};
-use crate::{os::signal as native, os_error};
+pub use crate::os::abi::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
+#[cfg(target_os = "linux")]
+pub use crate::os::posix::usage::{getitimer, setitimer};
+use crate::os::signal as native;
+#[cfg(target_os = "breenix")]
+use crate::os_error;
 use std::io;
 #[cfg(target_os = "linux")]
 mod numbers {
@@ -20,7 +24,7 @@ mod numbers {
 #[cfg(target_os = "breenix")]
 use native as numbers;
 #[cfg(target_os = "breenix")]
-pub use native::{SIG_BLOCK, SIG_IGN, SIG_SETMASK};
+pub use native::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Signal(i32);
@@ -44,6 +48,8 @@ names! {
     IO = SIGIO, PWR = SIGPWR, SYS = SIGSYS,
 }
 
+pub use self::SIGSYS as LAST_NAMED;
+
 impl Signal {
     pub fn from_number(number: i32) -> Option<Self> {
         (sigmask(number) != 0).then_some(Self(number))
@@ -57,8 +63,8 @@ impl Signal {
 }
 
 pub use native::{
-    sigmask, signame, ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK,
-    SA_RESETHAND, SA_RESTART, SA_RESTORER, SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
+    sigmask, signame, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND,
+    SA_RESTORER, SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -194,6 +200,7 @@ pub struct Itimerval {
     pub it_value: Timeval,
 }
 
+#[cfg(target_os = "breenix")]
 fn timer(t: native::Itimerval) -> Itimerval {
     let convert = |v: native::Timeval| Timeval {
         tv_sec: v.tv_sec,
@@ -204,12 +211,14 @@ fn timer(t: native::Itimerval) -> Itimerval {
         it_value: convert(t.it_value),
     }
 }
+#[cfg(target_os = "breenix")]
 pub fn getitimer(which: i32, current: &mut Itimerval) -> io::Result<()> {
     let mut saved = native::Itimerval::default();
     native::getitimer(which, &mut saved).map_err(os_error)?;
     *current = timer(saved);
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setitimer(which: i32, t: &Itimerval, old: Option<&mut Itimerval>) -> io::Result<()> {
     let convert = |v: Timeval| native::Timeval {
         tv_sec: v.tv_sec,

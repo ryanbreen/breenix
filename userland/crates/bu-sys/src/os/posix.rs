@@ -20,6 +20,10 @@ use std::{
 mod deferred;
 mod directory;
 mod filesystem;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod jobs;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod usage;
 #[cfg(not(target_os = "linux"))]
 pub use abi::device;
 pub use directory::{directory_names, Entry};
@@ -62,7 +66,6 @@ extern "C" {
     fn terminal_fd(fd: i32) -> i32;
     #[cfg(not(target_os = "linux"))]
     fn getgid() -> u32;
-    #[cfg(not(target_os = "linux"))]
     fn dup2(from: i32, to: i32) -> i32;
 }
 
@@ -262,9 +265,15 @@ pub mod process {
         // SAFETY: kill(2) takes two signed scalar arguments.
         checked(unsafe { crate::kill(pid, signal) })
     }
+    #[cfg(target_os = "freebsd")]
     pub fn flock(fd: BorrowedFd<'_>, operation: i32) -> io::Result<()> {
         launch::lock_number(fd.as_raw_fd(), operation)
     }
+    #[cfg(target_os = "macos")]
+    pub use super::jobs::{
+        flock, getpriority, reap, setpriority, Scope, Usage, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
+    };
+    #[cfg(target_os = "freebsd")]
     #[derive(Clone, Copy)]
     pub enum Scope {
         Process,
@@ -313,17 +322,25 @@ pub mod process {
         checked(sid)?;
         Ok(sid as u64)
     }
+    #[cfg(target_os = "freebsd")]
     pub fn getpriority(_: Scope, _: u32) -> io::Result<i32> {
         unsupported()
     }
+    #[cfg(target_os = "freebsd")]
     pub fn setpriority(_: Scope, _: u32, _: i32) -> io::Result<()> {
         unsupported()
     }
     pub use super::credentials::*;
 }
 
-#[cfg(not(target_os = "linux"))]
 pub mod launch {
+    #[cfg(target_os = "linux")]
+    pub use super::abi::{
+        signals::wait_signal,
+        tty::{controlling_stdout, session},
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub use super::jobs::{inherit, monitor};
     use super::*;
     #[cfg(target_os = "freebsd")]
     use std::time::Duration;
@@ -333,10 +350,23 @@ pub mod launch {
     }
     pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
         // SAFETY: flock(2) checks a numeric descriptor without a Rust borrow.
-        checked(unsafe { crate::flock(number, op) })
+        let result = checked(unsafe { crate::flock(number, op) });
+        #[cfg(target_os = "macos")]
+        if op & !abi::LOCK_NB == abi::LOCK_UN
+            && result
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(abi::ENOTSUP))
+            && abi::is_pipe(number)
+        {
+            // A pipe cannot hold an advisory lock on macOS. Releasing
+            // an absent lock is idempotent. Acquisition still fails.
+            return Ok(());
+        }
+        result
     }
     pub fn ignore_hangup() -> io::Result<()> {
-        unsupported()
+        use crate::signal::{sigaction, Sigaction, SIGHUP};
+        sigaction(SIGHUP, Some(&Sigaction::ignore()), None)
     }
     pub use crate::pager::{on_exit, with_pager_signals};
     pub fn group_leader() -> io::Result<bool> {
@@ -346,6 +376,7 @@ pub mod launch {
         // SAFETY: getpgrp(2) takes no arguments.
         Ok(unsafe { getpgrp() } as u32 == std::process::id())
     }
+    #[cfg(not(target_os = "linux"))]
     pub fn session(ctty: bool) -> io::Result<()> {
         #[cfg(target_os = "freebsd")]
         if ctty {
@@ -364,9 +395,11 @@ pub mod launch {
             cmd.pre_exec(move || session(ctty));
         }
     }
+    #[cfg(target_os = "freebsd")]
     pub fn inherit(_: i32, _: bool) -> io::Result<()> {
         unsupported()
     }
+    #[cfg(target_os = "freebsd")]
     pub fn monitor(_: &mut Command, _: u64, _: bool) -> io::Result<fn()> {
         unsupported()
     }
@@ -376,6 +409,7 @@ pub mod launch {
     pub fn wait_signal(_: u64, _: Option<Duration>) -> io::Result<Option<i32>> {
         unsupported()
     }
+    #[cfg(not(target_os = "linux"))]
     pub fn controlling_stdout(cmd: &mut Command) {
         #[cfg(target_os = "macos")]
         // SAFETY: only ioctl and errno conversion between fork and exec.

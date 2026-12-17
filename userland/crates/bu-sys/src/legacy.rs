@@ -21,9 +21,14 @@ mod system;
 pub use os::posix::{datetime, processor_count, set_clock_time, sync_storage};
 #[cfg(target_os = "breenix")]
 pub use pattern::BasicPattern;
+#[cfg(target_os = "breenix")]
 pub mod launch;
+#[cfg(target_os = "linux")]
+pub use os::posix::launch;
 pub mod process;
+#[cfg(target_os = "breenix")]
 use libbreenix::{error::Error, types::Fd};
+#[cfg(target_os = "breenix")]
 use std::os::fd::{AsRawFd, BorrowedFd};
 
 pub use system::*;
@@ -110,6 +115,7 @@ pub fn make_node(path: &std::path::Path, mode: u32, device: u64) -> io::Result<(
     Ok(())
 }
 
+#[cfg(target_os = "breenix")]
 fn descriptor(fd: BorrowedFd<'_>) -> Fd {
     Fd::from_raw(fd.as_raw_fd() as u64)
 }
@@ -210,6 +216,7 @@ pub use directory::{directory_names, Entry};
 #[cfg(target_os = "breenix")]
 pub use file_status::{group_name, owner_name};
 
+#[cfg(target_os = "breenix")]
 fn os_error(Error::Os(errno): Error) -> io::Error {
     io::Error::from_raw_os_error(errno as i32)
 }
