@@ -21,6 +21,7 @@ pub struct Progress {
     signal: Option<i32>,
     start: Option<Instant>,
     bytes: Cell<u64>,
+    pub skipped: Cell<u64>,
 }
 
 impl Progress {
@@ -95,7 +96,7 @@ impl Progress {
         };
         let requested = self.signal.is_some() && REQUEST.swap(false, Ordering::Relaxed);
         if requested || self.totals && finished {
-            let bytes = u128::from(self.bytes.get());
+            let bytes = u128::from(self.bytes.get()) + u128::from(self.skipped.get());
             let rate = bytes * 1_000_000_000 / start.elapsed().as_nanos().max(1);
             let verb = if writing { "written" } else { "read" };
             let scale = bu_fmt::Scale::IecI;

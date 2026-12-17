@@ -1,6 +1,8 @@
 use super::*;
 use extract::{clean, Root};
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
 struct Body<'a, R> {
     inner: io::Take<&'a mut R>,
@@ -79,14 +81,14 @@ fn ordinary_files_fit_without_unbounding_long_paths() {
     assert!(50_000 * charge(&file) > METADATA_LIMIT);
 }
 
-pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
+pub fn run<R: Read>(o: &Options, r: &mut Input<BufReader<R>>, file: Option<&File>) -> Result<()> {
     let mut root = if o.op == b'x' && !o.verify {
         Some(Root::new(&o.dir, o)?)
     } else {
         None
     };
     let mut failure = None;
-    let stream = members(o, r, &mut root, &mut failure);
+    let stream = members(o, r, file, &mut root, &mut failure);
     // Finalize completed members even if the next header or body was short.
     let finish = root.map_or(Ok(()), Root::finish);
     if stream.is_ok() && finish.is_ok() && !o.tar && !o.quiet {
@@ -95,9 +97,37 @@ pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
     failure.map_or(Ok(()), Err).and(stream).and(finish)
 }
 
+fn skip_payload(
+    o: &Options,
+    r: &mut Input<BufReader<impl Read>>,
+    file: Option<&File>,
+    size: u64,
+) -> Result<()> {
+    // The descriptor is ahead of the parser by the unread buffer.
+    // Seek only over complete records known to exist. A short archive
+    // must still fail the exact read.
+    let buffered = r.inner.buffer().len();
+    let record = progress::RECORD as u64;
+    let jump = size.saturating_sub(buffered as u64) / record * record;
+    let Some(mut file) = file.filter(|_| jump != 0) else {
+        return skip(r, size);
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || size > meta.len().saturating_sub(r.pos) {
+        return skip(r, size);
+    }
+    file.seek(SeekFrom::Current(jump as i64))?;
+    r.inner.consume(buffered);
+    r.pos += buffered as u64 + jump;
+    let skipped = &o.progress.skipped;
+    skipped.set(skipped.get() + jump);
+    skip(r, size - buffered as u64 - jump)
+}
+
 fn members<R: Read>(
     o: &Options,
-    r: &mut Input<R>,
+    r: &mut Input<BufReader<R>>,
+    file: Option<&File>,
     root: &mut Option<Root>,
     failure: &mut Option<io::Error>,
 ) -> Result<()> {
@@ -127,6 +157,13 @@ fn members<R: Read>(
                 }
             }))
             && !o.excluded(&e.name);
+        if o.op == b't' && selected {
+            o.preview(&mut e)?;
+        }
+        if o.tar && o.op == b't' {
+            skip_payload(o, r, file, e.stored + pad(e.stored, 512))?;
+            continue;
+        }
         let data_block = r.pos / 512;
         let mut body = Body {
             inner: r.take(e.stored),
@@ -140,9 +177,6 @@ fn members<R: Read>(
             None
         };
         if selected || pending.is_some() {
-            if o.op == b't' {
-                o.preview(&mut e)?
-            }
             if let Some(dest) = root {
                 let result = (|| -> Result<()> {
                     let original =

@@ -201,8 +201,8 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     let result = match opts.op {
         b'c' => create::run(&opts),
         b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts),
-        _ => filter::read(&opts, |stream| {
-            status = read_archive(&opts, stream, steps)?;
+        _ => filter::read(&opts, |stream, file| {
+            status = read_archive(&opts, stream, file, steps)?;
             Ok(())
         }),
     };
@@ -213,6 +213,7 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
 fn read_archive(
     opts: &Options,
     stream: &mut dyn Read,
+    file: Option<&std::fs::File>,
     steps: &mut Option<u64>,
 ) -> Result<ExitCode> {
     let is_tar = opts.tar;
@@ -233,7 +234,7 @@ fn read_archive(
     let res = match opts.op {
         b'd' => tar::compare::run(opts, &mut input),
         tar::TEST_LABEL => tar::test_label(opts, &mut input),
-        _ => unpack::run(opts, &mut input).map(|()| ExitCode::SUCCESS),
+        _ => unpack::run(opts, &mut input, file).map(|()| ExitCode::SUCCESS),
     };
     *steps = input.limit.map(|_| input.steps);
     if res

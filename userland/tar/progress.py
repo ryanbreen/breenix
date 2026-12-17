@@ -29,6 +29,25 @@ class Progress(unittest.TestCase):
             self.assertRegex(result.stderr, rb"^tar: " + action + rb" checkpoint 10\nTotal bytes "
                              + verb + rb": 102400 \(100KiB, [0-9]+(?:\.[0-9])?(?:[KMGTPE]i)?B/s\)\n\Z")
 
+    def test_list_skips_payload_records(self):
+        # GNU tar 1.35 seeks over whole records between the two headers.
+        (self.root / "big").write_bytes(bytes(300 * 1024))
+        (self.root / "member").write_bytes(b"hello")
+        subprocess.run([TAR, "cf", "a", "big", "member"], cwd=self.root, check=True)
+        result = subprocess.run([TAR, "-tRf", "a", "--checkpoint=1", "--totals"],
+                                cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"block 0: big\nblock 601: member\n"
+                         b"block 603: ** Block of NULs **\n")
+        self.assertTrue(result.stderr.startswith(b"tar: Read checkpoint 1\ntar: Read checkpoint 2\n"
+                        b"Total bytes read: 317440 ("), result.stderr)
+        for source, dots in [("a", b""), ("-", b"......")]:
+            data = (self.root / "a").read_bytes() if source == "-" else None
+            result = subprocess.run([TAR, "-tf", source, "--checkpoint=.5"], input=data,
+                                    cwd=self.root, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"big\n" + dots + b"member\n")
+
     def test_requested_total(self):
         # The first prompt confirms that tar has installed its handler.
         (self.root / "data").write_bytes(b"hello")
