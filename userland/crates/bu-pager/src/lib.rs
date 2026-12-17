@@ -47,7 +47,7 @@ enum Action {
     Signal(i32),
     Status(u8),
     Examine(Vec<std::ffi::OsString>, InputFile),
-    Tag(Vec<u8>),
+    Tag(Vec<files::Address>),
     Found(usize, usize, Search),
 }
 
@@ -70,13 +70,12 @@ fn open_notice(name: &std::ffi::OsStr, error: &io::Error) -> Vec<u8> {
 }
 
 fn page_file(
-    opt: &Options,
+    opt: &mut Options,
     index: usize,
     mut src: Source,
     visit: &mut Visit,
     tag: Option<&files::Address>,
 ) -> io::Result<Action> {
-    let name = &opt.files[index];
     let mut display = Display::new(opt.more)?;
     let mut decoder = Decoder::default();
     let mut editor = Prompt::default();
@@ -88,7 +87,7 @@ fn page_file(
     let mut shift = 0usize;
     let mut top = Position::default();
     let mut skip = if startup { opt.start } else { 0 };
-    let mut initial_pattern = opt.pattern.as_deref().filter(|_| startup);
+    let mut initial_pattern = startup && opt.pattern.is_some();
     let mut message: Option<Vec<u8>> = None;
     let mut prefix = false;
     let mut waiting_end = startup && opt.end;
@@ -118,6 +117,7 @@ fn page_file(
     let mut window = opt.window;
     let mut help = false;
     loop {
+        let name = &opt.files[index];
         let (rows, width) = display.tty.size();
         let full = once
             .or(page_size)
@@ -186,7 +186,7 @@ fn page_file(
                     initial_target = Some(end)
                 }
             }
-            if let Some(pattern) = initial_pattern {
+            if let Some(pattern) = opt.pattern.as_deref().filter(|_| initial_pattern) {
                 let mut query = Search::new(pattern, false, opt)?;
                 if let Some(found) = query.find(&mut src, top.byte, false, &display, opt)? {
                     if !query.keep {
@@ -194,7 +194,7 @@ fn page_file(
                     }
                     query.hit = Some(found);
                     search = Some(query);
-                    initial_pattern = None;
+                    initial_pattern = false;
                 } else if src.eof {
                     return Err(io::Error::other("pattern not found"));
                 }
@@ -242,7 +242,7 @@ fn page_file(
         let pending = (!src.eof
             && (src.len == 0
                 || skip > 0
-                || initial_pattern.is_some()
+                || initial_pattern
                 || opt.file_size
                 || (opt.more && page.rows.len() < height && !page.pause)
                 || (!opt.more && opt.quit && first && page.next.byte == src.len)))
@@ -494,7 +494,19 @@ fn page_file(
                     continue;
                 }
                 if mark == b't' {
-                    return Ok(Action::Tag(pattern));
+                    // tags replaces the file list only on a successful lookup.
+                    match opt.tags(&pattern) {
+                        Ok(addresses) => return Ok(Action::Tag(addresses)),
+                        Err(e) => {
+                            message = Some(if e.kind() == io::ErrorKind::Other {
+                                b"No such tag in tags file  (press RETURN)".to_vec()
+                            } else {
+                                open_notice(&opt.tags, &e)
+                            });
+                            changed = true;
+                            continue;
+                        }
+                    }
                 }
                 if opt.incremental {
                     top = search_origin
@@ -757,13 +769,8 @@ fn execute(mode: Mode) -> io::Result<u8> {
         if !opt.more && !opt.force && name != "-" && input.special()? {
             return Err(io::Error::other("non-regular file (use -f to open)"));
         }
-        let action = page_file(
-            &opt,
-            i,
-            Source::new(input, &opt)?,
-            &mut visit,
-            addresses.get(i),
-        )?;
+        let src = Source::new(input, &opt)?;
+        let action = page_file(&mut opt, i, src, &mut visit, addresses.get(i))?;
         visit.later = true;
         match action {
             Action::Status(code) => return Ok(code),
@@ -775,8 +782,8 @@ fn execute(mode: Mode) -> io::Result<u8> {
                 addresses.clear();
                 opt.tag = None
             }
-            Action::Tag(tag) => {
-                addresses = opt.tags(&tag)?;
+            Action::Tag(found) => {
+                addresses = found;
                 i = 0
             }
             Action::Found(index, at, q) => {

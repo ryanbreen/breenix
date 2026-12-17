@@ -223,6 +223,16 @@ class Pager(unittest.TestCase):
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_unknown_tag(self):
+        self.launch("-T", PAGES, PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b":tnosuch\r")
+        self.until(b"No such tag in tags file  (press RETURN)")
+        os.write(self.master, b"\rj")
+        self.until(b"red fox")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"
