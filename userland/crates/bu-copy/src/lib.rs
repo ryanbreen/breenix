@@ -463,7 +463,8 @@ impl Engine {
                 && !opts.force
                 && !target.is_symlink()
                 && bu_sys::isatty_fd(0)
-                && bu_sys::access(dst.as_os_str().as_encoded_bytes(), bu_sys::W_OK).is_err();
+                && bu_sys::access(dst.as_os_str().as_encoded_bytes(), bu_sys::Access::WRITE)
+                    .is_err();
             if (opts.overwrite == Overwrite::Interactive || protected) && !confirm(dst)? {
                 return Ok(Outcome::Skipped);
             }

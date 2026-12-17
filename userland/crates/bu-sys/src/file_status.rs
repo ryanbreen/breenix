@@ -1,10 +1,11 @@
-pub use libbreenix::fs::Statfs;
+use crate::{os, FsStatus};
+use libbreenix::fs::Statfs;
 use std::{
     collections::HashMap, ffi::OsString, fs, io, os::fd::BorrowedFd, os::unix::ffi::OsStringExt,
     path::Path, sync::OnceLock,
 };
 
-pub fn statfs(path: &Path) -> io::Result<Statfs> {
+pub fn statfs(path: &Path) -> io::Result<FsStatus> {
     use std::os::unix::ffi::OsStrExt;
     extern "C" {
         #[link_name = "statfs"]
@@ -16,12 +17,13 @@ pub fn statfs(path: &Path) -> io::Result<Statfs> {
     if unsafe { path_statfs(name.as_ptr(), &mut result) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    Ok(result)
+    Ok(os::filesystem(result))
 }
 
-pub fn fstatfs(fd: BorrowedFd<'_>) -> io::Result<Statfs> {
+pub fn fstatfs(fd: BorrowedFd<'_>) -> io::Result<FsStatus> {
     libbreenix::fs::fstatfs(super::descriptor(fd))
-        .map_err(|libbreenix::error::Error::Os(errno)| io::Error::from_raw_os_error(errno as i32))
+        .map(os::filesystem)
+        .map_err(super::os_error)
 }
 
 pub struct Mount {
@@ -52,29 +54,31 @@ fn mount_field(mut value: &[u8]) -> OsString {
 }
 
 pub fn mounts() -> io::Result<Vec<Mount>> {
-    mounts_at(Path::new("/proc/mounts"))
+    Mount::parse(&fs::read("/proc/mounts")?)
 }
 
-pub fn mounts_at(path: &Path) -> io::Result<Vec<Mount>> {
-    fs::read(path)?
-        .split(|&b| b == b'\n')
-        .filter(|s| !s.is_empty())
-        .map(|line| {
-            let mut fields = line
-                .split(u8::is_ascii_whitespace)
-                .filter(|s| !s.is_empty());
-            let mut field = || {
-                fields.next().map(mount_field).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "incomplete mount record")
+impl Mount {
+    /// Parse proc-style mount records without interpreting path bytes as text.
+    pub fn parse(data: &[u8]) -> io::Result<Vec<Mount>> {
+        data.split(|&b| b == b'\n')
+            .filter(|s| !s.is_empty())
+            .map(|line| {
+                let mut fields = line
+                    .split(u8::is_ascii_whitespace)
+                    .filter(|s| !s.is_empty());
+                let mut field = || {
+                    fields.next().map(mount_field).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "incomplete mount record")
+                    })
+                };
+                Ok(Mount {
+                    source: field()?,
+                    target: field()?,
+                    kind: field()?,
                 })
-            };
-            Ok(Mount {
-                source: field()?,
-                target: field()?,
-                kind: field()?,
             })
-        })
-        .collect()
+            .collect()
+    }
 }
 
 // Display lookup is not login validation. Keep names as bytes while
@@ -86,7 +90,7 @@ enum Table {
 
 impl Table {
     fn entry<'a>(&self, line: &'a [u8]) -> Option<(u32, &'a [u8])> {
-        use super::accounts::parse::id;
+        use super::identity::parse::id;
         if line.iter().any(u8::is_ascii_control) {
             return None;
         }

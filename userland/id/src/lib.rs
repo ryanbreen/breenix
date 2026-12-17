@@ -1,7 +1,7 @@
 use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
-use bu_sys::accounts::{parse::id, session};
+use bu_sys::identity::{parse::id, session};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;

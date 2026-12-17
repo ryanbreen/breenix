@@ -1,30 +1,57 @@
 //! Process and I/O support for Breenix userland commands.
 
-pub use libbreenix::accounts;
-pub use libbreenix::crypto::rand::getrandom_bytes;
-pub use libbreenix::fs::{access, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, R_OK, W_OK, X_OK};
-pub use libbreenix::fs::{S_IFBLK, S_IFCHR, S_IFIFO};
+mod compat;
+pub use compat::*;
+mod os;
+mod types;
+pub use types::*;
+pub mod signal;
+pub use signal::{Signal, SignalSet};
+pub mod terminal;
+pub use terminal::Termios;
+pub mod identity;
+
+// bu-machine depends on this crate. Share the source of its old entry
+// points for one wave so the compatibility names cannot form a Cargo cycle.
+extern crate self as bu_sys;
+#[deprecated(note = "use bu_machine instead (PU2-5 removes these paths)")]
+#[path = "../../bu-machine/src/lib.rs"]
+mod machine;
+#[cfg(target_arch = "x86_64")]
+#[expect(deprecated, reason = "PU2-5 removes this compatibility export")]
+pub use machine::cpuid;
+#[expect(deprecated, reason = "PU2-5 removes this compatibility export")]
+pub use machine::{klog, mounts_at, timex, vt};
+
 mod scratch;
 mod stdio;
 pub use stdio::{stderr, stdin, stdout_ready};
 mod system;
 pub use scratch::ScratchFile;
+#[cfg(target_os = "breenix")]
 mod pattern;
+#[cfg(target_os = "breenix")]
 pub use pattern::BasicPattern;
 pub mod configuration;
-pub mod klog;
 pub mod launch;
 pub mod process;
-pub mod timex;
-pub mod vt;
-pub use libbreenix::signal as signals;
-pub use libbreenix::termios::{self, Termios};
 use libbreenix::{error::Error, types::Fd};
-pub use libbreenix::{time::clock_settime, types::Timespec};
+
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::process::ExitCode;
 pub use system::*;
+
+pub fn access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+    os::fs::access(path, mode).map_err(os_error)
+}
+pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
+    libbreenix::crypto::rand::getrandom_bytes(buf)
+        .map_err(|e| io::Error::from_raw_os_error(-e as i32))
+}
+pub fn clock_settime(clock: u32, t: &Timespec) -> io::Result<()> {
+    libbreenix::time::clock_settime(clock, &os::native_time(*t)).map_err(os_error)
+}
 
 /// Set access and modification times as (seconds, nanoseconds) since the epoch.
 pub fn set_file_times(
@@ -33,25 +60,44 @@ pub fn set_file_times(
     modified: (i64, i64),
     no_follow: bool,
 ) -> io::Result<()> {
-    use libbreenix::types::Timespec;
-    use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     const AT_FDCWD: i32 = -100;
-    const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+    let times = [accessed, modified].map(|(tv_sec, tv_nsec)| Timespec { tv_sec, tv_nsec });
+    set_times_at(AT_FDCWD, &path, times, no_follow)
+}
+
+/// Set both times relative to the supplied directory without following a link.
+pub fn set_link_times_at(
+    dir: BorrowedFd<'_>,
+    path: &std::ffi::CStr,
+    time: Timespec,
+) -> io::Result<()> {
+    set_times_at(dir.as_raw_fd(), path, [time; 2], true)
+}
+
+fn set_times_at(
+    dir: i32,
+    path: &std::ffi::CStr,
+    times: [Timespec; 2],
+    no_follow: bool,
+) -> io::Result<()> {
     extern "C" {
         fn utimensat(
             dir: i32,
             path: *const std::ffi::c_char,
-            times: *const Timespec,
+            times: *const libbreenix::types::Timespec,
             flags: i32,
         ) -> i32;
     }
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    let times = [accessed, modified].map(|(tv_sec, tv_nsec)| Timespec { tv_sec, tv_nsec });
-    let flags = if no_follow { AT_SYMLINK_NOFOLLOW } else { 0 };
-    // SAFETY: the terminated path and both C-layout timespecs outlive the call.
-    if unsafe { utimensat(AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) } == -1 {
+    let times = times.map(os::native_time);
+    let flags = if no_follow {
+        os::AT_SYMLINK_NOFOLLOW
+    } else {
+        0
+    };
+    // SAFETY: the terminated path and both native timestamps outlive the call.
+    if unsafe { utimensat(dir, path.as_ptr(), times.as_ptr(), flags) } == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -76,31 +122,28 @@ fn descriptor(fd: BorrowedFd<'_>) -> Fd {
 }
 
 pub fn isatty(fd: BorrowedFd<'_>) -> bool {
-    termios::isatty(descriptor(fd))
+    os::tty::isatty(descriptor(fd))
 }
 
 /// Probe an argument supplied by the caller, which may name a closed descriptor.
 pub fn isatty_fd(fd: u32) -> bool {
-    termios::isatty(Fd::from_raw(fd.into()))
+    os::tty::isatty(Fd::from_raw(fd.into()))
 }
 
 pub fn terminal_columns(fd: BorrowedFd<'_>) -> Option<u16> {
-    termios::get_winsize(descriptor(fd))
-        .ok()
-        .map(|ws| ws.ws_col)
+    terminal::window_size(fd).ok().map(|ws| ws.ws_col)
 }
 
-pub fn tcgetattr(fd: BorrowedFd<'_>) -> Result<Termios, Error> {
-    let mut attrs = Termios::default();
-    termios::tcgetattr(descriptor(fd), &mut attrs)?;
-    Ok(attrs)
+pub fn tcgetattr(fd: BorrowedFd<'_>) -> io::Result<Termios> {
+    let mut attrs = os::tty::Termios::default();
+    os::tty::tcgetattr(descriptor(fd), &mut attrs).map_err(os_error)?;
+    Ok(os::attributes(attrs))
+}
+pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
+    os::tty::tcsetattr(descriptor(fd), action, &os::native_attributes(attrs)).map_err(os_error)
 }
 
-pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> Result<(), Error> {
-    termios::tcsetattr(descriptor(fd), action, attrs)
-}
-
-const SIGPIPE: i32 = 13;
+const SIGPIPE: i32 = signal::SIGPIPE;
 const SIG_DFL: usize = 0;
 const SIG_ERR: usize = usize::MAX;
 const STDOUT_FILENO: i32 = 1;
@@ -118,7 +161,7 @@ pub fn wait_interval(ns: u64) -> io::Result<()> {
 }
 pub fn process_gone(pid: i32) -> bool {
     matches!(
-        signals::kill(pid, 0),
+        os::signal::kill(pid, 0),
         Err(Error::Os(libbreenix::Errno::ESRCH))
     )
 }
@@ -136,7 +179,7 @@ pub fn default_sigpipe() -> io::Result<()> {
 /// Let a filter parent handle EPIPE while its children retain normal SIGPIPE.
 pub fn ignore_sigpipe() -> io::Result<()> {
     // SAFETY: signal takes a process-wide disposition, with no borrowed data.
-    if unsafe { signal(SIGPIPE, signals::SIG_IGN as usize) } == SIG_ERR {
+    if unsafe { signal(SIGPIPE, signal::SIG_IGN as usize) } == SIG_ERR {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -223,7 +266,7 @@ pub fn nonblocking(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;
-    const O_NONBLOCK: i32 = 0x800;
+    const O_NONBLOCK: i32 = OpenFlags::NONBLOCK as i32;
     let fd = fd.as_raw_fd();
     // SAFETY: the descriptor is borrowed and these commands use no pointer.
     let flags = unsafe { fcntl(fd, F_GETFL) };
@@ -296,24 +339,17 @@ pub fn prepare_case_child(command: &mut std::process::Command, caps: &[(Resource
     }
 }
 
-#[cfg(feature = "bench")]
-pub mod bench;
-#[cfg(feature = "bench")]
-mod bench_dir;
 pub mod datetime;
 mod directory;
 pub use directory::{directory_names, Entry};
-pub use libbreenix::fs::Stat;
 
 mod file_status;
-pub use file_status::{
-    fstatfs, group_name, mode_string, mounts, mounts_at, owner_name, statfs, Mount, Statfs,
-};
+pub use file_status::{fstatfs, group_name, mode_string, mounts, owner_name, statfs, Mount};
 
 /// Restore waitable child exits even if the invoking shell ignored SIGCHLD.
 pub fn default_sigchld() -> io::Result<()> {
     // SAFETY: SIG_DFL is a valid disposition for SIGCHLD.
-    if unsafe { signal(signals::SIGCHLD, SIG_DFL) } == SIG_ERR {
+    if unsafe { signal(signal::SIGCHLD, SIG_DFL) } == SIG_ERR {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -327,9 +363,9 @@ fn os_error(Error::Os(errno): Error) -> io::Error {
 /// and the wait remains pending. A notification is only a hint, never a reap.
 pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     use libbreenix::syscall::{nr, raw};
-    let mask = 1u64 << (signals::SIGCHLD - 1);
-    let mut old = 0;
-    signals::sigprocmask(signals::SIG_BLOCK, Some(&mask), Some(&mut old)).map_err(os_error)?;
+    let mut mask = SignalSet::default();
+    mask.insert(Signal::CHLD);
+    let old = mask.block()?;
     let result = loop {
         match scan() {
             Ok(Some(done)) => break Ok(done),
@@ -337,14 +373,14 @@ pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io:
             Ok(None) => {}
         }
         // SAFETY: the kernel reads one live signal mask, with no output or timeout.
-        let ret = unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask as *const u64 as u64, 0, 0, 8) };
+        let ret = unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask.0 as *const u64 as u64, 0, 0, 8) };
         if let Err(e) = Error::from_syscall(ret as i64).map_err(os_error) {
             if e.kind() != io::ErrorKind::Interrupted {
                 break Err(e);
             }
         }
     };
-    signals::sigprocmask(signals::SIG_SETMASK, Some(&old), None).map_err(os_error)?;
+    old.restore()?;
     result
 }
 

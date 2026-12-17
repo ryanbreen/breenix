@@ -1,7 +1,7 @@
 //! openvt(1). The parent retains the original console for -sw and for
 //! failed launches. No descriptor ever requests a session takeover.
 use bu_run::{fail, Flag, Required, Spec};
-use bu_sys::{accounts::session, launch};
+use bu_sys::{identity::session, launch};
 use bu_vt as vt;
 use std::{
     ffi::{OsStr, OsString},

@@ -1,5 +1,5 @@
 use crate::{Metrics, Phases};
-use bu_sys::bench::{await_reclamation, fork_exec_wait, settle_reclamation, ReclaimObservation};
+use bbench::bench::{await_reclamation, fork_exec_wait, settle_reclamation, ReclaimObservation};
 use std::io;
 use std::path::Path;
 use std::time::Instant;

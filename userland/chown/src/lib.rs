@@ -1,7 +1,7 @@
 mod mode;
 use bu_diag::{file_error, Diagnostics};
 use bu_opt::{Arg, Spec};
-use bu_sys::accounts::parse::id;
+use bu_sys::identity::parse::id;
 use bu_walk::{Event, Follow};
 pub use mode::mode;
 use std::{

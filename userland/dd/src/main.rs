@@ -174,9 +174,9 @@ impl Job {
                                     &mut j.output_flags
                                 };
                                 *flags |= if item == "nofollow" {
-                                    bu_sys::O_NOFOLLOW
+                                    bu_sys::OpenFlags::NOFOLLOW
                                 } else {
-                                    bu_sys::O_NONBLOCK
+                                    bu_sys::OpenFlags::NONBLOCK
                                 } as i32;
                             }
                             ("conv", "sync") => j.pad = true,

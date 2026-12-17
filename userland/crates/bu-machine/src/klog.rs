@@ -62,5 +62,7 @@ pub fn position(fd: BorrowedFd<'_>, new_only: bool) -> io::Result<()> {
 }
 
 pub fn monotonic() -> io::Result<super::Timespec> {
-    libbreenix::time::now_monotonic().map_err(super::os_error)
+    libbreenix::time::now_monotonic()
+        .map(super::timestamp)
+        .map_err(super::os_error)
 }

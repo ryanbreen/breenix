@@ -192,7 +192,7 @@ fn main() -> ExitCode {
         },
     )
 }
-use bu_sys::{directory_names, Entry, Stat};
+use bu_sys::{directory_names, Entry, Status};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -225,7 +225,7 @@ struct Remover<'a> {
 /// A directory whose entries are being removed.
 struct Level {
     path_len: usize,
-    status: Stat,
+    status: Status,
     names: std::vec::IntoIter<OsString>,
     /// An entry stays, so the directory must too.
     kept: bool,
@@ -243,7 +243,7 @@ fn entry<'a>(parent: Option<&'a File>, path: &'a Path) -> Entry<'a> {
     };
     Entry { parent, name }
 }
-fn id(status: &Stat) -> (u64, u64) {
+fn id(status: &Status) -> (u64, u64) {
     (status.st_dev, status.st_ino)
 }
 fn failure(path: &Path, e: &io::Error) -> String {
@@ -408,7 +408,7 @@ impl Remover<'_> {
     }
 
     /// Returns false if the user declined.
-    fn remove(&mut self, at: Entry, path: &Path, status: &Stat) -> Result<bool, String> {
+    fn remove(&mut self, at: Entry, path: &Path, status: &Status) -> Result<bool, String> {
         let directory = status.is_dir();
         if self.ask == "always" || self.guard {
             let protected = !status.is_symlink() && !at.is_writable();

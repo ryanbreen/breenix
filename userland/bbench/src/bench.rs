@@ -1,4 +1,4 @@
-//! Process, directory and memory operations for the benchmark probe.
+//! Process, directory, and memory operations for the benchmark probe.
 use std::ffi::{c_void, CString};
 use std::fs::File;
 use std::io;

@@ -1,6 +1,6 @@
 //! Directory entries addressed by descriptor. A rename, or a link put in the
 //! place of a path component, cannot redirect an operation on such an entry.
-use libbreenix::fs::{Stat, AT_SYMLINK_NOFOLLOW, O_DIRECTORY, W_OK};
+use libbreenix::fs::{Stat, AT_SYMLINK_NOFOLLOW, O_DIRECTORY, O_NOFOLLOW, W_OK};
 use libbreenix::syscall::{nr, raw};
 use std::{
     ffi::{CString, OsStr, OsString},
@@ -16,10 +16,6 @@ use std::{
 const AT_FDCWD: i32 = -100;
 const AT_REMOVEDIR: u64 = 0x200;
 const O_CLOEXEC: u32 = 0x80000;
-#[cfg(target_arch = "x86_64")]
-const O_NOFOLLOW: u32 = 0x20000;
-#[cfg(target_arch = "aarch64")]
-const O_NOFOLLOW: u32 = 0x8000;
 
 /// A path relative to an open directory, or to the current one. No call
 /// except `is_writable` and `pin_directory` follows a final symbolic link.
@@ -36,14 +32,14 @@ impl Entry<'_> {
         result(call(parent as i64 as u64, name.as_ptr() as u64))
     }
 
-    pub fn status(&self) -> io::Result<Stat> {
+    pub fn status(&self) -> io::Result<crate::Status> {
         let mut status = Stat::new();
         let out = &mut status as *mut Stat as u64;
         // SAFETY: the name is NUL-terminated and status is writable for the call.
         self.call(|dir, name| unsafe {
             raw::syscall4(nr::NEWFSTATAT, dir, name, out, AT_SYMLINK_NOFOLLOW.into())
         })?;
-        Ok(status)
+        Ok(crate::os::status(status))
     }
 
     /// Open a directory for reading its entries and addressing them.

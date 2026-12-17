@@ -2,13 +2,14 @@ mod modes;
 
 use bu_diag::{file_error, Diagnostics};
 use bu_quote::locale;
-use libbreenix::{error::Error, termios::*, Errno, Fd};
+use bu_sys::terminal::*;
+use libbreenix::Errno;
 use std::{
     ffi::{OsStr, OsString},
     fs::OpenOptions,
     io::{self, Write},
     os::{
-        fd::AsRawFd,
+        fd::AsFd,
         unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     },
     process::ExitCode,
@@ -199,39 +200,38 @@ fn run(o: Options<'_>) -> Result<()> {
         .map(|path| {
             OpenOptions::new()
                 .read(true)
-                .custom_flags(libbreenix::pty::O_NOCTTY | bu_sys::O_NONBLOCK as i32)
+                .custom_flags(libbreenix::pty::O_NOCTTY | bu_sys::OpenFlags::NONBLOCK as i32)
                 .open(path)
                 .map_err(|e| error(format!("{}: {}", bu_diag::input_name(path), file_error(&e))))
         })
         .transpose()?;
-    let fd = device
-        .as_ref()
-        .map_or(Fd::STDIN, |f| Fd::from_raw(f.as_raw_fd() as u64));
+    let input = io::stdin();
+    let fd = device.as_ref().map_or(input.as_fd(), AsFd::as_fd);
     let label = o
         .device
         .map(bu_diag::input_name)
         .unwrap_or_else(|| "'standard input'".into());
-    let problem = |Error::Os(e): Error| {
-        let reason = if e == Errno::ENOTTY {
+    let problem = |e: io::Error| {
+        let reason = if e.raw_os_error() == Some(Errno::ENOTTY as i32) {
             "Inappropriate ioctl for device".to_owned()
         } else {
-            file_error(&io::Error::from_raw_os_error(e as i32))
+            file_error(&e)
         };
         error(format!("{label}: {reason}"))
     };
-    let mut t = Termios::default();
     // GNU diagnoses malformed settings even on a pipe. Validate them
     // before reporting the read error, without publishing any changes.
-    let attributes = tcgetattr(fd, &mut t);
+    let attributes = bu_sys::tcgetattr(fd);
+    let mut t = attributes.as_ref().copied().unwrap_or_default();
     if o.settings.is_empty() {
         attributes.map_err(problem)?;
         if o.save {
             return write_output(&format!("{}\n", modes::save(&t)));
         }
-        let w = get_winsize(fd).map_err(problem)?;
+        let w = window_size(fd).map_err(problem)?;
         // bcapture --linux: stdout determines wrapping independently
         // of the queried device. COLUMNS and then 80 are fallbacks.
-        let width = get_winsize(Fd::STDOUT)
+        let width = window_size(io::stdout().as_fd())
             .ok()
             .map(|size| size.ws_col)
             .filter(|&n| n != 0)
@@ -251,7 +251,7 @@ fn run(o: Options<'_>) -> Result<()> {
             width as usize,
         ));
     }
-    let window = get_winsize(fd);
+    let window = window_size(fd);
     let mut w = window.as_ref().copied().unwrap_or_default();
     let mut queried_size = false;
     let mut changed = false;
@@ -333,7 +333,7 @@ fn run(o: Options<'_>) -> Result<()> {
         window.map_err(problem)?;
     }
     if resized {
-        set_winsize(fd, &w).map_err(problem)?;
+        set_window_size(fd, &w).map_err(problem)?;
     }
     // bcapture --linux tty-order: the terminal still uses its old ONLCR.
     // Redirected queries flush after the set, even if the write then fails
@@ -343,11 +343,10 @@ fn run(o: Options<'_>) -> Result<()> {
         output.clear();
     }
     if changed {
-        let applied = tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &t);
+        let applied = bu_sys::tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &t);
         write_output(&output)?;
         applied.map_err(problem)?;
-        let mut actual = Termios::default();
-        tcgetattr(fd, &mut actual).map_err(problem)?;
+        let actual = bu_sys::tcgetattr(fd).map_err(problem)?;
         // The reference reports a readback failure for B0 and ispeed 0
         // after applying the change. See the izero and ozero captures.
         if rates[0] == Some(0)

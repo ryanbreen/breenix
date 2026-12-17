@@ -1,8 +1,7 @@
 //! stty(1), GNU Coreutils manual §stty, termios(3). Mode masks and
-//! character slots use the libbreenix TCGETS ABI and libc crate Linux
-//! constants for both target architectures. Ordering, control defaults
+//! character slots follow Breenix TCGETS. Ordering, control defaults,
 //! and the save format follow the pinned bcapture --linux stty captures.
-use libbreenix::termios::{cc, Termios};
+use bu_sys::terminal::{cc, Termios};
 use std::fmt::Write;
 
 pub const CHARS: &[(&str, usize, u8)] = &[
@@ -313,7 +312,7 @@ pub fn report(t: &Termios, all: bool, rows: u16, cols: u16, width: usize) -> Str
             word(&format!("{key} = {};", visible(n)));
         }
     }
-    if all || t.c_lflag & libbreenix::termios::lflag::ICANON == 0 {
+    if all || t.c_lflag & bu_sys::terminal::lflag::ICANON == 0 {
         word(&format!(
             "min = {}; time = {};",
             t.c_cc[cc::VMIN],

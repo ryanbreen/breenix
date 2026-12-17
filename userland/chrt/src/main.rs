@@ -1,6 +1,6 @@
 //! chrt(1)
+use bu_machine::process::*;
 use bu_sched::{execute, number, threads};
-use bu_sys::process::*;
 // sched_setscheduler(2), libc crate SCHED_* and SCHED_RESET_ON_FORK.
 const POLICIES: [(&str, u32, &str); 5] = [
     ("other", 0, "OTHER"),

@@ -1,7 +1,7 @@
 //! chvt(1) and fgconsole(1). Both address the console independently of stdio.
 use bu_diag::{file_error, Diagnostics};
+use bu_machine::vt;
 use bu_opt::{Arg, Spec};
-use bu_sys::vt;
 use std::{
     ffi::OsStr,
     io::{self, Write},

@@ -1,6 +1,6 @@
 //! Intel SDM vol. 2A, CPUID 0BH (topology) and 04H (deterministic cache).
 use super::Cpu;
-use bu_sys::{
+use bu_machine::{
     cpuid,
     process::{sched_getaffinity, sched_setaffinity},
 };

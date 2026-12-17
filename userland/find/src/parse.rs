@@ -255,14 +255,14 @@ impl<'a> Parser<'a> {
                 let name = self.operand(op)?.as_bytes();
                 let user = op == "-user";
                 let path = if user { "/etc/passwd" } else { "/etc/group" };
-                let id = bu_sys::accounts::parse::id(name.strip_prefix(b"+").unwrap_or(name))
+                let id = bu_sys::identity::parse::id(name.strip_prefix(b"+").unwrap_or(name))
                     .or_else(|| {
                         fs::read(path).ok()?.split(|&b| b == b'\n').find_map(|row| {
                             let mut fields = row.split(|&b| b == b':');
                             if fields.next()? != name {
                                 return None;
                             }
-                            bu_sys::accounts::parse::id(fields.nth(1)?)
+                            bu_sys::identity::parse::id(fields.nth(1)?)
                         })
                     })
                     .ok_or_else(|| {
@@ -277,9 +277,9 @@ impl<'a> Parser<'a> {
             "-uid" | "-gid" | "-links" | "-inum" => {
                 return Ok(Count(op.into(), number(self.take(op)?)?))
             }
-            "-readable" => return Ok(Access(bu_sys::R_OK)),
-            "-writable" => return Ok(Access(bu_sys::W_OK)),
-            "-executable" => return Ok(Access(bu_sys::X_OK)),
+            "-readable" => return Ok(Access(bu_sys::Access::READ)),
+            "-writable" => return Ok(Access(bu_sys::Access::WRITE)),
+            "-executable" => return Ok(Access(bu_sys::Access::EXECUTE)),
             "-fstype" => return Ok(Filesystem(self.operand(op)?.into())),
             "-empty" => return Ok(Empty),
             "-samefile" => {

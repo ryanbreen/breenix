@@ -11,7 +11,7 @@ mod search;
 mod style;
 
 use bu_screen::{Decoder, Input, Key, Prompt};
-use bu_sys::signals::{SIGHUP, SIGINT};
+use bu_sys::signal::{SIGHUP, SIGINT};
 use display::Display;
 use input::{InputFile, Source};
 use layout::{Layout, Position};

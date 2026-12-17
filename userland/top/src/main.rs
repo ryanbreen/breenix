@@ -2,7 +2,7 @@ use bu_proc::Proc;
 use bu_screen::{Event, InputMode, Screen, Terminal};
 use bu_sys::{
     process::{kill, setpriority, Scope},
-    signals::{signame, SIGHUP, SIGSYS, SIGTERM},
+    signal::{signame, SIGHUP, SIGSYS, SIGTERM},
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -191,10 +191,10 @@ Nice values are recorded without changing scheduling weights.";
 // As in lscpu, decode the SMT shift from CPUID (Intel SDM 2A, leaf 0BH).
 #[cfg(target_arch = "x86_64")]
 fn apic_shift() -> Option<u32> {
-    if bu_sys::cpuid(0, 0).eax < 0x0b {
+    if bu_machine::cpuid(0, 0).eax < 0x0b {
         return None;
     }
-    let r = bu_sys::cpuid(0x0b, 0);
+    let r = bu_machine::cpuid(0x0b, 0);
     ((r.ecx >> 8) & 0xff == 1 && r.ebx & 0xffff != 0).then_some(r.eax & 31)
 }
 

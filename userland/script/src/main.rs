@@ -2,7 +2,7 @@
 mod log;
 mod options;
 use crate::{log::Logs, options::Options};
-use bu_sys::{launch, signals::*, termios::*};
+use bu_sys::{launch, signal::*, terminal::*};
 use libbreenix::{
     error::Error,
     io::{
@@ -51,18 +51,18 @@ impl Raw {
         const CSIZE_PARENB: u32 = 0x30 | 0x100;
         t.c_iflag &= !(IGNBRK_BRKINT_PARMRK | iflag::ISTRIP | iflag::INLCR | iflag::IGNCR);
         t.c_cflag = (t.c_cflag & !CSIZE_PARENB) | 0x30;
-        tcsetattr(Fd::STDIN, TCSANOW, &t).map_err(os)?;
+        bu_sys::tcsetattr(io::stdin().as_fd(), TCSANOW, &t)?;
         Ok(saved)
     }
 }
 impl Drop for Raw {
     fn drop(&mut self) {
-        let _ = tcsetattr(Fd::STDIN, TCSANOW, &self.0);
+        let _ = bu_sys::tcsetattr(io::stdin().as_fd(), TCSANOW, &self.0);
     }
 }
 
 fn shell() -> OsString {
-    use bu_sys::accounts::{parse::Passwd, session::real_uid};
+    use bu_sys::identity::{parse::Passwd, session::real_uid};
     std::env::var_os("SHELL")
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -104,8 +104,8 @@ fn pump(
             logs.flush()?;
         }
         if RESIZE.swap(false, Ordering::Relaxed) {
-            if let Ok(w) = get_winsize(Fd::STDIN) {
-                set_winsize(fd, &w).map_err(os)?;
+            if let Ok(w) = window_size(io::stdin().as_fd()) {
+                set_window_size(master.as_fd(), &w)?;
                 logs.resize(w)?;
             }
         }
@@ -181,20 +181,20 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
     let (mut master, slave) = bu_sys::process::terminal_pair()?;
     bu_sys::nonblocking(master.as_fd())?;
     let outer = bu_sys::tcgetattr(io::stdin().as_fd()).ok();
-    let size = get_winsize(Fd::STDIN).ok();
+    let size = window_size(io::stdin().as_fd()).ok();
     if let Some(w) = size {
-        set_winsize(Fd::from_raw(master.as_raw_fd() as u64), &w).map_err(os)?;
+        set_window_size(master.as_fd(), &w)?;
     }
     let mut attrs = match outer {
         Some(t) => t,
-        None => bu_sys::tcgetattr(slave.as_fd()).map_err(os)?,
+        None => bu_sys::tcgetattr(slave.as_fd())?,
     };
     if o.echo.unwrap_or(true) {
         attrs.c_lflag |= lflag::ECHO;
     } else {
         attrs.c_lflag &= !lflag::ECHO;
     }
-    bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &attrs).map_err(os)?;
+    bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &attrs)?;
     let shell = shell();
     let mut command = if let Some((prog, args)) = o.program.split_first() {
         let mut cmd = Command::new(prog);
@@ -216,7 +216,7 @@ fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
     launch::new_session(&mut command, false);
     launch::controlling_stdout(&mut command);
     for sig in [SIGUSR1, SIGWINCH, SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
-        sigaction(sig, Some(&Sigaction::new(notify)), None).map_err(os)?;
+        sigaction(sig, Some(&Sigaction::new(notify)), None)?;
     }
     logs.begin(&o, &shell, size)?;
     let raw = outer.map(Raw::enter).transpose()?;

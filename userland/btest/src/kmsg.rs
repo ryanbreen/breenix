@@ -1,7 +1,7 @@
 //! Root-only dmesg fixture. The second write is ordered by the child's
 //! first output, so an ordinary non-following snapshot cannot pass.
 use bu_case::Case;
-use bu_sys::klog::{self, Control};
+use bu_machine::klog::{self, Control};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},

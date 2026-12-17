@@ -14,7 +14,7 @@ use std::{
     ffi::{CStr, CString},
     fs::{File, Permissions},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::{AsFd, AsRawFd, FromRawFd},
         unix::fs::{MetadataExt, PermissionsExt},
     },
     rc::Rc,
@@ -25,25 +25,19 @@ use std::{
 #[cfg(target_os = "macos")]
 const DIRECTORY: i32 = 0x100000 | 0x100;
 #[cfg(not(target_os = "macos"))]
-const DIRECTORY: i32 = (bu_sys::O_DIRECTORY | bu_sys::O_NOFOLLOW) as i32;
+const DIRECTORY: i32 = (bu_sys::OpenFlags::DIRECTORY | bu_sys::OpenFlags::NOFOLLOW) as i32;
 #[cfg(target_os = "macos")]
 const NEW: i32 = 1 | 0x200 | 0x800 | 0x100;
 #[cfg(not(target_os = "macos"))]
-const NEW: i32 = 1 | 0x40 | 0x80 | bu_sys::O_NOFOLLOW as i32;
+const NEW: i32 = 1 | 0x40 | 0x80 | bu_sys::OpenFlags::NOFOLLOW as i32;
 // Metadata-only opens. Darwin O_EVTONLY | O_SYMLINK and Breenix
 // O_PATH | O_NOFOLLOW inspect the leaf without reading its contents.
 #[cfg(target_os = "macos")]
 const INSPECT: i32 = 0x8000 | 0x200000;
 #[cfg(not(target_os = "macos"))]
-const INSPECT: i32 = 0x200000 | bu_sys::O_NOFOLLOW as i32;
+const INSPECT: i32 = 0x200000 | bu_sys::OpenFlags::NOFOLLOW as i32;
 
 extern "C" {
-    fn utimensat(
-        fd: i32,
-        path: *const std::ffi::c_char,
-        times: *const bu_sys::Timespec,
-        flags: i32,
-    ) -> i32;
     fn fchownat(fd: i32, path: *const std::ffi::c_char, uid: u32, gid: u32, flags: i32) -> i32;
     fn openat(fd: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
     #[cfg(not(target_os = "breenix"))]
@@ -173,8 +167,7 @@ impl Attr {
             check(unsafe { fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, flags) })?;
         }
         if let Some((tv_sec, tv_nsec)) = self.time {
-            let times = [bu_sys::Timespec { tv_sec, tv_nsec }; 2];
-            check(unsafe { utimensat(dir.as_raw_fd(), name.as_ptr(), times.as_ptr(), flags) })?;
+            bu_sys::set_link_times_at(dir.as_fd(), name, bu_sys::Timespec { tv_sec, tv_nsec })?;
         }
         Ok(())
     }
@@ -255,7 +248,7 @@ impl Accounts {
             }
             let mut fields = line.trim_ascii_end().split(|&b| b == b':');
             let key = fields.next().unwrap_or_default();
-            let Some(id) = fields.nth(1).and_then(bu_sys::accounts::parse::id) else {
+            let Some(id) = fields.nth(1).and_then(bu_sys::identity::parse::id) else {
                 continue;
             };
             // Use the same per-name overhead as unpack::charge.

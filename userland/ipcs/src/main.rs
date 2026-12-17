@@ -1,5 +1,5 @@
 //! ipcs(1)
-use bu_sys::process::{ipc_ctl, ipc_entries, Ipc, Query};
+use bu_machine::process::{ipc_ctl, ipc_entries, Ipc, Query};
 fn kind(tag: &str) -> Ipc {
     match tag {
         "msg" => Ipc::Queue,
@@ -314,7 +314,8 @@ fn detail(
                 "pid"
             ));
             for index in 0..sems(r) {
-                let [value, ncount, zcount, pid] = bu_sys::process::semaphore_status(id, index)?;
+                let [value, ncount, zcount, pid] =
+                    bu_machine::process::semaphore_status(id, index)?;
                 out.line(format_args!(
                     "{index:<10} {value:<10} {ncount:<10} {zcount:<10} {pid:<10}"
                 ));

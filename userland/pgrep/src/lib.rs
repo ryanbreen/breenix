@@ -12,7 +12,7 @@ use bu_opt::{
 };
 use bu_proc::{Proc, Stat};
 use bu_regex::{Options, Regex};
-use bu_sys::{process::kill, signals::*};
+use bu_sys::{process::kill, signal::*};
 use std::{
     ffi::{OsStr, OsString},
     fs,

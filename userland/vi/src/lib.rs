@@ -9,7 +9,7 @@ use bu_diag::Diagnostics;
 use bu_lines::{Editor, Options};
 use bu_opt::{Arg, Spec};
 use bu_screen::{Decoder, Input, InputMode, Key, Screen, Terminal};
-use bu_sys::signals::{SIGINT, SIGQUIT};
+use bu_sys::signal::{SIGINT, SIGQUIT};
 use edit::Visual;
 use std::{
     env,

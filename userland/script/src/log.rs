@@ -1,8 +1,8 @@
 //! script(1) timing formats. The field names, time precision and messages
 //! follow the bsdutils script captured with bcapture --linux.
 use crate::options::Options;
+use bu_sys::terminal::Winsize;
 use bu_time::{Timestamp, Zone};
-use libbreenix::termios::Winsize;
 use std::{
     ffi::{OsStr, OsString},
     fs::OpenOptions,
@@ -48,7 +48,7 @@ fn open(path: &OsStr, append: bool, protect: bool) -> Result<Writer, OsString> {
         .append(append)
         .mode(0o600)
         .custom_flags(if protect {
-            bu_sys::O_NOFOLLOW as i32
+            bu_sys::OpenFlags::NOFOLLOW as i32
         } else {
             0
         })

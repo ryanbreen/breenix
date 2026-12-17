@@ -41,7 +41,7 @@ fn interrupt_ends_replay_by_signal() {
     let result = replay_key("xterm", &[3]);
     assert_eq!(
         result.status.signal(),
-        Some(bu_sys::signals::SIGINT),
+        Some(bu_sys::signal::SIGINT),
         "{result:?}"
     );
     assert!(result.stdout.is_empty() && result.stderr.is_empty());

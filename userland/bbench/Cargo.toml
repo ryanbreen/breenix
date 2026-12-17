@@ -5,9 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-bu-sys = { path = "../crates/bu-sys", features = ["bench"] }
 # The SSH crypto primitives the ssh.aes256-gcm and ssh.hmac-sha256 rows time.
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+libbreenix.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

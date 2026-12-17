@@ -1,7 +1,7 @@
 //! chroot(1), passwd(5), group(5). Resolve identities again inside the root.
 use bu_run::*;
 use bu_sys::{
-    accounts::parse::{Group, Passwd},
+    identity::parse::{Group, Passwd},
     process,
 };
 use std::{

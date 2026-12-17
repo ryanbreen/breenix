@@ -48,8 +48,8 @@ pub fn pair() -> io::Result<(File, File)> {
     let (master, slave) = bu_sys::process::terminal_pair()?;
     let mut attrs = bu_sys::tcgetattr(slave.as_fd())
         .map_err(|_| io::Error::other("read terminal attributes"))?;
-    bu_sys::termios::cfmakeraw(&mut attrs);
-    bu_sys::tcsetattr(slave.as_fd(), bu_sys::termios::TCSANOW, &attrs)
+    bu_sys::terminal::cfmakeraw(&mut attrs);
+    bu_sys::tcsetattr(slave.as_fd(), bu_sys::terminal::TCSANOW, &attrs)
         .map_err(|_| io::Error::other("raw terminal"))?;
     Ok((master, slave))
 }

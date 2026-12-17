@@ -219,7 +219,7 @@ fn run(opts: Options, words: &[&OsStr]) -> io::Result<u8> {
     };
     // The reference exits successfully for INT and TERM, but the shell
     // sees SIGQUIT for the quit key. Release both guards before re-raising.
-    if signal == bu_sys::signals::SIGQUIT {
+    if signal == bu_sys::signal::SIGQUIT {
         drop(screen);
         drop(terminal);
         bu_sys::process::kill(std::process::id() as i32, signal)?;

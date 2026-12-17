@@ -1,7 +1,7 @@
 //! Console fixtures run under the privileged supervisor, outside the
 //! command's process group, so case termination cannot skip restoration.
 use bu_case::{Case, Goldens};
-use bu_sys::vt;
+use bu_machine::vt;
 use std::time::{Duration, Instant};
 use std::{ffi::OsString, fs::File, io, path::Path, process::Command};
 

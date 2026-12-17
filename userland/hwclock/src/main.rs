@@ -1,7 +1,7 @@
 //! hwclock(8)
 mod adj;
+use bu_machine::process::{rtc_read, rtc_set, RtcTime};
 use bu_opt::{Arg::*, Spec};
-use bu_sys::process::{rtc_read, rtc_set, RtcTime};
 use bu_time::{Timestamp, Zone};
 use std::path::Path;
 use std::{ffi::OsString, io::Write};

@@ -119,7 +119,7 @@ fn main() -> ExitCode {
     let mut token = String::with_capacity(count);
     let mut random = [0u8; 64];
     while token.len() < count {
-        let n = match bu_sys::getrandom_bytes(&mut random) {
+        let n = match bu_sys::random_bytes(&mut random) {
             Ok(0) | Err(_) => return diag.error("cannot obtain random bytes", 1),
             Ok(n) => n,
         };

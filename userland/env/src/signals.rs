@@ -1,4 +1,4 @@
-use bu_sys::signals::{
+use bu_sys::signal::{
     sigaction, sigmask, signame, sigprocmask, Sigaction, SIGSYS, SIG_BLOCK, SIG_IGN, SIG_SETMASK,
 };
 

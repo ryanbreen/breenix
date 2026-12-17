@@ -195,10 +195,7 @@ fn parse() -> Result<Result<Options, ExitCode>, String> {
     Ok(Ok(o))
 }
 
-use bu_sys::signals::{
-    sigaction, sigmask, sigprocmask, sigsuspend, Sigaction, SIGCHLD, SIGUSR1, SIGUSR2, SIG_BLOCK,
-    SIG_SETMASK,
-};
+use bu_sys::signal::{sigaction, Sigaction, Signal, SignalSet, SIGCHLD, SIGUSR1, SIGUSR2};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 static LIMIT: AtomicUsize = AtomicUsize::new(1);
@@ -219,7 +216,7 @@ extern "C" fn notify(sig: i32) {
 fn install(limit: usize) -> io::Result<()> {
     LIMIT.store(limit, Relaxed);
     let mut action = Sigaction::new(notify);
-    action.flags |= bu_sys::signals::SA_RESTART;
+    action.flags |= bu_sys::signal::SA_RESTART;
     for sig in [SIGUSR1, SIGUSR2, SIGCHLD] {
         sigaction(sig, Some(&action), None).map_err(|e| io::Error::other(e.to_string()))?;
     }
@@ -237,19 +234,20 @@ fn wait_slot<T>(
     count: usize,
     mut scan: impl FnMut() -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
-    let mask = sigmask(SIGCHLD) | sigmask(SIGUSR1) | sigmask(SIGUSR2);
-    let mut old = 0;
-    sigprocmask(SIG_BLOCK, Some(&mask), Some(&mut old))
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut mask = SignalSet::default();
+    for signal in [Signal::CHLD, Signal::USR1, Signal::USR2] {
+        mask.insert(signal);
+    }
+    let old = mask.block()?;
     let result = loop {
         match scan() {
             Ok(None) if full(count) => {
-                let _ = sigsuspend(&(old & !mask));
+                let _ = old.suspend_without(mask);
             }
             result => break result,
         }
     };
-    sigprocmask(SIG_SETMASK, Some(&old), None).map_err(|e| io::Error::other(e.to_string()))?;
+    old.restore()?;
     result
 }
 

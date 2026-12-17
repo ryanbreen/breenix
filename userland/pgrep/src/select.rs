@@ -134,7 +134,7 @@ impl std::error::Error for Unlocked {}
 fn locked(file: &fs::File) -> io::Result<bool> {
     // The raw Breenix record-lock ABI isn't available on the Mac host.
     #[cfg(not(target_os = "macos"))]
-    if bu_sys::process::record_locked(std::os::fd::AsFd::as_fd(file))? {
+    if bu_machine::process::record_locked(std::os::fd::AsFd::as_fd(file))? {
         return Ok(true);
     }
     // Shared probes coexist, so concurrent readers cannot validate a stale PID.
@@ -420,7 +420,7 @@ pub fn run(proc: &Proc, name: &str, args: Parsed<'_>, sig: i32) -> io::Result<bo
             has("echo") && !count,
             &mut out,
             |pid, sig| match queue {
-                Some(value) => bu_sys::process::sigqueue(pid, sig, value),
+                Some(value) => bu_machine::process::sigqueue(pid, sig, value),
                 None => kill(pid, sig),
             },
         )?;

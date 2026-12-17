@@ -3,7 +3,7 @@ mod options;
 mod output;
 mod record;
 
-use bu_sys::klog;
+use bu_machine::klog;
 use options::{Follow, Options};
 use output::{Clock, Output};
 use std::{
@@ -64,7 +64,7 @@ fn records(o: &Options, clock: Clock, mut out: impl Write) -> io::Result<()> {
         let mut file = OpenOptions::new()
             .read(true)
             .custom_flags(if o.follow == Follow::Off {
-                bu_sys::O_NONBLOCK as i32
+                bu_sys::OpenFlags::NONBLOCK as i32
             } else {
                 0
             })

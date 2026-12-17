@@ -1,7 +1,7 @@
 //! taskset(1)
+use bu_machine::process::*;
 use bu_opt::{Arg::*, Spec};
 use bu_sched::{execute, number, threads};
-use bu_sys::process::*;
 use std::ffi::OsStr;
 use std::{ffi::OsString, io::Write};
 fn main() -> std::process::ExitCode {

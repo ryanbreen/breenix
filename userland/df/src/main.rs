@@ -2,7 +2,7 @@ use bu_diag::Diagnostics;
 use bu_human::{BlockSize, Display, Scale};
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
-use bu_sys::{Mount, Statfs};
+use bu_sys::{FsStatus, Mount};
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -187,7 +187,7 @@ struct Counts {
     free: u128,
 }
 impl Counts {
-    fn add(&mut self, s: &Statfs) {
+    fn add(&mut self, s: &FsStatus) {
         let scale = if s.f_frsize > 0 {
             s.f_frsize
         } else {
@@ -304,7 +304,7 @@ fn find_mount<'a>(mounts: &'a [Mount], path: &Path) -> io::Result<&'a Mount> {
 fn first_mount(
     seen: &mut HashSet<Result<u64, [i32; 2]>>,
     target: impl AsRef<Path>,
-    stat: &Statfs,
+    stat: &FsStatus,
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
     // Binds have distinct statfs IDs but share the writer's native device.
@@ -319,9 +319,9 @@ fn first_mount(
 #[test]
 fn bind_mounts_share_capacity() {
     let mut seen = HashSet::new();
-    let mut stat = Statfs {
+    let mut stat = FsStatus {
         f_fsid: [1, 0],
-        ..Statfs::default()
+        ..FsStatus::default()
     };
     assert!(first_mount(&mut seen, ".", &stat));
     stat.f_fsid = [2, 0];

@@ -135,7 +135,7 @@ fn run() -> io::Result<()> {
         _ => return Err(io::Error::other(USAGE)),
     };
     let csh = csh.unwrap_or_else(|| {
-        use bu_sys::accounts::session::{account_by_uid, real_uid};
+        use bu_sys::identity::session::{account_by_uid, real_uid};
         let shell = env::var_os("SHELL")
             .or_else(|| account_by_uid("/".as_ref(), real_uid()).map(|a| a.shell.into()));
         shell.is_some_and(|s| {
