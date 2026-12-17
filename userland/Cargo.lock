@@ -1866,6 +1866,9 @@ dependencies = [
 [[package]]
 name = "time-wait"
 version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
 
 [[package]]
 name = "timeout"

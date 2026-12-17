@@ -2,11 +2,6 @@
 #[cfg(target_os = "breenix")]
 use super::process;
 use super::{descriptor, os_error, signal::*};
-#[cfg(target_os = "linux")]
-pub use crate::os::abi::{
-    signals::wait_signal,
-    tty::{controlling_stdout, inherit, session},
-};
 use libbreenix::{io as fd, types::Fd};
 #[cfg(target_os = "breenix")]
 use std::time::Duration;

@@ -1,5 +1,6 @@
 use bu_sys::signal::{
-    sigaction, sigmask, signame, sigprocmask, Sigaction, SIGSYS, SIG_BLOCK, SIG_IGN, SIG_SETMASK,
+    sigaction, sigmask, signame, sigprocmask, Sigaction, LAST_NAMED, SIG_BLOCK, SIG_IGN,
+    SIG_SETMASK,
 };
 
 #[derive(Default)]
@@ -23,7 +24,7 @@ fn mask(spec: &str) -> Result<u64, String> {
             "POLL" => "IO",
             s => s,
         };
-        let signal = (1..=SIGSYS)
+        let signal = (1..=LAST_NAMED)
             .find(|&n| &signame(n)[3..] == short)
             .or_else(|| name.parse().ok().filter(|n| (1..=64).contains(n)))
             .ok_or_else(|| format!("{}: invalid signal", super::locale(item.as_ref())))?;

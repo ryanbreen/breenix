@@ -1,6 +1,10 @@
 //! macOS 27.0.1 (26A434), arm64. The probes in tests/posix.rs and
 //! tests/terminal.rs record observations where the manual omits a value.
 
+// gettimeofday(2), setitimer(2), and getrusage(2). lock_timer and
+// child_usage check timeval stride, fractional seconds, and following fields.
+pub(crate) type Microseconds = i32;
+
 // POSIX timespec, LP64 time_t and long. utimensat(2), tested by timestamps.
 #[repr(C)]
 pub(crate) struct Time {
@@ -269,6 +273,26 @@ table! {
         EBADF: i32 = 9;
     }
     "kill(2), intro(2)" => process_and_descriptors { ESRCH: i32 = 3; }
+    "fcntl(2)" => launch_descriptors {
+        F_SETFD: i32 = 2;
+        FD_CLOEXEC: i32 = 1;
+    }
+    "signal(3)" => launcher_signals {
+        SIGABRT: i32 = 6;
+        SIGIO: i32 = 23;
+        SIGUSR2: i32 = 31;
+    }
+    "getpriority(2), setpriority(2)" => priority_selectors {
+        PRIO_PROCESS: i32 = 0;
+        PRIO_PGRP: i32 = 1;
+        PRIO_USER: i32 = 2;
+    }
+    "sigaction(2), siginterrupt(3)" => launcher_signals { SA_RESTART: u64 = 2; }
+    "setitimer(2)" => lock_timer { ITIMER_REAL: i32 = 0; }
+    "flock(2)" => lock_operations {
+        LOCK_SH: i32 = 1;
+        LOCK_UN: i32 = 8;
+    }
     "flock(2)" => process_and_descriptors {
         LOCK_EX: i32 = 2;
         LOCK_NB: i32 = 4;

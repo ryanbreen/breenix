@@ -1,0 +1,218 @@
+//! ARM64 probes on macOS 27.0.1 and Linux 7.0.14 in the pinned image.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+use bu_sys::{launch, process::*, signal::*};
+use std::{
+    fs::File,
+    io,
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::process::CommandExt,
+    },
+    process::Command,
+};
+
+fn child(test: &str, stage: &str) -> io::Result<Command> {
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--exact", test, "--nocapture"])
+        .env("PROCESS_STAGE", stage);
+    Ok(cmd)
+}
+
+#[test]
+fn priority_selectors() -> io::Result<()> {
+    use Scope::*;
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        let next = (getpriority(Process, 0)? + 1).min(19);
+        let mut cmd = child("priority_selectors", &next.to_string())?;
+        launch::new_session(&mut cmd, false);
+        // SAFETY: change only the child's nice value before exec. The Linux
+        // test harness creates a worker thread with that inherited value.
+        unsafe {
+            cmd.pre_exec(move || setpriority(Process, 0, next));
+        }
+        assert!(cmd.status()?.success());
+        return Ok(());
+    }
+    let pid = std::process::id();
+    let old = getpriority(Process, pid)?;
+    assert_eq!(old, getpriority(Group, pid)?);
+    assert_eq!(
+        getpriority(User, 0)?,
+        getpriority(User, bu_sys::user_ids().0)?
+    );
+    assert!(getpriority(Process, i32::MAX as u32).is_err());
+    let next = std::env::var("PROCESS_STAGE").unwrap().parse().unwrap();
+    assert_eq!(old, next);
+    setpriority(Process, pid, next)?;
+    assert_eq!(getpriority(Process, 0)?, next);
+    assert_eq!(getpriority(Group, 0)?, next);
+    Ok(())
+}
+
+#[test]
+fn lock_operations() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("flock-{}", std::process::id()));
+    let a = File::create_new(&path)?;
+    let b = File::options().read(true).write(true).open(&path)?;
+    std::fs::remove_file(path)?;
+    flock(a.as_fd(), LOCK_SH)?;
+    launch::lock_number(b.as_raw_fd(), LOCK_SH | LOCK_NB)?;
+    flock(b.as_fd(), LOCK_UN)?;
+    assert_eq!(
+        flock(b.as_fd(), LOCK_EX | LOCK_NB).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    flock(a.as_fd(), LOCK_UN)?;
+    flock(b.as_fd(), LOCK_EX | LOCK_NB)
+}
+
+#[test]
+fn lock_timer() -> io::Result<()> {
+    if std::env::var_os("PROCESS_STAGE").is_none() {
+        assert!(child("lock_timer", "timer")?.status()?.success());
+        return Ok(());
+    }
+    let timer = Itimerval {
+        it_interval: Timeval {
+            tv_sec: 7,
+            tv_usec: 250000,
+        },
+        it_value: Timeval {
+            tv_sec: 600,
+            tv_usec: 0,
+        },
+    };
+    setitimer(ITIMER_REAL, &timer, None)?;
+    let mut current = Itimerval::default();
+    getitimer(ITIMER_REAL, &mut current)?;
+    assert!((1..=600).contains(&current.it_value.tv_sec));
+    let mut previous = Itimerval::default();
+    setitimer(ITIMER_REAL, &Itimerval::default(), Some(&mut previous))?;
+    for sample in [current, previous] {
+        assert_eq!(sample.it_interval.tv_sec, 7);
+        assert_eq!(sample.it_interval.tv_usec, 250000);
+        assert!((0..1_000_000).contains(&sample.it_value.tv_usec));
+    }
+    Ok(())
+}
+
+#[test]
+fn launcher_signals() -> io::Result<()> {
+    extern "C" {
+        fn siginterrupt(sig: i32, interrupt: i32) -> i32;
+    }
+    #[cfg(target_os = "macos")]
+    for (n, name) in [(SIGABRT, "ABRT"), (SIGIO, "IO"), (SIGUSR2, "USR2")] {
+        let output = Command::new("/bin/kill")
+            .args(["-l", &n.to_string()])
+            .output()?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout.trim_ascii(), name.as_bytes());
+        assert_eq!(signame(n), format!("SIG{name}"));
+    }
+    let mut saved = Sigaction::default();
+    sigaction(SIGUSR2, None, Some(&mut saved))?;
+    for flag in [0, 1] {
+        // SAFETY: siginterrupt(3) takes two integers and changes only USR2.
+        assert_eq!(unsafe { siginterrupt(SIGUSR2, flag) }, 0);
+        let mut action = Sigaction::default();
+        sigaction(SIGUSR2, None, Some(&mut action))?;
+        assert_eq!(action.flags & SA_RESTART != 0, flag == 0);
+    }
+    sigaction(SIGUSR2, Some(&saved), None)
+}
+
+#[test]
+fn child_usage() -> io::Result<()> {
+    if std::env::var_os("PROCESS_STAGE").is_some() {
+        let mut memory = vec![0u8; 16 * 1024 * 1024];
+        for page in memory.chunks_mut(4096) {
+            page[0] = 1;
+        }
+        std::hint::black_box(memory);
+        return Ok(());
+    }
+    let cmd = child("child_usage", "allocate")?.spawn()?;
+    let (status, u) = reap(cmd)?;
+    assert!(status.success());
+    for [sec, usec] in [u.user, u.system] {
+        assert!(sec >= 0 && (0..1_000_000).contains(&usec));
+    }
+    assert!(
+        (16 * 1024..1024 * 1024).contains(&u.maxrss),
+        "{} KiB",
+        u.maxrss
+    );
+    assert!(u.minflt > 0 && u.majflt >= 0);
+    assert!(u.nvcsw >= 0 && u.nivcsw >= 0);
+    Ok(())
+}
+
+#[test]
+fn launch_descriptors() -> io::Result<()> {
+    if let Ok(stage) = std::env::var("PROCESS_STAGE") {
+        let mut action = Sigaction::default();
+        sigaction(SIGHUP, None, Some(&mut action))?;
+        assert_eq!(action.handler, SIG_IGN);
+        let (fd, expected) = stage.split_once(',').unwrap();
+        assert_eq!(
+            launch::inherit(fd.parse().unwrap(), true).is_ok(),
+            expected == "open"
+        );
+        return Ok(());
+    }
+    let mut cmd = child("launch_descriptors", "setup")?;
+    // Keep the process-wide disposition out of the test harness.
+    if std::env::var_os("HUP_SETUP").is_none() {
+        cmd.env_remove("PROCESS_STAGE").env("HUP_SETUP", "1");
+        assert!(cmd.status()?.success());
+        return Ok(());
+    }
+    launch::ignore_hangup()?;
+    let file = File::open("/dev/null")?;
+    let fd = file.as_raw_fd();
+    for (close, expected) in [(false, "open"), (true, "closed")] {
+        launch::inherit(fd, close)?;
+        assert!(child("launch_descriptors", &format!("{fd},{expected}"))?
+            .status()?
+            .success());
+    }
+    Ok(())
+}
+
+#[test]
+fn monitor_terminal() -> io::Result<()> {
+    extern "C" {
+        fn tcgetpgrp(fd: i32) -> i32;
+    }
+    // SAFETY: stdin is the private slave in both sessions.
+    let foreground = || unsafe { tcgetpgrp(0) };
+    match std::env::var("PROCESS_STAGE").as_deref() {
+        Ok("supervisor") => {
+            let group = std::process::id() as i32;
+            assert_eq!(foreground(), group);
+            let initial = SignalSet::current()?;
+            let mut cmd = child("monitor_terminal", "command")?;
+            let restore = launch::monitor(&mut cmd, sigmask(SIGTERM), false)?;
+            assert!(SignalSet::current()?.contains(Signal::TERM));
+            let status = cmd.status()?;
+            restore();
+            assert!(status.success());
+            assert_eq!(foreground(), group);
+            assert_eq!(SignalSet::current()?, initial);
+        }
+        Ok("command") => {
+            assert!(launch::group_leader()?);
+            assert_eq!(foreground(), std::process::id() as i32);
+            assert!(!SignalSet::current()?.contains(Signal::TERM));
+        }
+        _ => {
+            let (_master, slave) = terminal_pair()?;
+            let mut cmd = child("monitor_terminal", "supervisor")?;
+            cmd.stdin(slave);
+            launch::new_session(&mut cmd, true);
+            assert!(cmd.status()?.success());
+        }
+    }
+    Ok(())
+}
