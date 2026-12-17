@@ -295,7 +295,8 @@ impl Selection {
                 }
             }
             b"exclude-backups" => {
-                // Built-in backup globs always use the exclusion defaults.
+                // Built-in backup globs use the exclusion defaults even
+                // after --anchored --no-wildcards-match-slash.
                 for pattern in [b"*~".as_slice(), b"#*#", b".#*"] {
                     self.exclude.push(Pattern {
                         text: pattern.to_vec(),

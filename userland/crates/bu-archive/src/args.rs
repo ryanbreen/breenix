@@ -243,8 +243,8 @@ impl Options {
                     self.selection.list_option(option)?
                 }
             } else if self.tar && !self.verbatim && line.starts_with(b"-") {
-                // List options are positional. Never interpret -v or a
-                // dash-prefixed name as a command-line operation.
+                // Only positional options belong in a list. For example,
+                // -v here is an error even though it is valid on argv.
                 if let Some(dir) = line
                     .strip_prefix(b"-C")
                     .map(<[u8]>::trim_ascii_start)
