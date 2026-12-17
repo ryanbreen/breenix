@@ -2,6 +2,31 @@ use bu_flate::{decode, encode, Format, Work};
 use std::io::{BufReader, Cursor};
 
 #[test]
+fn only_a_complete_magic_starts_another_gzip_member() {
+    let member = include_bytes!("../../../zcat/suite/inputs/stdin.in");
+    let decode_tail = |tail: &[u8]| {
+        let data = [member.as_slice(), tail].concat();
+        let mut input = BufReader::with_capacity(1, data.as_slice());
+        let mut out = Vec::new();
+        let stats = decode(&mut input, &mut out, Format::Gzip, &mut Work::default())?;
+        Ok::<_, std::io::Error>((stats, out))
+    };
+    let plain = include_bytes!("../../../zcat/suite/golden/stdin.out");
+    for tail in [b"\x1fXYZ".as_slice(), b"\x1f"] {
+        let (stats, out) = decode_tail(tail).unwrap();
+        assert!(stats.trailing);
+        assert_eq!(out, plain);
+    }
+    let (stats, out) = decode_tail(member).unwrap();
+    assert_eq!(stats.members, 2);
+    assert_eq!(out, plain.repeat(2));
+    assert_eq!(
+        decode_tail(b"\x1f\x8b\x08").unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+}
+
+#[test]
 fn framing_and_block_boundaries() {
     let source = include_bytes!("../../../gunzip/suite/golden/dynamic.out");
     for format in [Format::Raw, Format::Zlib, Format::Gzip] {

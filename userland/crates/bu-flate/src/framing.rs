@@ -108,7 +108,11 @@ pub fn decode(
         let mut window = WINDOW;
         match format {
             Format::Raw => (),
-            Format::Gzip => stats.header = gzip_header(input, work)?,
+            Format::Gzip => {
+                // The lookahead after a trailer consumed the first magic byte.
+                let prefix: &[u8] = if members == 1 { &[] } else { &[31] };
+                stats.header = gzip_header(&mut prefix.chain(&mut *input), work)?;
+            }
             Format::Zlib => {
                 // RFC 1950 §2.2, including the advertised window bound.
                 let [cmf, flg] = read(input)?;
@@ -139,19 +143,24 @@ pub fn decode(
                     u32::from_le_bytes(read(input)?),
                     u32::from_le_bytes(read(input)?),
                 )?;
-                match input.fill_buf()?.first() {
-                    None => return Ok(result),
-                    Some(31) => continue,
-                    _ => loop {
-                        let bytes = input.fill_buf()?;
-                        if bytes.is_empty() {
-                            return Ok(result);
-                        }
-                        let n = bytes.len();
-                        work.charge(n as u64)?;
-                        result.trailing |= bytes.iter().any(|&b| b != 0);
-                        input.consume(n);
-                    },
+                // The two magic bytes may straddle a buffer boundary.
+                if input.fill_buf()?.first() == Some(&31) {
+                    input.consume(1);
+                    if input.fill_buf()?.first() == Some(&139) {
+                        continue;
+                    }
+                    work.charge(1)?;
+                    result.trailing = true;
+                }
+                loop {
+                    let bytes = input.fill_buf()?;
+                    if bytes.is_empty() {
+                        return Ok(result);
+                    }
+                    let n = bytes.len();
+                    work.charge(n as u64)?;
+                    result.trailing |= bytes.iter().any(|&b| b != 0);
+                    input.consume(n);
                 }
             }
         }
