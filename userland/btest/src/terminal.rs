@@ -317,8 +317,27 @@ pub fn run(
         command.stdin(slave.try_clone()?);
         None
     };
-    command.stdout(slave).stderr(Stdio::piped());
-    bu_sys::launch::controlling_stdout(command);
+    if matches!(
+        script.steps.last(),
+        Some(Step::Exit {
+            stdout_closed: true,
+            ..
+        })
+    ) {
+        // As in cases.rs, a pipe reader makes writes fail with EBADF.
+        // Keep the PTY on stdin for the before/after settings comparison.
+        if input.is_some() || script.steps.len() != 1 {
+            return Err(io::Error::other(
+                "closed stdout requires just a PTY stdin and exit",
+            ));
+        }
+        drop(slave);
+        command.stdout(io::pipe()?.0);
+    } else {
+        command.stdout(slave);
+        bu_sys::launch::controlling_stdout(command);
+    }
+    command.stderr(Stdio::piped());
     let mut child = Session(command.spawn()?, None);
     let job_control = needs_job(script);
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -414,6 +433,7 @@ pub fn run(
                 Step::Exit {
                     terminal_only,
                     expect_signal,
+                    ..
                 } if done => {
                     let status = status.unwrap();
                     if expect_signal.is_some() && *expect_signal != status.signal() {

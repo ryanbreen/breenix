@@ -16,6 +16,17 @@ fn terminal_keys_are_single_events() {
         assert_eq!(keys.take(false), Some(Key::Byte(b'x')));
     };
     check("\x1b[Z", Key::Modified(Box::new(Key::Byte(b'\t')), 1));
+    // Breenix console contract §5.5. A repeat delivers the same key again.
+    for modifier in 9..=16 {
+        for suffix in ["", ":2"] {
+            for (byte, key) in [(13, Key::Enter), (255, Key::Byte(255))] {
+                check(
+                    &format!("\x1b[{byte};{modifier}{suffix}u"),
+                    Key::Modified(Box::new(key), modifier - 1),
+                );
+            }
+        }
+    }
     let letters = [
         Key::Up,
         Key::Down,
@@ -44,20 +55,24 @@ fn terminal_keys_are_single_events() {
     ];
     for (end, key) in "ABCDFHPQRS".chars().zip(letters) {
         check(&format!("\x1bO{end}"), key.clone());
-        for modifier in 2..=7 {
-            check(
-                &format!("\x1b[1;{modifier}{end}"),
-                Key::Modified(Box::new(key.clone()), modifier - 1),
-            );
+        for modifier in 2..=16 {
+            for suffix in ["", ":2"] {
+                check(
+                    &format!("\x1b[1;{modifier}{suffix}{end}"),
+                    Key::Modified(Box::new(key.clone()), modifier - 1),
+                );
+            }
         }
     }
     for (n, key) in numbered {
         check(&format!("\x1b[{n}~"), key.clone());
-        for modifier in 2..=7 {
-            check(
-                &format!("\x1b[{n};{modifier}~"),
-                Key::Modified(Box::new(key.clone()), modifier - 1),
-            );
+        for modifier in 2..=16 {
+            for suffix in ["", ":2"] {
+                check(
+                    &format!("\x1b[{n};{modifier}{suffix}~"),
+                    Key::Modified(Box::new(key.clone()), modifier - 1),
+                );
+            }
         }
     }
 }
