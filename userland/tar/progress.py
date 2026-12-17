@@ -1,5 +1,6 @@
 """Host checks for progress fields that vary with time or need a live signal."""
 from pathlib import Path
+import os
 import signal
 import subprocess
 import sys
@@ -62,6 +63,19 @@ class Progress(unittest.TestCase):
             self.assertEqual(len(err.splitlines()), 2, err)
             self.assertTrue(err.startswith(b"Total bytes written: 0 ("), err)
             self.assertIn(b"\nTotal bytes written: 10240 (10KiB, ", err)
+
+    def test_preview_parent_components(self):
+        (self.root / "f").write_bytes(b"data")
+        os.link(self.root / "f", self.root / "h")
+        (self.root / "last").touch()
+        subprocess.run([TAR, "-cf", "a", "--transform=s,^f$,../f,;s,^h$,dir/h,;s,^last$,dir/last,",
+                        "f", "h", "last"], cwd=self.root, check=True)
+        result = subprocess.run([TAR, "-tf", "a", "--show-transformed-names", "--strip-components=1"],
+                                cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"\nh\nlast\n")
+        self.assertEqual(result.stderr, b"tar: Removing leading `../' from member names\n"
+                         b"tar: Removing leading `../' from hard link targets\n")
 
     def test_byte_names(self):
         name = b"data-\xff"

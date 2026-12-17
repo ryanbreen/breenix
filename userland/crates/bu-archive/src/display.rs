@@ -84,23 +84,53 @@ impl Options {
         Ok(())
     }
 
+    // A preview is only a listing. Drop the prefix through the last parent
+    // component before stripping, even if that leaves a blank listing line.
+    // Extraction separately validates each destination with extract::clean.
+    fn preview_name(&self, name: &mut Vec<u8>, kind: usize) -> Result<()> {
+        *name = self.rewrite(std::mem::take(name), kind)?;
+        let mut cut = 0;
+        if !self.absolute {
+            let mut offset = 0;
+            for part in name.split_inclusive(|&b| b == b'/') {
+                if matches!(part, b".." | b"../") || (offset == cut && part == b"/") {
+                    cut = offset + part.len();
+                }
+                offset += part.len();
+            }
+            if cut != 0 {
+                let what = if kind == 0 {
+                    "member names"
+                } else {
+                    "hard link targets"
+                };
+                let mut err = io::stderr().lock();
+                err.write_all(b"tar: Removing leading `")?;
+                err.write_all(&name[..cut])?;
+                writeln!(err, "' from {what}")?;
+            }
+        }
+        for _ in 0..self.strip {
+            let Some(slash) = name[cut..].iter().position(|&b| b == b'/') else {
+                name.clear();
+                return Ok(());
+            };
+            cut += slash + 1;
+        }
+        name.drain(..cut);
+        Ok(())
+    }
+
     pub fn preview(&self, e: &mut Entry) -> Result<()> {
         if self.display.transformed {
-            e.name = self.rewrite(std::mem::take(&mut e.name), 0)?;
-            if self.strip != 0 {
-                e.name = extract::clean(&e.name, self.strip, self.absolute)?;
-            }
+            self.preview_name(&mut e.name, 0)?;
             if e.hard {
-                let link = self.rewrite(std::mem::take(&mut e.link), 2)?;
-                e.link = extract::clean(&link, self.strip, self.absolute)?;
+                self.preview_name(&mut e.link, 2)?;
             } else if e.kind() == SYM {
                 e.link = self.rewrite(std::mem::take(&mut e.link), 1)?;
             }
         }
-        if !e.name.is_empty() {
-            listing(self, e, e.header_block, &e.name)?;
-        }
-        Ok(())
+        listing(self, e, e.header_block, &e.name)
     }
 }
 
