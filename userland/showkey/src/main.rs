@@ -2,7 +2,7 @@
 use bu_keyboard::*;
 use bu_screen::{Event, InputMode, Terminal};
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -53,7 +53,8 @@ fn run(args: Args) -> io::Result<()> {
             _ if !matches!(saved, K_XLATE | K_UNICODE) => dev.set_mode(K_XLATE)?,
             _ => (),
         }
-        writeln!(io::stderr(), "Reading keyboard input")?;
+        let end = line_ending(&io::stderr());
+        write!(io::stderr(), "Reading keyboard input{end}")?;
         show(&mut tty, mode, &mut io::stdout().lock())
     })();
     let restored = dev.set_mode(saved);
@@ -61,7 +62,16 @@ fn run(args: Args) -> io::Result<()> {
     restored?;
     result
 }
-fn show(tty: &mut Terminal, mode: u8, out: &mut impl Write) -> io::Result<()> {
+// Raw input disables OPOST on the console. Keep redirected streams LF-only.
+fn line_ending(stream: &impl IsTerminal) -> &'static str {
+    if stream.is_terminal() {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+fn show(tty: &mut Terminal, mode: u8, out: &mut (impl Write + IsTerminal)) -> io::Result<()> {
+    let end = line_ending(out);
     // showkey(1) specifies the idle deadline and scan line gap.
     let mut last = Instant::now();
     let mut line = false;
@@ -79,7 +89,7 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut impl Write) -> io::Result<()> {
                 last = Instant::now();
                 match mode {
                     b'a' => {
-                        writeln!(out, "{b} 0{b:03o} 0x{b:02x}")?;
+                        write!(out, "{b} 0{b:03o} 0x{b:02x}{end}")?;
                         if b == 4 {
                             break;
                         }
@@ -93,9 +103,9 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut impl Write) -> io::Result<()> {
                     }
                     _ => {
                         if let Some((code, up)) = decoder.feed(b) {
-                            writeln!(
+                            write!(
                                 out,
-                                "keycode {code} {}",
+                                "keycode {code} {}{end}",
                                 if up { "release" } else { "press" }
                             )?
                         }
@@ -104,7 +114,7 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut impl Write) -> io::Result<()> {
                 out.flush()?;
             }
             Event::Timeout if line => {
-                writeln!(out)?;
+                out.write_all(end.as_bytes())?;
                 line = false
             }
             Event::Resize => (),
@@ -112,7 +122,7 @@ fn show(tty: &mut Terminal, mode: u8, out: &mut impl Write) -> io::Result<()> {
         }
     }
     if line {
-        writeln!(out)?
+        out.write_all(end.as_bytes())?
     }
     Ok(())
 }
