@@ -318,7 +318,7 @@ fn delete_file(o: &Options, file: &mut File) -> Result<()> {
     selection.finish()
 }
 
-pub(crate) fn run(o: &mut Options) -> Result<()> {
+pub(crate) fn run(o: &mut Options, rejected: &mut Option<io::Error>) -> Result<()> {
     if o.compression.is_some() {
         return Err(bad("Cannot update compressed archives\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));
     }
@@ -363,6 +363,6 @@ pub(crate) fn run(o: &mut Options) -> Result<()> {
     if o.op == b'A' {
         concatenate(o, dest, &mut file, pos)
     } else {
-        create::archive(o, Some(dest), &mut file, pos, &previous, None)
+        create::archive(o, Some(dest), &mut file, pos, &previous, None, rejected)
     }
 }

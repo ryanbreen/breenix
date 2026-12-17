@@ -95,6 +95,17 @@ class Metadata(unittest.TestCase):
         self.assertEqual((source / "k.keep").read_bytes(), b"keep")
         self.assertFalse((source / "f").exists())
 
+    def test_remove_around_missing_operand(self):
+        (self.root / "b").write_bytes(b"B")
+        (self.root / "d").mkdir()
+        (self.root / "d/f").write_bytes(b"F")
+        result = subprocess.run([TAR, "-cf", "out", "--remove-files",
+                                 "member", "missing", "b", "d"], cwd=self.root,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.run_tar("-xOf", "out"), b"DATABF")
+        self.assertEqual(list(self.root.iterdir()), [self.root / "out"])
+
     def test_remove_after_filter(self):
         self.run_tar("-czf", "out.gz", "--remove-files", "member")
         self.assertFalse(self.member.exists())

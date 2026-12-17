@@ -206,10 +206,11 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     };
     opts.start_display()?;
     let mut status = ExitCode::SUCCESS;
+    let mut rejected = None;
     let writing = matches!(opts.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE);
     let result = match opts.op {
-        b'c' => create::run(&opts),
-        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts),
+        b'c' => create::run(&opts, &mut rejected),
+        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts, &mut rejected),
         _ => filter::read(&opts, |stream, file| {
             status = read_archive(&opts, stream, file, steps)?;
             Ok(())
@@ -217,7 +218,7 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     };
     result.and(opts.progress.report(writing, true))?;
     opts.metadata.remove_sources()?;
-    Ok(status)
+    rejected.map_or(Ok(status), Err)
 }
 
 fn read_archive(

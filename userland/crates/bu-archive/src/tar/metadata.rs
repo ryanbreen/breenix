@@ -32,7 +32,7 @@ pub(crate) struct Settings {
     pub sort: Sort,
     pub label: Option<Vec<u8>>,
     atime: Atime,
-    remove: bool,
+    pub(crate) remove: bool,
     pending: RefCell<Vec<Source>>,
     pub raw: bool,
     pub(super) version: sparse::Version,

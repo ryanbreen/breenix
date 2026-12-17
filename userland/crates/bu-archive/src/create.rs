@@ -364,7 +364,7 @@ impl<W: Write> Writer<'_, W> {
         Ok(())
     }
 }
-pub fn run(o: &Options) -> Result<()> {
+pub fn run(o: &Options, rejected: &mut Option<io::Error>) -> Result<()> {
     let mut backup = o
         .incremental
         .then(|| tar::incremental::Backup::begin(o))
@@ -385,6 +385,7 @@ pub fn run(o: &Options) -> Result<()> {
             0,
             &tar::edit::Times::default(),
             backup.as_mut(),
+            rejected,
         )
     })?;
     o.selection.check_position()?;
@@ -398,6 +399,7 @@ pub(super) fn archive(
     pos: u64,
     previous: &tar::edit::Times,
     backup: Option<&mut tar::incremental::Backup>,
+    rejected: &mut Option<io::Error>,
 ) -> Result<()> {
     let format = o
         .format
@@ -434,8 +436,15 @@ pub(super) fn archive(
         for root in &o.files {
             let mut stack = vec![(root.name().to_vec(), None)];
             while let Some((item, parent_dev)) = stack.pop() {
+                let start = writer.out.pos;
                 if let Err(err) = writer.member(root, &item, parent_dev, &mut stack, None) {
-                    writer.reject(err)?;
+                    // Defer a rejection before the header until completed members
+                    // are removed. Stream failures still prevent removal.
+                    if o.metadata.remove && !writer.out.failed && writer.out.pos == start {
+                        rejected.get_or_insert(err);
+                    } else {
+                        writer.reject(err)?;
+                    }
                 }
             }
         }
