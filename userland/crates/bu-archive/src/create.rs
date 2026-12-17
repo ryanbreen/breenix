@@ -267,7 +267,7 @@ impl<W: Write> Writer<'_, W> {
             if !prefix.ends_with(b"/") {
                 prefix.push(b'/');
             }
-            // Keep the mount point's header, but never inspect its contents.
+            // Stop after the mount point's header, before checking tags or children.
             if boundary {
                 return self.different_device(&prefix);
             }

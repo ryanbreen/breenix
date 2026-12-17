@@ -70,7 +70,7 @@ impl Pattern {
         let wild = flags.wild.unwrap_or(exclude) && text.iter().any(|b| b"*?[\\".contains(b));
         if wild && !flags.component_only {
             // Stars span slashes. Match the optional leading directories and
-            // descendants directly instead of scanning every prefix of every suffix.
+            // descendants directly to avoid nested scans of path components.
             let matches = |p: &[u8]| {
                 bu_walk::matches_bytes(p, name, flags.fold)
                     || (!anchored
