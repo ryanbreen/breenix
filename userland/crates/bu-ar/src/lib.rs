@@ -11,9 +11,9 @@ use format::Source;
 use options::Options;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,24 +57,40 @@ fn warning(s: &[u8]) -> io::Result<()> {
         .write_all(&[&b"ar: "[..], s, b"\n"].concat())
 }
 
-// Stage beside the destination, as in the original bar. Exclusive creation
-// and rename avoid truncating the source archive or following a leaf link.
+// Stage the entire edit before changing its destination. Extraction passes
+// no archive metadata and always replaces the leaf by rename.
 fn publish(
     path: &Path,
     mode: Option<u32>,
+    archive: Option<&fs::Metadata>,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+    let linked = archive.filter(|m| m.nlink() > 1);
     let parent = path.parent().unwrap_or(Path::new(""));
     let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join(format!(".bar-{}-{sequence}", process::id()));
     let mut file = OpenOptions::new()
+        .read(linked.is_some())
         .write(true)
         .create_new(true)
         .mode(if mode.is_some() { 0o600 } else { 0o666 })
         .open(&temp)?;
     let result = (|| {
         write(&mut file)?;
+        if let Some(original) = linked {
+            // Rename would detach this name from the other hard links.
+            let mut target = OpenOptions::new().write(true).open(path)?;
+            let current = target.metadata()?;
+            if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
+                return Err("archive changed during update".into());
+            }
+            file.rewind()?;
+            let len = io::copy(&mut file, &mut target)?;
+            target.set_len(len)?;
+            fs::remove_file(&temp)?;
+            return Ok(());
+        }
         if let Some(mode) = mode {
             file.set_permissions(Permissions::from_mode(mode & 0o777))?;
         }
@@ -158,12 +174,16 @@ impl Options {
         if !reading {
             self.edit(&mut members)?;
         }
-        let mode = file
-            .as_ref()
-            .map(File::metadata)
-            .transpose()?
-            .map(|m| m.permissions().mode());
-        publish(path, mode, |out| {
+        let original = file.as_ref().map(File::metadata).transpose()?;
+        let mode = original.as_ref().map(|m| m.mode());
+        let resolved;
+        let destination = if path.is_symlink() {
+            resolved = path.canonicalize().map_err(|e| Error::file(path, e))?;
+            &resolved
+        } else {
+            path
+        };
+        publish(destination, mode, original.as_ref(), |out| {
             if let Some(encode) = self.encoder {
                 out.write_all(&encode(path, &mut file, &members)?)?;
                 return Ok(());

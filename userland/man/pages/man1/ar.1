@@ -6,7 +6,10 @@ ar \- build, inspect, and extract static libraries
 .SH DESCRIPTION
 Choose an operation letter and combine it with modifiers in either order.
 An initial dash is optional. Member names are byte strings.
-Updates are written beside the archive and renamed into place.
+Updates follow archive symlinks and stage the result beside the target.
+The completed file replaces the target by rename unless it has multiple
+hard links. In that case ar copies the result into the original inode
+to preserve the links. This last copy is not atomic.
 .SH OPERATIONS
 .TP
 .B r

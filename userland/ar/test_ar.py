@@ -49,6 +49,25 @@ class Archive(unittest.TestCase):
         self.assertEqual(struct.unpack_from(">III", archive, 68), (2, 92, 92))
         self.assertEqual(archive[80:92], b"entry\0other\0")
 
+    def test_linked_archive(self):
+        (self.root / "a").write_bytes(b"first")
+        (self.root / "c").write_bytes(b"second")
+        for kind in ("symlink", "hardlink"):
+            with self.subTest(kind=kind):
+                real = self.root / f"{kind}.a"
+                self.ar("rc", real, "a")
+                link = self.root / kind
+                if kind == "symlink":
+                    link.symlink_to(real.name)
+                else:
+                    os.link(real, link)
+                self.ar("rc", link, "c")
+                self.assertTrue(link.samefile(real))
+                self.assertEqual(link.is_symlink(), kind == "symlink")
+                self.assertEqual(self.ar("p", real), b"firstsecond")
+                self.ar("d", link, "a", "c")
+                self.assertEqual(real.read_bytes(), b"!<arch>\n")
+
 
 if __name__ == "__main__":
     unittest.main()

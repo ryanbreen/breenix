@@ -117,7 +117,7 @@ fn extract(archive: &mut Option<File>, m: &Member, root: &Path, keep_time: bool)
             let part = Path::new(dir.as_os_str());
             enter(part, &fs::symlink_metadata(part)?)?;
         }
-        publish(Path::new(leaf), Some(m.attrs.mode), |temp| {
+        publish(Path::new(leaf), Some(m.attrs.mode), None, |temp| {
             m.copy(archive, temp)?;
             if keep_time {
                 let delta = Duration::from_secs(m.attrs.date.unsigned_abs());
