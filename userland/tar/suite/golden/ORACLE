@@ -172,3 +172,17 @@ x-format	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9
 x-escaped	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
 x-refused	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
 x-unsupported	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-list	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-restore	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-script	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-write	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-info	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-stop	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-small	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-compress	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-extra	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-pattern	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-wrong	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-none	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-cross	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+volume-suffix	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1

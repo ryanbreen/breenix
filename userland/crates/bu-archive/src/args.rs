@@ -13,6 +13,7 @@ pub struct Options {
     pub display: display::Display,
     pub progress: progress::Progress,
     pub blocking: tar::blocking::Blocking,
+    pub volume: tar::volume::Config,
     pub compression: Option<Codec>,
     pub auto: bool,
     pub op: u8,
@@ -69,6 +70,12 @@ fn help(tar: bool) {
   --delete remove named members   --test-label print or check a volume label
   -g FILE, --listed-incremental=FILE   track changes in FILE
   -G, --incremental   dump or restore directories without a snapshot
+  -M, --multi-volume   use successive -f paths, then ask for the next volume
+  -L N, --tape-length=N   switch after N KiB (or use a size suffix)
+  -F COMMAND, --info-script=COMMAND, --new-volume-script=COMMAND
+                       run COMMAND instead of prompting for a volume
+  --volno-file=FILE    read and save the current volume number
+  -V TEXT, --label=TEXT   write a label or require a matching label pattern
   -z gzip   -j bzip2   -J xz   --lzma   -Z compress
   -a   choose by output suffix. Named inputs are detected automatically.
   -I COMMAND, --use-compress-program=COMMAND   use COMMAND (add -d to read)
@@ -180,12 +187,9 @@ impl Options {
         Ok(())
     }
     fn file(&mut self, name: Vec<u8>) -> Result<()> {
-        if name
-            .split(|&c| c == b'/')
-            .next()
-            .is_some_and(|s| s.contains(&b':'))
-        {
-            return Err(bad("remote archives (rmt) are not supported"));
+        tar::volume::local(&name)?;
+        if self.tar && self.volume.add_file(&name) {
+            return Ok(());
         }
         self.archive = name;
         Ok(())
@@ -248,6 +252,11 @@ impl Options {
                     b"listed-incremental" if tar => o.listed(&arg()?),
                     b"incremental" if tar => o.incremental = true,
                     b"file" => o.file(arg()?)?,
+                    b"multi-volume" if tar => o.volume.multi = true,
+                    b"tape-length" if tar => o.volume.length(&arg()?)?,
+                    b"info-script" | b"new-volume-script" if tar => o.volume.script(arg()?),
+                    b"volno-file" if tar => o.volume.counter = Some(arg()?),
+                    b"label" if tar => o.volume.label = Some(arg()?),
                     b"format" => o.format = Some(fmt(&arg()?, tar)?),
                     b"xattrs" | b"xattrs-include" | b"xattrs-exclude" if tar => {
                         o.xattrs.enabled = true;
@@ -360,7 +369,7 @@ impl Options {
             let flags = &word[usize::from(!old)..];
             for (i, &c) in flags.iter().enumerate() {
                 let takes = if tar {
-                    b"fCTXHINgb".contains(&c)
+                    b"fCTXHINgbLFV".contains(&c)
                 } else {
                     b"HDFIOR".contains(&c)
                 };
@@ -379,6 +388,10 @@ impl Options {
                     (_, b'v') => o.verbose(),
                     (true, b'g') => o.listed(&arg()?),
                     (true, b'G') => o.incremental = true,
+                    (true, b'M') => o.volume.multi = true,
+                    (true, b'L') => o.volume.length(&arg()?)?,
+                    (true, b'F') => o.volume.script(arg()?),
+                    (true, b'V') => o.volume.label = Some(arg()?),
                     (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
                     (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
                     (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
@@ -444,6 +457,7 @@ impl Options {
                     "Invalid value for record_size\ntar: Error is not recoverable: exiting now",
                 ));
             }
+            o.volume.validate(&o)?;
             o.selection.finish(o.verbose || o.op == b't')?;
         }
         Ok(Some(o))
