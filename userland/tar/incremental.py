@@ -80,6 +80,24 @@ class Incremental(unittest.TestCase):
                 self.assertTrue(new.startswith(b"GNU tar-1.35-2\n"))
                 self.assertTrue(new.endswith(b"d\0Nfile\0\0\0"))
 
+    def test_partial_backup(self):
+        (self.d / "ok").write_bytes(b"keep")
+        (self.d / "locked").write_bytes(b"secret")
+        (self.d / "locked").chmod(0)
+        for flags, operands, diagnostic in (
+                (("-g", "state"), ("missing", "d/ok"), b"missing: Cannot stat"),
+                (("-G",), ("d",), b"d/locked: Cannot open")):
+            with self.subTest(flags=flags):
+                run = subprocess.run([TAR, *flags, "-cf", "a", *operands],
+                                     cwd=self.root, capture_output=True, timeout=5)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                archive = (self.root / "a").read_bytes()
+                self.assertEqual(len(archive), 10240)
+                self.assertEqual(archive[-1024:], bytes(1024))
+                self.assertIn(b"d/ok", self.tar("-tf", "a").splitlines())
+                self.assertIn(diagnostic, run.stderr)
+                self.assertFalse(self.snap.exists())
+
     def test_snapshot_commit(self):
         self.tar("-cg", "state", "-f", "a", "d")
         original = self.snap.read_bytes()

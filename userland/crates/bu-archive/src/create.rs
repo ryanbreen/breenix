@@ -54,7 +54,7 @@ pub fn account(file: &str, id: u32) -> Vec<u8> {
     }
     vec![]
 }
-struct Writer<'a, W> {
+pub(super) struct Writer<'a, W> {
     o: &'a Options,
     previous: &'a tar::edit::Times,
     format: Format,
@@ -72,6 +72,34 @@ impl<W: Write> Writer<'_, W> {
         }
         self.failure.get_or_insert(err);
         Ok(())
+    }
+
+    pub(super) fn reject_source(
+        &mut self,
+        name: &[u8],
+        action: &str,
+        err: io::Error,
+    ) -> Result<()> {
+        if self.out.failed {
+            return Err(err);
+        }
+        self.reject(tar::edit::operand_error(
+            name,
+            format_args!("Cannot {action}: {}", bu_diag::file_error(&err)),
+        )?)
+    }
+
+    pub(super) fn incremental_member(
+        &mut self,
+        root: &selection::Operand,
+        name: &[u8],
+        dump: Option<Vec<u8>>,
+    ) -> Result<()> {
+        match self.member(root, name, None, &mut Vec::new(), dump) {
+            Err(e) if e.raw_os_error().is_some() => self.reject_source(name, "open", e),
+            Err(e) => self.reject(e),
+            Ok(()) => Ok(()),
+        }
     }
 
     fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<()> {
@@ -404,9 +432,7 @@ pub(super) fn archive(
         pending: BTreeMap::new(),
     };
     if let Some(backup) = backup {
-        backup.scan(o, dest, |root, name, dump| {
-            writer.member(root, name, None, &mut Vec::new(), dump)
-        })?;
+        backup.scan(o, dest, &mut writer)?;
     } else {
         for root in &o.files {
             let mut stack = vec![(root.name().to_vec(), None)];

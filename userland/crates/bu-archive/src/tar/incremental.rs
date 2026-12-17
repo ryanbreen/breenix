@@ -251,7 +251,7 @@ impl Backup {
         &mut self,
         o: &Options,
         dest: Option<Identity>,
-        mut emit: impl FnMut(&selection::Operand, &[u8], Option<Vec<u8>>) -> Result<()>,
+        writer: &mut create::Writer<'_, impl Write>,
     ) -> Result<()> {
         let mut headers = vec![];
         let by_id: BTreeMap<_, _> = self
@@ -267,7 +267,13 @@ impl Backup {
             if root.excluded(&o.selection, name) {
                 continue;
             }
-            let m = fs::symlink_metadata(root.base.join(path(name)))?;
+            let m = match fs::symlink_metadata(root.base.join(path(name))) {
+                Ok(m) => m,
+                Err(e) => {
+                    writer.reject_source(name, "stat", e)?;
+                    continue;
+                }
+            };
             if [self.file, dest].contains(&Some(identity(&m))) {
                 continue;
             }
@@ -300,14 +306,37 @@ impl Backup {
                 }
                 let tag = root.marker(&o.selection, &p);
                 let mut children = BTreeMap::new();
-                for item in fs::read_dir(&p)? {
-                    let item = item?;
+                let entries = match fs::read_dir(&p) {
+                    Ok(entries) => entries,
+                    Err(e) => {
+                        writer.reject_source(&name, "open", e)?;
+                        continue;
+                    }
+                };
+                let mut complete = true;
+                for item in entries {
+                    let item = match item {
+                        Ok(item) => item,
+                        Err(e) => {
+                            writer.reject_source(&name, "read", e)?;
+                            complete = false;
+                            continue;
+                        }
+                    };
                     let leaf = item.file_name().as_bytes().to_vec();
                     let cost = 256 + leaf.len() + name.len() + prior.len();
                     budget = budget
                         .checked_sub(cost)
                         .ok_or_else(|| bad("incremental metadata limit exceeded"))?;
-                    children.insert(leaf, fs::symlink_metadata(item.path())?);
+                    match fs::symlink_metadata(item.path()) {
+                        Ok(child) => {
+                            children.insert(leaf, child);
+                        }
+                        Err(e) => {
+                            writer.reject_source(&join(&name, &leaf), "stat", e)?;
+                            complete = false;
+                        }
+                    }
                 }
                 let mut data = vec![];
                 let mut renames = vec![];
@@ -317,7 +346,9 @@ impl Backup {
                 for (leaf, child) in &children {
                     let next = join(&name, leaf);
                     if next.len() > PATH_LIMIT {
-                        return Err(bad("archive name too long"));
+                        writer.reject_source(&next, "stat", bad("archive name too long"))?;
+                        complete = false;
+                        continue;
                     }
                     let skipped = root.excluded(&o.selection, &next)
                         || tag.is_some_and(|t| t != leaf)
@@ -360,6 +391,11 @@ impl Backup {
                     record(&mut data, code, leaf);
                 }
                 dirs.extend(subdirs.into_iter().rev());
+                // A partial inventory would authorize deletion of unseen children.
+                if !complete {
+                    headers.push((root, name, None));
+                    continue;
+                }
                 if self.output.len() + data.len() + name.len() + 128 > unpack::METADATA_LIMIT
                     || data.len() + renames.len() + 1 > EXT_LIMIT
                 {
@@ -388,10 +424,10 @@ impl Backup {
         // then emit the files found by walking those directories.
         headers.sort_by(|a, b| a.1.cmp(&b.1));
         for (root, name, data) in headers {
-            emit(root, &name, data)?;
+            writer.incremental_member(root, &name, data)?;
         }
         for (root, name) in files {
-            emit(root, &name, None)?
+            writer.incremental_member(root, &name, None)?
         }
         Ok(())
     }
