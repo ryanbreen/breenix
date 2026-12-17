@@ -128,7 +128,10 @@ impl Support {
             None
         };
         let (decoder, encoder) = if let Some(name) = decoder {
-            if !matches!(name, "gzip" | "bzip2" | "xz" | "lzma" | "base64") {
+            if !matches!(
+                name,
+                "gzip" | "bzip2" | "xz" | "lzma" | "base64" | "uudecode"
+            ) {
                 return Err("unsupported reference decoder".into());
             }
             let decoder = Oracle::linux(name)?;
@@ -160,22 +163,29 @@ impl Support {
         let decoder = self.decoder.as_ref().ok_or("missing decoder")?;
         let mut encoded = tempfile::tempfile()?;
         encoded.write_all(data)?;
-        let mut decode = |flag: &str, output: Stdio| -> Result<_> {
+        let mut decode = |flags: &[&str], output: Stdio| -> Result<_> {
             encoded.rewind()?;
             Ok(container()
                 .args([decoder.image(), "/usr/bin/timeout", "-s", "KILL"])
                 .arg(format!("{}s", case.timeout.as_secs_f64()))
-                .args([decoder.path(), flag])
+                .arg(decoder.path())
+                .args(flags)
                 .stdin(encoded.try_clone()?)
                 .stdout(output)
                 .spawn()?)
         };
-        let base64 = decoder.name() == "base64";
-        if !base64 && !decode("-t", Stdio::null())?.wait()?.success() {
-            return Err("reference integrity check failed".into());
-        }
+        let flags: &[&str] = match decoder.name() {
+            "base64" => &["-d"],
+            "uudecode" => &["-o", "-"],
+            _ => {
+                if !decode(&["-t"], Stdio::null())?.wait()?.success() {
+                    return Err("reference integrity check failed".into());
+                }
+                &["-dc"]
+            }
+        };
         let mut input = File::open(dir.join("inputs").join(format!("{}.in", case.id)))?;
-        let mut child = decode(if base64 { "-d" } else { "-dc" }, Stdio::piped())?;
+        let mut child = decode(flags, Stdio::piped())?;
         let mut output = child.stdout.take().unwrap();
         // Compare in bounded chunks, including the final EOF on both sides.
         let equal = (|| -> std::io::Result<bool> {

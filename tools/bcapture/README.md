@@ -38,11 +38,12 @@ stdout options for the encoder. For example, run
 
     bcapture --linux --cross-decode gzip userland/gzip/suite
 
-The decoder name is gzip, bzip2, xz, lzma, or base64. A marked row runs
+The decoder name is gzip, bzip2, xz, lzma, base64, or uudecode. A marked row runs
 the workspace encoder. Other GNU rows still run the reference. The encoder
 must succeed. For compressed streams the named reference must accept
 `-t`, then `-dc` must reproduce the input byte for byte. Base64 has only
-the decode step (`-d`). The comparison checks both end positions. A
+the decode step (`-d`). For uudecode, `-o -` sends either format to stdout
+regardless of the embedded name. The comparison checks both end positions. A
 failure stops publication of the batch. ORACLE records the encoder,
 musl target, decoder, image ID, and installed decoder package version.
 

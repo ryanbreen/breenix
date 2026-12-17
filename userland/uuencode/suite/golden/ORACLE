@@ -1,0 +1,7 @@
+historical	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uuencode	sharutils 1:4.15.2-12
+mime	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uuencode	sharutils 1:4.15.2-12
+encoded-name	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uuencode	sharutils 1:4.15.2-12
+both	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uuencode	sharutils 1:4.15.2-12
+empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uuencode	sharutils 1:4.15.2-12
+mode	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uuencode	sharutils 1:4.15.2-12
+roundtrip	Breenix uuencode aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 uudecode	sharutils 1:4.15.2-12

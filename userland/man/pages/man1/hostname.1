@@ -1,0 +1,50 @@
+.TH HOSTNAME 1 "December 2026" Breenix "User Commands"
+.SH NAME
+hostname \- show or change the system node name
+.SH SYNOPSIS
+.B hostname [\-v] [\-s | \-f | \-d | \-a | \-i]
+.br
+.B hostname [\-bv] [NAME | \-F FILE]
+.SH DESCRIPTION
+With no options, print the same node name as uname \-n.
+Root may supply a new NAME for this boot. This changes the kernel
+value and leaves the resolver configuration alone.
+.SH OPTIONS
+.TP
+.B \-s, \-\-short
+Print the part before the first dot without consulting the resolver.
+.TP
+.B \-f, \-\-fqdn, \-\-long
+Print the canonical name. Lookup checks /etc/hosts before asking the
+configured IPv4 DNS server for address records.
+.TP
+.B \-d, \-\-domain
+Print the canonical name after its first dot, or an empty line for a
+single label.
+.TP
+.B \-a, \-\-alias
+List aliases for the node name.
+.TP
+.B \-i, \-\-ip\-address
+Print the addresses obtained by looking up the name.
+.TP
+.B \-F FILE, \-\-file=FILE
+Set the name from the first nonempty line after removing # comments.
+.TP
+.B \-b, \-\-boot
+Allow an absent or empty file. If no replacement is supplied, keep
+an existing name or set the local default when unset.
+.TP
+.B \-v, \-\-verbose
+Describe the operation on standard error.
+.TP
+.B \-V, \-\-version
+Print the release.
+.TP
+.B \-h, \-\-help
+Print usage.
+.SH LIMITS
+The kernel accepts up to 64 bytes. The options \-I and \-A require
+network interface enumeration (K16) and report an error until available.
+.SH SEE ALSO
+uname(1), hosts(5)
