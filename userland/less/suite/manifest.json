@@ -721,7 +721,7 @@
         {"wait":"pages","row":6,"any_col":true},
         {"screen":true},
         {"send":"/red\r/fox\r/red\r/\u001bOA\u001bOA"},
-        {"wait":"/fox","row":6,"any_col":true},
+        {"wait":"red fox","row":1,"col":1,"prompt":{"row":6,"text":"/fox","cursor_col":5}},
         {"screen":true},
         {"send":"\u0015\u007f"},
         {"wait":":","row":6,"any_col":true},
