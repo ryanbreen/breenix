@@ -11,6 +11,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ar"
+version = "0.1.0"
+dependencies = [
+ "bu-ar",
+]
+
+[[package]]
 name = "arch"
 version = "0.1.0"
 dependencies = [
@@ -118,6 +125,10 @@ dependencies = [
  "libbreenix",
  "libvt",
 ]
+
+[[package]]
+name = "bu-ar"
+version = "0.1.0"
 
 [[package]]
 name = "bu-bytes"
