@@ -1,0 +1,2 @@
+{prog}: --repetitive-fast is redundant in versions 0.9.5 and above
+{prog}: --repetitive-best is redundant in versions 0.9.5 and above

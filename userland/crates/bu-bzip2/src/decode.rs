@@ -368,12 +368,28 @@ fn runs(bytes: impl Iterator<Item = u8>, out: &mut impl Write, meter: &mut Meter
 /// Decode concatenated members. Returns true for trailing non-member data.
 /// The largest allocation is one 900,000-entry u32 row array.
 pub fn decode(input: impl Read, out: impl Write, meter: &mut Meter) -> Result<bool> {
-    members(input, out, meter, expand)
+    members(input, out, meter, expand, &mut |_, _, _| {})
 }
 
 /// Decode with 2.5 bytes per BWT row, trading speed for space.
 pub fn decode_small(input: impl Read, out: impl Write, meter: &mut Meter) -> Result<bool> {
-    members(input, out, meter, compact)
+    members(input, out, meter, compact, &mut |_, _, _| {})
+}
+
+/// Report the stored and computed CRC at each block and member end.
+/// A missing block number denotes the member trailer (§2.2.4).
+pub fn decode_observed(
+    input: impl Read,
+    out: impl Write,
+    meter: &mut Meter,
+    small: bool,
+    mut report: impl FnMut(Option<u64>, u32, u32),
+) -> Result<bool> {
+    if small {
+        members(input, out, meter, compact, &mut report)
+    } else {
+        members(input, out, meter, expand, &mut report)
+    }
 }
 
 fn members<T: From<u8> + Clone, W: Write>(
@@ -381,6 +397,7 @@ fn members<T: From<u8> + Clone, W: Write>(
     mut out: W,
     meter: &mut Meter,
     unpack: impl Fn(&mut [T], usize, &mut W, &mut Meter) -> Result<u32>,
+    report: &mut dyn FnMut(Option<u64>, u32, u32),
 ) -> Result<bool> {
     let mut bits = Bits {
         input: BufReader::new(input),
@@ -405,11 +422,13 @@ fn members<T: From<u8> + Clone, W: Write>(
         }
         let limit = usize::from(level - b'0') * UNIT;
         let mut combined = 0u32;
+        let mut number = 0u64;
         loop {
             let marker = (u64::from(bits.take(24)?) << 24) | u64::from(bits.take(24)?);
             let crc = bits.take(32)?;
             match marker {
                 END => {
+                    report(None, crc, combined);
                     if crc != combined {
                         return Err(Corrupt);
                     }
@@ -426,7 +445,10 @@ fn members<T: From<u8> + Clone, W: Write>(
                         return Err(Corrupt);
                     }
                     bits.block(limit, &mut rows)?;
-                    if unpack(&mut rows, origin, &mut out, bits.meter)? != crc {
+                    let actual = unpack(&mut rows, origin, &mut out, bits.meter)?;
+                    number += 1;
+                    report(Some(number), crc, actual);
+                    if actual != crc {
                         return Err(Corrupt);
                     }
                     combined = combined.rotate_left(1) ^ crc;

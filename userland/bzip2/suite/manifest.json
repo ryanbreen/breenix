@@ -159,6 +159,122 @@
         "-sdc"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "repetitive",
+      "argv": [
+        "-q",
+        "--repetitive-fast",
+        "--repetitive-best",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet-check",
+      "argv": [
+        "--quiet",
+        "-t"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "verbose-empty",
+      "argv": [
+        "--verbose",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "verbose-check",
+      "argv": [
+        "-tvvv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "defaults",
+      "argv": [],
+      "source": "gnu",
+      "env": {
+        "BZIP2": " -z\t-v ",
+        "BZIP": "-d  -c"
+      }
+    },
+    {
+      "id": "byte-name",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "env": {
+        "BZIP": {
+          "hex": "78ff"
+        }
+      }
+    },
+    {
+      "id": "fast",
+      "argv": [
+        "--fast",
+        "-8c"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "small-best",
+      "argv": [
+        "--best",
+        "-sc"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "override",
+      "argv": [
+        "-zc7"
+      ],
+      "source": "gnu",
+      "env": {
+        "BZIP2": "-d",
+        "BZIP": "-6"
+      },
+      "cross_decode": true
+    },
+    {
+      "id": "level-3",
+      "argv": [
+        "-zc3"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level-4",
+      "argv": [
+        "-zc4"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level-5",
+      "argv": [
+        "-zc5"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level-8",
+      "argv": [
+        "-zc8"
+      ],
+      "source": "gnu",
+      "cross_decode": true
     }
   ]
 }

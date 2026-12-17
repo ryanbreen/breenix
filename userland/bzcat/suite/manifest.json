@@ -34,6 +34,52 @@
         "x",
         "y"
       ]
+    },
+    {
+      "id": "plain",
+      "source": "gnu",
+      "argv": [
+        "-f",
+        "raw"
+      ],
+      "fixture": "plain",
+      "tree": [
+        "raw"
+      ]
+    },
+    {
+      "id": "force-empty",
+      "argv": [
+        "-f",
+        "a.log",
+        "empty.log",
+        "c.log"
+      ],
+      "source": "manual",
+      "fixture": "force-empty"
+    },
+    {
+      "id": "verbose",
+      "argv": [
+        "-vv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "quiet-tail",
+      "argv": [
+        "--quiet"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "compress",
+      "argv": [
+        "-z",
+        "--fast"
+      ],
+      "source": "gnu",
+      "cross_decode": true
     }
   ]
 }
