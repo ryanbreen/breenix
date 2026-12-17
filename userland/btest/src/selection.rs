@@ -64,7 +64,7 @@ impl Graph {
                     .try_exists()
                     .map_err(|e| e.to_string())?
             {
-                if !identifier(name) {
+                if !package_name(name) {
                     return Err(format!("invalid suite name {name}"));
                 }
                 runnable.push((id, name, dir));

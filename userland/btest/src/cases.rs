@@ -185,7 +185,12 @@ fn run_case(
         .envs(case.env.iter().filter(|(key, _)| {
             !matches!(
                 key.as_str(),
-                "BTEST_ROOT" | "BTEST_PROCESS" | "BTEST_TIME" | "BTEST_TERMINAL" | "BTEST_KMSG"
+                "BTEST_KEYBOARD"
+                    | "BTEST_ROOT"
+                    | "BTEST_PROCESS"
+                    | "BTEST_TIME"
+                    | "BTEST_TERMINAL"
+                    | "BTEST_KMSG"
             )
         }))
         .args(args)
@@ -203,6 +208,8 @@ fn run_case(
         None
     };
     let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
+    let mut keyboard = crate::keyboard::Fixture::prepare(case, binary, &mut command)
+        .map_err(|e| format!("keyboard setup: {e}"))?;
     let result = if let Some(script) = &case.script {
         let bytes = input
             .try_exists()
@@ -213,8 +220,22 @@ fn run_case(
         crate::terminal::run(&mut command, script, deadline, bytes.as_deref())
             .map_err(|e| e.to_string())
     } else {
-        execute(&mut command, deadline, case.stdout, terminal, &mut log)
+        execute(
+            &mut command,
+            deadline,
+            case.stdout,
+            terminal,
+            &mut log,
+            keyboard.as_mut(),
+        )
     };
+    if let Some(mut fixture) = keyboard {
+        let check = result.as_ref().ok().map(|_| fixture.check()).transpose();
+        fixture
+            .restore()
+            .map_err(|e| format!("keyboard restore: {e}"))?;
+        check.map_err(|e| format!("keyboard check: {e}"))?;
+    }
     let check = log.finish();
     log.restore().map_err(|e| format!("restore console: {e}"))?;
     let (status, out, err) = result?;
@@ -320,6 +341,7 @@ fn execute(
     stdout: Stdout,
     terminal: Option<&Path>,
     log: &mut crate::kmsg::Log,
+    mut keyboard: Option<&mut crate::keyboard::Fixture>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
         return Err("case or suite timeout before spawn".into());
@@ -378,6 +400,11 @@ fn execute(
         }
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
+            if let Some(fixture) = keyboard.as_mut() {
+                fixture
+                    .observe(&err.bytes, &out.bytes, group.child.id())
+                    .map_err(|e| format!("keyboard input: {e}"))?;
+            }
             log.observe(&out.bytes, &mut group.child)
                 .map_err(|e| format!("log follower: {e}"))?;
             status = group

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "program": "kbd_mode",
+  "binary": "kbd_mode",
+  "provenance": "kbd_mode(1), keymaps(5), docs/console/contract.md sections 4 and 9.3. Layout charts are cited in the maps.",
+  "cases": [
+    {"id":"ascii","argv":["-a"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"ascii"}},
+    {"id":"unicode","argv":["-u"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"unicode"}},
+    {"id":"keycode","argv":["-f","-k"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"keycode"}},
+    {"id":"scancode","argv":["-f","-s"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"scancode"}},
+    {"id":"guard","argv":["-s"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"guard"}},
+    {"id":"query","argv":[],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"query"}}
+  ]
+}

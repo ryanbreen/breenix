@@ -2,11 +2,12 @@ mod cases;
 mod clock;
 mod fixture;
 mod install;
+mod keyboard;
 mod kmsg;
 mod selection;
 mod terminal;
 
-use bu_case::{identifier, json::Json, Suite};
+use bu_case::{identifier, json::Json, package_name, Suite};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -246,7 +247,7 @@ fn select(packages: &[String], snapshot: Option<&String>) -> Result<Selection, S
     if paths.is_none() {
         let mut seen = BTreeSet::new();
         for package in packages {
-            if !identifier(package) || !seen.insert(package) {
+            if !package_name(package) || !seen.insert(package) {
                 return Err(format!("invalid or repeated package {package:?}"));
             }
         }
@@ -535,7 +536,9 @@ fn run_suite(
     let mut command = Command::new("/usr/bin/sudo");
     command.current_dir("/").arg("-n");
     if fixture::privileged(suite)? {
-        if env::var("BTEST_ALLOW_ROOT").as_deref() != Ok(suite.program.as_str()) {
+        if !env::var("BTEST_ALLOW_ROOT").is_ok_and(|names| {
+            names.split(',').all(package_name) && names.split(',').any(|name| name == suite.program)
+        }) {
             return Err("privileged suite requires BTEST_ALLOW_ROOT matching its package".into());
         }
     } else {

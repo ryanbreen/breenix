@@ -1,0 +1,12 @@
+[package]
+name = "showkey"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-keyboard = { path = "../crates/bu-keyboard" }
+bu-screen = { path = "../crates/bu-screen" }
+
+[lints]
+workspace = true

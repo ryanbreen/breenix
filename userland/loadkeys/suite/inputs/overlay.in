@@ -1,0 +1,5 @@
+keymaps 0,1,4
+keycode 30 = z
+shift keycode 30 = F31
+string F31 = "\033[Z\377"
+compose '^' 'a' to '\342'

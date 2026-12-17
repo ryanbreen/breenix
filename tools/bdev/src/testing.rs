@@ -255,7 +255,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
         _ => None,
     };
     let valid_program = |name: &String| {
-        name.split('-').all(|part| {
+        name.split(['-', '_']).all(|part| {
             !part.is_empty()
                 && part
                     .bytes()
@@ -368,7 +368,11 @@ pub(super) fn run_btest(
     // btest still verifies the manifest and exact package before elevation.
     let approval;
     if let Ok(name) = env::var("BTEST_ALLOW_ROOT") {
-        if paths.is_some() || !identifier(&name) || !programs.contains(&name) {
+        if paths.is_some()
+            || !name.split(',').all(|package| {
+                identifier(package) && programs.iter().any(|selected| selected == package)
+            })
+        {
             return Err("BTEST_ALLOW_ROOT requires an explicitly selected package".into());
         }
         approval = format!("BTEST_ALLOW_ROOT={name}");
