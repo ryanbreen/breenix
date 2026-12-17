@@ -53,3 +53,21 @@ printf 'data\n' | /bins/bzip2 -c - >stdin.bz2
 test "$(bzcat stdin.bz2)" = data
 /bins/bzip2 -c -- - </dev/null >literal.bz2
 test "$(bzcat literal.bz2)" = literal
+
+# Wait for the first output directory entry, without a timed sleep.
+mkdir interrupted
+(
+    cd interrupted
+    truncate -s 40000000 big
+    /bins/bzip2 -k big &
+    child=$!
+    while test ! -e big.bz2 && test ! -e ".bzip2-$child"; do
+        kill -0 "$child" || exit 1
+    done
+    kill -TERM "$child"
+    rc=0
+    wait "$child" || rc=$?
+    test "$rc" = 143
+    test -f big
+    test -z "$(find . -mindepth 1 ! -name big)"
+)

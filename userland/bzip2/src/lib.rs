@@ -234,40 +234,34 @@ impl Options {
             return Status::FileError;
         };
         let target = dest.as_os_str().as_bytes();
-        let out = match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&dest)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                self.message(&[b"Output file ", target, b" already exists."]);
-                return Status::FileError;
-            }
+        if fs::symlink_metadata(&dest).is_ok() {
+            return self.create_error(target, io::ErrorKind::AlreadyExists.into());
+        }
+        let mut temp = dest.with_file_name(format!(".bzip2-{}", std::process::id()));
+        if temp == dest {
+            temp.set_extension("tmp");
+        }
+        let (guard, out) = match bu_sys::ScratchFile::create(temp) {
+            Ok(pair) => pair,
             Err(e) => {
-                self.message(&[
-                    b"Can't create output file ",
-                    target,
-                    b": ",
-                    file_error(&e).as_bytes(),
-                    b".",
-                ]);
+                self.message(&[target, b": ", file_error(&e).as_bytes()]);
                 return Status::FileError;
             }
         };
-        let mut status = self.stream(Some(name), Some(target), &input, &out);
-        if status == Status::Success {
-            if let Err(e) = preserve(&dest, &out, &meta) {
-                self.message(&[target, b": ", file_error(&e).as_bytes()]);
-                status = Status::FileError;
-            }
-        }
+        let status = self.stream(Some(name), Some(target), &input, &out);
         if status != Status::Success {
-            if same_file(&dest, &out) {
-                let _ = fs::remove_file(&dest);
-            }
-        } else if !self.keep {
+            return status;
+        }
+        if let Err(e) = preserve(guard.path(), &out, &meta) {
+            self.message(&[target, b": ", file_error(&e).as_bytes()]);
+            return Status::FileError;
+        }
+        // Publish the completed inode without replacing a concurrent creator.
+        if let Err(e) = fs::hard_link(guard.path(), &dest) {
+            return self.create_error(target, e);
+        }
+        drop(guard);
+        if !self.keep {
             if !same_file(path, &input) || !same_file(&dest, &out) {
                 self.message(&[name, b": file changed during conversion"]);
                 return Status::FileError;
@@ -278,6 +272,21 @@ impl Options {
             }
         }
         status
+    }
+
+    fn create_error(&self, target: &[u8], e: io::Error) -> Status {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            self.message(&[b"Output file ", target, b" already exists."]);
+        } else {
+            self.message(&[
+                b"Can't create output file ",
+                target,
+                b": ",
+                file_error(&e).as_bytes(),
+                b".",
+            ]);
+        }
+        Status::FileError
     }
 
     fn open_error(&self, name: &[u8], e: io::Error) -> Status {
