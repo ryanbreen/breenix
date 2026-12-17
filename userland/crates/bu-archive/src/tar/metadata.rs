@@ -1,4 +1,4 @@
-//! GNU tar manual 4.3.1 (overrides), 8 (atime), and 9.7 (labels).
+//! GNU tar manual 4.3.1 (overrides) and 8 (atime).
 use super::*;
 use std::cell::RefCell;
 use std::fs::{self, File, Metadata};
@@ -30,7 +30,6 @@ pub(crate) struct Settings {
     time: Option<(i64, i64)>,
     clamp: bool,
     pub sort: Sort,
-    pub label: Option<Vec<u8>>,
     atime: Atime,
     pub(crate) remove: bool,
     pending: RefCell<Vec<Source>>,
@@ -106,7 +105,6 @@ impl Options {
                     _ => Sort::Inode,
                 }
             }
-            b"label" => m.label = Some(arg),
             b"pax-option" => m.pax.parse(&arg)?,
             b"hole-detection" => {
                 m.raw = choice(&arg, "hole-detection", &["raw", "seek"])? == 0;
@@ -138,15 +136,9 @@ impl Options {
         if m.pax.active && *self.format.get_or_insert(Format::Pax) != Format::Pax {
             return Err(usage("--pax-option can be used only on POSIX archives"));
         }
-        if self.op == b'c' {
-            if (self.sparse || m.label.is_some())
-                && matches!(self.format, Some(Format::Ustar | Format::V7))
-            {
-                return Err(usage("GNU features wanted on incompatible archive format"));
-            }
-            if self.format != Some(Format::Pax) && m.label.as_ref().is_some_and(|s| s.len() > 100) {
-                return Err(usage("Volume label is too long (limit is 100 bytes)"));
-            }
+        if self.op == b'c' && self.sparse && matches!(self.format, Some(Format::Ustar | Format::V7))
+        {
+            return Err(usage("GNU features wanted on incompatible archive format"));
         }
         Ok(())
     }

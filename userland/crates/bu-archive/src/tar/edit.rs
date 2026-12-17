@@ -102,7 +102,10 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
 pub(crate) fn finish(w: &mut Output<impl Write>, o: &Options) -> Result<()> {
     // GNU tar, Blocking. Write both end blocks, then fill the record.
     zeros(w, 1024)?;
-    zeros(w, pad(w.pos, o.blocking.size as u64))?;
+    // Continuation headers count towards physical record padding.
+    if !o.volume.multi {
+        zeros(w, pad(w.pos, o.blocking.size as u64))?;
+    }
     w.flush()
 }
 

@@ -100,7 +100,19 @@ impl<W: Write> Writer<'_, W> {
                 };
                 display::listing(self.o, &e, self.out.pos / 512, name)?;
             }
-            tar::header(&mut self.out, self.format, &e, &self.o.metadata)?
+            tar::header(&mut self.out, self.format, &e, &self.o.metadata)?;
+            let inventory = e.dumpdir.as_ref().filter(|_| self.format == Format::Gnu);
+            let size = inventory.map_or(e.stored, |data| data.len() as u64);
+            if self.o.volume.multi && size != 0 {
+                // Deliver preceding data before changing the offset used
+                // by a volume switch inside the buffered writer.
+                self.out.flush()?;
+                self.o.volume.payload(self.out.pos, &e.name, size);
+            }
+            if let Some(data) = inventory {
+                self.out.write_all(data)?;
+                zeros(&mut self.out, pad(size, 512))?;
+            }
         } else {
             cpio::header(&mut self.out, self.format, &e)?
         }
@@ -169,7 +181,7 @@ impl<W: Write> Writer<'_, W> {
             other => other?,
         };
         let id = (m.dev(), m.ino());
-        if Some(id) == self.dest {
+        if Some(id) == self.dest || self.o.volume.is_output(id) {
             return Ok(());
         }
         let kind = m.mode() & TYPE;
@@ -370,7 +382,13 @@ pub fn run(o: &Options, rejected: &mut Option<io::Error>) -> Result<()> {
         .then(|| tar::incremental::Backup::begin(o))
         .transpose()?;
     let file = (o.archive != b"-")
-        .then(|| File::create(path(&o.archive)))
+        .then(|| {
+            if o.volume.multi {
+                tar::volume::output(path(&o.archive))
+            } else {
+                File::create(path(&o.archive))
+            }
+        })
         .transpose()?;
     let dest = file
         .as_ref()
@@ -425,10 +443,8 @@ pub(super) fn archive(
         links: BTreeMap::new(),
         pending: BTreeMap::new(),
     };
-    if o.tar && pos == 0 {
-        o.metadata
-            .pax
-            .start(&mut writer.out, format, o.metadata.label.as_deref())?;
+    if o.tar && pos == 0 && (o.volume.label.is_some() || format == Format::Pax) {
+        tar::volume::header(&mut writer.out, o, 1, None)?;
     }
     if let Some(backup) = backup {
         backup.scan(o, dest, &mut writer)?;

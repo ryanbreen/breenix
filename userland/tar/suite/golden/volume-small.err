@@ -1,0 +1,2 @@
+{prog}: Volume length cannot be less than record size
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

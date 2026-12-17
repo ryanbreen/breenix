@@ -115,10 +115,6 @@ Name templates accept %d for the directory, %f for the leaf, %p for the
 process ID, %n for the global header number, and %% for a percent sign.
 Enclose a date or reference path in braces to use its timestamp as a value.
 .TP
-.B \-\-label=NAME
-Label a GNU or pax archive. On input require the volume label to match
-the supplied pattern before processing members.
-.TP
 .B \-\-remove\-files
 Remove archived sources after output succeeds, even when another operand
 was missing. A failed filter or snapshot commit keeps the sources.
@@ -162,6 +158,44 @@ data is still an error.
 Continue past zero blocks between members until the input ends.
 Use this to read archives joined end to end. A lone zero block
 does not cause a warning in this mode.
+.SH VOLUMES
+.TP
+.B \-M, \-\-multi\-volume
+Create, list, compare, or extract a set of uncompressed volumes. Give
+one \-f per volume, in order. When the names run out, tar prompts before
+reusing the first name. Enter n followed by a new path to switch files,
+q to quit, ! to open a shell, or ? for help. Press Return only after
+changing the medium. Reusing a regular file on output overwrites it.
+Archive edits require a single volume.
+.TP
+.B \-L N, \-\-tape\-length=N
+Enable \-M and change volumes after writing N KiB, rounded up to a record
+boundary. A suffix replaces the KiB unit. For example, 8b means eight
+512-byte blocks. Allow space for labels and continuation headers.
+.TP
+.B \-V TEXT, \-\-label=TEXT
+Write TEXT as the archive label. With \-M, append a space, the word
+Volume, a space, and the volume ordinal starting at 1. On input, require
+a matching shell pattern. The base label also matches numbered volumes
+with \-M. Use GNU or pax format when writing labels.
+.TP
+.B \-\-volno\-file=FILE
+Start the prompt and script counter at the decimal number in FILE.
+If FILE is missing, start at 1. Save the current number when finished.
+The counter does not change the labels.
+.TP
+.B \-F COMMAND, \-\-info\-script=COMMAND, \-\-new\-volume\-script=COMMAND
+Enable \-M and run COMMAND through the shell instead of prompting.
+The command receives TAR_ARCHIVE, TAR_VOLUME, TAR_FORMAT, TAR_SUBCOMMAND,
+TAR_BLOCKING_FACTOR, TAR_VERSION, and TAR_FD. Write a new path followed
+by a newline to descriptor TAR_FD, or leave it empty to reuse the path.
+A failed command stops the operation.
+.PP
+For example, to split a file over two volumes and restore it, use
+.nf
+tar \-c \-L 10M \-V backup \-f first \-f second data
+tar \-xM \-V backup \-f first \-f second
+.fi
 .SH PROGRESS AND OUTPUT
 .TP
 .B \-\-checkpoint[=N]

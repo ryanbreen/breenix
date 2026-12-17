@@ -1,0 +1,2 @@
+{prog}: Multiple archive files require '-M' option
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

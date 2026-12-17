@@ -1,11 +1,11 @@
 //! POSIX pax and GNU tar Tar Internals. The gnu, ustar, pax, and
 //! v7 reference captures fix octal termination, checksum, and padding.
 use super::*;
-fn put(dest: &mut [u8], v: &[u8]) {
+pub(super) fn put(dest: &mut [u8], v: &[u8]) {
     let n = dest.len().min(v.len());
     dest[..n].copy_from_slice(&v[..n])
 }
-fn num(dest: &mut [u8], v: i64, gnu: bool) -> Result<()> {
+pub(super) fn num(dest: &mut [u8], v: i64, gnu: bool) -> Result<()> {
     let width = dest.len() - 1;
     if v >= 0 && v < (1i64 << (3 * width)) {
         put(dest, format!("{v:0width$o}").as_bytes())
@@ -18,20 +18,11 @@ fn num(dest: &mut [u8], v: i64, gnu: bool) -> Result<()> {
     }
     Ok(())
 }
-fn emit(w: &mut impl Write, h: &mut Block) -> Result<()> {
+pub(super) fn emit(w: &mut impl Write, h: &mut Block) -> Result<()> {
     let sum = checksum(h);
     put(&mut h[148..156], format!("{sum:06o}\0 ").as_bytes());
     w.write_all(h)
 }
-// GNU Volume Header. The label-gnu capture has no mode, IDs, or magic.
-pub(super) fn volume(w: &mut impl Write, name: &[u8], now: i64) -> Result<()> {
-    let mut h = [0; 512];
-    put(&mut h[..100], name);
-    num(&mut h[136..148], now, false)?;
-    h[156] = b'V';
-    emit(w, &mut h)
-}
-
 pub(super) fn prefix(
     w: &mut impl Write,
     name: &[u8],
@@ -67,10 +58,8 @@ pub(super) fn prefix(
     w.write_all(data)?;
     zeros(w, pad(data.len() as u64, 512))
 }
-pub(super) fn record(p: &mut Vec<u8>, key: &str, value: &[u8]) -> Result<()> {
-    raw_record(p, key.as_bytes(), value)
-}
-pub(super) fn raw_record(p: &mut Vec<u8>, key: &[u8], value: &[u8]) -> Result<()> {
+pub(super) fn record(p: &mut Vec<u8>, key: impl AsRef<[u8]>, value: &[u8]) -> Result<()> {
+    let key = key.as_ref();
     // The decimal length includes its own digits, the space, '=', and LF.
     let base = key.len() + value.len() + 3;
     let mut n = base + 1;
@@ -100,10 +89,10 @@ pub fn header(
     e: &Entry,
     settings: &metadata::Settings,
 ) -> Result<()> {
+    let mut p = vec![];
     let mut h = [0; 512];
     let gnu = f == Format::Gnu;
     let pax = f == Format::Pax;
-    let mut p = vec![];
     let mut map = vec![];
     let sparse_name;
     let mut name = &e.name[..];
@@ -237,17 +226,13 @@ pub fn header(
         for attr in &e.xattrs {
             let key = attr.keyword();
             if !rules.deleted(&key) {
-                raw_record(&mut p, &key, &attr.value)?;
+                record(&mut p, key, &attr.value)?;
             }
         }
         rules.extended(w, e, p)?;
     }
     emit(w, &mut h)?;
     if gnu {
-        if let Some(data) = &e.dumpdir {
-            w.write_all(data)?;
-            zeros(w, pad(size, 512))?;
-        }
         if let Some(spans) = &e.spans {
             let mut rest = spans.get(4..).unwrap_or_default();
             while !rest.is_empty() {

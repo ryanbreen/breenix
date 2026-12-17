@@ -1,6 +1,5 @@
 //! GNU tar manual, Controlling Extended Header Keywords, and POSIX pax.
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 pub(crate) struct Keywords {
@@ -30,7 +29,7 @@ pub(super) fn time((sec, ns): (i64, i64)) -> String {
 }
 
 fn structural(key: &[u8]) -> bool {
-    key.starts_with(b"GNU.sparse.") || matches!(key, b"GNU.dumpdir" | b"GNU.volume.label")
+    key.starts_with(b"GNU.sparse.") || key.starts_with(b"GNU.volume.") || key == b"GNU.dumpdir"
 }
 
 impl Keywords {
@@ -70,7 +69,7 @@ impl Keywords {
                 _ => {
                     let list = if left == key { &mut global } else { &mut local };
                     let mut row = vec![];
-                    write::raw_record(&mut row, key, value)?;
+                    write::record(&mut row, key, value)?;
                     list.push(row);
                 }
             }
@@ -114,23 +113,8 @@ impl Keywords {
         write::prefix(w, &label, b'x', &p, self.time.unwrap_or(e.mtime.0))
     }
 
-    pub(crate) fn start(
-        &self,
-        w: &mut impl Write,
-        format: Format,
-        label: Option<&[u8]>,
-    ) -> Result<()> {
+    pub(super) fn start(&self, w: &mut impl Write, label: Option<&[u8]>, now: i64) -> Result<()> {
         if label.is_none() && self.global.is_empty() {
-            return Ok(());
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs() as i64;
-        if format == Format::Gnu {
-            if let Some(name) = label {
-                return write::volume(w, name, now);
-            }
             return Ok(());
         }
         let mut p = vec![];

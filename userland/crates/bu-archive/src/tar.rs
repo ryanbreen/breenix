@@ -11,6 +11,7 @@ pub(super) mod incremental;
 mod keywords;
 pub(crate) mod metadata;
 pub(crate) mod sparse;
+pub(super) mod volume;
 mod write;
 pub(super) mod xattrs;
 pub use write::header;
@@ -108,6 +109,9 @@ pub struct Pax {
     atime: Option<(i64, i64)>,
     ctime: Option<(i64, i64)>,
     label: Option<Vec<u8>>,
+    volume_name: Option<Vec<u8>>,
+    volume_size: Option<u64>,
+    volume_offset: Option<u64>,
     path: Option<Vec<u8>>,
     link: Option<Vec<u8>>,
     uid: Option<u32>,
@@ -174,6 +178,9 @@ impl Pax {
             match &row[..eq] {
                 b"GNU.dumpdir" => self.dumpdir = Some(v.to_vec()),
                 b"GNU.volume.label" => self.label = Some(v.to_vec()),
+                b"GNU.volume.filename" => self.volume_name = Some(v.to_vec()),
+                b"GNU.volume.size" => self.volume_size = Some(decimal()?),
+                b"GNU.volume.offset" => self.volume_offset = Some(decimal()?),
                 b"path" | b"GNU.sparse.name" => self.path = (!v.is_empty()).then(|| v.to_vec()),
                 b"linkpath" => self.link = (!v.is_empty()).then(|| v.to_vec()),
                 b"uname" => self.user = Some(v.to_vec()),
@@ -327,8 +334,8 @@ fn scan(
             }
             result => result?,
         };
-        if start == 0 && o.metadata.label.is_some() && !matches!(h[156], b'g' | b'V') {
-            label_check(o, None, 0)?;
+        if start == 0 && !matches!(h[156], b'V' | b'g') {
+            o.volume.check(None)?;
         }
         if h == [0; 512] {
             if !extensions.is_empty() {
@@ -410,15 +417,15 @@ fn scan(
                 b'g' => {
                     // Only per-member headers supply xattrs (x-global).
                     global.parse(&payload, Some(rules), None)?;
-                    if start == 0 {
-                        label_check(o, global.label.as_deref(), value(&h[136..148])?)?;
-                    }
                     if global.dumpdir.is_some() {
                         return Err(bad("global dumpdir is unsafe"));
                     }
                 }
-                b'V' => label_check(o, Some(field(&h[..100])), value(&h[136..148])?)?,
+                b'V' => global.label = Some(field(&h[..100]).to_vec()),
                 _ => extensions.push((flag, payload)),
+            }
+            if start == 0 && matches!(flag, b'g' | b'V') {
+                volume::first(o, &h, global.label.as_deref())?;
             }
             continue;
         }
@@ -445,7 +452,7 @@ fn scan(
             b'4' => BLOCK,
             b'5' | b'D' => DIR,
             b'6' => FIFO,
-            b'M' => return Err(bad("multi-volume members are not supported")),
+            b'M' => return Err(bad("unexpected multi-volume continuation")),
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
@@ -481,6 +488,7 @@ fn scan(
         e.dumpdir = local.dumpdir.take();
         local.apply(&mut e, r)?;
         if flag == b'D' {
+            o.volume.member(r.pos, &e)?;
             if e.dumpdir.is_some() || e.spans.is_some() {
                 return Err(bad("conflicting dumpdir metadata"));
             }
@@ -510,44 +518,9 @@ fn scan(
             e.size = unsigned(&h[483..495])?;
             e.spans = Some(old_map(&h, r)?)
         }
+        o.volume.member(r.pos, &e)?;
         return Ok(Some(e));
     }
-}
-
-fn label_check(o: &Options, actual: Option<&[u8]>, time: i64) -> Result<()> {
-    if let Some(want) = &o.metadata.label {
-        if !actual.is_some_and(|name| bu_walk::matches_bytes(want, name, false)) {
-            let mut err = io::stderr().lock();
-            if let Some(name) = actual {
-                err.write_all(
-                    &[
-                        "tar: Volume ‘".as_bytes(),
-                        name,
-                        "’ does not match ‘".as_bytes(),
-                    ]
-                    .concat(),
-                )?;
-            } else {
-                err.write_all("tar: Archive not labeled to match ‘".as_bytes())?;
-            }
-            err.write_all(want)?;
-            err.write_all("’\n".as_bytes())?;
-            return Err(bad("Error is not recoverable: exiting now"));
-        }
-    }
-    if let Some(name) = actual.filter(|_| o.op == b't') {
-        let mut label = name.to_vec();
-        if o.verbose {
-            label.extend_from_slice(b"--Volume Header--");
-        }
-        let e = Entry {
-            tar_format: "volume",
-            mtime: (time, 0),
-            ..Entry::default()
-        };
-        display::listing(o, &e, 0, &label)?;
-    }
-    Ok(())
 }
 
 // GNU tar manual, Tape Files and Tar Internals. Inspect the volume
@@ -569,6 +542,7 @@ pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
             _ => None,
         }
     };
+    o.volume.check(label.as_deref())?;
     if let Some(name) = &label {
         if o.verbose || o.files.is_empty() {
             let mut out = io::stdout().lock();
