@@ -211,6 +211,18 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_failed_examine(self):
+        self.launch(PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"10g")
+        self.until(b"fourteen")
+        os.write(self.master, b":enosuch\r")
+        self.until(b"nosuch: No such file or directory  (press RETURN)")
+        os.write(self.master, b"\rj")
+        self.until(b"fifteen")
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"

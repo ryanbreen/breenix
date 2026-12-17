@@ -46,7 +46,7 @@ enum Action {
     Previous,
     Signal(i32),
     Status(u8),
-    Examine(Vec<u8>),
+    Examine(Vec<std::ffi::OsString>, InputFile),
     Tag(Vec<u8>),
     Found(usize, usize, Search),
 }
@@ -55,6 +55,18 @@ enum Action {
 struct Visit {
     later: bool,
     found: Option<(usize, Search)>,
+}
+
+fn open_notice(name: &std::ffi::OsStr, error: &io::Error) -> Vec<u8> {
+    let mut msg = name.as_bytes().to_vec();
+    if error.kind() == io::ErrorKind::IsADirectory {
+        msg.extend_from_slice(b" is a directory");
+    } else {
+        msg.extend_from_slice(b": ");
+        msg.extend_from_slice(bu_diag::file_error(error).as_bytes());
+    }
+    msg.extend_from_slice(b"  (press RETURN)");
+    msg
 }
 
 fn page_file(
@@ -471,7 +483,15 @@ fn page_file(
             if let Some(pattern) = editor.edit(key) {
                 editing = None;
                 if mark == b'e' {
-                    return Ok(Action::Examine(pattern));
+                    let files = opt.examine(&pattern);
+                    if let Some(path) = files.first() {
+                        match InputFile::open(path, opt) {
+                            Ok(input) => return Ok(Action::Examine(files, input)),
+                            Err(e) => message = Some(open_notice(path, &e)),
+                        }
+                    }
+                    changed = true;
+                    continue;
                 }
                 if mark == b't' {
                     return Ok(Action::Tag(pattern));
@@ -700,8 +720,12 @@ fn execute(mode: Mode) -> io::Result<u8> {
     }
     let mut i = 0usize;
     let mut status = 0;
+    let mut examined = None;
     while let Some(name) = opt.files.get(i) {
-        let mut input = match InputFile::open(name, &opt) {
+        let mut input = match examined
+            .take()
+            .map_or_else(|| InputFile::open(name, &opt), Ok)
+        {
             Ok(file) => file,
             Err(e) => {
                 let mut err = io::stderr().lock();
@@ -743,14 +767,13 @@ fn execute(mode: Mode) -> io::Result<u8> {
         visit.later = true;
         match action {
             Action::Status(code) => return Ok(code),
-            Action::Examine(line) => {
-                let files = opt.examine(&line);
-                if !files.is_empty() {
-                    i += 1;
-                    opt.files.splice(i..i, files);
-                    addresses.clear();
-                    opt.tag = None
-                }
+            Action::Examine(files, input) => {
+                // Reuse the successful open, including any LESSOPEN child.
+                examined = Some(input);
+                i += 1;
+                opt.files.splice(i..i, files);
+                addresses.clear();
+                opt.tag = None
             }
             Action::Tag(tag) => {
                 addresses = opt.tags(&tag)?;
