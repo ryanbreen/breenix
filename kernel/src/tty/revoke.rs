@@ -40,6 +40,7 @@ pub fn vt_revoked_since(number: usize, opened: u64) -> bool {
 pub(super) fn retire_and_wake(number: usize) {
     let at = CLOCK.fetch_add(1, Ordering::SeqCst) + 1;
     VT_REVOKED[number - 1].fetch_max(at, Ordering::SeqCst);
+    crate::console::kbd::reset(number);
     if let Some(input) = crate::ipc::stdin::vt_input(number - 1) {
         input.readers.wake_up_deferred();
     }
@@ -59,6 +60,7 @@ pub fn revoke(terminal: &TtyRef) {
             let number = tty.vt();
             if let Some(stamp) = VT_REVOKED.get(number - 1) {
                 stamp.fetch_max(at, Ordering::SeqCst);
+                crate::console::kbd::reset(number);
             }
             tty.screen_writers.wake_up();
             match crate::ipc::stdin::vt_input(number - 1) {

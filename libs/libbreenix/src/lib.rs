@@ -77,6 +77,7 @@ pub mod socket;
 pub mod synth;
 pub mod syscall;
 pub mod termios;
+pub mod kd;
 pub mod test_control;
 #[cfg(feature = "std")]
 pub mod ssh;

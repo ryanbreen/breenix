@@ -6,6 +6,7 @@
 //! tty1 for `/dev/console`, the foreground for `/dev/tty0`.
 
 use crate::console::vt::{self, Source};
+use crate::console::kbd::ioctl as keyboard;
 use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, EPERM, ESRCH};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 
@@ -90,7 +91,7 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
 
 /// Whether `request` is one of this module's.
 pub fn handles(request: u64) -> bool {
-    matches!(
+    keyboard::handles(request) || matches!(
         request,
         VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
             | KDGETMODE | VT_SCROLLVIEW
@@ -139,6 +140,12 @@ fn permit(caller: &Caller, vt: usize, own: bool) -> Result<(), i32> {
 /// Run request `request` on virtual terminal `vt` (1-based).
 pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
     match request {
+        _ if keyboard::handles(request) => {
+            keyboard::run(vt, request, arg, || {
+                let caller = caller()?;
+                Ok((caller.root, caller.ctty_vt == Some(vt)))
+            })
+        }
         TIOCLINUX => {
             // Breenix subcodes (contract 4.1). Only SET takes a second byte.
             let code = copy_from_user(arg as *const u8).map_err(|_| EFAULT)?;

@@ -1,6 +1,7 @@
 //! Text console fixture (docs/console/contract.md sections 1 and 4).
 //! Use the production uinput ABI and read the retained grids via vcs.
 use super::*;
+use libbreenix::kd;
 use libbreenix::input::{key, kind, Batch, Capability, Injector};
 
 // Debian buster ioctl_list(2), TIOCCONS(2const), Breenix subcodes in console contract 4.1.
@@ -39,7 +40,7 @@ struct Keyboard(Injector);
 
 impl Keyboard {
     fn new() -> Verdict<Self> {
-        let caps = [key::A, key::B, key::ENTER].map(|code| Capability {
+        let caps = [key::A, key::B, key::ENTER, key::F1].map(|code| Capability {
             kind: kind::KEY, code, minimum: 0, maximum: 1,
         });
         Injector::create(&caps, false).map(Self).map_err(|e| format!("uinput keyboard: {e}"))
@@ -53,6 +54,7 @@ impl Keyboard {
                 let code = match byte {
                     b'a' => key::A,
                     b'b' => key::B,
+                    b'1' => key::F1,
                     b'\n' => key::ENTER,
                     _ => return Err("unknown fixture key".into()),
                 };
@@ -68,7 +70,7 @@ impl Keyboard {
 }
 
 // The parent owns the saved attributes. A stuck read dies with the child
-// before the fixture restores the terminal. No map, font or KD mode changes.
+// before the fixture restores the terminal. Keyboard changes are restored by the calling parent.
 fn input_case(n: usize, run: impl FnOnce(&Term, &Keyboard) -> Verdict) -> Verdict {
     let _restore = Restore::save()?;
     let term = Term::vt(n)?;
@@ -330,5 +332,108 @@ pub fn spare_lifetime() -> CaseResult {
             tty.fails("unallocated spare", VT_ACTIVATE, n as u64, ENXIO)?;
         }
         query(7)
+    })
+}
+
+
+// Contract §9.3. The parent saves the objects the child can change, then
+// restores and reads it back even when input_case has to reap a stuck child.
+fn object<T>(tty: &Term, request: u64, data: &mut T) -> Verdict {
+    tty.ok("keyboard ioctl", request, data as *mut T as u64).map(drop)
+}
+
+fn restore_object<T: Copy + Eq>(tty: &Term, get: u64, set: u64, mut saved: T) -> Verdict {
+    let mut check = saved;
+    object(tty, set, &mut saved)?;
+    object(tty, get, &mut check)?;
+    require(check == saved, "keyboard restoration mismatch")
+}
+
+fn expect_key(term: &Term, keys: &Keyboard, presses: &[u8], want: &[u8]) -> Verdict {
+    keys.type_bytes(presses)?;
+    pending(term, want.len())?;
+    let mut bytes = [0; 32];
+    let n = io::read(term.fd, &mut bytes).map_err(|e| e.to_string())?;
+    require(&bytes[..n] == want, &format!("keyboard received {:?}, expected {want:?}", &bytes[..n]))
+}
+
+pub fn loaded_key() -> CaseResult {
+    measured(|| {
+        let tty = Term::vt(2)?;
+        let mut a = kd::KbEntry { table: 0, index: key::A as u8, value: 0 };
+        object(&tty, kd::KDGKBENT, &mut a)?;
+        let result = input_case(2, |term, keys| {
+            let mut entry = kd::KbEntry { value: b'z'.into(), ..a };
+            object(term, kd::KDSKBENT, &mut entry)?;
+            entry.value = 0;
+            object(term, kd::KDGKBENT, &mut entry)?;
+            require(entry.value == b'z'.into(), "key did not dump as z")?;
+            expect_key(term, keys, b"a", b"z")
+        });
+        restore_object(&tty, kd::KDGKBENT, kd::KDSKBENT, a)?;
+        result
+    })
+}
+
+fn restore_mode(tty: &Term, mode: i32) -> Verdict {
+    tty.ok("restore mode", kd::KDSKBMODE, mode as u64)?;
+    let mut restored = -1i32;
+    object(tty, kd::KDGKBMODE, &mut restored)?;
+    require(restored == mode, "keyboard mode restoration mismatch")
+}
+
+pub fn keyboard_mode() -> CaseResult {
+    measured(|| {
+        let tty = Term::vt(2)?;
+        let mut mode = 0i32;
+        object(&tty, kd::KDGKBMODE, &mut mode)?;
+        let result = input_case(2, |term, keys| {
+            term.ok("K_MEDIUMRAW", kd::KDSKBMODE, kd::K_MEDIUMRAW.into())?;
+            expect_key(term, keys, b"a", &[key::A as u8, key::A as u8 | 0x80])
+        });
+        restore_mode(&tty, mode)?;
+        result
+    })
+}
+
+pub fn function_string() -> CaseResult {
+    measured(|| {
+        let tty = Term::vt(2)?;
+        let mut saved = kd::KbString { function: 0, string: [0; 512] };
+        object(&tty, kd::KDGKBSENT, &mut saved)?;
+        let result = input_case(2, |term, keys| {
+            let mut f1 = kd::KbString { function: 0, string: [0; 512] };
+            let want = b"function-one-string";
+            f1.string[..want.len()].copy_from_slice(want);
+            object(term, kd::KDSKBSENT, &mut f1)?;
+            expect_key(term, keys, b"1", want)
+        });
+        restore_object(&tty, kd::KDGKBSENT, kd::KDSKBSENT, saved)?;
+        result
+    })
+}
+
+pub fn dead_accent() -> CaseResult {
+    measured(|| {
+        let tty = Term::vt(2)?;
+        let mut saved = kd::Accents { count: 0, triples: [[0; 3]; 256] };
+        let mut b = kd::KbEntry { table: 0, index: key::B as u8, value: 0 };
+        object(&tty, kd::KDGKBENT, &mut b)?;
+        object(&tty, kd::KDGKBDIACR, &mut saved)?;
+        let mut mode = 0i32;
+        object(&tty, kd::KDGKBMODE, &mut mode)?;
+        let result = input_case(2, |term, keys| {
+            term.ok("K_UNICODE", kd::KDSKBMODE, kd::K_UNICODE.into())?;
+            let mut accent = kd::Accents { count: 1, triples: [[0; 3]; 256] };
+            accent.triples[0] = [b'^', b'a', 0xe2];
+            object(term, kd::KDSKBDIACR, &mut accent)?;
+            let mut dead = kd::KbEntry { value: kd::DEAD + u16::from(b'^'), ..b };
+            object(term, kd::KDSKBENT, &mut dead)?;
+            expect_key(term, keys, b"ba", "â".as_bytes())
+        });
+        let key = restore_object(&tty, kd::KDGKBENT, kd::KDSKBENT, b);
+        let accents = restore_object(&tty, kd::KDGKBDIACR, kd::KDSKBDIACR, saved);
+        restore_mode(&tty, mode)?;
+        key.and(accents).and(result)
     })
 }

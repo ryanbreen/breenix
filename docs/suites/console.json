@@ -194,6 +194,22 @@
       "title": "Text terminal I/O",
       "cases": [
         {
+          "id": "loaded-key",
+          "title": "A loaded key reaches the foreground text terminal"
+        },
+        {
+          "id": "keyboard-mode",
+          "title": "Medium raw mode reports both make and break"
+        },
+        {
+          "id": "function-string",
+          "title": "F1 sends the loaded function string"
+        },
+        {
+          "id": "dead-accent",
+          "title": "A dead key composes a Unicode character"
+        },
+        {
           "id": "raw-min",
           "title": "A text terminal waits for MIN bytes without a newline"
         },

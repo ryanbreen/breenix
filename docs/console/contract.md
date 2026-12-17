@@ -28,7 +28,7 @@ beside a rule owns its implementation.
 
 There are eight virtual terminals, `tty1` to `tty8` (`VT_COUNT = 8`). Each is a terminal device
 with its own line discipline, termios, session, foreground process group, blocked-reader wait queue, screen
-grid, cursor, attributes, scrollback, keyboard mode state (Caps Lock), KD mode and VT mode (section 4).
+grid, cursor, attributes, scrollback, keyboard mode, pending accent and Caps Lock, KD mode and VT mode (section 4).
 
 | Node | Device number (major, minor) | What it is |
 |---|---|---|
@@ -91,7 +91,10 @@ The initial streams count as open tty1 descriptors for `VT_GETSTATE` and `VT_OPE
 `TIOCCONS` on those streams returns ENOTTY. Serial gets each attempted write before
 the screen or PTY can block. The target determines the write result, including a short
 count, EAGAIN on a nonblocking write, or interruption. A caller retrying a suffix
-sends that suffix to serial again. Getty binds its session to the
+sends that suffix to serial again. While tty1 is stopped, x86 queues the routed copy separately
+for the COM1 transmitter. Backspace and DEL each produce BS, Space, BS. The routed FIFO
+holds 4,096 wire bytes, with room reserved for a whole unit of up to 128 input bytes and its
+line prefix before insertion. Getty binds its session to the
 numbered terminal so a shell inherits that terminal directly. A revoked target or hung-up
 PTY falls back to normal output. Reset or last close releases the reservation. This request leaves reads,
 settings and the kernel-message destination alone.
@@ -561,7 +564,7 @@ Other parameters are parsed and have no effect.
 
 ### 5.5 Keyboard input bytes
 
-The console keymap (V5) is the US layout. Ctrl with a letter sends that letter's control code. Alt with a key
+The initial console keymap is the US layout (§9.3). Ctrl with a letter sends that letter's control code. Alt with a key
 that has no console action sends `ESC` followed by the key's bytes.
 
 | Key | Bytes | Key | Bytes |
@@ -835,7 +838,7 @@ the backstop does not pass.
 
 ## 9. Keys
 
-### 9.1 Bindings
+### 9.1 Default bindings
 
 Key codes are the Breenix input ABI values the input core uses (V5). Either Alt key and either
 Ctrl key counts; Shift and Super do not change a binding. Only a press (value 1) acts: repeats (value 2) of a
@@ -876,6 +879,80 @@ input core's first slice (`kernel/src/input/mod.rs`): it marks an event reserved
 press, or a repeat or release of such a press whatever modifiers are held by then, and the console acts on
 that mark. The grab itself, and the case that measures the reserved chords under it
 (`window-manager/input-core/grab`), belong to the window-manager effort.
+
+### 9.3 Loadable text keyboard (K12)
+
+The requests use the VT descriptors and resolution in §4.1. See
+[ioctl_list(2)](https://manpages.debian.org/buster/manpages-dev/ioctl_list.2.en.html) for request
+numbers and [ioctl_kd(2)](https://man7.org/linux/man-pages/man2/ioctl_kd.2.html), the keyboard
+part of [ioctl_console(2)](https://man7.org/linux/man-pages/man2/ioctl_console.2.html), for modes
+and layouts. The shared Rust definitions are in `libs/libbreenix/src/kd.rs`. Integers are native
+endian. An invalid pointer gives EFAULT and an invalid value gives EINVAL.
+
+| Get / set | Numbers | Wire object in field order |
+|---|---|---|
+| KDGKBMODE / KDSKBMODE | 0x4B44 / 0x4B45 | Get writes an i32. Set takes the mode by value. |
+| KDGKBENT / KDSKBENT | 0x4B46 / 0x4B47 | `kbentry` has table u8, keycode u8, action u16. Get takes the first two fields as input. |
+| KDGKBSENT / KDSKBSENT | 0x4B48 / 0x4B49 | `kbsentry` has a zero-based function u8 followed by 512 bytes including a mandatory NUL. Get takes the function as input. |
+| KDGKBDIACR / KDSKBDIACR | 0x4B4A / 0x4B4B | `kbdiacrs` has count u32 followed by 256 triples of u8 (accent, base, result). At most 256 triples are live. Set replaces the whole table. |
+| KDGETKEYCODE / KDSETKEYCODE | 0x4B4C / 0x4B4D | `kbkeycode` has scancode u32, keycode u32. Get takes the scancode as input. |
+
+**Authority.** The older [console_ioctl manual](https://manpages.debian.org/unstable/manpages/console_ioctl.4.en.html)
+lists EPERM for insufficient permission. It does not assign privileges per KD operation.
+Breenix allows reads with a live VT descriptor. Writing the shared map, strings, accents or scan
+assignments requires effective UID 0 because they affect other users' terminals, including login.
+KDSKBMODE requires that privilege or the descriptor's VT as the caller's controlling terminal.
+Revocation and spare retirement restore XLATE and clear a pending accent. A mode setter that
+loses its VT lifetime during authorization fails with EIO. A nonblocking terminal that refuses
+a function string byte receives no further bytes of that expansion. PTYs reject the requests
+with ENOTTY.
+
+**Modes and scan positions.** Each VT starts in K_XLATE (1). It emits Latin-1 bytes, dropping
+characters outside that range. K_UNICODE (3) encodes characters as UTF-8. Strings remain byte
+strings. K_OFF (4) suppresses input. K_RAW (0) sends PC set-1 make and break bytes before scan
+remapping. USB events use the same positions as PS/2. See the character tables under INT 09h in
+[Phoenix, System BIOS for IBM PC/XT/AT Computers and Compatibles](https://bitsavers.org/pdf/ibm/pc/ps2/bios/System_BIOS_for_IBM_PC_XT_AT_Computers_and_Compatibles_198908.pdf#page=180)
+and the [Scan 1 make table](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input#scan-codes)
+for the GUI keys. Positions 1–88 map to themselves and are fixed. Breenix encodes an E0 position
+as its make byte plus 128 when indexing the table. On the wire the E0 prefix precedes the make
+byte, with bit 7 of the latter set for release. Unrepresented keys have no RAW output and keep
+their input keycode in other modes. Positions 89–255 can map to any u8 keycode, with 0 meaning
+unassigned. K_MEDIUMRAW (2) sends the mapped keycode with bit 7 set for release. For 128–255
+Breenix sends a make/release marker (0 or 128), then the high and low seven-bit groups, each with
+bit 7 set. Keyboard bytes still pass through termios. Serial and the desktop bypass this map.
+
+**Actions.** These u16 values belong to Breenix. Symbol spelling, modifier weights, function
+numbers and the plus prefix follow [keymaps(5)](https://man7.org/linux/man-pages/man5/keymaps.5.html).
+The map has 256 tables. The table index is the sum of active modifier weights. The original physical
+Ctrl+Alt+Fn chord takes precedence over scan translation, the map, grabs and the five keyboard modes.
+
+| Value (hex) | Meaning |
+|---|---|
+| 0000–D7FF, E000–FFFF | A Unicode scalar, including U+0000 |
+| D800 | VoidSymbol (K_HOLE), no action |
+| D801–D808 | Shift, AltGr, Control, Alt, ShiftL, ShiftR, CtrlL, CtrlR with weights 1, 2, 4, 8, 16, 32, 64, 128 |
+| D810–D812 | Caps_Lock, Num_Lock, Scroll_Lock |
+| D820–D823 | Decr_Console, Incr_Console, Scroll_Backward, Scroll_Forward |
+| D830–D837 | Console_1 through Console_8, subject to allocation |
+| D900–D9FF | F1 through F256, thus F31 is D91E |
+| DA00 + byte | Dead accent, e.g. dead_circumflex uses 5E |
+| DB00 + byte | Latin-1 letter (`+a` etc.). Caps Lock toggles the Shift bit for lookup. |
+| DC00 + byte | Meta byte, prefixed by ESC |
+| DD00 + keycode | Breenix built-in US action for the named input key under the current modifiers, including keypad and navigation |
+| DE00–DEFF | F1 through F256 prefixed by ESC for a nonempty string |
+
+Other surrogate-range values are invalid. A physical modifier uses its plain binding. Extra
+modifiers on ordinary keys retain the press action until release. Both Alt keys initially mean
+Alt. The initial F1 through F12 strings are in §5.5. Others start empty. An accent waits on its
+VT for the next character. The first matching Latin-1 pair gives the result. Otherwise the accent
+and base are emitted separately, except that Space or the same accent emits the accent alone.
+Changing mode cancels composition.
+
+A writer copies the active tables into the inactive bank after its last reader leaves, edits the
+copy and publishes the bank index atomically. A key pins and validates one bank for lookup, then
+releases it before delivery. Neither locking nor heap allocation is part of translation.
+The four `text` keyboard cases use `/dev/uinput` on tty2. The parent saves the settings before
+the child runs and restores the changed objects after the child exits or times out.
 
 ---
 

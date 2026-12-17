@@ -9,6 +9,7 @@
 //! interrupt-masked lock, as `VT_SCROLLVIEW` moves it; bytes go to the
 //! foreground terminal's input.
 
+use super::kbd::{self, Delivery};
 use super::keymap::{self, Action, Lock, Target};
 use super::vt::{self, VT_COUNT};
 use crate::input::event::{Modifiers, PRESS, RELEASE, REPEAT};
@@ -21,6 +22,13 @@ static SCROLL: AtomicBool = AtomicBool::new(false);
 
 // Key codes in the console bindings fit in two words. Track each physical keyboard.
 static CONSUMED: [[AtomicU64; 2]; crate::input::DEVICES] = [const { [const { AtomicU64::new(0) }; 2] }; crate::input::DEVICES];
+
+pub(crate) fn detach(device: usize) {
+    kbd::detach(device);
+    if let Some(words) = CONSUMED.get(device) {
+        for word in words { word.store(0, Ordering::Relaxed); }
+    }
+}
 
 /// One key event. Returns how many bytes it sent the foreground terminal.
 pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved: bool, source: crate::tty::InputSource) -> usize {
@@ -37,29 +45,41 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
         caps: CAPS[fg - 1].load(Ordering::Relaxed),
         num: NUM.load(Ordering::Relaxed),
     };
-    if code < 128 && device < CONSUMED.len() {
+    let consumed = if code < 128 && device < CONSUMED.len() {
         let word = &CONSUMED[device][code as usize / 64];
         let bit = 1u64 << (code % 64);
         if value == RELEASE {
             word.fetch_and(!bit, Ordering::Relaxed);
         } else if value == REPEAT && word.load(Ordering::Relaxed) & bit != 0 {
             return 0;
-        } else if value == PRESS && keymap::consumes(code, modifiers, reserved, state.text) {
-            word.fetch_or(bit, Ordering::Relaxed);
         }
+        Some((word, bit))
+    } else { None };
+    let mut output = [0; kbd::OUTPUT];
+    let delivery = if reserved || !state.text {
+        if value == RELEASE { kbd::release_hidden(device, code); }
+        Delivery::Fixed(keymap::action(code, value, modifiers, reserved, state))
+    } else {
+        kbd::translate(device, fg, code, value, modifiers, state, &mut output)
+    };
+    let action = match delivery {
+        Delivery::String(n) => {
+            if let Some(at) = &at { at.at(Site::Tty); }
+            return output[..n].iter().take_while(|&&b| crate::tty::push_char_nonblock_from(b, source)).count();
+        }
+        Delivery::Fixed(action) => action,
+    };
+    if value == PRESS && (reserved || matches!(action, Action::Switch(..) | Action::Scroll(_) | Action::Lock(_))) {
+        if let Some((word, bit)) = consumed { word.fetch_or(bit, Ordering::Relaxed); }
     }
-    // The fixed map consumes F7/F8 chords. They act only while the
-    // corresponding spare is allocated (contract 9.1).
-    if value == PRESS && (reserved || (state.text && modifiers.alt() && !modifiers.ctrl()))
+    if reserved && value == PRESS
         && (crate::input::event::KEY_F1 + 6..=crate::input::event::KEY_F1 + 7).contains(&code)
     {
         let n = usize::from(code - crate::input::event::KEY_F1) + 1;
-        if vt::allocated(n) {
-            vt::key_switch(n, (if reserved { 16 } else { 14 }) + (n - 7) as u8);
-        }
+        if vt::allocated(n) { vt::key_switch(n, 16 + (n - 7) as u8); }
         return 0;
     }
-    match keymap::action(code, value, modifiers, reserved, state) {
+    match action {
         Action::None => 0,
         Action::Bytes(bytes) => {
             if let Some(at) = &at { at.at(Site::Tty); }
@@ -77,7 +97,7 @@ pub fn key(device: usize, code: u16, value: i32, modifiers: Modifiers, reserved:
                         .find(|&n| vt::allocated(n)).unwrap_or(fg)
                 }
             };
-            vt::key_switch(to, chord);
+            if vt::allocated(to) { vt::key_switch(to, chord); }
             0
         }
         Action::Scroll(back) => {
