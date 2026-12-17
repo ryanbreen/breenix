@@ -158,7 +158,7 @@ impl Queue {
         Ok(queue)
     }
 
-    fn next(&self, remaining: Option<Duration>) -> io::Result<bool> {
+    fn next(&self, remaining: Option<Duration>) -> io::Result<Option<i32>> {
         let timeout = remaining.map(|d| Time {
             sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
             nsec: d.subsec_nanos().into(),
@@ -176,7 +176,7 @@ impl Queue {
             )
         };
         checked(n)?;
-        Ok(n != 0)
+        Ok((n != 0).then_some(event.ident as i32))
     }
 }
 
@@ -195,17 +195,29 @@ fn wait_registered(
     remaining: Option<Duration>,
 ) -> io::Result<Option<i32>> {
     let start = Instant::now();
+    let mut notified = None;
     let ready = loop {
         let mut bits = 0;
         // SAFETY: sigpending(2) writes one native set.
         checked(unsafe { sigpending(&mut bits) })?;
+        if let Some(n) = notified {
+            // macOS can discard even a blocked WINCH. Report its event
+            // directly when sigwait would block on a missing pending bit.
+            let bit = sigmask(n);
+            if bits & bit as u32 == 0 && SignalSet::current()?.0 & bit != 0 {
+                return Ok(Some(n));
+            }
+        }
         if bits & set != 0 {
             break bits & set;
         }
-        // kqueue(2) records even discarded signals. Only a pending bit
-        // can authorize sigwait. Keep the original deadline across wakes.
+        // Keep the original deadline across unblocked notifications.
         let left = remaining.map(|limit| limit.saturating_sub(start.elapsed()));
-        if left == Some(Duration::ZERO) || !queue.next(left)? {
+        if left == Some(Duration::ZERO) {
+            return Ok(None);
+        }
+        notified = queue.next(left)?;
+        if notified.is_none() {
             return Ok(None);
         }
     };
@@ -228,6 +240,14 @@ fn discarded_notification() -> io::Result<()> {
         wait_registered(&queue, set, Some(Duration::from_millis(1)))?,
         None
     );
+
+    // timeout blocks WINCH before waiting. Its default disposition can
+    // still leave the kqueue event as the only record of the signal.
+    let saved = SignalSet(sigmask(SIGWINCH)).block()?;
+    kill(std::process::id() as i32, SIGWINCH)?;
+    let observed = wait_registered(&queue, set, Some(Duration::from_secs(1)));
+    saved.restore()?;
+    assert_eq!(observed?, Some(SIGWINCH));
     Ok(())
 }
 
