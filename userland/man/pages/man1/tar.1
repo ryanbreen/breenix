@@ -56,6 +56,7 @@ Read or write FILE. Remote archives are unsupported.
 .TP
 .B \-v, \-\-verbose
 Show names while copying. Add modes, ownership, sizes, and times to listings.
+Repeat the flag when creating or extracting to get the detailed listing.
 .TP
 .B \-C DIR, \-\-directory=DIR
 Resolve subsequent input names under DIR or unpack there.
@@ -85,6 +86,44 @@ Write gnu (default), ustar, pax (also posix), or v7.
 .TP
 .B \-S, \-\-sparse, \-\-hole\-detection=raw
 With \-S, scan data for zero blocks and store extents in GNU or pax output.
+.SH PROGRESS AND OUTPUT
+.TP
+.B \-\-checkpoint[=N]
+Report each Nth record on standard error. The default interval is ten
+records. Use a leading dot, as in
+.BR \-\-checkpoint=.5 ,
+to put a dot in the listing after each interval instead.
+.TP
+.B \-\-totals[=SIGNAL]
+Print the archive byte count and average transfer rate on standard error.
+Counts use uncompressed records, including padding. Without an argument,
+print at completion. With HUP, INT, QUIT, USR1, or USR2 (optionally
+prefixed by SIG), report on request at a record boundary. Use both forms
+to request both reports.
+.TP
+.B \-\-index\-file=FILE
+Write the listing to FILE. Ordinarily it goes to standard output,
+or to standard error when standard output carries the archive.
+.TP
+.B \-R, \-\-block\-number
+Prefix listing lines with their position in 512-byte blocks, starting
+at block 0. Also identify the end of the archive.
+.TP
+.B \-\-show\-transformed\-names, \-\-show\-stored\-names
+Display rewritten paths. Combine with
+.B \-t
+to preview substitutions and component removal before extraction.
+.TP
+.B \-\-utc
+Show modification times in UTC regardless of the local time zone.
+.TP
+.B \-\-full\-time
+Include seconds and any fractional seconds in detailed listings.
+.TP
+.B \-w, \-\-interactive, \-\-confirmation
+Ask before adding or extracting each member. A line beginning with y
+or Y approves the operation. Other replies skip it. When the archive
+or file list occupies standard input, read replies from the terminal.
 .SH SELECTION
 On creation, name existing paths. On listing and extraction, name archive
 members as stored, before rewriting or stripping components.

@@ -74,7 +74,7 @@ impl<W: Write> Writer<'_, W> {
         Ok(())
     }
 
-    fn write(&mut self, p: &Path, mut e: Entry) -> Result<()> {
+    fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<()> {
         let mut data = None;
         if e.stored > 0 {
             let mut file = File::open(p)?;
@@ -89,13 +89,21 @@ impl<W: Write> Writer<'_, W> {
         }
         e.validate()?;
         if self.o.tar {
+            if self.o.verbose {
+                let name = if self.o.display.transformed {
+                    &e.name
+                } else {
+                    original
+                };
+                display::listing(self.o, &e, self.out.pos / 512, name)?;
+            }
             tar::header(&mut self.out, self.format, &e)?
         } else {
             cpio::header(&mut self.out, self.format, &e)?
         }
         if let Some(mut file) = data {
             let start = self.out.pos;
-            let copy = if let Some(map) = e.spans {
+            let copy = if let Some(map) = e.spans.take() {
                 map.into_iter().try_for_each(|(off, len)| {
                     file.seek(SeekFrom::Start(off))?;
                     exact(&mut file, &mut self.out, len)
@@ -112,14 +120,8 @@ impl<W: Write> Writer<'_, W> {
             }
             zeros(&mut self.out, pad(e.stored, self.format.align()))?
         }
-        if self.o.verbose {
-            let mut output: Box<dyn Write> = if self.o.tar && self.o.archive != b"-" {
-                Box::new(io::stdout())
-            } else {
-                Box::new(io::stderr())
-            };
-            output.write_all(&e.name)?;
-            output.write_all(b"\n")?
+        if !self.o.tar && self.o.verbose {
+            display::listing(self.o, &e, 0, &e.name)?;
         }
         Ok(())
     }
@@ -178,6 +180,9 @@ impl<W: Write> Writer<'_, W> {
         }
         if self.o.tar && kind == SOCKET {
             io::stderr().write_all(&[b"tar: ", name, b": socket ignored\n"].concat())?;
+            return Ok(());
+        }
+        if !self.o.confirm("add", name)? {
             return Ok(());
         }
         let mut archive_name = name;
@@ -264,7 +269,7 @@ impl<W: Write> Writer<'_, W> {
         }
         // An unchanged directory may still contain changed descendants.
         if self.previous.older(&e.name, &m) {
-            self.write(&p, e)?;
+            self.write(&p, e, name)?;
             if self.o.tar && kind == FILE && m.nlink() > 1 {
                 self.links
                     .entry(id)
@@ -325,7 +330,7 @@ impl<W: Write> Writer<'_, W> {
                 entry.size = 0;
                 entry.stored = 0
             }
-            if let Err(err) = self.write(&path, entry) {
+            if let Err(err) = self.write(&path, entry, &[]) {
                 self.reject(err)?;
             }
         }
@@ -362,7 +367,13 @@ pub(super) fn archive(
         previous,
         format,
         out: Output {
-            inner: io::BufWriter::new(sink),
+            inner: io::BufWriter::with_capacity(
+                progress::RECORD,
+                progress::Records {
+                    inner: sink,
+                    options: o,
+                },
+            ),
             pos,
             failed: false,
         },

@@ -254,8 +254,9 @@ pub fn next(
     r: &mut Input<impl Read>,
     global: &mut Pax,
     failure: &mut Option<io::Error>,
+    o: &Options,
 ) -> Result<Option<Entry>> {
-    scan(r, global, failure, |_| {})
+    scan(r, global, failure, o, |_| {})
 }
 
 // Report archive-wide headers separately so deletion can retain
@@ -264,19 +265,38 @@ fn scan(
     r: &mut Input<impl Read>,
     global: &mut Pax,
     failure: &mut Option<io::Error>,
+    o: &Options,
     mut preserve: impl FnMut(std::ops::Range<u64>),
 ) -> Result<Option<Entry>> {
     // POSIX pax extended header precedence. A later global record
     // changes defaults. Apply this member's local keys last.
     let mut extensions = Vec::new();
+    let mut long_header = None;
     let mut budget = EXT_LIMIT;
     loop {
-        let mut h = block(r)?;
+        let start = r.pos;
+        let mut h = match block(r) {
+            Err(e)
+                if e.kind() == io::ErrorKind::UnexpectedEof
+                    && r.pos == start
+                    && budget == EXT_LIMIT =>
+            {
+                o.marker(start / 512, "End of File")?;
+                // GNU tar 1.35, eof capture. EOF at a member boundary
+                // differs from a short header, payload, or extension.
+                if start == 0 || o.op != b't' {
+                    return Err(e);
+                }
+                return Ok(None);
+            }
+            result => result?,
+        };
         if h == [0; 512] {
             if !extensions.is_empty() {
                 return Err(bad("incomplete tar end marker"));
             }
             let position = r.pos;
+            o.marker(position / 512 - 1, "Block of NULs")?;
             match block(r) {
                 Ok(next) if next == [0; 512] => {}
                 Ok(_) => eprintln!("tar: A lone zero block at {}", position / 512),
@@ -288,19 +308,33 @@ fn scan(
             return Ok(None);
         }
         if !valid(&h) {
+            o.block_number(r.pos / 512)?;
             if r.pos == 512 {
-                return Err(bad(
-                    "This does not look like a tar archive\ntar: Skipping to next header",
-                ));
+                let error =
+                    bad("This does not look like a tar archive\ntar: Skipping to next header");
+                // Reject an unrecognized archive before extraction.
+                if o.op != b't' {
+                    return Err(error);
+                }
+                failure.get_or_insert(error);
             }
             failure.get_or_insert_with(|| bad("Skipping to next header"));
             // The size and per-member extensions belong to a lost header.
             // Scan aligned blocks without trusting that size or seeking.
             extensions.clear();
+            long_header = None;
             budget = EXT_LIMIT;
             loop {
-                h = block(r)?;
+                let start = r.pos;
+                h = match block(r) {
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && r.pos == start => {
+                        o.marker(start / 512, "End of File")?;
+                        return Err(e);
+                    }
+                    result => result?,
+                };
                 if h == [0; 512] {
+                    o.marker(start / 512, "Block of NULs")?;
                     h = block(r)?;
                     if h == [0; 512] {
                         return Ok(None);
@@ -322,6 +356,10 @@ fn scan(
             skip(r, pad(size, 512))?;
             if matches!(flag, b'g' | b'V') {
                 preserve(start..r.pos);
+            } else if matches!(flag, b'L' | b'K') {
+                // GNU tar 1.35 counts from the first long-name or long-link
+                // header. A pax extension does not move the displayed block.
+                long_header.get_or_insert(start / 512);
             }
             match flag {
                 b'g' => global.parse(&payload)?,
@@ -358,6 +396,7 @@ fn scan(
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
+            header_block: long_header.unwrap_or(r.pos / 512 - 1),
             name,
             mode: kind | (unsigned(&h[100..108])? as u32 & 0o7777),
             uid: number(unsigned(&h[108..116])?)?,

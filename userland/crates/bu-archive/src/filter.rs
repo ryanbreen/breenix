@@ -303,7 +303,10 @@ pub fn write(
     }
 }
 
-pub fn read(o: &Options, consume: impl FnOnce(&mut dyn Read) -> Result<()>) -> Result<()> {
+pub fn read(
+    o: &Options,
+    consume: impl FnOnce(&mut dyn Read, Option<&File>) -> Result<()>,
+) -> Result<()> {
     let mut file = (o.archive != b"-")
         .then(|| File::open(path(&o.archive)))
         .transpose()?;
@@ -341,19 +344,22 @@ pub fn read(o: &Options, consume: impl FnOnce(&mut dyn Read) -> Result<()>) -> R
     }
     // Drain decoded padding through EOF to check trailers and avoid
     // closing a filter's output pipe while it is still writing.
-    fn unpack(consume: impl FnOnce(&mut dyn Read) -> Result<()>, mut r: impl Read) -> Result<()> {
-        consume(&mut r)?;
+    fn unpack(
+        consume: impl FnOnce(&mut dyn Read, Option<&File>) -> Result<()>,
+        mut r: impl Read,
+    ) -> Result<()> {
+        consume(&mut r, None)?;
         io::copy(&mut r, &mut io::sink())?;
         Ok(())
     }
     match codec {
         None => {
-            let source: Box<dyn Read> = match file {
+            let source: Box<dyn Read> = match file.as_ref() {
                 Some(f) => Box::new(f),
                 None => Box::new(io::stdin().lock()),
             };
             // No filter owns the remaining blocks of an ordinary archive.
-            consume(&mut prefix.as_slice().chain(source))
+            consume(&mut prefix.as_slice().chain(source), file.as_ref())
         }
         Some(Program(program)) => {
             let pipe = file.is_none();
