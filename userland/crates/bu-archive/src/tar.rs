@@ -8,6 +8,9 @@ pub(super) mod compare;
 pub(super) mod dumpdir;
 pub(super) mod edit;
 pub(super) mod incremental;
+mod keywords;
+pub(crate) mod metadata;
+pub(crate) mod sparse;
 pub(super) mod volume;
 mod write;
 pub(super) mod xattrs;
@@ -145,7 +148,12 @@ fn timestamp(s: &[u8]) -> Result<(i64, i64)> {
     Ok((sec.try_into().map_err(|_| bad("pax time overflow"))?, nano))
 }
 impl Pax {
-    fn parse(&mut self, mut b: &[u8], attrs: Option<&xattrs::Policy>) -> Result<()> {
+    fn parse(
+        &mut self,
+        mut b: &[u8],
+        rules: Option<&keywords::Keywords>,
+        attrs: Option<&xattrs::Policy>,
+    ) -> Result<()> {
         self.extended = true;
         while !b.is_empty() {
             let split = b
@@ -162,6 +170,9 @@ impl Pax {
                 .iter()
                 .position(|&c| c == b'=')
                 .ok_or_else(|| bad("invalid pax key"))?;
+            if rules.is_some_and(|r| r.deleted(&row[..eq])) {
+                continue;
+            }
             let v = &row[eq + 1..];
             let decimal = || digits(v, 10);
             match &row[..eq] {
@@ -298,6 +309,10 @@ fn scan(
 ) -> Result<Option<Entry>> {
     // POSIX pax extended header precedence. A later global record
     // changes defaults. Apply this member's local keys last.
+    let rules = &o.metadata.pax;
+    if r.pos == 0 && !rules.global.is_empty() {
+        global.parse(&rules.global, None, None)?;
+    }
     let mut extensions = Vec::new();
     let mut long_header = None;
     let mut budget = EXT_LIMIT;
@@ -400,8 +415,8 @@ fn scan(
             }
             match flag {
                 b'g' => {
-                    // GNU tar 1.35 x-global: only per-member headers supply xattrs.
-                    global.parse(&payload, None)?;
+                    // Only per-member headers supply xattrs (x-global).
+                    global.parse(&payload, Some(rules), None)?;
                     if global.dumpdir.is_some() {
                         return Err(bad("global dumpdir is unsafe"));
                     }
@@ -419,8 +434,11 @@ fn scan(
             match kind {
                 b'L' => local.path = Some(field(&payload).to_vec()),
                 b'K' => local.link = Some(field(&payload).to_vec()),
-                _ => local.parse(&payload, o.xattrs.enabled.then_some(&o.xattrs))?,
+                _ => local.parse(&payload, Some(rules), o.xattrs.enabled.then_some(&o.xattrs))?,
             }
+        }
+        if !rules.local.is_empty() {
+            local.parse(&rules.local, None, None)?;
         }
         let mut name = field(&h[..100]).to_vec();
         if &h[257..263] == b"ustar\0" && h[345] != 0 {
@@ -518,7 +536,7 @@ pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
             b'V' => Some(field(&h[..100]).to_vec()),
             b'g' => {
                 let mut global = Pax::default();
-                global.parse(&bytes(r, unsigned(&h[124..136])?, EXT_LIMIT)?, None)?;
+                global.parse(&bytes(r, unsigned(&h[124..136])?, EXT_LIMIT)?, None, None)?;
                 global.label
             }
             _ => None,

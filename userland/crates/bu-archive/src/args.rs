@@ -32,8 +32,7 @@ pub struct Options {
     pub verbose: bool,
     pub incremental: bool,
     pub snapshot: Option<PathBuf>,
-    pub omit_times: bool,
-    pub sort: bool,
+    pub metadata: tar::metadata::Settings,
     pub parents: bool,
     pub times: bool,
     pub null: bool,
@@ -45,7 +44,6 @@ pub struct Options {
     pub unconditional: bool,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
-    pub mtime: Option<i64>,
 }
 fn fmt(value: &[u8], tar: bool) -> Result<Format> {
     use Format::*;
@@ -101,9 +99,17 @@ fn help(tar: bool) {
   --exclude-caches, --exclude-tag=FILE   keep only the tag in marked directories
   --strip-components=N   remove N leading parts on extraction
   --format=gnu|ustar|pax|v7   select output layout
+  --owner=NAME[:ID], --group=NAME[:ID]   store names or numeric IDs
+  --mode=MODE   set archived permissions using octal or symbolic changes
+  --mtime=DATE   set member times   --clamp-mtime   only lower later times
+  --sort=none|name|inode   order each directory during creation
+  --pax-option=KEY=VALUE,...   control extended header records
+  --remove-files   remove archived sources after successful output
+  --atime-preserve[=replace|system]   restore access times or prevent updates
+  -S, --sparse   find holes   --hole-detection=seek|raw   choose the method
+  --sparse-version=0.0|0.1|1.0   choose a pax sparse layout
   --xattrs   save extended attributes in pax, restore user.* by default
   --xattrs-include=GLOB   select attribute names    --xattrs-exclude=GLOB   omit matches
-  -S, --sparse   scan for holes (--hole-detection=raw)
   -p   restore permissions                       --numeric-owner   use IDs
   -k, --keep-old-files   report existing files   --skip-old-files   pass them by
   --keep-newer-files   keep files at least as recent as the archived copy
@@ -312,34 +318,15 @@ impl Options {
                     b"exclude-from" if tar => o.names(&arg()?, true)?,
                     b"transform" | b"xform" if tar => o.rewrite.extend(Transform::parse(&arg()?)?),
                     b"sparse" if tar => o.sparse = true,
-                    b"hole-detection" if tar => {
-                        if arg()? != b"raw" {
-                            return Err(bad("only raw hole detection is supported"));
-                        }
+                    b"owner" | b"group" | b"mode" | b"mtime" | b"sort" | b"pax-option"
+                    | b"hole-detection" | b"sparse-version"
+                        if tar =>
+                    {
+                        o.metadata_option(key, arg()?)?
                     }
-                    b"sort" if tar => {
-                        if arg()? == b"name" {
-                            o.sort = true
-                        } else {
-                            return Err(bad("only name sorting is supported"));
-                        }
-                    }
-                    b"owner" if tar => o.uid = Some(number(digits(&arg()?, 10)?)?),
-                    b"group" if tar => o.gid = Some(number(digits(&arg()?, 10)?)?),
-                    b"mtime" if tar => {
-                        o.mtime = Some(number(digits(
-                            arg()?
-                                .strip_prefix(b"@")
-                                .ok_or_else(|| bad("expected @seconds"))?,
-                            10,
-                        )?)?)
-                    }
-                    b"pax-option" if tar => {
-                        o.omit_times = true;
-                        if arg()? != b"delete=atime,delete=ctime" {
-                            return Err(bad("unsupported pax keyword option"));
-                        }
-                    }
+                    b"clamp-mtime" if tar => o.metadata.clamp(),
+                    b"remove-files" if tar => o.metadata.remove_files(),
+                    b"atime-preserve" if tar => o.metadata.preserve(inline.take())?,
                     b"acls" => return Err(bad("ACLs are not supported")),
                     b"selinux" => return Err(bad("SELinux are not supported")),
                     b"rmt-command" | b"rsh-command" => {
@@ -457,6 +444,7 @@ impl Options {
                     "Invalid value for record_size\ntar: Error is not recoverable: exiting now",
                 ));
             }
+            o.finish_metadata()?;
             o.volume.validate(&o)?;
             o.selection.finish(o.verbose || o.op == b't')?;
         }

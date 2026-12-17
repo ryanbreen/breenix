@@ -1,7 +1,7 @@
 //! GNU tar 1.35, Informative Output, Interactive Operation, and Modifying
 //! File and Member Names. Keep the listing separate from archive data.
 use super::*;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fs::File;
 use std::io::BufRead;
 
@@ -18,6 +18,7 @@ pub struct Display {
     file: Option<File>,
     tty: RefCell<Option<io::BufReader<File>>>,
     zone: OnceCell<bu_time::Zone>,
+    time_width: Cell<usize>,
 }
 
 fn open_error(name: &[u8], err: io::Error) -> io::Error {
@@ -264,7 +265,10 @@ pub(super) fn describe(
             out.write_all(&[b" ", &user[..], b"/", &group[..]].concat())?;
             // The list golden places the units digit in column 30.
             let width = 17usize.saturating_sub(user.len() + group.len()).max(1);
-            write!(out, " {:width$} {time} ", e.size)?
+            // GNU 1.35 interleave keeps the width of earlier fractional times.
+            let time_width = o.display.time_width.get().max(time.len());
+            o.display.time_width.set(time_width);
+            write!(out, " {:width$} {time:time_width$} ", e.size)?
         } else {
             write!(out, " {:3} ", e.nlink)?;
             out.write_all(&user)?;

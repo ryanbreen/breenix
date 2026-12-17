@@ -70,6 +70,7 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
         o.format.get_or_insert(match &prefix[257..263] {
             b"ustar\0" if matches!(prefix[156], b'x' | b'g') => Format::Pax,
             b"ustar\0" => Format::Ustar,
+            _ if prefix[156] == b'V' => Format::Gnu,
             b"ustar " => Format::Gnu,
             _ => Format::V7,
         });
@@ -320,7 +321,7 @@ fn delete_file(o: &Options, file: &mut File) -> Result<()> {
     selection.finish()
 }
 
-pub(crate) fn run(o: &mut Options) -> Result<()> {
+pub(crate) fn run(o: &mut Options, rejected: &mut Option<io::Error>) -> Result<()> {
     if o.compression.is_some() {
         return Err(bad("Cannot update compressed archives\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));
     }
@@ -365,6 +366,6 @@ pub(crate) fn run(o: &mut Options) -> Result<()> {
     if o.op == b'A' {
         concatenate(o, dest, &mut file, pos)
     } else {
-        create::archive(o, Some(dest), &mut file, pos, &previous, None)
+        create::archive(o, Some(dest), &mut file, pos, &previous, None, rejected)
     }
 }

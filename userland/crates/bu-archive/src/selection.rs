@@ -298,58 +298,10 @@ impl Selection {
     }
 
     pub fn finish(&mut self, verbose: bool) -> Result<()> {
-        use std::time::{SystemTime, UNIX_EPOCH};
         let Some(date) = self.date.take() else {
             return Ok(());
         };
-        if matches!(date.first(), Some(b'.' | b'/')) {
-            let m = fs::metadata(path(&date))?;
-            self.since = Some((m.mtime(), m.mtime_nsec()));
-            return Ok(());
-        }
-        let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
-            .unwrap_or_else(|_| bu_time::Zone::utc());
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
-        let now = bu_time::Timestamp::new(now.as_secs() as i64, now.subsec_nanos())
-            .map_err(|_| bad("invalid clock"))?;
-        let Some(t) = std::str::from_utf8(&date)
-            .ok()
-            .and_then(|s| zone.parse(s, now).ok())
-        else {
-            // GNU tar 1.35 invalid-date uses the earliest threshold.
-            io::stderr().write_all(
-                &[
-                    "tar: Substituting -9223372036854775807 for unknown date format ‘".as_bytes(),
-                    &date,
-                    "’\n".as_bytes(),
-                ]
-                .concat(),
-            )?;
-            return Ok(());
-        };
-        self.since = Some((t.seconds(), t.nanoseconds().into()));
-        if verbose {
-            let mut display = zone
-                .format(t, "%Y-%m-%d %H:%M:%S")
-                .map_err(|_| bad("invalid date"))?;
-            if t.nanoseconds() != 0 {
-                display.push_str(format!(".{:09}", t.nanoseconds()).trim_end_matches('0'));
-            }
-            if date != display.as_bytes() {
-                io::stderr().write_all(
-                    &[
-                        b"tar: Option --after-date: Treating date '",
-                        &date[..],
-                        b"' as ",
-                        display.as_bytes(),
-                        b"\n",
-                    ]
-                    .concat(),
-                )?;
-            }
-        }
+        self.since = parse_date(&date, "after-date", verbose)?;
         Ok(())
     }
 
@@ -395,4 +347,57 @@ pub fn missing(files: &[Operand], found: &[bool]) -> Result<()> {
         return Err(bad("Exiting with failure status due to previous errors"));
     }
     Ok(())
+}
+
+pub(crate) fn parse_date(date: &[u8], option: &str, verbose: bool) -> Result<Option<(i64, i64)>> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    if matches!(date.first(), Some(b'.' | b'/')) {
+        let m = fs::metadata(path(date))?;
+        return Ok(Some((m.mtime(), m.mtime_nsec())));
+    }
+    let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
+        .unwrap_or_else(|_| bu_time::Zone::utc());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let now = bu_time::Timestamp::new(now.as_secs() as i64, now.subsec_nanos())
+        .map_err(|_| bad("invalid clock"))?;
+    let Some(t) = std::str::from_utf8(date)
+        .ok()
+        .and_then(|s| zone.parse(s, now).ok())
+    else {
+        // GNU tar 1.35 invalid-date uses the earliest threshold.
+        io::stderr().write_all(
+            &[
+                "tar: Substituting -9223372036854775807 for unknown date format ‘".as_bytes(),
+                date,
+                "’\n".as_bytes(),
+            ]
+            .concat(),
+        )?;
+        return Ok(None);
+    };
+    if verbose {
+        let mut display = zone
+            .format(t, "%Y-%m-%d %H:%M:%S")
+            .map_err(|_| bad("invalid date"))?;
+        if t.nanoseconds() != 0 {
+            display.push_str(format!(".{:09}", t.nanoseconds()).trim_end_matches('0'));
+        }
+        if date != display.as_bytes() {
+            io::stderr().write_all(
+                &[
+                    b"tar: Option --",
+                    option.as_bytes(),
+                    b": Treating date '",
+                    date,
+                    b"' as ",
+                    display.as_bytes(),
+                    b"\n",
+                ]
+                .concat(),
+            )?;
+        }
+    }
+    Ok(Some((t.seconds(), t.nanoseconds().into())))
 }

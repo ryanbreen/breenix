@@ -75,7 +75,7 @@ struct Entry {
     mtime: (i64, i64),
     precise_time: bool,
     dumpdir: Option<Vec<u8>>,
-    // Source access and change times for incremental archives.
+    // Source access and change times for pax and incremental archives.
     times: Option<[(i64, i64); 2]>,
     id: Identity,
     nlink: u64,
@@ -206,17 +206,19 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     };
     opts.start_display()?;
     let mut status = ExitCode::SUCCESS;
+    let mut rejected = None;
     let writing = matches!(opts.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE);
     let result = match opts.op {
-        b'c' => create::run(&opts),
-        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts),
+        b'c' => create::run(&opts, &mut rejected),
+        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts, &mut rejected),
         _ => filter::read(&opts, |stream, file| {
             status = read_archive(&opts, stream, file, steps)?;
             Ok(())
         }),
     };
     result.and(opts.progress.report(writing, true))?;
-    Ok(status)
+    opts.metadata.remove_sources()?;
+    rejected.map_or(Ok(status), Err)
 }
 
 fn read_archive(

@@ -239,6 +239,9 @@ pub(crate) fn header(
         .unwrap_or_default()
         .as_secs() as i64;
     if o.format == Some(Format::Pax) {
+        if ordinal == 1 {
+            return o.metadata.pax.start(w, label.as_deref(), now);
+        }
         // GNU tar, pax global header and GNUFileParts names, as seen in
         // the pax volume capture described in the suite README.
         let mut p = Vec::new();
@@ -268,16 +271,11 @@ pub(crate) fn header(
                 name: part_name(body.name, ordinal),
                 mode: FILE | 0o644,
                 stored: body.left,
+                // test_pax_parts: apply the same time filters as for members.
+                times: Some([(0, 0); 2]),
                 ..Entry::default()
             };
-            // GNU tar 1.35, test_pax_parts. Unless suppressed, the part
-            // carries local atime=0 and ctime=0 after the global header.
-            let mut fields = Vec::new();
-            if !o.omit_times {
-                record(&mut fields, "atime", b"0")?;
-                record(&mut fields, "ctime", b"0")?;
-            }
-            write::with_fields(w, Format::Pax, &e, fields)?;
+            write::header(w, Format::Pax, &e, &o.metadata)?;
         }
     } else {
         if let Some(name) = label {
@@ -669,7 +667,7 @@ impl Reader<'_> {
             // pax defaults are applied by the archive decoder.
             let size = unsigned(&h[124..136])?;
             let raw = bytes(&mut self.source, size + pad(size, 512), EXT_LIMIT)?;
-            pax.parse(&raw[..size as usize], None)?;
+            pax.parse(&raw[..size as usize], None, None)?;
             config.check(pax.label.as_deref())?;
             if part.is_none() && pax.volume_name.is_none() {
                 if pax.volume_offset.is_some() || pax.volume_size.is_some() {
@@ -695,7 +693,7 @@ impl Reader<'_> {
                 let mut local = Pax::default();
                 if h[156] == b'x' {
                     let size = unsigned(&h[124..136])?;
-                    local.parse(&bytes(&mut self.source, size, EXT_LIMIT)?, None)?;
+                    local.parse(&bytes(&mut self.source, size, EXT_LIMIT)?, None, None)?;
                     skip(&mut self.source, pad(size, 512))?;
                     h = block(&mut self.source)?;
                 }
