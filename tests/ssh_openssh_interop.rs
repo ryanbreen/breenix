@@ -94,7 +94,7 @@ fn rekey(wire: &mut Wire, host_key: &Ed25519Key, state: &mut kex::KexState, clie
     Ok(kex::negotiate_ciphers_with(&state.peer_kexinit, &state.my_kexinit, state.strict).unwrap())
 }
 
-fn serve(stream: TcpStream, host_key: &Ed25519Key) -> Transcript {
+fn serve(stream: TcpStream, host_key: &Ed25519Key, expect_rekey: bool) -> Transcript {
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut wire = Wire { stream, framer: Framer::new(rng(9)), out: Vec::new() };
     wire.stream.write_all(format!("{SERVER_VERSION}\r\n").as_bytes()).unwrap();
@@ -184,6 +184,27 @@ fn serve(stream: TcpStream, host_key: &Ed25519Key) -> Transcript {
         SshBuf::put_string(&mut data, chunk);
         wire.send(&data);
     }
+    if expect_rekey {
+        // OpenSSH can exit on CHANNEL_CLOSE while a rekey triggered by the
+        // echo is still in flight. Keep the channel open for a round trip.
+        // A global reply (RFC 4254 §4) must follow any pending NEWKEYS
+        // (RFC 4253 §7.1), so service KEXINITs until the reply arrives.
+        let mut request = vec![80];
+        SshBuf::put_string(&mut request, b"keepalive@openssh.com");
+        SshBuf::put_bool(&mut request, true);
+        wire.send(&request);
+        loop {
+            let message = wire.recv();
+            match message[0] {
+                81 | 82 => break,
+                20 => rekeys.push(
+                    rekey(&mut wire, host_key, &mut state, &client_version, message).unwrap(),
+                ),
+                2 | 4 | 93 => {}
+                kind => panic!("unexpected message {kind} before keepalive reply"),
+            }
+        }
+    }
     let mut status = vec![98];
     SshBuf::put_u32(&mut status, channel);
     SshBuf::put_string(&mut status, b"exit-status");
@@ -219,9 +240,10 @@ fn exchange(cipher: CipherKind, rekey_limit: Option<&str>) -> Transcript {
     let known = std::env::temp_dir().join(format!("bssh-interop-{}-{port}", std::process::id()));
     std::fs::write(&known, format!("[127.0.0.1]:{port} {}\n", host_key.public_line("interop"))).unwrap();
 
+    let expect_rekey = rekey_limit.is_some();
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        serve(stream, &host_key)
+        serve(stream, &host_key, expect_rekey)
     });
     let input: Vec<u8> = (0..200 * 1024).map(|i: usize| (i * 31 % 251) as u8).collect();
     let mut options = vec![

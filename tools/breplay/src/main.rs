@@ -1,4 +1,4 @@
-//! Run one unprivileged suite. No build, installation, or guest account setup.
+//! Run one unprivileged suite against a verified, prebuilt command.
 mod capture;
 #[path = "../../../userland/btest/src/compare.rs"]
 mod compare;
@@ -104,7 +104,8 @@ fn run_case(
     case: &Case,
     deadline: Instant,
 ) -> Result<Outcome> {
-    if Instant::now() >= deadline {
+    let start = Instant::now();
+    if start >= deadline {
         return Err("case or suite timed out before setup".into());
     }
     let dir = budget.dir;
@@ -120,7 +121,9 @@ fn run_case(
         }
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
+    let command_start = Instant::now();
     let mut cmd = host::command(binary, dir, case)?;
+    let io_start = Instant::now();
     cmd.current_dir(dir)
         .env_clear()
         .env("PATH", binary.parent().unwrap())
@@ -160,8 +163,15 @@ fn run_case(
         _ => Stdio::piped(),
     });
     budget.check()?;
-    if Instant::now() >= deadline {
-        return Err("case or suite timed out before spawn".into());
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(format!(
+            "case or suite timed out before spawn (fixtures {:?}, command {:?}, and I/O {:?})",
+            command_start - start,
+            io_start - command_start,
+            now - io_start
+        )
+        .into());
     }
     #[cfg(target_os = "linux")]
     let result = if let Some(script) = &case.script {
@@ -196,6 +206,21 @@ fn replay(
     io::copy(&mut File::open(binary)?, &mut output)?;
     output.set_permissions(fs::Permissions::from_mode(0o555))?;
     drop(output);
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    if !std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/host_safety.py"
+        ))
+        .arg("replay")
+        .arg(&suite.program)
+        .arg(&exe)
+        .arg(binary)
+        .status()?
+        .success()
+    {
+        return Err("native host safety check failed".into());
+    }
     for alias in aliases {
         if Path::new(&alias).file_name() != Some(alias.as_os_str())
             || alias.as_bytes().contains(&b':')
