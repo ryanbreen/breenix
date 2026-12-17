@@ -155,6 +155,19 @@ mod grid_tests {
     }
 
     #[test]
+    fn setfont_screen_map_needs_distinct_bytes_before_glyph_lookup() {
+        let mut g = grid(8, 2);
+        g.bitmap = true;
+        // setfont(8) console maps translate bytes before the font map runs.
+        // Use the built-in Latin-1 table so this needs no installed map.
+        // console_codes(4) specifies ESC % @, ESC ( B, and ESC % G.
+        g.write(b"\x1b%@\x1b(B\xa3\xa5");
+        g.write(b"\x1b%G");
+        g.write("£¥".as_bytes());
+        assert_eq!(text(&g, 0), "£¥£¥");
+    }
+
+    #[test]
     fn split_utf8_and_control_sequences_keep_their_state() {
         let bytes = "\x1b[31;4mĀé\x1b[2;3H┌\x1b[?25l".as_bytes();
         for split in 0..=bytes.len() {
