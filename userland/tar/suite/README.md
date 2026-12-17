@@ -1,6 +1,25 @@
 # Tar options and reference cases
 
-Stage 3 groups (a), (d), and (f) bring tar to **daily 10/10, full 56/150**.
+Stage 3 groups (a), (d), (f), and (g) bring tar to **daily 10/10, full 60/150**.
+
+## Blocking
+
+Group (g) adds four options. Count `-b` (`--blocking-factor`),
+`--record-size`, `-B` (`--read-full-records`), and `-i` (`--ignore-zeros`).
+The plan lists both spellings of `-B`. They share one count.
+
+See [GNU tar, Reading Full Records and Ignoring Blocks of Zeros](https://www.gnu.org/software/tar/manual/tar.pdf#page=85),
+[Blocking Factor](https://www.gnu.org/software/tar/manual/tar.pdf#page=179),
+and [tar(1), Size suffixes](https://man7.org/linux/man-pages/man1/tar.1.html).
+
+The two creation cases use the cross-decoder below. For the read and
+delete fixtures, take the first four blocks of the `gnu` golden.
+`partial` keeps just the header. `i-tail` adds the byte x. `joined` appends
+the first three blocks of `gnu` (#3956), and `del-first` appends the first four
+blocks of `native.in`. `full-extract` joins those three GNU blocks to the
+native blocks and checks both
+files. `i-damage` separates two copies of the four blocks with a block
+of 0x01 and two blocks of 0x00. Ignoring zeros must still report the bad header.
 
 ## Selection and names
 

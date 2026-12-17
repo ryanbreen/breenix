@@ -368,7 +368,7 @@ pub(super) fn archive(
         format,
         out: Output {
             inner: io::BufWriter::with_capacity(
-                progress::RECORD,
+                o.blocking.buffer(),
                 progress::Records {
                     inner: sink,
                     options: o,
@@ -396,7 +396,7 @@ pub(super) fn archive(
     }
     let w = &mut writer.out;
     if o.tar {
-        tar::edit::finish(w)?
+        tar::edit::finish(w, o)?
     } else {
         cpio::finish(w, format)?;
         // GNU cpio default block size.

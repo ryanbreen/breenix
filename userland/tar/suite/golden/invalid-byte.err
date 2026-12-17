@@ -1,0 +1,2 @@
+{prog}: 1\377: Invalid blocking factor
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

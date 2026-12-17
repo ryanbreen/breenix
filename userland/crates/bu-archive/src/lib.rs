@@ -220,7 +220,7 @@ fn read_archive(
     let is_tar = opts.tar;
     let mut input = Input {
         inner: io::BufReader::with_capacity(
-            progress::RECORD,
+            opts.blocking.buffer(),
             progress::Records {
                 inner: stream,
                 options: opts,
@@ -251,6 +251,11 @@ fn read_archive(
         }
         if input.pos < 512 {
             return Err(bad("This does not look like a tar archive"));
+        }
+        if opts.op == b't' {
+            return Err(bad(
+                "Unexpected EOF in archive\ntar: Error is not recoverable: exiting now",
+            ));
         }
         return Err(bad("Unexpected EOF in archive"));
     }

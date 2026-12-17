@@ -75,7 +75,7 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
         });
     }
     file.rewind()?;
-    let mut r = input(BufReader::new(file));
+    let mut r = input(BufReader::with_capacity(o.blocking.buffer(), file));
     let mut global = Pax::default();
     let mut budget = unpack::METADATA_LIMIT;
     let mut failure = None;
@@ -98,13 +98,10 @@ fn end(file: &mut File, o: &mut Options) -> Result<(u64, Times)> {
     }
 }
 
-// GNU tar, Blocking. Twenty POSIX blocks form a default record.
-const RECORD: usize = 20 * 512;
-
-pub(crate) fn finish(w: &mut Output<impl Write>) -> Result<()> {
+pub(crate) fn finish(w: &mut Output<impl Write>, o: &Options) -> Result<()> {
     // GNU tar, Blocking. Write both end blocks, then fill the record.
     zeros(w, 1024)?;
-    zeros(w, pad(w.pos, RECORD as u64))?;
+    zeros(w, pad(w.pos, o.blocking.size as u64))?;
     w.flush()
 }
 
@@ -163,7 +160,7 @@ fn concatenate(o: &Options, dest: Identity, file: &mut File, pos: u64) -> Result
         zeros(&mut w, pad(m.len(), 512))?;
     }
     if w.pos != pos || failure.is_none() {
-        finish(&mut w)?;
+        finish(&mut w, o)?;
     }
     failure.map_or(Ok(()), Err)
 }
@@ -173,6 +170,7 @@ fn concatenate(o: &Options, dest: Identity, file: &mut File, pos: u64) -> Result
 struct Headers<R> {
     source: R,
     raw: Vec<u8>,
+    padding: u64,
 }
 impl<R: Read> Read for Headers<R> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
@@ -183,6 +181,12 @@ impl<R: Read> Read for Headers<R> {
             return Err(bad("excess tar metadata"));
         }
         self.raw.extend_from_slice(&buf[..n]);
+        // Count padding between concatenated archives instead of buffering
+        // the gap. Member payloads use the underlying reader directly.
+        if self.raw.as_slice() == [0; 512] {
+            self.padding += 512;
+            self.raw.clear();
+        }
         Ok(n)
     }
 }
@@ -193,12 +197,13 @@ impl<R: Read> Read for Headers<R> {
 struct Records<W> {
     sink: W,
     pending: Vec<u8>,
+    size: usize,
 }
 impl<W: Write> Write for Records<W> {
     fn write(&mut self, b: &[u8]) -> Result<usize> {
-        let n = b.len().min(RECORD - self.pending.len());
+        let n = b.len().min(self.size - self.pending.len());
         self.pending.extend_from_slice(&b[..n]);
-        if self.pending.len() == RECORD {
+        if self.pending.len() == self.size {
             self.sink.write_all(&self.pending)?;
             self.pending.clear();
         }
@@ -213,26 +218,29 @@ impl<W: Write> Write for Records<W> {
 
 fn delete(o: &Options, source: impl Read, sink: impl Write) -> Result<Selection<'_>> {
     let mut r = input(Headers {
-        source: BufReader::new(source),
+        source: BufReader::with_capacity(o.blocking.buffer(), source),
         raw: Vec::new(),
+        padding: 0,
     });
     let mut w = Output {
         inner: Records {
             sink,
-            pending: Vec::with_capacity(RECORD),
+            pending: Vec::with_capacity(o.blocking.buffer()),
+            size: o.blocking.buffer(),
         },
         pos: 0,
         failed: false,
     };
     let mut selection = Selection::new(o);
+    let mut deleted = false;
     let mut global = Pax::default();
     let mut failure = None;
     loop {
         let mut keep = Vec::new();
-        let start = r.pos;
         r.inner.raw.clear();
+        r.inner.padding = 0;
         let entry = scan(&mut r, &mut global, &mut failure, o, |range| {
-            keep.push((range.start - start) as usize..(range.end - start) as usize)
+            keep.push(range)
         })?;
         if let Some(error) = failure {
             return Err(error);
@@ -243,9 +251,18 @@ fn delete(o: &Options, source: impl Read, sink: impl Write) -> Result<Selection<
         } else {
             false
         };
+        // GNU tar forwards the original records until the first match.
+        // Once rewriting, omit intervening zeros (del-first).
+        if o.blocking.ignore_zeros && !deleted {
+            zeros(&mut w, r.inner.padding)?;
+        }
+        deleted |= remove;
         if remove || entry.is_none() {
+            let start = r.pos - r.inner.raw.len() as u64;
             for range in keep {
-                w.write_all(&r.inner.raw[range])?;
+                w.write_all(
+                    &r.inner.raw[(range.start - start) as usize..(range.end - start) as usize],
+                )?;
             }
         } else {
             w.write_all(&r.inner.raw)?;
@@ -259,21 +276,25 @@ fn delete(o: &Options, source: impl Read, sink: impl Write) -> Result<Selection<
         }
         r.pos += n;
     }
-    if selection.found.iter().any(|&found| found) {
-        finish(&mut w)?;
+    if deleted {
+        finish(&mut w, o)?;
+    } else if o.blocking.size > o.blocking.buffer() {
+        // Large records are staged. Leave the decision about the last
+        // partial record to the caller, which knows the logical size.
+        w.flush()?;
     }
     Ok(selection)
 }
 
-fn delete_file(o: &Options, file: &mut File) -> Result<()> {
+fn staging_file(directory: &Path) -> Result<File> {
     // Stage before touching the original. Keep its inode, permissions,
     // and hard links. An exclusive, immediately unlinked file cannot
     // be selected by a member name or left behind on a decode failure.
     let name = format!(".tar-{}", std::process::id());
-    let mut tmp = path(&o.archive).with_file_name(&name);
+    let mut tmp = directory.join(&name);
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true).mode(0o600);
-    let mut stage = match options.open(&tmp) {
+    let stage = match options.open(&tmp) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             tmp = std::env::temp_dir().join(name);
             options.open(&tmp)?
@@ -281,6 +302,11 @@ fn delete_file(o: &Options, file: &mut File) -> Result<()> {
         other => other?,
     };
     fs::remove_file(tmp)?;
+    Ok(stage)
+}
+
+fn delete_file(o: &Options, file: &mut File) -> Result<()> {
+    let mut stage = staging_file(path(&o.archive).parent().unwrap_or(Path::new(".")))?;
     let selection = delete(o, &mut *file, &mut stage)?;
     if selection.found.iter().any(|&found| found) {
         file.rewind()?;
@@ -301,7 +327,19 @@ pub(crate) fn run(o: &mut Options) -> Result<()> {
         }
         let mut stdin = io::stdin().lock();
         let prefix = probe(&mut stdin)?;
-        return delete(o, prefix.as_slice().chain(stdin), io::stdout().lock())?.finish();
+        let source = prefix.as_slice().chain(stdin);
+        if o.blocking.size <= o.blocking.buffer() {
+            return delete(o, source, io::stdout().lock())?.finish();
+        }
+        // A pipe cannot retract a partial record when no operand matched.
+        // Spill to an unlinked file instead of holding a giant record in RAM.
+        let mut stage = staging_file(&std::env::temp_dir())?;
+        let selection = delete(o, source, &mut stage)?;
+        let len = stage.stream_position()?;
+        let size = o.blocking.size as u64;
+        stage.rewind()?;
+        exact(&mut stage, &mut io::stdout().lock(), len - len % size)?;
+        return selection.finish();
     }
     let mut file = OpenOptions::new()
         .read(true)

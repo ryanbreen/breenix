@@ -1,0 +1,2 @@
+{prog}: Record size must be a multiple of 512.
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

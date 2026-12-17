@@ -3,6 +3,7 @@
 //! Tar Internals, Large or Negative Values, and Storing Sparse Files
 //! (base 256, long links, old GNU extension blocks, and sparse pax).
 use super::*;
+pub(super) mod blocking;
 pub(super) mod compare;
 pub(super) mod edit;
 mod write;
@@ -284,7 +285,7 @@ fn scan(
                 o.marker(start / 512, "End of File")?;
                 // GNU tar 1.35, eof capture. EOF at a member boundary
                 // differs from a short header, payload, or extension.
-                if start == 0 || o.op != b't' {
+                if start == 0 || o.op != b't' && !o.blocking.ignore_zeros {
                     return Err(e);
                 }
                 return Ok(None);
@@ -297,6 +298,9 @@ fn scan(
             }
             let position = r.pos;
             o.marker(position / 512 - 1, "Block of NULs")?;
+            if o.blocking.ignore_zeros {
+                continue;
+            }
             match block(r) {
                 Ok(next) if next == [0; 512] => {}
                 Ok(_) => eprintln!("tar: A lone zero block at {}", position / 512),
@@ -335,6 +339,9 @@ fn scan(
                 };
                 if h == [0; 512] {
                     o.marker(start / 512, "Block of NULs")?;
+                    if o.blocking.ignore_zeros {
+                        continue;
+                    }
                     h = block(r)?;
                     if h == [0; 512] {
                         return Ok(None);

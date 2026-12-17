@@ -5,8 +5,6 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-// GNU tar, Blocking: the default record has twenty POSIX tar blocks.
-pub const RECORD: usize = 20 * 512;
 static REQUEST: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request(_: i32) {
@@ -116,17 +114,35 @@ pub struct Records<'a, T> {
     pub options: &'a Options,
 }
 
+#[test]
+fn reblock_standard_input_without_progress() {
+    // Reading stdin implies -B. Split a header across two pipe reads.
+    let options = Options {
+        tar: true,
+        archive: b"-".to_vec(),
+        ..Options::default()
+    };
+    let mut input = Records {
+        inner: (&b"m"[..]).chain(&[0; 511][..]),
+        options: &options,
+    };
+    let mut record = vec![0; options.blocking.size];
+    assert_eq!(input.read(&mut record).unwrap(), 512);
+    assert_eq!(record[0], b'm');
+}
+
 impl<T> Records<'_, T> {
     fn chunk(&self, len: usize, writing: bool) -> Result<usize> {
         let p = &self.options.progress;
-        if len == 0 || p.interval == 0 && p.start.is_none() {
+        if len == 0 || !self.options.tar {
             return Ok(len);
         }
+        let size = self.options.blocking.size;
         let pos = p.bytes.get();
-        let offset = (pos % RECORD as u64) as usize;
+        let offset = (pos % size as u64) as usize;
         if offset == 0 {
             p.report(writing, false)?;
-            let record = pos / RECORD as u64 + 1;
+            let record = pos / size as u64 + 1;
             if p.interval != 0 && record % p.interval == 0 {
                 if p.dots {
                     let mut out = self.options.messages();
@@ -138,7 +154,7 @@ impl<T> Records<'_, T> {
                 }
             }
         }
-        Ok(len.min(RECORD - offset))
+        Ok(len.min(size - offset))
     }
 }
 impl<T: Write> Write for Records<'_, T> {
@@ -156,11 +172,12 @@ impl<T: Write> Write for Records<'_, T> {
 }
 impl<T: Read> Read for Records<'_, T> {
     fn read(&mut self, data: &mut [u8]) -> Result<usize> {
-        let len = self.chunk(data.len(), false)?;
+        let len = self.chunk(data.len().min(self.options.blocking.buffer()), false)?;
         let p = &self.options.progress;
         let mut used = 0;
-        if p.interval == 0 && p.start.is_none() {
-            return self.inner.read(data);
+        let full = self.options.blocking.full || self.options.archive == b"-";
+        if !self.options.tar || !full && p.interval == 0 && p.start.is_none() {
+            return self.inner.read(&mut data[..len]);
         }
         // GNU tar 1.35, Blocking and Totals. Each requested record counts
         // in full, including a short final record and a separate EOF probe.
@@ -173,7 +190,18 @@ impl<T: Read> Read for Records<'_, T> {
                 Err(e) => return Err(e),
             }
         }
-        p.bytes.set(p.bytes.get() + len as u64);
+        let size = self.options.blocking.size as u64;
+        let charged = if used < len {
+            size - p.bytes.get() % size
+        } else {
+            len as u64
+        };
+        p.bytes.set(p.bytes.get().saturating_add(charged));
+        // A final fragment is not a header or a payload block. A member
+        // still missing data will fail its exact read (partial and i-tail).
+        if full && used < len {
+            used -= used % 512;
+        }
         Ok(used)
     }
 }
