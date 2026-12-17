@@ -114,6 +114,7 @@ dependencies = [
  "bu-proc",
  "bu-screen",
  "bu-sys",
+ "bu-vt",
  "libbreenix",
  "libvt",
 ]
@@ -313,6 +314,16 @@ name = "bu-time"
 version = "0.1.0"
 
 [[package]]
+name = "bu-vt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-run",
+ "libbreenix",
+]
+
+[[package]]
 name = "bu-walk"
 version = "0.1.0"
 dependencies = [
@@ -502,6 +513,14 @@ dependencies = [
  "bu-opt",
  "bu-quote",
  "bu-sys",
+]
+
+[[package]]
+name = "deallocvt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-vt",
 ]
 
 [[package]]
@@ -1165,6 +1184,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "openvt"
+version = "0.1.0"
+dependencies = [
+ "bu-proc",
+ "bu-run",
+ "bu-sys",
+ "bu-vt",
+]
+
+[[package]]
 name = "paste"
 version = "0.1.0"
 dependencies = [
@@ -1411,10 +1440,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "setconsole"
+version = "0.1.0"
+dependencies = [
+ "bu-run",
+ "bu-sys",
+ "bu-vt",
+ "libbreenix",
+]
+
+[[package]]
 name = "setkeycodes"
 version = "0.1.0"
 dependencies = [
  "bu-keyboard",
+]
+
+[[package]]
+name = "setlogcons"
+version = "0.1.0"
+dependencies = [
+ "bu-vt",
 ]
 
 [[package]]

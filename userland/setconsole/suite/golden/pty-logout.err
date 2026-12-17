@@ -1,0 +1,1 @@
+{prog}: /dev/tty: use a virtual console such as /dev/tty2

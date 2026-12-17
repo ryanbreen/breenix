@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "program": "setconsole",
+  "binary": "setconsole",
+  "cases": [
+    {
+      "id": "route",
+      "argv": [
+        "/dev/tty7"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "route"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "busy",
+      "argv": [
+        "/dev/tty8"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "routed"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "reset",
+      "argv": [
+        "-r"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "reset"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "pty-logout",
+      "argv": [],
+      "env": {
+        "BTEST_ROOT": "1"
+      },
+      "steps": [
+        { "exit": true }
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "bad-path",
+      "argv": [
+        {
+          "hex": "78ff"
+        }
+      ],
+      "env": {
+        "BTEST_ROOT": "1"
+      },
+      "source": "manual"
+    }
+  ]
+}

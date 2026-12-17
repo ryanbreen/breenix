@@ -1,5 +1,6 @@
 mod cases;
 mod clock;
+mod console;
 mod fixture;
 mod install;
 mod keyboard;
@@ -24,6 +25,9 @@ const STATE: &str = "/var/lib/btest";
 const CURRENT: &str = "/opt/breenix/rust/CURRENT";
 
 fn main() -> ExitCode {
+    if let Some(code) = console::probe() {
+        return code;
+    }
     if env::args_os().nth(1).is_some_and(|arg| arg == "__pty-job") {
         return ExitCode::from(u8::from(terminal::job().is_err()));
     }
