@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "program": "uuencode",
+  "binary": "uuencode",
+  "cases": [
+    {
+      "id": "historical",
+      "argv": [
+        "payload"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mime",
+      "argv": [
+        "-m",
+        "packet"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "encoded-name",
+      "argv": [
+        "-e",
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "both",
+      "argv": [
+        "-me",
+        "two words"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty",
+      "argv": [
+        {
+          "hex": "61ff62"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "mode",
+      "argv": [
+        {
+          "hex": "61ff62"
+        },
+        "dest"
+      ],
+      "source": "gnu",
+      "fixture": "mode"
+    },
+    {
+      "id": "roundtrip",
+      "source": "gnu",
+      "argv": [
+        "-me",
+        "file"
+      ],
+      "cross_decode": true
+    }
+  ]
+}

@@ -133,7 +133,10 @@ impl Support {
         let (decoder, encoder) = if let Some(name) = decoder {
             let supported = match suite.binary.as_str() {
                 "tar" | "cpio" => name == suite.binary,
-                _ => matches!(name, "gzip" | "bzip2" | "xz" | "lzma" | "base64"),
+                _ => matches!(
+                    name,
+                    "gzip" | "bzip2" | "xz" | "lzma" | "base64" | "uudecode"
+                ),
             };
             if !supported {
                 return Err("unsupported reference decoder".into());
@@ -182,6 +185,7 @@ impl Support {
             "tar" => &["-xOf", "-", "member"],
             "cpio" => &["-i", "--to-stdout", "--quiet", "member"],
             "base64" => &["-d"],
+            "uudecode" => &["-o", "-"],
             _ => &["-dc"],
         };
         if flags == ["-dc"] && !decode(&["-t"], Stdio::null())?.wait()?.success() {

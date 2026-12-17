@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "path": "link",
+      "kind": "symlink",
+      "target": ".."
+    }
+  ]
+}

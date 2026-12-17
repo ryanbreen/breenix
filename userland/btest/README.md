@@ -264,6 +264,10 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   `bdev test PACKAGE` invocation. Each approved package must be named
   explicitly. For several privileged suites, list their exact names
   separated by commas in BTEST_ALLOW_ROOT. There is no wildcard.
+* Use a current supervisor for the privileged `hostname` suite. It saves
+  the node name, applies `BTEST_HOST_INITIAL` when specified, checks uname
+  against `BTEST_HOST_EXPECT` (defaulting to the initial name), and restores
+  and verifies the saved bytes after each child, including on timeout.
 * The four console command suites use `BTEST_CONSOLE` under `BTEST_ROOT`.
   Run on a resting text console with getty on tty1 through tty6 and
   tty7 and tty8 reserved for the fixture. The supervisor compares
