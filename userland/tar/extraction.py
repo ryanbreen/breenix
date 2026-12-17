@@ -59,6 +59,23 @@ class Extraction(unittest.TestCase):
             self.unpack("--overwrite")
             self.assertEqual(opened.read(), b"hi\0\xff\n")
 
+    def check_overwrite_refused(self):
+        p = self.unpack("--overwrite", status=2)
+        self.assertEqual(p.stderr, b"tar: member: Cannot open: Is a directory\n"
+                                   b"tar: Exiting with failure status due to previous errors\n")
+        self.assertTrue(self.file.is_dir())
+
+    def test_overwrite_empty_directory(self):
+        self.file.mkdir()
+        self.check_overwrite_refused()
+
+    def test_overwrite_nonempty_directory(self):
+        self.file.mkdir()
+        child = self.file / "child"
+        child.write_bytes(b"safe")
+        self.check_overwrite_refused()
+        self.assertEqual(child.read_bytes(), b"safe")
+
     def test_outside_link(self):
         outside = self.root / "outside"
         outside.write_bytes(b"safe")

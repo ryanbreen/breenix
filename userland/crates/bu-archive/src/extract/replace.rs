@@ -104,6 +104,9 @@ impl Root {
                 )?;
                 return Ok(Action::Skip);
             }
+            Some("overwrite") if is_dir && e.kind() == FILE && !e.hard => {
+                return Err(message(&e.name, "Cannot open: Is a directory"));
+            }
             Some("overwrite") if old.kind == FILE && e.kind() == FILE && !e.hard => {
                 if let Some(file) = overwrite(dir, leaf)? {
                     return Ok(Action::Reuse(file));
