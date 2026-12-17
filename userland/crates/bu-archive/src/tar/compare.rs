@@ -150,10 +150,13 @@ pub(crate) fn run(o: &Options, r: &mut Input<impl Read>) -> Result<ExitCode> {
     let mut selection = Selection::new(o);
     let mut global = Pax::default();
     let mut failure = None;
-    while let Some(e) = next(r, &mut global, &mut failure, o)? {
+    while !selection.complete() {
+        let Some(e) = next(r, &mut global, &mut failure, o)? else {
+            break;
+        };
         e.validate()?;
         let mut body = r.take(e.stored);
-        if let Some(dir) = selection.select(&e.name) {
+        if let Some(dir) = selection.select(&e)? {
             comparison.member(o, dir, &e, &mut body)?;
         }
         let left = body.limit();

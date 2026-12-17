@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "real",
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "src",
+      "kind": "symlink",
+      "target": "real"
+    }
+  ]
+}

@@ -1,8 +1,36 @@
 # Tar options and reference cases
 
-**Daily 10/10, full 109/150** after part 1 of the remaining options.
-Stage 3 ended at 94/150. [REMAINING.md](REMAINING.md) lists the 15 additions,
-the 37 options for later work, and the four uncounted refusals.
+**Daily 10/10, full 128/150** after part 2 of the remaining options.
+[REMAINING.md](REMAINING.md) records the stage 3 baseline of 94, the 15
+additions in part 1, the 19 in part 2, the 18 left, and four uncounted refusals.
+
+## Archive reads and extraction
+
+See [GNU tar 1.35, Multiple Members with the Same Name](https://www.gnu.org/software/tar/manual/tar.pdf#page=74),
+[Starting File, Same Order, and Backups](https://www.gnu.org/software/tar/manual/tar.pdf#page=93),
+[the option summary](https://www.gnu.org/software/tar/manual/tar.pdf#page=46),
+and [tar(1)](https://man7.org/linux/man-pages/man1/tar.1.html).
+
+Capture the part 2 rows with `bcapture --linux`. Use `command` for the
+ordered requests, the starting name, the directory cases, and the child
+commands. The `start-at` capture returns just `src/A.txt`. Adding `member`
+as the next operand also returns it. A missing start leaves both names
+unmatched. Use `joined` for selecting and deleting the second copy,
+`cross-slash` for wildcard occurrences and omitted directories,
+`compare-data` for ownership, and `x-list` for disabled attributes.
+
+The seek cases use one-block records. For `big`, change the GNU member
+size to 2048, recompute the checksum, and keep seven blocks. The Linux
+reader reports three checkpoints with seeking and seven without it.
+The five-byte member in `edit` needs four checkpoints even with seeking.
+For `restricted`, answer the second volume prompt with `!` and then
+`n two`. The reference rejects the shell and reads the second volume.
+
+The backup cases use `unpack-gnu` and compare both names after replacement.
+The output archive case uses the `edit` fixture. Run the four tests
+`test_command_reset`, `test_container_boundary`, `test_backup_bytes`, and
+`test_restore_reset` in `extraction.py` on Linux for variable process IDs,
+directory boundaries, native suffix bytes, and live timestamps.
 
 ## Local archive names and input selection
 

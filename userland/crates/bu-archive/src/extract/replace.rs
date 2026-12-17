@@ -1,7 +1,7 @@
 //! GNU tar 1.35 §4.4.2. Check collisions at the destination, including
 //! symbolic links queued for publication after the last data write.
 use super::*;
-use policy::{failed, Policy};
+use policy::failed;
 
 pub(super) enum Action {
     Skip,
@@ -65,11 +65,12 @@ fn overwrite(dir: &File, leaf: &CStr) -> Result<Option<File>> {
 impl Root {
     pub(super) fn prepare(
         &mut self,
-        p: &Policy,
+        o: &Options,
         e: &Entry,
         dir: &File,
         leaf: &CStr,
     ) -> Result<Action> {
+        let p = &o.extraction;
         let old = if let Some(link) = self.symlinks.get(&e.name) {
             Old {
                 kind: SYM,
@@ -89,6 +90,9 @@ impl Root {
                 Some("no-overwrite-dir" | "keep-old-files" | "skip-old-files") => Action::Skip,
                 _ => Action::Create,
             });
+        }
+        if !is_dir && !self.symlinks.contains_key(&e.name) && o.backup.save(dir, leaf)? {
+            return Ok(Action::Create);
         }
         match p.choice {
             Some("keep-old-files") if e.kind() == DIR && old.kind == FILE => {

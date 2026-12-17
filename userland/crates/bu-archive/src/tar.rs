@@ -566,48 +566,4 @@ pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-// Unlike listing, both compare and delete must account for each operand.
-struct Selection<'a> {
-    opts: &'a Options,
-    found: Vec<bool>,
-}
-impl<'a> Selection<'a> {
-    fn new(opts: &'a Options) -> Self {
-        Self {
-            opts,
-            found: vec![false; opts.files.len()],
-        }
-    }
-    fn select(&mut self, name: &[u8]) -> Option<&'a Path> {
-        if self.opts.selection.excluded_for_compare_or_delete(name) {
-            return None;
-        }
-        if self.opts.files.is_empty() {
-            return (self.opts.op == b'd').then_some(self.opts.dir.as_path());
-        }
-        let mut base = None;
-        for (operand, seen) in self.opts.files.iter().zip(&mut self.found) {
-            let p = operand.name();
-            let p = p.strip_suffix(b"/").unwrap_or(p);
-            if name == p || name.strip_prefix(p).is_some_and(|s| s.starts_with(b"/")) {
-                *seen = true;
-                base.get_or_insert(operand.base.as_path());
-            }
-        }
-        base
-    }
-    fn finish(self) -> Result<()> {
-        let mut missing = false;
-        for (operand, seen) in self.opts.files.iter().zip(self.found) {
-            if !seen {
-                missing = true;
-                io::stderr()
-                    .write_all(&[b"tar: ", operand.name(), b": Not found in archive\n"].concat())?;
-            }
-        }
-        if missing {
-            return Err(bad("Exiting with failure status due to previous errors"));
-        }
-        Ok(())
-    }
-}
+use selection::Requests as Selection;

@@ -10,7 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) struct Policy {
     pub(super) choice: Option<&'static str>,
     pub(super) recursive: bool,
-    pub(super) same_owner: bool,
+    pub same_owner: bool,
+    pub top: Option<Vec<u8>>,
+    pub(crate) keep_link: bool,
+    ignore_error: bool,
     pub mask: bool,
     pub(super) delay: bool,
     pub touch: bool,
@@ -40,13 +43,71 @@ impl Policy {
             b"no-overwrite-dir" => self.existing("no-overwrite-dir")?,
             b"unlink-first" => self.existing("unlink-first")?,
             b"recursive-unlink" => self.recursive = true,
-            b"same-owner" => self.same_owner = true,
+            b"overwrite-dir" => self.existing("overwrite-dir")?,
+            b"keep-directory-symlink" => self.keep_link = true,
+            b"no-delay-directory-restore" => self.delay = false,
+            b"ignore-command-error" => self.ignore_error = true,
+            b"no-ignore-command-error" => self.ignore_error = false,
             b"delay-directory-restore" => self.delay = true,
             b"touch" => self.touch = true,
             b"to-stdout" => self.stdout = true,
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    // GNU tar manual, --one-top-level. Strip a recognized compression
+    // suffix first, then the archive extension, keeping the basename in bytes.
+    pub fn resolve_top(&mut self, archive: &[u8], absolute: bool) -> Result<()> {
+        let Some(top) = &mut self.top else {
+            return Ok(());
+        };
+        if absolute {
+            return Err(io::Error::other(format!(
+                "'--one-top-level' cannot be used with '--absolute-names'\n{}",
+                tar::blocking::USAGE
+            )));
+        }
+        if top.is_empty() {
+            let base = archive.rsplit(|&b| b == b'/').next().unwrap_or_default();
+            let plain = if filter::suffix(base).is_some() {
+                let dot = base.iter().rposition(|&b| b == b'.').unwrap();
+                &base[..dot]
+            } else {
+                base
+            };
+            let name = plain.strip_suffix(b".tar").unwrap_or(plain);
+            if matches!(name, b"" | b"." | b"..") || name == base {
+                return Err(io::Error::other(format!(
+                    "Cannot deduce top-level directory name; please set it explicitly with --one-top-level=DIR\n{}", tar::blocking::USAGE
+                )));
+            }
+            *top = name.to_vec();
+        }
+        // Normalize separators and dots for prefix matching. Leave the
+        // root and parent components to filesystem lookup, including links.
+        let normalized: std::path::PathBuf = path(top)
+            .components()
+            .filter(|c| *c != std::path::Component::CurDir)
+            .collect();
+        *top = normalized.as_os_str().as_bytes().to_vec();
+        if top.is_empty() {
+            top.push(b'.');
+        }
+        Ok(())
+    }
+
+    pub fn relative(&self, name: &mut Vec<u8>) {
+        if let Some(top) = &self.top {
+            if name == top {
+                name.clear();
+            } else if name
+                .strip_prefix(top.as_slice())
+                .is_some_and(|s| s.starts_with(b"/"))
+            {
+                name.drain(..=top.len());
+            }
+        }
     }
 
     pub fn streaming(&self) -> bool {
@@ -96,7 +157,7 @@ impl Policy {
         let mut child = cmd.stdin(Stdio::piped()).spawn()?;
         let written = payload(e, r, &mut child.stdin.take().expect("piped input"));
         let status = child.wait()?;
-        if !status.success() {
+        if !status.success() && !self.ignore_error {
             let id = child.id();
             if let Some(sig) = status.signal() {
                 eprintln!("tar: {id}: Child terminated by signal {sig}");

@@ -14,7 +14,7 @@ extern "C" {
     ) -> i32;
 }
 
-fn rename(from: &File, old: &CStr, to: &File, new: &CStr) -> Result<()> {
+pub(super) fn rename(from: &File, old: &CStr, to: &File, new: &CStr) -> Result<()> {
     // SAFETY: live directory descriptors and NUL-terminated components.
     #[cfg(target_os = "breenix")]
     {
@@ -32,7 +32,7 @@ fn rename(from: &File, old: &CStr, to: &File, new: &CStr) -> Result<()> {
     check(unsafe { renameat(from.as_raw_fd(), old.as_ptr(), to.as_raw_fd(), new.as_ptr()) })
 }
 
-fn children(dir: &File, budget: &mut usize) -> Result<Vec<CString>> {
+pub(super) fn children(dir: &File, budget: &mut usize) -> Result<Vec<CString>> {
     let mut names = vec![];
     let mut push = |bytes: &[u8]| -> Result<()> {
         if matches!(bytes, b"." | b"..") {
@@ -129,7 +129,11 @@ impl Root {
     fn moves(&self, o: &Options, data: &[u8]) -> Result<()> {
         let mut rows = dumpdir::records(data);
         let mut temp = Vec::new();
-        let resolve = |raw: &[u8]| clean(&o.rewrite(raw.to_vec(), 0)?, o.strip, false);
+        let resolve = |raw: &[u8]| -> Result<Vec<u8>> {
+            let mut name = clean(&o.rewrite(raw.to_vec(), 0)?, o.strip, false)?;
+            o.extraction.relative(&mut name);
+            Ok(name)
+        };
         while let Some((code, name)) = rows.next() {
             if code == b'X' {
                 temp = resolve(name)?;

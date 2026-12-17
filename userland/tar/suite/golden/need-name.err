@@ -1,0 +1,2 @@
+{prog}: --occurrence is meaningless without a file list
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

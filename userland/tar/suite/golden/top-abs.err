@@ -1,0 +1,2 @@
+{prog}: '--one-top-level' cannot be used with '--absolute-names'
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

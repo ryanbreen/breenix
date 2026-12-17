@@ -373,14 +373,72 @@ Run the corresponding program on PATH.
 Pass archive bytes through COMMAND. When reading, append \-d.
 Quote the command as one argument and supply only trusted shell text.
 A missing filter or an unsuccessful child makes tar exit with status 2.
+.SH READING MEMBERS
+.TP
+.BR \-K " NAME, " \-\-starting\-file=NAME
+When listing, extracting, or comparing, look for NAME first.
+Supply further names in archive order. Deletion rejects this option.
+.TP
+.BR \-s ", " \-\-same\-order ", " \-\-preserve\-order
+Match requests in order. A name passed over while waiting for an earlier
+request needs another copy later in the archive.
+.TP
+.B \-\-occurrence[=N]
+Select copy N of each request when listing, extracting, comparing, or
+deleting. The default is the first copy. Zero disables the limit.
+.TP
+.BR \-\-seek ", " \-\-no\-seek
+Permit seeks over complete records or read them sequentially. Regular
+archive files normally permit seeks. Streams are read sequentially.
+.TP
+.B \-\-show\-omitted\-dirs
+Report skipped directory members on standard error.
+.TP
+.B \-\-restrict
+Disable shell escapes at volume prompts.
+.SH BACKUPS
+.TP
+.B \-\-backup[=METHOD]
+Save the previous file before extracting a replacement or writing a new
+archive. Choose simple for a suffix, numbered for .~1~, .~2~, and so on,
+or existing for numbering only when a numbered backup exists.
+The default comes from VERSION_CONTROL and otherwise uses existing.
+Once tar saves an existing file, it extracts the replacement even with
+\-\-keep\-old\-files, \-\-skip\-old\-files, or \-\-keep\-newer\-files.
+.TP
+.B \-\-suffix=TEXT
+Enable backups and set the simple suffix. The default comes from
+SIMPLE_BACKUP_SUFFIX or uses a tilde. A suffix cannot contain a slash.
 .SH EXTRACTION
 Leading slashes are removed. Parent components are rejected by default.
 With \-P, internal parent references can cancel preceding components
-but cannot escape the destination. Directory traversal never follows
+but cannot escape the destination. By default, directory traversal rejects
 symbolic links. Extract hard links after their targets. Symbolic links
 are created after data writes. Normally tar restores directory modes and
 times as it leaves each subtree. A directory awaiting a symbolic link
 stays writable until the link is installed.
+.TP
+.B \-\-one\-top\-level[=DIR]
+Resolve DIR relative to the destination or use an absolute path.
+Parent components and existing links in DIR are followed. Member paths
+remain confined to the resolved directory. Use the archive basename
+without its recognized archive and compression suffixes if DIR is omitted.
+Specify DIR for standard input. A name already under DIR after rewriting
+and stripping keeps a single prefix. A file named exactly DIR is
+extracted as that file. Later members cannot descend through it.
+.TP
+.B \-\-keep\-directory\-symlink
+Retain existing directory links whose relative targets resolve within
+the extraction directory. Reject absolute targets and escaping paths.
+.TP
+.B \-\-overwrite\-dir
+Apply saved attributes to existing directories.
+.TP
+.B \-\-no\-same\-owner
+Leave ownership local, including when running with privileges.
+.TP
+.B \-\-no\-delay\-directory\-restore
+Resume restoring attributes as each subtree ends.
 .TP
 .B \-k, \-\-keep\-old\-files
 Keep existing files, report conflicts, continue extracting, and return status 2.
@@ -432,7 +490,15 @@ its bytes on standard input. Read member details from the environment,
 including TAR_FILENAME, TAR_SIZE, TAR_MODE, TAR_UID, TAR_GID, and TAR_MTIME.
 Quote variable expansions in the command. A failing child makes tar
 return status 2. Both output modes leave extraction paths untouched.
+.TP
+.BR \-\-ignore\-command\-error ", " \-\-no\-ignore\-command\-error
+Ignore a child command's exit status or resume checking it.
+Archive read errors still cause failure.
 .SH EXTENDED ATTRIBUTES
+.TP
+.BR \-\-no\-xattrs ", " \-\-no\-acls ", " \-\-no\-selinux
+Disable extended attributes, access control lists, or security contexts,
+respectively. The latter two facilities are unavailable on this system.
 .TP
 .B \-\-xattrs
 Use pax format to store the extended attributes visible on regular files

@@ -61,6 +61,13 @@ class Operations(unittest.TestCase):
         self.tar("--update", "-f", "a", "dir")
         self.assertEqual(self.tar("-tf", "a"), b"dir/\ndir/member\ndir/member\n")
 
+    def test_delete_starting_file(self):
+        original = (SUITE / "inputs/command.in").read_bytes()
+        self.archive.write_bytes(original)
+        self.tar("--delete", "-f", "a", "-K", "member", status=2,
+                 error=b"'--starting-file' cannot be used with '-D'\nTry ")
+        self.assertEqual(self.archive.read_bytes(), original)
+
     def test_delete_in_read_only_directory(self):
         d = self.root / "shared"
         d.mkdir()

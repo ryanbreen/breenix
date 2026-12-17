@@ -455,6 +455,7 @@ impl<'a> Media<'a> {
                     self.name = rest.trim_ascii().to_vec();
                     return Ok(());
                 }
+                b"!" if self.o.restrict => eprintln!("Invalid input. Type ? for help."),
                 b"!" => {
                     Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()))
                         .status()?;
@@ -539,6 +540,7 @@ impl Writer<'_> {
         if self.media.name == b"-" {
             io::stdout().write_all(&prefix)?;
         } else {
+            o.backup.archive(path(&self.media.name))?;
             let mut f = output(path(&self.media.name))?;
             o.volume
                 .output

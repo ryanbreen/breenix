@@ -2,7 +2,9 @@
 //! exclusive creation unless safely overwriting. Hard links refer only to
 //! materialized members, and symlinks are installed after the last data write.
 use super::*;
+pub(crate) mod backup;
 mod incremental;
+mod links;
 pub(crate) mod policy;
 mod replace;
 pub(crate) mod zip;
@@ -23,9 +25,13 @@ use std::{
 // POSIX openat(2), mkdirat(2), linkat(2), symlinkat(2), and mknodat(2).
 // Flag values from Breenix open_directory and the Darwin fcntl ABI.
 #[cfg(target_os = "macos")]
-const DIRECTORY: i32 = 0x100000 | 0x100;
+const FOLLOW_DIRECTORY: i32 = 0x100000;
 #[cfg(not(target_os = "macos"))]
-const DIRECTORY: i32 = (bu_sys::OpenFlags::DIRECTORY | bu_sys::OpenFlags::NOFOLLOW) as i32;
+const FOLLOW_DIRECTORY: i32 = bu_sys::OpenFlags::DIRECTORY as i32;
+#[cfg(target_os = "macos")]
+const DIRECTORY: i32 = FOLLOW_DIRECTORY | 0x100;
+#[cfg(not(target_os = "macos"))]
+const DIRECTORY: i32 = FOLLOW_DIRECTORY | bu_sys::OpenFlags::NOFOLLOW as i32;
 #[cfg(target_os = "macos")]
 const NEW: i32 = 1 | 0x200 | 0x800 | 0x100;
 #[cfg(not(target_os = "macos"))]
@@ -81,7 +87,10 @@ fn open(parent: &File, name: &CStr, flags: i32) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
-    match open(parent, name, DIRECTORY) {
+    directory_with_flags(parent, name, create, DIRECTORY)
+}
+fn directory_with_flags(parent: &File, name: &CStr, create: bool, flags: i32) -> Result<File> {
+    match open(parent, name, flags) {
         Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
             // SAFETY: name is a single terminated component under parent.
             #[cfg(target_os = "breenix")]
@@ -95,7 +104,7 @@ fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
             })?;
             #[cfg(not(target_os = "breenix"))]
             check(unsafe { mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) })?;
-            open(parent, name, DIRECTORY)
+            open(parent, name, flags)
         }
         result => result,
     }
@@ -321,13 +330,14 @@ impl Root {
                 return Err(bad("-R requires privilege on copy-in"));
             }
         }
+        let root = File::open(dir)?;
         let mask = bu_sys::replace_umask(0);
         bu_sys::replace_umask(mask);
         Ok(Self {
             users: Accounts::default(),
             groups: Accounts::default(),
             tar: opts.tar,
-            root: File::open(dir)?,
+            root,
             mask,
             privileged,
             parents: opts.tar || opts.parents,
@@ -336,6 +346,24 @@ impl Root {
             dirs: BTreeMap::new(),
             active: vec![],
         })
+    }
+    pub(super) fn enter_top(&mut self, top: &[u8]) -> Result<()> {
+        // An earlier member may have written a file or queued a symlink here.
+        if self.files.contains(top) || self.symlinks.contains_key(top) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        // Follow links in the command-line destination. Member walks
+        // start at the resulting descriptor and still use DIRECTORY.
+        let mut dir = if top.starts_with(b"/") {
+            File::open("/")?
+        } else {
+            self.root.try_clone()?
+        };
+        for part in top.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
+            dir = directory_with_flags(&dir, &CString::new(part)?, true, FOLLOW_DIRECTORY)?;
+        }
+        self.root = dir;
+        Ok(())
     }
     fn parent(&self, name: &[u8], create: bool) -> Result<(File, CString)> {
         let mut pieces = name.split(|&c| c == b'/');
@@ -426,9 +454,22 @@ impl Root {
         if matches!(e.kind(), CHAR | BLOCK) && !self.privileged {
             return Err(bad("device requires privilege"));
         }
+        if e.name == b"." && e.kind() == DIR && o.extraction.top.is_some() {
+            self.root_xattrs(o, e);
+            if !matches!(
+                o.extraction.choice,
+                Some("no-overwrite-dir" | "keep-old-files" | "skip-old-files")
+            ) {
+                self.dirs.insert(e.name.clone(), attr);
+            }
+            if o.incremental {
+                self.restore(o, e)?;
+            }
+            return Ok(());
+        }
         let mut existing = None;
         if o.tar {
-            match self.prepare(&o.extraction, e, &parent, &leaf)? {
+            match self.prepare(o, e, &parent, &leaf)? {
                 replace::Action::Skip => return Ok(()),
                 replace::Action::Reuse(file) => existing = Some(file),
                 replace::Action::Create => {}
