@@ -71,7 +71,7 @@ impl Entry<'_> {
             out.assume_init()
         };
         #[cfg(target_os = "macos")]
-        let (st_dev, st_rdev) = (u64::from(s.dev), u64::from(s.rdev));
+        let (st_dev, st_rdev) = (s.dev as u64, s.rdev as u64);
         #[cfg(not(target_os = "macos"))]
         let (st_dev, st_rdev) = (s.dev, s.rdev);
         #[cfg(target_os = "linux")]

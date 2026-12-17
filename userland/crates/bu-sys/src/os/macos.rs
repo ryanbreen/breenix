@@ -55,16 +55,17 @@ pub(crate) struct PollFd {
 
 // stat(2), 64-bit inode form, checked by status_fields. On a seven-byte
 // file fstatat wrote 144 bytes, with the inode at 8, times at 32, size at
-// 96, blocks at 104, and block size at 112. Device IDs retain their bits.
+// 96, blocks at 104, and block size at 112. On /dev/null MetadataExt
+// sign-extended the filesystem ID from the low 32 bits.
 #[repr(C)]
 pub(crate) struct Stat {
-    pub dev: u32,
+    pub dev: Device,
     pub mode: u16,
     pub nlink: u16,
     pub ino: u64,
     pub uid: u32,
     pub gid: u32,
-    pub rdev: u32,
+    pub rdev: Device,
     pub accessed: Time,
     pub modified: Time,
     pub changed: Time,
@@ -91,7 +92,7 @@ pub mod device {
         dev & MAX_MINOR
     }
     pub fn encode(major: u64, minor: u64) -> u64 {
-        (major << 24) | minor
+        ((major << 24) | minor) as super::Device as u64
     }
 }
 

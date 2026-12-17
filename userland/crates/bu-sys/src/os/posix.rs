@@ -85,7 +85,15 @@ pub fn make_node(path: &Path, mode: u32, device: u64) -> io::Result<()> {
         return checked(unsafe { mkfifo(path.as_ptr(), (mode & 0o7777) as abi::Mode) });
     }
     #[cfg(target_os = "macos")]
-    let device = u32::try_from(device).map_err(|_| io::ErrorKind::InvalidInput)? as i32;
+    let device = {
+        // MetadataExt widens signed dev_t. Accept that representation
+        // and raw 32-bit IDs without truncating a larger device number.
+        let native = device as abi::Device;
+        if device != native as u64 && device != u64::from(native as u32) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        native
+    };
     // SAFETY: the path lives through the call, and the scalar types match the host.
     checked(unsafe { mknod(path.as_ptr(), mode as abi::Mode, device) })
 }
