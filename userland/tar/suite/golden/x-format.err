@@ -1,0 +1,2 @@
+{prog}: --xattrs can be used only on POSIX archives
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

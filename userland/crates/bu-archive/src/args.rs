@@ -8,6 +8,7 @@ use std::{collections::VecDeque, path::PathBuf};
 
 #[derive(Default)]
 pub struct Options {
+    pub xattrs: tar::xattrs::Policy,
     pub tar: bool,
     pub display: display::Display,
     pub progress: progress::Progress,
@@ -93,6 +94,8 @@ fn help(tar: bool) {
   --exclude-caches, --exclude-tag=FILE   keep only the tag in marked directories
   --strip-components=N   remove N leading parts on extraction
   --format=gnu|ustar|pax|v7   select output layout
+  --xattrs   save extended attributes in pax, restore user.* by default
+  --xattrs-include=GLOB   select attribute names    --xattrs-exclude=GLOB   omit matches
   -S, --sparse   scan for holes (--hole-detection=raw)
   -p   restore permissions                       --numeric-owner   use IDs
   -k, --keep-old-files   report existing files   --skip-old-files   pass them by
@@ -246,6 +249,15 @@ impl Options {
                     b"incremental" if tar => o.incremental = true,
                     b"file" => o.file(arg()?)?,
                     b"format" => o.format = Some(fmt(&arg()?, tar)?),
+                    b"xattrs" | b"xattrs-include" | b"xattrs-exclude" if tar => {
+                        o.xattrs.enabled = true;
+                        o.format = Some(Format::Pax);
+                        match key {
+                            b"xattrs-include" => o.xattrs.include.push(arg()?),
+                            b"xattrs-exclude" => o.xattrs.exclude.push(arg()?),
+                            _ => {}
+                        }
+                    }
                     b"directory" => o.dir.push(path(&arg()?)),
                     b"auto-compress" if tar => o.auto = true,
                     b"no-auto-compress" if tar => o.auto = false,
@@ -412,6 +424,9 @@ impl Options {
         }
         if o.op == 0 {
             return Err(bad("choose an archive operation"));
+        }
+        if o.xattrs.enabled && matches!(o.op, b'c' | b'r' | b'u') && o.format != Some(Format::Pax) {
+            return Err(bad("--xattrs can be used only on POSIX archives\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));
         }
         if o.incremental && o.op == b'c' && matches!(o.format, Some(Format::V7 | Format::Ustar)) {
             return Err(bad("GNU features wanted on incompatible archive format\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));

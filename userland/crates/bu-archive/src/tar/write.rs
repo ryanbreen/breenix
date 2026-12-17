@@ -44,14 +44,17 @@ fn prefix(w: &mut impl Write, name: &[u8], flag: u8, data: &[u8], mtime: i64) ->
     w.write_all(data)?;
     zeros(w, pad(data.len() as u64, 512))
 }
-fn record(p: &mut Vec<u8>, key: &str, value: &[u8]) -> Result<()> {
+fn record(p: &mut Vec<u8>, key: impl AsRef<[u8]>, value: &[u8]) -> Result<()> {
+    let key = key.as_ref();
     // The decimal length includes its own digits, the space, '=', and LF.
     let base = key.len() + value.len() + 3;
     let mut n = base + 1;
     while n != base + n.to_string().len() {
         n = base + n.to_string().len()
     }
-    write!(p, "{n} {key}=")?;
+    write!(p, "{n} ")?;
+    p.extend_from_slice(key);
+    p.push(b'=');
     p.extend_from_slice(value);
     p.push(b'\n');
     Ok(())
@@ -195,11 +198,14 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
             num(&mut h[337..345], number(b)?, gnu)?
         }
     }
+    for attr in &e.xattrs {
+        record(&mut p, attr.keyword(), &attr.value)?;
+    }
     if !p.is_empty() {
         if p.len() + 512 > EXT_LIMIT {
             return Err(bad("excess tar metadata"));
         }
-        if e.dumpdir.is_some() {
+        if e.dumpdir.is_some() || !e.xattrs.is_empty() || e.times.is_some() {
             // GNU tar --pax-option, default %d/PaxHeaders/%f (paxdet).
             let mut parts = e
                 .name
