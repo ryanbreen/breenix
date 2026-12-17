@@ -58,6 +58,8 @@ pub(crate) struct PollFd {
 // accounts found the home pointer at byte 48. resolver found the canonical
 // name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
+    // sysconf(4) returned 16, matching getconf NGROUPS_MAX.
+    "sysconf(3), setgroups(2)" => credential_group_limit { SC_NGROUPS_MAX: i32 = 4; }
     "uname(3)" => system_names {
         UTS_WIDTH: usize = 256;
         UTS_COUNT: usize = 5;

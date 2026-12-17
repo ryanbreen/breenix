@@ -87,9 +87,12 @@ fn resolve(spec: &[u8], list: Option<&[u8]>) -> Result<Identity, OsString> {
         ),
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         None if uid.is_some() => Some(match &entry {
-            Some(account) => account
-                .group_list()
-                .map_err(|_| OsString::from("cannot determine group list"))?,
+            Some(account) => {
+                let groups = account.group_list();
+                #[cfg(target_os = "macos")]
+                let groups = groups.and_then(bu_sys::identity::limit_credential_groups);
+                groups.map_err(|_| OsString::from("cannot determine group list"))?
+            }
             None => Vec::new(),
         }),
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
@@ -107,6 +110,37 @@ fn resolve(spec: &[u8], list: Option<&[u8]>) -> Result<Identity, OsString> {
     };
     Ok(Identity { uid, gid, groups })
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn userspec_respects_group_limit() {
+    let output = Command::new("/usr/bin/getconf")
+        .arg("NGROUPS_MAX")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let limit: usize = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let account = bu_sys::identity::user_by_uid(bu_sys::user_ids().0).unwrap();
+    let spec = account.name.as_bytes();
+    let groups = account.group_list().unwrap();
+    let automatic = resolve(spec, None).unwrap().groups.unwrap();
+    assert_eq!(automatic, &groups[..groups.len().min(limit)]);
+
+    let explicit = (0..=limit)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let requested = resolve(spec, Some(explicit.as_bytes()))
+        .unwrap()
+        .groups
+        .unwrap();
+    assert_eq!(requested.len(), limit + 1);
+}
+
 fn run() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     const HELP:&str="[--userspec=USER[:GROUP]] [--groups=G1,G2,...] [--skip-chdir] ROOT [COMMAND [ARG]...]\nRun under ROOT with the selected identity, defaulting to an interactive shell. Keep the current directory only when ROOT is /.";

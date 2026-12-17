@@ -191,6 +191,39 @@ impl Account {
     }
 }
 
+/// Limit automatic memberships only. Explicit lists must reach setgroups intact.
+#[cfg(target_os = "macos")]
+pub fn limit_credential_groups(mut groups: Vec<u32>) -> io::Result<Vec<u32>> {
+    extern "C" {
+        fn sysconf(key: i32) -> i64;
+    }
+    // SAFETY: sysconf(3) takes a scalar selector. setgroups(2) rejects
+    // more than NGROUPS_MAX entries even when getgrouplist returns more.
+    let limit = unsafe { sysconf(abi::SC_NGROUPS_MAX) };
+    groups.truncate(usize::try_from(limit).map_err(|_| io::Error::last_os_error())?);
+    Ok(groups)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn credential_group_limit() {
+    let output = std::process::Command::new("/usr/bin/getconf")
+        .arg("NGROUPS_MAX")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let limit: u32 = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let groups = (0..=limit).collect();
+    assert_eq!(
+        limit_credential_groups(groups).unwrap(),
+        (0..limit).collect::<Vec<_>>()
+    );
+}
+
 pub mod session {
     use super::*;
     use std::{fs, os::unix::fs::MetadataExt, path::Path};
