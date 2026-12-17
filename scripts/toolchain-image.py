@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -218,19 +219,20 @@ def busybox_inputs():
 def stage_busybox(corpus):
     files = busybox_files()
     files[BUSYBOX / BUSYBOX_ARCHIVE] = ROOT / BUSYBOX_ARCHIVE
+    # Git 2.43 rejects the equivalent option. Builds that know this variable
+    # can still restrict the pinned export to local objects.
+    git_env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     for path, expected in busybox_inputs().items():
         destination = corpus / path.relative_to(CORPUS)
         destination.parent.mkdir(parents=True, exist_ok=True)
         if path in files:
             shutil.copyfile(files[path], destination)
         else:
-            # Export the configuration and patch set together, from local
-            # Git objects. A shallow clone needs the pinned revision.
+            # A shallow clone needs the pinned revision.
             relative = path.relative_to(BUSYBOX)
             with destination.open("wb") as output:
-                subprocess.run(["git", "--no-lazy-fetch", "cat-file", "blob",
-                                f"{BUSYBOX_REVISION}:{relative}"], cwd=ROOT,
-                               stdout=output, check=True)
+                subprocess.run(["git", "cat-file", "blob", f"{BUSYBOX_REVISION}:{relative}"],
+                               cwd=ROOT, env=git_env, stdout=output, check=True)
         if digest(destination) != expected:
             raise ValueError(f"BusyBox workload digest mismatch for {path}")
 

@@ -95,13 +95,44 @@ int settings(int fd, unsigned *v) {
     struct termios t;
     struct winsize w;
     if (tcgetattr(fd, &t) < 0 || ioctl(fd, TIOCGWINSZ, &w) < 0) return -1;
-    if (cfgetospeed(&t) != B38400 || (t.c_cflag & CSIZE) != CS8 ||
-        t.c_cflag & ~(CSIZE|CREAD|CLOCAL|HUPCL|CSTOPB|PARENB|PARODD) ||
+    if (t.c_cflag & ~(CSIZE|CREAD|CLOCAL|HUPCL|CSTOPB|PARENB|PARODD) ||
         t.c_iflag & ~(IGNBRK|BRKINT|IGNPAR|PARMRK|INPCK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXANY|IXOFF|IMAXBEL|IUTF8) ||
-        t.c_oflag & ~(OPOST|ONLCR|OCRNL|ONOCR|ONLRET) ||
+        t.c_oflag & ~(OPOST|ONLCR|OCRNL|ONOCR|ONLRET|OXTABS|TABDLY|CRDLY) ||
         t.c_lflag & ~(ISIG|ICANON|ECHO|ECHOE|ECHOK|ECHONL|NOFLSH|TOSTOP|ECHOCTL|ECHOPRT|ECHOKE|IEXTEN)) {
-        errno = ENOTSUP;
-        return -1;
+        goto unsupported;
+    }
+    // termios(4), stty(1), and cfgetospeed(3). replay_native_settings
+    // checks these fields against stty on fresh PTYs. The destination
+    // values are the bu-sys Linux terminal_flags and baud_rates records.
+    unsigned speed, size, tabs, cr;
+    if (cfgetispeed(&t) != cfgetospeed(&t)) goto unsupported;
+    switch (cfgetospeed(&t)) {
+        case B0: speed = 0; break;
+        case B9600: speed = 13; break;
+        case B38400: speed = 15; break;
+        default: goto unsupported;
+    }
+    switch (t.c_cflag & CSIZE) {
+        case CS5: size = 0; break;
+        case CS6: size = 0x10; break;
+        case CS7: size = 0x20; break;
+        case CS8: size = 0x30; break;
+        default: goto unsupported;
+    }
+    // Expansion is separate from delay. A mixture has no wire value.
+    switch (t.c_oflag & (OXTABS|TABDLY)) {
+        case 0: tabs = 0; break;
+        case TAB1: tabs = 0x800; break;
+        case TAB2: tabs = 0x1000; break;
+        case OXTABS: tabs = 0x1800; break;
+        default: goto unsupported;
+    }
+    switch (t.c_oflag & CRDLY) {
+        case CR0: cr = 0; break;
+        case CR1: cr = 0x200; break;
+        case CR2: cr = 0x400; break;
+        case CR3: cr = 0x600; break;
+        default: goto unsupported;
     }
     v[0]=w.ws_row;
     v[1]=w.ws_col;
@@ -110,9 +141,9 @@ int settings(int fd, unsigned *v) {
         MAP(c_iflag,INLCR,64)|MAP(c_iflag,IGNCR,128)|MAP(c_iflag,ICRNL,256)|
         MAP(c_iflag,IXON,1024)|MAP(c_iflag,IXANY,2048)|MAP(c_iflag,IXOFF,4096)|
         MAP(c_iflag,IMAXBEL,8192)|MAP(c_iflag,IUTF8,16384);
-    v[3]=MAP(c_oflag,OPOST,1)|MAP(c_oflag,ONLCR,4)|MAP(c_oflag,OCRNL,8)|
+    v[3]=tabs|cr|MAP(c_oflag,OPOST,1)|MAP(c_oflag,ONLCR,4)|MAP(c_oflag,OCRNL,8)|
         MAP(c_oflag,ONOCR,16)|MAP(c_oflag,ONLRET,32);
-    v[4]=0x3f|MAP(c_cflag,CREAD,128)|MAP(c_cflag,CSTOPB,64)|MAP(c_cflag,PARENB,256)|
+    v[4]=size|speed|MAP(c_cflag,CREAD,128)|MAP(c_cflag,CSTOPB,64)|MAP(c_cflag,PARENB,256)|
         MAP(c_cflag,PARODD,512)|MAP(c_cflag,HUPCL,1024)|MAP(c_cflag,CLOCAL,2048);
     v[5]=MAP(c_lflag,ISIG,1)|MAP(c_lflag,ICANON,2)|MAP(c_lflag,ECHO,8)|
         MAP(c_lflag,ECHOE,16)|MAP(c_lflag,ECHOK,32)|MAP(c_lflag,ECHONL,64)|
@@ -123,4 +154,7 @@ int settings(int fd, unsigned *v) {
         v[i+7] = (i!=5 && i!=6 && c==_POSIX_VDISABLE) ? 0 : c;
     }
     return 0;
+unsupported:
+    errno = ENOTSUP;
+    return -2; // Unrepresentable state, distinct from a failed read.
 }
