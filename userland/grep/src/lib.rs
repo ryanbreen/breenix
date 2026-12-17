@@ -5,6 +5,7 @@ mod search;
 
 use bu_diag::{file_error, Diagnostics, TROUBLE};
 use bu_walk::{Disk, Event, FileSystem, Follow, Node};
+pub use options::TABLE as OPTIONS;
 use options::{Binary, Dirs, Options};
 use output::{Output, Palette, Row};
 use search::Search;

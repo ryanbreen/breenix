@@ -51,31 +51,34 @@ impl Search {
             let mut file = false;
             let mut value_at = None;
             if let Some(word) = bytes.strip_prefix(b"--") {
-                let key = word.split(|&c| c == b'=').next().unwrap_or_default();
+                let (key, kind) = bu_opt::long_option(grep::OPTIONS, word)?;
                 match key {
-                    b"help" => {
+                    "help" => {
                         println!("Usage: {name} [GREP-OPTION]... PATTERN [FILE]...\nSearch compressed or plain files. With -e or -f, omit PATTERN.\nUse -H for labels, -h to hide them, and - for standard input.\nDirectory traversal, file selection, and NUL modes are unavailable.");
                         std::process::exit(0)
                     }
-                    b"version" => {
+                    "version" => {
                         println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
                         std::process::exit(0)
                     }
-                    b"directories"
-                    | b"recursive"
-                    | b"dereference-recursive"
-                    | b"exclude"
-                    | b"exclude-dir"
-                    | b"exclude-from"
-                    | b"include"
-                    | b"null"
-                    | b"null-data" => return Err(unsupported(arg)),
-                    b"regexp" | b"file" | b"label" | b"max-count" | b"after-context"
-                    | b"before-context" | b"context" | b"group-separator" | b"devices"
-                    | b"binary-files" => {
-                        file = key == b"file";
-                        self.patterns |= file || key == b"regexp";
-                        value_at = Some((key.len() + 3).min(bytes.len()));
+                    "directories"
+                    | "recursive"
+                    | "dereference-recursive"
+                    | "exclude"
+                    | "exclude-dir"
+                    | "exclude-from"
+                    | "include"
+                    | "null"
+                    | "null-data" => return Err(unsupported(arg)),
+                    _ if kind == bu_opt::Arg::Required => {
+                        file = key == "file";
+                        self.patterns |= file || key == "regexp";
+                        value_at = Some(
+                            bytes
+                                .iter()
+                                .position(|&b| b == b'=')
+                                .map_or(bytes.len(), |i| i + 1),
+                        );
                     }
                     _ => {}
                 }

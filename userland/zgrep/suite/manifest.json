@@ -112,6 +112,24 @@
       ],
       "source": "gnu",
       "fixture": "directory"
+    },
+    {
+      "id": "abbrev",
+      "argv": [
+        "--reg",
+        "hi",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "abbrev"
+    },
+    {
+      "id": "refuse",
+      "argv": [
+        "--rec",
+        "hi"
+      ],
+      "source": "gnu"
     }
   ]
 }
