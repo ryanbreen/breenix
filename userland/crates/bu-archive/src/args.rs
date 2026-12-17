@@ -27,6 +27,9 @@ pub struct Options {
     pub numeric: bool,
     pub sparse: bool,
     pub verbose: bool,
+    pub incremental: bool,
+    pub snapshot: Option<PathBuf>,
+    pub omit_times: bool,
     pub sort: bool,
     pub parents: bool,
     pub times: bool,
@@ -62,6 +65,8 @@ fn help(tar: bool) {
   -c create   -t list   -x unpack   -d compare with disk
   -r append   -u append newer files   -A append archives
   --delete remove named members   --test-label print or check a volume label
+  -g FILE, --listed-incremental=FILE   track changes in FILE
+  -G, --incremental   dump or restore directories without a snapshot
   -z gzip   -j bzip2   -J xz   --lzma   -Z compress
   -a   choose by output suffix. Named inputs are detected automatically.
   -I COMMAND, --use-compress-program=COMMAND   use COMMAND (add -d to read)
@@ -107,6 +112,11 @@ Create from a name list, unpack from stdin, or list an archive.
     }
 }
 impl Options {
+    fn listed(&mut self, value: &[u8]) {
+        self.incremental = true;
+        self.snapshot = Some(path(value).to_owned());
+    }
+
     fn compress(&mut self, codec: Codec) -> Result<()> {
         if self.compression.as_ref().is_some_and(|c| *c != codec) {
             return Err(bad("Conflicting compression options"));
@@ -227,6 +237,8 @@ impl Options {
                     b"delete" if tar => o.operation(tar::DELETE)?,
                     b"test-label" if tar => o.operation(tar::TEST_LABEL)?,
                     b"verbose" => o.verbose(),
+                    b"listed-incremental" if tar => o.listed(&arg()?),
+                    b"incremental" if tar => o.incremental = true,
                     b"file" => o.file(arg()?)?,
                     b"format" => o.format = Some(fmt(&arg()?, tar)?),
                     b"directory" => o.dir.push(path(&arg()?)),
@@ -293,6 +305,7 @@ impl Options {
                         )?)?)
                     }
                     b"pax-option" if tar => {
+                        o.omit_times = true;
                         if arg()? != b"delete=atime,delete=ctime" {
                             return Err(bad("unsupported pax keyword option"));
                         }
@@ -326,7 +339,7 @@ impl Options {
             let flags = &word[usize::from(!old)..];
             for (i, &c) in flags.iter().enumerate() {
                 let takes = if tar {
-                    b"fCTXHIN".contains(&c)
+                    b"fCTXHINg".contains(&c)
                 } else {
                     b"HDFIOR".contains(&c)
                 };
@@ -343,6 +356,8 @@ impl Options {
                     (true, b'x') | (false, b'i') => o.operation(b'x')?,
                     (_, b't') => o.operation(b't')?,
                     (_, b'v') => o.verbose(),
+                    (true, b'g') => o.listed(&arg()?),
+                    (true, b'G') => o.incremental = true,
                     (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
                     (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
                     (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
@@ -385,6 +400,9 @@ impl Options {
         }
         if o.op == 0 {
             return Err(bad("choose an archive operation"));
+        }
+        if o.incremental && o.op == b'c' && matches!(o.format, Some(Format::V7 | Format::Ustar)) {
+            return Err(bad("GNU features wanted on incompatible archive format\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));
         }
         if o.op == b'c' {
             if !tar {

@@ -1,0 +1,44 @@
+{
+  "entries": [
+    {
+      "path": "d",
+      "kind": "directory",
+      "mode": "0755",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/z",
+      "kind": "file",
+      "hex": "5a",
+      "mode": "0644",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/sub",
+      "kind": "directory",
+      "mode": "0755",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/sub/a",
+      "kind": "file",
+      "hex": "41",
+      "mode": "0644",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/b",
+      "kind": "file",
+      "hex": "42",
+      "mode": "0644",
+      "mtime": 946684800
+    },
+    {
+      "path": "member",
+      "kind": "file",
+      "hex": "42",
+      "mode": "0644",
+      "mtime": 946684800
+    }
+  ]
+}

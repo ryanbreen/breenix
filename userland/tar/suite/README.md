@@ -1,6 +1,32 @@
 # Tar options and reference cases
 
-Stage 3 groups (a), (d), (e), and (f) bring tar to **daily 10/10, full 69/150**.
+Stage 3 groups (a), (b), (d), (e), and (f) bring tar to **daily 10/10, full 71/150**.
+
+## Incremental archives
+
+Group (b) adds `-g` (`--listed-incremental`) and `-G` (`--incremental`).
+See [GNU tar 1.35, Incremental Dumps](https://www.gnu.org/software/tar/manual/tar.pdf#page=98)
+and [Snapshot Files and Dumpdir](https://www.gnu.org/software/tar/manual/tar.pdf#page=226).
+Snapshots use the backup start time. Format 2 has a separate record
+terminator after the dumpdir terminator. A capture with the last byte
+removed reported a missing record terminator.
+
+For the six listing and restore inputs, capture the `start` fixture with
+`bcapture --linux` and `-cf - --owner=0 --group=0 --mtime=@946684800
+--numeric-owner d`. Prepend `-g snap` for `inc-*`, `-G --format=pax` for
+`pax-*`, and `-G` for `plain-*`. These archives carry variable access
+and change times. The `stale` fixture checks which names survive extraction.
+
+`paxdet` fixes the timestamps for a byte comparison. To reproduce the
+additional decode check on `inc-cross`, copy that case to a separate
+one-case suite, name its `inc-tree` fixture `archive-member` in the manifest
+and on disk, and run `bcapture --linux --cross-decode tar` there. The
+reference extracts `member` after both directory records.
+
+Run `python3 userland/tar/incremental.py PATH_TO_BUILT_TAR` on a Linux
+host with a temporary filesystem that accepts non-UTF-8 filenames.
+It exercises successive levels, old snapshots, failed writes, renames,
+type changes, and malformed dumpdirs.
 
 ## Extraction policy
 
