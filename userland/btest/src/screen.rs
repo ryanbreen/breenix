@@ -1,6 +1,32 @@
 use bu_case::Step;
 use libvt::TermEmu;
 
+#[test]
+fn replay_history_waits_for_recall() {
+    let suite = bu_case::Suite::parse(include_str!("../../less/suite/manifest.json")).unwrap();
+    let case = suite.cases.iter().find(|c| c.id == "history").unwrap();
+    let wait = case
+        .script
+        .as_ref()
+        .unwrap()
+        .steps
+        .windows(3)
+        .find_map(|steps| match steps {
+            [Step::Send(keys), wait, Step::Screen { .. }] if keys.starts_with(b"/red\r/fox") => {
+                Some(wait)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut vt = TermEmu::new_wide(64, 6);
+    vt.feed(b"red\x1b[5;1Hred fox\x1b[6;1H/fox");
+    assert!(!wait_matches(&vt, wait), "first search, before recall");
+    vt.feed(b"\x1b[1;1Hred fox\x1b[6;1H/red");
+    assert!(!wait_matches(&vt, wait), "previous history entry");
+    vt.feed(b"\x1b[6;1H/fox");
+    assert!(wait_matches(&vt, wait));
+}
+
 fn text_end(vt: &TermEmu, row: usize, mut col: usize, text: &str) -> Option<usize> {
     let (cols, rows) = vt.size();
     for c in text.chars() {

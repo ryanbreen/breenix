@@ -114,8 +114,11 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     {
         return Some(Reason::MissingFacility);
     }
+    // resize consults the shell name for syntax only. Its sandbox keeps
+    // the ordinary command profile, without the recorder's exec grant.
     let environment = case.env.iter().filter_map(|(key, value)| {
-        (key != "SHELL" || !recorder_shell(program, case)).then_some(value)
+        let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "resize");
+        (!shell).then_some(value)
     });
     for arg in case.argv.iter().chain(environment) {
         let bytes = arg.as_bytes();
@@ -173,6 +176,20 @@ fn fixture_reasons() {
 }
 
 #[test]
+fn replay_resize_shell_is_data_only() {
+    let mut suite =
+        Suite::parse(include_str!("../../../userland/resize/suite/manifest.json")).unwrap();
+    let case = &mut suite.cases[0];
+    assert_eq!(unsupported("resize", case), None);
+    assert!(!recorder_shell("resize", case));
+    case.env.insert("SHELL".into(), "/bin/other".into());
+    assert!(unsupported("resize", case).is_some());
+    case.env.insert("SHELL".into(), "/bin/sh".into());
+    case.argv.push("/bin/sh".into());
+    assert!(unsupported("resize", case).is_some());
+}
+
+#[test]
 fn recorder_shell_fixture() {
     let mut suite = Suite::parse(r#"{"format":1,"program":"script","binary":"script","cases":[{"id":"shell","source":"gnu","argv":[],"env":{"SHELL":"/bin/sh"}}]}"#).unwrap();
     let case = &mut suite.cases[0];
@@ -226,7 +243,7 @@ fn run_case(
         .env("TZ", "UTC")
         .env("LC_ALL", "C.UTF-8")
         .envs(case.env.iter().filter(|(k, _)| !k.starts_with("BTEST_")))
-        .args(&case.argv)
+        .args(variant.args(case))
         .stderr(Stdio::piped());
     let raw = case.env.contains_key("BTEST_TERMINAL");
     if raw {

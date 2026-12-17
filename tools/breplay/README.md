@@ -45,19 +45,26 @@ the PTY allocator and numbered slaves, excluding terminals present when
 the profile was built. Run only trusted suites. A terminal allocated by
 another process after that snapshot can also match the profile.
 
+The `resize` suite uses the same `SHELL=/bin/sh` value to select output
+syntax. It keeps the ordinary sandbox profile without shell access.
+
 Host replay accepts an optional `SUITE/hosts.tsv`. Each row has three
 tab-separated fields. Case IDs refer to the shared manifest.
 
 | Case ID | Field | Value | Meaning |
 |---|---|---|---|
 | `list` | `stdout` | `macos` | On macOS, require `SUITE/hosts/macos/list.out` for stdout. |
+| `parenb` | `stty` | `macos` | Require the native PTY record, stderr, and exit status under `SUITE/hosts/macos/golden/`. |
+| `restore` | `macos-stty-save` | saved modes | Replace the final colon-separated hex operand with the macOS save word. |
 | `bytes` | `create` | `2` | The command must create the filename at zero-based manifest argv index 2. |
 
 Use `stdout` for host data such as signal lists from `kill -l`, system
 information from `uname`, and filesystem types from `stat -f` and `df`.
 The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
-remain required. Stderr (including errno text), status, and output trees
-stay shared. The guest runner and capture tool read the original manifest.
+remain required. A stdout declaration keeps stderr, status, and output
+trees shared. The two stty declarations apply only to scripted stty cases
+on macOS. See [the PTY observations](../../userland/stty/suite/hosts/macos/README.md).
+The guest runner and capture tool read the original manifest.
 
 Declare `create` only for a required new file in the case directory.
 For example, `script` needs the log name after `-O`. After fixture setup,

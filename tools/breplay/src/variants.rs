@@ -5,7 +5,7 @@ use bu_case::{Case, Goldens, Suite, MAX_OUTPUT};
 use std::{
     collections::BTreeMap,
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read},
     path::Path,
@@ -14,7 +14,36 @@ use std::{
 #[derive(Default)]
 pub struct Variant<'a> {
     stdout: bool,
+    stty: bool,
+    argv: Option<Vec<OsString>>,
     creates: Vec<&'a OsStr>,
+}
+
+#[test]
+fn replay_stty_native_outcomes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userland/stty/suite");
+    let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap();
+    let mut variants = load(&path, &suite).unwrap();
+    for (id, accepted, text) in [
+        ("parenb", cfg!(target_os = "macos"), "Invalid argument"),
+        (
+            "input",
+            cfg!(target_os = "linux"),
+            "invalid argument ‘iuclc’",
+        ),
+    ] {
+        let case = suite.cases.iter().find(|c| c.id == id).unwrap();
+        let expected = variants
+            .remove(id)
+            .unwrap_or_default()
+            .goldens(&path, case)
+            .unwrap();
+        assert_eq!(expected.status, if accepted { "0" } else { "1" });
+        assert_eq!(expected.err.is_empty(), accepted);
+        if !accepted {
+            assert!(std::str::from_utf8(&expected.err).unwrap().contains(text));
+        }
+    }
 }
 
 pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Variant<'a>>> {
@@ -38,6 +67,29 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             (Some("stdout"), Some(os @ ("linux" | "macos" | "freebsd")), None) => {
                 variant.stdout |= os == env::consts::OS;
             }
+            (Some("stty"), Some("macos"), None)
+                if suite.program == "stty" && case.script.is_some() =>
+            {
+                variant.stty = cfg!(target_os = "macos");
+            }
+            (Some("macos-stty-save"), Some(value), None)
+                if suite.program == "stty" && case.script.is_some() =>
+            {
+                // Require a saved mode word on both sides so a variant
+                // cannot introduce a path or switch after fixture checks.
+                let mut argv = case.argv.clone();
+                let last = argv.last_mut().ok_or("missing stty restore operand")?;
+                let saved = |s: &str| {
+                    s.contains(':') && s.split(':').all(|f| u32::from_str_radix(f, 16).is_ok())
+                };
+                if !last.to_str().is_some_and(saved) || !saved(value) {
+                    return Err(format!("{id}: invalid saved terminal modes").into());
+                }
+                if cfg!(target_os = "macos") {
+                    *last = value.into();
+                    variant.argv = Some(argv);
+                }
+            }
             (Some("create"), Some(index), None) => {
                 let name = case
                     .argv
@@ -51,13 +103,26 @@ pub fn load<'a>(dir: &Path, suite: &'a Suite) -> Result<BTreeMap<&'a str, Varian
             }
             _ => return Err(format!("hosts.tsv: invalid declaration {line:?}").into()),
         }
+        if variant.stdout && variant.stty {
+            return Err(format!("{id}: conflicting terminal and stdout variants").into());
+        }
     }
     Ok(variants)
 }
 
 impl Variant<'_> {
+    pub fn args<'a>(&'a self, case: &'a Case) -> &'a [OsString] {
+        self.argv.as_deref().unwrap_or(&case.argv)
+    }
+
     pub fn goldens(&self, suite: &Path, case: &Case) -> Result<Goldens> {
         let mut golden = Goldens::for_case(suite, case)?;
+        if self.stty {
+            let native = Goldens::load(&suite.join("hosts/macos"), &case.id)?;
+            golden.out = native.out;
+            golden.err = native.err;
+            golden.status = native.status;
+        }
         if self.stdout {
             let path = suite
                 .join("hosts")

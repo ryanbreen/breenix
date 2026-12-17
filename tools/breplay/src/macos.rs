@@ -145,6 +145,58 @@ fn closed(script: &Script) -> bool {
     )
 }
 
+fn read_settings(master: &File) -> io::Result<[u32; 26]> {
+    let mut values = [0; 26];
+    // SAFETY: native.c populates geometry, flags, and control slots 7..24.
+    let rc = unsafe { native::settings(master.as_raw_fd(), values.as_mut_ptr()) };
+    if rc == -2 {
+        // std leaves Darwin ENOTSUP uncategorized. Preserve the native cause.
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            io::Error::last_os_error(),
+        ));
+    }
+    check(rc)?;
+    Ok(values)
+}
+
+#[test]
+fn replay_native_settings() {
+    // macOS stty(1) on private PTYs, read from the master as in Playback.
+    for (args, output, control) in [
+        ("-tabs", 0x1805, 0xbf),
+        ("tabs", 5, 0xbf),
+        ("cr1 tab1", 0xa05, 0xbf),
+        ("cr2 tab2", 0x1405, 0xbf),
+        ("cr3 -tabs", 0x1e05, 0xbf),
+        ("cs5", 5, 0x8f),
+        ("cs6", 5, 0x9f),
+        ("cs7", 5, 0xaf),
+        ("evenp", 5, 0x1af),
+        ("oddp", 5, 0x3af),
+        ("parenb", 5, 0x1bf),
+        ("-cread", 5, 0x3f),
+        ("9600", 5, 0xbd),
+        ("0", 5, 0xb0),
+        ("altwerase", 0, 0),
+    ] {
+        let (master, slave) = pair(false).unwrap();
+        let status = Command::new("/bin/stty")
+            .args(args.split_ascii_whitespace())
+            .stdin(slave.try_clone().unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args}");
+        let result = read_settings(&master);
+        if args == "altwerase" {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        } else {
+            let values = result.unwrap_or_else(|e| panic!("{args}: {e}"));
+            assert_eq!(&values[3..5], &[output, control], "{args}");
+        }
+    }
+}
+
 pub struct Playback<'a> {
     control: File,
     vt: TermEmu,
@@ -190,10 +242,8 @@ impl<'a> Playback<'a> {
         Ok(())
     }
     fn settings(&mut self, phase: &str) -> io::Result<()> {
-        let mut values = [0u32; 26];
-        // SAFETY: native.c populates geometry, flags, and control slots 7..24.
-        check(unsafe { native::settings(self.control.as_raw_fd(), values.as_mut_ptr()) })
-            .map_err(|e| io::Error::other(format!("{phase} settings: {e}")))?;
+        let values = read_settings(&self.control)
+            .map_err(|e| io::Error::new(e.kind(), format!("{phase} settings: {e}")))?;
         write!(
             self.record,
             "{phase} {}x{} {:x}",
