@@ -55,8 +55,10 @@ fn fmt(value: &[u8], tar: bool) -> Result<Format> {
 fn help(tar: bool) {
     if tar {
         println!(
-            "Usage: tar -c|-t|-x [-f ARCHIVE] [OPTION]... [NAME]...
-Create, list, or unpack an archive. Use - for the stream.
+            "Usage: tar OPERATION [-f ARCHIVE] [OPTION]... [NAME]...
+  -c create   -t list   -x unpack   -d compare with disk
+  -r append   -u append newer files   -A append archives
+  --delete remove named members   --test-label print or check a volume label
   -z gzip   -j bzip2   -J xz   --lzma   -Z compress
   -a   choose by output suffix. Named inputs are detected automatically.
   -I COMMAND, --use-compress-program=COMMAND   use COMMAND (add -d to read)
@@ -189,6 +191,12 @@ impl Options {
                     b"create" => o.operation(b'c')?,
                     b"extract" => o.operation(b'x')?,
                     b"list" => o.operation(b't')?,
+                    b"append" if tar => o.operation(b'r')?,
+                    b"update" if tar => o.operation(b'u')?,
+                    b"concatenate" | b"catenate" if tar => o.operation(b'A')?,
+                    b"compare" | b"diff" if tar => o.operation(b'd')?,
+                    b"delete" if tar => o.operation(tar::DELETE)?,
+                    b"test-label" if tar => o.operation(tar::TEST_LABEL)?,
                     b"verbose" => o.verbose = true,
                     b"file" => o.file(arg()?)?,
                     b"format" => o.format = Some(fmt(&arg()?, tar)?),
@@ -282,6 +290,7 @@ impl Options {
                 };
                 match (tar, c) {
                     (true, b'c') | (false, b'o') => o.operation(b'c')?,
+                    (true, b'r' | b'u' | b'A' | b'd') => o.operation(c)?,
                     (true, b'x') | (false, b'i') => o.operation(b'x')?,
                     (_, b't') => o.operation(b't')?,
                     (_, b'v') => o.verbose = true,
