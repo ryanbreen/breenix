@@ -1,0 +1,318 @@
+//! Run one unprivileged suite. No build, installation, or guest account setup.
+mod capture;
+#[path = "../../../userland/btest/src/compare.rs"]
+mod compare;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod host;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod host;
+#[path = "../../../userland/btest/src/scratch.rs"]
+mod scratch;
+#[cfg(target_os = "linux")]
+#[path = "../../../userland/btest/src/terminal.rs"]
+mod terminal;
+
+use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, Suite};
+use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, DirBuilder, File},
+    io::{self, Seek, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+enum Outcome {
+    Pass,
+    Fail(String),
+    Unsupported(String),
+    RefusedName,
+}
+
+fn unsupported(program: &str, case: &Case) -> Option<String> {
+    for key in case.env.keys() {
+        if key.starts_with("BTEST_") && !matches!(key.as_str(), "BTEST_TERMINAL" | "BTEST_TIME") {
+            return Some(format!("guest fixture {key}"));
+        }
+    }
+    if matches!(program, "adjtimex" | "hwclock") {
+        return Some("guest clock".into());
+    }
+    if matches!(program, "whoami" | "groups" | "id" | "logname") && case.argv.is_empty()
+        || matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
+            && case.argv.iter().any(|s| s == "btest")
+    {
+        return Some("guest account".into());
+    }
+    for arg in case.argv.iter().chain(case.env.values()) {
+        let bytes = arg.as_bytes();
+        for value in bytes.split(|&b| b == b'=' || b == b':') {
+            if [
+                b"/var".as_slice(),
+                b"/run",
+                b"/root",
+                b"/opt/breenix",
+                b"/home",
+                b"/proc",
+                b"/sys",
+                b"/etc",
+                b"/bin",
+                b"/usr",
+                b"/tmp",
+                b"/dev/console",
+                b"/dev/tty0",
+            ]
+            .iter()
+            .any(|p| value == *p || value.strip_prefix(*p).is_some_and(|v| v.starts_with(b"/")))
+            {
+                return Some("guest path".into());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if case.script.as_ref().is_some_and(|s| {
+        s.steps.iter().any(|step| {
+            matches!(
+                step,
+                bu_case::Step::Stopped
+                    | bu_case::Step::Exit {
+                        expect_signal: Some(_),
+                        ..
+                    }
+            )
+        })
+    }) {
+        return Some("foreground job fixture".into());
+    }
+    None
+}
+
+fn run_case(
+    suite: &Path,
+    binary: &Path,
+    budget: &Scratch<'_>,
+    case: &Case,
+    deadline: Instant,
+) -> Result<Outcome> {
+    if Instant::now() >= deadline {
+        return Err("case or suite timed out before setup".into());
+    }
+    let dir = budget.dir;
+    let goldens = Goldens::for_case(suite, case)?;
+    DirBuilder::new().mode(0o700).create(dir)?;
+    if let Some(name) = &case.fixture {
+        let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
+        if let Err(e) = Fixture::parse(&spec)?.materialize(dir) {
+            if e.kind() == io::ErrorKind::InvalidFilename || host::invalid_name(&e) {
+                return Ok(Outcome::RefusedName);
+            }
+            return Err(format!("fixture {name}: {e}").into());
+        }
+    }
+    let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
+    let mut cmd = host::command(binary, dir, case)?;
+    cmd.current_dir(dir)
+        .env_clear()
+        .env("PATH", binary.parent().unwrap())
+        .env("HOME", dir)
+        .env("TZ", "UTC")
+        .env("LC_ALL", "C.UTF-8")
+        .envs(case.env.iter().filter(|(k, _)| !k.starts_with("BTEST_")))
+        .args(&case.argv)
+        .stderr(Stdio::piped());
+    let raw = case.env.contains_key("BTEST_TERMINAL");
+    if raw {
+        if matches!(case.stdout, Stdout::Closed) {
+            return Err("terminal requires open stdout".into());
+        }
+        cmd.env("TERM", "xterm");
+    }
+    let mut bytes = None;
+    if let Some(fuzz) = &case.fuzz {
+        let path = dir.join(".btest-input");
+        let mut file = File::create_new(&path)?;
+        fs::remove_file(path)?;
+        file.write_all(&fuzz.input(&input)?)?;
+        file.rewind()?;
+        cmd.stdin(file)
+            .env("BTEST_STEP_LIMIT", fuzz.steps.to_string());
+    } else if raw || case.script.is_some() {
+        if input.try_exists()? {
+            bytes = Some(fs::read(input)?);
+        }
+    } else if input.try_exists()? {
+        cmd.stdin(File::open(input)?);
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(match case.stdout {
+        Stdout::Closed => Stdio::from(io::pipe()?.0),
+        _ => Stdio::piped(),
+    });
+    budget.check()?;
+    if Instant::now() >= deadline {
+        return Err("case or suite timed out before spawn".into());
+    }
+    #[cfg(target_os = "linux")]
+    let result = if let Some(script) = &case.script {
+        terminal::run(&mut cmd, script, deadline, bytes.as_deref())?
+    } else {
+        capture::run(cmd, case, bytes.as_deref(), deadline, budget)?
+    };
+    #[cfg(target_os = "macos")]
+    let result = capture::run(cmd, case, bytes.as_deref(), deadline, budget)?;
+    budget.check()?;
+    let (status, out, err) = result;
+    let diff = compare::check(case, binary, dir, goldens, status, &out, &err)?;
+    if Instant::now() >= deadline {
+        return Err("case or suite timed out".into());
+    }
+    Ok(diff.map_or(Outcome::Pass, Outcome::Fail))
+}
+
+fn replay(
+    path: &Path,
+    suite: Suite,
+    binary: &Path,
+    root: &Path,
+    aliases: impl Iterator<Item = OsString>,
+) -> Result<(Json, bool)> {
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let exe = bin.join(&suite.binary);
+    // Copy the executable once, without inheriting set-id bits. The
+    // aliases refer to this same private, read-only inode.
+    let mut output = File::create_new(&exe)?;
+    io::copy(&mut File::open(binary)?, &mut output)?;
+    output.set_permissions(fs::Permissions::from_mode(0o555))?;
+    drop(output);
+    for alias in aliases {
+        if Path::new(&alias).file_name() != Some(alias.as_os_str())
+            || alias.as_bytes().contains(&b':')
+        {
+            return Err("alias must be a file name".into());
+        }
+        if alias != suite.binary.as_str() {
+            fs::hard_link(&exe, bin.join(alias))?;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut remaining = SCRATCH_LIMIT;
+    let mut passed = 0;
+    let mut failed = 0;
+    let mut skipped = 0;
+    let mut refused_names = 0;
+    let mut records = Vec::new();
+    for case in &suite.cases {
+        let dir = root.join(format!("case-{}", case.id));
+        let budget = Scratch {
+            dir: &dir,
+            allowance: remaining,
+            remaining: remaining.into(),
+        };
+        let mut outcome = match unsupported(&suite.program, case) {
+            Some(reason) => Outcome::Unsupported(reason),
+            None => run_case(
+                path,
+                &exe,
+                &budget,
+                case,
+                deadline.min(Instant::now() + case.timeout),
+            )
+            .unwrap_or_else(|e| Outcome::Fail(e.to_string())),
+        };
+        if let Err(e) = budget.check() {
+            outcome = Outcome::Fail(e);
+        }
+        remaining = budget.remaining.get();
+        if let Err(e) = remove_scratch(&dir) {
+            outcome = Outcome::Fail(format!("cleanup: {e}"));
+        }
+        let (status, detail) = match outcome {
+            Outcome::Pass => {
+                passed += 1;
+                ("pass", Json::Null)
+            }
+            Outcome::Fail(reason) => {
+                failed += 1;
+                // Keep a bounded excerpt even for a megabyte-long diff line.
+                let excerpt: String = reason.chars().take(4096).collect();
+                ("fail", excerpt.into())
+            }
+            Outcome::Unsupported(reason) => {
+                skipped += 1;
+                ("unsupported", reason.into())
+            }
+            Outcome::RefusedName => {
+                refused_names += 1;
+                ("unsupported", "host lacks the facility".into())
+            }
+        };
+        records.push(Json::object([
+            ("id", case.id.clone().into()),
+            ("status", status.into()),
+            ("detail", detail),
+        ]));
+    }
+    // A filesystem refusal accounts for a case without granting it a pass.
+    let ok = passed + refused_names == suite.cases.len();
+    Ok((
+        Json::object([
+            ("program", suite.program.into()),
+            ("passed", Json::number(passed)),
+            ("failed", Json::number(failed)),
+            ("unsupported", Json::number(skipped + refused_names)),
+            ("cases", Json::Array(records)),
+        ]),
+        ok,
+    ))
+}
+
+fn run() -> Result<bool> {
+    host::unprivileged()?;
+    let mut args = env::args_os().skip(1);
+    const USAGE: &str = "Usage: breplay BINARY SUITE NEW_WORK_ROOT [ALIAS ...]";
+    let binary = PathBuf::from(args.next().ok_or(USAGE)?);
+    #[cfg(target_os = "linux")]
+    if binary == Path::new("__pty-job") {
+        terminal::job()?;
+        return Ok(true);
+    }
+    let binary = binary.canonicalize()?;
+    if !binary.is_file() {
+        return Err("expected a prebuilt executable".into());
+    }
+    let path = PathBuf::from(args.next().ok_or(USAGE)?).canonicalize()?;
+    let root = PathBuf::from(args.next().ok_or(USAGE)?);
+    let suite = Suite::parse(&fs::read_to_string(path.join("manifest.json"))?)?;
+    DirBuilder::new().mode(0o700).create(&root)?;
+    let result = root
+        .canonicalize()
+        .map_err(Into::into)
+        .and_then(|dir| replay(&path, suite, &binary, &dir, args));
+    remove_scratch(&root)?;
+    let (record, ok) = result?;
+    println!("{record}");
+    Ok(ok)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("breplay: {e}");
+            ExitCode::from(2)
+        }
+    }
+}

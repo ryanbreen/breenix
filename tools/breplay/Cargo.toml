@@ -1,0 +1,20 @@
+[package]
+name = "breplay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+bu-case = { path = "../../userland/crates/bu-case" }
+bu-locale = { path = "../../userland/crates/bu-locale" }
+libvt = { path = "../../libs/libvt" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bu-sys = { path = "../../userland/crates/bu-sys" }
+libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+
+[[test]]
+name = "replay"
+harness = false
