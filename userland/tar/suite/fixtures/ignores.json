@@ -1,0 +1,72 @@
+{
+  "entries": [
+    {
+      "path": "d",
+      "mtime": 946684800,
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "d/.skip",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "2a2e746d700a"
+    },
+    {
+      "path": "d/.gitignore",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "2320636f6d6d656e740a2a2e62696e0a"
+    },
+    {
+      "path": "d/a.tmp",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "61"
+    },
+    {
+      "path": "d/b.bin",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "62"
+    },
+    {
+      "path": "d/sub",
+      "mtime": 946684800,
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "d/sub/b.bin",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "73"
+    },
+    {
+      "path": "d/sub/a.tmp",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "74"
+    },
+    {
+      "path": "d/sub/c",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "63"
+    },
+    {
+      "path": "d/sub/.cvsignore",
+      "mtime": 946684800,
+      "kind": "file",
+      "mode": "0644",
+      "hex": "630a"
+    }
+  ]
+}

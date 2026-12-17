@@ -23,6 +23,8 @@ enum Atime {
 
 #[derive(Default)]
 pub(crate) struct Settings {
+    owners: idmap::Map,
+    groups: idmap::Map,
     owner: Option<Vec<u8>>,
     group: Option<Vec<u8>>,
     mode: Option<String>,
@@ -39,11 +41,11 @@ pub(crate) struct Settings {
 }
 
 const USAGE: &str = "\nTry 'tar --help' or '/usr/bin/tar --usage' for more information.";
-pub(super) fn usage(message: &str) -> io::Error {
+pub(crate) fn usage(message: &str) -> io::Error {
     io::Error::other(format!("{message}{USAGE}"))
 }
 
-fn choice(value: &[u8], key: &str, values: &[&str]) -> Result<usize> {
+pub(crate) fn choice(value: &[u8], key: &str, values: &[&str]) -> Result<usize> {
     let mut found = values
         .iter()
         .enumerate()
@@ -90,6 +92,8 @@ impl Options {
     pub(crate) fn metadata_option(&mut self, key: &[u8], arg: Vec<u8>) -> Result<()> {
         let m = &mut self.metadata;
         match key {
+            b"owner-map" => m.owners = idmap::Map::read(&arg, "/etc/passwd")?,
+            b"group-map" => m.groups = idmap::Map::read(&arg, "/etc/group")?,
             b"owner" => (m.owner, self.uid) = account(&arg, "/etc/passwd")?,
             b"group" => (m.group, self.gid) = account(&arg, "/etc/group")?,
             b"mode" => {
@@ -163,7 +167,7 @@ impl Settings {
         Ok(())
     }
 
-    pub(crate) fn apply(&self, e: &mut Entry, numeric: bool) -> Result<()> {
+    pub(crate) fn apply(&self, e: &mut Entry, numeric: bool, source: &Metadata) -> Result<()> {
         if let Some(mode) = &self.mode {
             e.mode = e.kind()
                 | chown::mode(mode, e.mode & 0o7777, e.kind() == DIR, 0)
@@ -174,14 +178,16 @@ impl Settings {
                 e.mtime = t;
             }
         }
+        let owner = self.owners.translate(source.uid(), &mut e.uid, &self.owner);
+        let group = self.groups.translate(source.gid(), &mut e.gid, &self.group);
         if !numeric {
-            e.user = self.owner.clone().unwrap_or_else(|| {
+            e.user = owner.unwrap_or_else(|| {
                 bu_sys::owner_name(e.uid)
                     .unwrap_or_default()
                     .as_bytes()
                     .to_vec()
             });
-            e.group = self.group.clone().unwrap_or_else(|| {
+            e.group = group.unwrap_or_else(|| {
                 bu_sys::group_name(e.gid)
                     .unwrap_or_default()
                     .as_bytes()

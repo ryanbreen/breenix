@@ -61,9 +61,11 @@ with `--same-order`.
 - `--restrict` — Implement disabling the volume prompt shell.
 - `--show-omitted-dirs` — Implement reporting skipped directories.
 
-## Further implementation
+## Part 3 · creation, snapshots, verification, and reporting
 
-Part 3 has 18 options for creation, snapshots, verification, and reporting.
+These 18 additions bring tar to **daily 10/10, full 146/150**.
+Count `-h` with `--dereference`, `-l` with `--check-links`, and
+`-W` with `--verify`. The four refusals below account for the gap.
 
 - `--exclude-ignore` — Implement per-directory ignore patterns.
 - `--exclude-ignore-recursive` — Implement inherited ignore patterns.

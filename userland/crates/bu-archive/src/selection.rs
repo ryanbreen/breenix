@@ -24,11 +24,16 @@ pub struct Operand {
     pattern: Pattern,
     excludes: usize,
     tags: usize,
+    ignores: usize,
 }
 
 impl Operand {
     pub fn name(&self) -> &[u8] {
         &self.pattern.text
+    }
+
+    pub(super) fn ignore_sources<'a>(&self, s: &'a Selection) -> &'a [ignore::Source] {
+        &s.ignores[..self.ignores]
     }
 
     pub fn recursive(&self) -> bool {
@@ -122,17 +127,21 @@ impl Pattern {
             };
             return rest.is_empty() || (!flags.shallow && rest.starts_with(b"/"));
         }
-        let mut components = name.split(|&b| b == b'/');
-        for p in text.split(|&b| b == b'/') {
-            if !components
-                .next()
-                .is_some_and(|c| bu_walk::matches_bytes(p, c, flags.fold))
-            {
-                return false;
-            }
-        }
-        !flags.shallow || components.next().is_none()
+        match_components(text, name, flags.fold, flags.shallow)
     }
+}
+
+pub(super) fn match_components(text: &[u8], name: &[u8], fold: bool, exact: bool) -> bool {
+    let mut components = name.split(|&b| b == b'/');
+    for p in text.split(|&b| b == b'/') {
+        if !components
+            .next()
+            .is_some_and(|c| bu_walk::matches_bytes(p, c, fold))
+        {
+            return false;
+        }
+    }
+    !exact || components.next().is_none()
 }
 
 // GNU tar 1.35 section 6.4. The walk capture confirms .hgtags.
@@ -232,6 +241,7 @@ pub struct Selection {
     flags: Flags,
     exclude: Vec<Pattern>,
     tags: Vec<Tag>,
+    ignores: Vec<ignore::Source>,
     pub one_fs: bool,
     date: Option<Vec<u8>>,
     mtime_only: bool,
@@ -250,6 +260,7 @@ impl Selection {
             },
             excludes: self.exclude.len(),
             tags: self.tags.len(),
+            ignores: self.ignores.len(),
         }
     }
 
@@ -276,6 +287,16 @@ impl Selection {
         Ok(())
     }
 
+    pub fn ignore(&mut self, key: &[u8], file: Vec<u8>) -> Result<()> {
+        if matches!(&file[..], b"" | b"." | b"..") || file.contains(&b'/') {
+            return Err(bad("expected an ignore file name"));
+        }
+        self.unused
+            .push([b"--", key, " ‘".as_bytes(), &file, "’".as_bytes()].concat());
+        self.ignores.push(ignore::Source::File(file));
+        Ok(())
+    }
+
     pub fn flag(&mut self, key: &[u8]) -> bool {
         let flags = &mut self.flags;
         match key {
@@ -289,6 +310,7 @@ impl Selection {
             b"no-wildcards-match-slash" => flags.component_only = true,
             b"recursion" => flags.shallow = false,
             b"no-recursion" => flags.shallow = true,
+            b"exclude-vcs-ignores" => self.ignores.push(ignore::Source::Vcs),
             b"exclude-vcs" => {
                 for name in VCS {
                     self.add_pattern(name.to_vec())
@@ -318,6 +340,9 @@ impl Selection {
             self.exclude(p.to_vec());
         } else if let Some(i) = option.iter().position(|&b| b == b'=') {
             let key = &option[..i];
+            if matches!(key, b"exclude-ignore" | b"exclude-ignore-recursive") {
+                return self.ignore(key, option[i + 1..].to_vec());
+            }
             if !matches!(
                 key,
                 b"exclude-tag" | b"exclude-tag-under" | b"exclude-tag-all"

@@ -25,8 +25,11 @@ impl Comparison {
     fn member(&mut self, o: &Options, base: &Path, e: &Entry, body: &mut impl Read) -> Result<()> {
         let name = &e.name;
         if o.verbose {
-            let mut out = io::stdout().lock();
-            out.write_all(name)?;
+            let mut out = o.messages();
+            if o.verify {
+                out.write_all(b"Verify ")?;
+            }
+            out.write_all(&o.quoted(name))?;
             out.write_all(b"\n")?;
         }
         let local = |s: &[u8], kind| -> Result<_> {
@@ -34,7 +37,7 @@ impl Comparison {
             Ok(base.join(path(&name)))
         };
         let p = local(name, 0)?;
-        let m = match fs::symlink_metadata(&p) {
+        let m = match o.source_metadata(&p) {
             Ok(m) => m,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 self.differs = true;
@@ -47,7 +50,7 @@ impl Comparison {
             Err(err) => return Err(err),
         };
         if e.hard {
-            let target = fs::symlink_metadata(local(&e.link, 2)?);
+            let target = o.source_metadata(&local(&e.link, 2)?);
             if !target.is_ok_and(|t| (t.dev(), t.ino()) == (m.dev(), m.ino())) {
                 self.differs = true;
                 io::stdout()
@@ -145,6 +148,20 @@ fn equal(file: &mut File, body: &mut impl Read, e: &Entry) -> Result<bool> {
     compare(e.size - pos, true)
 }
 
+// GNU tar §9.8. Rewind the same descriptor after flushing because a
+// checkpoint command could have replaced the archive path.
+pub(crate) fn verify(o: &Options, file: &mut File) -> Result<ExitCode> {
+    use std::io::Seek;
+    file.sync_all()?;
+    file.rewind()?;
+    // Verification continues the checkpoint sequence, but its reads
+    // must not contribute to the final write total, even on error.
+    let written = o.progress.bytes.get();
+    let result = read_archive(o, file, None, &mut None);
+    o.progress.bytes.set(written);
+    result
+}
+
 pub(crate) fn run(o: &Options, r: &mut Input<impl Read>) -> Result<ExitCode> {
     let mut comparison = Comparison::default();
     let mut selection = Selection::new(o);
@@ -156,7 +173,21 @@ pub(crate) fn run(o: &Options, r: &mut Input<impl Read>) -> Result<ExitCode> {
         };
         e.validate()?;
         let mut body = r.take(e.stored);
-        if let Some(dir) = selection.select(&e)? {
+        if o.verify {
+            // Verify earlier archive members too, including those not among
+            // the operands of the current append or update.
+            let dir = o
+                .files
+                .iter()
+                .find(|f| {
+                    e.name == f.name()
+                        || e.name
+                            .strip_prefix(f.name())
+                            .is_some_and(|rest| rest.starts_with(b"/"))
+                })
+                .map_or(o.dir.as_path(), |f| f.base.as_path());
+            comparison.member(o, dir, &e, &mut body)?;
+        } else if let Some(dir) = selection.select(&e)? {
             comparison.member(o, dir, &e, &mut body)?;
         }
         let left = body.limit();
@@ -165,6 +196,8 @@ pub(crate) fn run(o: &Options, r: &mut Input<impl Read>) -> Result<ExitCode> {
     if let Some(error) = failure {
         return Err(error);
     }
-    selection.finish()?;
+    if !o.verify {
+        selection.finish()?;
+    }
     Ok(ExitCode::from(u8::from(comparison.differs)))
 }

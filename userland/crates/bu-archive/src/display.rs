@@ -7,6 +7,7 @@ use std::io::BufRead;
 
 #[derive(Default)]
 pub struct Display {
+    pub quote: reporting::Quoting,
     pub blocks: bool,
     pub transformed: bool,
     pub utc: bool,
@@ -19,6 +20,12 @@ pub struct Display {
     tty: RefCell<Option<io::BufReader<File>>>,
     zone: OnceCell<bu_time::Zone>,
     time_width: Cell<usize>,
+}
+
+impl Display {
+    pub(super) fn has_index(&self) -> bool {
+        self.file.is_some()
+    }
 }
 
 fn open_error(name: &[u8], err: io::Error) -> io::Error {
@@ -287,7 +294,7 @@ pub(super) fn describe(
             )?
         }
     }
-    out.write_all(name)?;
+    out.write_all(&o.quoted(name))?;
     if detail && volume {
         out.write_all(b"--Volume Header--")?;
     }
@@ -296,7 +303,7 @@ pub(super) fn describe(
     }
     if detail && (e.kind() == SYM || e.hard) {
         out.write_all(if e.hard { b" link to " } else { b" -> " })?;
-        out.write_all(&e.link)?
+        out.write_all(&o.quoted(&e.link))?
     }
     out.write_all(b"\n")?;
     if o.op == b't' && o.display.detailed {

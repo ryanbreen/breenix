@@ -99,8 +99,18 @@ impl Root {
                 return Ok(Action::Skip);
             }
             Some("keep-old-files") => return Err(message(&e.name, "Cannot open: File exists")),
-            Some("skip-old-files") => return Ok(Action::Skip),
+            Some("skip-old-files") => {
+                if o.warn("existing-file", false) {
+                    io::stderr().write_all(
+                        &[b"tar: ", &e.name[..], b": skipping existing file\n"].concat(),
+                    )?;
+                }
+                return Ok(Action::Skip);
+            }
             Some("keep-newer-files") if !is_dir && old.time >= e.mtime => {
+                if !o.warn("ignore-newer", true) {
+                    return Ok(Action::Skip);
+                }
                 io::stderr().write_all(
                     &[
                         "tar: Current ‘".as_bytes(),

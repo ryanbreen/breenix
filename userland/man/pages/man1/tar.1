@@ -120,6 +120,32 @@ Write gnu (default), ustar, pax (also posix), or v7.
 Store the data extents of sparse files in GNU or pax archives.
 .SH CREATION METADATA
 .TP
+.B \-h, \-\-dereference
+Store the object reached through a symbolic link. Reject directory
+cycles. With
+.BR \-\-remove\-files ,
+remove a followed file link itself. Refuse to remove files through
+a link to a directory.
+.TP
+.B \-l, \-\-check\-links
+Warn when the archive contains fewer names for a file than its link count.
+.TP
+.B \-\-ignore\-failed\-read
+Warn and continue when an input file cannot be read. Archive write
+failures remain errors.
+.TP
+.B \-\-owner\-map=FILE, \-\-group\-map=FILE
+Read a source and destination per line. Use a name or a plus sign
+followed by a decimal ID. A destination may also be a name followed by
+a colon and an ID. Quoting protects spaces and comment characters.
+A matching mapping takes priority over the corresponding owner or
+group override.
+.TP
+.B \-W, \-\-verify
+Rewind the completed archive and compare it with the filesystem
+before removing sources. Use a seekable, uncompressed file on a
+single volume. A difference returns status 1.
+.TP
 .B \-\-owner=USER, \-\-group=GROUP
 Set the stored owner or group. Use a name, a decimal ID, or a name and ID
 separated by a colon. An unknown name keeps the source ID.
@@ -230,6 +256,33 @@ tar \-xM \-V backup \-f first \-f second
 .fi
 .SH PROGRESS AND OUTPUT
 .TP
+.B \-\-show\-defaults
+Print the default format, archive, blocking factor, quoting style, and
+conventional remote command names. Remote transport remains unavailable.
+.TP
+.B \-\-warning=CLASS
+Enable a diagnostic class or prefix it with no\- to silence it.
+Use all or none to set the group, then select individual classes
+such as failed\-read, alone\-zero\-block, or xattr\-write.
+.TP
+.B \-\-quoting\-style=STYLE
+Render listing names in literal, escape, c, c\-maybe, shell,
+shell\-always, shell\-escape, shell\-escape\-always, locale, or clocale
+style. The default is escape. Index files retain raw names until a
+quoting option is given.
+.TP
+.B \-\-quote\-chars=BYTES, \-\-no\-quote\-chars=BYTES
+Add or remove forced escapes for the given characters.
+.TP
+.B \-\-checkpoint\-action=ACTION
+Perform actions in argument order, every ten records by default.
+Choose dot, bell, echo, echo=TEXT, ttyout=TEXT, totals, sleep=SECONDS,
+wait=SIGNAL, or exec=COMMAND. Text accepts %u for the checkpoint
+number, %s for the direction, %d for elapsed seconds, %t for the time,
+%T for transfer statistics, %* for padding, and %c for a progress line.
+The shell receives TAR_CHECKPOINT, TAR_ARCHIVE, TAR_SUBCOMMAND,
+TAR_VERSION, TAR_FORMAT, and TAR_BLOCKING_FACTOR.
+.TP
 .B \-\-checkpoint[=N]
 Report each Nth record on standard error. The default interval is ten
 records. Use a leading dot, as in
@@ -267,6 +320,17 @@ Ask before adding or extracting each member. A line beginning with y
 or Y approves the operation. Other replies skip it. When the archive
 or file list occupies standard input, read replies from the terminal.
 .SH SELECTION
+.TP
+.B \-\-exclude\-ignore=FILE, \-\-exclude\-ignore\-recursive=FILE
+Both options read FILE in each visited directory and apply its patterns
+throughout that subtree. A pattern without a slash matches a basename.
+A pattern containing a slash matches the full input path, including the
+directory operand. Wildcards do not cross slashes.
+.TP
+.B \-\-exclude\-vcs\-ignores
+Load rules from .cvsignore, .gitignore, .bzrignore, and .hgignore
+when walking directories. Bazaar accepts RE: expressions. Mercurial
+starts in regular expression mode and accepts syntax switches.
 On creation, name existing paths. On listing and extraction, name archive
 members as stored, before rewriting or stripping components.
 Put matching options before the patterns they govern, including lists
@@ -322,6 +386,15 @@ Keep each marked directory without any of its contents, including the marker.
 .B \-\-exclude\-caches\-all, \-\-exclude\-tag\-all=FILE
 Omit each marked directory and its entire subtree.
 .SH INCREMENTAL BACKUPS
+.TP
+.B \-\-level=N
+With a listed incremental backup, zero starts a full backup even
+when the snapshot exists. Positive levels use the previous snapshot.
+.TP
+.B \-\-check\-device, \-\-no\-check\-device
+Compare both the device and inode of each saved directory by default.
+Disable the device check when device numbers can change between backups.
+The next snapshot records the current device either way.
 .TP
 .BI "\-g " FILE ", \-\-listed\-incremental=" FILE
 Create a full backup when FILE is absent or empty. On the next run,

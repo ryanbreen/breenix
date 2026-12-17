@@ -15,6 +15,7 @@ pub(super) const PREFIX: &[u8] = b"SCHILY.xattr.";
 #[derive(Default)]
 pub(crate) struct Policy {
     pub enabled: bool,
+    pub quiet: bool,
     pub include: Vec<Vec<u8>>,
     pub exclude: Vec<Vec<u8>>,
 }
@@ -63,6 +64,7 @@ impl Policy {
         let mut names = vec![0; SIZE_MAX];
         let n = match fd::list(file, &mut names) {
             Ok(n) => n,
+            Err(_) if self.quiet => return,
             Err(err) => return warn(e, b"listxattrat: Cannot list", &err),
         };
         for name in names[..n].split(|&c| c == 0).filter(|n| !n.is_empty()) {
@@ -70,6 +72,9 @@ impl Policy {
             // when the caller explicitly requested them.
             if name.starts_with(b"user.") || self.selected(name, false) {
                 if let Err(err) = fd::remove(file, name) {
+                    if self.quiet {
+                        continue;
+                    }
                     warn(
                         e,
                         &[b"removexattrat: Cannot remove '", name, b"'"].concat(),
@@ -121,10 +126,13 @@ impl Attribute {
     }
 }
 
-pub(crate) fn restore(file: &File, e: &Entry) {
+pub(crate) fn restore(o: &Options, file: &File, e: &Entry) {
     // A refused attribute must not prevent later sets, metadata, or hard links.
     for attr in &e.xattrs {
         if let Err(err) = fd::set(file, &attr.name, &attr.value) {
+            if o.xattrs.quiet {
+                continue;
+            }
             warn(
                 e,
                 &[b"setxattrat: Cannot set '".as_slice(), &attr.name, b"'"].concat(),

@@ -394,7 +394,7 @@ impl Root {
             o.extraction.choice,
             Some("no-overwrite-dir" | "keep-old-files" | "skip-old-files")
         ) {
-            tar::xattrs::restore(&self.root, e);
+            tar::xattrs::restore(o, &self.root, e);
         }
     }
     pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
@@ -487,7 +487,7 @@ impl Root {
         self.files.remove(&e.name);
         if e.kind() == DIR {
             let dir = directory(&parent, &leaf, true)?;
-            tar::xattrs::restore(&dir, e);
+            tar::xattrs::restore(o, &dir, e);
             self.dirs.insert(e.name.clone(), attr);
             // Incremental archives put directory inventories before file
             // bodies. Apply the inventory now and leave attributes for finish.
@@ -538,7 +538,7 @@ impl Root {
             if clear_old {
                 o.xattrs.clear_old(&file, e);
             }
-            tar::xattrs::restore(&file, e);
+            tar::xattrs::restore(o, &file, e);
             attr.apply_member(&file, self.tar.then_some(&e.name))?;
         } else {
             if !matches!(e.kind(), CHAR | BLOCK | FIFO | SOCKET) {

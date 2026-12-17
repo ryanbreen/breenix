@@ -1,0 +1,2 @@
+{prog}: sleep=foo: not a valid timeout
+{prog}: Error is not recoverable: exiting now

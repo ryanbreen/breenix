@@ -49,6 +49,12 @@ pub struct Options {
     pub(super) has_list: bool,
     pub(super) list_error: Option<io::Error>,
     pub(super) operand_bytes: usize,
+    pub dereference: bool,
+    pub check_links: bool,
+    pub ignore_failed: bool,
+    pub no_device: bool,
+    pub level: Option<i64>,
+    pub warnings: reporting::Warnings,
     pub hard_dereference: bool,
     pub quiet: bool,
     pub verify: bool,
@@ -113,6 +119,16 @@ fn help(tar: bool) {
   --occurrence[=N]   select copy N (default 1)   --show-omitted-dirs   report skips
   --seek, --no-seek   allow or disable skipping records by file offset
   --restrict   disable the shell at volume prompts
+  -h, --dereference   follow input links   -l, --check-links   report missing links
+  --ignore-failed-read   continue after source read errors with warnings
+  --owner-map=FILE, --group-map=FILE   translate source IDs before applying defaults
+  --exclude-ignore=FILE   load directory exclusions   --exclude-ignore-recursive=FILE
+  --exclude-vcs-ignores   read Git, CVS, Bazaar, and Mercurial ignore files
+  --[no-]check-device   compare or disregard snapshot devices   --level=0   start fresh
+  -W, --verify   compare the written archive with files on disk
+  --checkpoint-action=ACTION   run an action at each checkpoint
+  --quoting-style=STYLE   format names   --[no-]quote-chars=BYTES   adjust escapes
+  --warning=CLASS   select warnings   --show-defaults   print archive defaults
   --hard-dereference   store the data for each name of a linked file
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
   --[no-]wildcards   treat names as patterns (on by default for exclusions)
@@ -379,6 +395,42 @@ impl Options {
                         o.extraction.same_owner = !o.no_owner;
                     }
                     b"force-local" if tar => o.volume.force_local = true,
+                    b"dereference" if tar => o.dereference = true,
+                    b"check-links" if tar => o.check_links = true,
+                    b"ignore-failed-read" if tar => o.ignore_failed = true,
+                    b"check-device" | b"no-check-device" if tar => {
+                        o.no_device = key == b"no-check-device"
+                    }
+                    b"level" if tar => {
+                        o.level = Some(
+                            std::str::from_utf8(&arg()?)
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                                .ok_or_else(|| {
+                                    tar::metadata::usage("Invalid incremental level value")
+                                })?,
+                        );
+                    }
+                    b"verify" if tar => o.verify = true,
+                    b"checkpoint-action" if tar => o.progress.action(arg()?)?,
+                    b"warning" if tar => o.warnings.set(&arg()?)?,
+                    b"quoting-style" if tar => o.display.quote.style(&arg()?)?,
+                    b"quote-chars" | b"no-quote-chars" if tar => {
+                        o.display.quote.chars(&arg()?, key == b"quote-chars")
+                    }
+                    b"show-defaults" if tar => {
+                        // GNU 1.35 defaults capture. Remote program names are
+                        // informational only. Remote transport remains disabled.
+                        println!(
+                            "--format=gnu -f- -b{} --quoting-style=escape \
+                             --rmt-command=/usr/sbin/rmt --rsh-command=/usr/bin/rsh",
+                            tar::blocking::Blocking::default().size / 512
+                        );
+                        return Ok(None);
+                    }
+                    b"exclude-ignore" | b"exclude-ignore-recursive" if tar => {
+                        o.selection.ignore(key, arg()?)?
+                    }
                     b"hard-dereference" if tar => o.hard_dereference = true,
                     b"multi-volume" if tar => o.volume.multi = true,
                     b"tape-length" if tar => o.volume.length(&arg()?)?,
@@ -446,8 +498,8 @@ impl Options {
                     b"exclude-from" if tar => o.names(&arg()?, true)?,
                     b"transform" | b"xform" if tar => o.rewrite.extend(Transform::parse(&arg()?)?),
                     b"sparse" if tar => o.sparse = true,
-                    b"owner" | b"group" | b"mode" | b"mtime" | b"sort" | b"pax-option"
-                    | b"hole-detection" | b"sparse-version"
+                    b"owner" | b"group" | b"owner-map" | b"group-map" | b"mode" | b"mtime"
+                    | b"sort" | b"pax-option" | b"hole-detection" | b"sparse-version"
                         if tar =>
                     {
                         o.metadata_option(key, arg()?)?
@@ -502,6 +554,9 @@ impl Options {
                     (_, b't') => o.operation(b't')?,
                     (_, b'v') => o.verbose(),
                     (true, b'g') => o.listed(&arg()?),
+                    (true, b'h') => o.dereference = true,
+                    (true, b'l') => o.check_links = true,
+                    (true, b'W') => o.verify = true,
                     (true, b'G') => o.incremental = true,
                     (true, b'M') => o.volume.multi = true,
                     (true, b'L') => o.volume.length(&arg()?)?,
@@ -567,6 +622,23 @@ impl Options {
                     tar::blocking::USAGE
                 ))
             };
+            if o.verify {
+                if !matches!(o.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE) {
+                    return Err(incompatible("verify"));
+                }
+                if o.volume.multi {
+                    return Err(tar::metadata::usage("Cannot verify multi-volume archives"));
+                }
+                if o.compression.is_some() || o.auto && filter::suffix(&o.archive).is_some() {
+                    return Err(tar::metadata::usage("Cannot verify compressed archives"));
+                }
+                if o.archive == b"-" {
+                    return Err(bad("Cannot verify stdin/stdout archive\ntar: Error is not recoverable: exiting now"));
+                }
+            }
+            if o.level.is_some_and(|n| n >= 0) && o.snapshot.is_none() {
+                eprintln!("tar: --level is meaningless without --listed-incremental");
+            }
             if let Some(name) = start {
                 if !matches!(o.op, b't' | b'x' | b'd') {
                     return Err(incompatible("starting-file"));
@@ -606,6 +678,7 @@ impl Options {
                     "Invalid value for record_size\ntar: Error is not recoverable: exiting now",
                 ));
             }
+            o.xattrs.quiet = !o.warn("xattr-write", true);
             o.finish_metadata()?;
             o.volume.validate(&o)?;
             o.selection.finish(o.verbose || o.op == b't')?;

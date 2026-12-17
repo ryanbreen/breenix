@@ -7,6 +7,7 @@ pub(super) mod blocking;
 pub(super) mod compare;
 pub(super) mod dumpdir;
 pub(super) mod edit;
+mod idmap;
 pub(super) mod incremental;
 mod keywords;
 pub(crate) mod metadata;
@@ -348,9 +349,9 @@ fn scan(
             }
             match block(r) {
                 Ok(next) if next == [0; 512] => {}
-                Ok(_) => eprintln!("tar: A lone zero block at {}", position / 512),
+                Ok(_) => o.lone_zero(position / 512),
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && r.pos == position => {
-                    eprintln!("tar: A lone zero block at {}", position / 512)
+                    o.lone_zero(position / 512)
                 }
                 Err(e) => return Err(e),
             }
