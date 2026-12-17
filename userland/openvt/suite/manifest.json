@@ -1,0 +1,92 @@
+{
+  "format": 1,
+  "program": "openvt",
+  "binary": "openvt",
+  "cases": [
+    {
+      "id": "switch-wait",
+      "argv": [
+        "-swc",
+        "8",
+        "--",
+        "{probe}",
+        "__vt-probe",
+        {
+          "hex": "2dff"
+        }
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "keys",
+        "VT_BYTES": {
+          "hex": "ff"
+        }
+      },
+      "source": "manual"
+    },
+    {
+      "id": "first",
+      "argv": [
+        "--wait",
+        "--verbose",
+        "--login"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "first",
+        "SHELL": "{probe}"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "occupied",
+      "argv": [
+        "-c7",
+        "/bin/true"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "held"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "force-exec",
+      "argv": [
+        "-efc7",
+        "--",
+        "printf",
+        "\\r\\nDIRECT\\n"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "direct"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "user-root",
+      "argv": [
+        "--user"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "root"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "bad-byte",
+      "argv": [
+        "-c",
+        {
+          "hex": "37ff"
+        }
+      ],
+      "env": {
+        "BTEST_ROOT": "1"
+      },
+      "source": "manual"
+    }
+  ]
+}
