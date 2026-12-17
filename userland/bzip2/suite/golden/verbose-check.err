@@ -1,0 +1,4 @@
+  (stdin): 
+    [1: huff+mtf rt+rld {0xc1c080e2, 0xc1c080e2}]
+    combined CRCs: stored = 0xc1c080e2, computed = 0xc1c080e2
+    ok

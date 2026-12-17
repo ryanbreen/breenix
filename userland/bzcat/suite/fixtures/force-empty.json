@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "kind": "file", "path": "a.log", "text": "first\n" },
+    { "kind": "file", "path": "empty.log", "text": "" },
+    { "kind": "file", "path": "c.log", "text": "third\n" }
+  ]
+}

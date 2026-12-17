@@ -4,6 +4,17 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::io::{self, BufWriter, Read, Write};
 
+/// Per-block diagnostics, reported without retaining earlier blocks.
+pub struct BlockStats {
+    pub crc: u32,
+    pub combined: u32,
+    pub size: usize,
+    pub symbols: usize,
+    pub alphabet: usize,
+    pub tables: usize,
+    pub origin: usize,
+}
+
 // §2.1. Append fields of up to 48 bits and drain whole bytes.
 struct Bits<W: Write> {
     out: BufWriter<W>,
@@ -44,7 +55,7 @@ impl<W: Write> Bits<W> {
         }
         Ok(stack)
     }
-    fn block(&mut self, block: &[u8], crc: u32) -> io::Result<()> {
+    fn block(&mut self, block: &[u8], crc: u32, combined: u32) -> io::Result<BlockStats> {
         let (last, origin) = sort::transform(block);
         self.push(48, BLOCK)?;
         self.push(32, crc.into())?;
@@ -101,7 +112,15 @@ impl<W: Write> Bits<W> {
                 self.push(lengths[i][s] as usize, codes[i][s].into())?;
             }
         }
-        Ok(())
+        Ok(BlockStats {
+            crc,
+            combined,
+            size: block.len(),
+            symbols: symbols.len(),
+            alphabet: stack.len(),
+            tables: lengths.len(),
+            origin,
+        })
     }
 }
 
@@ -213,17 +232,18 @@ fn cluster(symbols: &[u16], alphabet: usize) -> (Vec<Lengths>, Vec<u8>) {
     (lengths, selectors)
 }
 
-struct Block {
+struct Block<'a> {
+    report: &'a mut dyn FnMut(BlockStats),
     data: Vec<u8>,
     limit: usize,
     crc: u32,
     combined: u32,
 }
-impl Block {
+impl Block<'_> {
     fn emit(&mut self, bits: &mut Bits<impl Write>) -> io::Result<()> {
         if !self.data.is_empty() {
-            bits.block(&self.data, self.crc)?;
             self.combined = self.combined.rotate_left(1) ^ self.crc;
+            (self.report)(bits.block(&self.data, self.crc, self.combined)?);
             self.crc = 0;
             self.data.clear();
         }
@@ -251,7 +271,17 @@ impl Block {
 }
 
 /// Write a single deterministic member at block level 1 through 9.
-pub fn encode(mut input: impl Read, out: impl Write, level: u8) -> io::Result<()> {
+pub fn encode(input: impl Read, out: impl Write, level: u8) -> io::Result<()> {
+    encode_observed(input, out, level, |_| {})
+}
+
+/// Encode one member, reporting each completed block in stream order.
+pub fn encode_observed(
+    mut input: impl Read,
+    out: impl Write,
+    level: u8,
+    mut report: impl FnMut(BlockStats),
+) -> io::Result<()> {
     if !(1..=9).contains(&level) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -266,6 +296,7 @@ pub fn encode(mut input: impl Read, out: impl Write, level: u8) -> io::Result<()
     };
     bits.out.write_all(&[b'B', b'Z', b'h', b'0' + level])?;
     let mut block = Block {
+        report: &mut report,
         data: Vec::with_capacity(limit),
         limit,
         crc: 0,
