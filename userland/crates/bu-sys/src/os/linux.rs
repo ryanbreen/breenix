@@ -17,11 +17,59 @@ pub(crate) struct Time {
     pub nsec: i64,
 }
 
+// stat(2), stat(3type), and LSB AMD64 data definitions. status_fields
+// checks the consumed fields. On ARM64 fstatat wrote 128 bytes for a
+// seven-byte file, with mode at 16, size at 48, and times starting at 72.
+#[repr(C)]
+pub(crate) struct Stat {
+    pub dev: u64,
+    pub ino: u64,
+    #[cfg(target_arch = "x86_64")]
+    pub nlink: u64,
+    pub mode: u32,
+    #[cfg(target_arch = "aarch64")]
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u64,
+    #[cfg(target_arch = "aarch64")]
+    reserved: u64,
+    pub size: i64,
+    #[cfg(target_arch = "aarch64")]
+    pub blksize: i32,
+    #[cfg(target_arch = "x86_64")]
+    pub blksize: i64,
+    pub blocks: i64,
+    pub accessed: Time,
+    pub modified: Time,
+    pub changed: Time,
+    #[cfg(target_arch = "aarch64")]
+    tail: u64,
+    #[cfg(target_arch = "x86_64")]
+    tail: [u64; 3],
+}
+
+// mknod(2) and umask(2), checked by node_mode.
+pub(crate) type Mode = u32;
+pub(crate) type Device = u64;
+
 // uname(2), getpwuid(3), and getaddrinfo(3). ARM64 Linux 7.0.14.
 // system_names found field starts 0, 65, 130, 195, 260, and 325.
 // accounts found the home pointer at byte 32. resolver found the canonical
 // name at byte 32 and the address at byte 24.
 table! {
+    "open(2), unlinkat(2)" => pinned_entries {
+        O_CLOEXEC: u32 = 0x80000;
+        AT_REMOVEDIR: i32 = 0x200;
+        O_PATH: u32 = 0x200000;
+    }
+    "readdir(3)" => remaining_names {
+        NAME_OFFSET: usize = 19;
+    }
+    "utimensat(2)" => timestamp_markers {
+        UTIME_NOW: i64 = 0x3fff_ffff;
+        UTIME_OMIT: i64 = 0x3fff_fffe;
+    }
     "uname(2)" => system_names {
         UTS_WIDTH: usize = 65;
         UTS_COUNT: usize = 6;

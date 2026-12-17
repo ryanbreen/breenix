@@ -1,5 +1,7 @@
 //! Conversion boundary for the existing Breenix calls.
-use crate::{FsStatus, Status, Termios, Timespec};
+#[cfg(target_os = "breenix")]
+use crate::Status;
+use crate::{FsStatus, Termios, Timespec};
 use libbreenix::types::Timespec as NativeTime;
 pub(crate) use libbreenix::{fs, signal, termios as tty};
 
@@ -15,6 +17,7 @@ impl From<tty::IoctlTermios> for Termios {
         attributes(value.into())
     }
 }
+#[cfg(target_os = "breenix")]
 pub(crate) fn status(s: fs::Stat) -> Status {
     // The ARM64 record has narrower nlink and blksize fields.
     #[cfg(target_arch = "aarch64")]

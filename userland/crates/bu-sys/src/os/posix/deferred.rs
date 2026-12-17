@@ -1,9 +1,8 @@
 //! Interfaces waiting for their own host tables. Commands that request
 //! setup through Command::pre_exec must fail at spawn, before exec.
-use crate::{FsStatus, Status, Timespec};
+use crate::{FsStatus, Timespec};
 use std::{
     ffi::OsString,
-    fs::File,
     io,
     os::{fd::BorrowedFd, unix::process::CommandExt},
     path::Path,
@@ -55,35 +54,6 @@ pub mod configuration {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Entry<'a> {
-    pub parent: Option<&'a File>,
-    pub name: &'a Path,
-}
-impl Entry<'_> {
-    pub fn status(&self) -> io::Result<Status> {
-        unsupported()
-    }
-    pub fn open_directory(&self) -> io::Result<File> {
-        unsupported()
-    }
-    pub fn pin_directory(&self) -> io::Result<File> {
-        unsupported()
-    }
-    pub fn pin_directory_nofollow(&self) -> io::Result<File> {
-        unsupported()
-    }
-    pub fn is_writable(&self) -> bool {
-        false
-    }
-    pub fn remove(&self, _: bool) -> io::Result<()> {
-        unsupported()
-    }
-}
-
-pub fn directory_names(_: &File) -> io::Result<Vec<OsString>> {
-    unsupported()
-}
 pub fn statfs(_: &Path) -> io::Result<FsStatus> {
     unsupported()
 }

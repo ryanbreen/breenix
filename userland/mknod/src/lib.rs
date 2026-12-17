@@ -142,12 +142,22 @@ fn node(args: &[&OsStr], diag: &Diagnostics<'_>) -> Result<(u32, u64), ExitCode>
         Some(b'c' | b'u') => bu_sys::S_IFCHR,
         _ => return Err(diag.usage(format!("invalid device type {}", quote(1)), 1)),
     };
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    use bu_sys::device::{encode, MAX_MAJOR, MAX_MINOR};
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+    const MAX_MAJOR: u64 = 0xfff;
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+    const MAX_MINOR: u64 = 0xfffff;
     let major = number(args[2])
-        .filter(|&n| n <= 0xfff)
+        .filter(|&n| n <= MAX_MAJOR)
         .ok_or_else(|| diag.error(format!("invalid major device number {}", quote(2)), 1))?;
     let minor = number(args[3])
-        .filter(|&n| n <= 0xfffff)
+        .filter(|&n| n & !MAX_MINOR == 0)
         .ok_or_else(|| diag.error(format!("invalid minor device number {}", quote(3)), 1))?;
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    let device = encode(major, minor);
     // Breenix dev_t carries a 12-bit major between the low and high minor bits.
-    Ok((kind, (major << 8) | (minor & 255) | ((minor & !255) << 12)))
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+    let device = (major << 8) | (minor & 255) | ((minor & !255) << 12);
+    Ok((kind, device))
 }
