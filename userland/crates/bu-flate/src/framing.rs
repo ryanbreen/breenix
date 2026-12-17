@@ -8,6 +8,10 @@ pub struct Stats {
     pub header: u64,
     pub members: u64,
     pub trailing: bool,
+    /// Final component of the first member's FNAME (RFC 1952 section 2.3.1).
+    pub basename: Vec<u8>,
+    pub mtime: u32,
+    pub extra: Option<u16>,
 }
 
 pub(super) struct Checked<'a, W> {
@@ -45,9 +49,9 @@ impl Stats {
     }
 }
 
-// RFC 1952 §2.3.1. Skip names, comments, and extra data without
-// interpreting file names as paths or retaining unbounded metadata.
-fn gzip_header(input: &mut impl Read, work: &mut Work) -> io::Result<u64> {
+// RFC 1952 §2.3.1. Retain only the first member's metadata, even
+// when reporting the final member's size and checksum.
+fn gzip_header(input: &mut impl Read, work: &mut Work, stats: &mut Stats) -> io::Result<u64> {
     let header = read::<10>(input)?;
     if header[..2] != [31, 139] {
         return Err(invalid("not in gzip format"));
@@ -56,6 +60,9 @@ fn gzip_header(input: &mut impl Read, work: &mut Work) -> io::Result<u64> {
         return Err(invalid("unknown compression method"));
     }
     let flags = header[3];
+    if stats.members == 1 {
+        stats.mtime = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    }
     if flags & 0xe0 != 0 {
         return Err(invalid("is encrypted or has reserved flags set"));
     }
@@ -70,14 +77,41 @@ fn gzip_header(input: &mut impl Read, work: &mut Work) -> io::Result<u64> {
     };
     if flags & 4 != 0 {
         let length = u16::from_le_bytes([next()?, next()?]);
+        if stats.members == 1 {
+            stats.extra = Some(length);
+        }
         for _ in 0..length {
             next()?;
         }
     }
-    for flag in [8, 16] {
-        if flags & flag != 0 {
-            while next()? != 0 {}
+    if flags & 8 != 0 {
+        // Bound each component to Breenix NAME_MAX (255 bytes).
+        // Skip an overlong name to avoid restoring a truncated one.
+        let mut overflow = false;
+        loop {
+            let byte = next()?;
+            if byte == 0 {
+                break;
+            }
+            if stats.members != 1 {
+                continue;
+            }
+            if byte == b'/' {
+                stats.basename.clear();
+                overflow = false;
+            } else if stats.basename.len() == 255 {
+                stats.basename.clear();
+                overflow = true;
+            } else if !overflow {
+                stats.basename.push(byte);
+            }
         }
+        if matches!(stats.basename.as_slice(), b"." | b"..") {
+            stats.basename.clear();
+        }
+    }
+    if flags & 16 != 0 {
+        while next()? != 0 {}
     }
     if flags & 2 != 0 {
         if u16::from_le_bytes(read(input)?) != crc as u16 {
@@ -97,21 +131,23 @@ pub fn decode(
     format: Format,
     work: &mut Work,
 ) -> io::Result<Stats> {
-    let mut members = 0;
+    let mut first = Stats::default();
     loop {
         work.charge(1)?;
-        members += 1;
         let mut stats = Stats {
-            members,
-            ..Stats::default()
+            members: first.members + 1,
+            basename: first.basename,
+            mtime: first.mtime,
+            extra: first.extra,
+            ..Default::default()
         };
         let mut window = WINDOW;
         match format {
             Format::Raw => (),
             Format::Gzip => {
                 // The lookahead after a trailer consumed the first magic byte.
-                let prefix: &[u8] = if members == 1 { &[] } else { &[31] };
-                stats.header = gzip_header(&mut prefix.chain(&mut *input), work)?;
+                let prefix: &[u8] = if stats.members == 1 { &[] } else { &[31] };
+                stats.header = gzip_header(&mut prefix.chain(&mut *input), work, &mut stats)?;
             }
             Format::Zlib => {
                 // RFC 1950 §2.2, including the advertised window bound.
@@ -147,6 +183,7 @@ pub fn decode(
                 if input.fill_buf()?.first() == Some(&31) {
                     input.consume(1);
                     if input.fill_buf()?.first() == Some(&139) {
+                        first = result;
                         continue;
                     }
                     work.charge(1)?;
@@ -176,6 +213,29 @@ pub fn encode(
     level: u8,
     name: Option<&[u8]>,
     mtime: u32,
+) -> io::Result<Stats> {
+    encode_inner(input, out, format, level, name, mtime, false)
+}
+
+/// Write a single gzip member with content-defined DEFLATE restarts.
+pub fn encode_rsyncable(
+    input: &mut impl Read,
+    out: &mut impl Write,
+    level: u8,
+    name: Option<&[u8]>,
+    mtime: u32,
+) -> io::Result<Stats> {
+    encode_inner(input, out, Format::Gzip, level, name, mtime, true)
+}
+
+fn encode_inner(
+    input: &mut impl Read,
+    out: &mut impl Write,
+    format: Format,
+    level: u8,
+    name: Option<&[u8]>,
+    mtime: u32,
+    rsyncable: bool,
 ) -> io::Result<Stats> {
     if level > 9 {
         return Err(invalid("invalid compression level"));
@@ -221,7 +281,7 @@ pub fn encode(
             stats.checksum = 1;
         }
     }
-    deflate::deflate(input, out, level, format, &mut stats)?;
+    deflate::deflate(input, out, level, format, &mut stats, rsyncable)?;
     match format {
         Format::Gzip => {
             out.write_all(&stats.checksum.to_le_bytes())?;

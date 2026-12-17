@@ -17,7 +17,7 @@ compress streams, and single-entry deflated ZIP files. Use standard
 input or standard output for ZIP. Encrypted archives, pack, and
 SCO compress \-H are unsupported.
 .PP
-For file output, refuse an existing destination. Keep the original
+For file output, refuse an existing destination unless forced. Keep the original
 until conversion succeeds. Preserve ordinary access permissions and
 file times.
 .SH OPTIONS
@@ -32,7 +32,8 @@ Send the result to standard output and leave the input alone.
 Retain input files when writing to disk.
 .TP
 .B \-r, \-\-recursive
-Process directory contents, including subdirectories. Skip symbolic links.
+Process directory contents, including subdirectories. With \-f, follow
+symbolic links to files. Never descend through directory links.
 .TP
 .B \-l, \-\-list
 Show sizes, savings, and output names. For a sequence of gzip members,
@@ -42,10 +43,57 @@ the expanded size describes the last member.
 Decode without writing the contents. Check stored checksums where present.
 .TP
 .B \-n, \-\-no-name
-Omit the name and time when compressing. Decoding already ignores both.
+Omit the name and time when compressing. Ignore both when decoding.
 .TP
 .B \-1, \-\-fast ... \-9, \-\-best
 Select compression effort. This has no effect when decoding.
+.TP
+.B \-f, \-\-force
+Permit replacement, inputs with multiple hard links, and terminal I/O.
+When decoding to standard output, copy unrecognized data unchanged.
+Known formats still undergo integrity checks.
+.TP
+.B \-N, \-\-name
+Save the basename and time when compressing. When expanding a file,
+use the first gzip member's basename and nonzero modification time
+if present. Discard directory components and keep output beside the input.
+.TP
+.BR \-S " SUF, " \-\-suffix= SUF
+Append SUF when compressing. Recognize it in addition to the usual
+endings when expanding files. Use 1 to 30 bytes without a slash.
+.TP
+.B \-q, \-\-quiet, \-\-silent
+Suppress optional warnings, list headings, and totals. Exit status still
+reflects warnings. An existing destination is still reported.
+.TP
+.B \-v, \-\-verbose
+Report file conversions or successful integrity checks on standard error.
+With \-l, include the method, checksum, and timestamp.
+.TP
+.B \-a, \-\-ascii
+Warn unless quiet. Leave line endings unchanged on Breenix.
+.TP
+.B \-\-rsyncable
+Choose byte-aligned restart points from the input during compression.
+A local edit can then leave later compressed blocks unchanged.
+.TP
+.B \-\-synchronous
+Sync file contents and the destination directory before deleting input.
+.TP
+.B \-h, \-\-help
+Show a command summary.
+.TP
+.B \-L, \-\-license
+Show licensing information for the Breenix implementation.
+.TP
+.B \-V, \-\-version
+Print the Breenix command version.
+.SH ENVIRONMENT
+.B GZIP
+supplies whitespace-separated defaults before command-line options.
+Use compression levels, \-n, \-N, \-q, \-v, or \-\-rsyncable.
+Other options and file operands cause an error. This variable is
+deprecated and normally produces a warning.
 .SH EXIT STATUS
 Return 0 on success, 1 on error, or 2 for a warning.
 .SH EXAMPLE

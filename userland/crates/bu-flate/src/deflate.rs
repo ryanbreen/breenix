@@ -261,12 +261,32 @@ fn dynamic_header(w: &mut Bits, l: &[u8], d: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+// GNU gzip manual, --rsyncable. Our boundary policy selects the
+// strongest fingerprint in a 4 to 16 KiB range. Shifting one bit per
+// byte forgets the prefix after 32 bytes. An insertion before the range
+// then usually selects the same byte. The multiplier is the fractional
+// golden ratio scaled to a u32 (multiplicative hashing).
+fn restart(data: &[u8]) -> usize {
+    let mut hash = 0u32;
+    let mut best = 0;
+    let mut end = data.len();
+    for (i, &byte) in data.iter().take(16 * 1024).enumerate() {
+        hash = (hash << 1).wrapping_add(u32::from(byte).wrapping_mul(0x9e3779b9));
+        if i + 1 >= 4 * 1024 && hash > best {
+            best = hash;
+            end = i + 1;
+        }
+    }
+    end
+}
+
 pub(super) fn deflate(
     input: &mut impl Read,
     out: &mut impl Write,
     level: u8,
     format: Format,
     stats: &mut Stats,
+    rsyncable: bool,
 ) -> io::Result<()> {
     // One full stored block (§3.2.4), one byte of lookahead for BFINAL,
     // and at most one preceding window. No dependence on read boundaries.
@@ -279,8 +299,12 @@ pub(super) fn deflate(
         input
             .take((target - data.len()) as u64)
             .read_to_end(&mut data)?;
-        let last = data.len() < target;
-        let end = data.len() - usize::from(!last);
+        let end = if rsyncable {
+            restart(&data[..data.len().min(BLOCK)])
+        } else {
+            data.len().min(start + BLOCK)
+        };
+        let last = end == data.len();
         let bytes = &data[start..end];
         stats.update(format, bytes);
         bits.put(u16::from(last), 1);
@@ -316,6 +340,14 @@ pub(super) fn deflate(
             bits.put(!len, 16);
             bits.bytes.extend_from_slice(bytes);
         }
+        if rsyncable && !last && bits.count != 0 {
+            // RFC 1951 §3.2.4. An empty stored block ends on a byte
+            // boundary without padding the preceding Huffman block.
+            bits.put(0, 3);
+            bits.align();
+            bits.put(0, 16);
+            bits.put(u16::MAX, 16);
+        }
         if last {
             bits.align()
         }
@@ -324,7 +356,7 @@ pub(super) fn deflate(
             return Ok(());
         }
         bits.bytes.clear();
-        data.drain(..end - WINDOW);
-        start = WINDOW;
+        start = if rsyncable { 0 } else { WINDOW };
+        data.drain(..end - start);
     }
 }

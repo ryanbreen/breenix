@@ -222,6 +222,127 @@
         "steps": 500000,
         "memory": 33554432
       }
+    },
+    {
+      "id": "vlist",
+      "argv": [
+        "-lv",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "qlist",
+      "argv": [
+        "--list",
+        "-q",
+        "a.gz",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "ascii",
+      "argv": [
+        "--ascii",
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "env",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "env": {
+        "GZIP": "-9 --synchronous --rsyncable"
+      }
+    },
+    {
+      "id": "badenv",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu",
+      "env": {
+        "GZIP": "-d"
+      }
+    },
+    {
+      "id": "vdecode",
+      "argv": [
+        "-dvck",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "env-rsync",
+      "argv": [
+        "-dc",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "env": {
+        "GZIP": "--rsyncable"
+      },
+      "fixture": "list"
+    },
+    {
+      "id": "verbose-file",
+      "argv": [
+        "-dv",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list",
+      "tree": [
+        "a"
+      ]
+    },
+    {
+      "id": "verbose-totals",
+      "argv": [
+        "-vl",
+        "a.gz",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "empty-suffix",
+      "argv": [
+        "-dS",
+        "",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list",
+      "tree": [
+        "a",
+        "a.gz"
+      ]
+    },
+    {
+      "id": "extra-list",
+      "argv": [
+        "-lv"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "rsync",
+      "argv": [
+        "-nc",
+        "--rsyncable"
+      ],
+      "source": "gnu",
+      "cross_decode": true
     }
   ]
 }
