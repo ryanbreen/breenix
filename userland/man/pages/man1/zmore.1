@@ -14,7 +14,8 @@ Put pager options before the names. Use \-n N for N lines per screen,
 \-s to squeeze blank lines, or \-\- to end option processing.
 .SH ENVIRONMENT
 .B PAGER
-selects the pager executable. The default is more.
+selects the pager and its whitespace-separated arguments.
+The default is more. No shell is invoked.
 The pager receives LESSOPEN set to
 .BR "|gzip \-cdfq \-\- %s" .
 The input stream is already expanded, so more need not run the preprocessor.

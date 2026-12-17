@@ -2,7 +2,7 @@
 //! as a quoted positional parameter, never as part of a shell command.
 use std::{
     env,
-    ffi::OsString,
+    ffi::OsStr,
     io::{self, Write},
     os::unix::{ffi::OsStrExt, process::CommandExt},
     process::{Command, ExitCode, Stdio},
@@ -21,14 +21,19 @@ fn page(name: &str) -> io::Result<u8> {
             return Ok(0);
         }
     }
-    let program = if more {
-        env::var_os("PAGER")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "more".into())
+    let mut cmd = if more {
+        let pager = env::var_os("PAGER").unwrap_or_default();
+        let mut words = pager
+            .as_bytes()
+            .split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty())
+            .map(OsStr::from_bytes);
+        let mut cmd = Command::new(words.next().unwrap_or(OsStr::new("more")));
+        cmd.args(words);
+        cmd
     } else {
-        OsString::from("less")
+        Command::new("less")
     };
-    let mut cmd = Command::new(program);
     cmd.env("LESSOPEN", "|gzip -cdfq -- %s");
     if !more {
         cmd.env("LESSMETACHARS", " \t\n;*?\"()<>[|&^\x60#\\$%=~");

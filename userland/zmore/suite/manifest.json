@@ -32,6 +32,17 @@
         "nofile"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "pager",
+      "argv": [
+        "a.gz"
+      ],
+      "source": "gnu",
+      "env": {
+        "PAGER": "grep -n hi"
+      },
+      "fixture": "pager"
     }
   ]
 }
