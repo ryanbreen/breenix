@@ -126,11 +126,11 @@ impl Options {
                 println!("{HELP}");
                 return Ok(None);
             }
-            if options
-                && arg.starts_with(b"-")
-                && arg.len() > 1
-                && (opts.archive.is_empty() || arg.starts_with(b"-d"))
-            {
+            if options && arg.starts_with(b"-") && arg.len() > 1 {
+                // Treating -x as a pattern would select the files meant for exclusion.
+                if !opts.archive.is_empty() && !arg.starts_with(b"-d") {
+                    return Err(bad("unknown option (see --help)"));
+                }
                 for (i, b) in arg.iter().enumerate().skip(1) {
                     match b {
                         b'l' => opts.list = true,

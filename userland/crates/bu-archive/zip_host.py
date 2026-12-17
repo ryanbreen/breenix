@@ -60,16 +60,28 @@ class Zip(unittest.TestCase):
         self.guard = self.root.parent / 'guard'
         self.guard.write_bytes(b'keep')
 
-    def run_zip(self, data, *args, status=2, reason=None):
+    def run_zip(self, data, *args, after=(), status=2, reason=None):
         name = b'input.zip'
         (self.root / os.fsdecode(name)).write_bytes(data)
-        p = subprocess.run([BIN, *args, name], cwd=self.root, input=b'',
+        p = subprocess.run([BIN, *args, name, *after], cwd=self.root, input=b'',
                            capture_output=True, timeout=5)
         self.assertEqual(self.guard.read_bytes(), b'keep')
         self.assertEqual(p.returncode, status, (args, p.stderr))
         if reason:
             self.assertIn(reason, p.stderr)
         return p.stdout
+
+    def test_exclusion_is_not_a_selection(self):
+        keep = self.root / 'keep.txt'
+        keep.write_bytes(b'local edits')
+        data = archive((b'keep.txt', b'archived', 0o100644),
+                       (b'-x', b'literal', 0o100644))
+        self.run_zip(data, '-o', after=('-x', 'keep.txt'), reason=b'unknown option')
+        self.assertEqual(keep.read_bytes(), b'local edits')
+        self.assertFalse((self.root / '-x').exists())
+        self.run_zip(data, after=('-d', 'out', '--', '-x'), status=0)
+        self.assertEqual((self.root / 'out/-x').read_bytes(), b'literal')
+        self.assertFalse((self.root / 'out/keep.txt').exists())
 
     def test_zip64_and_bytes(self):
         data = archive((b'd/a\xff', b'\0\xff', 0o106755), wide=True)

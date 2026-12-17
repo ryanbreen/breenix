@@ -11,6 +11,12 @@ unzip \- list ZIP members or extract their contents
 .SH DESCRIPTION
 With no options, extract the archive in the current directory.
 Quote shell patterns to select members by their full names in the archive.
+Use
+.B \-\-
+before a pattern that begins with a dash.
+Exclusions with
+.B \-x
+are unsupported.
 With no pattern, use the entire archive.
 Names and file data retain their original bytes.
 .SH OPTIONS
