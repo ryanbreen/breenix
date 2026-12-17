@@ -5,8 +5,8 @@ mod decode;
 mod encode;
 mod sort;
 
-pub use decode::{decode, decode_small, DecodeError, Meter};
-pub use encode::encode;
+pub use decode::{decode, decode_observed, decode_small, DecodeError, Meter};
+pub use encode::{encode, encode_observed, BlockStats};
 
 // §§2.2.2, 2.2.3.1, and 2.2.4. The block size applies after RLE1.
 const UNIT: usize = 100_000;
