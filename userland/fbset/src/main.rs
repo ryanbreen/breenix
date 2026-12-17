@@ -124,6 +124,16 @@ fn fail(message: &str, value: &OsStr) -> ! {
     bu_run::fail("fbset", msg, 1)
 }
 fn modes() -> Modes {
+    // The first CAPS starts the native GPU. MODES alone returns ENODEV
+    // before admission (gpu::op_caps and docs/gui/gpu-abi.md).
+    let (rc, caps) = gpu::caps();
+    if rc != 0 || caps.status != gpu::abi::status::ADMITTED {
+        bu_run::fail(
+            "fbset",
+            format!("GPU admission failed (result {rc}, status {})", caps.status),
+            1,
+        )
+    }
     let (rc, list) = gpu::modes();
     if rc != 0 || list.current_mode().is_none() {
         bu_run::fail("fbset", "cannot read display modes", 1)

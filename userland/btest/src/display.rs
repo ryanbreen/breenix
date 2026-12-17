@@ -17,7 +17,19 @@ use std::{
 };
 
 fn modes() -> io::Result<Modes> {
+    // Like suite_console::prepare, request native startup before MODES.
+    // The live console may still be on its boot framebuffer.
+    let (rc, caps) = gpu::caps();
+    if rc != 0 || caps.status != gpu::abi::status::ADMITTED {
+        return Err(io::Error::other(format!(
+            "GPU admission failed (result {rc}, status {})",
+            caps.status
+        )));
+    }
     let (rc, m) = gpu::modes();
+    if rc != 0 {
+        return Err(io::Error::other(format!("MODES returned {rc}")));
+    }
     check(
         rc == 0 && m.owner_depth == 0 && m.current_mode().is_some(),
         "need text console ownership",
