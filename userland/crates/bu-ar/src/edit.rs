@@ -39,14 +39,15 @@ impl Options {
     }
 
     fn add(&self, members: &mut Vec<Member>, m: Member, operand: &[u8]) -> Result<()> {
-        if members.len() >= format::MEMBER_LIMIT
-            && (self.op != b'r' || self.find(members, &m.name).is_none())
-        {
-            return Err("too many archive members".into());
-        }
         if self.op == b'r' {
-            if let Some(i) = self.find(members, &m.name) {
+            // Only original members have an offset in this archive. E25 bar
+            // also replaces earlier operands, preserving its last input wins rule.
+            if let Some(i) = members.iter().position(|old| {
+                (old.offset != 0 || self.encoder.is_some())
+                    && self.key(&old.name) == self.key(&m.name)
+            }) {
                 if self.update && m.attrs.date <= members[i].attrs.date {
+                    members[i].offset = 0;
                     return Ok(());
                 }
                 self.action(b'r', operand)?;
@@ -56,10 +57,16 @@ impl Options {
                 }
                 members.remove(i);
             } else {
+                if members.len() >= format::MEMBER_LIMIT {
+                    return Err("too many archive members".into());
+                }
                 self.action(b'a', operand)?;
             }
             members.insert(self.insert_at(members), m);
         } else {
+            if members.len() >= format::MEMBER_LIMIT {
+                return Err("too many archive members".into());
+            }
             self.action(b'a', operand)?;
             members.push(m);
         }
@@ -86,6 +93,7 @@ impl Options {
                             return Err("expected a thin member".into());
                         };
                         item.name = relative(source, &self.archive)?;
+                        item.offset = 0;
                         self.add(members, item, raw)?;
                     }
                     return Ok(());

@@ -24,6 +24,7 @@ Plugins and alternate BFD targets are unavailable.";
 
 #[derive(Default)]
 pub(super) struct Options {
+    pub encoder: Option<super::Encoder>,
     pub op: u8,
     pub archive: PathBuf,
     pub inputs: Vec<OsString>,

@@ -122,12 +122,12 @@ impl Options {
         Ok(())
     }
 
-    fn execute(mut self, encoder: Option<Encoder>) -> Result<()> {
+    fn execute(mut self) -> Result<()> {
         let path = &self.archive;
         let mut file = match File::open(path) {
             Ok(file) => Some(file),
             Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(self.op, b'r' | b'q') => {
-                if !self.create && encoder.is_none() {
+                if !self.create && self.encoder.is_none() {
                     warning(&[&b"creating "[..], path.as_os_str().as_bytes()].concat())?;
                 }
                 None
@@ -142,6 +142,9 @@ impl Options {
             return Err("cannot convert a regular archive to a thin one".into());
         }
         self.thin = thin;
+        if thin {
+            self.encoder = None;
+        }
         if self.op == b'x' && thin {
             return Err("`x' cannot be used on thin archives.".into());
         }
@@ -161,7 +164,7 @@ impl Options {
             .transpose()?
             .map(|m| m.permissions().mode());
         publish(path, mode, |out| {
-            if let Some(encode) = encoder.filter(|_| !thin) {
+            if let Some(encode) = self.encoder {
                 out.write_all(&encode(path, &mut file, &members)?)?;
                 return Ok(());
             }
@@ -187,7 +190,7 @@ pub(crate) fn run_with(
     encoder: Option<Encoder>,
 ) -> ExitCode {
     match Options::parse(args.into_iter())
-        .and_then(|opt| opt.map_or(Ok(()), |o| o.execute(encoder)))
+        .and_then(|opt| opt.map_or(Ok(()), |o| Options { encoder, ..o }.execute()))
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
