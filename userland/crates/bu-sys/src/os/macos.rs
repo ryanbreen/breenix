@@ -53,12 +53,72 @@ pub(crate) struct PollFd {
     pub revents: i16,
 }
 
+// stat(2), 64-bit inode form, checked by status_fields. On a seven-byte
+// file fstatat wrote 144 bytes, with the inode at 8, times at 32, size at
+// 96, blocks at 104, and block size at 112. On /dev/null MetadataExt
+// sign-extended the filesystem ID from the low 32 bits.
+#[repr(C)]
+pub(crate) struct Stat {
+    pub dev: Device,
+    pub mode: u16,
+    pub nlink: u16,
+    pub ino: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: Device,
+    pub accessed: Time,
+    pub modified: Time,
+    pub changed: Time,
+    birth: Time,
+    pub size: i64,
+    pub blocks: i64,
+    pub blksize: i32,
+    tail: [u32; 7],
+}
+
+// mknod(2) and umask(2), checked by node_mode and device_numbers.
+pub(crate) type Mode = u16;
+pub(crate) type Device = i32;
+
+// stat(1) %Hr and %Lr versus MetadataExt::rdev, checked by device_numbers.
+// null gave 3,2 for 0x03000002, and random gave 17,0 for 0x11000000.
+pub mod device {
+    pub const MAX_MAJOR: u64 = 0xff;
+    pub const MAX_MINOR: u64 = 0xffffff;
+    pub fn major(dev: u64) -> u64 {
+        (dev >> 24) & MAX_MAJOR
+    }
+    pub fn minor(dev: u64) -> u64 {
+        dev & MAX_MINOR
+    }
+    pub fn encode(major: u64, minor: u64) -> u64 {
+        ((major << 24) | minor) as super::Device as u64
+    }
+}
+
 // uname(3), getpwent(3), and getaddrinfo(3). macOS 27.0.1.
 // system_names found field starts 0, 256, 512, 768, and 1024.
 // accounts found the home pointer at byte 48. resolver found the canonical
 // name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
     "clock_gettime(3), clock_settime(3)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
+    // On macOS 27.0.1, adding 0x40000000 to O_DIRECTORY allowed a
+    // 0311 directory open that otherwise failed with EACCES. The bit
+    // alone also opened an executable file, so keep O_DIRECTORY.
+    "open(2)" => search_only_pin {
+        O_SEARCH: u32 = 0x4000_0000 | O_DIRECTORY;
+    }
+    "open(2), unlinkat(2)" => pinned_entries {
+        O_CLOEXEC: u32 = 0x1000000;
+        AT_REMOVEDIR: i32 = 0x80;
+    }
+    "readdir(3)" => remaining_names {
+        NAME_OFFSET: usize = 21;
+    }
+    "utimensat(2)" => timestamp_markers {
+        UTIME_NOW: i64 = -1;
+        UTIME_OMIT: i64 = -2;
+    }
     // sysconf(4) returned 16, matching getconf NGROUPS_MAX.
     "sysconf(3), setgroups(2)" => credential_group_limit { SC_NGROUPS_MAX: i32 = 4; }
     "uname(3)" => system_names {

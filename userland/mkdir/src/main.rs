@@ -136,9 +136,6 @@ use std::{fs, io, os::unix::fs::*, path::Path};
 /// link put in the directory's place is not followed, and keep an inherited
 /// set-group-ID bit.
 fn set_special(path: &Path, mode: u32) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    const FLAGS: i32 = 0x100000 | 0x100; // O_DIRECTORY | O_NOFOLLOW
-    #[cfg(not(target_os = "macos"))]
     const FLAGS: i32 = (bu_sys::OpenFlags::DIRECTORY | bu_sys::OpenFlags::NOFOLLOW) as i32;
     let made = fs::OpenOptions::new()
         .read(true)

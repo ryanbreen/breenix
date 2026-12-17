@@ -9,10 +9,61 @@ pub(crate) struct Time {
     pub nsec: i64,
 }
 
+// stat(2), amd64 candidate for status_fields. Reserve space after
+// st_blksize for the unused flags, generation, and spare fields.
+#[repr(C)]
+pub(crate) struct Stat {
+    pub dev: u64,
+    pub ino: u64,
+    pub nlink: u64,
+    pub mode: u16,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u64,
+    pub accessed: Time,
+    pub modified: Time,
+    pub changed: Time,
+    birth: Time,
+    pub size: i64,
+    pub blocks: i64,
+    pub blksize: i32,
+    tail: [u64; 16],
+}
+
+// mknod(2) and umask(2), candidates for node_mode and device_numbers.
+pub(crate) type Mode = u16;
+pub(crate) type Device = u64;
+
+// makedev(3), candidate for device_numbers against stat(1).
+pub mod device {
+    pub const MAX_MAJOR: u64 = 0xff;
+    pub const MAX_MINOR: u64 = 0xffff00ff;
+    pub fn major(dev: u64) -> u64 {
+        (dev >> 8) & MAX_MAJOR
+    }
+    pub fn minor(dev: u64) -> u64 {
+        dev & MAX_MINOR
+    }
+    pub fn encode(major: u64, minor: u64) -> u64 {
+        (major << 8) | minor
+    }
+}
+
 // uname(3), getpwent(3), and getaddrinfo(3). Cross-check candidates only.
 // system_names, accounts, and resolver need a native run.
 table! {
     "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
+    "open(2), unlinkat(2)" => pinned_entries {
+        O_CLOEXEC: u32 = 0x100000;
+        AT_REMOVEDIR: i32 = 0x800;
+    }
+    "readdir(3)" => remaining_names {
+        NAME_OFFSET: usize = 24;
+    }
+    "utimensat(2)" => timestamp_markers {
+        UTIME_NOW: i64 = -1;
+        UTIME_OMIT: i64 = -2;
+    }
     "uname(3)" => system_names {
         UTS_WIDTH: usize = 256;
         UTS_COUNT: usize = 5;

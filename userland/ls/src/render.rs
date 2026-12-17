@@ -184,11 +184,11 @@ impl Listing<'_> {
         if o.format == Format::Long {
             let size = if m.file_type().is_char_device() || m.file_type().is_block_device() {
                 let dev = m.rdev();
-                format!(
-                    "{}, {}",
-                    (dev >> 8) & 0xfff,
-                    (dev & 255) | ((dev >> 12) & 0xffffff00)
-                )
+                #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+                let (major, minor) = (bu_sys::device::major(dev), bu_sys::device::minor(dev));
+                #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+                let (major, minor) = ((dev >> 8) & 0xfff, (dev & 255) | ((dev >> 12) & 0xffffff00));
+                format!("{major}, {minor}")
             } else {
                 o.size.format(m.len().into())
             };
