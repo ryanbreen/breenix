@@ -470,7 +470,7 @@ fn scan(
         e.dumpdir = local.dumpdir.take();
         local.apply(&mut e, r)?;
         if flag == b'D' {
-            o.volume.member(r.pos, &e);
+            o.volume.member(r.pos, &e)?;
             if e.dumpdir.is_some() || e.spans.is_some() {
                 return Err(bad("conflicting dumpdir metadata"));
             }
@@ -500,7 +500,7 @@ fn scan(
             e.size = unsigned(&h[483..495])?;
             e.spans = Some(old_map(&h, r)?)
         }
-        o.volume.member(r.pos, &e);
+        o.volume.member(r.pos, &e)?;
         return Ok(Some(e));
     }
 }

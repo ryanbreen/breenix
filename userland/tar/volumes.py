@@ -76,6 +76,34 @@ class Volumes(unittest.TestCase):
                 self.assertIn(b"Volume" if not start else b"continuation", p.stderr)
                 self.assertEqual(p.stdout, first[1024:])
 
+    def test_reference_boundary(self):
+        # GNU tar 1.35 marks the next member when the first tape ends
+        # before its headers or immediately after the local pax header.
+        (self.root / "tail").write_bytes(b"z" * 512)
+        tapes = ["-b4", "-L8", "-fone", "-ftwo"]
+        for fmt, size in [("gnu", 7680), ("pax", 6656), ("pax", 6144)]:
+            with self.subTest(fmt=fmt, size=size):
+                (self.root / "head").write_bytes(b"a" * size)
+                subprocess.run(["/usr/bin/tar", "-c", "--format=" + fmt, *tapes,
+                                "head", "tail"], cwd=self.root, check=True, timeout=5)
+                second = self.root / "two"
+                raw = bytearray(second.read_bytes())
+                self.assertEqual(raw[156:157], b"M" if fmt == "gnu" else b"g")
+                self.assertEqual(self.tar("-tM", *tapes).stdout, b"head\ntail\n")
+                self.assertEqual(self.tar("-xMO", *tapes, "tail").stdout, b"z" * 512)
+
+                # A valid checksum alone cannot authorize a different member.
+                if fmt == "gnu":
+                    raw[0] ^= 1
+                    raw[148:156] = b" " * 8
+                    raw[148:156] = b"%06o\0 " % sum(raw[:512])
+                else:
+                    raw[raw.index(b"filename=tail") + len(b"filename=")] ^= 1
+                second.write_bytes(raw)
+                p = self.tar("-xMO", *tapes, status=2)
+                self.assertEqual(p.stdout, b"a" * size)
+                self.assertIn(b"continuation", p.stderr)
+
     def test_boundary(self):
         (self.root / "head").write_bytes(bytes(3584))
         self.tar("-c", "-b4", "-L8b", "-fa", "-fb", "head")

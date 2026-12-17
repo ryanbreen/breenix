@@ -32,6 +32,9 @@ pub(crate) struct Config {
     limit: u64,
     files: Vec<Vec<u8>>,
     body: RefCell<Option<Body>>,
+    // Offset 0 can precede the member header, even inside a pax
+    // extension. Check the decoded name and size before exposing the entry.
+    expected: RefCell<Option<(Vec<u8>, u64)>>,
     output: RefCell<Option<Identity>>,
 }
 
@@ -132,8 +135,19 @@ impl Config {
         Ok(())
     }
 
-    pub fn member(&self, start: u64, e: &Entry) {
+    pub fn member(&self, start: u64, e: &Entry) -> Result<()> {
+        if let Some((name, size)) = self.expected.take() {
+            let actual = if e.tar_format == "gnu" {
+                &e.name[..e.name.len().min(100)]
+            } else {
+                &e.name
+            };
+            if name != actual || size != e.stored {
+                return Err(bad("wrong multi-volume continuation"));
+            }
+        }
         self.payload(start, &e.name, e.stored);
+        Ok(())
     }
 
     pub fn payload(&self, start: u64, name: &[u8], size: u64) {
@@ -192,6 +206,18 @@ pub(super) fn first(o: &Options, h: &Block, label: Option<&[u8]>) -> Result<()> 
     Ok(())
 }
 
+fn part_name(name: &[u8], ordinal: u64) -> Vec<u8> {
+    let mut fields = name.rsplitn(2, |&c| c == b'/');
+    let leaf = fields.next().unwrap_or_default();
+    [
+        fields.next().unwrap_or(b"."),
+        b"/GNUFileParts/",
+        leaf,
+        format!(".{ordinal}").as_bytes(),
+    ]
+    .concat()
+}
+
 // The volume-list and volume-write captures fix the old GNU V and M
 // layouts. Leave unused fields (including magic) NUL-filled.
 // The offset occupies the old GNU field after atime and ctime.
@@ -238,17 +264,8 @@ pub(crate) fn header(
             )?;
         }
         if let Some(body) = part {
-            let mut fields = body.name.rsplitn(2, |&c| c == b'/');
-            let leaf = fields.next().unwrap_or_default();
-            let name = [
-                fields.next().unwrap_or(b"."),
-                b"/GNUFileParts/",
-                leaf,
-                format!(".{ordinal}").as_bytes(),
-            ]
-            .concat();
             let e = Entry {
-                name,
+                name: part_name(body.name, ordinal),
                 mode: FILE | 0o644,
                 stored: body.left,
                 ..Entry::default()
@@ -654,11 +671,8 @@ impl Reader<'_> {
             let raw = bytes(&mut self.source, size + pad(size, 512), EXT_LIMIT)?;
             pax.parse(&raw[..size as usize], None)?;
             config.check(pax.label.as_deref())?;
-            if part.is_none() {
-                if pax.volume_name.is_some()
-                    || pax.volume_offset.is_some()
-                    || pax.volume_size.is_some()
-                {
+            if part.is_none() && pax.volume_name.is_none() {
+                if pax.volume_offset.is_some() || pax.volume_size.is_some() {
                     return Err(bad("unexpected pax continuation"));
                 }
                 replay.extend_from_slice(&h);
@@ -670,11 +684,12 @@ impl Reader<'_> {
         } else {
             config.check(None)?;
         }
-        if let Some(part) = part {
+        if part.is_some() || pax.volume_name.is_some() || h[156] == b'M' {
             if !valid(&h) {
                 return Err(bad("invalid continuation checksum"));
             }
-            let ok = if let Some(name) = pax.volume_name {
+            let wrong = || bad("wrong multi-volume continuation");
+            let (name, offset, left) = if let Some(name) = pax.volume_name.as_deref() {
                 // GNUFileParts is a regular file header. Long names and
                 // large sizes can have a local pax extension.
                 let mut local = Pax::default();
@@ -684,20 +699,40 @@ impl Reader<'_> {
                     skip(&mut self.source, pad(size, 512))?;
                     h = block(&mut self.source)?;
                 }
-                valid(&h)
-                    && matches!(h[156], 0 | b'0')
-                    && name == part.name
-                    && pax.volume_offset == Some(part.offset)
-                    && pax.volume_size == Some(part.left)
-                    && local.size.unwrap_or(unsigned(&h[124..136])?) == part.left
+                let left = pax.volume_size.ok_or_else(wrong)?;
+                if !valid(&h)
+                    || !matches!(h[156], 0 | b'0')
+                    || local.size.unwrap_or(unsigned(&h[124..136])?) != left
+                    || part.is_none()
+                        && local.path.as_deref().unwrap_or(field(&h[..100]))
+                            != part_name(name, self.media.ordinal)
+                {
+                    return Err(wrong());
+                }
+                (name, pax.volume_offset.ok_or_else(wrong)?, left)
+            } else if h[156] == b'M' {
+                (
+                    field(&h[..100]),
+                    unsigned(&h[369..381])?,
+                    unsigned(&h[124..136])?,
+                )
             } else {
-                h[156] == b'M'
-                    && field(&h[..100]) == &part.name[..part.name.len().min(100)]
-                    && unsigned(&h[124..136])? == part.left
-                    && unsigned(&h[369..381])? == part.offset
+                return Err(wrong());
             };
-            if !ok {
-                return Err(bad("wrong multi-volume continuation"));
+            if let Some(part) = part {
+                let actual = if pax.volume_name.is_some() {
+                    part.name
+                } else {
+                    &part.name[..part.name.len().min(100)]
+                };
+                if name != actual || offset != part.offset || left != part.left {
+                    return Err(wrong());
+                }
+            } else {
+                if offset != 0 || config.expected.borrow().is_some() {
+                    return Err(wrong());
+                }
+                config.expected.replace(Some((name.to_vec(), left)));
             }
         } else {
             replay.extend_from_slice(&h);
@@ -753,5 +788,8 @@ pub(crate) fn read(o: &Options, consume: impl FnOnce(&mut dyn Read) -> Result<()
         replay: io::Cursor::new(h.to_vec()),
     };
     consume(&mut r)?;
+    if o.volume.expected.borrow().is_some() {
+        return Err(bad("missing member after multi-volume continuation"));
+    }
     r.media.save()
 }
