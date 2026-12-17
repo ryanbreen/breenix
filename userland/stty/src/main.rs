@@ -343,12 +343,19 @@ fn run(o: Options<'_>) -> Result<()> {
     if resized {
         set_winsize(fd, &w).map_err(problem)?;
     }
-    // Queries precede the readback diagnostic, including for B0.
-    write_output(&output)?;
+    // bcapture --linux tty-order: the terminal still uses its old ONLCR.
+    // Redirected queries flush after the set, even if the write then fails
+    // (query-write). Keep the values collected at each operand above.
+    if !changed || (!output.is_empty() && bu_sys::isatty_fd(1)) {
+        write_output(&output)?;
+        output.clear();
+    }
     if changed {
         // Keep explicit unsupported settings in t for readback diagnostics.
         let request = if pty { modes::pty_settings(t) } else { t };
-        tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &request).map_err(problem)?;
+        let applied = tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &request);
+        write_output(&output)?;
+        applied.map_err(problem)?;
         let mut actual = Termios::default();
         tcgetattr(fd, &mut actual).map_err(problem)?;
         // tcsetattr(3) can succeed after applying only a subset.

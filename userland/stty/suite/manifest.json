@@ -16,6 +16,17 @@
     {"id":"save","argv":["--save"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"default","argv":[],"source":"gnu","steps":[{"exit":true}]},
     {"id":"device","argv":["-F","/dev/tty","size","speed"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"query-write","argv":["size","-echo"],"source":"gnu","steps":[{"exit":true,"stdout_closed":true}]},
+    {"id":"file-equals","argv":["--file=/dev/tty","size"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"file-abbrev","argv":["--fi","/dev/tty","speed"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"file-inline","argv":["-F/dev/tty","size"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"save-file","argv":["-gF","/dev/tty"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"two-devices","argv":["-F/dev/tty","-gF","/dev/tty"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"version","argv":["--version"],"source":"gnu","steps":[{"wait":"stty (","row":1,"col":1},{"exit":true,"terminal_only":true}]},
+    {"id":"short-help","argv":["--h"],"source":"manual","steps":[{"resize":true,"rows":256,"cols":100},{"wait":"Usage: stty ","row":1,"col":1},{"exit":true,"terminal_only":true}]},
+    {"id":"short-version","argv":["--v"],"source":"gnu","steps":[{"wait":"stty (","row":1,"col":1},{"exit":true,"terminal_only":true}]},
+    {"id":"all-value","argv":["--all=x"],"source":"gnu","steps":[{"exit":true}]},
+    {"id":"bare-block","argv":["rows","b","size"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"raw","argv":["raw","-echo","min","2","time","4"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"sane","argv":["raw","-echo","sane","cols","100","rows","30","size"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"controls","argv":["-drain","intr","^X","kill","undef","erase","0177","eol","0xff","-icanon","9600","-onlcr","tab3"],"source":"gnu","steps":[{"exit":true}]},
@@ -71,6 +82,7 @@
     {"id":"clear-parity","argv":["parenb","cs7","-parity"],"source":"gnu","steps":[{"exit":true}]},
     {"id":"columns-env","argv":["-a"],"source":"gnu","steps":[{"resize":true,"rows":40,"cols":100},{"exit":true}],"env":{"COLUMNS":"50"}},
     {"id":"w30","argv":["-a"],"steps":[{"resize":true,"rows":45,"cols":30},{"exit":true}],"source":"gnu"},
-    {"id":"w55","argv":["-a"],"steps":[{"resize":true,"rows":45,"cols":55},{"exit":true}],"source":"gnu"}
+    {"id":"w55","argv":["-a"],"steps":[{"resize":true,"rows":45,"cols":55},{"exit":true}],"source":"gnu"},
+    {"id":"tty-order","argv":["size","speed","-onlcr"],"source":"gnu","steps":[{"exit":true}]}
   ]
 }

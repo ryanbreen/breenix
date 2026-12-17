@@ -21,7 +21,7 @@ pub enum Key {
     PageUp,
     PageDown,
     Function(u8),
-    /// XTerm modifier bits (Shift 1, Alt 2, Control 4).
+    /// Breenix console contract §5.5 (Shift 1, Alt 2, Control 4, and Super 8).
     Modified(Box<Key>, u8),
     Paste(Vec<u8>),
 }
@@ -73,6 +73,15 @@ const KEYS: &[(&[u8], Key)] = &[
     (b"\x1b[24~", Key::Function(12)),
 ];
 
+fn byte_key(byte: u8) -> Key {
+    match byte {
+        27 => Key::Escape,
+        8 | 127 => Key::Backspace,
+        b'\n' | b'\r' => Key::Enter,
+        b => Key::Byte(b),
+    }
+}
+
 // XTerm Control Sequences, PC-style function keys. Modified keys insert
 // ";modifier" before the final byte, with parameter 1 for CSI letters.
 // bcapture --linux infocmp -1 -x xterm-256color also gives kcbt (Shift-Tab).
@@ -81,23 +90,50 @@ fn modified(bytes: &[u8]) -> Option<(Key, usize)> {
     if body.starts_with(b"Z") {
         return Some((Key::Modified(Box::new(Key::Byte(b'\t')), 1), 3));
     }
-    let split = body.iter().take(3).position(|&b| b == b';')?;
-    let [modifier @ b'2'..=b'8', end, ..] = body[split + 1..] else {
-        return None;
+    // Console contract §5.5 adds Super, CSI byte;modifier u, and :2.
+    // Each repeat is one more occurrence of the same key.
+    let split = body.iter().take(4).position(|&b| b == b';')?;
+    let (modifier, tail) = match &body[split + 1..] {
+        [b'1', digit @ b'0'..=b'6', tail @ ..] => (10 + (digit - b'0'), tail),
+        [digit @ b'2'..=b'9', tail @ ..] => (digit - b'0', tail),
+        _ => return None,
     };
+    let tail = tail.strip_prefix(b":2").unwrap_or(tail);
+    let end = *tail.first()?;
     let code = &body[..split];
-    let (_, key) = KEYS.iter().find(|(sequence, _)| {
-        sequence.last() == Some(&end)
-            && if end == b'~' {
-                &sequence[2..sequence.len() - 1] == code
-            } else {
-                code == b"1"
-            }
-    })?;
+    let key = if end == b'u' {
+        byte_key(std::str::from_utf8(code).ok()?.parse().ok()?)
+    } else {
+        let (_, key) = KEYS.iter().find(|(sequence, _)| {
+            sequence.last() == Some(&end)
+                && if end == b'~' {
+                    &sequence[2..sequence.len() - 1] == code
+                } else {
+                    code == b"1"
+                }
+        })?;
+        key.clone()
+    };
     Some((
-        Key::Modified(Box::new(key.clone()), modifier - b'1'),
-        split + 5,
+        Key::Modified(Box::new(key), modifier - 1),
+        bytes.len() - tail.len() + 1,
     ))
+}
+
+fn modified_prefix(body: &[u8]) -> bool {
+    // The longest first parameter is a decimal byte (§5.5).
+    let n = body
+        .iter()
+        .take(4)
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if !(1..=3).contains(&n) {
+        return false;
+    }
+    matches!(&body[n..], [] | [b';'] | [b';', b'1'])
+        || matches!(&body[n..],
+            [b';', b'2'..=b'9', rest @ ..] | [b';', b'1', b'0'..=b'6', rest @ ..]
+            if matches!(rest, [] | b":" | b":2"))
 }
 
 #[derive(Default)]
@@ -131,27 +167,15 @@ impl Decoder {
             event
         } else if !expired
             && (START.starts_with(&self.pending)
-                || self.pending.strip_prefix(b"\x1b[").is_some_and(|body| {
-                    let code = match body {
-                        [code @ .., b';'] | [code @ .., b';', b'2'..=b'8'] => code,
-                        _ => return false,
-                    };
-                    KEYS.iter()
-                        .any(|(s, _)| s.ends_with(b"~") && &s[2..s.len() - 1] == code)
-                })
+                || self
+                    .pending
+                    .strip_prefix(b"\x1b[")
+                    .is_some_and(modified_prefix)
                 || KEYS.iter().any(|(s, _)| s.starts_with(&self.pending)))
         {
             return None;
         } else {
-            (
-                match first {
-                    27 => Key::Escape,
-                    8 | 127 => Key::Backspace,
-                    b'\n' | b'\r' => Key::Enter,
-                    b => Key::Byte(b),
-                },
-                1,
-            )
+            (byte_key(first), 1)
         };
         self.pending.drain(..len);
         self.scanned = 0;
