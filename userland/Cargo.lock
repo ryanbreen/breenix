@@ -944,6 +944,7 @@ dependencies = [
  "bu-diag",
  "bu-flate",
  "bu-lzw",
+ "bu-opt",
  "bu-sys",
  "bu-time",
 ]

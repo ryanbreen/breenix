@@ -357,8 +357,8 @@ impl Run {
             }
             return Ok(());
         }
-        // Follow forced file links for data and attributes, but never recurse
-        // through a directory link. Keep the entry identity for unlink.
+        // Follow forced file links for data and attributes. Skip directory
+        // links to avoid cycles, and keep the entry identity for unlink.
         let target;
         let meta = if self.opts.force && entry_meta.is_symlink() {
             target = fs::metadata(path)?;

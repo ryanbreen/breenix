@@ -96,6 +96,27 @@ fn force_does_not_destroy_good_data_on_decode_failure_or_same_file() {
 }
 
 #[test]
+fn long_options_accept_unique_prefixes_and_reject_ambiguous_ones() {
+    let dir = Scratch::new("prefix");
+    fs::write(dir.0.join("a"), b"hi").unwrap();
+    let encoded = dir.run(&["--stdo", "a"]);
+    assert!(encoded.status.success(), "{encoded:?}");
+    fs::write(dir.0.join("t.gz"), encoded.stdout).unwrap();
+    let decoded = dir.run(&["-c", "--dec", "t.gz"]);
+    assert!(decoded.status.success(), "{decoded:?}");
+    assert_eq!(decoded.stdout, b"hi");
+    let suffix = dir.run(&["--suf=.x", "--ke", "a"]);
+    assert!(suffix.status.success(), "{suffix:?}");
+    assert!(dir.0.join("a.x").is_file());
+    let ambiguous = dir.run(&["--ver", "a"]);
+    assert_eq!(ambiguous.status.code(), Some(1));
+    assert!(ambiguous.stderr.starts_with(
+        b"gzip: option '--ver' is ambiguous; possibilities: '--verbose' '--version'\n"
+    ));
+    assert_eq!(fs::read(dir.0.join("a")).unwrap(), b"hi");
+}
+
+#[test]
 fn environment_defaults_precede_explicit_level_and_name() {
     let dir = Scratch::new("env");
     fs::write(dir.0.join("f"), b"abc").unwrap();

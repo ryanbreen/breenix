@@ -1,4 +1,33 @@
 use super::*;
+use bu_opt::{Arg, Spec};
+
+// Resolve one long word at a time so informational options still exit
+// immediately. A detached suffix is consumed by the same code as -S.
+const LONG: &[Spec] = &[
+    Spec::new("ascii", None, Arg::Flag),
+    Spec::new("best", None, Arg::Flag),
+    Spec::new("decompress", None, Arg::Flag),
+    Spec::new("force", None, Arg::Flag),
+    Spec::new("fast", None, Arg::Flag),
+    Spec::new("help", None, Arg::Flag),
+    Spec::new("keep", None, Arg::Flag),
+    Spec::new("list", None, Arg::Flag),
+    Spec::new("license", None, Arg::Flag),
+    Spec::new("name", None, Arg::Flag),
+    Spec::new("no-name", None, Arg::Flag),
+    Spec::new("quiet", None, Arg::Flag),
+    Spec::new("recursive", None, Arg::Flag),
+    Spec::new("rsyncable", None, Arg::Flag),
+    Spec::new("silent", None, Arg::Flag),
+    Spec::new("stdout", None, Arg::Flag),
+    Spec::new("suffix", None, Arg::Optional),
+    Spec::new("synchronous", None, Arg::Flag),
+    Spec::new("test", None, Arg::Flag),
+    Spec::new("to-stdout", None, Arg::Flag),
+    Spec::new("uncompress", None, Arg::Flag),
+    Spec::new("verbose", None, Arg::Flag),
+    Spec::new("version", None, Arg::Flag),
+];
 
 // GNU gzip manual, Invoking gzip. The Unix -a warning, suffix limit,
 // and GZIP allowlist follow gzip 1.13 (bcapture --linux).
@@ -149,49 +178,66 @@ impl Options {
                 files.push(arg);
                 continue;
             }
-            if bytes == b"--" && !env {
+            if bytes == b"--" {
+                if env {
+                    return Err(error(&[
+                        bytes,
+                        b": option not valid in GZIP environment variable",
+                    ]));
+                }
                 files.extend(args);
                 break;
             }
-            let flags: &[u8] = match bytes {
-                b"--decompress" | b"--uncompress" => b"d",
-                b"--keep" => b"k",
-                b"--stdout" | b"--to-stdout" => b"c",
-                b"--recursive" => b"r",
-                b"--list" => b"l",
-                b"--test" => b"t",
-                b"--no-name" => b"n",
-                b"--fast" => b"1",
-                b"--best" => b"9",
-                b"--force" => b"f",
-                b"--quiet" | b"--silent" => b"q",
-                b"--verbose" => b"v",
-                b"--name" => b"N",
-                b"--ascii" => b"a",
-                b"--help" => b"h",
-                b"--license" => b"L",
-                b"--version" => b"V",
-                b"--suffix" => b"S",
-                b"--rsyncable" => {
-                    self.rsyncable = true;
+            let flags: &[u8] = if bytes.starts_with(b"--") {
+                let parsed = bu_opt::getopt_native(LONG, std::slice::from_ref(&arg))
+                    .map_err(|msg| error(&[msg.as_bytes()]))?;
+                let option = &parsed.options[0];
+                if let Some(suffix) = option.value {
+                    if env {
+                        return Err(error(&[
+                            bytes,
+                            b": option not valid in GZIP environment variable",
+                        ]));
+                    }
+                    self.suffix = suffix.to_owned();
                     continue;
                 }
-                b"--synchronous" if !env => {
-                    self.synchronous = true;
-                    continue;
+                match option.name {
+                    "decompress" | "uncompress" => b"d",
+                    "keep" => b"k",
+                    "stdout" | "to-stdout" => b"c",
+                    "recursive" => b"r",
+                    "list" => b"l",
+                    "test" => b"t",
+                    "no-name" => b"n",
+                    "fast" => b"1",
+                    "best" => b"9",
+                    "force" => b"f",
+                    "quiet" | "silent" => b"q",
+                    "verbose" => b"v",
+                    "name" => b"N",
+                    "ascii" => b"a",
+                    "help" => b"h",
+                    "license" => b"L",
+                    "version" => b"V",
+                    "suffix" => b"S",
+                    "rsyncable" => {
+                        self.rsyncable = true;
+                        continue;
+                    }
+                    "synchronous" if !env => {
+                        self.synchronous = true;
+                        continue;
+                    }
+                    _ => {
+                        return Err(error(&[
+                            bytes,
+                            b": option not valid in GZIP environment variable",
+                        ]))
+                    }
                 }
-                _ if !env && bytes.starts_with(b"--suffix=") => {
-                    self.suffix = OsStr::from_bytes(&bytes[b"--suffix=".len()..]).to_owned();
-                    continue;
-                }
-                _ if bytes.starts_with(b"--") => {
-                    return Err(if env {
-                        error(&[bytes, b": option not valid in GZIP environment variable"])
-                    } else {
-                        error(&[b"unrecognized option '", bytes, b"'"])
-                    });
-                }
-                _ => &bytes[1..],
+            } else {
+                &bytes[1..]
             };
             for (i, &b) in flags.iter().enumerate() {
                 if env && !matches!(b, b'1'..=b'9' | b'n' | b'N' | b'q' | b'v') {
