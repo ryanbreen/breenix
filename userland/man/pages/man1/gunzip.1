@@ -32,7 +32,8 @@ Send the result to standard output and leave the input alone.
 Retain input files when writing to disk.
 .TP
 .B \-r, \-\-recursive
-Process directory contents, including subdirectories. Skip symbolic links.
+Process directory contents, including subdirectories. With \-f, follow
+symbolic links to files. Never descend through directory links.
 .TP
 .B \-l, \-\-list
 Show sizes, savings, and output names. For a sequence of gzip members,

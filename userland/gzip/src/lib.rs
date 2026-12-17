@@ -339,9 +339,9 @@ impl Run {
         result.report(&self.opts, path, None)
     }
 
-    fn file(&mut self, path: &Path, meta: &Metadata) -> io::Result<()> {
+    fn file(&mut self, path: &Path, entry_meta: &Metadata) -> io::Result<()> {
         let name = path.as_os_str();
-        if meta.is_dir() {
+        if entry_meta.is_dir() {
             if !self.opts.recursive {
                 self.message(name, " is a directory -- ignored", 2, false);
                 return Ok(());
@@ -350,13 +350,25 @@ impl Run {
             let entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
             for entry in entries {
                 let child = entry.path();
-                if entry.file_type()?.is_symlink() {
+                if !self.opts.force && entry.file_type()?.is_symlink() {
                     continue;
                 }
                 self.operand(&child);
             }
             return Ok(());
         }
+        // Follow forced file links for data and attributes, but never recurse
+        // through a directory link. Keep the entry identity for unlink.
+        let target;
+        let meta = if self.opts.force && entry_meta.is_symlink() {
+            target = fs::metadata(path)?;
+            if target.is_dir() {
+                return Ok(());
+            }
+            &target
+        } else {
+            entry_meta
+        };
         if !meta.is_file() && !self.opts.stdout {
             self.message(name, ": not a regular file -- ignored", 2, false);
             return Ok(());
@@ -449,7 +461,9 @@ impl Run {
                 return Err(io::Error::other("output changed"));
             }
             if staged {
-                if fs::symlink_metadata(&dest).is_ok_and(|m| same(meta, &m) || same(&created, &m)) {
+                if fs::symlink_metadata(&dest)
+                    .is_ok_and(|m| same(meta, &m) || same(entry_meta, &m) || same(&created, &m))
+                {
                     return Err(io::Error::other("input and output are the same file"));
                 }
                 if self.opts.force {
@@ -486,7 +500,7 @@ impl Run {
             File::open(parent)?.sync_all()?;
         }
         if !self.opts.keep {
-            if !same(meta, &fs::symlink_metadata(path)?) {
+            if !same(entry_meta, &fs::symlink_metadata(path)?) {
                 return Err(io::Error::other("input changed"));
             }
             fs::remove_file(path)?;

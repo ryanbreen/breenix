@@ -48,6 +48,33 @@ fn restore_confines_names_and_force_replaces_only_the_directory_entry() {
 }
 
 #[test]
+fn force_compresses_link_operands_and_recursive_entries_without_removing_targets() {
+    let dir = Scratch::new("links");
+    let p = &dir.0;
+    let data = b"hello world hello world\n";
+    fs::write(p.join("a"), data).unwrap();
+    fs::File::open(p.join("a"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(12345))
+        .unwrap();
+    fs::create_dir(p.join("d")).unwrap();
+    symlink("a", p.join("link")).unwrap();
+    symlink("../a", p.join("d/l")).unwrap();
+    let direct = dir.run(&["-f", "link"]);
+    let recursive = dir.run(&["-rf", "d"]);
+    for (result, link) in [(direct, "link"), (recursive, "d/l")] {
+        assert!(result.status.success(), "{result:?}");
+        assert!(result.stderr.is_empty());
+        assert!(!p.join(link).exists());
+        assert_eq!(fs::read(p.join("a")).unwrap(), data);
+        let output = format!("{link}.gz");
+        let compressed = fs::read(p.join(&output)).unwrap();
+        assert_eq!(&compressed[4..8], &12345u32.to_le_bytes());
+        assert_eq!(dir.run(&["-dc", &output]).stdout, data);
+    }
+}
+
+#[test]
 fn force_does_not_destroy_good_data_on_decode_failure_or_same_file() {
     let dir = Scratch::new("force");
     let p = &dir.0;
