@@ -351,8 +351,12 @@ fn vcs_rows(n: usize) -> Verdict<Vec<String>> {
         .collect())
 }
 
-fn vcs_has(n: usize, marker: &str) -> Verdict<bool> {
+pub(super) fn vcs_has(n: usize, marker: &str) -> Verdict<bool> {
     Ok(vcs_rows(n)?.iter().any(|row| row.contains(marker)))
+}
+
+pub(super) fn release_spare(n: u64) -> Verdict {
+    tty0()?.ok("release spare", text::VT_DISALLOCATE, n).map(drop)
 }
 
 /// The rows `/proc/console/check` read back, after checking the screen
@@ -461,7 +465,7 @@ pub fn vt_devices_eight_terminals() -> CaseResult {
         }
         drop(terms);
         for n in [7, 8] {
-            tty0()?.ok("release spare", text::VT_DISALLOCATE, n)?;
+            release_spare(n)?;
         }
         Ok(())
     })

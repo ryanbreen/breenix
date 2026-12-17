@@ -230,8 +230,10 @@ before the query. The `next` case expects the kernel's free VT number or
 the no-free-terminal error. The `unchanged` cases check for side effects.
 
 The `console` cases run the console suite's chvt checks against the staged
-binary. The non-root check needs an unclaimed tty3 and will fail if a
-login service owns it. When testing before an image update, build the
+binary. The non-root check acquires tty7 without taking it from another
+session, checks the marker in `/dev/vcs7` and the displayed pixels, then
+restores the foreground and releases the spare. The bad-number case
+expects tty7 and tty8 to be unallocated. Before an image update, build the
 temporary btest with `BTEST_SUITE_CONSOLE` set to the absolute path of
 the matching staged suite-console. Installed builds use `/sbin/suite-console`.
 

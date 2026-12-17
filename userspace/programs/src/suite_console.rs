@@ -959,22 +959,22 @@ fn chvt_case(run: impl FnOnce(&str) -> Verdict) -> CaseResult {
 }
 
 fn chvt_chvt_switches() -> CaseResult {
-    chvt_case(|chvt| {
-        let tty3 = VtFd::open(3)?;
+    // Console contract §§1 and 4.1: tty7 is the first spare without a getty.
+    let mut opened = false;
+    let result = chvt_case(|chvt| {
+        require(foreground()? != 7, "tty7 is already in the foreground")?;
+        let tty7 = VtFd::open(7)?;
+        opened = true;
         let pid = match libbreenix::process::fork().map_err(|e| e.to_string())? {
             libbreenix::process::ForkResult::Child => {
                 let result = (|| -> Verdict {
                     libbreenix::process::setsid().map_err(|e| e.to_string())?;
-                    vt_ioctl(tty3.0, 0x540E, 0)?; // TIOCSCTTY before dropping root.
+                    vt_ioctl(tty7.0, libbreenix::termios::request::TIOCSCTTY, 0)?;
                     // Leave an existing session's screen intact if acquisition fails.
-                    io::write(tty3.0, b"\x1bcchvt-switch-witness\r\n").map_err(|e| e.to_string())?;
-                    #[cfg(target_arch = "x86_64")]
-                    const SETUID: u64 = 105;
-                    #[cfg(target_arch = "aarch64")]
-                    const SETUID: u64 = 146;
-                    require(unsafe { raw::syscall1(SETUID, 1000) } as i64 == 0, "setuid(1000)")?;
-                    let mut command = VtChild::spawn(chvt, &["chvt", "3"])?;
-                    require(command.wait()? == 0, "non-root chvt 3 failed")
+                    io::write(tty7.0, b"\x1bcchvt-switch-witness\r\n").map_err(|e| e.to_string())?;
+                    require(unsafe { raw::syscall1(nr::SETUID, 1000) } as i64 == 0, "setuid(1000)")?;
+                    let mut command = VtChild::spawn(chvt, &["chvt", "7"])?;
+                    require(command.wait()? == 0, "non-root chvt 7 failed")
                 })();
                 if let Err(reason) = &result { eprintln!("chvt credential probe: {reason}"); }
                 libbreenix::process::exit(if result.is_ok() { 0 } else { 1 });
@@ -983,12 +983,20 @@ fn chvt_chvt_switches() -> CaseResult {
         };
         let mut child = VtChild(pid.raw() as i32, false);
         require(child.wait()? == 0, "chvt with a non-root controlling VT failed")?;
-        require(foreground()? == 3, "chvt did not select tty3")?;
+        require(foreground()? == 7, "chvt did not select tty7")?;
+        require(vcs_has(7, "chvt-switch-witness")?, "vcs7 witness missing")?;
         let check = screen_check()?;
-        require(check.lines().any(|l| l == "console foreground: tty3"), "read-back is not tty3")?;
-        require(check.lines().any(|l| l == "console row: chvt-switch-witness"), "tty3 witness missing")?;
+        require(check.lines().any(|l| l == "console foreground: tty7"), "read-back is not tty7")?;
+        require(check.lines().any(|l| l == "console row: chvt-switch-witness"), "tty7 witness missing")?;
         identical(&check)
-    })
+    });
+    // Closing the last descriptor leaves the spare allocated. Release it
+    // after restoring the foreground, even if a screen check failed.
+    if opened {
+        result.and(measured(|| release_spare(7)))
+    } else {
+        result
+    }
 }
 
 fn chvt_chvt_bad_number() -> CaseResult {
