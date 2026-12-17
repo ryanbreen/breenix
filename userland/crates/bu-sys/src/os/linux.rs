@@ -1,0 +1,137 @@
+//! Linux LP64. Black-box observations on ARM64 Linux 7.0.14 in the pinned
+//! bcapture image. The probes record inputs and expected results. The x86-64
+//! open flags have a separate ABI and require a native run at release.
+use super::posix::checked;
+use std::{io, os::unix::process::CommandExt, process::Command};
+
+#[path = "linux/tty.rs"]
+pub(crate) mod tty;
+pub use tty::{tcgetattr, tcsetattr};
+#[path = "linux/signals.rs"]
+pub(crate) mod signals;
+
+// POSIX timespec, LP64 time_t and long. utimensat(2), tested by timestamps.
+#[repr(C)]
+pub(crate) struct Time {
+    pub sec: i64,
+    pub nsec: i64,
+}
+
+table! {
+    "open(2)" => files {
+        O_DIRECTORY: u32 = if cfg!(target_arch = "aarch64") { 0x4000 } else { 0x10000 };
+        O_NOFOLLOW: u32 = if cfg!(target_arch = "aarch64") { 0x8000 } else { 0x20000 };
+        O_NONBLOCK: u32 = 0x800;
+    }
+    "stat(2), mknod(2)" => files {
+        S_IFMT: u32 = 0o170000;
+        S_IFIFO: u32 = 0o010000;
+        S_IFCHR: u32 = 0o020000;
+        S_IFDIR: u32 = 0o040000;
+        S_IFBLK: u32 = 0o060000;
+        S_IFREG: u32 = 0o100000;
+        S_IFLNK: u32 = 0o120000;
+    }
+    "access(2)" => files {
+        R_OK: u32 = 4;
+        W_OK: u32 = 2;
+        X_OK: u32 = 1;
+    }
+    "utimensat(2)" => timestamps {
+        AT_FDCWD: i32 = -100;
+        AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+    }
+    "fcntl(2), close(2)" => process_and_descriptors {
+        F_GETFD: i32 = 1;
+        F_GETFL: i32 = 3;
+        F_SETFL: i32 = 4;
+        EBADF: i32 = 9;
+    }
+    "kill(2)" => process_and_descriptors { ESRCH: i32 = 3; }
+    "flock(2)" => process_and_descriptors {
+        LOCK_EX: i32 = 2;
+        LOCK_NB: i32 = 4;
+    }
+    "signal(2)" => scratch_cleanup {
+        SIG_DFL: usize = 0;
+        SIG_IGN: u64 = 1;
+        SIG_ERR: usize = usize::MAX;
+    }
+    "signal(2), kill(2)" => notifications {
+        SIGHUP: i32 = 1;
+        SIGINT: i32 = 2;
+        SIGQUIT: i32 = 3;
+        SIGKILL: i32 = 9;
+        SIGUSR1: i32 = 10;
+        SIGPIPE: i32 = 13;
+        SIGALRM: i32 = 14;
+        SIGTERM: i32 = 15;
+        SIGCHLD: i32 = 17;
+        SIGXCPU: i32 = 24;
+        SIGXFSZ: i32 = 25;
+        SIGWINCH: i32 = 28;
+    }
+    "sigprocmask(2)" => notifications {
+        SIG_BLOCK: i32 = 0;
+        SIG_SETMASK: i32 = 2;
+    }
+    "termios(3)" => terminal_modes {
+        NCCS: usize = 32;
+        TCSANOW: i32 = 0;
+        ECHO: u32 = 8;
+        VERASE: usize = 2;
+        VEOF: usize = 4;
+    }
+    "ioctl(2)" => terminal_modes {
+        TIOCGWINSZ: usize = 0x5413;
+        TIOCSWINSZ: usize = 0x5414;
+    }
+    "ioctl(2), fcntl(2)" => child_terminal_and_limits {
+        TIOCSCTTY: usize = 0x540e;
+        F_SETFD: i32 = 2;
+        FD_CLOEXEC: i32 = 1;
+    }
+    "getrlimit(2)" => child_terminal_and_limits {
+        RLIMIT_CPU: i32 = 0;
+        RLIMIT_FSIZE: i32 = 1;
+        RLIMIT_NPROC: i32 = 6;
+        RLIMIT_AS: i32 = 9;
+    }
+    "poll(2), read(2)" => recorder_io {
+        POLLIN: i16 = 1;
+        POLLOUT: i16 = 4;
+        EIO: i32 = 5;
+    }
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+pub enum Resource {
+    CpuSeconds = RLIMIT_CPU,
+    FileSize = RLIMIT_FSIZE,
+    ProcessCount = RLIMIT_NPROC,
+    AddressSpace = RLIMIT_AS,
+}
+
+pub fn prepare_case_child(command: &mut Command, caps: &[(Resource, u64)]) {
+    // getrlimit(2), LP64 soft and hard limits, tested by child_terminal_and_limits.
+    extern "C" {
+        fn getrlimit(resource: i32, limits: *mut [u64; 2]) -> i32;
+        fn setrlimit(resource: i32, limits: *const [u64; 2]) -> i32;
+    }
+    crate::launch::new_session(command, false);
+    let caps = caps.to_vec();
+    // SAFETY: the limits are copied before fork. Each call uses stack
+    // storage and scalar errno conversion. Preserve stricter limits.
+    unsafe {
+        command.pre_exec(move || {
+            for &(resource, cap) in &caps {
+                let mut limits = [0; 2];
+                checked(getrlimit(resource as i32, &mut limits))?;
+                let limits = limits.map(|limit| limit.min(cap));
+                checked(setrlimit(resource as i32, &limits))?;
+            }
+            Ok(())
+        });
+    }
+}

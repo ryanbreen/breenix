@@ -1,6 +1,8 @@
-//! Shared command edges on macOS and FreeBSD. The C calls below use the
+//! Shared command edges on Linux, macOS, and FreeBSD. The C calls below use the
 //! POSIX interfaces. Native records stay on this side of the boundary.
 use super::abi;
+#[cfg(target_os = "linux")]
+use crate::process;
 use crate::Timespec;
 use std::{
     ffi::{c_char, CStr, CString},
@@ -14,6 +16,7 @@ use std::{
     process::Command,
 };
 
+#[cfg(not(target_os = "linux"))]
 mod deferred;
 #[cfg(target_os = "macos")]
 pub mod terminal;
@@ -21,9 +24,11 @@ pub mod terminal;
 pub use terminal::{tcgetattr, tcsetattr};
 #[cfg(target_os = "macos")]
 mod notifications;
+#[cfg(not(target_os = "linux"))]
 pub use deferred::*;
 #[cfg(target_os = "macos")]
 pub use notifications::wait_for_child;
+#[cfg(not(target_os = "linux"))]
 pub mod identity;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_times;
@@ -34,16 +39,20 @@ extern "C" {
     fn utimensat(dir: i32, path: *const c_char, times: *const abi::Time, flags: i32) -> i32;
     fn futimens(fd: i32, times: *const abi::Time) -> i32;
     // mkfifo(2) and umask(2), mode_t. files checks creation and mode.
+    #[cfg(not(target_os = "linux"))]
     fn mkfifo(path: *const c_char, mode: u16) -> i32;
+    #[cfg(not(target_os = "linux"))]
     fn umask(mode: u16) -> u16;
     fn fchdir(fd: i32) -> i32;
     #[link_name = "isatty"]
     fn terminal_fd(fd: i32) -> i32;
+    #[cfg(not(target_os = "linux"))]
     fn getgid() -> u32;
+    #[cfg(not(target_os = "linux"))]
     fn dup2(from: i32, to: i32) -> i32;
 }
 
-fn checked(result: i32) -> io::Result<()> {
+pub(crate) fn checked(result: i32) -> io::Result<()> {
     if result < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -63,6 +72,18 @@ pub fn access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     checked(unsafe { path_access(path.as_ptr(), mode as i32) })
 }
 
+#[cfg(target_os = "linux")]
+pub fn make_node(path: &Path, mode: u32, device: u64) -> io::Result<()> {
+    // mknod(2), LP64 mode_t and dev_t. files checks FIFO creation.
+    extern "C" {
+        fn mknod(path: *const c_char, mode: u32, device: u64) -> i32;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the terminated path lives through mknod.
+    checked(unsafe { mknod(path.as_ptr(), mode, device) })
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn make_node(path: &Path, mode: u32, _device: u64) -> io::Result<()> {
     // cp needs unprivileged FIFO creation. Device nodes require the
     // host-specific dev_t interface in the directory and node lane.
@@ -74,6 +95,7 @@ pub fn make_node(path: &Path, mode: u32, _device: u64) -> io::Result<()> {
     checked(unsafe { mkfifo(path.as_ptr(), (mode & 0o7777) as u16) })
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn replace_umask(mask: u32) -> u32 {
     // SAFETY: only permission bits are passed to umask(2).
     u32::from(unsafe { umask((mask & 0o777) as u16) })
@@ -114,6 +136,7 @@ pub fn set_link_times_at(dir: BorrowedFd<'_>, path: &CStr, time: Timespec) -> io
 
 pub mod datetime {
     use super::*;
+    #[cfg(not(target_os = "linux"))]
     pub fn resolution() -> io::Result<Timespec> {
         unsupported()
     }
@@ -132,6 +155,7 @@ pub fn isatty_fd(fd: u32) -> bool {
     unsafe { terminal_fd(fd as i32) == 1 }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn real_gid() -> u32 {
     // SAFETY: getgid(2) has no arguments.
     unsafe { getgid() }
@@ -156,10 +180,12 @@ pub fn child_directory(cmd: &mut Command, dir: File) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn errno_name(error: &io::Error) -> String {
     error.to_string()
 }
 
+#[cfg(not(target_os = "linux"))]
 pub mod process {
     use super::*;
     pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
@@ -243,6 +269,7 @@ pub mod process {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub mod launch {
     use super::*;
     #[cfg(target_os = "freebsd")]

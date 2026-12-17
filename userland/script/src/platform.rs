@@ -1,4 +1,4 @@
-//! The existing Breenix and transitional Linux recorder calls.
+//! Breenix recorder calls.
 use bu_sys::terminal::{cfmakeraw, iflag, Termios};
 use libbreenix::{
     error::Error,

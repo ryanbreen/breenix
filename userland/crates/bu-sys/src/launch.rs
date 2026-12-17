@@ -1,11 +1,19 @@
 //! Descriptor and signal setup for single-threaded command launchers.
-use super::{descriptor, os_error, process, signal::*};
+#[cfg(target_os = "breenix")]
+use super::process;
+use super::{descriptor, os_error, signal::*};
+#[cfg(target_os = "linux")]
+pub use crate::os::abi::{
+    signals::wait_signal,
+    tty::{controlling_stdout, inherit, session},
+};
 use libbreenix::{io as fd, types::Fd};
+#[cfg(target_os = "breenix")]
+use std::time::Duration;
 use std::{
     io,
     os::{fd::AsFd, unix::process::CommandExt},
     process::Command,
-    time::Duration,
 };
 pub fn redirect(from: &impl AsFd, to: u32) -> io::Result<()> {
     fd::dup2(descriptor(from.as_fd()), Fd::from_raw(to.into()))
@@ -57,6 +65,7 @@ pub fn with_pager_signals(run: impl FnOnce() -> io::Result<()>) -> io::Result<()
 pub fn group_leader() -> io::Result<bool> {
     Ok(libbreenix::process::getpgrp().map_err(os_error)?.raw() == u64::from(std::process::id()))
 }
+#[cfg(target_os = "breenix")]
 pub fn session(ctty: bool) -> io::Result<()> {
     process::setsid()?;
     if ctty {
@@ -77,6 +86,7 @@ pub fn new_session(cmd: &mut Command, ctty: bool) {
         cmd.pre_exec(move || session(ctty));
     }
 }
+#[cfg(target_os = "breenix")]
 pub fn inherit(fd: i32, close: bool) -> io::Result<()> {
     let fd = Fd::from_raw(fd as u64);
     let flags = fd::fcntl_getfd(fd).map_err(os_error)? as i32;
@@ -136,6 +146,7 @@ pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<imp
         }
     })
 }
+#[cfg(target_os = "breenix")]
 pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<i32>> {
     use libbreenix::{
         error::Error,
@@ -157,6 +168,7 @@ pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<
 
 /// After prepare_case_child's setsid, stdout is the new PTY slave even
 /// when stdin is a pipe. TIOCSCTTY does not request a takeover.
+#[cfg(target_os = "breenix")]
 pub fn controlling_stdout(cmd: &mut Command) {
     // SAFETY: only an ioctl and scalar errno conversion after fork.
     unsafe {

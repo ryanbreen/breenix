@@ -73,7 +73,15 @@ fn run() -> io::Result<i32> {
     bu_sys::default_sigchld()?;
     let mask = [SIGCHLD, SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGALRM, sig]
         .into_iter()
-        .filter(|&n| n != 0 && n != SIGKILL && n != SIGSTOP)
+        .filter(|&n| {
+            // Linux kill(2) can send real-time signals that the runtime
+            // reserves. Leave those out of the supervisor's wait mask.
+            #[cfg(target_os = "linux")]
+            if n > SIGSYS && matches!(sigaction(n, None, None), Err(e) if e.kind() == io::ErrorKind::InvalidInput) {
+                return false;
+            }
+            n != 0 && n != SIGKILL && n != SIGSTOP
+        })
         .fold(0u64, |m, n| m | (1u64 << (n - 1)));
     let restore = launch::monitor(&mut cmd, mask, foreground)?;
     let mut child = match cmd.spawn() {

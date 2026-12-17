@@ -1,13 +1,33 @@
 //! Signal names and sets use the active backend's numbers.
+#[cfg(target_os = "linux")]
+pub use crate::os::abi::signals::{sigaction, sigprocmask};
+#[cfg(target_os = "linux")]
+pub use crate::os::abi::{SIG_BLOCK, SIG_IGN, SIG_SETMASK};
 use crate::{os::signal as native, os_error};
 use std::io;
+#[cfg(target_os = "linux")]
+mod numbers {
+    // Other signal names move with the process tools in PU3-D.
+    pub use super::native::{
+        SIGABRT, SIGBUS, SIGCONT, SIGFPE, SIGILL, SIGIO, SIGPROF, SIGPWR, SIGSEGV, SIGSTKFLT,
+        SIGSTOP, SIGSYS, SIGTRAP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR2, SIGVTALRM,
+    };
+    pub use crate::os::abi::{
+        SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGUSR1, SIGWINCH,
+        SIGXCPU, SIGXFSZ,
+    };
+}
+#[cfg(target_os = "breenix")]
+use native as numbers;
+#[cfg(target_os = "breenix")]
+pub use native::{SIG_BLOCK, SIG_IGN, SIG_SETMASK};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Signal(i32);
 
 macro_rules! names {
     ($($short:ident = $name:ident),+ $(,)?) => {
-        $(pub const $name:i32=native::$name;)+
+        $(pub const $name:i32=numbers::$name;)+
         impl Signal {
             $(pub const $short:Self=Self($name);)+
         }
@@ -38,8 +58,7 @@ impl Signal {
 
 pub use native::{
     sigmask, signame, ITIMER_PROF, ITIMER_REAL, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK,
-    SA_RESETHAND, SA_RESTART, SA_RESTORER, SA_SIGINFO, SIG_BLOCK, SIG_DFL, SIG_IGN, SIG_SETMASK,
-    SIG_UNBLOCK,
+    SA_RESETHAND, SA_RESTART, SA_RESTORER, SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -67,13 +86,21 @@ impl SignalSet {
 
     /// Atomically unblock the selected notifications for the duration of the wait.
     pub fn suspend_without(self, notifications: Self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        return crate::os::abi::signals::suspend(self.0 & !notifications.0);
+        #[cfg(target_os = "breenix")]
         native::sigsuspend(&(self.0 & !notifications.0)).map_err(os_error)
     }
 }
+#[cfg(target_os = "breenix")]
 pub fn sigprocmask(how: i32, set: Option<&u64>, old: Option<&mut u64>) -> io::Result<()> {
     native::sigprocmask(how, set, old).map_err(os_error)
 }
 pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    // SAFETY: kill(2) receives only scalar process and signal numbers.
+    return crate::os::posix::checked(unsafe { crate::kill(pid, signal) });
+    #[cfg(target_os = "breenix")]
     native::kill(pid, signal).map_err(os_error)
 }
 
@@ -85,6 +112,25 @@ pub struct Sigaction {
     pub mask: u64,
 }
 impl Sigaction {
+    #[cfg(target_os = "linux")]
+    pub fn new(handler: extern "C" fn(i32)) -> Self {
+        Self {
+            handler: handler as *const () as u64,
+            ..Self::default()
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn new_without_restorer(handler: extern "C" fn(i32)) -> Self {
+        Self::new(handler)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn ignore() -> Self {
+        Self {
+            handler: SIG_IGN,
+            ..Self::default()
+        }
+    }
+    #[cfg(target_os = "breenix")]
     fn from_native(a: native::Sigaction) -> Self {
         Self {
             handler: a.handler,
@@ -93,6 +139,7 @@ impl Sigaction {
             mask: a.mask,
         }
     }
+    #[cfg(target_os = "breenix")]
     fn native(&self) -> native::Sigaction {
         native::Sigaction {
             handler: self.handler,
@@ -101,12 +148,15 @@ impl Sigaction {
             mask: self.mask,
         }
     }
+    #[cfg(target_os = "breenix")]
     pub fn new(handler: extern "C" fn(i32)) -> Self {
         Self::from_native(native::Sigaction::new(handler))
     }
+    #[cfg(target_os = "breenix")]
     pub fn new_without_restorer(handler: extern "C" fn(i32)) -> Self {
         Self::from_native(native::Sigaction::new_without_restorer(handler))
     }
+    #[cfg(target_os = "breenix")]
     pub fn ignore() -> Self {
         Self::from_native(native::Sigaction::ignore())
     }
@@ -114,6 +164,7 @@ impl Sigaction {
         Self::default()
     }
 }
+#[cfg(target_os = "breenix")]
 pub fn sigaction(
     sig: i32,
     action: Option<&Sigaction>,

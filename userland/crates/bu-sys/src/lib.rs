@@ -26,11 +26,11 @@ pub fn terminal_columns(fd: std::os::fd::BorrowedFd<'_>) -> Option<u16> {
 }
 
 const SIGPIPE: i32 = signal::SIGPIPE;
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+#[cfg(target_os = "breenix")]
 const SIG_DFL: usize = 0;
-#[cfg(any(target_os = "breenix", target_os = "linux"))]
+#[cfg(target_os = "breenix")]
 const SIG_ERR: usize = usize::MAX;
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
 use os::abi::{SIG_DFL, SIG_ERR};
 const STDOUT_FILENO: i32 = 1;
 
