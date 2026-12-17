@@ -43,6 +43,25 @@
         "PAGER": "grep -n hi"
       },
       "fixture": "pager"
+    },
+    {
+      "id": "option",
+      "argv": [
+        "-n",
+        "5",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "option"
+    },
+    {
+      "id": "plus",
+      "argv": [
+        "+/return",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "plus"
     }
   ]
 }

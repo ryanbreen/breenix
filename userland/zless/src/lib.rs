@@ -13,12 +13,29 @@ fn page(name: &str) -> io::Result<u8> {
     let mut args = env::args_os().skip(1).peekable();
     if let Some(arg) = args.peek() {
         if arg == "--help" {
-            println!("Usage: {name} [OPTION]... [FILE]...\nPage plain or compressed text. Put pager options before file names.\nUse -- before a name beginning with a dash.");
+            if more {
+                println!("Usage: zmore [--] [FILE]...\nPage plain or compressed text. Set PAGER to supply pager options.");
+            } else {
+                println!("Usage: {name} [OPTION]... [FILE]...\nPage plain or compressed text. Put pager options before file names.\nUse -- before a name beginning with a dash.");
+            }
             return Ok(0);
         }
         if arg == "--version" {
             println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
             return Ok(0);
+        }
+        if more && arg == "--" {
+            args.next();
+        } else if more && arg != "-" && arg.as_bytes().starts_with(b"-") {
+            io::stderr().write_all(
+                &[
+                    b"zmore: ".as_slice(),
+                    arg.as_bytes(),
+                    b": unknown option; try '/usr/bin/zmore --help' for help\n",
+                ]
+                .concat(),
+            )?;
+            return Ok(1);
         }
     }
     let mut cmd = if more {
@@ -42,24 +59,6 @@ fn page(name: &str) -> io::Result<u8> {
 
     // Breenix more, like more(1), does not run LESSOPEN. Feed its stdin
     // directly so the installed pager works without changing ordinary more.
-    while let Some(arg) = args.peek() {
-        let word = arg.as_bytes();
-        if word == b"--" {
-            args.next();
-            break;
-        }
-        if word == b"-" || !matches!(word.first(), Some(b'-' | b'+')) {
-            break;
-        }
-        let number = word == b"--lines" || (!word.starts_with(b"--") && word.ends_with(b"n"));
-        cmd.arg(args.next().unwrap());
-        if number {
-            cmd.arg(
-                args.next()
-                    .ok_or_else(|| io::Error::other("missing line count"))?,
-            );
-        }
-    }
     let mut files: Vec<_> = args.collect();
     if files.is_empty() {
         files.push("-".into());

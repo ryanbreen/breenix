@@ -2,7 +2,7 @@
 .SH NAME
 zmore \- page compressed or plain text with more
 .SH SYNOPSIS
-.B zmore [MORE-OPTION]... [FILE]...
+.B zmore [\-\-] [FILE]...
 .SH DESCRIPTION
 Expand each file and send the contents to more.
 A dash or no operands reads standard input.
@@ -10,8 +10,9 @@ A heading identifies each file when several are given.
 Input errors appear in the pager. Its exit status determines the result.
 Use Space for the next screen, Return for a line, and q to leave.
 .SH OPTIONS
-Put pager options before the names. Use \-n N for N lines per screen,
-\-s to squeeze blank lines, or \-\- to end option processing.
+Use \-\- before a leading file name that starts with a dash.
+Names beginning with a plus sign are file operands.
+Supply pager options through PAGER.
 .SH ENVIRONMENT
 .B PAGER
 selects the pager and its whitespace-separated arguments.
