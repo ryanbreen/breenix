@@ -1,9 +1,9 @@
 .TH TAR 1 "December 2026" Breenix "User Commands"
 .SH NAME
-tar \- create, inspect, or extract a plain or compressed archive
+tar \- create, edit, compare, list, or extract archives
 .SH SYNOPSIS
 .B tar
-.RB { \-c | \-t | \-x }
+.I operation
 .RB [ \-f " archive" ]
 .RI [ option ...]
 .RI [ name ...]
@@ -12,12 +12,44 @@ Choose one operation. Creation walks directories recursively. Listing
 and extraction select the named members and their descendants, or
 the entire archive if no names are given. A missing archive argument
 or a dash selects the standard stream for the operation.
-.SH OPTIONS
+.SH OPERATIONS
 .TP
 .B \-c, \-t, \-x
 Create, list, or extract, respectively. Traditional forms such as
 .B tar xvf bundle.tar
 also work.
+.TP
+.B \-r, \-\-append
+Add files at the end of a named archive. Earlier copies remain in place.
+.TP
+.B \-u, \-\-update
+Append files missing from the archive and files newer than their archived
+copies. A directory operand also checks files below it.
+.TP
+.B \-A, \-\-catenate, \-\-concatenate
+Append archives in operand order. The destination loses its end marker.
+Each input keeps its own end marker, so a normal listing stops at the end
+of the first appended archive. Append one archive per invocation to keep
+all members visible to a normal reader. Skip sources without a complete
+first header or zero block, report their names, and exit with status 2.
+.TP
+.B \-\-delete
+Remove the named members, including earlier copies and descendants.
+With \-f \-, read from standard input and write the edited archive to
+standard output. Editing a named archive needs space for a temporary
+copy. Try the archive directory first. If permission is denied, use
+the temporary directory selected by TMPDIR or the system default.
+Archive edits require uncompressed data.
+.TP
+.B \-d, \-\-compare, \-\-diff
+Compare selected members with disk files. Check file data, permissions,
+ownership, times, and links. With no names, check the whole archive.
+Extra files on disk do not count as differences.
+.TP
+.B \-\-test\-label
+Print the volume label, if present. With operands, check whether any
+matches the label. Use \-v to print the label while testing.
+.SH OPTIONS
 .TP
 .B \-f FILE, \-\-file=FILE
 Read or write FILE. Remote archives are unsupported.
@@ -136,6 +168,12 @@ tar -caf work.tar.gz -C project src
 tar -tf work.tar.gz
 tar -tf work.tar.gz --wildcards --no-anchored '*.txt'
 tar -xpf work.tar.gz -C copy
+tar -uf work.tar -C project src
+tar -df work.tar -C project src
 .EE
+.SH EXIT STATUS
+Status 0 indicates success. Status 1 indicates a difference or a label
+mismatch. Status 2 indicates an error, including a requested member
+missing from the archive.
 .SH SEE ALSO
 bzip2(1), cpio(1), gzip(1), xz(1)

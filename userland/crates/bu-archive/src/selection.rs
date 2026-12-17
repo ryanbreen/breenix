@@ -358,6 +358,12 @@ impl Selection {
         self.since.is_none_or(|limit| time >= limit)
     }
 
+    pub fn excluded_for_compare_or_delete(&self, name: &[u8]) -> bool {
+        self.exclude
+            .iter()
+            .any(|p| bu_walk::matches_path_suffix(std::ffi::OsStr::from_bytes(&p.text), path(name)))
+    }
+
     pub fn selected(&self, files: &[Operand], found: &mut [bool], e: &Entry) -> bool {
         if !files.is_empty() {
             let Some(i) = files.iter().position(|p| p.pattern.matches(&e.name, false)) else {

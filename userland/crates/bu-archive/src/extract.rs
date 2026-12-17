@@ -190,9 +190,9 @@ impl Attr {
 // GNU tar, --numeric-owner. Resolve local account names once and
 // fall back to the recorded number if the name isn't known here.
 #[derive(Default)]
-struct Accounts(OnceCell<BTreeMap<Vec<u8>, u32>>);
+pub(super) struct Accounts(OnceCell<BTreeMap<Vec<u8>, u32>>);
 impl Accounts {
-    fn resolve(&self, file: &str, name: &[u8], fallback: u32) -> u32 {
+    pub(super) fn resolve(&self, file: &str, name: &[u8], fallback: u32) -> u32 {
         if name.is_empty() {
             return fallback;
         }
