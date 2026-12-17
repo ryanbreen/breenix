@@ -1,0 +1,2 @@
+{prog}: Cannot use multi-volume compressed archives
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

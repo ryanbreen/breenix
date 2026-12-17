@@ -1,6 +1,36 @@
 # Tar options and reference cases
 
-Stage 3 groups (a), (b), (d), (e), (f), (g), and (i) bring tar to **daily 10/10, full 78/150**.
+Stage 3 groups (a) through (g) and group (i) bring tar to **daily 10/10, full 83/150**.
+
+## Volumes
+
+Group (c) adds five options. Count `-M` (`--multi-volume`), `-L` (`--tape-length`),
+`-F` (`--info-script` and `--new-volume-script`), `--volno-file`, and
+`-V` (`--label`). Group (h) shares the last spelling. Count it once.
+`volume-suffix` checks the previously counted `--no-auto-compress` (#3956).
+
+See [GNU tar 1.35, sections 9.6 and 9.7](https://www.gnu.org/software/tar/manual/tar.pdf#page=188)
+and [tar(1), Device selection and switching](https://man7.org/linux/man-pages/man1/tar.1.html).
+To reproduce `volumes`, use `bcapture --linux` with `volume-data` and
+`-c -b4 -L4 --numeric-owner --owner=0 --group=0 --mtime=@946684800 -fa
+-F 'cat a; echo /dev/stdout >&$TAR_FD' --format=gnu -Vset member`.
+Split stdout at byte 4096. The label time uses the creation clock.
+The second tape begins with V, then M with offset 3072 and 693 bytes left.
+The unlabeled `volume-write` compares both files and the updated counter.
+`volume-cross` gives the cross-decoder a set that fits on one volume.
+
+For the pax layout probe, add a 4100-byte file named `tail` filled with x,
+use `--format=pax --pax-option=delete=atime,delete=ctime`, and change the
+script to `cat "$TAR_ARCHIVE"; echo v$TAR_VOLUME >&$TAR_FD`. Archive `member`
+and `tail`. The second volume starts with a global record containing the
+label, filename, remaining size, and offset, then `./GNUFileParts/member.2`.
+With default pax times, a 32,881-byte member, a label, and 10 KiB volumes,
+the reference adds a local header with atime and ctime set to 0 before
+each part. The fifth volume resumes at byte 30,720 (`test_pax_parts`).
+
+Run `python3 userland/tar/volumes.py PATH_TO_BUILT_TAR` on a Linux host for
+scripted and interactive changes, byte names, damaged continuations,
+directory inventories, and counter collisions.
 
 ## Extended attributes
 

@@ -18,7 +18,7 @@ pub enum Codec {
 }
 use Codec::*;
 
-fn suffix(name: &[u8]) -> Option<Codec> {
+pub(super) fn suffix(name: &[u8]) -> Option<Codec> {
     let dot = name.iter().rposition(|&b| b == b'.')?;
     Some(match &name[dot + 1..] {
         b"gz" | b"tgz" | b"taz" => Gzip,
@@ -263,6 +263,9 @@ pub fn write(
     file: Option<File>,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
+    if o.volume.multi {
+        return tar::volume::write(o, file, produce);
+    }
     let codec = o
         .compression
         .clone()
@@ -307,6 +310,9 @@ pub fn read(
     o: &Options,
     consume: impl FnOnce(&mut dyn Read, Option<&File>) -> Result<()>,
 ) -> Result<()> {
+    if o.volume.multi {
+        return tar::volume::read(o, |r| consume(r, None));
+    }
     let mut file = (o.archive != b"-")
         .then(|| File::open(path(&o.archive)))
         .transpose()?;

@@ -192,7 +192,9 @@ impl<T: Read> Read for Records<'_, T> {
                     used += n;
                     // Ordinary file reads can stop at a block boundary.
                     // A split block needs another read to distinguish it from EOF.
-                    if !full && used.is_multiple_of(512) {
+                    // The member decoder must see the last header on this
+                    // volume before a continuation can be checked.
+                    if (!full || self.options.volume.multi) && used.is_multiple_of(512) {
                         return Ok(used);
                     }
                 }
