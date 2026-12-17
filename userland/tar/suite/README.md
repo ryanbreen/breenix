@@ -1,6 +1,32 @@
 # Tar options and reference cases
 
-Stage 3 groups (a) through (i) bring tar to **daily 10/10, full 94/150**.
+**Daily 10/10, full 109/150** after part 1 of the remaining options.
+Stage 3 ended at 94/150. [REMAINING.md](REMAINING.md) lists the 15 additions,
+the 37 options for later work, and the four uncounted refusals.
+
+## Local archive names and input selection
+
+See [GNU tar 1.35, chapter 6](https://www.gnu.org/software/tar/manual/tar.pdf#page=113)
+and [tar(1), Local file selection](https://man7.org/linux/man-pages/man1/tar.1.html).
+Capture with the Linux driver and cross-decoder below. Use the existing
+`native` archive as input for `escaped-name`. The extraction tree checks
+the raw name after octal decoding. The `colon-name` tree checks the local
+archive bytes with the option after the path.
+
+The `nul-names` and `literal-lines` captures switch back to an ordinary
+list containing a name with two spaces on either side. GNU tar 1.35
+preserves those spaces in the missing-file diagnostic and writes the
+earlier members. The `list-reset` capture checks the return to option
+handling and escape decoding. The `argv-names` case changes decoding
+between a plain operand and an added file. To probe octal escapes, use
+the same fixture with `a\056bak`, `a\0zzz`, and `a\400`. The recorded
+names are `a.bak`, `a`, and `a`. Adding `--no-wildcards` before
+`--exclude-backups` still excludes `a~`.
+
+For incremental selection, add `-G` to either tag case and omit `plain`.
+The retained directory has N entries for the marker and the other file.
+Run `python3 userland/tar/metadata.py PATH_TO_BUILT_TAR Metadata.test_hard_dereference`
+on Linux to check that a second name for one inode can be read independently.
 
 ## Creation metadata
 

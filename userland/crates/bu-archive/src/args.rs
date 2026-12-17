@@ -36,6 +36,11 @@ pub struct Options {
     pub parents: bool,
     pub times: bool,
     pub null: bool,
+    pub(super) verbatim: bool,
+    pub(super) no_unquote: bool,
+    pub(super) has_list: bool,
+    pub(super) operand_bytes: usize,
+    pub hard_dereference: bool,
     pub quiet: bool,
     pub verify: bool,
     pub renumber: bool,
@@ -89,14 +94,24 @@ fn help(tar: bool) {
   -B, --read-full-records   combine short reads (automatic on standard input)
   -i, --ignore-zeros   read past zero blocks between archives
   -T LIST  read more names                       -X   read exclusion patterns
+  --add-file=NAME   accept a name beginning with a dash
+  --[no-]null   switch following lists between NUL and newline separators
+  --[no-]verbatim-files-from   read list entries literally or interpret options
+  --[no-]unquote   decode backslash escapes or keep them in input names
+  --force-local   allow colons in local archive paths
+  --hard-dereference   store the data for each name of a linked file
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
   --[no-]wildcards   treat names as patterns (on by default for exclusions)
   --[no-]wildcards-match-slash   let patterns span path components
   --[no-]anchored   start at the first component   --[no-]ignore-case   fold case
   --[no-]recursion   include descendants         --one-file-system   stay on device
   -N DATE, --newer=DATE, --after-date=DATE   select changes since DATE
+  --newer-mtime=DATE   compare modification times only
+  --exclude-backups   omit editor backups and lock files
   --exclude-vcs   skip version control files
   --exclude-caches, --exclude-tag=FILE   keep only the tag in marked directories
+  --exclude-caches-under, --exclude-tag-under=FILE   keep just the directory
+  --exclude-caches-all, --exclude-tag-all=FILE   skip the directory too
   --strip-components=N   remove N leading parts on extraction
   --format=gnu|ustar|pax|v7   select output layout
   --owner=NAME[:ID], --group=NAME[:ID]   store names or numeric IDs
@@ -156,9 +171,38 @@ impl Options {
         }
         Ok(())
     }
-    fn operand(&mut self, name: Vec<u8>) {
+    fn operand(&mut self, mut name: Vec<u8>, literal: bool) -> Result<()> {
+        if self.tar && !literal && !self.no_unquote {
+            names::unquote(&mut name);
+        }
+        if self.tar {
+            // Short names can repeat a long -C prefix many times.
+            let charge = std::mem::size_of::<selection::Operand>()
+                + self.dir.as_os_str().len()
+                + name.capacity();
+            self.operand_bytes = self
+                .operand_bytes
+                .checked_add(charge)
+                .filter(|&size| size <= unpack::METADATA_LIMIT)
+                .ok_or_else(|| bad("file list too large"))?;
+        }
         self.files
             .push(self.selection.operand(self.dir.clone(), name));
+        Ok(())
+    }
+    fn list_flag(&mut self, key: &[u8]) -> bool {
+        match key {
+            b"null" | b"no-null" => {
+                self.null = key == b"null";
+                self.verbatim = self.null;
+            }
+            b"verbatim-files-from" => self.verbatim = true,
+            b"no-verbatim-files-from" => self.verbatim = false,
+            b"unquote" => self.no_unquote = false,
+            b"no-unquote" => self.no_unquote = true,
+            _ => return false,
+        }
+        true
     }
     fn names(&mut self, file: &[u8], exclude: bool) -> Result<()> {
         let mut input: Box<dyn Read> = if file == b"-" {
@@ -176,26 +220,35 @@ impl Options {
             return Err(bad("file list too large"));
         }
         let delimiter = if self.null && !exclude { 0 } else { b'\n' };
+        self.has_list |= !exclude;
         for line in buf.split(|&b| b == delimiter).filter(|s| !s.is_empty()) {
             if line.len() > PATH_LIMIT {
                 return Err(bad("file name too long"));
             }
             if exclude {
                 self.selection.add_pattern(line.to_vec())
-            } else if self.tar && line.starts_with(b"-C ") {
+            } else if self.tar && !self.verbatim && line.starts_with(b"-C ") {
                 self.dir.push(path(&line[3..]))
-            } else if self.tar && line.starts_with(b"--") {
-                self.selection.list_option(&line[2..])?
+            } else if self.tar && !self.verbatim && line.starts_with(b"--") {
+                let option = &line[2..];
+                if let Some(name) = option.strip_prefix(b"add-file=") {
+                    self.operand(name.to_vec(), false)?;
+                } else if !self.list_flag(option) {
+                    self.selection.list_option(option)?
+                }
             } else {
-                self.operand(line.to_vec())
+                self.operand(line.to_vec(), self.verbatim)?
             }
         }
         Ok(())
     }
     fn file(&mut self, name: Vec<u8>) -> Result<()> {
-        tar::volume::local(&name)?;
-        if self.tar && self.volume.add_file(&name) {
-            return Ok(());
+        if self.tar {
+            if self.volume.add_file(&name) {
+                return Ok(());
+            }
+        } else {
+            tar::volume::local(&name)?;
         }
         self.archive = name;
         Ok(())
@@ -214,7 +267,7 @@ impl Options {
             let old = first && tar && !word.starts_with(b"-");
             first = false;
             if literal || word == b"-" || (!old && !word.starts_with(b"-")) {
-                o.operand(word);
+                o.operand(word, false)?;
                 continue;
             }
             if word == b"--" {
@@ -258,6 +311,8 @@ impl Options {
                     b"listed-incremental" if tar => o.listed(&arg()?),
                     b"incremental" if tar => o.incremental = true,
                     b"file" => o.file(arg()?)?,
+                    b"force-local" if tar => o.volume.force_local = true,
+                    b"hard-dereference" if tar => o.hard_dereference = true,
                     b"multi-volume" if tar => o.volume.multi = true,
                     b"tape-length" if tar => o.volume.length(&arg()?)?,
                     b"info-script" | b"new-volume-script" if tar => o.volume.script(arg()?),
@@ -310,10 +365,16 @@ impl Options {
                     _ if tar && o.extraction.flag(key)? => {}
                     b"strip-components" if tar => o.strip = number(digits(&arg()?, 10)?)?,
                     b"exclude" if tar => o.selection.exclude(arg()?),
-                    b"exclude-tag" if tar => o.selection.tag(arg()?)?,
+                    b"exclude-tag" | b"exclude-tag-all" | b"exclude-tag-under" if tar => {
+                        o.selection.tag(key, arg()?)?
+                    }
                     b"one-file-system" if tar => o.selection.one_fs = true,
-                    b"newer" | b"after-date" if tar => o.selection.date(arg()?)?,
+                    b"newer" | b"after-date" | b"newer-mtime" if tar => {
+                        o.selection.date(arg()?, key == b"newer-mtime")?
+                    }
                     _ if tar && o.selection.flag(key) => {}
+                    _ if tar && o.list_flag(key) => {}
+                    b"add-file" if tar => o.operand(arg()?, false)?,
                     b"files-from" if tar => o.names(&arg()?, false)?,
                     b"exclude-from" if tar => o.names(&arg()?, true)?,
                     b"transform" | b"xform" if tar => o.rewrite.extend(Transform::parse(&arg()?)?),
@@ -401,7 +462,7 @@ impl Options {
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,
                     (true, b'T' | b'X') => o.names(&arg()?, c == b'X')?,
-                    (true, b'N') => o.selection.date(arg()?)?,
+                    (true, b'N') => o.selection.date(arg()?, false)?,
                     (false, b'0') => o.null = true,
                     (false, b'd') => o.parents = true,
                     (false, b'm') => o.times = true,
@@ -434,7 +495,7 @@ impl Options {
         if o.op == b'c' {
             if !tar {
                 o.names(b"-", false)?
-            } else if o.files.is_empty() {
+            } else if o.files.is_empty() && !o.has_list {
                 return Err(bad("refusing to create an empty archive"));
             }
         }

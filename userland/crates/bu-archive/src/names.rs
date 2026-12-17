@@ -4,6 +4,56 @@ use super::*;
 use bu_bytes::ByteSlice;
 use bu_regex::{Options as RegexOptions, Regex};
 
+// GNU tar 1.35 §6.2, file name escapes. The slash capture confirms
+// that octal values use the low byte and a decoded NUL ends the name.
+pub(super) fn unquote(name: &mut Vec<u8>) {
+    let Some(mut read) = name.iter().position(|&b| b == b'\\') else {
+        return;
+    };
+    let mut written = read;
+    while read < name.len() {
+        let mut byte = name[read];
+        read += 1;
+        if byte == b'\\' && read < name.len() {
+            let escape = name[read];
+            read += 1;
+            byte = match escape {
+                b'\\' => b'\\',
+                b'a' => 7,
+                b'b' => 8,
+                b'f' => 12,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'v' => 11,
+                b'?' => 127,
+                b'0'..=b'7' => {
+                    let mut value = escape - b'0';
+                    for _ in 0..2 {
+                        let Some(&next @ b'0'..=b'7') = name.get(read) else {
+                            break;
+                        };
+                        value = (value << 3) | (next - b'0');
+                        read += 1;
+                    }
+                    value
+                }
+                _ => {
+                    name[written] = b'\\';
+                    written += 1;
+                    escape
+                }
+            };
+        }
+        if byte == 0 {
+            break;
+        }
+        name[written] = byte;
+        written += 1;
+    }
+    name.truncate(written);
+}
+
 pub struct Transform {
     re: Regex,
     replace: Vec<u8>,

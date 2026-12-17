@@ -27,6 +27,11 @@ class Metadata(unittest.TestCase):
             self.assertIn(b"Child returned status 1", result.stderr)
         return result.stdout
 
+    def test_hard_dereference(self):
+        os.link(self.member, self.root / "copy")
+        archive = self.run_tar("-cf", "-", "--hard-dereference", "member", "copy")
+        self.assertEqual(self.run_tar("-xOf", "-", "copy", stdin=archive), b"DATA")
+
     def test_sparse(self):
         with self.member.open("ab") as f:
             f.truncate(65536)

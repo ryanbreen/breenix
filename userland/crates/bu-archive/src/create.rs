@@ -175,7 +175,7 @@ impl<W: Write> Writer<'_, W> {
         }
         let p = root.base.join(path(name));
         let m = match fs::symlink_metadata(&p) {
-            Err(e) if matches!(self.o.op, b'r' | b'u') && e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if self.o.tar && e.kind() == io::ErrorKind::NotFound => {
                 return Err(tar::edit::missing(name, "stat")?);
             }
             other => other?,
@@ -188,6 +188,18 @@ impl<W: Write> Writer<'_, W> {
         let boundary = selection.one_fs && parent_dev.is_some_and(|dev| dev != m.dev());
         if boundary && kind != DIR {
             return self.different_device(name);
+        }
+        let tag = if self.o.tar && kind == DIR && !boundary {
+            root.marker(selection, &p)
+        } else {
+            None
+        };
+        if let Some(tag) = tag.filter(|t| t.keep == selection::Keep::Nothing) {
+            if self.o.verbose {
+                let slash = if name.ends_with(b"/") { &b""[..] } else { b"/" };
+                tag.report(&[name, slash].concat())?;
+            }
+            return Ok(());
         }
         // Compare source times before --mtime. An older directory can
         // contain a newer file, so leave traversal to the recursion rules.
@@ -233,12 +245,13 @@ impl<W: Write> Writer<'_, W> {
             stored: size,
             ..Entry::default()
         };
+        let track_link = self.o.tar && !self.o.hard_dereference && kind == FILE && m.nlink() > 1;
         if self.o.tar {
             self.o.metadata.apply(&mut e, self.o.numeric)?;
             if kind == DIR && !e.name.ends_with(b"/") {
                 e.name.push(b'/')
             }
-            if kind == FILE && m.nlink() > 1 {
+            if track_link {
                 if let Some(old) = self.links.get(&id) {
                     e.hard = true;
                     e.link = self.o.rewrite(old.clone(), 2)?;
@@ -288,7 +301,7 @@ impl<W: Write> Writer<'_, W> {
         if !edit_dir && self.previous.older(&e.name, &m) {
             self.write(&p, e, name)?;
             self.o.metadata.remember(&p, &m);
-            if self.o.tar && kind == FILE && m.nlink() > 1 {
+            if track_link {
                 self.links
                     .entry(id)
                     .or_insert_with(|| archive_name.to_vec());
@@ -303,21 +316,14 @@ impl<W: Write> Writer<'_, W> {
             if boundary {
                 return self.different_device(&prefix);
             }
-            if let Some(tag) = root.marker(selection, &p) {
+            if let Some(tag) = tag {
                 if self.o.verbose {
-                    io::stderr().write_all(
-                        &[
-                            b"tar: ",
-                            &prefix[..],
-                            b": contains a cache directory tag ",
-                            tag,
-                            b"; contents not dumped\n",
-                        ]
-                        .concat(),
-                    )?;
+                    tag.report(&prefix)?;
                 }
-                prefix.extend_from_slice(tag);
-                stack.push((prefix, Some(m.dev())));
+                if tag.keep == selection::Keep::Marker {
+                    prefix.extend_from_slice(tag.name());
+                    stack.push((prefix, Some(m.dev())));
+                }
                 return Ok(());
             }
             let mut children = vec![];
