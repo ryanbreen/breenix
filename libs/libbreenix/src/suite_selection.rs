@@ -2,6 +2,11 @@
 /// Like the named case allowances, this only selects from the suite's
 /// declared table. The runner keeps the original order, deadlines and verdicts.
 pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'static str]> {
+    if suite == "filesystem" && only == Some("archive-metadata") {
+        return Some(&[
+            "test-root/seek-holes", "test-root/xattr-root", "test-root/xattr-user", "test-root/noatime",
+        ]);
+    }
     if suite != "console" { return None; }
     if only == Some("font-acceptance") {
         return Some(&[

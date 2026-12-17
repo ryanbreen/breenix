@@ -15,6 +15,8 @@ use crate::types::{Fd, OwnedFd};
 
 // Re-export close from io module for convenience
 pub use crate::io::close;
+mod xattr;
+pub use xattr::*;
 
 /// Maximum path length for stack-allocated C-string buffers.
 const CPATH_MAX: usize = 256;
@@ -116,6 +118,8 @@ pub const O_APPEND: u32 = 0x400;
 pub const O_NONBLOCK: u32 = 0x800;
 /// Resolve a path without opening its contents.
 pub const O_PATH: u32 = 0x200000;
+/// open(2), Rust libc Linux O_NOATIME on both architectures.
+pub const O_NOATIME: u32 = 0x40000;
 #[cfg(target_arch = "x86_64")]
 pub const O_NOFOLLOW: u32 = 0x20000;
 #[cfg(target_arch = "aarch64")]
@@ -137,6 +141,9 @@ pub const X_OK: u32 = 1;  // Test for execute permission
 pub const SEEK_SET: i32 = 0;
 pub const SEEK_CUR: i32 = 1;
 pub const SEEK_END: i32 = 2;
+// Rust libc Linux constants, lseek(2), and POSIX.1-2024 lseek.
+pub const SEEK_DATA: i32 = 3;
+pub const SEEK_HOLE: i32 = 4;
 
 /// File type mode constants (for st_mode interpretation)
 pub const S_IFMT: u32 = 0o170000;   // File type mask
@@ -456,7 +463,7 @@ pub fn fstatfs(fd: Fd) -> Result<Statfs, Error> {
 /// # Arguments
 /// * `fd` - File descriptor
 /// * `offset` - Offset value
-/// * `whence` - SEEK_SET (0), SEEK_CUR (1), or SEEK_END (2)
+/// * `whence` - SEEK_SET, SEEK_CUR, SEEK_END, SEEK_DATA, or SEEK_HOLE
 ///
 /// # Returns
 /// New file position on success, Error on failure.

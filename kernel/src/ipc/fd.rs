@@ -497,7 +497,9 @@ impl FileDescriptor {
             // sys_open_from already discarded unrelated flags.
             open_flags & !super::fd_flags::O_CLOEXEC
         } else {
-            (open_flags & status_flags::O_ACCMODE) | (open_flags & SETTABLE_STATUS_FLAGS)
+            // O_NOATIME is checked at open and is not settable through F_SETFL.
+            (open_flags & (status_flags::O_ACCMODE | crate::syscall::fs::O_NOATIME))
+                | (open_flags & SETTABLE_STATUS_FLAGS)
         };
         Ok(PreparedOpen {
             flags,
