@@ -87,8 +87,9 @@ Extract under DIR with x.
 Print the version or a usage summary.
 .SH LIMITS
 The reader accepts BSD extended names and GNU long names.
-It allows 65536 members and 4 MiB of names. ELF tables and index names
-are limited to 4 MiB apiece. Indexed member offsets must fit in 32 bits.
+Member data streams through the command. The member directory, name
+tables, symbol index, and current object's ELF tables must fit in memory.
+Indexed member offsets must fit in 32 bits.
 The command rejects \-\-plugin and \-\-target because it has no plugin
 loader or BFD target selector.
 .SH EXAMPLES

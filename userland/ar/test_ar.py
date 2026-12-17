@@ -68,6 +68,49 @@ class Archive(unittest.TestCase):
                 self.ar("d", link, "a", "c")
                 self.assertEqual(real.read_bytes(), b"!<arch>\n")
 
+    def test_large_symbol_tables(self):
+        for count, copies in ((5200, 1), (2600, 2)):
+            with self.subTest(count=count):
+                obj = symbol_object()
+                # Extend the fixture's linked string and symbol tables,
+                # retaining its original symbols and relocation indices.
+                directory, = struct.unpack_from("<Q", obj, 40)
+                strings = directory + 64 + 24
+                symbols = directory + 4 * 64 + 24
+                start, size = struct.unpack_from("<QQ", obj, strings)
+                names = obj[start:start + size]
+                start, size = struct.unpack_from("<QQ", obj, symbols)
+                entries = obj[start:start + size]
+                for i in range(count):
+                    entries.extend(struct.pack("<IBBHQQ", len(names), 0x10, 0, 2, 0, 0))
+                    names.extend(f"{i:01024d}\0".encode())
+                struct.pack_into("<QQ", obj, symbols, len(obj), len(entries))
+                obj.extend(entries)
+                struct.pack_into("<QQ", obj, strings, len(obj), len(names))
+                obj.extend(names)
+                (self.root / "big.o").write_bytes(obj)
+                archive = self.root / f"lib{count}.a"
+                self.ar("rcs", archive, *(["big.o"] * copies))
+                data = archive.read_bytes()
+                total = copies * (count + 2)
+                self.assertEqual(struct.unpack_from(">I", data, 68)[0], total)
+                last = 68 + int(data[56:66])
+                self.assertEqual(data[last-1025:last], names[-1025:])
+
+    def test_large_member_directory(self):
+        def header(name, size):
+            return f"{name:<16}{'':32}{size:<10}`\n".encode()
+
+        count = 65537
+        names = b"".join(f"{i:064d}/\n".encode() for i in range(count))
+        archive = self.root / "many.a"
+        with archive.open("wb") as out:
+            out.write(b"!<arch>\n" + header("//", len(names)) + names)
+            for i in range(count):
+                out.write(header(f"/{i * 66}", 0))
+        self.ar("s", archive)
+        self.assertEqual(self.ar("t", archive), names.replace(b"/\n", b"\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

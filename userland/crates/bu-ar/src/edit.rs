@@ -57,16 +57,12 @@ impl Options {
                 }
                 members.remove(i);
             } else {
-                if members.len() >= format::MEMBER_LIMIT {
-                    return Err("too many archive members".into());
-                }
+                members.try_reserve(1)?;
                 self.action(b'a', operand)?;
             }
             members.insert(self.insert_at(members), m);
         } else {
-            if members.len() >= format::MEMBER_LIMIT {
-                return Err("too many archive members".into());
-            }
+            members.try_reserve(1)?;
             self.action(b'a', operand)?;
             members.push(m);
         }

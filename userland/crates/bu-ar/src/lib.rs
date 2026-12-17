@@ -46,6 +46,11 @@ impl From<io::Error> for Error {
         Self(e.to_string().into_bytes())
     }
 }
+impl From<std::collections::TryReserveError> for Error {
+    fn from(_: std::collections::TryReserveError) -> Self {
+        "not enough memory for archive tables".into()
+    }
+}
 fn line(s: &[u8]) -> io::Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(s)?;
@@ -57,8 +62,8 @@ fn warning(s: &[u8]) -> io::Result<()> {
         .write_all(&[&b"ar: "[..], s, b"\n"].concat())
 }
 
-// Stage the entire edit before changing its destination. Extraction passes
-// no archive metadata and always replaces the leaf by rename.
+// Stage the edit before changing its destination. Extraction passes
+// no archive metadata and replaces the leaf by rename.
 fn publish(
     path: &Path,
     mode: Option<u32>,

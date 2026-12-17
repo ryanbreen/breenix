@@ -1,10 +1,10 @@
 //! ELF gABI chapters 4 and 5. Read just the section directory, symbol table,
 //! and linked strings, even when a member contains large debug sections.
 //! Both ELF classes and both byte orders feed the ar(5) big-endian index.
-use super::format::{Member, Source};
+use super::format::{read_table, Member, Source};
 use super::{Error, Result};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 
 #[derive(Default)]
 pub(super) struct Index {
@@ -12,9 +12,6 @@ pub(super) struct Index {
     members: Vec<u32>,
     names: Vec<u8>,
 }
-
-// Local budget for tables, symbol offsets, and names under btest.
-const LIMIT: usize = 4 * 1024 * 1024;
 
 struct Object<'a> {
     file: &'a mut File,
@@ -25,13 +22,14 @@ struct Object<'a> {
 }
 impl Object<'_> {
     fn range(&mut self, off: u64, size: u64) -> Result<Vec<u8>> {
-        if off > self.size || size > self.size - off || size > LIMIT as u64 {
+        if off > self.size || size > self.size - off {
             return Err("ELF table exceeds bounds".into());
         }
         self.file.seek(SeekFrom::Start(self.start + off))?;
-        let mut data = vec![0; size as usize];
-        self.file.read_exact(&mut data)?;
-        Ok(data)
+        read_table(
+            self.file,
+            usize::try_from(size).map_err(|_| "ELF table too large")?,
+        )
     }
     fn num(&self, b: &[u8]) -> u64 {
         if self.little {
@@ -94,8 +92,8 @@ impl Index {
             (obj.num(&h[32..36]), obj.num(&h[48..50]), 40, 16, 24)
         };
         self.present = true;
-        // ELF gABI ch. 4: e_shnum escapes to section zero's sh_size
-        // at SHN_LORESERVE. A zero e_shoff means no section table.
+        // ELF gABI ch. 4 stores counts from SHN_LORESERVE up in
+        // section[0].sh_size. e_shoff == 0 means no section table.
         let count = if n == 0 && off != 0 {
             let first = obj.range(off, shsize)?;
             obj.section_size(&first)
@@ -141,10 +139,14 @@ impl Index {
             if len == 0 {
                 continue;
             }
-            if self.names.len() + len + 1 > LIMIT || self.members.len() >= LIMIT / 4 {
-                return Err("archive index exceeds limit".into());
+            // The first indexed member must still have a 32-bit offset.
+            if self.size() + 4 + len + 1 > u32::MAX as usize {
+                return Err("archive exceeds 32-bit index limit".into());
             }
-            self.members.push(i as u32);
+            self.members.try_reserve(1)?;
+            self.names.try_reserve(len + 1)?;
+            self.members
+                .push(u32::try_from(i).map_err(|_| "too many indexed members")?);
             self.names.extend_from_slice(&rest[..=len]);
         }
         Ok(())

@@ -13,10 +13,14 @@ pub(super) const THIN: &[u8; 8] = b"!<thin>\n";
 const HEADER: usize = 60;
 pub(super) const SHORT: usize = 15; // ar_name is 16 bytes including '/'.
 
-// Local limits leave room for the command, the index, and I/O buffers
-// under btest's 64 MiB process ceiling. Member data streams separately.
-const NAME_LIMIT: usize = 4 * 1024 * 1024;
-pub(super) const MEMBER_LIMIT: usize = 65536;
+// Callers check the range against the containing file or member first.
+pub(super) fn read_table(file: &mut File, size: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size)?;
+    bytes.resize(size, 0);
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
 
 pub(crate) enum Source {
     Archive(u64),
@@ -102,7 +106,6 @@ pub(super) fn read(file: &mut File, path: &Path) -> Result<(bool, Vec<Member>)> 
     }
     let mut names = Vec::new();
     let mut members = Vec::new();
-    let mut remaining = NAME_LIMIT;
     let mut pos = magic.len() as u64;
     while pos < length {
         file.seek(SeekFrom::Start(pos))?;
@@ -137,26 +140,21 @@ pub(super) fn read(file: &mut File, path: &Path) -> Result<(bool, Vec<Member>)> 
         }
         if special {
             if field == b"//" {
-                if !names.is_empty() || size > NAME_LIMIT {
+                if !names.is_empty() {
                     return Err("invalid long name table".into());
                 }
-                names.resize(size, 0);
-                file.read_exact(&mut names)?;
+                names = read_table(file, size)?;
             }
             continue;
-        }
-        if members.len() >= MEMBER_LIMIT {
-            return Err("too many archive members".into());
         }
         let mut extended;
         let name = if let Some(n) = field.strip_prefix(b"#1/") {
             // ar(5) BSD names are part of ar_size, including any trailing NULs.
             let n = unsigned(n)?;
-            if thin || n > size || n > remaining {
+            if thin || n > size {
                 return Err("invalid BSD name size".into());
             }
-            extended = vec![0; n];
-            file.read_exact(&mut extended)?;
+            extended = read_table(file, n)?;
             data += n as u64;
             size -= n;
             while extended.last() == Some(&0) {
@@ -188,15 +186,16 @@ pub(super) fn read(file: &mut File, path: &Path) -> Result<(bool, Vec<Member>)> 
         if name.is_empty() || name.contains(&0) {
             return Err("invalid member name".into());
         }
-        remaining = remaining
-            .checked_sub(name.len())
-            .ok_or("member names exceed limit")?;
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(name.len())?;
+        owned.extend_from_slice(name);
         let source = if thin {
             let parent = path.parent().unwrap_or(Path::new(""));
-            remaining = remaining
-                .checked_sub(parent.as_os_str().len())
-                .ok_or("thin paths exceed limit")?;
-            Source::File(parent.join(OsStr::from_bytes(name)))
+            let mut source = PathBuf::new();
+            source.try_reserve_exact(parent.as_os_str().len() + 1 + name.len())?;
+            source.push(parent);
+            source.push(OsStr::from_bytes(name));
+            Source::File(source)
         } else {
             Source::Archive(data)
         };
@@ -212,8 +211,9 @@ pub(super) fn read(file: &mut File, path: &Path) -> Result<(bool, Vec<Member>)> 
                 .try_into()
                 .map_err(|_| "invalid mode")?,
         };
+        members.try_reserve(1)?;
         members.push(Member {
-            name: name.to_vec(),
+            name: owned,
             attrs,
             size: size as u64,
             source,
@@ -258,6 +258,7 @@ pub(super) fn write(
 ) -> Result<()> {
     let mut table = Vec::new();
     let mut fields = Vec::new();
+    fields.try_reserve_exact(members.len())?;
     let mut index = elf::Index::default();
     for (i, m) in members.iter().enumerate() {
         if indexed {
@@ -268,9 +269,8 @@ pub(super) fn write(
             return Err("invalid member name".into());
         }
         if thin || name.len() > SHORT || name.starts_with(b"/") || name.starts_with(b"#1/") {
-            if table.len() + name.len() + 2 > NAME_LIMIT {
-                return Err("long name table exceeds limit".into());
-            }
+            // Include the terminator and possible final alignment byte.
+            table.try_reserve(name.len() + 3)?;
             fields.push(format!("/{}", table.len()).into_bytes());
             table.extend(name);
             table.extend(b"/\n");
@@ -290,7 +290,8 @@ pub(super) fn write(
         if !table.is_empty() {
             pos += HEADER + table.len();
         }
-        let mut offsets = Vec::with_capacity(members.len());
+        let mut offsets = Vec::new();
+        offsets.try_reserve_exact(members.len())?;
         for m in members {
             offsets.push(u32::try_from(pos).map_err(|_| "archive exceeds 32-bit index limit")?);
             pos += HEADER;
