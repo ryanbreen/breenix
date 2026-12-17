@@ -1,18 +1,33 @@
-use super::{buffer, diagnostic, file, Editor, Result, MODIFIED, WRITE};
+use super::{buffer, diagnostic, file, Editor, Result, FILTER_FAILED, MODIFIED, WRITE};
 use std::{
     ffi::OsStr,
     fs,
-    io::{self, Write},
-    os::unix::ffi::OsStrExt,
+    io::{self, Read, Seek, Write},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
     process::{Command, Stdio},
 };
 
+fn strip_crlf(data: &mut Vec<u8>) {
+    let mut end = 0;
+    for i in 0..data.len() {
+        if data[i] != b'\r' || data.get(i + 1) != Some(&b'\n') {
+            data[end] = data[i];
+            end += 1;
+        }
+    }
+    data.truncate(end);
+}
+
 impl Editor {
     // POSIX.1-2024 ed, Asynchronous Events. Run after unwinding the
     // interrupted command, even if the terminal can no longer print.
-    pub(crate) fn hangup(&self, out: &mut dyn Write) -> u8 {
-        if self.buffer.modified() && !self.buffer.is_empty() {
+    pub(crate) fn hangup(&mut self, out: &mut dyn Write) -> u8 {
+        let dirty = self.buffer.modified();
+        if self.options.ex && dirty {
+            let _ = self.preserve();
+        }
+        if dirty && !self.buffer.is_empty() {
             let bytes = self.buffer.bytes();
             let current = Path::new(OsStr::from_bytes(&self.name));
             let save = |dir: &Path| file::save_recovery(dir, current, &bytes);
@@ -62,6 +77,16 @@ impl Editor {
         Ok(())
     }
     fn shell(&mut self, cmd: &[u8], out: &mut dyn Write) -> Result<Command> {
+        if self.options.ex {
+            if self.buffer.modified() && self.flag("autowrite") {
+                self.file_command(b'w', None, b"", false, out)?;
+            }
+            if !self.options.script && self.buffer.modified() && self.flag("warn") {
+                writeln!(out, "Unsaved changes").map_err(|_| WRITE)?;
+            }
+            out.flush().map_err(|_| WRITE)?;
+            return self.ex_shell(cmd);
+        }
         if self.options.restricted {
             return Err("Shell access restricted");
         }
@@ -109,17 +134,135 @@ impl Editor {
         command.arg("-c").arg(OsStr::from_bytes(&self.last_shell));
         Ok(command)
     }
+    // POSIX ex Escape. Only user-entered shell text is program source.
+    // Pass filenames through the environment even for quoted placeholders
+    // and repeated commands. No byte of a pathname enters the script.
+    fn ex_shell(&mut self, cmd: &[u8]) -> Result<Command> {
+        let mut script = Vec::new();
+        let mut quote = 0;
+        let mut it = cmd.iter().copied().peekable();
+        while let Some(b) = it.next() {
+            match b {
+                b'\\' => {
+                    if !matches!(it.peek(), Some(b'%' | b'#' | b'!')) {
+                        script.push(b);
+                    }
+                    if let Some(next) = it.next() {
+                        script.push(next);
+                    }
+                }
+                b'\'' | b'"' => {
+                    if quote == b {
+                        quote = 0;
+                    } else if quote == 0 {
+                        quote = b;
+                    }
+                    script.push(b);
+                }
+                b'%' | b'#' => {
+                    let (name, var) = if b == b'%' {
+                        (&self.name, b"${EX_CURRENT}" as &[u8])
+                    } else {
+                        (&self.alternate, b"${EX_ALTERNATE}" as &[u8])
+                    };
+                    self.checked(name)?;
+                    let delimiter = match quote {
+                        b'"' => b"" as &[u8],
+                        b'\'' => b"'\"",
+                        _ => b"\"",
+                    };
+                    script.extend_from_slice(delimiter);
+                    script.extend_from_slice(var);
+                    script.extend(delimiter.iter().rev());
+                }
+                b'!' => {
+                    if self.last_shell.is_empty() {
+                        return Err("No previous command");
+                    }
+                    script.extend_from_slice(&self.last_shell);
+                }
+                _ => script.push(b),
+            }
+        }
+        self.last_shell = script;
+        let mut command = Command::new(OsStr::from_bytes(self.value("shell")));
+        command
+            .arg("-c")
+            .arg(OsStr::from_bytes(&self.last_shell))
+            .env("EX_CURRENT", OsStr::from_bytes(&self.name))
+            .env("EX_ALTERNATE", OsStr::from_bytes(&self.alternate));
+        Ok(command)
+    }
+    pub fn filter(&mut self, lo: usize, hi: usize, cmd: &[u8], out: &mut dyn Write) -> Result<()> {
+        self.buffer.check(lo, hi)?;
+        // Spool stdin on an unlinked descriptor so feeding a large range
+        // cannot block the output drain. POSIX open(O_EXCL), unlink and lseek.
+        let path = std::env::temp_dir().join(format!(".ex-filter-{}", std::process::id()));
+        let mut input = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|_| "Cannot stage filter input")?;
+        fs::remove_file(path).map_err(|_| "Cannot unlink filter input")?;
+        input
+            .write_all(&self.buffer.range(lo, hi))
+            .and_then(|_| input.rewind())
+            .map_err(|_| WRITE)?;
+        // POSIX ex Escape merges the streams in write order. Drain the
+        // shared pipe before waiting, and reap the child even on read error.
+        let (mut reader, writer) = io::pipe().map_err(|_| "Cannot open filter pipe")?;
+        let stderr = writer
+            .try_clone()
+            .map_err(|_| "Cannot duplicate filter pipe")?;
+        let mut child = self
+            .ex_shell(cmd)?
+            .stdin(input)
+            .stdout(writer)
+            .stderr(stderr)
+            .spawn()
+            .map_err(|_| "Cannot execute filter")?;
+        let mut data = Vec::new();
+        let read = reader.read_to_end(&mut data);
+        drop(reader);
+        let status = child.wait().map_err(|_| "Cannot wait for filter")?;
+        read.map_err(|_| "Cannot read filter output")?;
+        strip_crlf(&mut data);
+        if !status.success() {
+            out.write_all(&data).map_err(|_| WRITE)?;
+            return Err(FILTER_FAILED);
+        }
+        self.buffer.yank(lo, hi, b'"', true);
+        self.buffer
+            .replace(lo - 1, hi - lo + 1, buffer::split(&data));
+        self.buffer.focus(lo);
+        Ok(())
+    }
     fn bang(&self, out: &mut dyn Write) -> Result<()> {
         if !self.options.script && !self.options.ex {
             writeln!(out, "!").map_err(|_| WRITE)?
         }
         Ok(())
     }
-    pub(crate) fn escape(&mut self, cmd: &[u8], out: &mut dyn Write) -> Result<()> {
-        self.shell(cmd, out)?
-            .status()
-            .map_err(|_| "Cannot execute shell")?;
-        self.bang(out)
+    pub(crate) fn escape(
+        &mut self,
+        range: Option<(usize, usize)>,
+        cmd: &[u8],
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let result = if let Some((lo, hi)) = range.filter(|_| self.options.ex) {
+            self.filter(lo, hi, cmd, out)
+        } else {
+            self.shell(cmd, out)?
+                .status()
+                .map_err(|_| "Cannot execute shell")?;
+            Ok(())
+        };
+        if !self.options.script && matches!(result, Ok(()) | Err(FILTER_FAILED)) {
+            writeln!(out, "!").map_err(|_| WRITE)?;
+        }
+        result
     }
     fn read(
         &mut self,
@@ -159,19 +302,15 @@ impl Editor {
             }
         }
         if self.options.strip_cr {
-            let mut end = 0;
-            for i in 0..data.len() {
-                if data[i] != b'\r' || data.get(i + 1) != Some(&b'\n') {
-                    data[end] = data[i];
-                    end += 1;
-                }
-            }
-            data.truncate(end);
+            strip_crlf(&mut data);
         }
         self.count(data.len(), out)?;
         Ok(data)
     }
-    fn load(&mut self, name: &[u8], data: &[u8]) {
+    pub(crate) fn load(&mut self, name: &[u8], data: &[u8]) {
+        if self.options.ex && self.name != name {
+            self.alternate = self.name.clone();
+        }
         self.toggle = false;
         self.buffer
             .load(data, !data.is_empty() && !data.ends_with(b"\n"));
@@ -186,18 +325,23 @@ impl Editor {
         Ok(())
     }
     pub(crate) fn filename(&self, arg: &[u8]) -> Result<Vec<u8>> {
-        if !self.options.ex || !arg.contains(&b'%') {
+        if !self.options.ex || !arg.contains(&b'%') && !arg.contains(&b'#') && !arg.contains(&b'\\')
+        {
             return Ok(arg.to_vec());
         }
         let mut name = Vec::new();
         let mut bytes = arg.iter().copied().peekable();
         while let Some(b) = bytes.next() {
             match b {
+                b'#' => {
+                    self.checked(&self.alternate)?;
+                    name.extend_from_slice(&self.alternate);
+                }
                 b'%' => {
                     self.checked(&self.name)?;
                     name.extend_from_slice(&self.name);
                 }
-                b'\\' if matches!(bytes.peek(), Some(b'%' | b'\\')) => {
+                b'\\' if matches!(bytes.peek(), Some(b'%' | b'#' | b' ' | b'\\')) => {
                     name.push(bytes.next().unwrap());
                 }
                 _ => name.push(b),
@@ -254,6 +398,9 @@ impl Editor {
                 }
                 let data = self.read(&name, self.options.ex, pipe && !self.options.ex, out)?;
                 self.load(&name, &data);
+                if self.options.ex {
+                    self.buffer.focus(1);
+                }
             }
             b'r' => {
                 let at = range.map_or(
@@ -283,7 +430,7 @@ impl Editor {
                         return Err("File is read-only");
                     }
                     if path.try_exists().map_err(|_| "Cannot check output file")? {
-                        if !current || self.renamed {
+                        if (!current || self.renamed) && !self.flag("writeany") {
                             return Err("File exists");
                         }
                         if !full {

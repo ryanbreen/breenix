@@ -28,7 +28,8 @@ pub struct Buffer {
     pub(crate) lines: Vec<Line>,
     pub(crate) dot: usize,
     pub(crate) registers: BTreeMap<u8, Vec<Text>>,
-    characterwise: bool,
+    characterwise: std::collections::BTreeSet<u8>,
+    columns: BTreeMap<u8, usize>,
     pub(crate) marks: BTreeMap<u8, u64>,
     clock: u64,
     version: u64,
@@ -49,14 +50,24 @@ impl Buffer {
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
+    pub fn revision(&self) -> u64 {
+        self.version
+    }
     pub fn modified(&self) -> bool {
         self.version != self.saved
     }
     pub fn line(&self, n: usize) -> Option<&[u8]> {
         self.lines.get(n.checked_sub(1)?).map(|l| l.text.as_ref())
     }
+    pub fn line_id(&self, n: usize) -> Option<u64> {
+        self.lines.get(n.checked_sub(1)?).map(|l| l.id)
+    }
     pub fn bytes(&self) -> Vec<u8> {
         self.range(1, self.len())
+    }
+    pub(crate) fn mark_recovered(&mut self) {
+        self.clock += 1;
+        self.version = self.clock;
     }
     pub(crate) fn saved(&mut self) {
         self.saved = self.version
@@ -73,8 +84,9 @@ impl Buffer {
     }
     pub(crate) fn load(&mut self, data: &[u8], partial: bool) {
         *self = Self {
+            clock: self.clock,
             registers: std::mem::take(&mut self.registers),
-            characterwise: self.characterwise,
+            characterwise: std::mem::take(&mut self.characterwise),
             ..Self::default()
         };
         self.lines = self.fresh(split(data));
@@ -103,19 +115,19 @@ impl Buffer {
             Ok(())
         }
     }
-    pub(crate) fn yank(&mut self, lo: usize, hi: usize, reg: u8) {
-        self.characterwise = false;
+    pub(crate) fn yank(&mut self, lo: usize, hi: usize, reg: u8, deleted: bool) {
         let text: Vec<_> = self.lines[lo - 1..hi]
             .iter()
             .map(|l| l.text.clone())
             .collect();
-        if reg != b'"' {
-            self.registers.insert(reg, text.clone());
-        }
-        self.registers.insert(b'"', text);
+        self.store(reg, text, false, deleted);
     }
     pub(crate) fn replace(&mut self, at: usize, remove: usize, lines: Vec<Text>) {
-        let insert = self.fresh(lines);
+        let mut insert = self.fresh(lines);
+        // Marks and vi U both follow the first line across in-place edits.
+        if remove != 0 && !insert.is_empty() {
+            insert[0].id = self.lines[at].id;
+        }
         self.splice(at, remove, insert)
     }
     // Record only displaced lines. Replaying the inverse in reverse order
@@ -173,12 +185,59 @@ impl Buffer {
     pub fn focus(&mut self, line: usize) {
         self.dot = line.max(1).min(self.len());
     }
-    pub fn copy_selection(&mut self, lines: Vec<Rc<[u8]>>, characterwise: bool) {
-        self.registers.insert(b'"', lines);
-        self.characterwise = characterwise;
+    pub fn mark(&mut self, key: u8, row: usize, col: usize) -> Result<()> {
+        self.check(row, row)?;
+        self.marks.insert(key, self.lines[row - 1].id);
+        self.columns.insert(key, col);
+        Ok(())
     }
-    pub fn selection(&self) -> Option<(&[Rc<[u8]>], bool)> {
-        Some((self.registers.get(&b'"')?, self.characterwise))
+    pub fn marked(&self, key: u8) -> Result<(usize, usize)> {
+        let id = self.marks.get(&key).ok_or("Unset mark")?;
+        Ok((
+            self.position(*id).ok_or("Deleted mark")?,
+            self.columns.get(&key).copied().unwrap_or(0),
+        ))
+    }
+    // POSIX ex and vi, Buffers. Uppercase appends to the corresponding
+    // lowercase register. Only characterwise pieces share a boundary line.
+    pub fn store(&mut self, reg: u8, mut data: Vec<Text>, mut chars: bool, deleted: bool) {
+        if deleted {
+            for key in (b'2'..=b'9').rev() {
+                if let Some(old) = self.registers.remove(&(key - 1)) {
+                    let shape = self.characterwise.remove(&(key - 1));
+                    self.assign(key, old, shape);
+                }
+            }
+            self.assign(b'1', data.clone(), chars);
+        }
+        self.assign(b'"', data.clone(), chars);
+        if reg.is_ascii_alphabetic() {
+            let name = reg.to_ascii_lowercase();
+            if reg.is_ascii_uppercase() {
+                if let Some(mut old) = self.registers.remove(&name) {
+                    chars &= self.characterwise.contains(&name);
+                    if chars && !old.is_empty() && !data.is_empty() {
+                        let end = old.pop().unwrap();
+                        old.push([end.as_ref(), data.remove(0).as_ref()].concat().into());
+                    }
+                    old.extend(data);
+                    data = old;
+                }
+            }
+            self.assign(name, data, chars);
+        }
+    }
+    fn assign(&mut self, key: u8, data: Vec<Text>, chars: bool) {
+        self.registers.insert(key, data);
+        if chars {
+            self.characterwise.insert(key);
+        } else {
+            self.characterwise.remove(&key);
+        }
+    }
+    pub fn register(&self, reg: u8) -> Option<(&[Text], bool)> {
+        let key = reg.to_ascii_lowercase();
+        Some((self.registers.get(&key)?, self.characterwise.contains(&key)))
     }
     pub fn finish(&mut self) -> bool {
         if self.pending.edits.is_empty() {

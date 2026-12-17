@@ -18,3 +18,7 @@ nice -n 15 docker run --rm --network none --read-only --tmpfs /work:size=4096 \
   -v "$bin/vi:/editor:ro" -v "$bin/examples/bcapture-pty:/pty:ro" \
   -v "$PWD/vi/tests/full-disk.sh:/case:ro" breenix-bcapture-linux /bin/sh /case
 ```
+
+See [the stage 3 reference notes](../POSIX.md) for the manual screens
+and the board's option counts. Run `sh userland/vi/tests/recovery.sh`
+from the checkout root after building the native ex binary.
