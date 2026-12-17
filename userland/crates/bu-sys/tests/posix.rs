@@ -254,14 +254,9 @@ fn dispositions() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[cfg(target_os = "freebsd")]
 #[test]
 fn deferred_apis_refuse_native_calls() {
-    assert_eq!(
-        bu_sys::statfs("/".as_ref()).unwrap_err().kind(),
-        io::ErrorKind::Unsupported
-    );
-    #[cfg(target_os = "freebsd")]
     for error in [
         bu_sys::terminal_attributes(io::stdin().as_fd()).unwrap_err(),
         bu_sys::SignalSet::current().unwrap_err(),

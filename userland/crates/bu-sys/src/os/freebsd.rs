@@ -30,6 +30,32 @@ pub(crate) struct Stat {
     tail: [u64; 16],
 }
 
+// statfs(2) and statvfs(3), amd64 candidate for volume_fields and
+// mounted_volumes. The manual specifies the statfs field order and
+// the corresponding statvfs sizes. The source precedes the target.
+#[repr(C)]
+pub(crate) struct StatFs {
+    version: u32,
+    pub kind: u32,
+    pub flags: u64,
+    pub frsize: u64,
+    pub bsize: u64,
+    pub blocks: u64,
+    pub bfree: u64,
+    pub bavail: i64,
+    pub files: u64,
+    pub ffree: i64,
+    io_counts: [u64; 4],
+    spare: [u64; 10],
+    pub namemax: u32,
+    owner: u32,
+    pub fsid: [i32; 2],
+    reserved: [u8; 80],
+    pub name: [u8; 16],
+    pub source: [u8; 1024],
+    pub target: [u8; 1024],
+}
+
 // mknod(2) and umask(2), candidates for node_mode and device_numbers.
 pub(crate) type Mode = u16;
 pub(crate) type Device = u64;
@@ -52,6 +78,7 @@ pub mod device {
 // uname(3), getpwent(3), and getaddrinfo(3). Cross-check candidates only.
 // system_names, accounts, and resolver need a native run.
 table! {
+    "getmntinfo(3), getfsstat(2)" => mounted_volumes { MNT_NOWAIT: i32 = 2; }
     "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "open(2), unlinkat(2)" => pinned_entries {
         O_CLOEXEC: u32 = 0x100000;

@@ -79,6 +79,8 @@ impl Status {
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct FsStatus {
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    pub f_fstypename: [u8; 16],
     pub f_type: i64,
     pub f_bsize: i64,
     pub f_blocks: u64,

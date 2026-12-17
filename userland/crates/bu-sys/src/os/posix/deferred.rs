@@ -1,13 +1,8 @@
 //! Interfaces waiting for their own host tables. Commands that request
 //! setup through Command::pre_exec must fail at spawn, before exec.
-use crate::FsStatus;
-use std::{
-    ffi::OsString,
-    io,
-    os::{fd::BorrowedFd, unix::process::CommandExt},
-    path::Path,
-    process::Command,
-};
+#[cfg(target_os = "freebsd")]
+use std::os::fd::BorrowedFd;
+use std::{io, os::unix::process::CommandExt, process::Command};
 
 pub(super) fn unsupported<T>() -> io::Result<T> {
     Err(io::ErrorKind::Unsupported.into())
@@ -33,25 +28,6 @@ pub fn wait_for_child<T>(_: impl FnMut() -> io::Result<Option<T>>) -> io::Result
     unsupported()
 }
 
-pub fn statfs(_: &Path) -> io::Result<FsStatus> {
-    unsupported()
-}
-pub fn fstatfs(_: BorrowedFd<'_>) -> io::Result<FsStatus> {
-    unsupported()
-}
-pub struct Mount {
-    pub source: OsString,
-    pub target: OsString,
-    pub kind: OsString,
-}
-impl Mount {
-    pub fn parse(_: &[u8]) -> io::Result<Vec<Mount>> {
-        unsupported()
-    }
-}
-pub fn mounts() -> io::Result<Vec<Mount>> {
-    unsupported()
-}
 #[cfg(target_os = "freebsd")]
 pub mod terminal {
     use super::*;
