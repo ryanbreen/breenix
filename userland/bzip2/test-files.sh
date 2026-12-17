@@ -30,3 +30,19 @@ data_error bzip2 -dc
 head -c 12 good.bz2 >bad.bz2
 data_error bunzip2 bad.bz2 good.bz2
 data_error bzip2 -dc
+
+# A readable file can belong to another user or a group we have left.
+chown 1000:1000 .
+printf 'owned\n' >owned
+chown 1000:0 owned
+chmod 0640 owned
+printf 'other\n' | bzip2 -c >other.bz2
+chmod 0644 other.bz2
+setpriv --reuid=1000 --regid=1000 --clear-groups /bins/bzip2 owned
+setpriv --reuid=1000 --regid=1000 --clear-groups /bins/bunzip2 other.bz2
+test "$(stat -c '%u:%g:%a' owned.bz2)" = 1000:1000:640
+test "$(stat -c '%u:%g:%a' other)" = 1000:1000:644
+test "$(bzcat owned.bz2)" = owned
+test "$(cat other)" = other
+test ! -e owned
+test ! -e other.bz2

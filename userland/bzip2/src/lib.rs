@@ -9,7 +9,7 @@ use std::{
     io::{self, IsTerminal, Read, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt},
+        fs::{fchown, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
     process::ExitCode,
@@ -384,14 +384,15 @@ fn same_file(path: &Path, file: &File) -> bool {
 }
 
 fn preserve(path: &Path, out: &File, meta: &Metadata) -> io::Result<()> {
-    // Do not remove the source until data and metadata have succeeded.
     out.sync_all()?;
     if !same_file(path, out) {
         return Err(io::Error::other("destination changed"));
     }
     let current = out.metadata()?;
     if (current.uid(), current.gid()) != (meta.uid(), meta.gid()) {
-        std::os::unix::fs::lchown(path, Some(meta.uid()), Some(meta.gid()))?;
+        // Ownership is best effort. A readable input may belong to another user.
+        // Restore the mode afterwards because chown can clear set-ID bits.
+        let _ = fchown(out, Some(meta.uid()), Some(meta.gid()));
     }
     out.set_permissions(meta.permissions())?;
     bu_sys::set_file_times(
