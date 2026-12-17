@@ -136,7 +136,7 @@ type Lengths = [u8; SYMBOLS];
 
 // Huffman (1952), merging the two least weights. Use symbol order to
 // break ties deterministically. Flatten frequencies until the longest
-// path fits §2.2.1.5. All symbols, even absent ones, get a code.
+// path fits §2.2.1.5. Assign codes to absent symbols too.
 fn huffman(freq: &mut [u32]) -> Lengths {
     let n = freq.len();
     let mut parents = [0; 2 * SYMBOLS];
@@ -230,8 +230,8 @@ impl Block {
         Ok(())
     }
 
-    // §2.2.1.1. Place whole runs only, so the count after four
-    // repetitions can never straddle a block boundary.
+    // §2.2.1.1. Place whole runs to keep the count byte in the same
+    // block as the preceding four repetitions.
     fn run(&mut self, bits: &mut Bits<impl Write>, byte: u8, n: usize) -> io::Result<()> {
         let encoded = if n >= 4 { 5 } else { n };
         if self.data.len() + encoded > self.limit {

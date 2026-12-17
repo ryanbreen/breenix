@@ -20,7 +20,7 @@ impl From<io::Error> for DecodeError {
 }
 
 /// Charge input octets (including table deltas), decoded symbols, BWT
-/// rows, and expanded bytes. The budget spans all concatenated members.
+/// rows, and expanded bytes. Concatenated members share the budget.
 pub struct Meter {
     limit: u64,
     pub steps: u64,
@@ -43,8 +43,8 @@ impl Meter {
     }
 }
 
-// §2.1. Unread bits occupy the low end, oldest first. Never read
-// beyond the next byte boundary except for Huffman lookahead inside a block.
+// §2.1. Unread bits occupy the low end, oldest first. Only Huffman
+// lookahead inside a block reads beyond the next byte boundary.
 struct Bits<'a, R> {
     input: BufReader<R>,
     bits: u64,
@@ -365,7 +365,7 @@ fn runs(bytes: impl Iterator<Item = u8>, out: &mut impl Write, meter: &mut Meter
     Ok(crc32_bzip2(crc, &buffer[..used]))
 }
 
-/// Decode all members. Returns true for trailing non-member data.
+/// Decode concatenated members. Returns true for trailing non-member data.
 /// The largest allocation is one 900,000-entry u32 row array.
 pub fn decode(input: impl Read, out: impl Write, meter: &mut Meter) -> Result<bool> {
     members(input, out, meter, expand)

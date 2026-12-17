@@ -12,7 +12,7 @@ pub use encode::encode;
 const UNIT: usize = 100_000;
 const BLOCK: u64 = 0x314159265359;
 const END: u64 = 0x177245385090;
-// §2.2.1.5. Two run digits replace rank zero, and EOB ends the block.
+// §2.2.1.5. Two run digits replace rank 0, and EOB ends the block.
 const GROUP: usize = 50;
 const SYMBOLS: usize = 256 + 2;
 const MAX_BITS: usize = 20;
