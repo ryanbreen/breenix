@@ -12,11 +12,14 @@ use libbreenix::{
 };
 use std::{
     ffi::CStr,
-    fs::File,
     io::Result,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd},
+    os::fd::{AsRawFd, BorrowedFd},
 };
 
+#[cfg(any(test, target_os = "breenix"))]
+use std::fs::File;
+#[cfg(target_os = "breenix")]
+use std::os::fd::FromRawFd;
 #[cfg(target_arch = "aarch64")]
 const CALLS: [u64; 4] = [141, 140, 51, 144];
 #[cfg(target_arch = "x86_64")]
@@ -47,6 +50,7 @@ pub fn setpriority(scope: Scope, id: u32, nice: i32) -> Result<()> {
     result(unsafe { syscall3(SETPRIORITY, scope as u64, id.into(), nice as u64) })?;
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setsid() -> Result<u64> {
     // SAFETY: setsid(2) takes no arguments.
     result(unsafe { syscall0(nr::SETSID) })
@@ -93,43 +97,7 @@ pub fn setresgid(real: u32, effective: u32, saved: u32) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn terminal_pair() -> Result<(File, File)> {
-    // Linux has no posix_openpt syscall. Use the public openpty(3) ABI.
-    use super::os::tty::Winsize;
-    extern "C" {
-        fn openpty(
-            master: *mut i32,
-            slave: *mut i32,
-            name: *mut u8,
-            attrs: *const (),
-            size: *const Winsize,
-        ) -> i32;
-    }
-    let mut master = -1;
-    let mut slave = -1;
-    let size = Winsize {
-        ws_row: 24,
-        ws_col: 80,
-        ..Winsize::default()
-    };
-    // SAFETY: live output slots, no name or attrs, both fresh fds on success.
-    let pair = unsafe {
-        if openpty(
-            &mut master,
-            &mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            &size,
-        ) < 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        (File::from_raw_fd(master), File::from_raw_fd(slave))
-    };
-    super::launch::inherit(master, true)?;
-    super::launch::inherit(slave, true)?;
-    Ok(pair)
-}
+pub use crate::os::abi::tty::{start_session as setsid, terminal_pair};
 
 #[cfg(not(target_os = "linux"))]
 pub fn terminal_pair() -> Result<(File, File)> {

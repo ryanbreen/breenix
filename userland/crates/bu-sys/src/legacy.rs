@@ -1,4 +1,11 @@
 // Breenix and the transitional Linux backend. Included at crate root.
+#[cfg(target_os = "linux")]
+pub use os::abi::{prepare_case_child, tcgetattr, tcsetattr, Resource};
+#[cfg(target_os = "linux")]
+pub use os::posix::{
+    access, change_directory, child_directory, isatty, isatty_fd, make_node, process_gone,
+    random_bytes, set_file_times, set_link_times_at, wait_interval,
+};
 pub mod identity;
 pub mod signal;
 pub mod terminal;
@@ -28,9 +35,11 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 
 pub use system::*;
 
+#[cfg(target_os = "breenix")]
 pub fn access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     os::fs::access(path, mode).map_err(os_error)
 }
+#[cfg(target_os = "breenix")]
 pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
     libbreenix::crypto::rand::getrandom_bytes(buf)
         .map_err(|e| io::Error::from_raw_os_error(-e as i32))
@@ -40,6 +49,7 @@ pub fn clock_settime(clock: u32, t: &Timespec) -> io::Result<()> {
 }
 
 /// Set access and modification times as (seconds, nanoseconds) since the epoch.
+#[cfg(target_os = "breenix")]
 pub fn set_file_times(
     path: &std::path::Path,
     accessed: (i64, i64),
@@ -54,6 +64,7 @@ pub fn set_file_times(
 }
 
 /// Set both times relative to the supplied directory without following a link.
+#[cfg(target_os = "breenix")]
 pub fn set_link_times_at(
     dir: BorrowedFd<'_>,
     path: &std::ffi::CStr,
@@ -62,6 +73,7 @@ pub fn set_link_times_at(
     set_times_at(dir.as_raw_fd(), path, [time; 2], true)
 }
 
+#[cfg(target_os = "breenix")]
 fn set_times_at(
     dir: i32,
     path: &std::ffi::CStr,
@@ -90,6 +102,7 @@ fn set_times_at(
 }
 
 /// Create a special node using the source file type and device number.
+#[cfg(target_os = "breenix")]
 pub fn make_node(path: &std::path::Path, mode: u32, device: u64) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     extern "C" {
@@ -107,30 +120,36 @@ fn descriptor(fd: BorrowedFd<'_>) -> Fd {
     Fd::from_raw(fd.as_raw_fd() as u64)
 }
 
+#[cfg(target_os = "breenix")]
 pub fn isatty(fd: BorrowedFd<'_>) -> bool {
     os::tty::isatty(descriptor(fd))
 }
 
 /// Probe an argument supplied by the caller, which may name a closed descriptor.
+#[cfg(target_os = "breenix")]
 pub fn isatty_fd(fd: u32) -> bool {
     os::tty::isatty(Fd::from_raw(fd.into()))
 }
 
+#[cfg(target_os = "breenix")]
 pub fn tcgetattr(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     let mut attrs = os::tty::Termios::default();
     os::tty::tcgetattr(descriptor(fd), &mut attrs).map_err(os_error)?;
     Ok(os::attributes(attrs))
 }
+#[cfg(target_os = "breenix")]
 pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
     os::tty::tcsetattr(descriptor(fd), action, &os::native_attributes(attrs)).map_err(os_error)
 }
 
 /// Poll for a tail follow interval, with no descriptors.
+#[cfg(target_os = "breenix")]
 pub fn wait_interval(ns: u64) -> io::Result<()> {
     libbreenix::io::poll_ns(&mut [], Some(ns))
         .map(|_| ())
         .map_err(os_error)
 }
+#[cfg(target_os = "breenix")]
 pub fn process_gone(pid: i32) -> bool {
     matches!(
         os::signal::kill(pid, 0),
@@ -138,6 +157,7 @@ pub fn process_gone(pid: i32) -> bool {
     )
 }
 
+#[cfg(target_os = "breenix")]
 /// Breenix resource IDs for limits inherited by children.
 #[repr(i32)]
 #[derive(Clone, Copy)]
@@ -148,6 +168,7 @@ pub enum Resource {
     AddressSpace = 9,
 }
 
+#[cfg(target_os = "breenix")]
 extern "C" {
     fn setsid() -> i32;
     fn prlimit(pid: i32, resource: i32, new: *const [u64; 2], old: *mut [u64; 2]) -> i32;
@@ -155,6 +176,7 @@ extern "C" {
 
 /// Start a detached session and cap both limits before exec, preserving stricter limits.
 /// Failure of either step fails the spawn.
+#[cfg(target_os = "breenix")]
 pub fn prepare_case_child(command: &mut std::process::Command, caps: &[(Resource, u64)]) {
     use std::os::unix::process::CommandExt;
     use std::ptr::{null, null_mut};
@@ -210,7 +232,6 @@ pub fn errno_name(error: &io::Error) -> String {
 /// Block SIGCHLD before inspecting the children so an exit between the scan
 /// and the wait remains pending. A notification is only a hint, never a reap.
 pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
-    use libbreenix::syscall::{nr, raw};
     let mut mask = SignalSet::default();
     mask.insert(Signal::CHLD);
     let old = mask.block()?;
@@ -220,9 +241,17 @@ pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io:
             Err(e) => break Err(e),
             Ok(None) => {}
         }
-        // SAFETY: the kernel reads one live signal mask, with no output or timeout.
-        let ret = unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask.0 as *const u64 as u64, 0, 0, 8) };
-        if let Err(e) = Error::from_syscall(ret as i64).map_err(os_error) {
+        #[cfg(target_os = "breenix")]
+        let waited = {
+            use libbreenix::syscall::{nr, raw};
+            // SAFETY: the kernel reads one live signal mask, with no output or timeout.
+            let ret =
+                unsafe { raw::syscall4(nr::SIGTIMEDWAIT, &mask.0 as *const u64 as u64, 0, 0, 8) };
+            Error::from_syscall(ret as i64).map_err(os_error)
+        };
+        #[cfg(target_os = "linux")]
+        let waited = launch::wait_signal(mask.0, None);
+        if let Err(e) = waited {
             if e.kind() != io::ErrorKind::Interrupted {
                 break Err(e);
             }
@@ -233,6 +262,7 @@ pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io:
 }
 
 /// Use an already opened directory in the child, including after a rename.
+#[cfg(target_os = "breenix")]
 pub fn child_directory(cmd: &mut std::process::Command, dir: std::fs::File) {
     use std::os::{fd::AsFd, unix::process::CommandExt};
     // SAFETY: the closure owns the descriptor and only runs fchdir and
@@ -244,6 +274,7 @@ pub fn child_directory(cmd: &mut std::process::Command, dir: std::fs::File) {
     }
 }
 
+#[cfg(target_os = "breenix")]
 pub fn change_directory(dir: BorrowedFd<'_>) -> io::Result<()> {
     libbreenix::process::fchdir(descriptor(dir)).map_err(os_error)
 }
