@@ -26,6 +26,31 @@ pub fn privileged(suite: &Suite) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Hold the snapshot outside the case process group. Check the kernel through
+/// uname even when the child fails, and restore before returning any error.
+pub fn hostname<T>(case: &Case, run: impl FnOnce() -> T) -> io::Result<T> {
+    let saved = bu_sys::system_fields()?;
+    let original = &saved[1];
+    let initial = case.env.get("BTEST_HOST_INITIAL").unwrap_or(original);
+    let expected = case.env.get("BTEST_HOST_EXPECT").unwrap_or(initial);
+    if initial != expected && original == expected {
+        return Err(io::Error::other("trial name already in use"));
+    }
+    if initial != original {
+        bu_sys::set_hostname(initial.as_encoded_bytes())?;
+    }
+    let result = run();
+    let observed = bu_sys::system_fields();
+    bu_sys::set_hostname(original.as_encoded_bytes())?;
+    if &bu_sys::system_fields()?[1] != original {
+        return Err(io::Error::other("hostname restoration failed"));
+    }
+    if &observed?[1] != expected {
+        return Err(io::Error::other("unexpected node name after command"));
+    }
+    Ok(result)
+}
+
 pub fn worker() -> io::Result<()> {
     io::stdout().write_all(b"+")?;
     io::stdout().flush()?;

@@ -142,6 +142,9 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
             Some(clock) => clock
                 .run(case, run)
                 .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
+            None if suite.program == "hostname" && privileged => fixture::hostname(case, run)
+                .map_err(|e| format!("hostname fixture: {e}"))
+                .and_then(|r| r),
             None => run(),
         };
         let comparison = budget.check().and(comparison);
@@ -289,6 +292,8 @@ fn run_case(
                 key.as_str(),
                 "BTEST_KEYBOARD"
                     | "BTEST_ROOT"
+                    | "BTEST_HOST_INITIAL"
+                    | "BTEST_HOST_EXPECT"
                     | "BTEST_PROCESS"
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"

@@ -166,6 +166,9 @@ bin view usr/bin 0755 0
 bin man usr/bin 0755 0
 bin less usr/bin 0755 0
 bin more bin 0755 0
+bin hostname bin 0755 0
+bin uudecode usr/bin 0755 0
+bin uuencode usr/bin 0755 0
 bin uname bin 0755 0
 bin unlink bin 0755 0
 bin whoami bin 0755 0

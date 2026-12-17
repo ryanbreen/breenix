@@ -1,0 +1,113 @@
+{
+  "format": 1,
+  "program": "hostname",
+  "binary": "hostname",
+  "cases": [
+    {
+      "id": "set",
+      "argv": [
+        {
+          "hex": "61312e62"
+        }
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_EXPECT": {
+          "hex": "61312e62"
+        }
+      }
+    },
+    {
+      "id": "file",
+      "argv": [
+        "-vF",
+        "name"
+      ],
+      "source": "manual",
+      "fixture": "file",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_EXPECT": {
+          "hex": "61312e62"
+        }
+      }
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        {
+          "hex": "61ff2e62"
+        }
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": {
+          "hex": "61312e62"
+        }
+      }
+    },
+    {
+      "id": "show",
+      "argv": [],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": {
+          "hex": "61ff2e62"
+        }
+      }
+    },
+    {
+      "id": "short",
+      "argv": [
+        "-s"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": {
+          "hex": "61ff2e62"
+        }
+      }
+    },
+    {
+      "id": "boot",
+      "argv": [
+        "-bF",
+        "absent"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": {
+          "hex": "61ff2e62"
+        },
+        "BTEST_HOST_EXPECT": {
+          "hex": "61ff2e62"
+        }
+      }
+    },
+    {
+      "id": "addresses",
+      "argv": [
+        "-I"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    },
+    {
+      "id": "names",
+      "argv": [
+        "-A"
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1"
+      }
+    }
+  ]
+}

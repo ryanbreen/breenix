@@ -1,0 +1,42 @@
+.TH UUDECODE 1 "December 2026" Breenix "User Commands"
+.SH NAME
+uudecode \- recover an attachment from printable mail text
+.SH SYNOPSIS
+.B uudecode [\-c] [\-o OUTPUT] [FILE]...
+.SH DESCRIPTION
+Scan each file for the first attachment. Read standard input if no file
+is named. The header selects traditional or base64 data and may itself
+carry a base64 file name. The names \- and /dev/stdout select standard
+output.
+.SH OPTIONS
+.TP
+.B \-o OUTPUT, \-\-output\-file=OUTPUT
+Choose the destination for a single input, overriding the embedded name.
+Directory links are followed. Devices and pipes receive the data directly
+and retain their permissions.
+.TP
+.B \-c, \-\-ignore\-chmod
+Keep the file after a permission change fails and print a warning.
+Setting POSIXLY_CORRECT also selects this behavior.
+.TP
+.B \-h, \-\-help
+Print usage.
+.TP
+.B \-v, \-\-version
+Print the release.
+.SH LIMITS
+An embedded path must be relative and cannot contain a parent component.
+Directories must exist. Embedded names cannot use links or special files.
+A regular file is replaced after the trailer is checked. This requires
+write access to the containing directory. Only the nine access bits
+are restored. The header is limited to 8192 bytes including the newline.
+Preamble text and base64 data are processed in chunks without a line limit.
+.SH EXIT STATUS
+An option error returns 1. For multiple inputs the result combines
+bits 2 for invalid data, 4 for input errors, and 8 for output errors.
+.SH EXAMPLE
+.EX
+uudecode -o - report.mail > report.pdf
+.EE
+.SH SEE ALSO
+uuencode(1), base64(1)
