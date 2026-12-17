@@ -12,6 +12,7 @@ pub(crate) struct Time {
 // uname(3), getpwent(3), and getaddrinfo(3). Cross-check candidates only.
 // system_names, accounts, and resolver need a native run.
 table! {
+    "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "uname(3)" => system_names {
         UTS_WIDTH: usize = 256;
         UTS_COUNT: usize = 5;

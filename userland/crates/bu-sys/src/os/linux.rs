@@ -22,6 +22,7 @@ pub(crate) struct Time {
 // accounts found the home pointer at byte 32. resolver found the canonical
 // name at byte 32 and the address at byte 24.
 table! {
+    "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "uname(2)" => system_names {
         UTS_WIDTH: usize = 65;
         UTS_COUNT: usize = 6;

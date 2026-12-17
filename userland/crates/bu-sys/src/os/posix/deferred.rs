@@ -1,6 +1,6 @@
 //! Interfaces waiting for their own host tables. Commands that request
 //! setup through Command::pre_exec must fail at spawn, before exec.
-use crate::{FsStatus, Status, Timespec};
+use crate::{FsStatus, Status};
 use std::{
     ffi::OsString,
     fs::File,
@@ -33,28 +33,6 @@ pub fn prepare_case_child(cmd: &mut Command, _: &[(Resource, u64)]) {
 pub fn wait_for_child<T>(_: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     unsupported()
 }
-pub fn set_clock_time(_: u32, _: &Timespec) -> io::Result<()> {
-    unsupported()
-}
-pub fn sync_storage() -> io::Result<()> {
-    unsupported()
-}
-pub fn processor_count(_: bool) -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from)
-}
-pub mod configuration {
-    use super::*;
-    pub fn system(_: i32) -> io::Result<Option<i64>> {
-        unsupported()
-    }
-    pub fn path(_: i32, _: &Path) -> io::Result<Option<i64>> {
-        unsupported()
-    }
-    pub fn string(_: i32) -> io::Result<Option<bu_bytes::ByteString>> {
-        unsupported()
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     pub parent: Option<&'a File>,

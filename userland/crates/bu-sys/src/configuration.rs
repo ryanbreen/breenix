@@ -1,24 +1,47 @@
-//! Typed access to Breenix's unistd configuration queries.
+//! The public keys are stable across targets. Only native selectors cross the ABI.
+#[cfg(not(target_os = "breenix"))]
+use crate::os::config::{self, CS, PC, SC};
 use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::Path};
 
 extern "C" {
     fn sysconf(name: i32) -> i64;
     fn pathconf(path: *const u8, name: i32) -> i64;
     fn confstr(name: i32, buf: *mut u8, len: usize) -> usize;
-    #[cfg_attr(target_os = "macos", link_name = "__error")]
+    #[cfg(target_os = "breenix")]
     fn __errno_location() -> *mut i32;
+}
+
+#[cfg(not(target_os = "breenix"))]
+fn selector(rows: &[config::Row], key: i32) -> io::Result<Option<i32>> {
+    rows.iter()
+        .find(|row| row.1 == key)
+        .map(|row| row.2)
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
 // A sentinel with unchanged errno means the limit is indeterminate.
 fn query<T: PartialEq>(sentinel: T, call: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    #[cfg(target_os = "breenix")]
     // SAFETY: Breenix exposes a writable errno slot for the current thread.
-    unsafe { *__errno_location() = 0 };
+    unsafe {
+        *__errno_location() = 0
+    };
+    #[cfg(target_os = "breenix")]
+    let unchanged = 0;
+    #[cfg(not(target_os = "breenix"))]
+    let unchanged = {
+        // fcntl(2) sets EBADF for an invalid descriptor. That distinguishes
+        // unchanged errno from the documented scalar and pathname errors.
+        // SAFETY: F_GETFD takes no third argument and -1 cannot name a file.
+        unsafe { crate::fcntl(-1, crate::os::F_GETFD) };
+        crate::os::EBADF
+    };
     let value = call();
     if value != sentinel {
         return Ok(Some(value));
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(0) {
+    if error.raw_os_error() == Some(unchanged) {
         Ok(None)
     } else {
         Err(error)
@@ -26,17 +49,48 @@ fn query<T: PartialEq>(sentinel: T, call: impl FnOnce() -> T) -> io::Result<Opti
 }
 
 pub fn system(key: i32) -> io::Result<Option<i64>> {
+    #[cfg(not(target_os = "breenix"))]
+    let Some(key) = selector(SC, key)?
+    else {
+        return Ok(None);
+    };
     // SAFETY: the argument is a scalar query number.
     query(-1, || unsafe { sysconf(key) })
 }
 
 pub fn path(key: i32, file: &Path) -> io::Result<Option<i64>> {
     let path = CString::new(file.as_os_str().as_bytes())?;
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    // Some fixed limits succeed even for missing paths on this runtime.
+    std::fs::metadata(file)?;
+    #[cfg(not(target_os = "breenix"))]
+    let Some(native) = selector(PC, key)?
+    else {
+        return Ok(None);
+    };
+    #[cfg(target_os = "breenix")]
+    let native = key;
     // SAFETY: the terminated path lives through the query.
-    query(-1, || unsafe { pathconf(path.as_ptr().cast(), key) })
+    let result = query(-1, || unsafe { pathconf(path.as_ptr().cast(), native) });
+    #[cfg(target_os = "macos")]
+    // MAX_CANON, MAX_INPUT, and VDISABLE apply only to terminals.
+    // getconf -a reports these as undefined for a directory.
+    if matches!(key, 1 | 2 | 8)
+        && result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput)
+    {
+        return Ok(None);
+    }
+    result
 }
 
 pub fn string(key: i32) -> io::Result<Option<bu_bytes::ByteString>> {
+    #[cfg(not(target_os = "breenix"))]
+    let Some(key) = selector(CS, key)?
+    else {
+        return Ok(None);
+    };
     // SAFETY: a zero capacity requests only the required size.
     let Some(len) = query(0, || unsafe { confstr(key, std::ptr::null_mut(), 0) })? else {
         return Ok(None);
