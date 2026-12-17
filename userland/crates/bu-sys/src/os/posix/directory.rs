@@ -1,5 +1,5 @@
-//! Descriptor-relative lookup, enumeration, and removal. Never reconstruct
-//! a path from the descriptor: its original name may have been replaced.
+//! Descriptor-relative lookup, enumeration, and removal keep working
+//! when another directory replaces the original path.
 use super::{abi, checked};
 use crate::Status;
 use std::{
@@ -156,7 +156,7 @@ const PIN: u32 = 0;
 struct Stream(*mut c_void);
 impl Drop for Stream {
     fn drop(&mut self) {
-        // SAFETY: this stream owns the duplicate, never the caller's descriptor.
+        // SAFETY: fdopendir took ownership of the duplicate on success.
         unsafe {
             closedir(self.0);
         }
