@@ -56,6 +56,11 @@ impl Entry<'_> {
         self.open_dir(libbreenix::fs::O_PATH)
     }
 
+    /// Pin a directory component without reading it or following a link.
+    pub fn pin_directory_nofollow(&self) -> io::Result<File> {
+        self.open_dir(libbreenix::fs::O_PATH | O_NOFOLLOW)
+    }
+
     fn open_dir(&self, mode: u32) -> io::Result<File> {
         let flags = O_DIRECTORY | mode | O_CLOEXEC;
         // SAFETY: the name is NUL-terminated for the call.

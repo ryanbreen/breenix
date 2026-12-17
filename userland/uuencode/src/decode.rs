@@ -311,12 +311,16 @@ fn destination(
         let dir = if explicit {
             entry.pin_directory()
         } else {
-            entry.open_directory()
+            entry.pin_directory_nofollow()
         };
         parent = Some(dir.map_err(|_| Failure::Unsafe)?);
     }
     let saved = if let Some(parent) = parent {
-        let saved = File::open(".")?;
+        let saved = bu_sys::Entry {
+            parent: None,
+            name: Path::new("."),
+        }
+        .pin_directory()?;
         bu_sys::change_directory(parent.as_fd())?;
         Some(saved)
     } else {

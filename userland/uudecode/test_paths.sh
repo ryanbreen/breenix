@@ -17,3 +17,16 @@ ln -s real link
 cmp expected actual
 "$decoder" -o link/out mail
 cmp expected real/out
+
+# Exercise the parent walk and the saved working directory independently.
+mkdir -p xo/w
+trap 'chmod 700 "$dir/xo" && rm -rf "$dir"' EXIT
+chmod 111 xo
+test ! -r xo
+"$decoder" -o "$dir/xo/w/out" mail
+cmp expected xo/w/out
+sed 's|link/out|xo/w/embedded|' mail | "$decoder"
+cmp expected xo/w/embedded
+sed 's|link/out|w/relative|' mail > relative
+(cd xo && "$decoder" < ../relative)
+cmp expected xo/w/relative
