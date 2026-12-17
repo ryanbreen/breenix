@@ -78,8 +78,9 @@ pub mod signal {
     pub use crate::os::abi::SIGUSR2 as LAST_NAMED;
     #[cfg(target_os = "macos")]
     pub use crate::os::abi::{
-        ITIMER_REAL, SA_RESTART, SIGABRT, SIGCONT, SIGIO, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU,
-        SIGURG, SIGUSR1, SIGUSR2, SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK,
+        ITIMER_REAL, SA_RESTART, SIGABRT, SIGBUS, SIGCONT, SIGEMT, SIGFPE, SIGILL, SIGINFO, SIGIO,
+        SIGPROF, SIGSEGV, SIGSTOP, SIGSYS, SIGTRAP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1,
+        SIGUSR2, SIGVTALRM, SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK,
     };
     pub use crate::os::abi::{
         SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
@@ -99,6 +100,26 @@ pub mod signal {
         }
     }
     names!(
+        #[cfg(target_os = "macos")]
+        ILL = SIGILL,
+        #[cfg(target_os = "macos")]
+        TRAP = SIGTRAP,
+        #[cfg(target_os = "macos")]
+        EMT = SIGEMT,
+        #[cfg(target_os = "macos")]
+        FPE = SIGFPE,
+        #[cfg(target_os = "macos")]
+        BUS = SIGBUS,
+        #[cfg(target_os = "macos")]
+        SEGV = SIGSEGV,
+        #[cfg(target_os = "macos")]
+        SYS = SIGSYS,
+        #[cfg(target_os = "macos")]
+        VTALRM = SIGVTALRM,
+        #[cfg(target_os = "macos")]
+        PROF = SIGPROF,
+        #[cfg(target_os = "macos")]
+        INFO = SIGINFO,
         #[cfg(target_os = "macos")]
         ABRT = SIGABRT,
         #[cfg(target_os = "macos")]

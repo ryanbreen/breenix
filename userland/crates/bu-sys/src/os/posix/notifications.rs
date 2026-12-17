@@ -8,7 +8,7 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 extern "C" {
@@ -158,7 +158,7 @@ impl Queue {
         Ok(queue)
     }
 
-    fn next(&self, remaining: Option<Duration>) -> io::Result<Option<i32>> {
+    fn next(&self, remaining: Option<Duration>) -> io::Result<bool> {
         let timeout = remaining.map(|d| Time {
             sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
             nsec: d.subsec_nanos().into(),
@@ -176,7 +176,7 @@ impl Queue {
             )
         };
         checked(n)?;
-        Ok((n != 0).then_some(event.ident as i32))
+        Ok(n != 0)
     }
 }
 
@@ -186,27 +186,49 @@ impl Queue {
 pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<i32>> {
     let set = native(mask)?;
     let queue = Queue::watch(set)?;
-    let pending = || -> io::Result<u32> {
+    wait_registered(&queue, set, remaining)
+}
+
+fn wait_registered(
+    queue: &Queue,
+    set: u32,
+    remaining: Option<Duration>,
+) -> io::Result<Option<i32>> {
+    let start = Instant::now();
+    let ready = loop {
         let mut bits = 0;
         // SAFETY: sigpending(2) writes one native set.
         checked(unsafe { sigpending(&mut bits) })?;
-        Ok(bits & set)
-    };
-    let mut ready = pending()?;
-    if ready == 0 {
-        let Some(n) = queue.next(remaining)? else {
-            return Ok(None);
-        };
-        ready = pending()? & sigmask(n) as u32;
-        // EVFILT_SIGNAL also observes signals discarded by the kernel.
-        if ready == 0 {
-            return Ok(Some(n));
+        if bits & set != 0 {
+            break bits & set;
         }
-    }
+        // kqueue(2) records even discarded signals. Only a pending bit
+        // can authorize sigwait. Keep the original deadline across wakes.
+        let left = remaining.map(|limit| limit.saturating_sub(start.elapsed()));
+        if left == Some(Duration::ZERO) || !queue.next(left)? {
+            return Ok(None);
+        }
+    };
     let mut n = 0;
     // SAFETY: the selected set is pending and the launcher is the only waiter.
     error_number(unsafe { sigwait(&ready, &mut n) })?;
     Ok(Some(n))
+}
+
+#[test]
+fn discarded_notification() -> io::Result<()> {
+    use crate::signal::{kill, SIGWINCH};
+    // EVFILT_SIGNAL records even a discarded WINCH. Queue it before
+    // inspecting pending state so no scheduling delay is needed.
+    let set = native(sigmask(SIGWINCH))?;
+    let queue = Queue::watch(set)?;
+    kill(std::process::id() as i32, SIGWINCH)?;
+    assert_eq!(wait_registered(&queue, set, Some(Duration::ZERO))?, None);
+    assert_eq!(
+        wait_registered(&queue, set, Some(Duration::from_millis(1)))?,
+        None
+    );
+    Ok(())
 }
 
 pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {

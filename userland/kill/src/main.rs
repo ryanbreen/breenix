@@ -5,23 +5,22 @@ use std::{
     process::ExitCode,
 };
 fn name(n: i32) -> &'static str {
-    if n == SIGIO {
-        "POLL"
-    } else {
-        signame(n).strip_prefix("SIG").unwrap_or("UNKNOWN")
+    if !cfg!(target_os = "macos") && n == SIGIO {
+        return "POLL";
     }
+    signame(n).strip_prefix("SIG").unwrap_or("UNKNOWN")
 }
 fn parse(raw: &[u8]) -> Option<i32> {
     if let Ok(n) = std::str::from_utf8(raw).ok()?.parse::<i32>() {
-        return (0..=64).contains(&n).then_some(n);
+        return (n == 0 || Signal::from_number(n).is_some()).then_some(n);
     }
     let upper = raw.to_ascii_uppercase();
     let s = upper.strip_prefix(b"SIG").unwrap_or(&upper);
     match s {
         b"IOT" => Some(SIGABRT),
-        b"IO" => Some(SIGIO),
+        b"IO" | b"POLL" => Some(SIGIO),
         b"CLD" => Some(SIGCHLD),
-        _ => (SIGHUP..=SIGSYS).find(|&n| name(n).as_bytes() == s),
+        _ => (SIGHUP..=LAST_NAMED).find(|&n| name(n).as_bytes() == s),
     }
 }
 fn diagnostic(msg: &str, value: &[u8]) {
@@ -33,14 +32,14 @@ fn list(arg: Option<&[u8]>, table: bool) -> io::Result<()> {
     let mut out = io::stdout().lock();
     if let Some(a) = arg {
         match parse(a) {
-            Some(n @ SIGHUP..=SIGSYS) if a.first().is_some_and(u8::is_ascii_digit) => {
+            Some(n @ SIGHUP..=LAST_NAMED) if a.first().is_some_and(u8::is_ascii_digit) => {
                 writeln!(out, "{}", name(n))?
             }
-            Some(n @ SIGHUP..=SIGSYS) => writeln!(out, "{n}")?,
+            Some(n @ SIGHUP..=LAST_NAMED) => writeln!(out, "{n}")?,
             _ => diagnostic("unknown signal name ", a),
         }
     } else {
-        for n in SIGHUP..=SIGSYS {
+        for n in SIGHUP..=LAST_NAMED {
             if table {
                 if n % 7 == 0 {
                     writeln!(out, "{n:2} {}", name(n))?
@@ -49,8 +48,8 @@ fn list(arg: Option<&[u8]>, table: bool) -> io::Result<()> {
                 }
             } else {
                 write!(out, "{}", name(n))?;
-                if n != SIGSYS {
-                    write!(out, "{}", if n == SIGSTKFLT { "\n" } else { " " })?
+                if n != LAST_NAMED {
+                    write!(out, "{}", if n % 16 == 0 { "\n" } else { " " })?
                 }
             }
         }

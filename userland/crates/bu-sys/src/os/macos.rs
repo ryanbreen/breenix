@@ -347,6 +347,20 @@ table! {
         F_SETFD: i32 = 2;
         FD_CLOEXEC: i32 = 1;
     }
+    // sigaction(2) names the signals. signal_numbers checks the positions
+    // observed with /bin/kill -l on arm64 macOS 27.0.1.
+    "sigaction(2), kill(2)" => signal_numbers {
+        SIGILL: i32 = 4;
+        SIGTRAP: i32 = 5;
+        SIGEMT: i32 = 7;
+        SIGFPE: i32 = 8;
+        SIGBUS: i32 = 10;
+        SIGSEGV: i32 = 11;
+        SIGSYS: i32 = 12;
+        SIGVTALRM: i32 = 26;
+        SIGPROF: i32 = 27;
+        SIGINFO: i32 = 29;
+    }
     "signal(3)" => launcher_signals {
         SIGABRT: i32 = 6;
         SIGIO: i32 = 23;
