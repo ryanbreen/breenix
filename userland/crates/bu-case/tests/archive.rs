@@ -22,22 +22,35 @@ fn mutations_are_replayable_and_unmetered_runs_fail() {
 
 #[test]
 fn tree_never_descends_through_a_link_and_detects_content_changes() {
-    use std::{fs, os::unix::fs::symlink};
+    use std::fs;
+    use std::os::unix::fs::{symlink, MetadataExt};
+
     let root = std::env::temp_dir().join(format!("bu-tree-{}", std::process::id()));
-    fs::create_dir_all(root.join("dir")).unwrap();
-    symlink("..", root.join("dir/link")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("dir")).unwrap();
+    let link = root.join("dir/link");
+    symlink("..", &link).unwrap();
+    // macOS applies the umask to new symlinks.
+    let mode = fs::symlink_metadata(&link).unwrap().mode() & 0o7777;
     fs::write(root.join("dir/file"), b"one").unwrap();
     let parsed = suite(r#""tree":["dir"]"#).unwrap();
     let case = &parsed.cases[0];
-    let before = case.record_tree(&root).unwrap();
-    assert!(String::from_utf8(before.clone())
-        .unwrap()
-        .contains("symlink 0777 self:self 2 2e2e"));
+    let before = case.record_tree(&root);
     fs::write(root.join("dir/file"), b"two").unwrap();
-    assert_ne!(before, case.record_tree(&root).unwrap());
+    let after = case.record_tree(&root);
     let escape = suite(r#""tree":["dir/link/dir/file"]"#).unwrap();
-    assert!(escape.cases[0].record_tree(&root).is_err());
+    let escaped = escape.cases[0].record_tree(&root);
     fs::remove_dir_all(root).unwrap();
+
+    let before = before.unwrap();
+    let listing = std::str::from_utf8(&before).unwrap();
+    let record = listing
+        .lines()
+        .find_map(|line| line.strip_prefix("6469722f6c696e6b ")) // dir/link
+        .unwrap();
+    assert_eq!(record, format!("symlink {mode:04o} self:self 2 2e2e - -"));
+    assert_ne!(before, after.unwrap());
+    assert!(escaped.is_err());
 }
 
 fn suite(field: &str) -> Result<Suite, String> {
