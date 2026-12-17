@@ -66,19 +66,14 @@ pub fn kill_process_group(pid: u32) -> io::Result<()> {
 }
 
 // sandbox-exec(1): parameter substitution keeps paths out of profile syntax.
-pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
+pub fn command(binary: &Path, dir: &Path, case: &Case, recorder: bool) -> io::Result<Command> {
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
     let mut root = OsString::from("CASE=");
     root.push(dir);
     let mut exe = OsString::from("BIN=");
     exe.push(binary.parent().unwrap());
-    cmd.arg("-D")
-        .arg(root)
-        .arg("-D")
-        .arg(exe)
-        .arg("-p")
-        .arg(
-            r#"
+    let mut profile = String::from(
+        r#"
         (version 1)
         (allow default)
         (deny network*)
@@ -91,7 +86,33 @@ pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
             (subpath "/private/var/db") (subpath "/private/preboot")
             (subpath "/Library/Apple") (subpath "/private/var/run") (literal "/"))
     "#,
-        )
+    );
+    if recorder {
+        // Only new PTY device names can be opened for writing. Protect
+        // terminals already in use, including the invoking session.
+        profile.push_str(
+            r##"
+            (allow file-read-data (literal "/bin/sh"))
+            (allow file-write-data (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9][0-9][0-9]+$"))
+        "##,
+        );
+        for entry in std::fs::read_dir("/dev")? {
+            let name = entry?.file_name();
+            if let Some(index) = name.to_str().and_then(|n| n.strip_prefix("ttys")) {
+                if index.len() >= 3 && index.bytes().all(|b| b.is_ascii_digit()) {
+                    profile.push_str(&format!(
+                        "(deny file-write-data (literal \"/dev/ttys{index}\"))\n"
+                    ));
+                }
+            }
+        }
+    }
+    cmd.arg("-D")
+        .arg(root)
+        .arg("-D")
+        .arg(exe)
+        .arg("-p")
+        .arg(profile)
         .arg(binary);
     // SAFETY: no arguments. This runs in the parent before fork.
     let limit = unsafe { native::process_limit() };

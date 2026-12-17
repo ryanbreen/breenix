@@ -6,11 +6,11 @@ macro_rules! table {
              pub const $name: $ty = $value;)*)*
         #[test]
         fn cited_rows_have_probes() {
-            let probes = include_str!("../../tests/posix.rs");
+            let probes = concat!(include_str!("../../tests/posix.rs"), include_str!("../../tests/terminal.rs"));
             $(
                 assert!($source.split(", ").all(|page| {
                     page.ends_with(')') && page.split_once('(').is_some_and(|(name, section)|
-                        name.bytes().all(|b| b.is_ascii_alphanumeric()) && matches!(section, "2)" | "3)"))
+                        name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && matches!(section, "2)" | "3)" | "4)"))
                 }));
                 assert!(probes.contains(concat!("fn ", stringify!($probe), "(")));
             )*

@@ -1,6 +1,5 @@
 //! Exercise artifacts the screen comparison cannot observe.
-// The host PTY backend in bu-sys uses the Linux openpty(3) ABI.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
     fs,
     io::Write,

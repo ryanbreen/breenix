@@ -258,11 +258,13 @@ fn dispositions() -> io::Result<()> {
 #[test]
 fn deferred_apis_refuse_native_calls() {
     for error in [
-        bu_sys::process::terminal_pair().unwrap_err(),
+        #[cfg(target_os = "freebsd")]
         bu_sys::tcgetattr(io::stdin().as_fd()).unwrap_err(),
         bu_sys::statfs("/".as_ref()).unwrap_err(),
         bu_sys::system_fields().unwrap_err(),
+        #[cfg(target_os = "freebsd")]
         bu_sys::SignalSet::current().unwrap_err(),
+        #[cfg(target_os = "freebsd")]
         bu_sys::wait_for_child::<()>(|| panic!("unexpected scan")).unwrap_err(),
     ] {
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);

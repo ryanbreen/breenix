@@ -8,7 +8,87 @@ pub(crate) struct Time {
     pub nsec: i64,
 }
 
+// termios(4), tcsetattr(3), modes. With stty 9600 echo eof ^E, tcgetattr
+// wrote 72 bytes into a sentinel buffer. EOF was byte 32, -echo flipped
+// bit 3 at byte 24, and both 9600 speeds began at offsets 56 and 64.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct Attributes {
+    pub input: u64,
+    pub output: u64,
+    pub control: u64,
+    pub local: u64,
+    pub chars: [u8; 20],
+    pub ispeed: u64,
+    pub ospeed: u64,
+}
+
+// sigaction(2), sigsetops(3), masks_and_actions. sigemptyset wrote four
+// zero bytes. sigaddset for WINCH and USR1 produced 0x28000000.
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Action {
+    pub handler: usize,
+    pub mask: u32,
+    pub flags: i32,
+}
+
+// kqueue(2), struct kevent. child_notification checks registration and delivery.
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Event {
+    pub ident: usize,
+    pub filter: i16,
+    pub flags: u16,
+    pub fflags: u32,
+    pub data: isize,
+    pub udata: usize,
+}
+
+// poll(2), readiness checks both entries and the returned event fields.
+#[repr(C)]
+pub(crate) struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
 table! {
+    "open(2), grantpt(3)" => terminal_pair {
+        O_RDWR: i32 = 2;
+        O_NOCTTY: i32 = 0x20000;
+    }
+    "tty(4), ioctl(2)" => session_size {
+        TIOCSCTTY: u64 = 0x20007461;
+        TIOCGWINSZ: u64 = 0x40087468;
+        TIOCSWINSZ: u64 = 0x80087467;
+    }
+    "termios(4), tcsetattr(3)" => modes {
+        TCSANOW: i32 = 0;
+        TCSADRAIN: i32 = 1;
+        TCSAFLUSH: i32 = 2;
+        IGNBRK: u32 = 1;
+        ECHOE: u32 = 2;
+        ECHOK: u32 = 4;
+        ECHO: u32 = 8;
+        ICANON: u32 = 0x100;
+        VEOF: usize = 0;
+    }
+    "poll(2)" => readiness {
+        POLLIN: i16 = 1;
+        POLLOUT: i16 = 4;
+    }
+    "sigaction(2), pthread_sigmask(3)" => masks_and_actions {
+        SIGUSR1: i32 = 30;
+        SIGWINCH: i32 = 28;
+        SIG_BLOCK: i32 = 1;
+        SIG_UNBLOCK: i32 = 2;
+        SIG_SETMASK: i32 = 3;
+    }
+    "kqueue(2)" => child_notification {
+        EVFILT_SIGNAL: i16 = -6;
+        EV_ADD: u16 = 1;
+    }
     "open(2)" => files {
         O_DIRECTORY: u32 = 0x100000;
         O_NOFOLLOW: u32 = 0x100;
