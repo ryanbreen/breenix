@@ -1,6 +1,41 @@
 use bu_xz::{decode, encode, Format, Meter, Options, MIB};
 
 #[test]
+fn idle_at_packet_or_block_boundary() {
+    use std::io::{self, BufWriter, Read};
+
+    // Timed reports one timeout, then waits for the next byte.
+    struct Pause(bool);
+    impl Read for Pause {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(0)
+        }
+    }
+    let mut bytes = vec![42; 2 * MIB];
+    bytes.extend_from_slice(b"tail");
+    for block_size in [0, 2 * MIB] {
+        let (head, tail) = bytes.split_at(2 * MIB);
+        let input = head.chain(Pause(true)).chain(tail);
+        let opt = Options {
+            level: 0,
+            threads: 1,
+            block_size,
+            ..Options::default()
+        };
+        let mut out = BufWriter::with_capacity(65536, vec![]);
+        encode(input, &mut out, opt).unwrap();
+        assert!(!out.get_ref().is_empty(), "no output flushed during pause");
+        let frame = out.into_inner().unwrap();
+        let mut restored = vec![];
+        decode(frame.as_slice(), &mut restored, opt, &mut Meter::default()).unwrap();
+        assert!(restored == bytes);
+    }
+}
+
+#[test]
 fn reference_sizes() {
     let data = include_bytes!("../../../xz/suite/inputs/encode-6.in");
     // bcapture --linux, xz-utils 5.8.1, identical input and presets.

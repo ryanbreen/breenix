@@ -478,7 +478,19 @@ fn chunks(input: impl Read, w: &mut impl Write, o: Options) -> Result<(usize, us
     let mut parser = Parser::new(o)?;
     let mut props = true;
     let mut packed = 0;
-    while src.fill()? {
+    loop {
+        // At an exact packet boundary there are no new bytes to encode.
+        // Timed disarms on timeout, so the next read waits for input.
+        let available = match src.fill() {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                w.flush()?;
+                src.fill()?
+            }
+            result => result?,
+        };
+        if !available {
+            break;
+        }
         let first = packed == 0;
         let start = src.at;
         let mut rc = Range::new();
@@ -579,7 +591,18 @@ pub fn write(input: impl Read, mut w: impl Write, o: Options, blocks: &[usize]) 
     // Oversized blocks use the streaming path so a requested size
     // cannot turn into an unbounded allocation.
     if !o.threaded() || o.block() > 256 * MIB {
-        while !r.fill_buf()?.is_empty() {
+        loop {
+            // A block split can put the same idle read between blocks.
+            let next = match r.fill_buf() {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    w.flush()?;
+                    r.fill_buf()?
+                }
+                result => result?,
+            };
+            if next.is_empty() {
+                break;
+            }
             let h = block_header(o, None);
             w.write_all(&h)?;
             let stats = chunks(r.by_ref().take(split.next()), &mut w, o)?;
