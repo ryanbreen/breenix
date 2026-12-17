@@ -34,6 +34,9 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [action] if action == "__fixture" => ExitCode::from(u8::from(fixture::worker().is_err())),
+        [action, number] if action == "__vt-restore" => {
+            ExitCode::from(u8::from(vt::restore(number).is_err()))
+        }
         [action, args @ ..] if matches!(action.as_str(), "install" | "rollback" | "__publish") => {
             match install::command(action, args) {
                 Ok(()) => ExitCode::SUCCESS,

@@ -243,10 +243,13 @@ the no-free-terminal error. The `unchanged` cases check for side effects.
 The `console` cases run the console suite's chvt checks against the staged
 binary. The non-root check acquires tty7 without taking it from another
 session, checks the marker in `/dev/vcs7` and the displayed pixels, then
-restores the foreground and releases the spare. The bad-number case
+restores the foreground and releases the spare. The helper uses btest's
+monotonic deadline to reap the detached probe. The supervisor gives the
+final foreground switch a separate five seconds to complete. The bad-number case
 expects tty7 and tty8 to be unallocated. Before an image update, build the
 temporary btest with `BTEST_SUITE_CONSOLE` set to the absolute path of
-the matching staged suite-console. Installed builds use `/sbin/suite-console`.
+the matching staged `chvt-console_test`. Installed builds use
+`/usr/libexec/breenix/chvt-console_test`.
 
 ## Scripted terminals
 

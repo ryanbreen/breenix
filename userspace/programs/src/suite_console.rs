@@ -19,7 +19,7 @@ use vt_cases::*;
 #[cfg(target_arch="x86_64")]
 mod gt710_artifacts;
 
-static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
+pub(crate) static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
     category("screen", "Console on the screen", &[
         case("tty1-on-screen", "Text written to tty1 is drawn on the screen", screen_tty1_on_screen),
         case("readback-identical", "The displayed pixels read back identical to the console's shadow", screen_readback_identical),
@@ -936,7 +936,7 @@ impl VtChild {
         Ok(Some(status))
     }
     fn wait(&mut self) -> Verdict<i32> {
-        while breenix_suite::suite::case_ms_left() > 300 {
+        while chvt_ms_left()? > 300 {
             if let Some(status) = self.poll()? { return Ok(status); }
             libbreenix::time::sleep_ms(20).map_err(|e| e.to_string())?;
         }
@@ -953,12 +953,21 @@ impl Drop for VtChild {
     }
 }
 
-static STAGED_CHVT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+// btest calls the case directly, outside the boot runner's case clock.
+pub(crate) static STAGED_CHVT: std::sync::OnceLock<(String, i64)> = std::sync::OnceLock::new();
+
+fn chvt_ms_left() -> Verdict<u64> {
+    let Some((_, deadline)) = STAGED_CHVT.get() else {
+        return Ok(breenix_suite::suite::case_ms_left());
+    };
+    let now = libbreenix::time::now_monotonic().map_err(|e| e.to_string())?;
+    Ok(deadline.saturating_sub(now.as_millis()).max(0) as u64)
+}
 
 fn chvt_case(run: impl FnOnce(&str) -> Verdict) -> CaseResult {
     measured(|| {
         let saved = foreground()?;
-        let result = run(STAGED_CHVT.get().map_or("/usr/bin/chvt", String::as_str));
+        let result = run(STAGED_CHVT.get().map_or("/usr/bin/chvt", |(path, _)| path.as_str()));
         activate(saved)?;
         require(foreground()? == saved, "chvt case did not restore the foreground")?;
         result
@@ -972,6 +981,7 @@ fn chvt_chvt_switches() -> CaseResult {
         require(foreground()? != 7, "tty7 is already in the foreground")?;
         let tty7 = VtFd::open(7)?;
         opened = true;
+        require(chvt_ms_left()? > 300, "too late to start the chvt probe")?;
         let pid = match libbreenix::process::fork().map_err(|e| e.to_string())? {
             libbreenix::process::ForkResult::Child => {
                 let result = (|| -> Verdict {
@@ -980,8 +990,11 @@ fn chvt_chvt_switches() -> CaseResult {
                     // Leave an existing session's screen intact if acquisition fails.
                     io::write(tty7.0, b"\x1bcchvt-switch-witness\r\n").map_err(|e| e.to_string())?;
                     require(unsafe { raw::syscall1(nr::SETUID, 1000) } as i64 == 0, "setuid(1000)")?;
-                    let mut command = VtChild::spawn(chvt, &["chvt", "7"])?;
-                    require(command.wait()? == 0, "non-root chvt 7 failed")
+                    // After setsid, btest cannot kill this group. Keep chvt at
+                    // the PID the case can kill and reap on its own deadline.
+                    use std::os::unix::process::CommandExt;
+                    let error = std::process::Command::new(chvt).arg0("chvt").arg("7").exec();
+                    Err(format!("exec chvt: {error}"))
                 })();
                 if let Err(reason) = &result { eprintln!("chvt credential probe: {reason}"); }
                 libbreenix::process::exit(if result.is_ok() { 0 } else { 1 });
@@ -1422,22 +1435,7 @@ fn final_upload() {
     gt710_artifacts::upload_slot(None, true).expect("final native console artifact upload");
 }
 
-fn main() {
-    // btest owns the case deadline, process group and final VT restoration
-    // on a running system. The boot runner owns the display until shutdown.
-    if let [flag, id, path] = std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        if flag == "--btest-chvt" {
-            let selected = SUITE.categories.iter().find(|c| c.id == "chvt")
-                .and_then(|c| c.cases.iter().find(|case| case.id == id));
-            let Some(case) = selected else { std::process::exit(2) };
-            STAGED_CHVT.set(path.clone()).unwrap();
-            if let Err(error) = (case.run)() {
-                eprintln!("{id}: {error:?}");
-                std::process::exit(1);
-            }
-            return;
-        }
-    }
+pub fn main() {
     SUITE.setup(prepare);
     SUITE.run()
 }

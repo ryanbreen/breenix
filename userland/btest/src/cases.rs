@@ -177,8 +177,15 @@ fn run_case(
     };
     let mut command = crate::terminal::command(binary.as_os_str(), case.script.as_ref())
         .map_err(|e| e.to_string())?;
-    let console = crate::vt::Console::prepare(case, binary, &mut command, &mut args, &mut goldens)
-        .map_err(|e| format!("console fixture: {e}"))?;
+    let console = crate::vt::Console::prepare(
+        case,
+        binary,
+        &mut command,
+        &mut args,
+        &mut goldens,
+        deadline,
+    )
+    .map_err(|e| format!("console fixture: {e}"))?;
     command
         .current_dir(scratch)
         .env_clear()
