@@ -2,11 +2,13 @@
 .SH NAME
 setkeycodes \- associate a keyboard scan code with a key code
 .SH SYNOPSIS
-.B setkeycodes SCANCODE KEYCODE ...
+.B setkeycodes [\-C DEVICE] SCANCODE KEYCODE ...
 .SH DESCRIPTION
 Supply pairs of numbers. Write the scan code in hexadecimal and the
 key code in decimal. The keyboard map uses the resulting key code to
-select an action for the current modifiers.
+select an action for the current modifiers. Positions 1 through 88
+are fixed. Prefix an extended scan position with e0. Use keycode
+zero to remove an assignment.
 .PP
 Compare showkey -s with showkey -k before changing an assignment.
 If the key code is already correct but the character is wrong,

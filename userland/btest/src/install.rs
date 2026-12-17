@@ -10,7 +10,7 @@ type Fields = BTreeMap<String, Json>;
 const LAYOUT: &str = include_str!("../../../libs/libbreenix/src/layout.tsv");
 
 fn placement(name: &str) -> Result<(PathBuf, u32, u32)> {
-    if !identifier(name) {
+    if !package_name(name) {
         return Err("invalid package name".into());
     }
     for line in LAYOUT.lines() {

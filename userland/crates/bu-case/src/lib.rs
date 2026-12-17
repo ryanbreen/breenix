@@ -49,14 +49,23 @@ pub fn identifier(value: &str) -> bool {
         })
 }
 
+/// Cargo package stems can also separate words with underscores.
+/// Cases and fixture names continue to use identifier().
+pub fn package_name(value: &str) -> bool {
+    value.split('_').all(identifier)
+}
+
 impl Suite {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut fields = Fields::new(Json::parse(text)?)?;
         if fields.integer("format")? != Some(1) {
             return Err("suite format must be 1".into());
         }
-        let program = fields.name("program")?;
-        let binary = fields.name("binary")?;
+        let program = fields.required_string("program")?;
+        let binary = fields.required_string("binary")?;
+        if !package_name(&program) || !package_name(&binary) {
+            return Err("invalid program or binary name".into());
+        }
         fields.string("provenance")?;
         let mut seen = BTreeSet::new();
         let cases = fields
@@ -235,4 +244,14 @@ impl Fields {
         }
         Ok(())
     }
+}
+
+#[test]
+fn underscored_package_keeps_strict_case_ids() {
+    let suite = r#"{"format":1,"program":"kbd_mode","binary":"kbd_mode","cases":[{"id":"set-mode","argv":[],"source":"manual"}]}"#;
+    assert!(Suite::parse(suite).is_ok());
+    for invalid in ["kbd__mode", "_mode", "kbd_", "../mode"] {
+        assert!(Suite::parse(&suite.replace("kbd_mode", invalid)).is_err());
+    }
+    assert!(Suite::parse(&suite.replace("set-mode", "set_mode")).is_err());
 }

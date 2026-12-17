@@ -1,0 +1,12 @@
+[package]
+name = "bu-keyboard"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

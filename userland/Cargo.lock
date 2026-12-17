@@ -109,6 +109,7 @@ name = "btest"
 version = "0.1.0"
 dependencies = [
  "bu-case",
+ "bu-keyboard",
  "bu-locale",
  "bu-proc",
  "bu-screen",
@@ -192,6 +193,13 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-sys",
+]
+
+[[package]]
+name = "bu-keyboard"
+version = "0.1.0"
+dependencies = [
+ "libbreenix",
 ]
 
 [[package]]
@@ -609,6 +617,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dumpkeys"
+version = "0.1.0"
+dependencies = [
+ "bu-keyboard",
+]
+
+[[package]]
 name = "echo"
 version = "0.1.0"
 dependencies = [
@@ -920,6 +935,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbd_mode"
+version = "0.1.0"
+dependencies = [
+ "bu-keyboard",
+]
+
+[[package]]
 name = "kill"
 version = "0.1.0"
 dependencies = [
@@ -976,6 +998,13 @@ dependencies = [
  "bu-quote",
  "bu-sys",
  "realpath",
+]
+
+[[package]]
+name = "loadkeys"
+version = "0.1.0"
+dependencies = [
+ "bu-keyboard",
 ]
 
 [[package]]
@@ -1421,6 +1450,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "setkeycodes"
+version = "0.1.0"
+dependencies = [
+ "bu-keyboard",
+]
+
+[[package]]
 name = "setlogcons"
 version = "0.1.0"
 dependencies = [
@@ -1468,6 +1504,14 @@ name = "sha512sum"
 version = "0.1.0"
 dependencies = [
  "cksum",
+]
+
+[[package]]
+name = "showkey"
+version = "0.1.0"
+dependencies = [
+ "bu-keyboard",
+ "bu-screen",
 ]
 
 [[package]]

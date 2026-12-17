@@ -1,0 +1,91 @@
+# Microsoft Learn, German Keyboard
+# https://learn.microsoft.com/en-us/globalization/keyboards/kbdgr
+# Set 1 positions, modifier weights and Meta bytes: Breenix console contract §9.3.
+include "pc.map"
+keycode 100 = AltGr
+keycode 2 = U+0031 U+0021 U+0031 U+0021 U+0031 U+0021 U+0031 U+0021 0xdc31 0xdc21 0xdc31 0xdc21 0xdc31 0xdc21 0xdc31 0xdc21
+keycode 3 = U+0032 U+0022 U+00B2 U+00B2 U+0000 U+0000 U+0000 U+0000 0xdc32 0xdc22 0xdcb2 0xdcb2 0xdc00 0xdc00 0xdc00 0xdc00
+keycode 4 = U+0033 U+00A7 U+00B3 U+00B3 U+0033 U+00A7 U+0033 U+00A7 0xdc33 0xdca7 0xdcb3 0xdcb3 0xdc33 0xdca7 0xdc33 0xdca7
+keycode 5 = U+0034 U+0024 U+0034 U+0024 U+0034 U+0024 U+0034 U+0024 0xdc34 0xdc24 0xdc34 0xdc24 0xdc34 0xdc24 0xdc34 0xdc24
+keycode 6 = U+0035 U+0025 U+0035 U+0025 U+0035 U+0025 U+0035 U+0025 0xdc35 0xdc25 0xdc35 0xdc25 0xdc35 0xdc25 0xdc35 0xdc25
+keycode 7 = U+0036 U+0026 U+0036 U+0026 U+001E U+001E U+001E U+001E 0xdc36 0xdc26 0xdc36 0xdc26 0xdc1e 0xdc1e 0xdc1e 0xdc1e
+keycode 8 = U+0037 U+002F U+007B U+007B U+0037 U+002F U+0037 U+002F 0xdc37 0xdc2f 0xdc7b 0xdc7b 0xdc37 0xdc2f 0xdc37 0xdc2f
+keycode 9 = U+0038 U+0028 U+005B U+005B U+0038 U+0028 U+0038 U+0028 0xdc38 0xdc28 0xdc5b 0xdc5b 0xdc38 0xdc28 0xdc38 0xdc28
+keycode 10 = U+0039 U+0029 U+005D U+005D U+0039 U+0029 U+0039 U+0029 0xdc39 0xdc29 0xdc5d 0xdc5d 0xdc39 0xdc29 0xdc39 0xdc29
+keycode 11 = U+0030 U+003D U+007D U+007D U+0030 U+003D U+0030 U+003D 0xdc30 0xdc3d 0xdc7d 0xdc7d 0xdc30 0xdc3d 0xdc30 0xdc3d
+keycode 12 = U+00DF U+003F U+005C U+005C U+00DF U+003F U+00DF U+003F 0xdcdf 0xdc3f 0xdc5c 0xdc5c 0xdcdf 0xdc3f 0xdcdf 0xdc3f
+keycode 13 = dead_acute dead_grave dead_acute dead_grave dead_acute dead_grave dead_acute dead_grave 0xdcb4 0xdc60 0xdcb4 0xdc60 0xdcb4 0xdc60 0xdcb4 0xdc60
+keycode 16 = +q
+altgr keycode 16 = U+0040
+shift altgr keycode 16 = U+0040
+keycode 17 = +w
+keycode 18 = +e
+altgr keycode 18 = U+20AC
+shift altgr keycode 18 = U+20AC
+keycode 19 = +r
+keycode 20 = +t
+keycode 21 = +z
+keycode 22 = +u
+keycode 23 = +i
+keycode 24 = +o
+keycode 25 = +p
+keycode 26 = +U+00FC +U+00DC +U+00FC +U+00DC +U+00FC +U+00DC +U+00FC +U+00DC 0xdcfc 0xdcdc 0xdcfc 0xdcdc 0xdcfc 0xdcdc 0xdcfc 0xdcdc
+keycode 27 = U+002B U+002A U+007E U+007E U+002B U+002A U+002B U+002A 0xdc2b 0xdc2a 0xdc7e 0xdc7e 0xdc2b 0xdc2a 0xdc2b 0xdc2a
+keycode 30 = +a
+keycode 31 = +s
+keycode 32 = +d
+keycode 33 = +f
+keycode 34 = +g
+keycode 35 = +h
+keycode 36 = +j
+keycode 37 = +k
+keycode 38 = +l
+keycode 39 = +U+00F6 +U+00D6 +U+00F6 +U+00D6 +U+00F6 +U+00D6 +U+00F6 +U+00D6 0xdcf6 0xdcd6 0xdcf6 0xdcd6 0xdcf6 0xdcd6 0xdcf6 0xdcd6
+keycode 40 = +U+00E4 +U+00C4 +U+00E4 +U+00C4 +U+00E4 +U+00C4 +U+00E4 +U+00C4 0xdce4 0xdcc4 0xdce4 0xdcc4 0xdce4 0xdcc4 0xdce4 0xdcc4
+keycode 41 = dead_circumflex U+00B0 dead_circumflex U+00B0 dead_circumflex U+00B0 dead_circumflex U+00B0 0xdc5e 0xdcb0 0xdc5e 0xdcb0 0xdc5e 0xdcb0 0xdc5e 0xdcb0
+keycode 43 = U+0023 U+0027 U+0023 U+0027 U+0023 U+0027 U+0023 U+0027 0xdc23 0xdc27 0xdc23 0xdc27 0xdc23 0xdc27 0xdc23 0xdc27
+keycode 44 = +y
+keycode 45 = +x
+keycode 46 = +c
+keycode 47 = +v
+keycode 48 = +b
+keycode 49 = +n
+keycode 50 = +m
+altgr keycode 50 = U+00B5
+shift altgr keycode 50 = U+039C
+keycode 51 = U+002C U+003B U+002C U+003B U+002C U+003B U+002C U+003B 0xdc2c 0xdc3b 0xdc2c 0xdc3b 0xdc2c 0xdc3b 0xdc2c 0xdc3b
+keycode 52 = U+002E U+003A U+002E U+003A U+002E U+003A U+002E U+003A 0xdc2e 0xdc3a 0xdc2e 0xdc3a 0xdc2e 0xdc3a 0xdc2e 0xdc3a
+keycode 53 = U+002D U+005F U+002D U+005F U+001F U+001F U+001F U+001F 0xdc2d 0xdc5f 0xdc2d 0xdc5f 0xdc1f 0xdc1f 0xdc1f 0xdc1f
+keycode 86 = U+003C U+003E U+007C U+007C U+003C U+003E U+003C U+003E 0xdc3c 0xdc3e 0xdc7c 0xdc7c 0xdc3c 0xdc3e 0xdc3c 0xdc3e
+compose U+005E 'a' to U+00E2
+compose U+005E 'e' to U+00EA
+compose U+005E 'i' to U+00EE
+compose U+005E 'o' to U+00F4
+compose U+005E 'u' to U+00FB
+compose U+005E 'A' to U+00C2
+compose U+005E 'E' to U+00CA
+compose U+005E 'I' to U+00CE
+compose U+005E 'O' to U+00D4
+compose U+005E 'U' to U+00DB
+compose U+0060 'a' to U+00E0
+compose U+0060 'e' to U+00E8
+compose U+0060 'i' to U+00EC
+compose U+0060 'o' to U+00F2
+compose U+0060 'u' to U+00F9
+compose U+0060 'A' to U+00C0
+compose U+0060 'E' to U+00C8
+compose U+0060 'I' to U+00CC
+compose U+0060 'O' to U+00D2
+compose U+0060 'U' to U+00D9
+compose U+00B4 'a' to U+00E1
+compose U+00B4 'e' to U+00E9
+compose U+00B4 'i' to U+00ED
+compose U+00B4 'o' to U+00F3
+compose U+00B4 'u' to U+00FA
+compose U+00B4 'y' to U+00FD
+compose U+00B4 'A' to U+00C1
+compose U+00B4 'E' to U+00C9
+compose U+00B4 'I' to U+00CD
+compose U+00B4 'O' to U+00D3
+compose U+00B4 'U' to U+00DA
+compose U+00B4 'Y' to U+00DD

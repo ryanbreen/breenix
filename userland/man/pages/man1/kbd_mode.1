@@ -2,7 +2,7 @@
 .SH NAME
 kbd_mode \- inspect or select how the console reports keys
 .SH SYNOPSIS
-.B kbd_mode [\-a | \-u | \-k | \-s]
+.B kbd_mode [\-C DEVICE] [\-f] [\-a | \-u | \-k | \-s | \-d]
 .SH DESCRIPTION
 Without an option, report the current keyboard mode. A program
 reading individual key events may need a different mode from a shell.
@@ -18,6 +18,15 @@ Report key codes for presses and releases.
 .TP
 .B \-s
 Report scan codes before character translation.
+.TP
+.B \-d
+Disable keyboard input.
+.TP
+.B \-f
+Permit switching to key codes, scan codes or disabled input.
+.TP
+.B \-C DEVICE
+Operate on this console instead of standard input.
 .PP
 A shell expecting text cannot interpret a stream of key codes.
 Arrange to restore text mode before changing a working console.

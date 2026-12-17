@@ -2,7 +2,7 @@
 .SH NAME
 dumpkeys \- inspect the text console keyboard map
 .SH SYNOPSIS
-.B dumpkeys [\-ilnf]
+.B dumpkeys [\-C DEVICE] [\-ilnf] [\-k | \-t | \-d]
 .SH DESCRIPTION
 Write the current key assignments to standard output. A key can
 have different meanings with Shift, Control or other modifiers held.
@@ -19,5 +19,14 @@ Use the symbolic names when sharing a map.
 .TP
 .B \-f
 Expand the table to include the modifier combinations.
+.TP
+.B \-k
+Write only the key assignments.
+.TP
+.B \-t
+Write only the function strings.
+.TP
+.B \-d
+Write only the compose entries.
 .SH SEE ALSO
 .BR loadkeys (1), " " kbd_mode (1)

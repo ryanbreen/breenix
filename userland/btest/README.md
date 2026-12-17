@@ -212,13 +212,15 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   Use the ordinary account for other suites. Clock cases must save and
   restore the original time even on failure.
   For a remote run, set `BTEST_ALLOW_ROOT=PACKAGE` on the local
-  `bdev test PACKAGE` invocation. The package must be named explicitly.
+  `bdev test PACKAGE` invocation. Each approved package must be named
+  explicitly. For several privileged suites, list their exact names
+  separated by commas in BTEST_ALLOW_ROOT. There is no wildcard.
 * The four console command suites use `BTEST_CONSOLE` under `BTEST_ROOT`.
   Run on a resting text console with getty on tty1 through tty6 and
   tty7 and tty8 reserved for the fixture. The supervisor compares
   /dev/vcsN and console requests against docs/console/contract.md.
   The openvt probe injects A and Enter through /dev/uinput only after
-  checking the session, stdin, stdout and stderr. The supervisor
+  checking the session, stdin, stdout, and stderr. The supervisor
   restores foreground and log routing outside the case process group.
   The font is fixed at boot. The fixture protects the keyboard mode
   and the two key positions it exercises.

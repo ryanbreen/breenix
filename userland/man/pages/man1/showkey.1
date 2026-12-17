@@ -5,7 +5,8 @@ showkey \- display keyboard events or character codes
 .B showkey [\-k | \-s | \-a]
 .SH DESCRIPTION
 Press and release a key to inspect the input reaching the terminal.
-Choose the stage of translation that you want to examine.
+Use a text console on standard input. Key and scan reporting ends after
+ten idle seconds. In character mode, type Ctrl-D to finish.
 .TP
 .B \-s
 Display scan codes. Use this when the keyboard sends an unfamiliar key.

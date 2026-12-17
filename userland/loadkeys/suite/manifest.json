@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "program": "loadkeys",
+  "binary": "loadkeys",
+  "provenance": "loadkeys(1), keymaps(5), docs/console/contract.md sections 4 and 9.3. Layout charts are cited in the maps.",
+  "cases": [
+    {"id":"us","argv":["us"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"us"}},
+    {"id":"uk","argv":["uk"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"uk"}},
+    {"id":"de","argv":["de"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"de"}},
+    {"id":"fr","argv":["fr"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"fr"}},
+    {"id":"dvorak","argv":["dvorak"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"dvorak"}},
+    {"id":"default","argv":["-d"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"default"}},
+    {"id":"overlay","argv":["-"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"overlay"}},
+    {"id":"bad-map","argv":["-"],"source":"manual","env":{"BTEST_ROOT":"1","BTEST_KEYBOARD":"bad-map"}},
+    {"id":"xkb","argv":["--xkb-layout=us"],"source":"manual","env":{"BTEST_ROOT":"1"}},
+    {"id":"binary","argv":["-b"],"source":"manual","env":{"BTEST_ROOT":"1"}}
+  ]
+}
