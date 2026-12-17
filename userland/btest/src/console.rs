@@ -125,6 +125,7 @@ impl<'a> Console<'a> {
         check(
             case.env.get("BTEST_ROOT").is_some_and(|s| s == "1")
                 && case.script.is_none()
+                && !case.env.contains_key("BTEST_VT")
                 && !case.env.contains_key("BTEST_TERMINAL"),
             "expected privileged console case",
         )?;

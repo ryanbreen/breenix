@@ -228,6 +228,24 @@ before exec. Use `"source":"manual"` for dynamic fixture expectations.
   kernel settings and shared clock page, then restores the original rate
   and elapsed wall time before the final readback.
 
+### Text console
+
+Run `BTEST_ALLOW_ROOT=chvt bdev test chvt` and
+`BTEST_ALLOW_ROOT=fgconsole bdev test fgconsole` separately on a text
+console. The supervisor saves the foreground VT for each `BTEST_VT` case
+and verifies restoration after the child exits or times out. The `switch`
+case passes a different VT as `{other}`. The `active` case selects it
+before the query. The `next` case expects the kernel's free VT number or
+the no-free-terminal error. The `unchanged` cases check for side effects.
+
+The `console` cases run the console suite's chvt checks against the staged
+binary. The non-root check acquires tty7 without taking it from another
+session, checks the marker in `/dev/vcs7` and the displayed pixels, then
+restores the foreground and releases the spare. The bad-number case
+expects tty7 and tty8 to be unallocated. Before an image update, build the
+temporary btest with `BTEST_SUITE_CONSOLE` set to the absolute path of
+the matching staged suite-console. Installed builds use `/sbin/suite-console`.
+
 ## Scripted terminals
 
 A case with `steps` runs in a new session with a controlling PTY.

@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "program": "fgconsole",
+  "binary": "fgconsole",
+  "provenance": "fgconsole(1), ioctl_vt(2) and docs/console/contract.md section 4. The supervisor selects a different foreground before querying it.",
+  "cases": [
+    {"id": "active", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "active"}},
+    {"id": "next", "argv": ["-n", "-C", "/dev/tty0"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "next"}},
+    {"id": "bad-option", "argv": [{"hex": "2d2dfe"}], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}},
+    {"id": "bad-path", "argv": [{"hex": "2d43ff"}], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}}
+  ]
+}

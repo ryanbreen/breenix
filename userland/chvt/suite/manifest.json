@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "program": "chvt",
+  "binary": "chvt",
+  "provenance": "chvt(1), docs/console/contract.md sections 4 and 11. The console cases execute the staged command.",
+  "cases": [
+    {"id": "switch", "argv": ["{other}"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "switch"}},
+    {"id": "bad-byte", "argv": [{"hex": "33ff"}], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}},
+    {"id": "bad-device", "argv": ["--console=/dev/null", "2"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}},
+    {"id": "extra", "argv": ["2", "3"], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "unchanged"}},
+    {"id": "chvt-switches", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "console"}, "timeout_ms": 15000},
+    {"id": "chvt-waits", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "console"}, "timeout_ms": 15000},
+    {"id": "chvt-bad-number", "argv": [], "source": "manual", "env": {"BTEST_ROOT": "1", "BTEST_VT": "console"}, "timeout_ms": 15000}
+  ]
+}

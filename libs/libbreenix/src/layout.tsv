@@ -132,6 +132,8 @@ bin openvt usr/bin 0755 0
 bin deallocvt usr/bin 0755 0
 bin setconsole usr/sbin 0755 0
 bin setlogcons usr/sbin 0755 0
+bin chvt usr/bin 0755 0
+bin fgconsole usr/bin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
