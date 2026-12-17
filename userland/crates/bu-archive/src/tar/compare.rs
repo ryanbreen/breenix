@@ -55,6 +55,12 @@ impl Comparison {
             }
             return Ok(());
         }
+        // Only difference lines omit the directory marker.
+        let name = if e.kind() == DIR && name.len() > 1 {
+            name.strip_suffix(b"/").unwrap_or(name)
+        } else {
+            name
+        };
         if m.mode() & TYPE != e.kind() {
             return self.difference(name, "File type differs");
         }

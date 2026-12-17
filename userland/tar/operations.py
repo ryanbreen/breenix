@@ -75,6 +75,15 @@ class Operations(unittest.TestCase):
             self.tar("--delete", "-f", "a", raw)
             self.assertEqual(self.tar("-tf", "a"), b"member\n")
 
+    def test_compare_directory_mode(self):
+        d = self.root / "dd"
+        d.mkdir()
+        d.chmod(0o755)
+        self.tar("-cf", "a", "dd")
+        d.chmod(0o700)
+        self.assertEqual(self.tar("-dvf", "a", status=1),
+                         b"dd/\ndd: Mode differs\n")
+
     def test_compare_bytes_links_and_holes(self):
         self.member.write_bytes(bytes(8192) + b"!" + bytes(8192))
         os.link(self.member, self.root / "h")
