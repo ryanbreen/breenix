@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "member",
+      "kind": "symlink",
+      "target": "real"
+    },
+    {
+      "path": "real",
+      "kind": "file",
+      "text": "old"
+    }
+  ]
+}
