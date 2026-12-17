@@ -37,7 +37,9 @@ For automatic threading, the worker count is bounded by available parallelism
 and the budget divided by the preset cost plus three block buffers. A
 single worker remains possible under the soft limit. Blocks are emitted
 in input order with boundaries determined by the preset. The
-default budget is 256 MiB. It also bounds decoder dictionaries. History
+default worker budget is 256 MiB. As in xz(1), decoding has no default
+memory limit. A nonzero --memlimit sets both the decoder limit and the
+worker budget, and zero restores their respective defaults. History
 grows with output up to the dictionary size. The decoder compares a running
 SHA-256 of block records with the index, avoiding a record array. Listing
 and encoding cap index storage at 8 MiB.

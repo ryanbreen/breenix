@@ -45,6 +45,7 @@ pub struct Options {
     pub level: u8,
     pub extreme: bool,
     pub threads: usize,
+    /// Bytes. Zero selects unlimited decoding and a 256 MiB worker budget.
     pub memory: usize,
 }
 impl Default for Options {
@@ -54,7 +55,7 @@ impl Default for Options {
             level: 6,
             extreme: false,
             threads: 0,
-            memory: 256 * MIB,
+            memory: 0,
         }
     }
 }
@@ -75,7 +76,12 @@ impl Options {
             [3, 9, 17, 32, 48, 94, 94, 186, 370, 674]
         };
         let per_worker = cost[self.level as usize] * MIB + 3 * self.block();
-        count.min(cpu).min(self.memory / per_worker).max(1)
+        let budget = if self.memory == 0 {
+            256 * MIB
+        } else {
+            self.memory
+        };
+        count.min(cpu).min(budget / per_worker).max(1)
     }
 }
 
@@ -105,9 +111,13 @@ impl Meter {
 pub fn decode(
     input: impl Read,
     output: impl Write,
-    opt: Options,
+    mut opt: Options,
     meter: &mut Meter,
 ) -> io::Result<()> {
+    // Resolve the default before legacy LZMA charges its probability tables.
+    if opt.memory == 0 {
+        opt.memory = usize::MAX;
+    }
     decoder::read(input, output, opt, meter)
 }
 pub fn encode(input: impl Read, output: impl Write, opt: Options) -> io::Result<()> {

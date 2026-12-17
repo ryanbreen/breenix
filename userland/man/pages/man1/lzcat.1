@@ -41,7 +41,9 @@ Display help and exit.
 .TP
 .B \-M SIZE, \-\-memlimit=SIZE
 Set the decoder memory bound and the compression worker budget.
-The default is 256 MiB. A single worker can exceed the soft budget.
+By default, decoding has no memory limit, and compression uses a soft
+worker budget of 256 MiB. A single worker can exceed that budget.
+Use zero to restore both defaults.
 .SH LIMITATIONS
 BCJ filters (\-\-x86, \-\-powerpc, \-\-ia64, \-\-arm, \-\-armthumb, \-\-arm64, \-\-sparc, and \-\-riscv) are refused with an error, because the .xz format document does not specify their conversions.
 .SH EXIT STATUS

@@ -42,10 +42,9 @@ fn memory(s: &[u8]) -> Usage<usize> {
         b"GiB" | b"G" | b"g" => 1024 * MIB,
         _ => return Err("Invalid memory limit"),
     };
-    match number(&s[..cut])? {
-        0 => Ok(Options::default().memory),
-        n => n.checked_mul(scale).ok_or("Memory limit is too large"),
-    }
+    number(&s[..cut])?
+        .checked_mul(scale)
+        .ok_or("Memory limit is too large")
 }
 fn parse(name: &str) -> Usage<Option<Command>> {
     let mut args = env::args_os().skip(1);
