@@ -10,7 +10,9 @@ choose their own fonts.
 .PP
 Use a PSF1 or PSF2 file, or a raw file with 256 glyphs and one byte per
 row. If no file matches, breen-8x12 and breen-8x16 select the embedded
-fonts. Run setfont without a font to return to the built-in typeface.
+fonts. Run setfont with no arguments or just a device selection to
+return to the built-in typeface. Without FONT or \-R, saving leaves the
+font unchanged, and \-u MAP updates only the current font's mapping.
 .TP
 .B \-R
 Reset the typeface, cell size, and Unicode map.
@@ -22,7 +24,7 @@ Use N rows per glyph, from 1 through 32. Attach the number to the option.
 Save the current font without its Unicode mapping.
 .TP
 .B \-O SAVE
-Save the current font with its Unicode mapping before replacing it.
+Save the current font with its Unicode mapping before any changes.
 Bitmap fonts are saved in PSF2. The built-in outline font is saved as
 a Breenix reset record. Supply either file as FONT to restore it.
 .TP

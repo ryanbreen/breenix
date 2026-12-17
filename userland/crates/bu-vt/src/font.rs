@@ -64,13 +64,21 @@ impl Font {
         }
         // Both font requests clear any previous explicit mapping.
         if !self.map.is_empty() {
-            let desc = UnimapDesc {
-                entry_ct: self.map.len() as u16,
-                entries: self.map.as_ptr() as u64,
-                ..Default::default()
-            };
-            request(fd, PIO_UNIMAP, (&raw const desc) as u64)?;
+            Self::set_map(fd, &self.map)?;
         }
         Ok(())
+    }
+
+    /// Replace only this VT's Unicode map without selecting a shared cell size.
+    pub fn set_map(fd: &File, pairs: &[[u16; 2]]) -> io::Result<()> {
+        let desc = UnimapDesc {
+            entry_ct: pairs
+                .len()
+                .try_into()
+                .map_err(|_| io::ErrorKind::InvalidInput)?,
+            entries: pairs.as_ptr() as u64,
+            ..Default::default()
+        };
+        request(fd, PIO_UNIMAP, (&raw const desc) as u64).map(drop)
     }
 }

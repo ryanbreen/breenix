@@ -128,8 +128,12 @@ impl<'a> Display<'a> {
                 )?;
                 fs::write(scratch.join("map"), b"65 U+2603\n")?;
             }
+            (Some("setfont"), "map-only") => fs::write(scratch.join("map"), b"65 U+2603\n")?,
             (Some("setfont"), "bad-map") => fs::write(scratch.join("bad"), b"256 U+0041\n")?,
-            (Some("setfont"), "default" | "reset" | "save-load" | "double" | "byte-map") => {}
+            (
+                Some("setfont"),
+                "default" | "reset" | "save-load" | "save-only" | "double" | "byte-map",
+            ) => {}
             (Some("fbset"), "timing" | "unknown") => {}
             (Some("fbset"), "show" | "info") => {
                 // GPU scanout formats have four bytes per pixel (gpu-abi).
@@ -212,7 +216,7 @@ impl<'a> Display<'a> {
         let result = (|| {
             if matches!(
                 self.id,
-                "save-load" | "raw" | "default" | "reset" | "bad-map"
+                "save-load" | "save-only" | "map-only" | "raw" | "default" | "reset" | "bad-map"
             ) {
                 bitmap(SMALL, 12).install(&self.tty)?;
             }
@@ -250,6 +254,18 @@ impl<'a> Display<'a> {
         )?;
         let live = Font::read(&self.tty)?;
         match self.id {
+            "save-only" => {
+                check(
+                    fs::read(self.scratch.join("old.psf"))? == SMALL,
+                    "wrong backup",
+                )?;
+                check(live == bitmap(SMALL, 12), "save changed font or map")?;
+            }
+            "map-only" => {
+                let mut expected = bitmap(SMALL, 12);
+                expected.map = vec![[0x2603, 65]];
+                check(live == expected, "wrong map or changed bitmap")?;
+            }
             "save-load" | "raw" => {
                 let mut expected = bitmap(LARGE, 16);
                 let mut saved = SMALL.to_vec();

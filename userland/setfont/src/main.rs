@@ -13,7 +13,8 @@ use std::{
 };
 
 const HELP: &str = "Usage: setfont [OPTIONS] [FONT]
-Load a raw or PSF bitmap. Omit FONT to restore the built-in typeface.
+Load a raw or PSF bitmap. Run without options or FONT to reset.
+Saving or mapping alone keeps the current typeface.
   FONT       File, breen-8x12, or breen-8x16
   -C DEVICE  Choose the terminal (default /dev/tty0)
   -hN        Display N rows per glyph (1 through 32)
@@ -99,29 +100,17 @@ fn main() {
         }
     }
     let mut next = match parsed.operands.as_slice() {
-        [] => Font::default(),
-        [file] if !reset => load(file),
+        [] if !reset && (map.is_some() || !saves.is_empty()) => None,
+        [] => Some(Font::default()),
+        [file] if !reset => Some(load(file)),
         _ => fail("expected one font or a reset"),
     };
     if let Some(n) = height {
-        if next.rows.is_empty() {
-            fail("a height requires a bitmap font")
-        }
-        next.height = n;
-    }
-    if let Some(path) = map {
-        next.map = if path == "none" {
-            Vec::new()
-        } else {
-            valid(text_map(
-                &read(path),
-                if next.rows.is_empty() {
-                    512
-                } else {
-                    next.rows.len()
-                },
-            ))
-        };
+        let font = next
+            .as_mut()
+            .filter(|f| !f.rows.is_empty())
+            .unwrap_or_else(|| fail("a height requires a bitmap font"));
+        font.height = n;
     }
     // tty0 follows VT switches (§1.1). Pin the foreground
     // number so a VT switch cannot put the map on a different terminal.
@@ -132,9 +121,27 @@ fn main() {
         fd = checked("setfont", &path, bu_vt::open(&path, false));
     }
     let old = checked("setfont", "console", Font::read(&fd));
+    let pairs = map.filter(|path| *path != "none").map(|path| {
+        let font = next.as_ref().unwrap_or(&old);
+        let slots = if font.rows.is_empty() {
+            512
+        } else {
+            font.rows.len()
+        };
+        valid(text_map(&read(path), slots))
+    });
     for (path, full) in saves {
         let bytes = valid(encode(&old, full));
         checked("setfont", path, fs::write(path, bytes));
+    }
+    let Some(mut next) = next else {
+        if let Some(pairs) = pairs {
+            checked("setfont", "console", Font::set_map(&fd, &pairs));
+        }
+        return;
+    };
+    if map.is_some() {
+        next.map = pairs.unwrap_or_default();
     }
     if let Err(e) = next.install(&fd) {
         // PIO_FONTX can succeed before PIO_UNIMAP fails.

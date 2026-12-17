@@ -5,6 +5,26 @@
   "provenance": "setfont(8), psfaddtable(1), and PC Screen Font. See docs/console/contract.md section 1.5.",
   "cases": [
     {
+      "id": "save-only",
+      "argv": ["-O", "old.psf"],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
+      "id": "map-only",
+      "argv": ["-u", "map"],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "display"
+      },
+      "timeout_ms": 10000
+    },
+    {
       "id": "save-load",
       "argv": [
         "-C",
