@@ -84,8 +84,56 @@ Use numeric ownership in headers, listings, and privileged extraction.
 .B \-\-format=FORMAT
 Write gnu (default), ustar, pax (also posix), or v7.
 .TP
-.B \-S, \-\-sparse, \-\-hole\-detection=raw
-With \-S, scan data for zero blocks and store extents in GNU or pax output.
+.B \-S, \-\-sparse
+Store the data extents of sparse files in GNU or pax archives.
+.SH CREATION METADATA
+.TP
+.B \-\-owner=USER, \-\-group=GROUP
+Set the stored owner or group. Use a name, a decimal ID, or a name and ID
+separated by a colon. An unknown name keeps the source ID.
+.TP
+.B \-\-mode=MODE
+Change the stored permissions with an octal or symbolic mode.
+For example, go+u,go\-w copies owner permissions and then removes write
+access for the group and others.
+.TP
+.B \-\-mtime=DATE, \-\-clamp\-mtime
+Store DATE as the modification time. Use a date expression, @seconds
+with an optional fraction, or a reference path beginning with a dot
+or slash. Clamping preserves earlier times and requires a date.
+.TP
+.B \-\-sort=ORDER
+Order each directory by name or inode. The default, none, keeps directory
+order. Explicit operands stay in command line order.
+.TP
+.B \-\-pax\-option=LIST
+Separate settings with commas. Use delete=PATTERN to omit matching keys,
+KEY=VALUE for global records, and KEY:=VALUE for per-file overrides.
+Use exthdr.name and exthdr.mtime to control the extended header name
+and timestamp. Use globexthdr.name and globexthdr.mtime for global headers.
+Name templates accept %d for the directory, %f for the leaf, %p for the
+process ID, %n for the global header number, and %% for a percent sign.
+Enclose a date or reference path in braces to use its timestamp as a value.
+.TP
+.B \-\-remove\-files
+Remove archived sources after output succeeds, even when another operand
+was missing. A failed filter or snapshot commit keeps the sources.
+Remove children before their directories. If unselected contents keep a
+directory in place, report the directory and exit with status 2.
+.TP
+.B \-\-atime\-preserve[=METHOD]
+Use replace (the default when supplied without a method) to restore
+access times after reading. Use system to request reads without access
+time updates. This can require ownership or extra privileges.
+.TP
+.B \-\-hole\-detection=METHOD
+Enable sparse output. Use seek to ask the filesystem for extents,
+falling back to raw if unavailable. Raw scans for zero blocks.
+.TP
+.B \-\-sparse\-version=VERSION
+Enable sparse output and choose the pax map layout. Use 0.0 for separate
+offset and length records, 0.1 for a comma-separated map, or 1.0
+(the default) for a map at the start of the payload.
 .SH BLOCKING
 .TP
 .B \-b N, \-\-blocking\-factor=N

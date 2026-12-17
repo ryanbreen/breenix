@@ -146,6 +146,7 @@ dependencies = [
  "bu-time",
  "bu-walk",
  "bu-xz",
+ "chown",
  "libbreenix",
 ]
 

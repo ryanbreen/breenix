@@ -7,40 +7,6 @@ use std::{
     path::PathBuf,
 };
 
-fn sparse(file: &mut File, e: &mut Entry) -> Result<()> {
-    // GNU tar manual, --hole-detection=raw. Scan 512-byte tar blocks and
-    // coalesce adjacent data. End with a zero-length extent for a tail hole.
-    let mut spans: Vec<(u64, u64)> = vec![];
-    let mut buf = [0; 512];
-    let mut offset = 0;
-    let mut stored = 0;
-    while offset < e.size {
-        let len = 512.min(e.size - offset);
-        let data = &mut buf[..len as usize];
-        file.read_exact(data)?;
-        if data.iter().any(|&b| b != 0) {
-            if let Some(last) = spans.last_mut().filter(|(off, n)| *off + *n == offset) {
-                last.1 += len
-            } else {
-                spans.push((offset, len))
-            }
-            stored += len
-        }
-        if spans.len() >= MAX_SPANS {
-            return Err(bad("too many sparse extents"));
-        }
-        offset += len
-    }
-    file.rewind()?;
-    if stored < e.size {
-        if spans.last().is_none_or(|&(off, n)| off + n < e.size) {
-            spans.push((e.size, 0))
-        }
-        e.stored = stored;
-        e.spans = Some(spans);
-    }
-    Ok(())
-}
 pub fn account(file: &str, id: u32) -> Vec<u8> {
     let Ok(data) = fs::read(file) else {
         return vec![];
@@ -106,19 +72,23 @@ impl<W: Write> Writer<'_, W> {
         let mut data = None;
         let collect = self.o.xattrs.enabled && matches!(e.kind(), FILE | DIR) && !e.hard;
         if e.stored > 0 || collect {
-            let mut file = File::open(p)?;
+            let mut file = self.o.metadata.open(p)?;
+            let source = file.metadata()?;
+            if (source.dev(), source.ino()) != e.id && self.o.tar {
+                return Err(bad("source changed before reading"));
+            }
             if collect {
                 e.xattrs = self.o.xattrs.collect(&file)?;
             }
             let has_data = e.stored > 0;
             if has_data && self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
-                sparse(&mut file, &mut e)?
+                tar::sparse::scan(&mut file, &mut e, self.o.metadata.raw)?
             }
             if self.format == Format::Crc {
                 e.check = Some(cpio::sum((&mut file).take(e.size))?);
                 file.rewind()?
             }
-            data = has_data.then_some(file);
+            data = has_data.then_some((file, source));
         }
         e.validate()?;
         if self.o.tar {
@@ -130,7 +100,7 @@ impl<W: Write> Writer<'_, W> {
                 };
                 display::listing(self.o, &e, self.out.pos / 512, name)?;
             }
-            tar::header(&mut self.out, self.format, &e)?;
+            tar::header(&mut self.out, self.format, &e, &self.o.metadata)?;
             let inventory = e.dumpdir.as_ref().filter(|_| self.format == Format::Gnu);
             let size = inventory.map_or(e.stored, |data| data.len() as u64);
             if self.o.volume.multi && size != 0 {
@@ -146,7 +116,7 @@ impl<W: Write> Writer<'_, W> {
         } else {
             cpio::header(&mut self.out, self.format, &e)?
         }
-        if let Some(mut file) = data {
+        if let Some((mut file, source)) = data {
             let start = self.out.pos;
             let copy = if let Some(map) = e.spans.take() {
                 map.into_iter().try_for_each(|(off, len)| {
@@ -156,6 +126,7 @@ impl<W: Write> Writer<'_, W> {
             } else {
                 exact(&mut file, &mut self.out, e.size)
             };
+            let restored = self.o.metadata.restore(&file, &source);
             if let Err(err) = copy {
                 // A short source cannot retract a streamed header. Report
                 // failure and fill its remaining bytes before the next one.
@@ -163,7 +134,10 @@ impl<W: Write> Writer<'_, W> {
                 let missing = e.stored - (self.out.pos - start);
                 zeros(&mut self.out, missing)?;
             }
-            zeros(&mut self.out, pad(e.stored, self.format.align()))?
+            zeros(&mut self.out, pad(e.stored, self.format.align()))?;
+            if let Err(err) = restored {
+                self.reject_source(original, "utime", err)?;
+            }
         }
         if !self.o.tar && self.o.verbose {
             display::listing(self.o, &e, 0, &e.name)?;
@@ -246,30 +220,21 @@ impl<W: Write> Writer<'_, W> {
         let mut e = Entry {
             name: self.o.rewrite(archive_name.to_vec(), 0)?,
             dumpdir,
-            times: ((self.o.incremental || self.o.xattrs.enabled) && !self.o.omit_times)
+            times: (self.o.incremental || self.format == Format::Pax)
                 .then(|| [(m.atime(), m.atime_nsec()), (m.ctime(), m.ctime_nsec())]),
             mode: m.mode(),
             uid: self.o.uid.unwrap_or(m.uid()),
             gid: self.o.gid.unwrap_or(m.gid()),
             nlink: m.nlink(),
             id,
-            mtime: self.o.mtime.map_or((m.mtime(), m.mtime_nsec()), |t| (t, 0)),
+            mtime: (m.mtime(), m.mtime_nsec()),
             rdev: m.rdev(),
             size,
             stored: size,
             ..Entry::default()
         };
         if self.o.tar {
-            if !self.o.numeric {
-                e.user = bu_sys::owner_name(e.uid)
-                    .unwrap_or_default()
-                    .as_bytes()
-                    .to_vec();
-                e.group = bu_sys::group_name(e.gid)
-                    .unwrap_or_default()
-                    .as_bytes()
-                    .to_vec()
-            }
+            self.o.metadata.apply(&mut e, self.o.numeric)?;
             if kind == DIR && !e.name.ends_with(b"/") {
                 e.name.push(b'/')
             }
@@ -322,6 +287,7 @@ impl<W: Write> Writer<'_, W> {
         let edit_dir = self.o.incremental && self.o.op != b'c' && kind == DIR;
         if !edit_dir && self.previous.older(&e.name, &m) {
             self.write(&p, e, name)?;
+            self.o.metadata.remember(&p, &m);
             if self.o.tar && kind == FILE && m.nlink() > 1 {
                 self.links
                     .entry(id)
@@ -355,22 +321,43 @@ impl<W: Write> Writer<'_, W> {
                 return Ok(());
             }
             let mut children = vec![];
-            for child in fs::read_dir(p)? {
-                let child = match child {
-                    Ok(child) => child,
-                    Err(err) => {
-                        self.reject(err)?;
-                        continue;
-                    }
-                };
+            let mut add = |leaf: &std::ffi::OsStr, ino| {
                 let mut next = prefix.clone();
-                next.extend_from_slice(child.file_name().as_bytes());
-                children.push((next, Some(m.dev())))
+                next.extend_from_slice(leaf.as_bytes());
+                children.push((next, ino));
+            };
+            let metadata = &self.o.metadata;
+            if let Some(names) =
+                metadata.directory(&p, |err| self.reject_source(name, "utime", err))?
+            {
+                for leaf in names {
+                    let ino = if self.o.metadata.sort == tar::metadata::Sort::Inode {
+                        fs::symlink_metadata(p.join(&leaf))?.ino()
+                    } else {
+                        0
+                    };
+                    add(&leaf, ino);
+                }
+            } else {
+                use std::os::unix::fs::DirEntryExt;
+                for child in fs::read_dir(p)? {
+                    match child {
+                        Ok(child) => add(&child.file_name(), child.ino()),
+                        Err(err) => self.reject(err)?,
+                    }
+                }
             }
-            if self.o.sort {
-                children.sort()
+            match self.o.metadata.sort {
+                tar::metadata::Sort::Name => children.sort_unstable(),
+                tar::metadata::Sort::Inode => children.sort_by_key(|item| item.1),
+                tar::metadata::Sort::None => (),
             }
-            stack.extend(children.into_iter().rev())
+            stack.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|(name, _)| (name, Some(m.dev()))),
+            )
         }
         Ok(())
     }
@@ -389,7 +376,7 @@ impl<W: Write> Writer<'_, W> {
         Ok(())
     }
 }
-pub fn run(o: &Options) -> Result<()> {
+pub fn run(o: &Options, rejected: &mut Option<io::Error>) -> Result<()> {
     let mut backup = o
         .incremental
         .then(|| tar::incremental::Backup::begin(o))
@@ -416,6 +403,7 @@ pub fn run(o: &Options) -> Result<()> {
             0,
             &tar::edit::Times::default(),
             backup.as_mut(),
+            rejected,
         )
     })?;
     o.selection.check_position()?;
@@ -429,6 +417,7 @@ pub(super) fn archive(
     pos: u64,
     previous: &tar::edit::Times,
     backup: Option<&mut tar::incremental::Backup>,
+    rejected: &mut Option<io::Error>,
 ) -> Result<()> {
     let format = o
         .format
@@ -454,7 +443,7 @@ pub(super) fn archive(
         links: BTreeMap::new(),
         pending: BTreeMap::new(),
     };
-    if o.op == b'c' && o.volume.label.is_some() {
+    if o.tar && pos == 0 && (o.volume.label.is_some() || format == Format::Pax) {
         tar::volume::header(&mut writer.out, o, 1, None)?;
     }
     if let Some(backup) = backup {
@@ -463,8 +452,15 @@ pub(super) fn archive(
         for root in &o.files {
             let mut stack = vec![(root.name().to_vec(), None)];
             while let Some((item, parent_dev)) = stack.pop() {
+                let start = writer.out.pos;
                 if let Err(err) = writer.member(root, &item, parent_dev, &mut stack, None) {
-                    writer.reject(err)?;
+                    // Defer a rejection before the header until completed members
+                    // are removed. Stream failures still prevent removal.
+                    if o.metadata.remove && !writer.out.failed && writer.out.pos == start {
+                        rejected.get_or_insert(err);
+                    } else {
+                        writer.reject(err)?;
+                    }
                 }
             }
         }

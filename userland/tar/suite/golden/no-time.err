@@ -1,0 +1,2 @@
+{prog}: --clamp-mtime needs a date specified using --mtime
+Try '{prog} --help' or '/usr/bin/tar --usage' for more information.

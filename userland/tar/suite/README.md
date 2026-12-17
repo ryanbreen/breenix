@@ -1,6 +1,43 @@
 # Tar options and reference cases
 
-Stage 3 groups (a) through (g) and group (i) bring tar to **daily 10/10, full 83/150**.
+Stage 3 groups (a) through (i) bring tar to **daily 10/10, full 94/150**.
+
+## Creation metadata
+
+Group (h) covers 12 options, 11 new since group (c). Count `--owner`, `--group`, `--mode`,
+`--mtime`, `--sort`, `--pax-option`, `--clamp-mtime`, `--label`, `--remove-files`,
+`--atime-preserve`, `--hole-detection`, and `--sparse-version`. The short
+spelling of the volume label shares its count. Stage 1 used numeric IDs,
+whole seconds, and name sorting for fixed output without counting these
+options. The five refusal cases remain outside the counts.
+
+See [GNU tar 1.35, Overriding File Metadata](https://www.gnu.org/software/tar/manual/tar.pdf#page=80),
+[Extended Header Keywords](https://www.gnu.org/software/tar/manual/tar.pdf#page=160),
+[Volume Labels](https://www.gnu.org/software/tar/manual/tar.pdf#page=192),
+and [Sparse Formats](https://www.gnu.org/software/tar/manual/tar.pdf#page=222).
+Use the cross-decoder below for the six archive-member cases. The removal
+case records both the archive and the missing source directory.
+
+For #3956, capture each sparse input with `bcapture --linux`. Create
+`pad` with 36 blocks of 512 bytes of A and `member` with the four bytes
+DATA, mode 0644. Use `-cf - -b1 --checkpoint=32`, the single argument
+`--checkpoint-action=exec=truncate -s 65536 member`, and
+`--owner=0 --group=0 --numeric-owner --mtime=@946684800`. Add
+`--format=gnu -S` or `--format=pax --pax-option=delete=atime,delete=ctime`
+with `--sparse-version=0.0`, `0.1`, or `1.0`. Finish with
+`--hole-detection=raw pad member`. The checkpoint extends the file before
+tar examines it. Drop the first 37 blocks (pad and its header).
+Run `python3 userland/tar/metadata.py PATH_TO_BUILT_TAR` to compare the
+layouts, validate the variable process ID and checksum fields, and check
+source retention on filter failure.
+
+For `interleave`, capture `sample` using `-cf - --format=pax` and
+`--pax-option=uid=11,gid=22,uname:=project` or `--pax-option=uid=11,gid=22`
+before `member`. Place the two global headers and their records on
+either side of the local extension from `fraction`. Append the member
+header and data from `fraction` twice, followed by 1,024 NUL bytes. The local
+time applies only to the first member. The command overrides the UID
+of both. The label and path checks reuse `label-gnu` and `fraction`.
 
 ## Volumes
 
