@@ -1,4 +1,4 @@
-//! Run one unprivileged suite. No build, installation, or guest account setup.
+//! Run one unprivileged suite against a verified, prebuilt command.
 mod capture;
 #[path = "../../../userland/btest/src/compare.rs"]
 mod compare;
@@ -196,6 +196,21 @@ fn replay(
     io::copy(&mut File::open(binary)?, &mut output)?;
     output.set_permissions(fs::Permissions::from_mode(0o555))?;
     drop(output);
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    if !std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/host_safety.py"
+        ))
+        .arg("replay")
+        .arg(&suite.program)
+        .arg(&exe)
+        .arg(binary)
+        .status()?
+        .success()
+    {
+        return Err("native host safety check failed".into());
+    }
     for alias in aliases {
         if Path::new(&alias).file_name() != Some(alias.as_os_str())
             || alias.as_bytes().contains(&b':')

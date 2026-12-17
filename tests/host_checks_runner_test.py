@@ -29,6 +29,64 @@ def load_runner():
 hc = load_runner()
 
 
+class HostSafetyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("host_safety", ROOT / "scripts/host_safety.py")
+        cls.safety = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.safety)
+
+    def test_inventory_keeps_package_selection_and_test_flags(self):
+        checks, _ = hc.discover(ROOT)
+        by_id = {c.id: c for c in checks}
+        for name in ("clear", "cat", "top"):
+            check = by_id[f"rust-userland:{name}"]
+            self.assertEqual(check.cwd, "userland")
+            self.assertEqual(check.argv, ["python3", "../scripts/host_safety.py", "test", "-p", name])
+        library = by_id["rust-crates:libs/libbreenix"]
+        self.assertEqual(library.argv, [
+            "python3", "scripts/host_safety.py", "test", "--manifest-path",
+            "libs/libbreenix/Cargo.toml", "--features", "std", "--", "--show-output"])
+        self.assertEqual(library.env["BREENIX_PREMERGE"], "1")
+
+    def test_target_closure_and_cargo_failure(self):
+        safety = self.safety
+        manifest = ["--manifest-path", str(ROOT / "userland/Cargo.toml")]
+        for target in ("aarch64-apple-darwin", "x86_64-unknown-freebsd"):
+            self.assertFalse(safety.linked(target, [*manifest, "-p", "clear"]))
+            self.assertTrue(safety.linked(target, [*manifest, "-p", "btest"]))
+        with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "cargo")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                safety.linked(target, [*manifest, "-p", "clear"])
+
+    def test_cross_build_cannot_fall_through_to_native_execution(self):
+        safety = self.safety
+        pin = "sha256:" + "a" * 64
+        args = ["--manifest-path", "libs/libbreenix/Cargo.toml", "--features", "std", "--", "--show-output"]
+        with (patch.object(sys, "platform", "darwin"), patch.dict(os.environ),
+              patch.object(safety, "native_target", return_value="aarch64-apple-darwin"),
+              patch.object(safety, "linux_image", return_value=(pin, "aarch64-unknown-linux-musl")),
+              patch.object(subprocess, "check_output", return_value=b"libbreenix v0.1.0\n"),
+              patch.object(subprocess, "run") as build, patch.object(os, "execvp") as execute):
+            build.side_effect = subprocess.CalledProcessError(101, "cargo")
+            with self.assertRaises(subprocess.CalledProcessError):
+                safety.cargo("test", args)
+            execute.assert_not_called()
+            build.side_effect = None
+            safety.cargo("test", args)
+            self.assertTrue(build.call_args.kwargs["check"])
+            self.assertIn("--no-run", build.call_args.args[0])
+            argv = execute.call_args.args[1]
+            self.assertEqual(argv[-len(args):], args)
+            self.assertIn("aarch64-unknown-linux-musl", argv)
+            self.assertIn(pin, argv[argv.index("--config") + 1])
+            safety.linux_runner(pin, ROOT / "target/test", "--show-output")
+            docker = execute.call_args.args[1]
+            self.assertEqual(docker[:2], ["docker", "run"])
+            for flag in ("--network=none", "--read-only", "--pull=never", pin, "--show-output"):
+                self.assertIn(flag, docker)
+
+
 class PythonKindTests(unittest.TestCase):
     def kind(self, source):
         with tempfile.TemporaryDirectory() as directory:
@@ -131,6 +189,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(hc.failure_stage(hc.Check(id="g:y", group="g", argv=["python3"]), "error[E1]: x"), "")
         panic = "thread 'a' panicked at t.rs:1:1:\nboom\nerror: test failed, to rerun pass `--test t`\n"
         self.assertEqual(hc.failure_stage(check, panic), "test")
+        wrapped = hc.Check(id="g:x", group="g", argv=["python3", "scripts/host_safety.py", "test"])
+        self.assertEqual(hc.failure_stage(wrapped, panic + "error: 1 target failed:\n"), "test")
 
     def test_report_rederives_the_diagnostic_from_the_log(self):
         with tempfile.TemporaryDirectory() as directory:
