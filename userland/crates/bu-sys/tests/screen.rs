@@ -3,6 +3,55 @@
 use bu_sys::{launch, process, screen::*, signal::*, terminal_attributes};
 use std::{io, os::fd::AsFd, process::Command};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn controlling_terminal() -> io::Result<()> {
+    use std::{fs::File, io::Write, time::Duration};
+    if std::env::var_os("SCREEN_PTY_CHILD").is_some() {
+        assert!(launch::group_leader()?);
+        let tty = File::open("/dev/tty")?;
+        assert!(!poll_input(Some(tty.as_fd()), Duration::ZERO)?);
+        // Check a bit in a later word, with the original descriptor open.
+        let mut copies = Vec::new();
+        for _ in 0..32 {
+            copies.push(tty.try_clone()?);
+        }
+        let high = copies.last().unwrap().as_fd();
+        assert!(!poll_input(Some(high), Duration::ZERO)?);
+        io::stdout().write_all(b"!")?;
+        io::stdout().flush()?;
+        assert!(poll_input(Some(high), Duration::from_secs(2))?);
+        let mut byte = [0];
+        assert_eq!(read_input(high, &mut byte)?, 1);
+        assert_eq!(byte, [b'q']);
+        return Ok(());
+    }
+    let (mut master, slave) = process::terminal_pair()?;
+    // Deliver a single key without leaving echo queued at session teardown.
+    let mut mode = terminal_attributes(slave.as_fd())?;
+    raw(&mut mode)?;
+    bu_sys::set_terminal_attributes(slave.as_fd(), bu_sys::terminal::TCSANOW, &mode)?;
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--exact", "controlling_terminal", "--nocapture"])
+        .env("SCREEN_PTY_CHILD", "1")
+        .stdin(slave)
+        .stdout(std::process::Stdio::piped());
+    launch::new_session(&mut cmd, true);
+    let mut child = cmd.spawn()?;
+    drop(cmd);
+    use std::io::{BufRead, BufReader};
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut prefix = Vec::new();
+    output.read_until(b'!', &mut prefix)?;
+    let ready = prefix.ends_with(b"!");
+    if ready {
+        master.write_all(b"q")?;
+    }
+    assert!(child.wait()?.success());
+    assert!(ready);
+    Ok(())
+}
+
 #[test]
 fn screen_modes() -> io::Result<()> {
     let (_master, slave) = process::terminal_pair()?;

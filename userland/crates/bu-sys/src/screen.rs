@@ -147,6 +147,8 @@ mod backend {
         // Round up so a sub-millisecond remainder cannot turn into a busy poll.
         let ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
         match fd {
+            #[cfg(target_os = "macos")]
+            Some(fd) if crate::isatty(fd) => tty::poll_keys(fd, timeout),
             Some(fd) => tty::poll_terminal(fd, None, false, ms).map(|r| r.0),
             None => tty::poll_empty(ms).map(|()| false),
         }

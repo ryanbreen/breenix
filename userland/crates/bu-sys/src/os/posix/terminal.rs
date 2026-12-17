@@ -202,3 +202,52 @@ pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
     // SAFETY: poll(2) accepts a null array when nfds is 0.
     checked(unsafe { poll(std::ptr::null_mut(), 0, timeout) })
 }
+
+// poll(2) does not support some devices. On macOS 27.0.1 an idle
+// /dev/tty returned revents 32 while its PTY slave returned 0. A read
+// would block the pager before it could observe EOF on piped stdin.
+pub(crate) fn poll_keys(fd: BorrowedFd<'_>, timeout: std::time::Duration) -> io::Result<bool> {
+    use std::ptr;
+    extern "C" {
+        fn pselect(
+            nfds: i32,
+            read: *mut u32,
+            write: *mut u32,
+            except: *mut u32,
+            timeout: *const abi::Time,
+            mask: *const u32,
+        ) -> i32;
+    }
+    // select(2) and pselect(2): fd_set is an array of integer bit fields.
+    // controlling_terminal checks idle and readable fds across word boundaries.
+    let n = fd.as_raw_fd();
+    let nfds = n.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
+    let word = n as usize / u32::BITS as usize;
+    let mut local = [0u32; 32];
+    let mut large;
+    let bits: &mut [u32] = if word < local.len() {
+        &mut local
+    } else {
+        large = vec![0u32; word + 1];
+        &mut large
+    };
+    bits[word] |= 1 << (n as u32 % u32::BITS);
+    let time = abi::Time {
+        sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
+        nsec: timeout.subsec_nanos().into(),
+    };
+    // SAFETY: the writable set covers nfds bits. The timeout is live,
+    // and null pointers omit the other sets and the signal mask.
+    let ready = unsafe {
+        pselect(
+            nfds,
+            bits.as_mut_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &time,
+            ptr::null(),
+        )
+    };
+    checked(ready)?;
+    Ok(ready != 0)
+}
