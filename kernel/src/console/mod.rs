@@ -910,7 +910,7 @@ impl Snapshot {
                 return None;
             }
             for row in 0..grid.rows() {
-                cells[row * grid.cols()..(row + 1) * grid.cols()].copy_from_slice(grid.view_row(row));
+                grid.copy_view_row(row, &mut cells[row * grid.cols()..(row + 1) * grid.cols()]);
             }
             // The cursor is not drawn while the view is scrolled back.
             let visible = grid.cursor_visible() && grid.view() == 0;

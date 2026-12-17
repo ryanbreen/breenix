@@ -138,6 +138,13 @@ impl Cells {
         Self { boot, owned: alloc::vec::Vec::new() }
     }
 
+    fn blank(n: usize) -> Result<Self, i32> {
+        let mut cells = alloc::vec::Vec::new();
+        cells.try_reserve_exact(n).map_err(|_| 12)?; // ENOMEM (syscall::errno)
+        cells.resize(n, BLANK);
+        Ok(Self { boot: &mut [], owned: cells })
+    }
+
     // The plan keeps both scratch and displaced vectors until after unlock.
     fn install(&mut self, fresh: &mut Self, used: usize) -> alloc::vec::Vec<Cell> {
         let old = core::mem::take(&mut self.owned);
@@ -169,9 +176,13 @@ pub struct Grid {
     /// The main and alternate screens, `cols` cells per row.
     cells: Cells,
     alternate: Cells,
-    /// Scrollback: `HISTORY_LINES` rows of `cols` cells, the oldest at
-    /// `history_start`, `history_len` of them filled.
+    /// Scrollback keeps its original stride. Wider modes put only the
+    /// additional columns in a second strip, indexed by the same ring slot.
     history: Cells,
+    extra: alloc::vec::Vec<Cell>,
+    /// Valid prefix per slot. MAX_COLS fits in a byte. A shrink clips
+    /// these lengths so growing again cannot reveal discarded columns.
+    widths: [u8; HISTORY_LINES],
     history_start: usize,
     history_len: usize,
     /// Lines back from the live screen that are shown (0: the live screen).
@@ -210,6 +221,8 @@ impl Grid {
             cells: Cells::boot(&mut []),
             alternate: Cells::boot(&mut []),
             history: Cells::boot(&mut []),
+            extra: alloc::vec::Vec::new(),
+            widths: [0; HISTORY_LINES],
             history_start: 0,
             history_len: 0,
             view: 0,
@@ -237,16 +250,10 @@ impl Grid {
 
     /// Allocate before publishing a spare. Return ENOMEM if a buffer cannot be allocated.
     pub fn allocated(cols: usize, rows: usize) -> Result<Self, i32> {
-        fn blank(n: usize) -> Result<Cells, i32> {
-            let mut cells = alloc::vec::Vec::new();
-            cells.try_reserve_exact(n).map_err(|_| 12)?;
-            cells.resize(n, BLANK);
-            Ok(Cells { boot: &mut [], owned: cells })
-        }
         let mut grid = Self::new();
-        grid.cells = blank(cols * rows)?;
-        grid.alternate = blank(cols * rows)?;
-        grid.history = blank(cols * HISTORY_LINES)?;
+        grid.cells = Cells::blank(cols * rows)?;
+        grid.alternate = Cells::blank(cols * rows)?;
+        grid.history = Cells::blank(cols * HISTORY_LINES)?;
         grid.set_size(cols, rows);
         Ok(grid)
     }
@@ -287,34 +294,22 @@ impl Grid {
         if (cols, rows) == (self.cols, self.rows) { return Ok(()); }
         let old_cols = self.cols;
         let old_rows = self.rows;
-        let old_history = self.history_len;
         let mut state = self.state;
         let visible = self.visible;
         let autowrap = self.autowrap;
         let view = self.view;
         let mut saved = alloc::vec::Vec::new();
-        saved.try_reserve_exact((old_history + old_rows) * old_cols)
-            .map_err(|_| "no memory to retain boot terminal contents")?;
-        for row in 0..old_history {
-            let start = ((self.history_start + row) % HISTORY_LINES) * old_cols;
-            saved.extend_from_slice(&self.history[start..start + old_cols]);
-        }
-        for row in 0..old_rows { saved.extend_from_slice(self.row(row)); }
         let removed = old_rows.saturating_sub(rows);
-        let history_end = old_history + removed;
-        let history_start = history_end.saturating_sub(HISTORY_LINES);
-        let history_len = if self.history.is_empty() { 0 } else { history_end - history_start };
-        self.set_size(cols, rows);
+        saved.try_reserve_exact((old_rows - removed) * old_cols)
+            .map_err(|_| "no memory to retain boot terminal contents")?;
+        for row in removed..old_rows { saved.extend_from_slice(self.row(row)); }
         let copy_cols = cols.min(old_cols);
-        self.history[..history_len * cols].fill(BLANK);
-        for row in 0..history_len {
-            let source = (history_start + row) * old_cols;
-            self.history[row * cols..row * cols + copy_cols]
-                .copy_from_slice(&saved[source..source + copy_cols]);
-        }
-        self.history_len = history_len;
+        self.retain_history(state.top, removed, cols);
+        self.cols = cols;
+        self.rows = rows;
+        self.reset();
         for row in 0..rows.min(old_rows) {
-            let source = (history_end + row) * old_cols;
+            let source = row * old_cols;
             self.cells[row * cols..row * cols + copy_cols]
                 .copy_from_slice(&saved[source..source + copy_cols]);
         }
@@ -330,11 +325,11 @@ impl Grid {
         self.main = state;
         self.visible = visible;
         self.autowrap = autowrap;
-        self.view = view.min(history_len);
+        self.view = view.min(self.history_len);
         Ok(())
     }
 
-    /// Install the scrollback: `HISTORY_LINES` rows of the grid's width.
+    /// Install scrollback. The supplied stride may exceed the active width.
     pub fn set_history(&mut self, history: &'static mut [Cell]) {
         if history.len() >= HISTORY_LINES * self.cols && self.cols != 0 {
             self.history = Cells::boot(history);
@@ -345,6 +340,11 @@ impl Grid {
 
     pub fn has_history(&self) -> bool {
         !self.history.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn history_storage(&self) -> &[Cell] {
+        &self.history
     }
 
     fn reset(&mut self) {
@@ -402,18 +402,30 @@ impl Grid {
 
     /// A row as the view shows it: from the scrollback while the view is
     /// scrolled back, else from the live screen.
-    pub fn view_row(&self, row: usize) -> &[Cell] {
+    pub fn copy_view_row(&self, row: usize, dst: &mut [Cell]) {
         let back = self.view();
-        if back == 0 {
-            return self.row(row);
+        if row >= back {
+            dst.copy_from_slice(self.row(row - back));
+            return;
         }
-        let line = self.history_len - back + row;
-        if line < self.history_len {
-            let start = ((self.history_start + line) % HISTORY_LINES) * self.cols;
-            &self.history[start..start + self.cols]
-        } else {
-            self.row(line - self.history_len)
+        let slot = (self.history_start + self.history_len - back + row) % HISTORY_LINES;
+        let width = usize::from(self.widths[slot]);
+        let stride = self.history.len() / HISTORY_LINES;
+        let first = width.min(stride);
+        let start = slot * stride;
+        dst[..first].copy_from_slice(&self.history[start..start + first]);
+        if width > first {
+            let start = slot * (MAX_COLS - stride);
+            dst[first..width].copy_from_slice(&self.extra[start..start + width - first]);
         }
+        dst[width..].fill(BLANK);
+    }
+
+    #[cfg(test)]
+    pub fn view_row(&self, row: usize) -> alloc::vec::Vec<Cell> {
+        let mut cells = alloc::vec![BLANK; self.cols];
+        self.copy_view_row(row, &mut cells);
+        cells
     }
 
     /// Lines back from the live screen the view shows; the alternate screen
@@ -450,13 +462,37 @@ impl Grid {
     /// to scroll off its top, in the scrollback. A scrolled-back view keeps
     /// showing the same lines.
     fn keep_history(&mut self, first: usize, count: usize) {
-        if self.history.is_empty() || self.alt {
+        if !self.alt {
+            self.append_history(self.state.top + first, count, self.cols);
+        }
+    }
+
+    fn retain_history(&mut self, top: usize, removed: usize, cols: usize) {
+        if cols < self.cols {
+            for width in &mut self.widths {
+                *width = (*width).min(cols as u8);
+            }
+        }
+        self.append_history(top, removed, self.cols.min(cols));
+    }
+
+    fn append_history(&mut self, top: usize, count: usize, width: usize) {
+        if self.history.is_empty() {
             return;
         }
-        for row in first..first + count {
+        let stride = self.history.len() / HISTORY_LINES;
+        let first = width.min(stride);
+        for row in top..top + count {
             let slot = (self.history_start + self.history_len) % HISTORY_LINES;
-            let (cols, start) = (self.cols, ((self.state.top + row) % self.rows) * self.cols);
-            self.history[slot * cols..(slot + 1) * cols].copy_from_slice(&self.cells[start..start + cols]);
+            let start = (row % self.rows) * self.cols;
+            let source = &self.cells[start..start + width];
+            let base = slot * stride;
+            self.history[base..base + first].copy_from_slice(&source[..first]);
+            if width > first {
+                let base = slot * (MAX_COLS - stride);
+                self.extra[base..base + width - first].copy_from_slice(&source[first..]);
+            }
+            self.widths[slot] = width as u8;
             if self.history_len == HISTORY_LINES {
                 self.history_start = (self.history_start + 1) % HISTORY_LINES;
             } else {
@@ -1094,40 +1130,65 @@ fn indexed_colour(index: u16) -> Option<u8> {
 
 /// Contract 1.5. Allocate the replacement storage before taking the console lock.
 /// On return the plan owns the displaced buffers for destruction outside it.
-pub struct Resize(alloc::vec::Vec<Replacement>);
-
-struct Replacement {
-    fresh: Grid,
-    // Main screen, alternate screen, and scrollback, in that order.
-    retired: [alloc::vec::Vec<Cell>; 3],
+pub struct Resize {
+    grids: alloc::vec::Vec<Replacement>,
+    cols: usize,
+    rows: usize,
 }
 
-impl Resize {
-    pub fn count<'a>(grids: impl Iterator<Item = &'a Grid>) -> usize {
-        grids.filter(|grid| grid.allocated_storage()).count()
-    }
+struct Replacement {
+    index: usize,
+    capacity: Capacity,
+    cells: Cells,
+    alternate: Cells,
+    history: Cells,
+    retired: [alloc::vec::Vec<Cell>; 2],
+}
 
-    pub fn prepare(count: usize, cols: usize, rows: usize) -> Result<Self, i32> {
+/// Capture capacities under the lock. A hole has no screens to prepare.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Capacity(Option<usize>);
+
+impl Resize {
+    pub fn prepare(capacities: &[Capacity], cols: usize, rows: usize) -> Result<Self, i32> {
         if !(1..=MAX_COLS).contains(&cols) || !(1..=MAX_ROWS).contains(&rows) {
             return Err(22);
         }
         let mut grids = alloc::vec::Vec::new();
+        let count = capacities.iter().filter(|cap| cap.0.is_some()).count();
         grids.try_reserve_exact(count).map_err(|_| 12)?;
-        for _ in 0..count {
+        for (index, &Capacity(capacity)) in capacities.iter().enumerate() {
+            let Some(capacity) = capacity else { continue };
+            // Extend to MAX_COLS on first growth. Drop the extension
+            // as soon as the original stride suffices again.
+            let extra = if capacity == 0 {
+                cols
+            } else if cols > capacity {
+                MAX_COLS - capacity
+            } else {
+                0
+            };
             grids.push(Replacement {
-                fresh: Grid::allocated(cols, rows)?,
+                index,
+                capacity: Capacity(Some(capacity)),
+                cells: Cells::blank(cols * rows)?,
+                alternate: Cells::blank(cols * rows)?,
+                history: Cells::blank(extra * HISTORY_LINES)?,
                 retired: Default::default(),
             });
         }
-        Ok(Self(grids))
+        Ok(Self { grids, cols, rows })
     }
 
     pub fn commit<'a>(&mut self, grids: impl Iterator<Item = &'a mut Grid>) {
-        // A spare can disappear during preparation. The layout writer
-        // excludes new installations, so the count can only decrease.
-        let mut slots = self.0.iter_mut();
-        for grid in grids.filter(|grid| grid.allocated_storage()) {
-            grid.retain_into(slots.next().expect("layout writer excludes new grids"));
+        // A released spare leaves a hole. Match by index so another
+        // VT cannot consume its slot if an installer bypasses the writer.
+        let mut slots = self.grids.iter_mut().peekable();
+        for (index, grid) in grids.enumerate() {
+            let Some(slot) = slots.next_if(|slot| slot.index == index) else { continue };
+            if grid.capacity() == slot.capacity {
+                grid.retain_into(slot, self.cols, self.rows);
+            }
         }
     }
 }
@@ -1137,9 +1198,12 @@ impl Grid {
         self.rows != 0 && self.cols != 0
     }
 
-    fn retain_into(&mut self, slot: &mut Replacement) {
-        let next = &mut slot.fresh;
-        let (cols, rows) = (next.cols, next.rows);
+    pub fn capacity(&self) -> Capacity {
+        let columns = (self.history.len() + self.extra.len()) / HISTORY_LINES;
+        Capacity(self.allocated_storage().then_some(columns))
+    }
+
+    fn retain_into(&mut self, slot: &mut Replacement, cols: usize, rows: usize) {
         let width = self.cols.min(cols);
         // Keep the cursor visible. Discard blank space below it first.
         let copy = |src: &[Cell], dst: &mut [Cell], state: &mut State| {
@@ -1160,27 +1224,19 @@ impl Grid {
         };
         let main = if self.alt { &mut self.main } else { &mut self.state };
         let top = main.top;
-        let removed = copy(&self.cells, &mut next.cells, main);
+        let removed = copy(&self.cells, &mut slot.cells, main);
         if self.alt {
-            copy(&self.alternate, &mut next.alternate, &mut self.state);
+            copy(&self.alternate, &mut slot.alternate, &mut self.state);
         }
-        let total = self.history_len + removed;
-        let keep = total.min(HISTORY_LINES);
-        for (row, i) in (total - keep..total).enumerate() {
-            let source = if i < self.history_len {
-                &self.history[((self.history_start + i) % HISTORY_LINES) * self.cols..]
-            } else {
-                &self.cells[((top + i - self.history_len) % self.rows) * self.cols..]
-            };
-            next.history[row * cols..row * cols + width].copy_from_slice(&source[..width]);
+        if self.history.is_empty() {
+            core::mem::swap(&mut self.history, &mut slot.history);
+        } else if cols <= self.history.len() / HISTORY_LINES || !slot.history.is_empty() {
+            core::mem::swap(&mut self.extra, &mut slot.history.owned);
         }
-        self.history_start = 0;
-        self.history_len = keep;
-        if self.view != 0 { self.view = (self.view + removed).min(keep); }
+        self.retain_history(top, removed, cols);
         slot.retired = [
-            self.cells.install(&mut next.cells, rows * cols),
-            self.alternate.install(&mut next.alternate, rows * cols),
-            self.history.install(&mut next.history, keep * cols),
+            self.cells.install(&mut slot.cells, rows * cols),
+            self.alternate.install(&mut slot.alternate, rows * cols),
         ];
         self.cols = cols;
         self.rows = rows;

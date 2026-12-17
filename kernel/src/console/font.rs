@@ -214,9 +214,9 @@ fn apply(
     // Writer excludes new spare installations until after commit.
     let mut plan = resized
         .then(|| {
-            let count = with_grid(|c| grid::Resize::count(c.vts.iter().map(|v| &v.grid)))
+            let capacities = with_grid(|c| c.vts.each_ref().map(|v| v.grid.capacity()))
                 .ok_or(EBUSY)?;
-            grid::Resize::prepare(count, cols, rows)
+            grid::Resize::prepare(&capacities, cols, rows)
         })
         .transpose()?;
     let prepared = if layout != old {

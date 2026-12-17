@@ -34,6 +34,65 @@ unsafe impl GlobalAlloc for RefusingAllocator {
 }
 
 #[test]
+fn ke_heap_history_stays_in_place_across_a_resize() {
+    use super::grid::{Grid, Resize, HISTORY_LINES};
+    // With one live row, a newline appends one history row.
+    let mut tty = Grid::allocated(4, 1).unwrap();
+    for _ in 0..HISTORY_LINES {
+        tty.write(b"abcd\r\n");
+    }
+    let storage = tty.history_storage().as_ptr();
+    let mut wider = Resize::prepare(&[tty.capacity()], 6, 1).unwrap();
+    tty.write(b"late\r\n");
+    wider.commit(std::iter::once(&mut tty));
+    assert_eq!(tty.history_storage().as_ptr(), storage);
+    tty.write(b"longer\r\n");
+    let mut narrow = Resize::prepare(&[tty.capacity()], 5, 1).unwrap();
+    narrow.commit(std::iter::once(&mut tty));
+    let mut grow = Resize::prepare(&[tty.capacity()], 7, 1).unwrap();
+    grow.commit(std::iter::once(&mut tty));
+    let text = |g: &Grid| g.view_row(0).iter().map(|c| c.character()).collect::<String>();
+    tty.scroll_view(1);
+    assert_eq!(text(&tty), "longe  ");
+    tty.scroll_view(1);
+    assert_eq!(text(&tty), "late   ");
+    tty.scroll_view(isize::MAX);
+    assert_eq!(tty.view(), HISTORY_LINES);
+    assert_eq!(text(&tty), "abcd   ");
+}
+
+#[test]
+fn ke_static_history_is_not_repacked_through_scratch() {
+    use super::grid::{Grid, Resize, BLANK, HISTORY_LINES};
+    let mut tty = Grid::new();
+    tty.set_storage(vec![BLANK; 6].leak(), vec![BLANK; 6].leak());
+    tty.set_size(6, 1);
+    tty.set_history(vec![BLANK; 6 * HISTORY_LINES].leak());
+    tty.write(b"abcdef\r\nghijkl\r\n");
+    tty.scroll_view(2);
+    let physical = tty.history_storage().to_vec();
+    let mut narrow = Resize::prepare(&[tty.capacity()], 4, 1).unwrap();
+    narrow.commit(std::iter::once(&mut tty));
+    assert!(tty.history_storage() == physical, "resize rewrote the static ring");
+    let mut restore = Resize::prepare(&[tty.capacity()], 6, 1).unwrap();
+    restore.commit(std::iter::once(&mut tty));
+    assert_eq!(tty.view_row(0).iter().map(|c| c.character()).collect::<String>(), "abcd  ");
+}
+
+#[test]
+fn ke_extra_grid_is_left_intact() {
+    use super::grid::{Grid, Resize};
+    let mut grids = [Grid::allocated(6, 4).unwrap(), Grid::new()];
+    let mut plan = Resize::prepare(&grids.each_ref().map(Grid::capacity), 4, 2).unwrap();
+    // Simulate an install that bypassed the layout writer.
+    grids[1] = Grid::allocated(6, 4).unwrap();
+    grids[1].write(b"late");
+    plan.commit(grids.iter_mut());
+    assert_eq!(grids.each_ref().map(|g| g.cols()), [4, 6]);
+    assert_eq!(grids[1].row(0)[0].character(), 'l');
+}
+
+#[test]
 fn kd_tty1_returns_to_boot_storage() {
     use super::grid::{Grid, Resize, BLANK, HISTORY_LINES};
     // The restored grid from #3941 and a wider FONTX grid at the same display width.
@@ -44,7 +103,7 @@ fn kd_tty1_returns_to_boot_storage() {
     tty.set_history(vec![BLANK; cols * HISTORY_LINES].leak());
     let before = LIVE.get();
     let resize = |tty: &mut Grid, width, height| {
-        let mut plan = Resize::prepare(1, width, height).unwrap();
+        let mut plan = Resize::prepare(&[tty.capacity()], width, height).unwrap();
         plan.commit(std::iter::once(tty));
     };
     resize(&mut tty, 1280 / 8, rows + 1);
@@ -68,10 +127,10 @@ fn kd_resize_allocates_only_for_live_grids() {
     // A hole followed by an open spare, using the KC resize fixture dimensions.
     let mut grids = [Grid::allocated(6, 4).unwrap(), Grid::new(), Grid::allocated(6, 4).unwrap()];
     let before = LIVE.get();
-    let control = Resize::prepare(2, 4, 2).unwrap();
+    let control = Resize::prepare(&[grids[0].capacity(), grids[2].capacity()], 4, 2).unwrap();
     let two = LIVE.get() - before;
     drop(control);
-    let mut plan = Resize::prepare(Resize::count(grids.iter()), 4, 2).unwrap();
+    let mut plan = Resize::prepare(&grids.each_ref().map(Grid::capacity), 4, 2).unwrap();
     assert_eq!(LIVE.get() - before, two);
     plan.commit(grids.iter_mut());
     assert_eq!(grids.each_ref().map(|g| g.cols()), [4, 0, 4]);
@@ -156,13 +215,13 @@ fn kc_resize_keeps_both_screens_and_fails_atomically() {
     for g in &mut grids {
         g.write(b"one\r\ntwo\r\nred\r\nlast\x1b[?1049halt");
     }
-    let resize = |grids: &mut [Grid], cols, rows| {
-        let mut plan = Resize::prepare(grids.len(), cols, rows)?;
+    let resize = |grids: &mut [Grid; 2], cols, rows| {
+        let mut plan = Resize::prepare(&grids.each_ref().map(Grid::capacity), cols, rows)?;
         plan.commit(grids.iter_mut());
         Ok::<_, i32>(())
     };
     ATTEMPTS.set(0);
-    FAIL_AT.set(5); // second terminal, after the first three buffers
+    FAIL_AT.set(5); // plan and two screens per terminal, failing the second alternate
     let result = resize(&mut grids, 4, 2);
     FAIL_AT.set(0);
     assert_eq!(result, Err(12));
