@@ -559,7 +559,11 @@ impl Options {
             let incompatible = |key: &str| {
                 io::Error::other(format!(
                     "'--{key}' cannot be used with '-{}'\n{}",
-                    if o.op == tar::DELETE { 'D' } else { o.op as char },
+                    if o.op == tar::DELETE {
+                        'D'
+                    } else {
+                        o.op as char
+                    },
                     tar::blocking::USAGE
                 ))
             };

@@ -348,12 +348,12 @@ impl Root {
         })
     }
     pub(super) fn enter_top(&mut self, top: &[u8]) -> Result<()> {
-        // Never descend through a leaf supplied by an earlier member.
+        // An earlier member may have written a file or queued a symlink here.
         if self.files.contains(top) || self.symlinks.contains_key(top) {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        // Only the command-line destination follows links. All member
-        // walks start at the resulting descriptor and still use DIRECTORY.
+        // Follow links in the command-line destination. Member walks
+        // start at the resulting descriptor and still use DIRECTORY.
         let mut dir = if top.starts_with(b"/") {
             File::open("/")?
         } else {
