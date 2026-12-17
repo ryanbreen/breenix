@@ -2,6 +2,7 @@
 //! existing leaves before exclusive creation. Hard links refer only to materialized
 //! members, and symlinks are installed after the last data write.
 use super::*;
+pub(crate) mod zip;
 #[cfg(target_os = "breenix")]
 use libbreenix::syscall::{nr, raw};
 use std::{

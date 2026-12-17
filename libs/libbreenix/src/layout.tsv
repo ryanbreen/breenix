@@ -106,6 +106,7 @@ bin getopt usr/bin 0755 0
 bin cal usr/bin 0755 0
 bin cp bin 0755 0
 bin cpio usr/bin 0755 0
+bin unzip usr/bin 0755 0
 bin tar bin 0755 0
 bin mv bin 0755 0
 bin install bin 0755 0

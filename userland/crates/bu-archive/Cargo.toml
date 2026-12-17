@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 bu-flate = { path = "../bu-flate" }
 bu-bzip2 = { path = "../bu-bzip2" }
+bu-crc = { path = "../bu-crc" }
 bu-xz = { path = "../bu-xz" }
 bu-lzw = { path = "../bu-lzw" }
 bu-sys = { path = "../bu-sys" }

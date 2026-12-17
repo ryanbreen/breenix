@@ -1,0 +1,74 @@
+.TH UNZIP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+unzip \- list ZIP members or extract their contents
+.SH SYNOPSIS
+.B unzip
+.RB [ \-l " | " \-p ]
+.RB [ \-joq ]
+.RB [ \-d " directory" ]
+.I archive
+.RI [ pattern ...]
+.SH DESCRIPTION
+With no options, extract the archive in the current directory.
+Quote shell patterns to select members by their full names in the archive.
+Use
+.B \-\-
+before a pattern that begins with a dash.
+Exclusions with
+.B \-x
+are unsupported.
+With no pattern, use the entire archive.
+Names and file data retain their original bytes.
+.SH OPTIONS
+.TP
+.B \-l
+List sizes, local dates, times, and names in directory order.
+Include the total length and number of selected entries.
+.TP
+.B \-p
+Write the selected data to standard output in archive order without
+separators or progress messages. Check the exit status before using
+the result. A late checksum error can follow data already written.
+.TP
+.BI \-d " directory"
+Create missing directories and extract under this path.
+The directory may follow the option directly. This option may also
+appear after the archive name.
+.TP
+.B \-j
+Remove the directory part of selected paths and omit directory entries.
+Files with the same final name then share one destination.
+.TP
+.B \-o
+Allow replacement. A file is decoded beside its destination and renamed
+after its size and CRC match. Without this option, an existing file
+stops extraction without a prompt.
+.TP
+.B \-q
+Suppress the archive heading and extraction progress. With
+.BR \-l ,
+repeat this option to print just the member rows.
+.SH LIMITS
+Reads single-disk ZIP and Zip64 archives with stored, deflate, bzip2,
+LZMA, and xz members. Encryption and Deflate64 are unsupported.
+The directory may occupy up to 16 MiB and contain up to 131072 entries.
+The combined declared output limit is 16 GiB. The xz and LZMA decoder
+budget is 72 MiB. A dash as the archive reads up to 8 MiB from standard
+input. Use a file for larger archives.
+.PP
+Extraction rejects absolute member names and parent components,
+clears set-user-ID and set-group-ID bits, and installs symbolic links
+after regular files. A link target must be relative and contain no
+parent component. Existing symbolic links cannot serve as directories.
+A failure leaves previously completed files in place.
+.SH EXAMPLES
+.EX
+unzip \-l docs.zip
+unzip \-q docs.zip 'notes/*' \-d copy
+unzip \-p docs.zip notes/intro
+.EE
+.SH EXIT STATUS
+Zero on success, nonzero on an invalid invocation, missing match,
+archive error, or output failure.
+.SH SEE ALSO
+cpio(1), gzip(1), tar(1)
