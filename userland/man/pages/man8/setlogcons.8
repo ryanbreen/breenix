@@ -2,14 +2,20 @@
 .SH NAME
 setlogcons \- choose a text terminal for kernel messages
 .SH SYNOPSIS
-.B setlogcons N
+.B setlogcons [\-C DEV] [N]
 .SH DESCRIPTION
 Send screen copies of kernel messages to virtual terminal N.
-Use 0 to follow the foreground terminal again. Selecting a log terminal
+Use 0 or omit N to follow the foreground terminal. Selecting a log terminal
 does not switch the display to it.
 .PP
 The serial log continues independently. Use setconsole for writes
 from programs to the console device.
+.TP
+.B \-C DEV, \-\-console=DEV
+Issue the log request through DEV. The destination must be allocated.
+.TP
+.B \-h, \-\-help, \-V, \-\-version
+Print usage or the version and exit.
 .SH EXAMPLE
 .EX
 setlogcons 0

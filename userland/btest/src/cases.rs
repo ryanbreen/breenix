@@ -149,6 +149,8 @@ fn run_case(
     let input = suite.join("inputs").join(format!("{}.in", case.id));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
+    let routing = crate::console::Console::prepare(case, binary, &mut args)
+        .map_err(|e| format!("console fixture: {e}"))?;
     if let Some(clock) = clock {
         clock.expand(&mut args, &mut goldens.out);
     }
@@ -192,6 +194,7 @@ fn run_case(
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"
                     | "BTEST_KMSG"
+                    | "BTEST_CONSOLE"
                     | "BTEST_VT"
             )
         }))
@@ -199,6 +202,9 @@ fn run_case(
         .stdin(stdin)
         .stdout(stdout)
         .stderr(Stdio::piped());
+    if case.env.get("SHELL").is_some_and(|v| v == "{probe}") && routing.is_some() {
+        command.env("SHELL", std::env::current_exe().map_err(|e| e.to_string())?);
+    }
     bu_sys::prepare_case_child(&mut command, RESOURCE_CAPS);
     let terminal = if case.env.contains_key("BTEST_TERMINAL") {
         if matches!(case.stdout, Stdout::Closed) {
@@ -210,7 +216,9 @@ fn run_case(
         None
     };
     let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
-    let result = if let Some(console) = console {
+    let result = if let Some(console) = routing {
+        console.run(|| execute(&mut command, deadline, case.stdout, terminal, &mut log))?
+    } else if let Some(console) = console {
         console
             .run(case, || {
                 execute(&mut command, deadline, case.stdout, terminal, &mut log)
