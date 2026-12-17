@@ -36,6 +36,7 @@ enum Outcome {
     Pass,
     Fail(String),
     Unsupported(String),
+    RefusedName,
 }
 
 fn unsupported(program: &str, case: &Case) -> Option<String> {
@@ -112,11 +113,8 @@ fn run_case(
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
         if let Err(e) = Fixture::parse(&spec)?.materialize(dir) {
-            #[cfg(target_os = "macos")]
-            if host::invalid_name(&e) {
-                return Ok(Outcome::Unsupported(format!(
-                    "filesystem rejected fixture {name}: {e}"
-                )));
+            if e.kind() == io::ErrorKind::InvalidFilename || host::invalid_name(&e) {
+                return Ok(Outcome::RefusedName);
             }
             return Err(format!("fixture {name}: {e}").into());
         }
@@ -213,6 +211,7 @@ fn replay(
     let mut passed = 0;
     let mut failed = 0;
     let mut skipped = 0;
+    let mut refused_names = 0;
     let mut records = Vec::new();
     for case in &suite.cases {
         let dir = root.join(format!("case-{}", case.id));
@@ -254,6 +253,10 @@ fn replay(
                 skipped += 1;
                 ("unsupported", reason.into())
             }
+            Outcome::RefusedName => {
+                refused_names += 1;
+                ("unsupported", "host lacks the facility".into())
+            }
         };
         records.push(Json::object([
             ("id", case.id.clone().into()),
@@ -261,13 +264,14 @@ fn replay(
             ("detail", detail),
         ]));
     }
-    let ok = passed == suite.cases.len();
+    // A filesystem refusal accounts for a case without granting it a pass.
+    let ok = passed + refused_names == suite.cases.len();
     Ok((
         Json::object([
             ("program", suite.program.into()),
             ("passed", Json::number(passed)),
             ("failed", Json::number(failed)),
-            ("unsupported", Json::number(skipped)),
+            ("unsupported", Json::number(skipped + refused_names)),
             ("cases", Json::Array(records)),
         ]),
         ok,

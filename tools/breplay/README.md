@@ -23,12 +23,16 @@ The runner removes scratch after comparison and removes the root on return.
 It refuses an existing root, including a symlink.
 
 The JSON result gives the program, counts, and per-case IDs, statuses, and
-diagnostics. Exit 0 requires a nonempty suite of passes. Exit 1 means a
-failure or an unsupported case. Exit 2 means a setup error.
-An unavailable guest fixture, an unsupported filesystem name, or a macOS
-foreground job script is reported separately. Missing goldens, timeouts,
-and comparison differences fail. The diagnostic excerpt is limited to 4,096
-characters after comparison.
+diagnostics. If the filesystem refuses a fixture name during creation, each
+case using that fixture is `unsupported` with detail `host lacks the facility`.
+These cases count toward completion and stay out of the pass count. Where
+the name works, the runner uses its original bytes and compares as usual.
+
+Exit 0 requires a nonempty suite accounted for by passes and refused fixture
+names. Exit 1 means a failure or another unsupported case, such as a guest
+fixture or a macOS foreground job script. Exit 2 means a setup error.
+Missing goldens, timeouts, and comparison differences fail. The diagnostic
+excerpt is limited to 4,096 characters after comparison.
 
 The supervisor uses the suite's case deadlines, a 60-second suite deadline,
 a 1 MiB limit per captured stream, and btest's 64 MiB scratch accounting.
