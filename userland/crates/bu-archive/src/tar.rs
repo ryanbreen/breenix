@@ -95,6 +95,9 @@ fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
 
 #[derive(Default, Clone)]
 pub struct Pax {
+    extended: bool,
+    atime: Option<(i64, i64)>,
+    ctime: Option<(i64, i64)>,
     label: Option<Vec<u8>>,
     path: Option<Vec<u8>>,
     link: Option<Vec<u8>>,
@@ -133,6 +136,7 @@ fn timestamp(s: &[u8]) -> Result<(i64, i64)> {
 }
 impl Pax {
     fn parse(&mut self, mut b: &[u8]) -> Result<()> {
+        self.extended = true;
         while !b.is_empty() {
             let split = b
                 .iter()
@@ -159,6 +163,8 @@ impl Pax {
                 b"uid" => self.uid = Some(number(decimal()?)?),
                 b"gid" => self.gid = Some(number(decimal()?)?),
                 b"mtime" => self.time = Some(timestamp(v)?),
+                b"atime" => self.atime = timestamp(v).ok(),
+                b"ctime" => self.ctime = timestamp(v).ok(),
                 b"size" => self.size = Some(decimal()?),
                 b"GNU.sparse.size" | b"GNU.sparse.realsize" => self.real = Some(decimal()?),
                 b"GNU.sparse.numblocks" => self.count = Some(decimal()?),
@@ -396,6 +402,17 @@ fn scan(
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
+            tar_format: if local.extended {
+                "posix"
+            } else {
+                match &h[257..263] {
+                    b"ustar " => "gnu",
+                    b"ustar\0" => "ustar",
+                    _ => "v7",
+                }
+            },
+            atime: local.atime,
+            ctime: local.ctime,
             header_block: long_header.unwrap_or(r.pos / 512 - 1),
             name,
             mode: kind | (unsigned(&h[100..108])? as u32 & 0o7777),
