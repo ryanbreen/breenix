@@ -82,7 +82,7 @@ impl Policy {
             .env("TAR_CTIME", stamp(e.ctime.unwrap_or(fallback)))
             .env("TAR_ARCHIVE", OsStr::from_bytes(&o.archive))
             .env("TAR_FORMAT", e.tar_format)
-            .env("TAR_BLOCKING_FACTOR", (progress::RECORD / 512).to_string())
+            .env("TAR_BLOCKING_FACTOR", (o.blocking.size / 512).to_string())
             .env("TAR_VOLUME", "1")
             .env("TAR_VERSION", env!("CARGO_PKG_VERSION"));
         for (key, bytes) in [("TAR_UNAME", &e.user), ("TAR_GNAME", &e.group)] {

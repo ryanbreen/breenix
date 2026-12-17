@@ -86,6 +86,30 @@ Write gnu (default), ustar, pax (also posix), or v7.
 .TP
 .B \-S, \-\-sparse, \-\-hole\-detection=raw
 With \-S, scan data for zero blocks and store extents in GNU or pax output.
+.SH BLOCKING
+.TP
+.B \-b N, \-\-blocking\-factor=N
+Group N blocks of 512 bytes into each record. The default is 20.
+Write two zero blocks after the last member, then pad to a complete record.
+.TP
+.B \-\-record\-size=SIZE
+Set the record length in bytes. Use a positive multiple of 512.
+Suffixes b, c, and w count blocks, bytes, and two-byte words.
+B, k, and K count KiB. M, G, T, and P count successive powers of 1024.
+The last size or blocking factor takes effect. For example,
+.B \-\-record\-size=4K
+selects the same records as
+.BR \-b8 .
+.TP
+.B \-B, \-\-read\-full\-records
+Combine short reads to fill each record. Standard input does this
+automatically. The last record may be short, but a member with missing
+data is still an error.
+.TP
+.B \-i, \-\-ignore\-zeros
+Continue past zero blocks between members until the input ends.
+Use this to read archives joined end to end. A lone zero block
+does not cause a warning in this mode.
 .SH PROGRESS AND OUTPUT
 .TP
 .B \-\-checkpoint[=N]

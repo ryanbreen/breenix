@@ -107,7 +107,7 @@ fn skip_payload(
     // Seek only over complete records known to exist. A short archive
     // must still fail the exact read.
     let buffered = r.inner.buffer().len();
-    let record = progress::RECORD as u64;
+    let record = o.blocking.size as u64;
     let jump = size.saturating_sub(buffered as u64) / record * record;
     let Some(mut file) = file.filter(|_| jump != 0) else {
         return skip(r, size);

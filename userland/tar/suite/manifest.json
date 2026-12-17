@@ -668,6 +668,23 @@
     {"id": "nonempty", "argv": ["-xf", "-"], "source": "gnu", "tree": ["member", "safe"], "fixture": "occupied"},
     {"id": "failed-replace", "argv": ["-xf", "-", "--delay-directory-restore"], "source": "gnu", "tree": [{"path": "src", "mtime": true}]},
     {"id": "keep-dir", "argv": ["-xf", "-", "-k"], "source": "gnu", "tree": ["src"], "fixture": "private"},
-    {"id": "dir-unlink", "argv": ["-xf", "-", "-U"], "source": "gnu", "tree": ["src"], "fixture": "private"}
+    {"id": "dir-unlink", "argv": ["-xf", "-", "-U"], "source": "gnu", "tree": ["src"], "fixture": "private"},
+    {"id": "factor", "argv": ["cbf", "3", "-", "--checkpoint=1", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "record-size", "argv": ["-cf", "-", "-b1", "--record-size=4K", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "read-record", "argv": ["-tBR", "--blocking-factor=3", "--checkpoint=1"], "source": "gnu"},
+    {"id": "joined", "argv": ["-tiR", "-b2"], "source": "gnu"},
+    {"id": "full-extract", "argv": ["-x", "--ignore-zeros", "--read-full-records", "--record-size=8b"], "source": "gnu", "tree": ["member", {"hex": "66fffe696c65"}]},
+    {"id": "zero-factor", "argv": ["-t", "-b0"], "source": "gnu"},
+    {"id": "unaligned", "argv": ["-t", "--record-size=513"], "source": "gnu"},
+    {"id": "size-overflow", "argv": ["-t", "--record-size=18446744073709551616"], "source": "gnu"},
+    {"id": "bad-factor", "argv": ["-t", "--blocking-factor=2K"], "source": "gnu"},
+    {"id": "delete-block", "argv": ["--delete", "-b1", "-f", "-", "member"], "source": "gnu"},
+    {"id": "invalid-byte", "argv": ["-t", "-b", {"hex": "31ff"}], "source": "gnu"},
+    {"id": "partial", "argv": ["-tB", "-b2"], "source": "gnu"},
+    {"id": "i-tail", "argv": ["-tiR", "-b1"], "source": "gnu"},
+    {"id": "del-first", "argv": ["--delete", "-i", "-b2", "-f", "-", "member"], "source": "gnu"},
+    {"id": "size-zero", "argv": ["-t", "--record-size=0"], "source": "gnu"},
+    {"id": "i-damage", "argv": ["-tiR"], "source": "gnu"},
+    {"id": "large-miss", "argv": ["--delete", "-f", "-", "--record-size=1025K", "absent"], "source": "gnu"}
   ]
 }
