@@ -9,7 +9,9 @@ bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-time = { path = "../crates/bu-time" }
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+
+[target.'cfg(any(target_os = "breenix", target_os = "linux"))'.dependencies]
+libbreenix.workspace = true
 
 [lints]
 workspace = true

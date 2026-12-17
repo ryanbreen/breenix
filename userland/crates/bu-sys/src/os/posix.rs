@@ -15,7 +15,15 @@ use std::{
 };
 
 mod deferred;
+#[cfg(target_os = "macos")]
+pub mod terminal;
+#[cfg(target_os = "macos")]
+pub use terminal::{tcgetattr, tcsetattr};
+#[cfg(target_os = "macos")]
+mod notifications;
 pub use deferred::*;
+#[cfg(target_os = "macos")]
+pub use notifications::wait_for_child;
 pub mod identity;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_times;
@@ -167,11 +175,47 @@ pub mod process {
         Group,
         User,
     }
+    #[cfg(target_os = "macos")]
+    pub use super::terminal::terminal_pair;
+
+    #[cfg(target_os = "freebsd")]
     pub fn terminal_pair() -> io::Result<(File, File)> {
-        unsupported()
+        use std::os::fd::FromRawFd;
+        // FreeBSD openpty(3), terminal_pair. Null optional arguments avoid
+        // a shared name buffer and require no native termios layout.
+        #[link(name = "util")]
+        extern "C" {
+            fn openpty(
+                master: *mut i32,
+                slave: *mut i32,
+                name: *mut c_char,
+                attrs: *const std::ffi::c_void,
+                size: *const std::ffi::c_void,
+            ) -> i32;
+        }
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty fills two live slots with owned fds on success.
+        let (master, slave) = unsafe {
+            checked(openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            ))?;
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        };
+        // Return close-on-exec duplicates.
+        Ok((master.try_clone()?, slave.try_clone()?))
     }
     pub fn setsid() -> io::Result<u64> {
-        unsupported()
+        extern "C" {
+            fn setsid() -> i32;
+        }
+        // SAFETY: setsid(2) takes no arguments.
+        let sid = unsafe { setsid() };
+        checked(sid)?;
+        Ok(sid as u64)
     }
     pub fn getpriority(_: Scope, _: u32) -> io::Result<i32> {
         unsupported()
@@ -201,6 +245,7 @@ pub mod process {
 
 pub mod launch {
     use super::*;
+    #[cfg(target_os = "freebsd")]
     use std::time::Duration;
     pub fn redirect(from: &impl AsFd, to: u32) -> io::Result<()> {
         // SAFETY: dup2 validates the destination and borrows the source.
@@ -217,13 +262,29 @@ pub mod launch {
         unsupported()
     }
     pub fn group_leader() -> io::Result<bool> {
-        unsupported()
+        extern "C" {
+            fn getpgrp() -> i32;
+        }
+        // SAFETY: getpgrp(2) takes no arguments.
+        Ok(unsafe { getpgrp() } as u32 == std::process::id())
     }
-    pub fn session(_: bool) -> io::Result<()> {
-        unsupported()
+    pub fn session(ctty: bool) -> io::Result<()> {
+        #[cfg(target_os = "freebsd")]
+        if ctty {
+            return unsupported();
+        }
+        process::setsid()?;
+        #[cfg(target_os = "macos")]
+        if ctty {
+            terminal::controlling(0)?;
+        }
+        Ok(())
     }
-    pub fn new_session(cmd: &mut Command, _: bool) {
-        refuse_spawn(cmd)
+    pub fn new_session(cmd: &mut Command, ctty: bool) {
+        // SAFETY: setsid, an optional ioctl, and scalar error handling.
+        unsafe {
+            cmd.pre_exec(move || session(ctty));
+        }
     }
     pub fn inherit(_: i32, _: bool) -> io::Result<()> {
         unsupported()
@@ -231,10 +292,19 @@ pub mod launch {
     pub fn monitor(_: &mut Command, _: u64, _: bool) -> io::Result<fn()> {
         unsupported()
     }
+    #[cfg(target_os = "macos")]
+    pub use super::notifications::wait_signal;
+    #[cfg(target_os = "freebsd")]
     pub fn wait_signal(_: u64, _: Option<Duration>) -> io::Result<Option<i32>> {
         unsupported()
     }
     pub fn controlling_stdout(cmd: &mut Command) {
+        #[cfg(target_os = "macos")]
+        // SAFETY: only ioctl and errno conversion between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| terminal::controlling(1));
+        }
+        #[cfg(target_os = "freebsd")]
         refuse_spawn(cmd)
     }
     pub fn on_exit(_: extern "C" fn()) -> io::Result<()> {

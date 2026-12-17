@@ -1,0 +1,225 @@
+//! macOS signal sets and waits for single-threaded command launchers.
+use super::{
+    abi::{self, Action, Event, Time},
+    checked,
+    signal::{sigmask, Sigaction, SignalSet, SIGCHLD, SIG_BLOCK, SIG_SETMASK},
+};
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    ptr,
+    time::Duration,
+};
+
+extern "C" {
+    fn sigemptyset(set: *mut u32) -> i32;
+    fn sigaddset(set: *mut u32, n: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const u32, old: *mut u32) -> i32;
+    fn sigsuspend(set: *const u32) -> i32;
+    #[link_name = "sigaction"]
+    fn action(n: i32, new: *const Action, old: *mut Action) -> i32;
+    fn sigpending(set: *mut u32) -> i32;
+    fn sigwait(set: *const u32, signal: *mut i32) -> i32;
+    fn kqueue() -> i32;
+    fn kevent(
+        fd: i32,
+        changes: *const Event,
+        nchanges: i32,
+        events: *mut Event,
+        nevents: i32,
+        timeout: *const Time,
+    ) -> i32;
+}
+
+fn native(mask: u64) -> io::Result<u32> {
+    if mask > i32::MAX as u64 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut set = 0;
+    // SAFETY: sigsetops(3) initializes one set before adding valid signals.
+    unsafe {
+        checked(sigemptyset(&mut set))?;
+        for n in 1..=31 {
+            if mask & sigmask(n) != 0 {
+                checked(sigaddset(&mut set, n))?;
+            }
+        }
+    }
+    Ok(set)
+}
+
+fn error_number(code: i32) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code))
+    }
+}
+
+pub fn sigprocmask(how: i32, set: Option<&u64>, old: Option<&mut u64>) -> io::Result<()> {
+    let set = set.copied().map(native).transpose()?;
+    let mut previous = 0;
+    // SAFETY: pthread_sigmask(3) takes a nullable input and independent output.
+    error_number(unsafe {
+        pthread_sigmask(
+            how,
+            set.as_ref().map_or(ptr::null(), ptr::from_ref),
+            &mut previous,
+        )
+    })?;
+    if let Some(out) = old {
+        *out = previous.into();
+    }
+    Ok(())
+}
+impl SignalSet {
+    pub fn current() -> io::Result<Self> {
+        let mut old = Self::default();
+        sigprocmask(SIG_BLOCK, None, Some(&mut old.0))?;
+        Ok(old)
+    }
+    pub fn block(self) -> io::Result<Self> {
+        let mut old = Self::default();
+        sigprocmask(SIG_BLOCK, Some(&self.0), Some(&mut old.0))?;
+        Ok(old)
+    }
+    pub fn restore(self) -> io::Result<()> {
+        sigprocmask(SIG_SETMASK, Some(&self.0), None)
+    }
+    pub fn suspend_without(self, notifications: Self) -> io::Result<()> {
+        let set = native(self.0 & !notifications.0)?;
+        // SAFETY: sigsuspend(2) borrows the temporary set through delivery.
+        checked(unsafe { sigsuspend(&set) })
+    }
+}
+
+pub fn sigaction(n: i32, new: Option<&Sigaction>, old: Option<&mut Sigaction>) -> io::Result<()> {
+    let record = new
+        .map(|a| -> io::Result<Action> {
+            if a.restorer != 0 || a.flags > u32::MAX as u64 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(Action {
+                handler: a.handler as usize,
+                mask: native(a.mask)?,
+                flags: a.flags as i32,
+            })
+        })
+        .transpose()?;
+    let mut saved = Action::default();
+    // SAFETY: sigaction(2) uses disjoint records. Handlers supplied by
+    // Sigaction::new have static lifetime and the C handler ABI.
+    checked(unsafe {
+        action(
+            n,
+            record.as_ref().map_or(ptr::null(), ptr::from_ref),
+            &mut saved,
+        )
+    })?;
+    if let Some(out) = old {
+        *out = Sigaction {
+            handler: saved.handler as u64,
+            mask: saved.mask.into(),
+            flags: saved.flags as u32 as u64,
+            restorer: 0,
+        };
+    }
+    Ok(())
+}
+
+struct Queue(OwnedFd);
+impl Queue {
+    fn watch(set: u32) -> io::Result<Self> {
+        // SAFETY: kqueue(2) returns a new descriptor on success.
+        let fd = unsafe { kqueue() };
+        checked(fd)?;
+        let queue = Self(unsafe { OwnedFd::from_raw_fd(fd) });
+        let changes: Vec<_> = (1..=31)
+            .filter(|&n| set & (1 << (n - 1)) != 0)
+            .map(|ident| Event {
+                ident,
+                filter: abi::EVFILT_SIGNAL,
+                flags: abi::EV_ADD,
+                ..Default::default()
+            })
+            .collect();
+        // SAFETY: register before inspecting pending state. With no output
+        // slots kevent reports registration errors directly and returns.
+        checked(unsafe {
+            kevent(
+                fd,
+                changes.as_ptr(),
+                changes.len() as i32,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        })?;
+        Ok(queue)
+    }
+
+    fn next(&self, remaining: Option<Duration>) -> io::Result<Option<i32>> {
+        let timeout = remaining.map(|d| Time {
+            sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+            nsec: d.subsec_nanos().into(),
+        });
+        let mut event = Event::default();
+        // SAFETY: one writable event and an optional live timeout.
+        let n = unsafe {
+            kevent(
+                self.0.as_raw_fd(),
+                ptr::null(),
+                0,
+                &mut event,
+                1,
+                timeout.as_ref().map_or(ptr::null(), ptr::from_ref),
+            )
+        };
+        checked(n)?;
+        Ok((n != 0).then_some(event.ident as i32))
+    }
+}
+
+/// The caller has blocked the selected signals. A kqueue observes generation
+/// but does not consume a blocked signal. Consume pending delivery with
+/// sigwait(2) so restoring the caller's mask cannot deliver it a second time.
+pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<i32>> {
+    let set = native(mask)?;
+    let queue = Queue::watch(set)?;
+    let pending = || -> io::Result<u32> {
+        let mut bits = 0;
+        // SAFETY: sigpending(2) writes one native set.
+        checked(unsafe { sigpending(&mut bits) })?;
+        Ok(bits & set)
+    };
+    let mut ready = pending()?;
+    if ready == 0 {
+        let Some(n) = queue.next(remaining)? else {
+            return Ok(None);
+        };
+        ready = pending()? & sigmask(n) as u32;
+        // EVFILT_SIGNAL also observes signals discarded by the kernel.
+        if ready == 0 {
+            return Ok(Some(n));
+        }
+    }
+    let mut n = 0;
+    // SAFETY: the selected set is pending and the launcher is the only waiter.
+    error_number(unsafe { sigwait(&ready, &mut n) })?;
+    Ok(Some(n))
+}
+
+pub fn wait_for_child<T>(mut scan: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    // Register before scanning, including for SIGCHLD's default disposition.
+    let queue = Queue::watch(native(sigmask(SIGCHLD))?)?;
+    loop {
+        if let Some(value) = scan()? {
+            return Ok(value);
+        }
+        if let Err(error) = queue.next(None) {
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}

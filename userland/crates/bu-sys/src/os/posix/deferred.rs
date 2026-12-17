@@ -29,6 +29,7 @@ pub enum Resource {
 pub fn prepare_case_child(cmd: &mut Command, _: &[(Resource, u64)]) {
     refuse_spawn(cmd)
 }
+#[cfg(target_os = "freebsd")]
 pub fn wait_for_child<T>(_: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     unsupported()
 }
@@ -115,6 +116,7 @@ pub fn group_name(_: u32) -> Option<OsString> {
     None
 }
 
+#[cfg(target_os = "freebsd")]
 pub mod terminal {
     use super::*;
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -145,34 +147,44 @@ pub mod terminal {
         unsupported()
     }
 }
+#[cfg(target_os = "freebsd")]
 pub fn tcgetattr(_: BorrowedFd<'_>) -> io::Result<terminal::Termios> {
     unsupported()
 }
+#[cfg(target_os = "freebsd")]
 pub fn tcsetattr(_: BorrowedFd<'_>, _: i32, _: &terminal::Termios) -> io::Result<()> {
     unsupported()
 }
 
 pub mod signal {
+    #[cfg(target_os = "macos")]
+    pub use super::super::notifications::{sigaction, sigprocmask};
     pub use super::super::process::kill;
     use super::*;
     pub use crate::os::abi::{
         SIGALRM, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGTERM, SIGXCPU, SIGXFSZ,
         SIG_IGN,
     };
+    #[cfg(target_os = "macos")]
+    pub use crate::os::abi::{SIGUSR1, SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK};
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Signal(i32);
     macro_rules! names {
-        ($($short:ident = $name:ident),+) => {
+        ($($(#[$meta:meta])* $short:ident = $name:ident),+) => {
             impl Signal {
-                $(pub const $short:Self=Self($name);)+
+                $($(#[$meta])* pub const $short:Self=Self($name);)+
                 pub fn from_number(number:i32)->Option<Self>{
-                    matches!(number,$($name)|+).then_some(Self(number))
+                    match number { $($(#[$meta])* $name=>Some(Self(number)),)+ _=>None }
                 }
             }
-            pub fn signame(n:i32)->&'static str {match n {$($name=>stringify!($name),)+ _=>"SIGUNKNOWN"}}
+            pub fn signame(n:i32)->&'static str {match n {$($(#[$meta])* $name=>stringify!($name),)+ _=>"SIGUNKNOWN"}}
         }
     }
     names!(
+        #[cfg(target_os = "macos")]
+        USR1 = SIGUSR1,
+        #[cfg(target_os = "macos")]
+        WINCH = SIGWINCH,
         HUP = SIGHUP,
         INT = SIGINT,
         QUIT = SIGQUIT,
@@ -200,7 +212,7 @@ pub mod signal {
         }
     }
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-    pub struct SignalSet(u64);
+    pub struct SignalSet(pub(crate) u64);
     impl SignalSet {
         pub fn insert(&mut self, s: Signal) {
             self.0 |= sigmask(s.0)
@@ -208,6 +220,9 @@ pub mod signal {
         pub fn contains(self, s: Signal) -> bool {
             self.0 & sigmask(s.0) != 0
         }
+    }
+    #[cfg(target_os = "freebsd")]
+    impl SignalSet {
         pub fn current() -> io::Result<Self> {
             unsupported()
         }
@@ -248,9 +263,11 @@ pub mod signal {
             Self::default()
         }
     }
+    #[cfg(target_os = "freebsd")]
     pub fn sigaction(_: i32, _: Option<&Sigaction>, _: Option<&mut Sigaction>) -> io::Result<()> {
         unsupported()
     }
+    #[cfg(target_os = "freebsd")]
     pub fn sigprocmask(_: i32, _: Option<&u64>, _: Option<&mut u64>) -> io::Result<()> {
         unsupported()
     }
