@@ -403,7 +403,8 @@ impl Run {
             self.convert(input, &mut out, Some(path), Some(meta))?;
             out.flush()?;
             if created.uid() != meta.uid() || created.gid() != meta.gid() {
-                std::os::unix::fs::fchown(&out, Some(meta.uid()), Some(meta.gid()))?;
+                // An unprivileged caller may be unable to restore the input's group.
+                let _ = std::os::unix::fs::fchown(&out, Some(meta.uid()), Some(meta.gid()));
             }
             out.set_permissions(Permissions::from_mode(meta.mode() & 0o777))?;
             out.set_times(
