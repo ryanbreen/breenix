@@ -199,6 +199,15 @@ fn mode(e: &Entry) -> Vec<u8> {
     s
 }
 pub fn listing(o: &Options, e: &Entry, block: u64, name: &[u8]) -> Result<()> {
+    describe(o, e, block, name, false)
+}
+pub(super) fn describe(
+    o: &Options,
+    e: &Entry,
+    block: u64,
+    name: &[u8],
+    volume: bool,
+) -> Result<()> {
     o.block_number(block)?;
     let mut out = o.messages();
     let detail = if o.op == b't' {
@@ -243,7 +252,11 @@ pub fn listing(o: &Options, e: &Entry, block: u64, name: &[u8]) -> Result<()> {
             // GNU tar 1.35, fraction capture: omit insignificant zeros.
             time.push_str(format!(".{:09}", e.mtime.1).trim_end_matches('0'));
         }
-        out.write_all(&mode(e))?;
+        if volume {
+            out.write_all(b"V---------")?;
+        } else {
+            out.write_all(&mode(e))?;
+        }
         if o.tar {
             out.write_all(&[b" ", &user[..], b"/", &group[..]].concat())?;
             // The list golden places the units digit in column 30.
@@ -268,6 +281,9 @@ pub fn listing(o: &Options, e: &Entry, block: u64, name: &[u8]) -> Result<()> {
         }
     }
     out.write_all(name)?;
+    if detail && volume {
+        out.write_all(b"--Volume Header--")?;
+    }
     if o.tar && e.kind() == DIR && !name.ends_with(b"/") {
         out.write_all(b"/")?;
     }

@@ -1,0 +1,88 @@
+"""Exercise Breenix tar across volume changes on a byte-oriented filesystem."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TAR = Path(sys.argv.pop(1)).resolve()
+
+
+class Volumes(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.data = bytes(range(251)) * 131
+        (self.root / "member").write_bytes(self.data)
+
+    def tar(self, *args, data=b"", status=0):
+        result = subprocess.run([TAR, *args], input=data, cwd=self.root,
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, status, (args, result.stderr))
+        return result
+
+    def test_numbered(self):
+        (self.root / "n").write_bytes(b"17\n")
+        hook = 'echo "part-$TAR_VOLUME" >&$TAR_FD'
+        for fmt in ("gnu", "pax"):
+            with self.subTest(fmt=fmt):
+                self.tar("-cL10", "-V", b"raw\xff", "-fa", "-F", hook,
+                         "--format", fmt, "--volno-file=n", "member")
+                last = int((self.root / "n").read_bytes())
+                self.assertGreater(last, 18)
+                self.assertEqual(self.tar("--test-label", "-fa").stdout, b"raw\xff Volume 1\n")
+                files = ["-fpart-%d" % i for i in range(18, last + 1)]
+                self.assertEqual(self.tar("-xMO", "-Vraw?", "-fa", *files).stdout, self.data)
+                (self.root / "n").write_bytes(b"17\n")
+
+    def test_prompt(self):
+        self.tar("cLf", "20", "a", "member", data=b"n b\n")
+        self.assertEqual(self.tar("-xMOf", "a", data=b"n b\n").stdout, self.data)
+
+    def test_wrong_volume(self):
+        src = Path(__file__).parent / "suite/fixtures/volumes.json"
+        first, second = [bytes.fromhex(e["hex"]) for e in json.loads(src.read_text())["entries"]]
+        (self.root / "one").write_bytes(first)
+        for start, pos in [(0, 0), (512, 0), (512, 134), (512, 379)]:
+            with self.subTest(start=start, pos=pos):
+                # GNU Tar Internals, V and M. Change label, name, size, or offset
+                # without invalidating the checksum.
+                raw = bytearray(second)
+                raw[start + pos] ^= 1
+                raw[start+148:start+156] = b" " * 8
+                raw[start+148:start+156] = b"%06o\0 " % sum(raw[start:start+512])
+                (self.root / "two").write_bytes(raw)
+                p = self.tar("-xMO", "-Vset", "-fone", "-ftwo", status=2)
+                self.assertIn(b"Volume" if not start else b"continuation", p.stderr)
+                self.assertEqual(p.stdout, first[1024:])
+
+    def test_boundary(self):
+        (self.root / "head").write_bytes(bytes(3584))
+        self.tar("-c", "-b4", "-L8b", "-fa", "-fb", "head")
+        self.assertEqual(self.tar("-tM", "-fa", "-fb").stdout, b"head\n")
+        self.assertEqual((self.root / "b").read_bytes(), bytes(2048))
+
+    def test_script_bytes(self):
+        hook = b'echo "vol\xff$TAR_VOLUME" >&$TAR_FD'
+        self.tar("-c", "-L20", "-fa", "-F", hook, "member")
+        self.assertEqual(self.tar("-xO", "-fa", "-F", hook).stdout, self.data)
+
+    def test_directory_split(self):
+        folder = self.root / "src"
+        folder.mkdir()
+        for i in range(12):
+            (folder / (str(i) + "n" * 100)).touch()
+        self.tar("-cG", "-b2", "-L1", "-fa", "-F", 'echo v$TAR_VOLUME >&$TAR_FD', "src")
+        listing = self.tar("-tMG", "-fa", "-F", 'echo v$TAR_VOLUME >&$TAR_FD')
+        self.assertEqual(len(listing.stdout.splitlines()), 13)
+
+    def test_counter_collision(self):
+        (self.root / "num").write_bytes(b"19\n")
+        self.tar("-cM", "--volno-file=num", "-fnum", "member", status=2)
+        self.assertEqual((self.root / "num").read_bytes(), b"19\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
