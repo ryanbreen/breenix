@@ -1,0 +1,11 @@
+[package]
+name = "ar"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bar = { package = "bu-ar", path = "../crates/bu-ar" }
+
+[lints]
+workspace = true

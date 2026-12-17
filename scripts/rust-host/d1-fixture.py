@@ -29,6 +29,7 @@ def main(tree, mkfs, disk):
         if git("rev-parse", f"HEAD:toolchain/{name}").decode().strip() != expected:
             raise ValueError(f"toolchain/{name} changed since the D1 Mac twin replay")
     workspace = [f"toolchain/{name}" for name in ("Cargo.toml", "Cargo.lock")]
+    workspace.append("userland/crates/bu-ar/src")
     for name in replay["workspace"].keys() - {"Cargo.toml", "Cargo.lock"}:
         workspace.extend([f"toolchain/{name}/Cargo.toml", f"toolchain/{name}/src"])
     tree.mkdir()
