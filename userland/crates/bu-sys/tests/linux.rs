@@ -166,14 +166,14 @@ fn notifications() -> io::Result<()> {
 fn recorder_io() -> io::Result<()> {
     let (mut master, mut slave) = process::terminal_pair()?;
     let (mut reader, mut writer) = io::pipe()?;
-    let poll = |input| poll_recorder(master.as_fd(), input, input.is_none(), 0);
+    let poll = |input| poll_terminal(master.as_fd(), input, input.is_none(), 0);
     assert_eq!(poll(Some(reader.as_fd()))?, (false, false, false));
     writer.write_all(b"x")?;
     assert_eq!(poll(Some(reader.as_fd()))?, (false, false, true));
     slave.write_all(b"\xff")?;
     // Wait for the line discipline to deliver the byte before checking both events.
     assert_eq!(
-        poll_recorder(master.as_fd(), None, false, 1000)?,
+        poll_terminal(master.as_fd(), None, false, 1000)?,
         (true, false, false)
     );
     assert_eq!(poll(None)?, (true, true, false));

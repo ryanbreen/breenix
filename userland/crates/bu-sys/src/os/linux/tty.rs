@@ -175,7 +175,7 @@ struct PollFd {
 
 /// Return master activity, master write readiness, and input activity.
 /// A hangup or error also wakes the reader to observe EOF or the error.
-pub fn poll_recorder(
+pub fn poll_terminal(
     master: BorrowedFd<'_>,
     input: Option<BorrowedFd<'_>>,
     writing: bool,
@@ -199,7 +199,7 @@ pub fn poll_recorder(
     // SAFETY: the slice and its borrowed descriptors live through poll.
     checked(unsafe { poll(fds.as_mut_ptr(), fds.len(), timeout_ms) })?;
     Ok((
-        fds[0].revents != 0,
+        fds[0].revents & !POLLOUT != 0,
         fds[0].revents & POLLOUT != 0,
         fds[1].revents != 0,
     ))
