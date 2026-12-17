@@ -163,7 +163,7 @@ fn run<'a>(
             Err(e) => {
                 let op = if priority.is_some() { "set" } else { "get" };
                 // ESRCH, ioprio_set(2) and the Linux reference diagnostic.
-                let why = if e.raw_os_error() == Some(3) {
+                let why = if e.raw_os_error() == Some(bu_sys::errno::ESRCH) {
                     "No such process".into()
                 } else {
                     bu_diag::file_error(&e)

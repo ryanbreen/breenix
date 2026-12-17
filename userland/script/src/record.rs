@@ -33,13 +33,13 @@ impl Raw {
     fn enter(mut t: Termios) -> io::Result<Self> {
         let saved = Self(t);
         platform::raw(&mut t)?;
-        bu_sys::tcsetattr(io::stdin().as_fd(), TCSANOW, &t)?;
+        bu_sys::set_terminal_attributes(io::stdin().as_fd(), TCSANOW, &t)?;
         Ok(saved)
     }
 }
 impl Drop for Raw {
     fn drop(&mut self) {
-        let _ = bu_sys::tcsetattr(io::stdin().as_fd(), TCSANOW, &self.0);
+        let _ = bu_sys::set_terminal_attributes(io::stdin().as_fd(), TCSANOW, &self.0);
     }
 }
 
@@ -157,21 +157,21 @@ fn pump(
 fn run(o: Options<'_>, mut logs: Logs) -> io::Result<u8> {
     let (mut master, slave) = bu_sys::process::terminal_pair()?;
     bu_sys::nonblocking(master.as_fd())?;
-    let outer = bu_sys::tcgetattr(io::stdin().as_fd()).ok();
+    let outer = bu_sys::terminal_attributes(io::stdin().as_fd()).ok();
     let size = window_size(io::stdin().as_fd()).ok();
     if let Some(w) = size {
         set_window_size(master.as_fd(), &w)?;
     }
     let mut attrs = match outer {
         Some(t) => t,
-        None => bu_sys::tcgetattr(slave.as_fd())?,
+        None => bu_sys::terminal_attributes(slave.as_fd())?,
     };
     if o.echo.unwrap_or(true) {
         attrs.c_lflag |= lflag::ECHO;
     } else {
         attrs.c_lflag &= !lflag::ECHO;
     }
-    bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &attrs)?;
+    bu_sys::set_terminal_attributes(slave.as_fd(), TCSANOW, &attrs)?;
     let shell = shell();
     let mut command = if let Some((prog, args)) = o.program.split_first() {
         let mut cmd = Command::new(prog);

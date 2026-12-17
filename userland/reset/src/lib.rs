@@ -29,7 +29,7 @@ pub fn restore() -> Result<(), String> {
 
 fn terminal_error(e: std::io::Error) -> (u8, String) {
     match e.raw_os_error() {
-        Some(6) => (
+        Some(bu_sys::errno::ENXIO) => (
             10,
             "terminal attributes: No such device or address\n".into(),
         ),

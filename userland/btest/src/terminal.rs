@@ -43,7 +43,7 @@ fn initial() -> bu_sys::Termios {
 }
 
 fn settings(master: &File, out: &mut Vec<u8>, phase: &str) -> io::Result<()> {
-    let t = bu_sys::tcgetattr(master.as_fd())?;
+    let t = bu_sys::terminal_attributes(master.as_fd())?;
     let w = get_winsize(fd(master)).map_err(os)?;
     write!(
         out,
@@ -215,7 +215,7 @@ pub fn run(
     input: Option<&[u8]>,
 ) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let (mut master, slave) = bu_sys::process::terminal_pair()?;
-    bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &initial())?;
+    bu_sys::set_terminal_attributes(slave.as_fd(), TCSANOW, &initial())?;
     bu_sys::nonblocking(master.as_fd())?;
     // The slave is open. Set its geometry before even a one-shot size
     // query can run, then record the actual launch state via TIOCGWINSZ.

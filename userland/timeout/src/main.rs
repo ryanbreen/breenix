@@ -134,7 +134,7 @@ fn run() -> io::Result<i32> {
         }
         // An unreaped child pins its ID through delivery.
         if let Err(e) = kill(target, send) {
-            if e.raw_os_error() != Some(3) {
+            if e.raw_os_error() != Some(bu_sys::errno::ESRCH) {
                 return Err(e);
             } // ESRCH, kill(2)
         }

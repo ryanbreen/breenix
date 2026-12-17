@@ -367,7 +367,7 @@ fn run(p: bu_opt::Parsed) -> io::Result<u8> {
             |w| send(w),
         )?
     } else if let Err(e) = bu_io::stdout(|w| send(w)) {
-        if e.raw_os_error() == Some(9) {
+        if e.raw_os_error() == Some(bu_sys::errno::EBADF) {
             Diagnostics("sort").error(
                 format_args!(
                     "fflush failed: 'standard output': {}",

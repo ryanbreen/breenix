@@ -72,7 +72,7 @@ fn status_preserves_link_and_timestamp_fields() -> io::Result<()> {
         (by_fd.f_type, by_fd.f_blocks, by_fd.f_bsize)
     );
     assert!(volume.f_blocks > 0 && volume.f_bfree <= volume.f_blocks);
-    bu_sys::access(link.as_os_str().as_bytes(), Access::READ)?;
+    bu_sys::check_access(link.as_os_str().as_bytes(), Access::READ)?;
     let open = |path: &Path, flags: u32| {
         File::options()
             .read(true)
@@ -93,12 +93,12 @@ fn status_preserves_link_and_timestamp_fields() -> io::Result<()> {
 fn terminal_attributes_survive_a_mode_change() -> io::Result<()> {
     let (_master, slave) = bu_sys::process::terminal_pair()?;
     let fd = slave.as_fd();
-    let mut attrs: Termios = bu_sys::tcgetattr(fd)?;
+    let mut attrs: Termios = bu_sys::terminal_attributes(fd)?;
     attrs.c_lflag ^= terminal::lflag::ECHO;
     attrs.c_cc[terminal::cc::VERASE] = 0xff;
-    bu_sys::tcsetattr(fd, terminal::TCSANOW, &attrs)?;
-    assert_eq!(bu_sys::tcgetattr(fd)?, attrs);
-    let error = bu_sys::tcgetattr(File::open("/")?.as_fd()).unwrap_err();
+    bu_sys::set_terminal_attributes(fd, terminal::TCSANOW, &attrs)?;
+    assert_eq!(bu_sys::terminal_attributes(fd)?, attrs);
+    let error = bu_sys::terminal_attributes(File::open("/")?.as_fd()).unwrap_err();
     assert!(error.raw_os_error().is_some());
     Ok(())
 }

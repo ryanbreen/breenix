@@ -117,7 +117,7 @@ fn run() -> io::Result<i32> {
         {
             return Ok(code.into());
         }
-        if e.raw_os_error() == Some(9) {
+        if e.raw_os_error() == Some(bu_sys::errno::EBADF) {
             // EBADF
             fail("flock", file_error(&e), 65)
         }

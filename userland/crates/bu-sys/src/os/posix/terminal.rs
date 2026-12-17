@@ -126,13 +126,13 @@ impl Termios {
         Ok(t)
     }
 }
-pub fn tcgetattr(fd: BorrowedFd<'_>) -> io::Result<Termios> {
+pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     let mut v = abi::Attributes::default();
     // SAFETY: tcgetattr(3) writes one native record.
     checked(unsafe { get(fd.as_raw_fd(), &mut v) })?;
     Termios::from_native(v)
 }
-pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, t: &Termios) -> io::Result<()> {
+pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, t: &Termios) -> io::Result<()> {
     // SAFETY: the converted record lives through tcsetattr(3).
     checked(unsafe { set(fd.as_raw_fd(), action, &t.native()) })?;
     // termios(4) PENDIN. Switching back to canonical input on this host

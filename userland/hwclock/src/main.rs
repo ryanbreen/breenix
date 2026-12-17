@@ -256,7 +256,7 @@ fn run(out: &mut bu_diag::Reports) -> Result<(), OsString> {
                     ));
                 } else {
                     // CLOCK_REALTIME, clock_settime(2).
-                    bu_sys::clock_settime(
+                    bu_sys::set_clock_time(
                         0,
                         &bu_sys::Timespec {
                             tv_sec: corrected.seconds(),

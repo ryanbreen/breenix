@@ -75,7 +75,7 @@ fn edit<T>(action: impl FnOnce(&mut Vec<CString>) -> io::Result<T>) -> io::Resul
                 use super::signal::{sigaction, Sigaction};
                 let mut old = Sigaction::default();
                 sigaction(sig, None, Some(&mut old))
-                    .map_err(|e| io::Error::other(e.to_string()))?;
+                    .map_err(|e| io::Error::other(crate::errno_name(&e)))?;
                 if old.handler == SIG_IGN {
                     continue;
                 }

@@ -10,6 +10,16 @@ pub(crate) struct Time {
 }
 
 table! {
+    "intro(2)" => errno_files {
+        EPERM: i32 = 1;
+        ENXIO: i32 = 6;
+        ENOTTY: i32 = 25;
+        ELOOP: i32 = 62;
+    }
+    "intro(2)" => errno_devices {
+        ENODEV: i32 = 19;
+        EIO: i32 = 5;
+    }
     "open(2)" => files {
         O_DIRECTORY: u32 = 0x20000;
         O_NOFOLLOW: u32 = 0x100;

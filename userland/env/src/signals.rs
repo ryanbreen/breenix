@@ -63,11 +63,11 @@ impl Signals {
     pub fn apply(&self) -> Result<(), String> {
         let mut blocked = 0;
         if self.list || self.block | self.unblock != 0 {
-            sigprocmask(SIG_BLOCK, None, Some(&mut blocked)).map_err(|e| e.to_string())?;
+            sigprocmask(SIG_BLOCK, None, Some(&mut blocked)).map_err(|e| bu_sys::errno_name(&e))?;
         }
         if self.block | self.unblock != 0 {
             blocked = (blocked | self.block) & !self.unblock;
-            sigprocmask(SIG_SETMASK, Some(&blocked), None).map_err(|e| e.to_string())?;
+            sigprocmask(SIG_SETMASK, Some(&blocked), None).map_err(|e| bu_sys::errno_name(&e))?;
         }
         for n in 1..=64 {
             let bit = sigmask(n);

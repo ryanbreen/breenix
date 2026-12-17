@@ -39,7 +39,7 @@ pub fn system_fields() -> io::Result<[OsString; 6]> {
 pub fn set_hostname(_: &[u8]) -> io::Result<()> {
     unsupported()
 }
-pub fn clock_settime(_: u32, _: &Timespec) -> io::Result<()> {
+pub fn set_clock_time(_: u32, _: &Timespec) -> io::Result<()> {
     unsupported()
 }
 pub fn sync_storage() -> io::Result<()> {
@@ -148,11 +148,11 @@ pub mod terminal {
     }
 }
 #[cfg(target_os = "freebsd")]
-pub fn tcgetattr(_: BorrowedFd<'_>) -> io::Result<terminal::Termios> {
+pub fn terminal_attributes(_: BorrowedFd<'_>) -> io::Result<terminal::Termios> {
     unsupported()
 }
 #[cfg(target_os = "freebsd")]
-pub fn tcsetattr(_: BorrowedFd<'_>, _: i32, _: &terminal::Termios) -> io::Result<()> {
+pub fn set_terminal_attributes(_: BorrowedFd<'_>, _: i32, _: &terminal::Termios) -> io::Result<()> {
     unsupported()
 }
 

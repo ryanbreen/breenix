@@ -54,6 +54,17 @@ pub(crate) struct PollFd {
 }
 
 table! {
+    "intro(2)" => errno_files {
+        EPERM: i32 = 1;
+        ENXIO: i32 = 6;
+        ENOTTY: i32 = 25;
+        ELOOP: i32 = 62;
+    }
+    "intro(2)" => errno_devices {
+        ENODEV: i32 = 19;
+        EIO: i32 = 5;
+        ENOTSUP: i32 = 45;
+    }
     "open(2), grantpt(3)" => terminal_pair {
         O_RDWR: i32 = 2;
         O_NOCTTY: i32 = 0x20000;

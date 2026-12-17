@@ -20,15 +20,15 @@ pub fn send(master: &mut File, bytes: &[u8], eof: bool) -> io::Result<usize> {
     }
     // Darwin echoes the synthetic VEOF as ^D and two backspaces. Silence
     // just that write. Preserve the shell's current settings on both paths.
-    let saved = bu_sys::tcgetattr(master.as_fd())?;
+    let saved = bu_sys::terminal_attributes(master.as_fd())?;
     if saved.c_lflag & ECHO == 0 {
         return master.write(bytes);
     }
     let mut quiet = saved;
     quiet.c_lflag &= !ECHO;
-    bu_sys::tcsetattr(master.as_fd(), TCSANOW, &quiet)?;
+    bu_sys::set_terminal_attributes(master.as_fd(), TCSANOW, &quiet)?;
     let result = master.write(bytes);
-    bu_sys::tcsetattr(master.as_fd(), TCSANOW, &saved)?;
+    bu_sys::set_terminal_attributes(master.as_fd(), TCSANOW, &saved)?;
     result
 }
 
