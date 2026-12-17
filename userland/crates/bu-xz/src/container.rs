@@ -143,7 +143,7 @@ fn at<const N: usize>(r: &mut impl ReadSeek, offset: u64) -> Result<[u8; N]> {
 trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
 
-/// Walk backwards using footer sizes. Listing never expands payload data.
+/// Walk backwards using footer sizes to skip the compressed payload.
 pub fn list(mut r: impl Read + Seek) -> Result<Listing> {
     let mut end = r.seek(SeekFrom::End(0))?;
     if end < 12 || &at::<6>(&mut r, 0)? != MAGIC {

@@ -235,7 +235,7 @@ fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
     if (src.dev(), src.ino()) != (meta.dev(), meta.ino()) {
         return Err(io::Error::other("Input file changed"));
     }
-    // Never follow a destination symlink or truncate an existing file.
+    // Exclusive creation rejects existing files and destination symlinks.
     let out = OpenOptions::new()
         .write(true)
         .create_new(true)

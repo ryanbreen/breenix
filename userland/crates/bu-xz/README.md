@@ -36,7 +36,7 @@ size and an end marker. LZMA2 can store an incompressible packet verbatim.
 For automatic threading, the worker count is bounded by available parallelism
 and the budget divided by the preset cost plus three block buffers. A
 single worker remains possible under the soft limit. Blocks are emitted
-in input order and use the same boundaries at every worker count. The
+in input order with boundaries determined by the preset. The
 default budget is 256 MiB. It also bounds decoder dictionaries. History
 grows with output up to the dictionary size. The decoder compares a running
 SHA-256 of block records with the index, avoiding a record array. Listing
@@ -48,7 +48,7 @@ Use bcapture --linux with the image recorded in the suites' ORACLE files.
 The xz encoder inputs repeat a binary pattern including a NUL and an
 invalid UTF-8 byte. The reference sizes in tests/streams.rs use that same
 input with -c, the named format, and each listed preset. The decoder
-fixtures use -c with --check=none, crc32, crc64, or sha256, --delta=dist=3
+fixtures use -c with checks disabled or CRC32, CRC64, or SHA256, --delta=dist=3
 followed by --lzma2, -T2 --block-size=4096, --x86 --lzma2, or --format=lzma.
 The small stream uses -0 and the first 30 bytes. The concatenation has
 eight zero bytes before an empty stream and four after it. The known-size

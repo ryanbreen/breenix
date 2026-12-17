@@ -105,7 +105,7 @@ impl Check {
 }
 
 // History stores the raw LZMA bytes. Delta reversal (.xz 5.3.3) must
-// precede the integrity check but must never feed back into this ring.
+// precede the integrity check and use a separate ring.
 struct Window<'a, W> {
     out: &'a mut W,
     history: Vec<u8>,

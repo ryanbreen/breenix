@@ -1,4 +1,4 @@
-//! One description of the bit trees for both directions. All dimensions,
+//! One description of the bit trees for both directions. Dimensions,
 //! initial values, transitions, and symbol partitions are from Pavlov,
 //! LZMA specification (2015-06-14), "Range Decoder" through "Rep Match".
 use super::*;
@@ -181,7 +181,7 @@ impl Model {
         }
         Ok(value)
     }
-    // On decode, the range code supplies every decision. On encode, 'emit'
+    // On decode, the range code supplies the decisions. On encode, 'emit'
     // supplies them. The two paths update exactly the same probabilities.
     pub fn token(
         &mut self,
