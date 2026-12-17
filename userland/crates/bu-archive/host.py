@@ -91,6 +91,23 @@ class Archive(unittest.TestCase):
             self.assertEqual((dest / 'sym').read_bytes(), (src / name).read_bytes())
             self.assertTrue((dest / 'pipe').is_fifo())
 
+    def test_reference_sparse_formats(self):
+        # GNU tar manual, Storing Sparse Files. A dense archive of the
+        # same bytes would pass a round trip without testing a sparse map.
+        fixtures = Path(__file__).resolve().parent / 'fixtures'
+        for version, marker in [('gnu', None), ('0-0', b'GNU.sparse.offset='),
+                                ('0-1', b'GNU.sparse.map='), ('1-0', b'GNU.sparse.major=1')]:
+            with self.subTest(version=version):
+                archive = (fixtures / f'sparse-{version}.in').read_bytes()
+                if marker is None:
+                    self.assertEqual(archive[156:157], b'S')
+                else:
+                    self.assertIn(marker, archive[512:1024])
+                dest = self.root / version
+                dest.mkdir()
+                self.invoke('tar', '-xf', '-', '-C', dest, data=archive)
+                self.assertEqual((dest / 'zeros').read_bytes(), (b'x' + bytes(262143)) * 5)
+
     def test_continue_after_bad_member(self):
         self.extract(record(b'd/', kind=b'5') + record(b'../outside', b'bad') +
                      record(b'd/ok', b'good') + record(b'link', kind=b'2', link=b'd/ok'))
