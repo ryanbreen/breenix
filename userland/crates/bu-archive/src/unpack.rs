@@ -101,15 +101,18 @@ fn skip_payload(
     o: &Options,
     r: &mut Input<BufReader<impl Read>>,
     file: Option<&File>,
-    size: u64,
+    stored: u64,
 ) -> Result<()> {
+    // Only complete payload records qualify. Padding a short member
+    // to a block does not make it seekable (seek and seek-long captures).
+    let size = stored + pad(stored, 512);
     // The descriptor is ahead of the parser by the unread buffer.
     // Seek only over complete records known to exist. A short archive
     // must still fail the exact read.
     let buffered = r.inner.buffer().len();
     let record = o.blocking.size as u64;
-    let jump = size.saturating_sub(buffered as u64) / record * record;
-    let Some(mut file) = file.filter(|_| jump != 0) else {
+    let jump = stored.saturating_sub(buffered as u64) / record * record;
+    let Some(mut file) = file.filter(|_| o.seek != Some(false) && jump != 0) else {
         return skip(r, size);
     };
     let meta = file.metadata()?;
@@ -137,8 +140,8 @@ fn members<R: Read>(
     // Charge retained names, link targets, and ordered-map overhead per
     // member. This bounds deferred metadata even on streams of tiny files.
     let mut budget = METADATA_LIMIT;
-    let mut found = vec![false; o.files.len()];
-    loop {
+    let mut requests = selection::Requests::new(o);
+    while !requests.complete() {
         let next = if o.tar {
             tar::next(r, &mut global, failure, o)?
         } else {
@@ -147,7 +150,7 @@ fn members<R: Read>(
         let Some(mut e) = next else { break };
         e.validate()?;
         let selected = if o.tar {
-            o.selection.selected(&o.files, &mut found, &e)
+            requests.select(&e)?.is_some()
         } else {
             o.files.is_empty()
                 || o.files
@@ -162,8 +165,8 @@ fn members<R: Read>(
                 }
             }
         }
-        if o.tar && o.op == b't' {
-            skip_payload(o, r, file, e.stored + pad(e.stored, 512))?;
+        if o.tar && (o.op == b't' || !selected) {
+            skip_payload(o, r, file, e.stored)?;
             continue;
         }
         let mut body = Body {
@@ -207,6 +210,26 @@ fn members<R: Read>(
                     }
                 } else if e.kind() == SYM {
                     e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
+                }
+                if let Some(dest) = root.as_ref() {
+                    if !e.name.is_empty() {
+                        o.extraction.relative(&mut e.name);
+                        if e.name.is_empty() {
+                            if e.kind() != DIR {
+                                return Err(bad("member would replace extraction directory"));
+                            }
+                            e.name.push(b'.');
+                        } else if o.extraction.keep_link {
+                            let is_dir = e.kind() == DIR;
+                            dest.resolve_links(&mut e.name, is_dir)?;
+                        }
+                    }
+                    if e.hard {
+                        o.extraction.relative(&mut e.link);
+                        if o.extraction.keep_link {
+                            dest.resolve_links(&mut e.link, false)?;
+                        }
+                    }
                 }
                 if root_dir && e.name.is_empty() {
                     if let Some(dest) = root {
@@ -262,7 +285,7 @@ fn members<R: Read>(
         skip(r, pad(e.stored, fmt.unwrap_or(Format::Gnu).align()))?
     }
     if o.tar {
-        selection::missing(&o.files, &found)?;
+        requests.finish()?;
     }
     if let Some(dest) = root {
         // nlink includes names outside the archived subset. At the

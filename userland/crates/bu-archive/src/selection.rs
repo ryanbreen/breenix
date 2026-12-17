@@ -377,38 +377,121 @@ impl Selection {
             .iter()
             .any(|p| bu_walk::matches_path_suffix(std::ffi::OsStr::from_bytes(&p.text), path(name)))
     }
-
-    pub fn selected(&self, files: &[Operand], found: &mut [bool], e: &Entry) -> bool {
-        if !files.is_empty() {
-            let Some(i) = files.iter().position(|p| p.pattern.matches(&e.name, false)) else {
-                return false;
-            };
-            found[i] = true;
-        }
-        self.since.is_none_or(|limit| e.mtime >= limit)
-            && !self.exclude.iter().any(|p| p.matches(&e.name, true))
-    }
 }
 
-pub fn missing(files: &[Operand], found: &[bool]) -> Result<()> {
-    let mut warned = false;
-    for (file, seen) in files.iter().zip(found) {
-        if *seen {
-            continue;
+// GNU tar 1.35, Multiple Members with the Same Name and Same Order.
+// Bound the counter table by the number of requests.
+pub(super) struct Requests<'a> {
+    opts: &'a Options,
+    counts: Vec<u64>,
+    current: usize,
+    remaining: usize,
+    pub matched: bool,
+}
+
+impl<'a> Requests<'a> {
+    pub fn new(opts: &'a Options) -> Self {
+        Self {
+            opts,
+            counts: vec![0; opts.files.len()],
+            current: 0,
+            remaining: opts.files.len(),
+            matched: false,
         }
-        if !warned
-            && file.pattern.flags.wild.is_none()
-            && file.name().iter().any(|c| b"*?[".contains(c))
-        {
-            eprintln!("tar: Pattern matching characters used in file names\ntar: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
-            warned = true;
+    }
+
+    pub fn complete(&self) -> bool {
+        self.opts.occurrence != 0 && self.remaining == 0
+    }
+
+    pub fn select(&mut self, e: &Entry) -> Result<Option<&'a Path>> {
+        let o = self.opts;
+        let selected = self.request(e).filter(|_| {
+            o.selection.since.is_none_or(|limit| e.mtime >= limit)
+                && !o.selection.exclude.iter().any(|p| p.matches(&e.name, true))
+        });
+        self.matched |= selected.is_some();
+        if selected.is_none() && o.omitted && e.kind() == DIR {
+            io::stderr().write_all(&[b"tar: ", trim_dir(&e.name), b": Omitting\n"].concat())?;
         }
-        io::stderr().write_all(&[b"tar: ", file.name(), b": Not found in archive\n"].concat())?;
+        Ok(selected)
     }
-    if found.contains(&false) {
-        return Err(bad("Exiting with failure status due to previous errors"));
+
+    fn request(&mut self, e: &Entry) -> Option<&'a Path> {
+        let o = self.opts;
+        if o.files.is_empty() {
+            return (o.op != tar::DELETE).then_some(o.dir.as_path());
+        }
+        let mut base = None;
+        for i in self.current..o.files.len() {
+            let file = &o.files[i];
+            let n = &mut self.counts[i];
+            if !file.pattern.matches(&e.name, false) {
+                if o.ordered {
+                    if *n < o.occurrence.max(1) {
+                        break;
+                    }
+                    self.current = i + 1;
+                }
+                continue;
+            }
+            // A directory's children belong to its current occurrence.
+            // A wildcard, in contrast, counts successive matching names.
+            let descendant = file.recursive()
+                && file.pattern.flags.wild != Some(true)
+                && trim_dir(&e.name)
+                    .strip_prefix(trim_dir(file.name()))
+                    .is_some_and(|tail| tail.starts_with(b"/"));
+            if *n == 0 || !descendant {
+                *n += 1;
+                if *n == o.occurrence && e.kind() != DIR && !descendant {
+                    self.remaining -= 1;
+                }
+            }
+            if o.occurrence == 0 || *n == o.occurrence {
+                base.get_or_insert(file.base.as_path());
+            }
+            if o.ordered || !matches!(o.op, b'd' | tar::DELETE) {
+                break;
+            }
+        }
+        base
     }
-    Ok(())
+
+    pub fn finish(self) -> Result<()> {
+        let mut warned = false;
+        let mut missing = false;
+        for (file, count) in self.opts.files.iter().zip(self.counts) {
+            if count >= self.opts.occurrence.max(1) {
+                continue;
+            }
+            missing = true;
+            if count != 0 {
+                io::stderr().write_all(
+                    &[
+                        b"tar: ",
+                        file.name(),
+                        b": Required occurrence not found in archive\n",
+                    ]
+                    .concat(),
+                )?;
+                continue;
+            }
+            if !warned
+                && file.pattern.flags.wild.is_none()
+                && file.name().iter().any(|c| b"*?[".contains(c))
+            {
+                eprintln!("tar: Pattern matching characters used in file names\ntar: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
+                warned = true;
+            }
+            io::stderr()
+                .write_all(&[b"tar: ", file.name(), b": Not found in archive\n"].concat())?;
+        }
+        if missing {
+            return Err(bad("Exiting with failure status due to previous errors"));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn parse_date(date: &[u8], option: &str, verbose: bool) -> Result<Option<(i64, i64)>> {

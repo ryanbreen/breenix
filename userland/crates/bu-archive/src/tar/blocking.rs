@@ -5,7 +5,7 @@ use super::*;
 use bu_bytes::ByteSlice;
 
 const BLOCK: usize = 512;
-pub(super) const USAGE: &str = "Try 'tar --help' or '/usr/bin/tar --usage' for more information.";
+pub(crate) const USAGE: &str = "Try 'tar --help' or '/usr/bin/tar --usage' for more information.";
 
 pub(crate) struct Blocking {
     pub size: usize,

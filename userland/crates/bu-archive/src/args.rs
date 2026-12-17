@@ -23,6 +23,12 @@ pub struct Options {
     pub format: Option<Format>,
     pub dir: Rc<PathBuf>,
     pub files: Vec<selection::Operand>,
+    pub seek: Option<bool>,
+    pub restrict: bool,
+    pub ordered: bool,
+    pub occurrence: u64,
+    pub omitted: bool,
+    pub backup: extract::backup::Backup,
     pub selection: selection::Selection,
     pub rewrite: Vec<Transform>,
     pub strip: usize,
@@ -102,6 +108,11 @@ fn help(tar: bool) {
   --[no-]verbatim-files-from   read list entries literally or interpret options
   --[no-]unquote   decode backslash escapes or keep them in input names
   --force-local   allow colons in local archive paths
+  -K, --starting-file=NAME   begin with this request
+  -s, --same-order, --preserve-order   match requests in sequence
+  --occurrence[=N]   select copy N (default 1)   --show-omitted-dirs   report skips
+  --seek, --no-seek   allow or disable skipping records by file offset
+  --restrict   disable the shell at volume prompts
   --hard-dereference   store the data for each name of a linked file
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
   --[no-]wildcards   treat names as patterns (on by default for exclusions)
@@ -133,6 +144,13 @@ fn help(tar: bool) {
   --keep-newer-files   keep files at least as recent as the archived copy
   --overwrite   write in place when safe         -U, --unlink-first   remove first
   --recursive-unlink   remove conflicting directory trees, including their contents
+  --backup[=METHOD]   save replaced files (simple, numbered, or existing)
+  --suffix=TEXT   set a simple backup ending   --one-top-level[=DIR]   contain extraction
+  --keep-directory-symlink   retain safe directory links inside the destination
+  --overwrite-dir   apply archived directory attributes
+  --no-same-owner   use local ownership   --no-delay-directory-restore   finish subtrees early
+  --no-xattrs, --no-acls, --no-selinux   leave these attributes disabled
+  --[no-]ignore-command-error   ignore or check the status of each command
   --no-overwrite-dir   keep existing directory attributes
   --same-owner   restore ownership               --no-same-permissions   apply umask
   --delay-directory-restore   finish directory attributes at the end
@@ -281,6 +299,7 @@ impl Options {
             ..Self::default()
         };
         let mut args: VecDeque<_> = std::env::args_os().skip(1).map(|s| s.into_vec()).collect();
+        let mut start = None;
         let mut first = true;
         let mut literal = false;
         while let Some(word) = args.pop_front() {
@@ -331,6 +350,34 @@ impl Options {
                     b"listed-incremental" if tar => o.listed(&arg()?),
                     b"incremental" if tar => o.incremental = true,
                     b"file" => o.file(arg()?)?,
+                    b"seek" | b"no-seek" if tar => o.seek = Some(key == b"seek"),
+                    b"restrict" if tar => o.restrict = true,
+                    b"starting-file" if tar => start = Some(arg()?),
+                    b"same-order" | b"preserve-order" if tar => o.ordered = true,
+                    b"show-omitted-dirs" if tar => o.omitted = true,
+                    b"occurrence" if tar => {
+                        use bu_bytes::ByteSlice;
+                        let n = inline.take().unwrap_or(b"1");
+                        o.occurrence = digits(n, 10).map_err(|_| {
+                            io::Error::other(format!(
+                                "{}: Invalid number\ntar: Error is not recoverable: exiting now",
+                                n.diagnostic()
+                            ))
+                        })?;
+                    }
+                    b"backup" if tar => o.backup.method(inline.take())?,
+                    b"suffix" if tar => o.backup.suffix(arg()?)?,
+                    b"one-top-level" if tar => {
+                        o.extraction.top = Some(inline.take().unwrap_or_default().to_vec())
+                    }
+                    b"no-xattrs" if tar => o.xattrs.enabled = false,
+                    // Neither backend is available. Positive requests
+                    // still get the explicit unsupported-backend errors below.
+                    b"no-acls" | b"no-selinux" if tar => {}
+                    b"same-owner" | b"no-same-owner" if tar => {
+                        o.no_owner = key == b"no-same-owner";
+                        o.extraction.same_owner = !o.no_owner;
+                    }
                     b"force-local" if tar => o.volume.force_local = true,
                     b"hard-dereference" if tar => o.hard_dereference = true,
                     b"multi-volume" if tar => o.volume.multi = true,
@@ -437,7 +484,7 @@ impl Options {
             let flags = &word[usize::from(!old)..];
             for (i, &c) in flags.iter().enumerate() {
                 let takes = if tar {
-                    b"fCTXHINgbLFV".contains(&c)
+                    b"fCTXHINgbLFVK".contains(&c)
                 } else {
                     b"HDFIOR".contains(&c)
                 };
@@ -482,6 +529,8 @@ impl Options {
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,
                     (true, b'T' | b'X') => o.names(&arg()?, c == b'X')?,
+                    (true, b'K') => start = Some(arg()?),
+                    (true, b's') => o.ordered = true,
                     (true, b'N') => o.selection.date(arg()?, false)?,
                     (false, b'0') => o.null = true,
                     (false, b'd') => o.parents = true,
@@ -505,6 +554,34 @@ impl Options {
         }
         if o.op == 0 {
             return Err(bad("choose an archive operation"));
+        }
+        if tar {
+            let incompatible = |key: &str| {
+                io::Error::other(format!(
+                    "'--{key}' cannot be used with '-{}'\n{}",
+                    o.op as char,
+                    tar::blocking::USAGE
+                ))
+            };
+            if let Some(name) = start {
+                if !matches!(o.op, b't' | b'x' | b'd' | tar::DELETE) {
+                    return Err(incompatible("starting-file"));
+                }
+                o.files.insert(0, o.selection.operand(o.dir.clone(), name));
+                o.ordered = true;
+            }
+            if o.occurrence != 0 {
+                if !matches!(o.op, b't' | b'x' | b'd' | tar::DELETE) {
+                    return Err(incompatible("occurrence"));
+                }
+                if o.files.is_empty() {
+                    return Err(io::Error::other(format!(
+                        "--occurrence is meaningless without a file list\n{}",
+                        tar::blocking::USAGE
+                    )));
+                }
+            }
+            o.extraction.resolve_top(&o.archive, o.absolute)?;
         }
         if o.xattrs.enabled && matches!(o.op, b'c' | b'r' | b'u') && o.format != Some(Format::Pax) {
             return Err(bad("--xattrs can be used only on POSIX archives\nTry 'tar --help' or '/usr/bin/tar --usage' for more information."));

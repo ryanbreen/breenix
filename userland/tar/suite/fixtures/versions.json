@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "member",
+      "kind": "file",
+      "text": "old"
+    },
+    {
+      "path": "member.~3~",
+      "kind": "file",
+      "text": "previous"
+    }
+  ]
+}

@@ -2,7 +2,9 @@
 //! exclusive creation unless safely overwriting. Hard links refer only to
 //! materialized members, and symlinks are installed after the last data write.
 use super::*;
+pub(crate) mod backup;
 mod incremental;
+mod links;
 pub(crate) mod policy;
 mod replace;
 pub(crate) mod zip;
@@ -321,13 +323,19 @@ impl Root {
                 return Err(bad("-R requires privilege on copy-in"));
             }
         }
+        let mut root = File::open(dir)?;
+        if let Some(top) = &opts.extraction.top {
+            for part in top.split(|&b| b == b'/') {
+                root = directory(&root, &CString::new(part)?, true)?;
+            }
+        }
         let mask = bu_sys::replace_umask(0);
         bu_sys::replace_umask(mask);
         Ok(Self {
             users: Accounts::default(),
             groups: Accounts::default(),
             tar: opts.tar,
-            root: File::open(dir)?,
+            root,
             mask,
             privileged,
             parents: opts.tar || opts.parents,
@@ -426,9 +434,22 @@ impl Root {
         if matches!(e.kind(), CHAR | BLOCK) && !self.privileged {
             return Err(bad("device requires privilege"));
         }
+        if e.name == b"." && e.kind() == DIR && o.extraction.top.is_some() {
+            self.root_xattrs(o, e);
+            if !matches!(
+                o.extraction.choice,
+                Some("no-overwrite-dir" | "keep-old-files" | "skip-old-files")
+            ) {
+                self.dirs.insert(e.name.clone(), attr);
+            }
+            if o.incremental {
+                self.restore(o, e)?;
+            }
+            return Ok(());
+        }
         let mut existing = None;
         if o.tar {
-            match self.prepare(&o.extraction, e, &parent, &leaf)? {
+            match self.prepare(o, e, &parent, &leaf)? {
                 replace::Action::Skip => return Ok(()),
                 replace::Action::Reuse(file) => existing = Some(file),
                 replace::Action::Create => {}

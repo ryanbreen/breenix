@@ -316,6 +316,16 @@ pub fn read(
     let mut file = (o.archive != b"-")
         .then(|| File::open(path(&o.archive)))
         .transpose()?;
+    // --seek also permits skipping records on redirected standard input.
+    // Read its probe through the same descriptor so stdin buffering cannot
+    // move the underlying offset ahead of the archive parser.
+    if o.seek == Some(true) && file.is_none() && o.compression.is_none() {
+        use std::os::fd::AsFd;
+        let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        if input.metadata()?.is_file() {
+            file = Some(input);
+        }
+    }
     let mut prefix = Vec::new();
     let mut codec = o.compression.clone();
     if o.tar && codec.is_none() {

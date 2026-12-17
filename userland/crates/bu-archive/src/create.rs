@@ -389,6 +389,7 @@ pub fn run(o: &Options, rejected: &mut Option<io::Error>) -> Result<()> {
         .transpose()?;
     let file = (o.archive != b"-")
         .then(|| {
+            o.backup.archive(path(&o.archive))?;
             if o.volume.multi {
                 tar::volume::output(path(&o.archive))
             } else {

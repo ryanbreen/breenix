@@ -251,7 +251,7 @@ fn delete(o: &Options, source: impl Read, sink: impl Write) -> Result<Selection<
         }
         let remove = if let Some(e) = &entry {
             e.validate()?;
-            selection.select(&e.name).is_some()
+            selection.select(e)?.is_some()
         } else {
             false
         };
@@ -312,7 +312,7 @@ fn staging_file(directory: &Path) -> Result<File> {
 fn delete_file(o: &Options, file: &mut File) -> Result<()> {
     let mut stage = staging_file(path(&o.archive).parent().unwrap_or(Path::new(".")))?;
     let selection = delete(o, &mut *file, &mut stage)?;
-    if selection.found.iter().any(|&found| found) {
+    if selection.matched {
         file.rewind()?;
         stage.rewind()?;
         let len = io::copy(&mut stage, file)?;

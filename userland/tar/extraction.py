@@ -110,6 +110,39 @@ class Extraction(unittest.TestCase):
         p = self.unpack("--to-command=exit 7", status=2)
         self.assertRegex(p.stderr, rb"^tar: [0-9]+: Child returned status 7\ntar: Exiting with failure status due to previous errors\n$")
 
+    def test_command_reset(self):
+        p = self.unpack("--to-command=exit 7", "--ignore-command-error",
+                        "--no-ignore-command-error", status=2)
+        self.assertRegex(p.stderr, rb"^tar: [0-9]+: Child returned status 7\n")
+
+    def test_container_boundary(self):
+        archive = self.dest / "tree.tar"
+        archive.write_bytes((INPUT / "command.in").read_bytes())
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.dest / "src").symlink_to(outside)
+        subprocess.run([TAR, "-xf", archive, "--one-top-level"], cwd=self.dest,
+                       check=True, timeout=5)
+        self.assertEqual((self.dest / "tree/src/A.txt").read_bytes(), b"A")
+        (self.dest / "tree/src/A.txt").unlink()
+        (self.dest / "tree/src").rmdir()
+        (self.dest / "tree/src").symlink_to("../../outside")
+        self.unpack("--one-top-level=tree", "--keep-directory-symlink",
+                    archive="command", status=2)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_backup_bytes(self):
+        self.file.write_bytes(b"old")
+        self.unpack(b"--suffix=.\xff", "--overwrite")
+        self.assertEqual((self.dest / os.fsdecode(b"member.\xff")).read_bytes(), b"old")
+        self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+
+    def test_restore_reset(self):
+        start = int(time.time())
+        self.unpack("--delay-directory-restore", "--no-delay-directory-restore",
+                    archive="defer")
+        self.assertGreaterEqual(int((self.dest / "src").stat().st_mtime), start)
+
     def test_conflict(self):
         p = self.unpack("--skip-old-files", "-U", status=2)
         self.assertIn(b"'--unlink-first' cannot be used with '--skip-old-files'", p.stderr)

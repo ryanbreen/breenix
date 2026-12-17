@@ -35,7 +35,35 @@ The following 15 additions bring tar to **daily 10/10, full 109/150**.
 - `--hard-dereference` — Implement independent data for each hard link.
 - `--force-local` — Implement local archive paths with colons.
 
+## Part 2 · archive reads and extraction
+
+These 19 additions bring tar to **daily 10/10, full 128/150**.
+Count `-K` with `--starting-file`, and count `-s` and `--preserve-order`
+with `--same-order`.
+
+- `--seek` — Implement requesting seek-based skipping.
+- `--no-seek` — Implement forcing sequential reads.
+- `--starting-file` — Implement starting at a given member.
+- `--same-order` — Implement ordered member requests.
+- `--occurrence` — Implement selecting a numbered copy of a member.
+- `--backup` — Implement saving replaced files and output archives.
+- `--suffix` — Implement choosing the backup suffix.
+- `--keep-directory-symlink` — Implement retaining links only when traversal stays inside the target.
+- `--one-top-level` — Implement a containing extraction directory.
+- `--overwrite-dir` — Implement replacing directory metadata.
+- `--no-delay-directory-restore` — Implement cancelling deferred restoration.
+- `--no-same-owner` — Implement leaving ownership local.
+- `--no-xattrs` — Implement disabling attribute processing.
+- `--no-acls` — Implement explicitly leaving ACL processing disabled.
+- `--no-selinux` — Implement explicitly leaving context processing disabled.
+- `--ignore-command-error` — Implement ignoring child exit failures.
+- `--no-ignore-command-error` — Implement restoring child status checks.
+- `--restrict` — Implement disabling the volume prompt shell.
+- `--show-omitted-dirs` — Implement reporting skipped directories.
+
 ## Further implementation
+
+Part 3 has 18 options for creation, snapshots, verification, and reporting.
 
 - `--exclude-ignore` — Implement per-directory ignore patterns.
 - `--exclude-ignore-recursive` — Implement inherited ignore patterns.
@@ -49,30 +77,11 @@ The following 15 additions bring tar to **daily 10/10, full 109/150**.
 - `--no-check-device` — Implement ignoring snapshot device changes.
 - `--level` — Implement forcing a full snapshot at level 0.
 - `--verify` — Implement readback on seekable archives.
-- `--seek` — Implement requesting seek-based skipping.
-- `--no-seek` — Implement forcing sequential reads.
-- `--starting-file` — Implement starting at a given member.
-- `--same-order` — Implement ordered member requests.
-- `--occurrence` — Implement selecting a numbered copy of a member.
-- `--backup` — Implement saving replaced paths inside the destination.
-- `--suffix` — Implement choosing the backup suffix.
-- `--keep-directory-symlink` — Implement retaining links only when traversal stays inside the target.
-- `--one-top-level` — Implement a containing extraction directory.
-- `--overwrite-dir` — Implement replacing directory metadata.
-- `--no-delay-directory-restore` — Implement cancelling deferred restoration.
-- `--no-same-owner` — Implement leaving ownership local.
-- `--no-xattrs` — Implement disabling attribute processing.
-- `--no-acls` — Implement explicitly leaving ACL processing disabled.
-- `--no-selinux` — Implement explicitly leaving context processing disabled.
-- `--ignore-command-error` — Implement ignoring child exit failures.
-- `--no-ignore-command-error` — Implement restoring child status checks.
-- `--restrict` — Implement restricting interactive commands.
 - `--checkpoint-action` — Implement actions at record checkpoints.
 - `--quoting-style` — Implement choosing the listing quoting convention.
 - `--quote-chars` — Implement forcing escapes for selected bytes.
 - `--no-quote-chars` — Implement removing selected forced escapes.
 - `--show-defaults` — Implement reporting built-in archive settings.
-- `--show-omitted-dirs` — Implement reporting skipped directories.
 - `--warning` — Implement selecting diagnostic classes.
 
 ## Tested refusals outside the numerator
