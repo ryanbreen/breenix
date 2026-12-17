@@ -51,6 +51,12 @@ fn probe() {
             let name = std::ffi::OsStr::from_bytes(b"a\xff");
             io::stdout().write_all(&fs::read(name).unwrap()).unwrap();
         }
+        b"create" => {
+            // A successful probe must leave the name free for the command.
+            fs::File::create_new(&args[2]).unwrap();
+            io::stdout().write_all(args[3].as_bytes()).unwrap();
+            eprintln!("shared diagnostic");
+        }
         b"tty" => {
             use std::io::IsTerminal;
             assert!(io::stdin().is_terminal() && io::stdout().is_terminal());
@@ -144,6 +150,47 @@ fn main() {
     if accepts_bytes {
         fs::remove_file(name).unwrap();
     }
+    let host = env::consts::OS;
+    let variants = dir.join("hosts").join(host);
+    fs::create_dir_all(&variants).unwrap();
+    fs::write(
+        dir.join("fixtures/taken.json"),
+        r#"{"entries":[{"kind":"file","path":"taken"}]}"#,
+    )
+    .unwrap();
+    for id in ["local", "native", "conflict", "missing-host"] {
+        golden(id, b"shared", b"shared diagnostic\n", "0\n");
+    }
+    golden("diagnostic", b"shared", b"different diagnostic\n", "0\n");
+    fs::write(variants.join("local.out"), [0xff]).unwrap();
+    fs::write(variants.join("diagnostic.out"), [0xff]).unwrap();
+    let other = if host == "macos" { "linux" } else { "macos" };
+    fs::write(
+        dir.join("hosts.tsv"),
+        format!(
+            "local\tstdout\t{host}\nlocal\tcreate\t1\n\
+         native\tstdout\t{other}\nnative\tcreate\t1\n\
+         conflict\tcreate\t1\ndiagnostic\tstdout\t{host}\nmissing-host\tstdout\t{host}\n"
+        ),
+    )
+    .unwrap();
+    let out = run(
+        r#"{"id":"local","source":"manual","argv":["create","log",{"hex":"ff"}]},
+        {"id":"native","source":"manual","argv":["create",{"hex":"61ff"},"shared"]},
+        {"id":"conflict","source":"manual","fixture":"taken","argv":["create","taken","shared"]},
+        {"id":"diagnostic","source":"manual","argv":["create","log",{"hex":"ff"}]},
+        {"id":"missing-host","source":"manual","argv":["create","log","shared"]}"#,
+        1,
+        if accepts_bytes { [2, 3, 0] } else { [1, 3, 1] },
+    );
+    assert!(
+        out.contains("expected.err") && out.contains("missing-host.out"),
+        "{out}"
+    );
+    assert_eq!(out.contains("host lacks the facility"), !accepts_bytes);
+    assert!(out.contains(r#"create \"taken\""#), "{out}");
+    fs::remove_file(dir.join("hosts.tsv")).unwrap();
+    println!("ok host stdout, shared diagnostics, and required output names");
     fs::write(
         dir.join("fixtures/bytes.json"),
         r#"{"entries":[{"kind":"file","path":{"hex":"61ff"},"hex":"ff"}]}"#,
@@ -223,13 +270,25 @@ fn main() {
         "{out}"
     );
     println!("ok deadline, descendant cleanup, overflow, missing golden, and tree mismatch");
-    run(
+    let reasons = run(
         r#"{"id":"root","source":"manual","argv":[],"env":{"BTEST_ROOT":"1"}},
         {"id":"keyboard","source":"manual","argv":[],"env":{"BTEST_KEYBOARD":"x"}},
+        {"id":"console","source":"manual","argv":[],"env":{"BTEST_ROOT":"1","BTEST_VT":"1"}},
         {"id":"path","source":"manual","argv":["/var/lib/btest/work"]}"#,
         1,
-        [0, 0, 3],
+        [0, 0, 4],
     );
+    for reason in [
+        "privileged",
+        "keyboard",
+        "console",
+        "host lacks the facility",
+    ] {
+        assert!(
+            reasons.contains(&format!(r#""detail":"{reason}""#)),
+            "{reasons}"
+        );
+    }
     println!("ok unsupported-only suite exits nonzero");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("keep"), b"existing").unwrap();

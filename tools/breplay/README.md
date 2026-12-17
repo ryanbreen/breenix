@@ -33,13 +33,33 @@ the PTY allocator and numbered slaves, excluding terminals present when
 the profile was built. Run only trusted suites. A terminal allocated by
 another process after that snapshot can also match the profile.
 
-The JSON result gives the program, counts, and per-case IDs, statuses, and
-diagnostics. If the filesystem refuses a fixture name during creation, each
-case using that fixture is `unsupported` with detail `host lacks the facility`.
-These cases count toward completion and stay out of the pass count. Where
-the name works, the runner uses its original bytes and compares as usual.
+Host replay accepts an optional `SUITE/hosts.tsv`. Each row has three
+tab-separated fields. Case IDs refer to the shared manifest.
 
-Exit 0 requires a nonempty suite accounted for by passes and refused fixture
+| Case ID | Field | Value | Meaning |
+|---|---|---|---|
+| `list` | `stdout` | `macos` | On macOS, require `SUITE/hosts/macos/list.out` for stdout. |
+| `bytes` | `create` | `2` | The command must create the filename at zero-based manifest argv index 2. |
+
+Use `stdout` for host data such as signal lists from `kill -l`, system
+information from `uname`, and filesystem types from `stat -f` and `df`.
+The OS field accepts `linux`, `macos`, or `freebsd`. The shared goldens
+remain required. Stderr (including errno text), status, and output trees
+stay shared. The guest runner and capture tool read the original manifest.
+
+Declare `create` only for a required new file in the case directory.
+For example, `script` needs the log name after `-O`. After fixture setup,
+the runner tries exclusive creation with the original bytes and removes
+the probe before launch. Only EILSEQ accounts for an unsupported output
+name. Other creation errors and cleanup errors fail the case.
+
+The JSON result gives the program, counts, and per-case IDs, statuses, and
+diagnostics. Unsupported details are `privileged`, `keyboard`, `clock`,
+`console`, or `host lacks the facility`. An unrepresentable fixture or
+output name uses the last reason and counts toward completion without
+counting as a pass.
+
+Exit 0 requires a nonempty suite accounted for by passes and refused file
 names. Exit 1 means a failure or another unsupported case, such as a guest
 fixture or a macOS foreground job script. Exit 2 means a setup error.
 Missing goldens, timeouts, and comparison differences fail. The diagnostic
