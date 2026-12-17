@@ -1,0 +1,2 @@
+{prog}: invalid argument ‘--all=x’
+Try '{prog} --help' for more information.

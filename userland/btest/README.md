@@ -279,10 +279,16 @@ Coordinates start at one. Wait for stable text before sending input.
 For a prompt with a variable prefix use `"any_col":true` instead of
 `col` to require the text on a particular row. When results can appear
 before a query is complete, add `"prompt":{"row":6,"text":"/bir","cursor_col":5}`
-to the result wait. The prompt must fill that row from column one with
-only blanks following it, and the cursor must be on that row at the given
-column. This records one set of terminal settings. An immediately following
+to the result wait. The wait checks the requested text on the result row
+and the prompt from column one on the prompt row, with only spaces after
+it and the cursor at the specified column on that row. It ignores other rows.
+This records one set of terminal settings. An immediately following
 screen step captures the same display before the next PTY read.
+
+For a write error with PTY input, use only `{"exit":true,"stdout_closed":true}`
+and no input file. The child has the slave on stdin, a read-only pipe on
+stdout, and no controlling terminal. The runner still records settings
+before launch and after exit.
 
 A leading resize sets
 the launch geometry before exec. A leading signal waits for the first
