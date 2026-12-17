@@ -173,19 +173,29 @@ impl<T: Write> Write for Records<'_, T> {
 impl<T: Read> Read for Records<'_, T> {
     fn read(&mut self, data: &mut [u8]) -> Result<usize> {
         let len = self.chunk(data.len().min(self.options.blocking.buffer()), false)?;
-        let p = &self.options.progress;
-        let mut used = 0;
-        let full = self.options.blocking.full || self.options.archive == b"-";
-        if !self.options.tar || !full && p.interval == 0 && p.start.is_none() {
+        if !self.options.tar {
             return self.inner.read(&mut data[..len]);
         }
+        let p = &self.options.progress;
+        let full = self.options.blocking.full
+            || self.options.archive == b"-"
+            || p.interval != 0
+            || p.start.is_some();
+        let mut used = 0;
         // GNU tar 1.35, Blocking and Totals. Each requested record counts
         // in full, including a short final record and a separate EOF probe.
         // Coalesce short reads from the format probe and decompressor pipe.
         while used < len {
             match self.inner.read(&mut data[used..len]) {
                 Ok(0) => break,
-                Ok(n) => used += n,
+                Ok(n) => {
+                    used += n;
+                    // Ordinary file reads can stop at a block boundary.
+                    // A split block needs another read to distinguish it from EOF.
+                    if !full && used.is_multiple_of(512) {
+                        return Ok(used);
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => p.report(false, false)?,
                 Err(e) => return Err(e),
             }
@@ -199,7 +209,7 @@ impl<T: Read> Read for Records<'_, T> {
         p.bytes.set(p.bytes.get().saturating_add(charged));
         // A final fragment is not a header or a payload block. A member
         // still missing data will fail its exact read (partial and i-tail).
-        if full && used < len {
+        if used < len {
             used -= used % 512;
         }
         Ok(used)

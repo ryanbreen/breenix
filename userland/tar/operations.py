@@ -35,6 +35,20 @@ class Operations(unittest.TestCase):
         self.tar("--append", "-f", "a.gz", "member")
         self.assertEqual(self.tar("-tf", "a.gz"), b"member\nmember\n")
 
+    def test_ignore_zeros_with_short_file_tail(self):
+        other = self.root / "other"
+        other.write_bytes(b"second")
+        self.archive.write_bytes(self.tar("-cf", "-", "member") +
+                                 self.tar("-cf", "-", "other") + b"garbage")
+        self.member.unlink()
+        other.unlink()
+        for flag, expected in [("-tif", b"member\nother\n"), ("-xif", b"")]:
+            with self.subTest(flag=flag):
+                p = subprocess.run([TAR, flag, "a"], cwd=self.root, capture_output=True, timeout=5)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+        self.assertEqual(self.member.read_bytes(), b"old")
+        self.assertEqual(other.read_bytes(), b"second")
+
     def test_update_tree(self):
         d = self.root / "dir"
         d.mkdir()
