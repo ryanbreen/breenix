@@ -11,6 +11,7 @@ use spin::Mutex;
 
 pub use crate::fs::attrs::MountFlags;
 pub mod attributes;
+pub mod xattr;
 pub mod format;
 pub mod held_names;
 #[cfg(feature = "fs_fault_inject")]
@@ -429,6 +430,13 @@ pub enum XattrSet {
     Replace,
 }
 
+pub fn dense_region(size: u64, start: u64, data: bool) -> Result<u64, Errno> {
+    if start >= size {
+        return Err(Errno(crate::syscall::errno::ENXIO));
+    }
+    Ok(if data { start } else { size })
+}
+
 pub enum Xattr<'a> {
     Get {
         name: &'a [u8],
@@ -592,6 +600,13 @@ pub trait FileSystem: core::any::Any + Send + Sync {
         check: &RenameCheck<'_>,
     ) -> Result<(), Errno>;
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno>;
+    // lseek(2) permits a dense view when a backend has no extent map.
+    fn seek_region(&self, ino: u64, start: u64, data: bool) -> Result<u64, Errno> {
+        dense_region(self.getattr(ino)?.size, start, data)
+    }
+    fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, Errno> {
+        self.read(node, off, buf)
+    }
     // Data
     fn read(&self, _node: &VNode, _off: u64, _buf: &mut [u8]) -> Result<usize, Errno> {
         Err(Errno(EOPNOTSUPP))
@@ -683,8 +698,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// now, because a store through it would bypass a freeze. Called under
     /// the file's map lock: nonblocking and safe under PROCESS_MANAGER.
     fn refuses_shared_write(&self, _node: &VNode) -> bool { false }
-    // Xattrs (no syscall consumer yet).
-    fn xattr(&self, _ino: u64, _op: Xattr<'_>) -> Result<usize, Errno> {
+    /// Internal callers use the filesystem's unrestricted attribute interface.
+    fn xattr(&self, ino: u64, op: Xattr<'_>) -> Result<usize, Errno> {
+        self.xattr_as(ino, op, None)
+    }
+    /// Syscalls always supply the caller's effective credentials.
+    fn xattr_as(&self, _ino: u64, _op: Xattr<'_>, _cred: Option<&crate::fs::permissions::Credentials>) -> Result<usize, Errno> {
         Err(Errno(EOPNOTSUPP))
     }
 }

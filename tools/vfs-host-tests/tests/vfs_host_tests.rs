@@ -34,6 +34,28 @@ fn removal(fs: &dyn FileSystem, dir: u64, expected: u64, directory: bool) -> Rem
 }
 
 #[test]
+fn kf_dense_seek_and_noatime_owner() {
+    use crate::open_directory::{check_open_access, O_NOATIME};
+    use crate::permissions::Credentials;
+    let disk = Fixture::new();
+    let fs = Ext2Adapter::new(disk.pin());
+    let ino = regular(&fs, fs.root().unwrap(), b"dense");
+    let node = fs.open(ino).unwrap();
+    fs.resize(&node, 101, false, &|_| Ok(())).unwrap();
+    assert_eq!(fs.seek_region(ino, 99, true), Ok(99));
+    assert_eq!(fs.seek_region(ino, 99, false), Ok(101));
+    assert_eq!(fs.seek_region(ino, 101, false), Err(Errno(ENXIO)));
+    let attrs = fs.getattr(ino).unwrap().attrs;
+    let mut cred = Credentials::kernel();
+    assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));
+    cred.euid = attrs.uid;
+    assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));
+    cred.euid += 1;
+    cred.egid = attrs.gid;
+    assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Err(EPERM as u64));
+}
+
+#[test]
 fn chown_clears_setid_through_setattr() {
     use crate::vfs::attributes::{attribute_change, AttributeChange};
     use crate::permissions::Credentials;

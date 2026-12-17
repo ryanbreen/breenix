@@ -70,14 +70,20 @@ pub enum Errno {
     EMLINK = 31,
     /// Broken pipe
     EPIPE = 32,
+    /// Result buffer too small (Rust libc Linux ERANGE, getxattr(2)).
+    ERANGE = 34,
     /// Resource deadlock would occur
     EDEADLK = 35,
+    /// Path exceeds the limit (Rust libc Linux ENAMETOOLONG, path_resolution(7)).
+    ENAMETOOLONG = 36,
     /// No record locks available
     ENOLCK = 37,
     /// Function not implemented
     ENOSYS = 38,
     /// Directory not empty
     ENOTEMPTY = 39,
+    /// Attribute absent (Rust libc Linux ENODATA, getxattr(2)).
+    ENODATA = 61,
     /// Protocol not supported
     EPROTONOSUPPORT = 93,
     /// Operation not supported
@@ -155,10 +161,13 @@ impl Errno {
             30 => Errno::EROFS,
             31 => Errno::EMLINK,
             32 => Errno::EPIPE,
+            34 => Errno::ERANGE,
             35 => Errno::EDEADLK,
+            36 => Errno::ENAMETOOLONG,
             37 => Errno::ENOLCK,
             38 => Errno::ENOSYS,
             39 => Errno::ENOTEMPTY,
+            61 => Errno::ENODATA,
             93 => Errno::EPROTONOSUPPORT,
             95 => Errno::EOPNOTSUPP,
             97 => Errno::EAFNOSUPPORT,

@@ -1065,6 +1065,11 @@ pub fn copy_path_bytes_from_user(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
     super::user_path::copy_path(&mut KernelUser, ptr, MAX_PATH_LEN)
 }
 
+pub(super) fn copy_xattr_name(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
+    super::user_path::copy_path(&mut KernelUser, ptr, crate::fs::vfs::xattr::NAME_MAX + 1)
+        .map_err(|e| if e == super::user_path::ENAMETOOLONG { super::errno::E2BIG as u64 } else { e })
+}
+
 pub(crate) fn copy_path_inline_from_user(
     ptr: u64,
     inline: &mut [u8; super::user_path::RUN],

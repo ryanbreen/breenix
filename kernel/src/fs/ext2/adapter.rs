@@ -763,6 +763,9 @@ impl FileSystem for Ext2Adapter {
     }
 
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.read_atime(node, off, buf, true)
+    }
+    fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], atime: bool) -> Result<usize, Errno> {
         let guard = read_mount(self.mount).map_err(errno)?;
         let fs = guard.as_ref().ok_or(Errno(EIO))?;
         let handle = self.pin_node(fs, node)?;
@@ -772,7 +775,7 @@ impl FileSystem for Ext2Adapter {
             .read_file_range_coherent(ino, &inode, off, buf.len())
             .map_err(errno)?;
         refresh(node, &inode)?;
-        let update_atime = !bytes.is_empty() && !fs.is_read_only() && inode.needs_atime_update();
+        let update_atime = atime && !bytes.is_empty() && !fs.is_read_only() && inode.needs_atime_update();
         buf[..bytes.len()].copy_from_slice(&bytes);
         drop(guard);
         if update_atime {

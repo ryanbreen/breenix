@@ -364,7 +364,7 @@ impl<'a> Record<'a> {
                 files.put_inode(ino, inode)
             }
             Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
-            Self::Xattr { ino, name, value, at } => files.xattr(ino, name, value, at),
+            Self::Xattr { ino, name, value, at } => files.apply_xattr(ino, name, value, at),
             Self::Data { ino, offset, mtime, ctime, bytes } => apply_data(files, device, ino, offset, mtime, ctime, bytes),
             // Its bytes are in the run area: `apply_payload` reads them.
             Self::DataRef { .. } => Err(ops::Error::EIO),
