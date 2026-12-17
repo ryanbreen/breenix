@@ -4,6 +4,7 @@ use std::io;
 extern "C" {
     fn getgid() -> u32;
     fn uname(fields: *mut [[u8; 65]; 6]) -> i32;
+    #[cfg(target_os = "breenix")]
     fn umask(mask: u32) -> u32;
     fn sched_getaffinity(pid: i32, len: usize, mask: *mut u8) -> i32;
 }
@@ -53,6 +54,7 @@ pub fn set_hostname(name: &[u8]) -> io::Result<()> {
 }
 
 /// Changes the process-wide mask. Use only in a single-threaded command.
+#[cfg(target_os = "breenix")]
 pub fn replace_umask(mask: u32) -> u32 {
     // SAFETY: the mask is passed by value.
     unsafe { umask(mask) }

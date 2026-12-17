@@ -18,6 +18,10 @@ use std::{
 
 #[cfg(not(target_os = "linux"))]
 mod deferred;
+mod directory;
+#[cfg(not(target_os = "linux"))]
+pub use abi::device;
+pub use directory::{directory_names, Entry};
 #[cfg(target_os = "macos")]
 pub mod terminal;
 #[cfg(target_os = "macos")]
@@ -38,11 +42,11 @@ extern "C" {
     fn path_access(path: *const c_char, mode: i32) -> i32;
     fn utimensat(dir: i32, path: *const c_char, times: *const abi::Time, flags: i32) -> i32;
     fn futimens(fd: i32, times: *const abi::Time) -> i32;
-    // mkfifo(2) and umask(2), mode_t. files checks creation and mode.
+    // mkfifo(2), mknod(2), and umask(2). See node_mode.
     #[cfg(not(target_os = "linux"))]
-    fn mkfifo(path: *const c_char, mode: u16) -> i32;
-    #[cfg(not(target_os = "linux"))]
-    fn umask(mode: u16) -> u16;
+    fn mkfifo(path: *const c_char, mode: abi::Mode) -> i32;
+    fn mknod(path: *const c_char, mode: abi::Mode, device: abi::Device) -> i32;
+    fn umask(mode: abi::Mode) -> abi::Mode;
     fn fchdir(fd: i32) -> i32;
     #[link_name = "isatty"]
     fn terminal_fd(fd: i32) -> i32;
@@ -72,37 +76,37 @@ pub fn check_access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     checked(unsafe { path_access(path.as_ptr(), mode as i32) })
 }
 
-#[cfg(target_os = "linux")]
 pub fn make_node(path: &Path, mode: u32, device: u64) -> io::Result<()> {
-    // mknod(2), LP64 mode_t and dev_t. files checks FIFO creation.
-    extern "C" {
-        fn mknod(path: *const c_char, mode: u32, device: u64) -> i32;
-    }
     let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: the terminated path lives through mknod.
-    checked(unsafe { mknod(path.as_ptr(), mode, device) })
+    #[cfg(not(target_os = "linux"))]
+    if mode & abi::S_IFMT == abi::S_IFIFO {
+        // SAFETY: mkfifo takes permissions and a terminated path. macOS
+        // reserves mknod for privileged callers even for a pipe.
+        return checked(unsafe { mkfifo(path.as_ptr(), (mode & 0o7777) as abi::Mode) });
+    }
+    #[cfg(target_os = "macos")]
+    let device = u32::try_from(device).map_err(|_| io::ErrorKind::InvalidInput)? as i32;
+    // SAFETY: the path lives through the call, and the scalar types match the host.
+    checked(unsafe { mknod(path.as_ptr(), mode as abi::Mode, device) })
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn make_node(path: &Path, mode: u32, _device: u64) -> io::Result<()> {
-    // cp needs unprivileged FIFO creation. Device nodes require the
-    // host-specific dev_t interface in the directory and node lane.
-    if mode & abi::S_IFMT != abi::S_IFIFO {
-        return unsupported();
-    }
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: mkfifo takes the permissions and a terminated path.
-    checked(unsafe { mkfifo(path.as_ptr(), (mode & 0o7777) as u16) })
-}
-
-#[cfg(not(target_os = "linux"))]
+/// Changes the process-wide mask. Use only in a single-threaded command.
 pub fn replace_umask(mask: u32) -> u32 {
     // SAFETY: only permission bits are passed to umask(2).
-    u32::from(unsafe { umask((mask & 0o777) as u16) })
+    unsafe { umask((mask & 0o777) as abi::Mode) as u32 }
 }
 
 fn times([a, b]: [(i64, i64); 2]) -> [abi::Time; 2] {
-    [a, b].map(|(sec, nsec)| abi::Time { sec, nsec })
+    // touch's two marker values are outside the nanosecond range.
+    // Keep NOW and OMIT atomic for path, link, and descriptor updates.
+    [a, b].map(|(sec, nsec)| abi::Time {
+        sec,
+        nsec: match nsec {
+            0x3fff_ffff => abi::UTIME_NOW,
+            0x3fff_fffe => abi::UTIME_OMIT,
+            value => value,
+        },
+    })
 }
 
 fn set_times(dir: i32, path: &CStr, values: [abi::Time; 2], no_follow: bool) -> io::Result<()> {

@@ -2,11 +2,11 @@
 mod breenix;
 #[cfg(target_os = "breenix")]
 pub(crate) use breenix::{
-    attributes, fs, native_attributes, AT_SYMLINK_NOFOLLOW, EBADF, ESRCH, F_GETFD, F_GETFL,
+    attributes, fs, native_attributes, status, AT_SYMLINK_NOFOLLOW, EBADF, ESRCH, F_GETFD, F_GETFL,
     F_SETFL, LOCK_EX, LOCK_NB,
 };
 #[cfg(any(target_os = "breenix", target_os = "linux"))]
-pub(crate) use breenix::{filesystem, native_time, signal, status, timestamp, tty};
+pub(crate) use breenix::{filesystem, native_time, signal, timestamp, tty};
 
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
 #[macro_use]

@@ -10,6 +10,7 @@ macro_rules! table {
             let probes = concat!(include_str!("../../tests/posix.rs"), include_str!("../../tests/terminal.rs"));
             #[cfg(target_os = "linux")]
             let probes = concat!(include_str!("../../tests/posix.rs"), include_str!("../../tests/linux.rs"));
+            let probes = [probes, include_str!("../../tests/entries.rs")].concat();
             $(
                 assert!($source.split(", ").all(|page| {
                     page.ends_with(')') && page.split_once('(').is_some_and(|(name, section)|
