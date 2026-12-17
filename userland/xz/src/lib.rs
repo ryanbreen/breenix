@@ -81,7 +81,7 @@ fn parse(name: &str) -> Usage<Option<Command>> {
             };
             match key {
                 b"x86" | b"powerpc" | b"ia64" | b"arm" | b"armthumb" | b"sparc" | b"arm64"
-                | b"riscv" => return Err("BCJ filters are not supported"),
+                | b"riscv" => return Err("BCJ filters are not supported: the .xz format document does not specify their conversions"),
                 b"format" => {
                     cmd.opt.format = match value()?.as_bytes() {
                         b"lzma" => Format::Lzma,

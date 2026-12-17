@@ -16,7 +16,7 @@ impl std::fmt::Display for MemoryNeeded {
 }
 impl std::error::Error for MemoryNeeded {}
 pub(crate) const MAGIC: &[u8; 6] = b"\xfd7zXZ\0";
-pub(crate) const BCJ: &str = "BCJ filters are not supported";
+pub(crate) const BCJ: &str = "BCJ filters are not supported: the .xz format document does not specify their conversions";
 pub(crate) const BAD: &str = "Compressed data is corrupt";
 pub(crate) const FORMAT: &str = "File format not recognized";
 pub(crate) const EOF: &str = "Unexpected end of input";

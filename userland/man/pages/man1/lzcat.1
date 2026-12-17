@@ -40,7 +40,7 @@ Legacy LZMA uses one stream.
 Set the decoder memory bound and the compression worker budget.
 The default is 256 MiB. A single worker can exceed the soft budget.
 .SH LIMITATIONS
-BCJ filters are unsupported.
+BCJ filters (\-\-x86, \-\-powerpc, \-\-ia64, \-\-arm, \-\-armthumb, \-\-arm64, \-\-sparc, and \-\-riscv) are refused with an error, because the .xz format document does not specify their conversions.
 .SH EXIT STATUS
 Zero means success, 1 indicates an error, and 2 indicates a warning.
 .SH EXAMPLE
