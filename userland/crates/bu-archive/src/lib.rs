@@ -231,6 +231,7 @@ pub fn main(is_tar: bool) -> ExitCode {
             && matches!(
                 e.to_string().as_str(),
                 "This does not look like a tar archive"
+                    | "Skipping to next header"
                     | "This does not look like a tar archive\ntar: Skipping to next header"
                     | "Unexpected EOF in archive"
             )

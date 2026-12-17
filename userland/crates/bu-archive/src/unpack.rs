@@ -189,7 +189,7 @@ fn members<R: Read>(
     let mut budget = METADATA_LIMIT;
     loop {
         let next = if o.tar {
-            tar::next(r, &mut global)?
+            tar::next(r, &mut global, failure)?
         } else {
             cpio::next(r, &mut fmt)?
         };

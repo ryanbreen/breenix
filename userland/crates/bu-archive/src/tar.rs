@@ -224,21 +224,45 @@ fn pax_map(r: &mut impl Read, size: &mut u64) -> Result<Vec<(u64, u64)>> {
     skip(r, extra)?;
     Ok(spans)
 }
-pub fn next(r: &mut impl Read, global: &mut Pax) -> Result<Option<Entry>> {
+pub fn next(
+    r: &mut Input<impl Read>,
+    global: &mut Pax,
+    failure: &mut Option<io::Error>,
+) -> Result<Option<Entry>> {
     let mut local = global.clone();
     let mut budget = EXT_LIMIT;
     loop {
-        let h = block(r)?;
+        let mut h = block(r)?;
         if h == [0; 512] {
             if budget != EXT_LIMIT || block(r)? != [0; 512] {
                 return Err(bad("incomplete tar end marker"));
             }
             return Ok(None);
         }
-        if unsigned(&h[148..156]).ok() != Some(checksum(&h)) {
-            return Err(bad(
-                "This does not look like a tar archive\ntar: Skipping to next header",
-            ));
+        let valid = |h: &Block| unsigned(&h[148..156]).ok() == Some(checksum(h));
+        if !valid(&h) {
+            if r.pos == 512 {
+                return Err(bad(
+                    "This does not look like a tar archive\ntar: Skipping to next header",
+                ));
+            }
+            failure.get_or_insert_with(|| bad("Skipping to next header"));
+            // The size and per-member extensions belong to a lost header.
+            // Scan aligned blocks without trusting that size or seeking.
+            local = global.clone();
+            budget = EXT_LIMIT;
+            loop {
+                h = block(r)?;
+                if h == [0; 512] {
+                    h = block(r)?;
+                    if h == [0; 512] {
+                        return Ok(None);
+                    }
+                }
+                if valid(&h) {
+                    break;
+                }
+            }
         }
         let size = unsigned(&h[124..136])?;
         let flag = h[156];

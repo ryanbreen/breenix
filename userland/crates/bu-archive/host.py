@@ -65,6 +65,14 @@ class Archive(unittest.TestCase):
         if os.geteuid():
             self.assertEqual((self.root / 'victim').stat().st_mode & 0o7777, 0o755)
 
+    def test_bad_checksum_between_members(self):
+        damaged = bytearray(record(b'b', b'data'))
+        damaged[148:154] = b'000000'
+        self.extract(record(b'a', b'first') + record(b'ext', b'14 path=stale\n', b'x') +
+                     damaged + record(b'c', b'last'))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['a', 'c'])
+        self.assertEqual((self.root / 'c').read_bytes(), b'last')
+
     def test_bounded_headers(self):
         for body in [record(b'ext', kind=b'x', size=2**32),
                      record(b'ext', b'0 path=x\n', b'x'),
