@@ -64,16 +64,6 @@ impl Options {
         out.write_all(name)?;
         write!(out, "’?")?;
         out.flush()?;
-        // Keep only the first byte, even on an unbounded input line.
-        fn answer(input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
-            let first = input.fill_buf()?.first().copied();
-            if first.is_none() {
-                writeln!(out)?;
-            } else {
-                input.skip_until(b'\n')?;
-            }
-            Ok(matches!(first, Some(b'y' | b'Y')))
-        }
         match tty.as_mut() {
             Some(reader) => answer(reader, &mut out),
             None => answer(&mut io::stdin().lock(), &mut out),
@@ -112,6 +102,39 @@ impl Options {
         }
         Ok(())
     }
+}
+
+// Keep only the first byte, even on an unbounded input line.
+fn answer(input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
+    // A totals signal can interrupt a blocking terminal or pipe read.
+    let first = loop {
+        match input.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => break result?.first().copied(),
+        }
+    };
+    if first.is_none() {
+        writeln!(out)?;
+    } else {
+        input.skip_until(b'\n')?;
+    }
+    Ok(matches!(first, Some(b'y' | b'Y')))
+}
+
+#[test]
+fn interrupted_reply() {
+    struct Reply(bool);
+    impl Read for Reply {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            if !std::mem::replace(&mut self.0, true) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            b"yes\nno\n".as_slice().read(buf)
+        }
+    }
+    let mut input = io::BufReader::new(Reply(false));
+    assert!(answer(&mut input, &mut io::sink()).unwrap());
+    assert!(!answer(&mut input, &mut io::sink()).unwrap());
 }
 
 fn mode(e: &Entry) -> Vec<u8> {
