@@ -99,6 +99,22 @@ class Archive(unittest.TestCase):
             self.assertEqual((dest / 'sym').read_bytes(), (src / name).read_bytes())
             self.assertTrue((dest / 'pipe').is_fifo())
 
+    def test_create_skips_rejected_names(self):
+        (self.root / 'a').write_bytes(b'first')
+        (self.root / 'z').write_bytes(b'last')
+        long_name = 'n' * 130
+        os.link(self.root / 'z', self.root / long_name)
+        for fmt, rejected in [('gnu', 'missing'), ('ustar', long_name), ('v7', long_name)]:
+            with self.subTest(fmt=fmt):
+                data = self.invoke('tar', '-cf', '-', '--format=' + fmt,
+                                   'a', rejected, 'z', status=2)
+                self.assertEqual(len(data) % 10240, 0)
+                self.assertEqual(self.invoke('tar', '-tf', '-', data=data), b'a\nz\n')
+                self.assertEqual(data[1536:1540], b'last')
+        data = self.invoke('cpio', '-oHnewc', data=b'a\nmissing\nz\n', status=2)
+        self.assertEqual(len(data) % 512, 0)
+        self.assertEqual(self.invoke('cpio', '-it', data=data), b'a\nz\n')
+
     def test_reference_sparse_formats(self):
         # GNU tar manual, Storing Sparse Files. A dense archive of the
         # same bytes would pass a round trip without testing a sparse map.

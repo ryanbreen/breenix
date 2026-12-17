@@ -169,12 +169,17 @@ impl<R: Read> Read for Input<R> {
 struct Output<W> {
     inner: W,
     pos: u64,
+    failed: bool,
 }
 impl<W: Write> Write for Output<W> {
     fn write(&mut self, b: &[u8]) -> Result<usize> {
-        let n = self.inner.write(b)?;
-        self.pos += n as u64;
-        Ok(n)
+        let result = self.inner.write(b);
+        match &result {
+            Ok(0) if !b.is_empty() => self.failed = true,
+            Ok(n) => self.pos += *n as u64,
+            Err(err) => self.failed = err.kind() != io::ErrorKind::Interrupted,
+        }
+        result
     }
     fn flush(&mut self) -> Result<()> {
         self.inner.flush()

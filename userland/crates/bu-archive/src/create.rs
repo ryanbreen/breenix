@@ -58,12 +58,21 @@ struct Writer<'a, W> {
     o: &'a Options,
     format: Format,
     out: Output<W>,
+    failure: Option<io::Error>,
     dest: Option<Identity>,
     inodes: BTreeMap<Identity, u64>,
     links: BTreeMap<Identity, Vec<u8>>,
     pending: BTreeMap<Identity, Vec<(PathBuf, Entry)>>,
 }
 impl<W: Write> Writer<'_, W> {
+    fn reject(&mut self, err: io::Error) -> Result<()> {
+        if self.out.failed {
+            return Err(err);
+        }
+        self.failure.get_or_insert(err);
+        Ok(())
+    }
+
     fn write(&mut self, p: &Path, mut e: Entry) -> Result<()> {
         let mut data = None;
         if e.stored > 0 {
@@ -84,13 +93,21 @@ impl<W: Write> Writer<'_, W> {
             cpio::header(&mut self.out, self.format, &e)?
         }
         if let Some(mut file) = data {
-            if let Some(map) = e.spans {
-                for (off, len) in map {
+            let start = self.out.pos;
+            let copy = if let Some(map) = e.spans {
+                map.into_iter().try_for_each(|(off, len)| {
                     file.seek(SeekFrom::Start(off))?;
-                    exact(&mut file, &mut self.out, len)?
-                }
+                    exact(&mut file, &mut self.out, len)
+                })
             } else {
-                exact(&mut file, &mut self.out, e.size)?
+                exact(&mut file, &mut self.out, e.size)
+            };
+            if let Err(err) = copy {
+                // A short source cannot retract a streamed header. Report
+                // failure and fill its remaining bytes before the next one.
+                self.reject(err)?;
+                let missing = e.stored - (self.out.pos - start);
+                zeros(&mut self.out, missing)?;
             }
             zeros(&mut self.out, pad(e.stored, self.format.align()))?
         }
@@ -105,12 +122,12 @@ impl<W: Write> Writer<'_, W> {
         }
         Ok(())
     }
-    fn member(&mut self, base: &Path, name: &[u8]) -> Result<()> {
-        if name.len() > PATH_LIMIT {
-            return Err(bad("archive name too long"));
-        }
+    fn member(&mut self, base: &Path, name: &[u8], stack: &mut Vec<Vec<u8>>) -> Result<()> {
         if self.o.excluded(name) {
             return Ok(());
+        }
+        if name.len() > PATH_LIMIT {
+            return Err(bad("archive name too long"));
         }
         let p = base.join(path(name));
         let m = fs::symlink_metadata(&p)?;
@@ -162,8 +179,6 @@ impl<W: Write> Writer<'_, W> {
                     e.link = self.o.rewrite(old.clone(), 2)?;
                     e.stored = 0;
                     e.size = 0
-                } else {
-                    self.links.insert(id, archive_name.to_vec());
                 }
             }
         } else {
@@ -201,7 +216,35 @@ impl<W: Write> Writer<'_, W> {
                 .o
                 .rewrite(fs::read_link(&p)?.as_os_str().as_bytes().to_vec(), 1)?
         }
-        self.write(&p, e)
+        self.write(&p, e)?;
+        if self.o.tar && kind == FILE && m.nlink() > 1 {
+            self.links
+                .entry(id)
+                .or_insert_with(|| archive_name.to_vec());
+        }
+        if self.o.tar && m.is_dir() {
+            let mut children = vec![];
+            for child in fs::read_dir(p)? {
+                let child = match child {
+                    Ok(child) => child,
+                    Err(err) => {
+                        self.reject(err)?;
+                        continue;
+                    }
+                };
+                let mut next = name.to_vec();
+                if !next.ends_with(b"/") {
+                    next.push(b'/')
+                }
+                next.extend_from_slice(child.file_name().as_bytes());
+                children.push(next)
+            }
+            if self.o.sort {
+                children.sort()
+            }
+            stack.extend(children.into_iter().rev())
+        }
+        Ok(())
     }
     fn group(&mut self, id: Identity) -> Result<()> {
         let items = self.pending.remove(&id).unwrap_or_default();
@@ -211,7 +254,9 @@ impl<W: Write> Writer<'_, W> {
                 entry.size = 0;
                 entry.stored = 0
             }
-            self.write(&path, entry)?
+            if let Err(err) = self.write(&path, entry) {
+                self.reject(err)?;
+            }
         }
         Ok(())
     }
@@ -235,7 +280,9 @@ pub fn run(o: &Options) -> Result<()> {
         out: Output {
             inner: io::BufWriter::new(sink),
             pos: 0,
+            failed: false,
         },
+        failure: None,
         dest,
         inodes: BTreeMap::new(),
         links: BTreeMap::new(),
@@ -244,25 +291,8 @@ pub fn run(o: &Options) -> Result<()> {
     for (base, name) in &o.files {
         let mut stack = vec![name.clone()];
         while let Some(item) = stack.pop() {
-            if o.excluded(&item) {
-                continue;
-            }
-            writer.member(base, &item)?;
-            let p = base.join(path(&item));
-            if o.tar && fs::symlink_metadata(&p)?.is_dir() {
-                let mut children = vec![];
-                for child in fs::read_dir(p)? {
-                    let mut next = item.clone();
-                    if !next.ends_with(b"/") {
-                        next.push(b'/')
-                    }
-                    next.extend_from_slice(child?.file_name().as_bytes());
-                    children.push(next)
-                }
-                if o.sort {
-                    children.sort()
-                }
-                stack.extend(children.into_iter().rev())
+            if let Err(err) = writer.member(base, &item, &mut stack) {
+                writer.reject(err)?;
             }
         }
     }
@@ -281,5 +311,5 @@ pub fn run(o: &Options) -> Result<()> {
     if !o.tar && !o.quiet {
         cpio::blocks(w.pos)
     }
-    Ok(())
+    writer.failure.map_or(Ok(()), Err)
 }
