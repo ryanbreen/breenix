@@ -8,6 +8,8 @@ struct RefusingAllocator;
 thread_local! {
     static FAIL_AT: Cell<usize> = const { Cell::new(0) };
     static ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+    // Compare deltas on the calling test thread, even when tests run in parallel.
+    static LIVE: Cell<isize> = const { Cell::new(0) };
 }
 
 unsafe impl GlobalAlloc for RefusingAllocator {
@@ -17,12 +19,62 @@ unsafe impl GlobalAlloc for RefusingAllocator {
             ATTEMPTS.set(n);
             at.get() == n
         }).unwrap_or(false);
-        if refuse { std::ptr::null_mut() } else { unsafe { System.alloc(layout) } }
+        if refuse { return std::ptr::null_mut(); }
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            LIVE.set(LIVE.get() + layout.size() as isize);
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.set(LIVE.get() - layout.size() as isize);
         unsafe { System.dealloc(ptr, layout) }
     }
+}
+
+#[test]
+fn kd_tty1_returns_to_boot_storage() {
+    use super::grid::{Grid, Resize, BLANK, HISTORY_LINES};
+    // The restored grid from #3941 and a wider FONTX grid at the same display width.
+    let (cols, rows) = (142, 42);
+    let mut tty = Grid::new();
+    tty.set_storage(vec![BLANK; cols * rows].leak(), vec![BLANK; cols * rows].leak());
+    tty.set_size(cols, rows);
+    tty.set_history(vec![BLANK; cols * HISTORY_LINES].leak());
+    let before = LIVE.get();
+    let resize = |tty: &mut Grid, width, height| {
+        let mut plan = Resize::prepare(1, width, height).unwrap();
+        plan.commit(std::iter::once(tty));
+    };
+    resize(&mut tty, 1280 / 8, rows + 1);
+    tty.write(b"history\r\nmain\x1b[?1049halt");
+    resize(&mut tty, cols, rows);
+    assert_eq!(LIVE.get() - before, 0, "heap bytes retained after reset");
+    assert_eq!(tty.row(0)[0].character(), 'a');
+    tty.write(b"\x1b[?1049l");
+    assert_eq!(tty.row(1)[0].character(), 'm');
+    // Shrinking within the boot buffers must keep using them too.
+    resize(&mut tty, cols - 1, 1);
+    assert_eq!(LIVE.get(), before);
+    assert_eq!(tty.row(0)[0].character(), 'm');
+    assert!(tty.scroll_view(1));
+    assert_eq!(tty.view_row(0)[0].character(), 'h');
+}
+
+#[test]
+fn kd_resize_allocates_only_for_live_grids() {
+    use super::grid::{Grid, Resize};
+    // A hole followed by an open spare, using the KC resize fixture dimensions.
+    let mut grids = [Grid::allocated(6, 4).unwrap(), Grid::new(), Grid::allocated(6, 4).unwrap()];
+    let before = LIVE.get();
+    let control = Resize::prepare(2, 4, 2).unwrap();
+    let two = LIVE.get() - before;
+    drop(control);
+    let mut plan = Resize::prepare(Resize::count(grids.iter()), 4, 2).unwrap();
+    assert_eq!(LIVE.get() - before, two);
+    plan.commit(grids.iter_mut());
+    assert_eq!(grids.each_ref().map(|g| g.cols()), [4, 0, 4]);
 }
 
 #[test]

@@ -106,18 +106,32 @@ fn own_vt_font_changes_must_preserve_the_shared_layout() {
         reserved: 255, bgr: true, font: Font::for_display(1920, 1080),
     };
     let bitmap = Arc::new(Typeface::load(256, 1, vec![0x81; 256 * 32]).unwrap());
-    let builtin = Arc::new(Typeface::default());
-    assert_eq!(tty.set_local_face(layout, true, &None, &bitmap), Err(1));
+    let builtin = vt::share_face(Typeface::default()).unwrap();
+    let next = Some(bitmap.clone());
+    assert_eq!(tty.set_local_face(layout, true, &None, &next), Err(1));
     assert!(tty.face.is_none() && !tty.grid.bitmap);
 
     // Once root selects this layout, a matching bitmap is local, but a reset is not.
     layout.font = bitmap.font(layout.width, layout.height);
-    tty.set_local_face(layout, true, &None, &bitmap).unwrap();
+    tty.set_local_face(layout, true, &None, &next).unwrap();
     let saved = tty.face.clone();
     assert_eq!(tty.set_local_face(layout, true, &saved, &builtin), Err(1));
     assert!(tty.grid.bitmap && Arc::ptr_eq(tty.face.as_ref().unwrap(), &bitmap));
     // A map copied before the load must not restore the previous face.
     assert_eq!(tty.set_local_face(layout, false, &None, &builtin), Err(16));
+}
+
+#[test]
+fn kd_clearing_the_builtin_map_releases_the_face() {
+    use raster::{Font, Layout, Typeface};
+    let mut tty = vt::Vt::new();
+    let layout = Layout {
+        width: 1280, height: 1024, stride_bytes: 5120, bytes_per_pixel: 4,
+        reserved: 255, bgr: true, font: Font::for_display(1280, 1024),
+    };
+    let builtin = vt::share_face(Typeface::default()).unwrap();
+    tty.set_local_face(layout, false, &None, &builtin).unwrap();
+    assert!(tty.face.is_none());
 }
 
 #[test]

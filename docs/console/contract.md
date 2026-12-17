@@ -183,8 +183,9 @@ On both Breenix targets, fields are native-endian, and pointers are 64 bits, ali
   existing mode operation is unchanged. A mode change recalculates the Noto size or
   retains the loaded cell size.
 
-Breenix allocates replacement screens, history, and renderer storage before committing
-the new layout under the console lock. tty1 uses static storage until replaced. On allocation
+Breenix prepares screens and history for allocated terminals and any new renderer storage
+before committing the layout under the console lock. tty1 uses its static screens and
+history whenever they fit. A concurrent first open of a spare can return EBUSY. On allocation
 failure, the old font, map, and geometry remain. Concurrent writers can receive EBUSY.
 Both screens retain overlapping columns and rows, keeping the cursor visible. Main-screen
 lines displaced above the top enter history. New cells are blank.
