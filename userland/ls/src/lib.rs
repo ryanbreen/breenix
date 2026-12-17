@@ -26,7 +26,7 @@ struct Entry {
 }
 
 struct Link {
-    target: io::Result<PathBuf>,
+    target: Option<PathBuf>,
     meta: Option<Metadata>,
 }
 
@@ -45,8 +45,9 @@ fn group_directory_link_without_following_it_for_recursion() {
     assert!(!meta.is_dir());
 }
 
-impl Entry {
-    fn read(path: PathBuf, name: OsString, o: &Options, operand: bool) -> io::Result<Self> {
+impl Listing<'_> {
+    fn read_entry(&mut self, path: PathBuf, name: OsString, operand: bool) -> io::Result<Entry> {
+        let o = self.o;
         let meta = if o.follow == Some(Follow::Logical)
             || operand && o.follow == Some(Follow::Arguments)
         {
@@ -75,16 +76,32 @@ impl Entry {
                 m
             }
         };
-        let grouped_dir = o.group_dirs && groups_as_directory(&path, &meta);
-        // The scan itself owns one of the links in /proc/self/fd. Save its
-        // target and display metadata now, but report errors in listing order.
-        let link = (o.format == Format::Long && meta.is_symlink()).then(|| {
-            Box::new(Link {
-                target: fs::read_link(&path),
-                meta: fs::metadata(&path).ok(),
-            })
+        // The directory iterator owns a link in /proc/self/fd. Resolve its
+        // display data while it is open and diagnose readlink in scan order,
+        // before sorting. Plain -l needs the link text alone.
+        let long = o.format == Format::Long;
+        let need_type = self.link_target || (long && (o.color || o.mark != Indicator::None));
+        let link = (meta.is_symlink() && (long || need_type)).then(|| {
+            let target = if long {
+                fs::read_link(&path)
+                    .inspect_err(|e| self.fail("read symbolic link", &path, e, 1))
+                    .ok()
+            } else {
+                None
+            };
+            let meta = if need_type {
+                fs::metadata(&path).ok()
+            } else {
+                None
+            };
+            Box::new(Link { target, meta })
         });
-        Ok(Self {
+        let grouped_dir = o.group_dirs
+            && match &link {
+                Some(link) if need_type => link.meta.as_ref().is_some_and(Metadata::is_dir),
+                _ => groups_as_directory(&path, &meta),
+            };
+        Ok(Entry {
             path,
             name,
             meta,
@@ -92,6 +109,9 @@ impl Entry {
             link,
         })
     }
+}
+
+impl Entry {
     fn timestamp(&self, time: Time) -> Option<Timestamp> {
         let m = &self.meta;
         let (s, n) = match time {
@@ -193,7 +213,7 @@ impl Listing<'_> {
                 continue;
             }
             let path = dir.join(&name);
-            match Entry::read(path.clone(), name, self.o, false) {
+            match self.read_entry(path.clone(), name, false) {
                 Ok(e) => entries.push(e),
                 Err(e) => self.fail("access", &path, &e, 1),
             }
@@ -205,7 +225,7 @@ impl Listing<'_> {
         let headers = self.o.recurse || paths.len() > 1;
         let (mut files, mut dirs) = (vec![], vec![]);
         for p in paths {
-            match Entry::read(p.clone(), p.as_os_str().to_owned(), self.o, true) {
+            match self.read_entry(p.clone(), p.as_os_str().to_owned(), true) {
                 Ok(e) if !self.o.directory && e.meta.is_dir() => dirs.push(e),
                 Ok(e) => files.push(e),
                 Err(e) => self.fail("access", &p, &e, 2),
@@ -390,7 +410,7 @@ pub fn run(name: &str) -> ExitCode {
         } else {
             OsString::new()
         },
-        link_target: colors.link_target(),
+        link_target: enabled && colors.link_target(),
     };
     let result = bu_io::stdout(|out| listing.list(paths, out));
     listing.diag.finish(result, listing.status)
