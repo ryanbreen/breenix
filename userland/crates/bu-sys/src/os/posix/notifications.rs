@@ -144,7 +144,7 @@ impl Queue {
             })
             .collect();
         // SAFETY: register before inspecting pending state. With no output
-        // slots kevent reports registration errors directly and never waits.
+        // slots kevent reports registration errors directly and returns.
         checked(unsafe {
             kevent(
                 fd,

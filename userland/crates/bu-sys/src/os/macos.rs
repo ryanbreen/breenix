@@ -1,5 +1,5 @@
-//! macOS 27.0.1 (26A434), arm64. The named tests in tests/posix.rs record
-//! the probe inputs and expected observations where the manual omits a value.
+//! macOS 27.0.1 (26A434), arm64. The probes in tests/posix.rs and
+//! tests/terminal.rs record observations where the manual omits a value.
 
 // POSIX timespec, LP64 time_t and long. utimensat(2), tested by timestamps.
 #[repr(C)]
@@ -23,8 +23,8 @@ pub(crate) struct Attributes {
     pub ospeed: u64,
 }
 
-// sigaction(2), sigsetops(3), masks_and_actions. sigemptyset wrote four
-// zero bytes. sigaddset for WINCH and USR1 produced 0x28000000.
+// sigaction(2), sigsetops(3), masks_and_actions. sigemptyset wrote
+// 00 00 00 00. sigaddset for WINCH and USR1 produced 0x28000000.
 #[derive(Default)]
 #[repr(C)]
 pub(crate) struct Action {
