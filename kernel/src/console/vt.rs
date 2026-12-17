@@ -26,6 +26,9 @@ pub const LOGIN_COUNT: usize = 6;
 /// Published with grid installation/removal for keyboard chords (contract 4.1).
 static SPARE_GRIDS: AtomicUsize = AtomicUsize::new(0);
 
+/// The layout writer holds this from before counting grids through commit.
+pub(super) static LAYOUT_WRITING: AtomicBool = AtomicBool::new(false);
+
 /// TIOCCONS(2const), with lifetime tied to the installing open description,
 /// including dup/fork (contract 4.1). A weak reference tracks last close.
 pub(crate) struct Redirect<D, T>(Option<(alloc::sync::Weak<D>, T)>);
@@ -155,6 +158,14 @@ pub(super) struct Vt {
     history_failed: bool,
 }
 
+/// The built-in face with its default map needs no shared allocation.
+pub(super) fn share_face(face: Typeface) -> Result<Option<Arc<Typeface>>, alloc::alloc::AllocError> {
+    if face.height() == 0 && face.pairs().is_empty() {
+        return Ok(None);
+    }
+    Arc::try_new(face).map(Some)
+}
+
 impl Vt {
     pub(super) const fn new() -> Self {
         Self { grid: Grid::new(), face: None, replies: Replies::new(), graphics: None, process: None, history_failed: false }
@@ -165,9 +176,10 @@ impl Vt {
         layout: Layout,
         selects_font: bool,
         saved: &Option<Arc<Typeface>>,
-        next: &Arc<Typeface>,
+        next: &Option<Arc<Typeface>>,
     ) -> Result<(), i32> {
-        if selects_font && next.font(layout.width, layout.height) != layout.font {
+        if selects_font && next.as_deref().unwrap_or(&Typeface::default())
+            .font(layout.width, layout.height) != layout.font {
             return Err(EPERM);
         }
         // A map was built from the saved face. Do not undo a concurrent load
@@ -175,8 +187,8 @@ impl Vt {
         if self.face.as_ref().map(Arc::as_ptr) != saved.as_ref().map(Arc::as_ptr) {
             return Err(EBUSY);
         }
-        self.grid.bitmap = next.height() != 0 || !next.pairs().is_empty();
-        self.face = Some(next.clone());
+        self.grid.bitmap = next.is_some();
+        self.face = next.clone();
         Ok(())
     }
 }
@@ -791,13 +803,17 @@ fn with_terminals<R>(f: impl FnOnce(&mut Terminals<'_>, &mut Effects) -> R) -> R
 
 /// Storage is allocated and dropped outside the interrupt-masked lock.
 pub(crate) fn install(number: usize, grid: Grid) -> Result<(), i32> {
+    let size = (grid.cols(), grid.rows());
+    let mut pending = Some(grid);
     super::with_grid(|c| {
-        // A resize may have committed since open_vt sampled tty1.
+        // The writer counts under this same lock. An earlier install is
+        // included, and a later one must match the committed geometry.
         let first = &c.vts[0].grid;
-        if first.cols() != 0 && (first.cols(), first.rows()) != (grid.cols(), grid.rows()) {
+        if LAYOUT_WRITING.load(Ordering::Acquire)
+            || (first.cols() != 0 && (first.cols(), first.rows()) != size) {
             return Err(EBUSY);
         }
-        c.vts[number - 1].grid = grid;
+        c.vts[number - 1].grid = pending.take().unwrap();
         SPARE_GRIDS.fetch_or(1 << number, Ordering::Release);
         Ok(())
     }).ok_or(EBUSY)?

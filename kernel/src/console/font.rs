@@ -33,11 +33,10 @@ fn current(index: usize) -> Result<Option<Arc<Typeface>>, i32> {
 
 // Serialize shared layout changes without spinning with interrupts masked
 // over allocation, display transitions, or signal delivery.
-static WRITING: AtomicBool = AtomicBool::new(false);
 struct Writer;
 impl Writer {
     fn acquire() -> Result<Self, i32> {
-        WRITING
+        vt::LAYOUT_WRITING
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map(|_| Self)
             .map_err(|_| EBUSY)
@@ -45,7 +44,7 @@ impl Writer {
 }
 impl Drop for Writer {
     fn drop(&mut self) {
-        WRITING.store(false, Ordering::Release);
+        vt::LAYOUT_WRITING.store(false, Ordering::Release);
     }
 }
 
@@ -129,7 +128,7 @@ pub(crate) fn run(vt: usize, request: u64, arg: u64, root: bool) -> Result<i32, 
         VT_FONTRESET => Typeface::default(),
         _ => return Err(EINVAL),
     };
-    let face = Arc::try_new(next).map_err(|_| ENOMEM)?;
+    let face = vt::share_face(next).map_err(|_| ENOMEM)?;
     let selects_font = matches!(request, PIO_FONTX | VT_FONTRESET);
     if !root || !selects_font {
         // Local updates cannot hold the layout writer against a root reset.
@@ -145,7 +144,7 @@ pub(crate) fn run(vt: usize, request: u64, arg: u64, root: bool) -> Result<i32, 
     }
     let _writer = Writer::acquire()?;
     let mut layout = layout()?;
-    layout.font = face.font(layout.width, layout.height);
+    layout.font = face.as_deref().unwrap_or(&builtin).font(layout.width, layout.height);
     apply(layout, Some((index, face)), || Ok(())).map_err(|e| e as i32)?;
     Ok(0)
 }
@@ -203,7 +202,7 @@ impl Prepared {
 
 fn apply(
     layout: Layout,
-    change: Option<(usize, Arc<Typeface>)>,
+    change: Option<(usize, Option<Arc<Typeface>>)>,
     activate: impl FnOnce() -> Result<(), i64>,
 ) -> Result<(), i64> {
     if !RUNNING.load(Ordering::Acquire) || splash::is_up() {
@@ -212,9 +211,13 @@ fn apply(
     let old = self::layout()?;
     let (cols, rows) = (layout.cols(), layout.rows());
     let resized = (cols, rows) != (old.cols(), old.rows());
-    // Either spare can be opened while allocation or device waits run.
+    // Writer excludes new spare installations until after commit.
     let mut plan = resized
-        .then(|| grid::Resize::prepare(vt::VT_COUNT, cols, rows))
+        .then(|| {
+            let count = with_grid(|c| grid::Resize::count(c.vts.iter().map(|v| &v.grid)))
+                .ok_or(EBUSY)?;
+            grid::Resize::prepare(count, cols, rows)
+        })
         .transpose()?;
     let prepared = if layout != old {
         #[cfg(target_arch = "x86_64")]
@@ -245,8 +248,8 @@ fn apply(
         }
         let old_face = change.and_then(|(index, face)| {
             let v = &mut c.vts[index];
-            v.grid.bitmap = face.height() != 0 || !face.pairs().is_empty();
-            v.face.replace(face)
+            v.grid.bitmap = face.is_some();
+            core::mem::replace(&mut v.face, face)
         });
         c.layout = Some(layout);
         let old_frame = prepared.and_then(|p| c.prepared.replace(p));

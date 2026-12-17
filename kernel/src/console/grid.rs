@@ -126,23 +126,40 @@ enum Escape {
     },
 }
 
-// Boot storage can precede the heap. Spares own their storage so
-// VT_DISALLOCATE can release it outside the grid lock (contract 1.1).
-enum Cells {
-    Boot(&'static mut [Cell]),
-    Owned(alloc::vec::Vec<Cell>),
+// Keep the unique boot slice even when a larger grid needs heap storage.
+// A nonempty vector is the active storage. Spares have no boot slice.
+struct Cells {
+    boot: &'static mut [Cell],
+    owned: alloc::vec::Vec<Cell>,
+}
+
+impl Cells {
+    const fn boot(boot: &'static mut [Cell]) -> Self {
+        Self { boot, owned: alloc::vec::Vec::new() }
+    }
+
+    // The plan keeps both scratch and displaced vectors until after unlock.
+    fn install(&mut self, fresh: &mut Self, used: usize) -> alloc::vec::Vec<Cell> {
+        let old = core::mem::take(&mut self.owned);
+        if self.boot.len() >= fresh.len() {
+            self.boot[..used].copy_from_slice(&fresh[..used]);
+        } else {
+            self.owned = core::mem::take(&mut fresh.owned);
+        }
+        old
+    }
 }
 
 impl core::ops::Deref for Cells {
     type Target = [Cell];
     fn deref(&self) -> &[Cell] {
-        match self { Self::Boot(c) => c, Self::Owned(c) => c }
+        if self.owned.is_empty() { self.boot } else { &self.owned }
     }
 }
 
 impl core::ops::DerefMut for Cells {
     fn deref_mut(&mut self) -> &mut [Cell] {
-        match self { Self::Boot(c) => c, Self::Owned(c) => c }
+        if self.owned.is_empty() { self.boot } else { &mut self.owned }
     }
 }
 
@@ -190,9 +207,9 @@ impl Grid {
             cols: 0,
             rows: 0,
             // set_storage provides the cells before the grid has a size.
-            cells: Cells::Boot(&mut []),
-            alternate: Cells::Boot(&mut []),
-            history: Cells::Boot(&mut []),
+            cells: Cells::boot(&mut []),
+            alternate: Cells::boot(&mut []),
+            history: Cells::boot(&mut []),
             history_start: 0,
             history_len: 0,
             view: 0,
@@ -224,7 +241,7 @@ impl Grid {
             let mut cells = alloc::vec::Vec::new();
             cells.try_reserve_exact(n).map_err(|_| 12)?;
             cells.resize(n, BLANK);
-            Ok(Cells::Owned(cells))
+            Ok(Cells { boot: &mut [], owned: cells })
         }
         let mut grid = Self::new();
         grid.cells = blank(cols * rows)?;
@@ -237,8 +254,8 @@ impl Grid {
     /// Give the grid its screens' cells. Each must hold the size it is then
     /// given (`set_size`); a size they cannot hold leaves the grid empty.
     pub fn set_storage(&mut self, cells: &'static mut [Cell], alternate: &'static mut [Cell]) {
-        self.cells = Cells::Boot(cells);
-        self.alternate = Cells::Boot(alternate);
+        self.cells = Cells::boot(cells);
+        self.alternate = Cells::boot(alternate);
     }
 
     pub fn set_size(&mut self, cols: usize, rows: usize) {
@@ -320,7 +337,7 @@ impl Grid {
     /// Install the scrollback: `HISTORY_LINES` rows of the grid's width.
     pub fn set_history(&mut self, history: &'static mut [Cell]) {
         if history.len() >= HISTORY_LINES * self.cols && self.cols != 0 {
-            self.history = Cells::Boot(history);
+            self.history = Cells::boot(history);
             self.history_start = 0;
             self.history_len = 0;
         }
@@ -1077,9 +1094,19 @@ fn indexed_colour(index: u16) -> Option<u8> {
 
 /// Contract 1.5. Allocate the replacement storage before taking the console lock.
 /// On return the plan owns the displaced buffers for destruction outside it.
-pub struct Resize(alloc::vec::Vec<Grid>);
+pub struct Resize(alloc::vec::Vec<Replacement>);
+
+struct Replacement {
+    fresh: Grid,
+    // Main screen, alternate screen, and scrollback, in that order.
+    retired: [alloc::vec::Vec<Cell>; 3],
+}
 
 impl Resize {
+    pub fn count<'a>(grids: impl Iterator<Item = &'a Grid>) -> usize {
+        grids.filter(|grid| grid.allocated_storage()).count()
+    }
+
     pub fn prepare(count: usize, cols: usize, rows: usize) -> Result<Self, i32> {
         if !(1..=MAX_COLS).contains(&cols) || !(1..=MAX_ROWS).contains(&rows) {
             return Err(22);
@@ -1087,23 +1114,31 @@ impl Resize {
         let mut grids = alloc::vec::Vec::new();
         grids.try_reserve_exact(count).map_err(|_| 12)?;
         for _ in 0..count {
-            grids.push(Grid::allocated(cols, rows)?);
+            grids.push(Replacement {
+                fresh: Grid::allocated(cols, rows)?,
+                retired: Default::default(),
+            });
         }
         Ok(Self(grids))
     }
 
-    pub fn commit<'a>(&mut self, grids: impl ExactSizeIterator<Item = &'a mut Grid>) {
-        assert_eq!(grids.len(), self.0.len());
-        for (grid, fresh) in grids.zip(&mut self.0) {
-            if grid.rows != 0 && grid.cols != 0 {
-                grid.retain_into(fresh);
-            }
+    pub fn commit<'a>(&mut self, grids: impl Iterator<Item = &'a mut Grid>) {
+        // A spare can disappear during preparation. The layout writer
+        // excludes new installations, so the count can only decrease.
+        let mut slots = self.0.iter_mut();
+        for grid in grids.filter(|grid| grid.allocated_storage()) {
+            grid.retain_into(slots.next().expect("layout writer excludes new grids"));
         }
     }
 }
 
 impl Grid {
-    fn retain_into(&mut self, next: &mut Grid) {
+    fn allocated_storage(&self) -> bool {
+        self.rows != 0 && self.cols != 0
+    }
+
+    fn retain_into(&mut self, slot: &mut Replacement) {
+        let next = &mut slot.fresh;
         let (cols, rows) = (next.cols, next.rows);
         let width = self.cols.min(cols);
         // Keep the cursor visible. Discard blank space below it first.
@@ -1142,9 +1177,11 @@ impl Grid {
         self.history_start = 0;
         self.history_len = keep;
         if self.view != 0 { self.view = (self.view + removed).min(keep); }
-        core::mem::swap(&mut self.cells, &mut next.cells);
-        core::mem::swap(&mut self.alternate, &mut next.alternate);
-        core::mem::swap(&mut self.history, &mut next.history);
+        slot.retired = [
+            self.cells.install(&mut next.cells, rows * cols),
+            self.alternate.install(&mut next.alternate, rows * cols),
+            self.history.install(&mut next.history, keep * cols),
+        ];
         self.cols = cols;
         self.rows = rows;
         self.generation = self.generation.wrapping_add(1);
