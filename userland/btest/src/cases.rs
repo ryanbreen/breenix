@@ -175,6 +175,8 @@ fn run_case(
     };
     let mut command = crate::terminal::command(binary.as_os_str(), case.script.as_ref())
         .map_err(|e| e.to_string())?;
+    let console = crate::vt::Console::prepare(case, binary, &mut command, &mut args, &mut goldens)
+        .map_err(|e| format!("console fixture: {e}"))?;
     command
         .current_dir(scratch)
         .env_clear()
@@ -191,6 +193,7 @@ fn run_case(
                     | "BTEST_TIME"
                     | "BTEST_TERMINAL"
                     | "BTEST_KMSG"
+                    | "BTEST_VT"
             )
         }))
         .args(args)
@@ -210,7 +213,20 @@ fn run_case(
     let mut log = crate::kmsg::Log::prepare(case).map_err(|e| format!("log fixture: {e}"))?;
     let mut keyboard = crate::keyboard::Fixture::prepare(case, binary, &mut command)
         .map_err(|e| format!("keyboard setup: {e}"))?;
-    let result = if let Some(script) = &case.script {
+    let result = if let Some(console) = console {
+        console
+            .run(case, || {
+                execute(
+                    &mut command,
+                    deadline,
+                    case.stdout,
+                    terminal,
+                    &mut log,
+                    None,
+                )
+            })
+            .map_err(|e| format!("console fixture: {e}"))?
+    } else if let Some(script) = &case.script {
         let bytes = input
             .try_exists()
             .map_err(|e| e.to_string())?

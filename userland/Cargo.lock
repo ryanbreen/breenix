@@ -386,6 +386,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chvt"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-opt",
+ "bu-sys",
+]
+
+[[package]]
 name = "cksum"
 version = "0.1.0"
 dependencies = [
@@ -673,6 +682,13 @@ dependencies = [
  "bu-diag",
  "bu-opt",
  "bu-sys",
+]
+
+[[package]]
+name = "fgconsole"
+version = "0.1.0"
+dependencies = [
+ "chvt",
 ]
 
 [[package]]

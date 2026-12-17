@@ -128,6 +128,8 @@ bin nproc bin 0755 0
 bin sync bin 0755 0
 bin tty bin 0755 0
 bin stty bin 0755 0
+bin chvt usr/bin 0755 0
+bin fgconsole usr/bin 0755 0
 bin loadkeys usr/bin 0755 0
 bin dumpkeys usr/bin 0755 0
 bin kbd_mode usr/bin 0755 0

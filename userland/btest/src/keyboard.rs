@@ -54,6 +54,7 @@ impl Fixture {
         check(
             case.env.get("BTEST_ROOT").is_some_and(|s| s == "1")
                 && case.script.is_none()
+                && !case.env.contains_key("BTEST_VT")
                 && !case.env.contains_key("BTEST_TERMINAL"),
             "requires privileged console case",
         )?;
@@ -143,7 +144,7 @@ impl Fixture {
             }
             "showkey" => {
                 cmd.stdin(dev.0.try_clone()?);
-                dev.activate(SPARE)?;
+                bu_sys::vt::switch(&dev.0, SPARE.into())?;
                 dev.set_mode(K_XLATE)?;
                 if id == "keys" {
                     dev.assign(UP, 200)?
@@ -203,7 +204,7 @@ impl Fixture {
                     "fr" => {
                         // Echo the physical Q position through the loaded AZERTY
                         // map. Wait for the input event before reading the cell.
-                        dev.activate(SPARE)?;
+                        bu_sys::vt::switch(&dev.0, SPARE.into())?;
                         dev.set_mode(K_XLATE)?;
                         let mut attrs = self.attrs;
                         bu_sys::termios::cfmakeraw(&mut attrs);
@@ -312,7 +313,7 @@ impl Fixture {
             result = result.and(dev.set_log(self.log));
         }
         if dev.state().map(|s| s[0]).ok() != Some(self.foreground) {
-            result = result.and(dev.activate(self.foreground));
+            result = result.and(bu_sys::vt::switch(&dev.0, self.foreground.into()));
         }
         result?;
         check(

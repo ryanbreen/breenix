@@ -6,6 +6,7 @@ mod keyboard;
 mod kmsg;
 mod selection;
 mod terminal;
+mod vt;
 
 use bu_case::{identifier, json::Json, package_name, Suite};
 use std::collections::{BTreeMap, BTreeSet};

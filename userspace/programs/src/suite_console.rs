@@ -946,22 +946,35 @@ impl Drop for VtChild {
     }
 }
 
-fn chvt_chvt_switches() -> CaseResult {
+static STAGED_CHVT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn chvt_case(run: impl FnOnce(&str) -> Verdict) -> CaseResult {
     measured(|| {
-        let tty3 = VtFd::open(3)?;
-        io::write(tty3.0, b"\x1bcchvt-switch-witness\r\n").map_err(|e| e.to_string())?;
+        let saved = foreground()?;
+        let result = run(STAGED_CHVT.get().map_or("/usr/bin/chvt", String::as_str));
+        activate(saved)?;
+        require(foreground()? == saved, "chvt case did not restore the foreground")?;
+        result
+    })
+}
+
+fn chvt_chvt_switches() -> CaseResult {
+    // Console contract §§1 and 4.1: tty7 is the first spare without a getty.
+    let mut opened = false;
+    let result = chvt_case(|chvt| {
+        require(foreground()? != 7, "tty7 is already in the foreground")?;
+        let tty7 = VtFd::open(7)?;
+        opened = true;
         let pid = match libbreenix::process::fork().map_err(|e| e.to_string())? {
             libbreenix::process::ForkResult::Child => {
                 let result = (|| -> Verdict {
                     libbreenix::process::setsid().map_err(|e| e.to_string())?;
-                    vt_ioctl(tty3.0, 0x540E, 0)?; // TIOCSCTTY before dropping root.
-                    #[cfg(target_arch = "x86_64")]
-                    const SETUID: u64 = 105;
-                    #[cfg(target_arch = "aarch64")]
-                    const SETUID: u64 = 146;
-                    require(unsafe { raw::syscall1(SETUID, 1000) } as i64 == 0, "setuid(1000)")?;
-                    let mut command = VtChild::spawn("/usr/bin/chvt", &["chvt", "3"])?;
-                    require(command.wait()? == 0, "non-root chvt 3 failed")
+                    vt_ioctl(tty7.0, libbreenix::termios::request::TIOCSCTTY, 0)?;
+                    // Leave an existing session's screen intact if acquisition fails.
+                    io::write(tty7.0, b"\x1bcchvt-switch-witness\r\n").map_err(|e| e.to_string())?;
+                    require(unsafe { raw::syscall1(nr::SETUID, 1000) } as i64 == 0, "setuid(1000)")?;
+                    let mut command = VtChild::spawn(chvt, &["chvt", "7"])?;
+                    require(command.wait()? == 0, "non-root chvt 7 failed")
                 })();
                 if let Err(reason) = &result { eprintln!("chvt credential probe: {reason}"); }
                 libbreenix::process::exit(if result.is_ok() { 0 } else { 1 });
@@ -970,29 +983,48 @@ fn chvt_chvt_switches() -> CaseResult {
         };
         let mut child = VtChild(pid.raw() as i32, false);
         require(child.wait()? == 0, "chvt with a non-root controlling VT failed")?;
-        require(foreground()? == 3, "chvt did not select tty3")?;
+        require(foreground()? == 7, "chvt did not select tty7")?;
+        require(vcs_has(7, "chvt-switch-witness")?, "vcs7 witness missing")?;
         let check = screen_check()?;
-        require(check.lines().any(|l| l == "console foreground: tty3"), "read-back is not tty3")?;
-        require(check.lines().any(|l| l == "console row: chvt-switch-witness"), "tty3 witness missing")?;
-        identical(&check)?;
-        activate(1)
-    })
+        require(check.lines().any(|l| l == "console foreground: tty7"), "read-back is not tty7")?;
+        require(check.lines().any(|l| l == "console row: chvt-switch-witness"), "tty7 witness missing")?;
+        identical(&check)
+    });
+    // Closing the last descriptor leaves the spare allocated. Release it
+    // after restoring the foreground, even if a screen check failed.
+    if opened {
+        result.and(measured(|| release_spare(7)))
+    } else {
+        result
+    }
 }
 
 fn chvt_chvt_bad_number() -> CaseResult {
-    measured(|| {
+    use std::os::unix::process::ExitStatusExt;
+
+    chvt_case(|chvt| {
         let before = foreground()?;
         for number in ["0", "7", "8", "9", "18446744073709551615", "abc"] {
-            let mut child = VtChild::spawn("/usr/bin/chvt", &["chvt", number])?;
-            require(child.wait()? == 256, "invalid chvt did not exit 1")?;
+            // The child's diagnostic is evidence for this case. Keep it
+            // distinct from a failure reported by the case itself.
+            let output = std::process::Command::new(chvt).arg(number).output()
+                .map_err(|e| format!("chvt {number}: {e}"))?;
+            require(output.status.into_raw() == 256, "invalid chvt did not exit 1")?;
             require(foreground()? == before, "invalid chvt changed the foreground")?;
+            let expected = match number {
+                "0" | "abc" => format!("chvt: invalid terminal number: {number}\n"),
+                _ => "chvt: /dev/tty0: No such device or address\n".into(),
+            };
+            require(output.stdout.is_empty(), "invalid chvt wrote to stdout")?;
+            require(output.stderr == expected.as_bytes(),
+                &format!("chvt {number}: unexpected stderr {:?}", output.stderr))?;
         }
         Ok(())
     })
 }
 
 fn chvt_chvt_waits() -> CaseResult {
-    measured(|| {
+    chvt_case(|chvt| {
         activate(2)?;
         let (ready_r, ready_w) = io::pipe().map_err(|e| e.to_string())?;
         let (release_r, release_w) = io::pipe().map_err(|e| e.to_string())?;
@@ -1024,7 +1056,7 @@ fn chvt_chvt_waits() -> CaseResult {
         io::close(release_r).map_err(|e| e.to_string())?;
         let mut byte = [0];
         require(io::read(ready_r, &mut byte).map_err(|e| e.to_string())? == 1 && byte == *b"R", "VT owner failed")?;
-        let mut child = VtChild::spawn("/usr/bin/chvt", &["chvt", "3"])?;
+        let mut child = VtChild::spawn(chvt, &["chvt", "3"])?;
         pause()?;
         require(child.poll()?.is_none(), "chvt returned before VT_PROCESS released")?;
         require(foreground()? == 2, "VT_PROCESS did not hold tty2")?;
@@ -1036,8 +1068,7 @@ fn chvt_chvt_waits() -> CaseResult {
         require(foreground()? == 3, "chvt returned before tty3 was active")?;
         let check = screen_check()?;
         require(check.lines().any(|l| l == "console foreground: tty3"), "read-back is not tty3")?;
-        identical(&check)?;
-        activate(1)
+        identical(&check)
     })
 }
 
@@ -1385,6 +1416,21 @@ fn final_upload() {
 }
 
 fn main() {
+    // btest owns the case deadline, process group and final VT restoration
+    // on a running system. The boot runner owns the display until shutdown.
+    if let [flag, id, path] = std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        if flag == "--btest-chvt" {
+            let selected = SUITE.categories.iter().find(|c| c.id == "chvt")
+                .and_then(|c| c.cases.iter().find(|case| case.id == id));
+            let Some(case) = selected else { std::process::exit(2) };
+            STAGED_CHVT.set(path.clone()).unwrap();
+            if let Err(error) = (case.run)() {
+                eprintln!("{id}: {error:?}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     SUITE.setup(prepare);
     SUITE.run()
 }

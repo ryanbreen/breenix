@@ -142,13 +142,9 @@ impl Console {
         )
         .map(drop)
     }
-    // VT_GETSTATE, VT_ACTIVATE, VT_WAITACTIVE, TIOCLINUX (contract §4.1).
+    // VT_GETSTATE, TIOCLINUX (contract §4.1).
     pub fn state(&self) -> io::Result<[u16; 3]> {
         self.object(0x5603, [0; 3])
-    }
-    pub fn activate(&self, n: u16) -> io::Result<()> {
-        self.call(0x5606, n.into())?;
-        self.call(0x5607, n.into()).map(drop)
     }
     pub fn log_terminal(&self) -> io::Result<u8> {
         let bytes = [17u8, 0];
