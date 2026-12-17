@@ -117,6 +117,15 @@ class Archive(unittest.TestCase):
         (self.root / 'd').chmod(0o700)
         self.assertEqual((self.root / 'link').read_bytes(), b'good')
 
+    def test_truncated_after_symlink(self):
+        data = (record(b'd/', kind=b'5', mode=0o700) + record(b'd/f', b'kept') +
+                record(b'd/s', kind=b'2', link=b'f') + record(b'z', size=200000))
+        self.invoke('tar', '-xf', '-', data=data, status=2)
+        self.assertEqual((self.root / 'd').stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.root / 'd').stat().st_mtime, 946684800)
+        self.assertEqual(os.readlink(self.root / 'd/s'), 'f')
+        self.assertEqual((self.root / 'd/s').read_bytes(), b'kept')
+
     def test_special_metadata(self):
         pipe = self.root / 'fifo'
         pipe.touch()

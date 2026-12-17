@@ -160,18 +160,33 @@ fn ordinary_files_fit_without_unbounding_long_paths() {
 }
 
 pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
-    let mut fmt = o.format;
-    let mut global = tar::Pax::default();
     let mut root = if o.op == b'x' && !o.verify {
         Some(Root::new(&o.dir, o)?)
     } else {
         None
     };
+    let mut failure = None;
+    let stream = members(o, r, &mut root, &mut failure);
+    // Finalize completed members even if the next header or body was short.
+    let finish = root.map_or(Ok(()), Root::finish);
+    if stream.is_ok() && finish.is_ok() && !o.tar && !o.quiet {
+        cpio::blocks(r.pos)
+    }
+    failure.map_or(Ok(()), Err).and(stream).and(finish)
+}
+
+fn members<R: Read>(
+    o: &Options,
+    r: &mut Input<R>,
+    root: &mut Option<Root>,
+    failure: &mut Option<io::Error>,
+) -> Result<()> {
+    let mut fmt = o.format;
+    let mut global = tar::Pax::default();
     let mut links = BTreeMap::<Identity, Group>::new();
     // Charge retained names, link targets, and ordered-map overhead per
     // member. This bounds deferred metadata even on streams of tiny files.
     let mut budget = METADATA_LIMIT;
-    let mut failure = None;
     loop {
         let next = if o.tar {
             tar::next(r, &mut global)?
@@ -207,7 +222,7 @@ pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
             if o.op == b't' {
                 listing(o, &e)?
             }
-            if let Some(dest) = &mut root {
+            if let Some(dest) = root {
                 let result = (|| -> Result<()> {
                     e.name = match pending {
                         Some(alias) => alias,
@@ -267,7 +282,7 @@ pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
         }
         skip(r, pad(e.stored, fmt.unwrap_or(Format::Gnu).align()))?
     }
-    if let Some(mut dest) = root {
+    if let Some(dest) = root {
         // nlink includes names outside the archived subset. At the
         // trailer, a group with no data represents an empty inode.
         for mut group in links.into_values() {
@@ -277,15 +292,11 @@ pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
                     .pop()
                     .ok_or_else(|| bad("missing cpio name"))?;
                 e.nlink = 1;
-                if let Err(err) = link_group(&mut dest, o, &mut e, &mut group, &mut io::empty()) {
+                if let Err(err) = link_group(dest, o, &mut e, &mut group, &mut io::empty()) {
                     failure.get_or_insert(err);
                 }
             }
         }
-        dest.finish()?
     }
-    if !o.tar && !o.quiet {
-        cpio::blocks(r.pos)
-    }
-    failure.map_or(Ok(()), Err)
+    Ok(())
 }
