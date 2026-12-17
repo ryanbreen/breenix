@@ -296,10 +296,11 @@ impl Options {
         let mut operands = false;
         for arg in env::args_os().skip(1) {
             let bytes = arg.as_bytes();
-            if operands || !bytes.starts_with(b"-") || bytes == b"-" {
+            if operands || !bytes.starts_with(b"-") {
                 files.push(arg);
                 continue;
             }
+            // A bare dash contributes no flags or names. With no names we read stdin.
             let flags: &[u8] = match bytes {
                 b"--" => {
                     operands = true;

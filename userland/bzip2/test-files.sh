@@ -46,3 +46,10 @@ test "$(bzcat owned.bz2)" = owned
 test "$(cat other)" = other
 test ! -e owned
 test ! -e other.bz2
+
+# Before the option terminator, a lone dash selects the stdin path.
+printf 'literal\n' >./-
+printf 'data\n' | /bins/bzip2 -c - >stdin.bz2
+test "$(bzcat stdin.bz2)" = data
+/bins/bzip2 -c -- - </dev/null >literal.bz2
+test "$(bzcat literal.bz2)" = literal
