@@ -66,7 +66,7 @@ pub fn kill_process_group(pid: u32) -> io::Result<()> {
 }
 
 // sandbox-exec(1): parameter substitution keeps paths out of profile syntax.
-pub fn command(binary: &Path, dir: &Path, case: &Case, recorder: bool) -> io::Result<Command> {
+pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Result<Command> {
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
     let mut root = OsString::from("CASE=");
     root.push(dir);
@@ -87,7 +87,7 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, recorder: bool) -> io::Re
             (subpath "/Library/Apple") (subpath "/private/var/run") (literal "/"))
     "#,
     );
-    if recorder {
+    if crate::recorder_shell(program, case) {
         // Only new PTY device names can be opened for writing. Protect
         // terminals already in use, including the invoking session.
         profile.push_str(
