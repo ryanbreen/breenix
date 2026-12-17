@@ -340,6 +340,16 @@ impl Run {
         if self.opts.stdout {
             return self.filter(File::open(path)?, Some(path), Some(meta));
         }
+        for (bit, reason) in [
+            (0o4000, " is set-user-ID on execution - ignored"),
+            (0o2000, " is set-group-ID on execution - ignored"),
+            (0o1000, " has the sticky bit set - file ignored"),
+        ] {
+            if meta.mode() & bit != 0 {
+                self.message(name, reason, 2, false);
+                return Ok(());
+            }
+        }
         if meta.nlink() > 1 {
             self.message(name, " has other links -- unchanged", 2, false);
             return Ok(());
