@@ -880,6 +880,10 @@ name = "suite-console"
 path = "src/suite_console.rs"
 
 [[bin]]
+name = "chvt-console_test"
+path = "src/chvt_console_test.rs"
+
+[[bin]]
 name = "fifo_fs_test"
 path = "src/fifo_fs_test.rs"
 

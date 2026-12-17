@@ -1081,6 +1081,7 @@ STD_BINARIES=(
     "wm-client_test"
     "gpu-exec-probe"
     "suite-console"
+    "chvt-console_test"
     "suite-users"
     "suite-transfer-fixture"
     "suite-toolchain"

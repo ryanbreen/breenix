@@ -314,7 +314,7 @@ pub fn keys_report_joins_typed_line() -> CaseResult {
         term.write(b"\x1bc")?;
         switch_to(2)?;
         let seq = keys("a,b")?;
-        crate::wait_vt(2, "ab").map_err(|e| format!("{e}: {}", late(seq)))?;
+        super::super::wait_vt(2, "ab").map_err(|e| format!("{e}: {}", late(seq)))?;
         // Eleven six-byte replies cross the delivery buffer's 64-byte edge.
         // Ask in one write, and press Enter as soon as the write returns.
         term.write(&b"\x1b[6n".repeat(11))?;

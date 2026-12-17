@@ -2,7 +2,14 @@
 //! command's process group, so case termination cannot skip restoration.
 use bu_case::{Case, Goldens};
 use bu_sys::vt;
+use std::time::{Duration, Instant};
 use std::{ffi::OsString, fs::File, io, path::Path, process::Command};
+
+pub fn restore(number: &str) -> io::Result<()> {
+    let fd = vt::open(Path::new("/dev/tty0"))?;
+    let number = number.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
+    vt::switch(&fd, number)
+}
 
 pub struct Console {
     fd: File,
@@ -17,6 +24,7 @@ impl Console {
         command: &mut Command,
         args: &mut [OsString],
         golden: &mut Goldens,
+        deadline: Instant,
     ) -> io::Result<Option<Self>> {
         let Some(mode) = case.env.get("BTEST_VT") else {
             return Ok(None);
@@ -59,9 +67,20 @@ impl Console {
             }
             Some("unchanged") => {}
             Some("console") if binary.file_name().is_some_and(|n| n == "chvt") => {
-                let runner = option_env!("BTEST_SUITE_CONSOLE").unwrap_or("/sbin/suite-console");
+                let runner = option_env!("BTEST_SUITE_CONSOLE")
+                    .unwrap_or("/usr/libexec/breenix/chvt-console_test");
+                // Include spawn time and the suite's remaining budget. The
+                // helper needs time to reap the detached probe before cutoff.
+                let now = libbreenix::time::now_monotonic()
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                let left = deadline.saturating_duration_since(Instant::now());
+                let cutoff = now.as_millis() + left.as_millis() as i64;
                 *command = Command::new(runner);
-                command.arg("--btest-chvt").arg(&case.id).arg(binary);
+                command
+                    .arg("--btest-chvt")
+                    .arg(&case.id)
+                    .arg(binary)
+                    .arg(cutoff.to_string());
             }
             _ => return Err(io::Error::other("invalid BTEST_VT case")),
         }
@@ -83,10 +102,42 @@ impl Console {
             }
             Ok(output)
         })();
-        vt::switch(&self.fd, self.saved.into())?;
+        self.restore_foreground()?;
         if vt::active(&self.fd)? != self.saved {
             return Err(io::Error::other("foreground restoration failed"));
         }
         result
+    }
+
+    // A refused VT_ACTIVATE leaves VT_WAITACTIVE asleep (console contract
+    // §4.5). Keep the acquisition check in a child with its own cleanup
+    // budget, even if the case used up its entire allowance.
+    fn restore_foreground(&self) -> io::Result<()> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("__vt-restore")
+            .arg(self.saved.to_string())
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!(
+                        "restore tty{}: {status}",
+                        self.saved
+                    )))
+                };
+            }
+            if Instant::now() >= deadline {
+                child.kill()?;
+                child.wait()?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "foreground restoration",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

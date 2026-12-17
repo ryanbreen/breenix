@@ -158,6 +158,11 @@ mod drivers {
     #[cfg(target_arch = "aarch64")]
     pub mod pci {
         pub struct Device;
+        impl Device {
+            pub(crate) fn claim(&self, driver: &'static str) {
+                unreachable!("the queue fixture cannot claim a PCI device for {driver}")
+            }
+        }
         pub const VIRTIO_VENDOR_ID: u16 = 0x1af4;
         pub fn find_device(_: u16, _: u16) -> Option<Device> {
             unreachable!()
@@ -170,6 +175,9 @@ mod drivers {
             impl VirtioPciDevice {
                 pub fn probe(_: crate::drivers::pci::Device) -> Option<Self> {
                     unreachable!()
+                }
+                pub fn pci_device(&self) -> &crate::drivers::pci::Device {
+                    unreachable!("the queue fixture has no PCI device")
                 }
                 pub fn isr_address(&self) -> Option<u64> {
                     unreachable!()

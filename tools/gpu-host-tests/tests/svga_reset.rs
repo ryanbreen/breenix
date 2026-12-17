@@ -49,6 +49,9 @@ pub mod drivers {
             pub bars: [Bar; 6],
         }
         impl Device {
+            pub(crate) fn claim(&self, driver: &'static str) {
+                unreachable!("the reset fixture cannot claim a PCI device for {driver}")
+            }
             pub fn enable_memory_space(&self) {}
             pub fn enable_bus_master(&self) {}
         }
