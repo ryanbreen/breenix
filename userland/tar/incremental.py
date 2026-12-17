@@ -150,6 +150,28 @@ class Incremental(unittest.TestCase):
         self.assertEqual((self.root / "out/d/first").read_bytes(), b"new")
         self.assertTrue((self.root / "out/d/second").is_dir())
 
+    def test_large_backup(self):
+        for i in range(120):
+            sub = self.d / f"{i:03}"
+            sub.mkdir()
+            for j in range(500):
+                (sub / f"file-{j:06}.txt").touch()
+        with self.subTest(tree="many directories"):
+            self.tar("-Gcf", "a", "--numeric-owner", "d")
+            members = self.tar("-tf", "a").splitlines()
+            self.assertEqual(len(members), 60121)
+            self.assertEqual(members[-1], b"d/119/file-000499.txt")
+
+        big = self.root / "big"
+        big.mkdir()
+        for i in range(5000):
+            (big / f"{i:0220}").touch()
+        with self.subTest(tree="one large inventory"):
+            self.tar("-gstate", "-cf", "base", "--numeric-owner", "big")
+            self.assertEqual(len(self.tar("-tf", "base").splitlines()), 5001)
+            self.tar("-gstate", "-cf", "delta", "--numeric-owner", "big")
+            self.assertEqual(self.tar("-tf", "delta"), b"big/\n")
+
     def test_large_dumpdir(self):
         inventory = b"".join(b"Yfile-%06d.txt\0" % i for i in range(70000)) + b"\0"
         fixture = Path(__file__).with_name("suite") / "inputs/inc-list.in"

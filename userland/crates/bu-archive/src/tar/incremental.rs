@@ -2,7 +2,7 @@
 //! Format of the Incremental Snapshot Files. Read formats 0–2, write 2.
 use super::*;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     time::{SystemTime, UNIX_EPOCH},
@@ -121,7 +121,7 @@ impl Snapshot {
                 let data = &start[..start.len() - b.len()];
                 // The record terminator follows the dumpdir terminator.
                 // GNU 1.35 rejects a file missing it (shortform probe).
-                if !take(&mut b, 0)?.is_empty() || data.len() > EXT_LIMIT {
+                if !take(&mut b, 0)?.is_empty() {
                     return Err(invalid());
                 }
                 dumpdir::validate_snapshot(data).map_err(|_| invalid())?;
@@ -260,7 +260,7 @@ impl Backup {
             .iter()
             .map(|(name, dir)| (dir.id, name))
             .collect();
-        let mut files = vec![];
+        let mut inventories = vec![];
         let mut budget = unpack::METADATA_LIMIT;
         for root in &o.files {
             let name = root.name();
@@ -305,7 +305,8 @@ impl Backup {
                     io::stderr().write_all(&[b"tar: ", &name[..], msg].concat())?;
                 }
                 let tag = root.marker(&o.selection, &p);
-                let mut children = BTreeMap::new();
+                let mut children = BTreeSet::new();
+                let mut scratch = unpack::METADATA_LIMIT;
                 let entries = match fs::read_dir(&p) {
                     Ok(entries) => entries,
                     Err(e) => {
@@ -324,35 +325,35 @@ impl Backup {
                         }
                     };
                     let leaf = item.file_name().as_bytes().to_vec();
-                    let cost = 256 + leaf.len() + name.len() + prior.len();
-                    budget = budget
-                        .checked_sub(cost)
+                    // Only the sorted names live for this directory's scan.
+                    scratch = scratch
+                        .checked_sub(96 + leaf.len())
                         .ok_or_else(|| bad("incremental metadata limit exceeded"))?;
-                    match fs::symlink_metadata(item.path()) {
-                        Ok(child) => {
-                            children.insert(leaf, child);
-                        }
-                        Err(e) => {
-                            writer.reject_source(&join(&name, &leaf), "stat", e)?;
-                            complete = false;
-                        }
-                    }
+                    children.insert(leaf);
                 }
                 let mut data = vec![];
                 let mut renames = vec![];
                 let mut subdirs = vec![];
                 let previous = old.and_then(|d| d.contents.as_deref());
                 let names = previous.map(dumpdir::names);
-                for (leaf, child) in &children {
+                for leaf in &children {
                     let next = join(&name, leaf);
                     if next.len() > PATH_LIMIT {
                         writer.reject_source(&next, "stat", bad("archive name too long"))?;
                         complete = false;
                         continue;
                     }
+                    let child = match fs::symlink_metadata(p.join(path(leaf))) {
+                        Ok(child) => child,
+                        Err(e) => {
+                            writer.reject_source(&next, "stat", e)?;
+                            complete = false;
+                            continue;
+                        }
+                    };
                     let skipped = root.excluded(&o.selection, &next)
                         || tag.is_some_and(|t| t != leaf)
-                        || [self.file, dest].contains(&Some(identity(child)))
+                        || [self.file, dest].contains(&Some(identity(&child)))
                         || child.mode() & TYPE == SOCKET;
                     let cross = o.selection.one_fs && child.dev() != m.dev();
                     let code = if skipped {
@@ -362,10 +363,10 @@ impl Backup {
                         // Only move a vanished sibling into a fresh name. For
                         // overlapping moves, store a full copy instead.
                         if old.is_some() && !self.previous.dirs.contains_key(&source) {
-                            if let Some(&from) = by_id.get(&identity(child)) {
+                            if let Some(&from) = by_id.get(&identity(&child)) {
                                 if let Some(old_leaf) = path(from).file_name().filter(|s| {
                                     path(from).parent() == Some(path(&prior))
-                                        && !children.contains_key(s.as_bytes())
+                                        && !children.contains(s.as_bytes())
                                 }) {
                                     source = from.clone();
                                     record(&mut renames, b'R', &join(&name, old_leaf.as_bytes()));
@@ -373,17 +374,19 @@ impl Backup {
                                 }
                             }
                         }
-                        subdirs.push((next, source, child.clone(), cross));
+                        budget = budget
+                            .checked_sub(256 + next.len() + source.len())
+                            .ok_or_else(|| bad("incremental metadata limit exceeded"))?;
+                        subdirs.push((next, source, child, cross));
                         b'D'
                     } else if !cross
-                        && o.selection.changed(child)
+                        && o.selection.changed(&child)
                         && (old.is_none()
                             || names
                                 .as_ref()
                                 .is_some_and(|s| !s.contains_key(leaf.as_slice()))
-                            || self.previous.changed(child))
+                            || self.previous.changed(&child))
                     {
-                        files.push((root, next));
                         b'Y'
                     } else {
                         b'N'
@@ -391,16 +394,9 @@ impl Backup {
                     record(&mut data, code, leaf);
                 }
                 dirs.extend(subdirs.into_iter().rev());
-                // A partial inventory would authorize deletion of unseen children.
-                if !complete {
-                    headers.push((root, name, None));
-                    continue;
-                }
-                if self.output.len() + data.len() + name.len() + 128 > unpack::METADATA_LIMIT
-                    || data.len() + renames.len() + 1 > EXT_LIMIT
-                {
-                    return Err(bad("incremental metadata limit exceeded"));
-                }
+                budget = budget
+                    .checked_sub(192 + name.len() + data.len() + 1 + renames.len())
+                    .ok_or_else(|| bad("incremental metadata limit exceeded"))?;
                 // NFS flag 0 for local filesystems. Rename instructions
                 // belong to the archive only, never to a snapshot.
                 write!(
@@ -411,13 +407,18 @@ impl Backup {
                     id.0,
                     id.1
                 )?;
+                let start = self.output.len();
                 self.output.extend_from_slice(&name);
                 self.output.push(0);
                 self.output.extend_from_slice(&data);
+                // Replay Y records in traversal order after the sorted headers.
+                // No second queue of full paths for every file is needed.
+                inventories.push((root, start..self.output.len()));
                 self.output.extend_from_slice(&[0, 0]);
                 data.extend_from_slice(&renames);
                 data.push(0);
-                headers.push((root, name, Some(data)));
+                // A partial inventory would authorize deletion of unseen children.
+                headers.push((root, name, complete.then_some(data)));
             }
         }
         // inc-cross: sort explicit operands with directory headers,
@@ -426,8 +427,14 @@ impl Backup {
         for (root, name, data) in headers {
             writer.incremental_member(root, &name, data)?;
         }
-        for (root, name) in files {
-            writer.incremental_member(root, &name, None)?
+        for (root, range) in inventories {
+            let mut data = &self.output[range];
+            let name = take(&mut data, 0)?;
+            for (code, leaf) in dumpdir::records(data) {
+                if code == b'Y' {
+                    writer.incremental_member(root, &join(name, leaf), None)?;
+                }
+            }
         }
         Ok(())
     }
