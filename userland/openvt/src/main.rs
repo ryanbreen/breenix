@@ -62,13 +62,19 @@ fn owner_login(control: &File, active: u8) -> io::Result<Command> {
     let Some(account) = session::account_by_uid(Path::new("/"), owner) else {
         invalid("unknown terminal owner")
     };
-    if account.uid != owner || account.name.starts_with('-') || account.name.is_empty() {
+    if account.uid != owner
+        || OsStr::new(&account.name)
+            .as_encoded_bytes()
+            .starts_with(b"-")
+        || account.name.is_empty()
+    {
         invalid("invalid terminal owner")
     }
     // Breenix login has no -f. su -l from real root uses the same session
     // validation, clean login environment and credential drop.
     let mut cmd = Command::new("/bin/su");
-    cmd.args(["-l", &account.name])
+    cmd.arg("-l")
+        .arg(&account.name)
         .env_clear()
         .env("TERM", "breenix");
     Ok(cmd)

@@ -53,7 +53,22 @@ pub(crate) struct PollFd {
     pub revents: i16,
 }
 
+// uname(3), getpwent(3), and getaddrinfo(3). macOS 27.0.1.
+// system_names found field starts 0, 256, 512, 768, and 1024.
+// accounts found the home pointer at byte 48. resolver found the canonical
+// name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
+    // sysconf(4) returned 16, matching getconf NGROUPS_MAX.
+    "sysconf(3), setgroups(2)" => credential_group_limit { SC_NGROUPS_MAX: i32 = 4; }
+    "uname(3)" => system_names {
+        UTS_WIDTH: usize = 256;
+        UTS_COUNT: usize = 5;
+    }
+    "getpwuid(3), getgrgid(3)" => short_account_buffers { ERANGE: i32 = 34; }
+    "getaddrinfo(3), getnameinfo(3)" => resolver {
+        AI_CANONNAME: i32 = 2;
+        NI_NUMERICHOST: i32 = 2;
+    }
     "intro(2)" => errno_files {
         EPERM: i32 = 1;
         ENXIO: i32 = 6;

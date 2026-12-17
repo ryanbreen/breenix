@@ -2,6 +2,7 @@ use bu_diag::Diagnostics;
 use bu_opt::{Arg, Spec};
 use bu_quote::Style;
 use bu_sys::identity::{parse::id, session};
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
@@ -33,19 +34,26 @@ const OPTIONS: &[Spec] = &[
     Spec::new("version", None, Arg::Flag),
 ];
 
-fn login_owner(terminal: Option<&str>, owner: impl FnOnce() -> Option<u32>) -> Option<u32> {
+fn login_owner(
+    terminal: Option<&std::ffi::OsStr>,
+    owner: impl FnOnce() -> Option<u32>,
+) -> Option<u32> {
     match terminal {
         // grant_terminal leaves the console owned by root for every login.
-        None | Some("console") => None,
+        None => None,
+        Some(t) if t == "console" => None,
         Some(_) => owner(),
     }
 }
 
 #[test]
 fn login_requires_a_terminal_granted_to_the_account() {
-    assert_eq!(login_owner(Some("console"), || Some(0)), None);
-    assert_eq!(login_owner(Some("tty1"), || Some(0)), Some(0));
-    assert_eq!(login_owner(Some("pts/2"), || Some(1000)), Some(1000));
+    assert_eq!(login_owner(Some("console".as_ref()), || Some(0)), None);
+    assert_eq!(login_owner(Some("tty1".as_ref()), || Some(0)), Some(0));
+    assert_eq!(
+        login_owner(Some("pts/2".as_ref()), || Some(1000)),
+        Some(1000)
+    );
 }
 
 pub fn run(name: &str) -> ExitCode {
@@ -104,38 +112,62 @@ pub fn run(name: &str) -> ExitCode {
         1 => false,
         _ => return diag.error("cannot print \"only\" of more than one choice", 1),
     };
-    // These are display records. The login parser also checks home and shell.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let passwd = std::fs::read("/etc/passwd").unwrap_or_default();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let group_file = std::fs::read("/etc/group").unwrap_or_default();
-    let mut users = BTreeMap::new();
-    let mut by_name = BTreeMap::new();
-    for line in passwd.split(|&b| b == b'\n') {
-        let fields: Vec<_> = line.split(|&b| b == b':').collect();
-        if let [key, _, uid, gid, _, _, _] = fields.as_slice() {
-            if let (Some(u), Some(g)) = (id(uid), id(gid)) {
-                users.entry(u).or_insert(*key);
-                by_name.entry(*key).or_insert((u, g));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    let (users, by_name, group_names, members) = {
+        let mut users = BTreeMap::new();
+        let mut by_name = BTreeMap::new();
+        for line in passwd.split(|&b| b == b'\n') {
+            let fields: Vec<_> = line.split(|&b| b == b':').collect();
+            if let [key, _, uid, gid, _, _, _] = fields.as_slice() {
+                if let (Some(u), Some(g)) = (id(uid), id(gid)) {
+                    users.entry(u).or_insert(*key);
+                    by_name.entry(*key).or_insert((u, g));
+                }
             }
         }
-    }
-    let mut group_names = BTreeMap::new();
-    let mut members = Vec::new();
-    for line in group_file.split(|&b| b == b'\n') {
-        let fields: Vec<_> = line.split(|&b| b == b':').collect();
-        if let [key, _, gid, list] = fields.as_slice() {
-            if let Some(g) = id(gid) {
-                group_names.entry(g).or_insert(*key);
-                members.push((g, *list));
+        let mut group_names = BTreeMap::new();
+        let mut members = Vec::new();
+        for line in group_file.split(|&b| b == b'\n') {
+            let fields: Vec<_> = line.split(|&b| b == b':').collect();
+            if let [key, _, gid, list] = fields.as_slice() {
+                if let Some(g) = id(gid) {
+                    group_names.entry(g).or_insert(*key);
+                    members.push((g, *list));
+                }
             }
         }
-    }
+
+        (users, by_name, group_names, members)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    let name_of = |id, user| {
+        let db = if user { &users } else { &group_names };
+        db.get(&id).map(|s| s.to_vec())
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+    let name_of = |id, user| {
+        use std::os::unix::ffi::OsStringExt;
+        if user {
+            bu_sys::owner_name(id)
+        } else {
+            bu_sys::group_name(id)
+        }
+        .map(|s| s.into_vec())
+    };
     let login = if name == "logname" {
         let owner = (0..=2).find_map(|fd| {
-            login_owner(session::terminal_name(fd).as_deref(), || {
-                session::terminal_owner(fd)
-            })
+            login_owner(
+                session::terminal_name(fd)
+                    .as_ref()
+                    .map(std::ffi::OsStr::new),
+                || session::terminal_owner(fd),
+            )
         });
-        match owner.filter(|uid| users.contains_key(uid)) {
+        match owner.filter(|uid| name_of(*uid, true).is_some()) {
             Some(uid) => Some(uid),
             None => return diag.error("no login name", 1),
         }
@@ -147,6 +179,15 @@ pub fn run(name: &str) -> ExitCode {
         for index in 0..operands.len().max(1) {
             let (uid, euid, gid, egid, supplementary) = if let Some(arg) = operands.get(index) {
                 let key = arg.as_encoded_bytes();
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                let account = bu_sys::identity::user_by_name(key).or_else(|| {
+                    if name == "groups" {
+                        return None;
+                    }
+                    let number = id(key.strip_prefix(b"+").unwrap_or(key))?;
+                    bu_sys::identity::user_by_uid(number)
+                });
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
                 let account = by_name.get_key_value(key).or_else(|| {
                     if name == "groups" {
                         return None;
@@ -155,7 +196,7 @@ pub fn run(name: &str) -> ExitCode {
                     let number = id(key.strip_prefix(b"+").unwrap_or(key))?;
                     by_name.get_key_value(users.get(&number)?)
                 });
-                let Some((&login, &(uid, gid))) = account else {
+                let Some(account) = account else {
                     diag.error(
                         format!(
                             "{}: no such user",
@@ -171,6 +212,19 @@ pub fn run(name: &str) -> ExitCode {
                     out.write_all(key)?;
                     out.write_all(b" : ")?;
                 }
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                let (uid, gid, extra) = (
+                    account.uid,
+                    account.gid,
+                    if groups || default {
+                        account.group_list()?
+                    } else {
+                        Vec::new()
+                    },
+                );
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+                let (&login, &(uid, gid)) = account;
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
                 let extra = members
                     .iter()
                     .filter_map(|&(g, list)| {
@@ -185,7 +239,18 @@ pub fn run(name: &str) -> ExitCode {
                     login.unwrap_or(euid),
                     bu_sys::real_gid(),
                     bu_sys::effective_gid(),
+                    #[cfg(not(any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        target_os = "freebsd"
+                    )))]
                     session::groups(),
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                    if groups || default {
+                        session::groups()?
+                    } else {
+                        Vec::new()
+                    },
                 )
             };
             let mut ids = Vec::new();
@@ -194,23 +259,20 @@ pub fn run(name: &str) -> ExitCode {
                     ids.push(g);
                 }
             }
-            let mut display = |id: u32, is_user: bool| {
-                let db = if is_user { &users } else { &group_names };
-                match db.get(&id) {
-                    Some(s) if names => s.to_vec(),
-                    Some(s) if default => [format!("{id}(").as_bytes(), *s, b")"].concat(),
-                    None if names => {
-                        let kind = if is_user { "user" } else { "group" };
-                        diag.error(format!("cannot find name for {kind} ID {id}"), 1);
-                        failed = true;
-                        if matches!(name, "whoami" | "logname") {
-                            Vec::new()
-                        } else {
-                            id.to_string().into_bytes()
-                        }
+            let mut display = |id: u32, is_user: bool| match name_of(id, is_user).as_deref() {
+                Some(s) if names => s.to_vec(),
+                Some(s) if default => [format!("{id}(").as_bytes(), s, b")"].concat(),
+                None if names => {
+                    let kind = if is_user { "user" } else { "group" };
+                    diag.error(format!("cannot find name for {kind} ID {id}"), 1);
+                    failed = true;
+                    if matches!(name, "whoami" | "logname") {
+                        Vec::new()
+                    } else {
+                        id.to_string().into_bytes()
                     }
-                    _ => id.to_string().into_bytes(),
                 }
+                _ => id.to_string().into_bytes(),
             };
             if user {
                 let value = display(if real { uid } else { euid }, true);

@@ -53,13 +53,17 @@ fn main() -> ExitCode {
     }
     let line = if terminal {
         match bu_sys::identity::session::terminal_name(0) {
-            Some(name) => format!("/dev/{name}"),
+            Some(name) => [
+                b"/dev/".as_slice(),
+                std::ffi::OsStr::new(&name).as_encoded_bytes(),
+            ]
+            .concat(),
             None => return diag.error("cannot determine terminal name", 4),
         }
     } else {
-        "not a tty".to_owned()
+        b"not a tty".to_vec()
     };
-    match bu_io::stdout(|out| writeln!(out, "{line}")) {
+    match bu_io::stdout(|out| out.write_all(&line).and_then(|()| writeln!(out))) {
         Ok(()) => status.into(),
         Err(e) => diag.error(format!("write error: {e}"), 3),
     }

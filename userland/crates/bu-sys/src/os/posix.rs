@@ -28,8 +28,11 @@ mod notifications;
 pub use deferred::*;
 #[cfg(target_os = "macos")]
 pub use notifications::wait_for_child;
-#[cfg(not(target_os = "linux"))]
 pub mod identity;
+pub use identity::{group_name, owner_name};
+mod names;
+pub use names::{resolve_host, set_hostname, system_fields};
+pub(crate) mod credentials;
 #[cfg(all(test, target_os = "macos"))]
 mod mac_times;
 
@@ -254,24 +257,7 @@ pub mod process {
     pub fn setpriority(_: Scope, _: u32, _: i32) -> io::Result<()> {
         unsupported()
     }
-    pub fn chroot(_: &CStr) -> io::Result<()> {
-        unsupported()
-    }
-    pub fn setgroups(_: &[u32]) -> io::Result<()> {
-        unsupported()
-    }
-    pub fn setuid(_: u32) -> io::Result<()> {
-        unsupported()
-    }
-    pub fn setgid(_: u32) -> io::Result<()> {
-        unsupported()
-    }
-    pub fn setresuid(_: u32, _: u32, _: u32) -> io::Result<()> {
-        unsupported()
-    }
-    pub fn setresgid(_: u32, _: u32, _: u32) -> io::Result<()> {
-        unsupported()
-    }
+    pub use super::credentials::*;
 }
 
 #[cfg(not(target_os = "linux"))]

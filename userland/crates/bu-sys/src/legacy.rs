@@ -6,7 +6,10 @@ pub use os::posix::{
     change_directory, check_access, child_directory, isatty, isatty_fd, make_node, process_gone,
     random_bytes, set_file_times, set_link_times_at, wait_interval,
 };
+#[cfg(target_os = "breenix")]
 pub mod identity;
+#[cfg(target_os = "linux")]
+pub use os::posix::{group_name, identity, owner_name, resolve_host, set_hostname, system_fields};
 pub mod signal;
 pub mod terminal;
 
@@ -199,7 +202,9 @@ mod directory;
 pub use directory::{directory_names, Entry};
 
 mod file_status;
-pub use file_status::{fstatfs, group_name, mounts, owner_name, statfs, Mount};
+pub use file_status::{fstatfs, mounts, statfs, Mount};
+#[cfg(target_os = "breenix")]
+pub use file_status::{group_name, owner_name};
 
 fn os_error(Error::Os(errno): Error) -> io::Error {
     io::Error::from_raw_os_error(errno as i32)

@@ -15,10 +15,6 @@ pub mod session {
     #[cfg(target_os = "breenix")]
     pub use libbreenix::accounts::session::real_uid;
     pub use libbreenix::accounts::session::{groups, terminal_name, terminal_owner};
-    #[cfg(target_os = "linux")]
-    pub fn real_uid() -> u32 {
-        crate::user_ids().0
-    }
     pub fn account_by_uid(root: &std::path::Path, uid: u32) -> Option<Account> {
         let a = libbreenix::accounts::session::account_by_uid(root, uid)?;
         Some(Account {
@@ -33,9 +29,6 @@ pub mod session {
     }
 }
 
-#[cfg(target_os = "linux")]
-#[path = "os/posix/identity/parse.rs"]
-pub mod parse;
 #[cfg(target_os = "breenix")]
 pub mod parse {
     pub use libbreenix::accounts::parse::{absolute, fields, id, valid_name};

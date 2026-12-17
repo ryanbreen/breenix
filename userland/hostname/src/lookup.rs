@@ -1,9 +1,9 @@
 //! hostname(1) THE FQDN, hosts(5), and resolv.conf(5).
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
 use libbreenix::dns;
-use std::{
-    fs, io,
-    net::{IpAddr, Ipv4Addr},
-};
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+use std::net::Ipv4Addr;
+use std::{fs, io, net::IpAddr};
 
 #[derive(Default)]
 struct Record {
@@ -75,6 +75,29 @@ fn resolve(name: &[u8]) -> Option<Record> {
     if let Some(record) = hosts(&fs::read("/etc/hosts").unwrap_or_default(), name) {
         return Some(record);
     }
+    lookup(name)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn lookup(name: &[u8]) -> Option<Record> {
+    let (canonical, addresses) = bu_sys::resolve_host(name).ok()?;
+    let aliases = if name.eq_ignore_ascii_case(&canonical) {
+        vec![]
+    } else {
+        vec![name.to_vec()]
+    };
+    Some(Record {
+        canonical,
+        aliases,
+        addresses: addresses
+            .into_iter()
+            .map(|ip| ip.to_string().into_bytes())
+            .collect(),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+fn lookup(name: &[u8]) -> Option<Record> {
     let text = std::str::from_utf8(name).ok()?;
     if let Ok(address) = text.parse::<IpAddr>() {
         return Some(Record {

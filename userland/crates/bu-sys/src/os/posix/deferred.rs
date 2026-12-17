@@ -33,12 +33,6 @@ pub fn prepare_case_child(cmd: &mut Command, _: &[(Resource, u64)]) {
 pub fn wait_for_child<T>(_: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     unsupported()
 }
-pub fn system_fields() -> io::Result<[OsString; 6]> {
-    unsupported()
-}
-pub fn set_hostname(_: &[u8]) -> io::Result<()> {
-    unsupported()
-}
 pub fn set_clock_time(_: u32, _: &Timespec) -> io::Result<()> {
     unsupported()
 }
@@ -109,13 +103,6 @@ impl Mount {
 pub fn mounts() -> io::Result<Vec<Mount>> {
     unsupported()
 }
-pub fn owner_name(_: u32) -> Option<OsString> {
-    None
-}
-pub fn group_name(_: u32) -> Option<OsString> {
-    None
-}
-
 #[cfg(target_os = "freebsd")]
 pub mod terminal {
     use super::*;
