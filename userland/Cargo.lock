@@ -128,6 +128,7 @@ dependencies = [
  "bu-sys",
  "bu-time",
  "bu-walk",
+ "libbreenix",
 ]
 
 [[package]]

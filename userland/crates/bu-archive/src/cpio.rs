@@ -1,6 +1,6 @@
 //! POSIX pax, cpio interchange format (odc). cpio(5), Old Binary,
 //! New ASCII, and CRC formats. GNU cpio manual, Copy-out mode.
-//! See the four fixed-metadata suite goldens for case, zero fields,
+//! See the four fixed-metadata suite goldens for case, field padding,
 //! inode numbering, the trailer link count, and block padding.
 use super::*;
 

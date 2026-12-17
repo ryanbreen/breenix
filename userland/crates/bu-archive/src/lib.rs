@@ -24,7 +24,7 @@ const CHAR: u32 = 0o020000;
 const BLOCK: u32 = 0o060000;
 const FIFO: u32 = 0o010000;
 const SOCKET: u32 = 0o140000;
-// Local limits, independent of untrusted sizes. Payloads never enter these buffers.
+// Local limits, independent of untrusted sizes. Payloads stream separately.
 const PATH_LIMIT: usize = 4096;
 const EXT_LIMIT: usize = 1024 * 1024;
 const MAX_SPANS: usize = 65536;
@@ -147,7 +147,7 @@ fn bytes(r: &mut impl Read, n: u64, max: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-// The btest meter charges every header, extension, padding read, and
+// The btest meter charges header, extension, padding, and
 // payload chunk, including the read that encounters EOF.
 struct Input<R> {
     inner: R,

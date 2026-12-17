@@ -11,5 +11,9 @@ bu-time = { path = "../bu-time" }
 bu-regex = { path = "../bu-regex" }
 bu-walk = { path = "../bu-walk" }
 
+[target.'cfg(target_os = "breenix")'.dependencies]
+libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

@@ -1,7 +1,9 @@
-//! Only single, validated components cross the *at boundary. Never open
-//! existing leaf files for writing. Hard links refer only to materialized
+//! Pass one validated component to each *at call. Unlink
+//! existing leaves before exclusive creation. Hard links refer only to materialized
 //! members, and symlinks are installed after the last data write.
 use super::*;
+#[cfg(target_os = "breenix")]
+use libbreenix::syscall::{nr, raw};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString},
@@ -38,6 +40,7 @@ extern "C" {
     ) -> i32;
     fn fchownat(fd: i32, path: *const std::ffi::c_char, uid: u32, gid: u32, flags: i32) -> i32;
     fn openat(fd: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
+    #[cfg(not(target_os = "breenix"))]
     fn mkdirat(fd: i32, name: *const std::ffi::c_char, mode: u32) -> i32;
     fn unlinkat(fd: i32, name: *const std::ffi::c_char, flags: i32) -> i32;
     fn linkat(
@@ -47,12 +50,22 @@ extern "C" {
         new: *const std::ffi::c_char,
         flags: i32,
     ) -> i32;
+    #[cfg(not(target_os = "breenix"))]
     fn symlinkat(target: *const std::ffi::c_char, dir: i32, name: *const std::ffi::c_char) -> i32;
     fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
     #[cfg(not(target_os = "macos"))]
     fn mknodat(fd: i32, name: *const std::ffi::c_char, mode: u32, dev: u64) -> i32;
     #[cfg(target_os = "macos")]
     fn mkfifoat(fd: i32, name: *const std::ffi::c_char, mode: u16) -> i32;
+}
+// The E6 static library lacks the two hosted *at exports. Use the
+// same negative errno convention as bu_sys::directory on this target.
+#[cfg(target_os = "breenix")]
+fn syscall_result(value: u64) -> Result<()> {
+    match value as i64 {
+        error @ ..=-1 => Err(io::Error::from_raw_os_error(-error as i32)),
+        _ => Ok(()),
+    }
 }
 fn check(rc: i32) -> Result<()> {
     if rc < 0 {
@@ -71,6 +84,16 @@ fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
     match open(parent, name, DIRECTORY) {
         Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
             // SAFETY: name is a single terminated component under parent.
+            #[cfg(target_os = "breenix")]
+            syscall_result(unsafe {
+                raw::syscall3(
+                    nr::MKDIRAT,
+                    parent.as_raw_fd() as u64,
+                    name.as_ptr() as u64,
+                    0o777,
+                )
+            })?;
+            #[cfg(not(target_os = "breenix"))]
             check(unsafe { mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) })?;
             open(parent, name, DIRECTORY)
         }
@@ -115,7 +138,7 @@ struct Attr {
 }
 impl Attr {
     // utimensat(2) and fchownat(2), AT_SYMLINK_NOFOLLOW in the
-    // Darwin and Breenix ABIs. Never open a device or FIFO for metadata.
+    // Darwin and Breenix ABIs. Use no-follow metadata updates on devices and FIFOs.
     fn apply_at(&self, dir: &File, name: &CStr) -> Result<()> {
         let flags = if cfg!(target_os = "macos") {
             0x20
@@ -272,9 +295,9 @@ impl Root {
             }
             unlink(&parent, &leaf)?;
             // The command is single threaded. Apply the already masked mode
-            // at creation so we never need a following chmod on this path.
+            // at creation to avoid a symlink-following chmod.
             let previous = bu_sys::replace_umask(0);
-            // SAFETY: the device is created but never opened. Only this component
+            // SAFETY: mknodat creates the node without opening it. Only this component
             // is passed to the kernel, relative to the verified parent.
             #[cfg(not(target_os = "macos"))]
             let created = check(unsafe {
@@ -301,6 +324,16 @@ impl Root {
                 let target = CString::new(link)?;
                 unlink(&parent, &leaf)?;
                 // SAFETY: both strings outlive the call. symlinkat stores target verbatim.
+                #[cfg(target_os = "breenix")]
+                syscall_result(unsafe {
+                    raw::syscall3(
+                        nr::SYMLINKAT,
+                        target.as_ptr() as u64,
+                        parent.as_raw_fd() as u64,
+                        leaf.as_ptr() as u64,
+                    )
+                })?;
+                #[cfg(not(target_os = "breenix"))]
                 check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr()) })?;
                 attr.apply_at(&parent, &leaf)
             })();
@@ -308,7 +341,7 @@ impl Root {
                 failure.get_or_insert(err);
             }
         }
-        // Reverse byte order visits every child before its own parent.
+        // Reverse byte order places descendants before parents.
         for (name, attr) in self.dirs.iter().rev() {
             let result = self
                 .parent(name, false)

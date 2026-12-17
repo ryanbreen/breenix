@@ -269,7 +269,7 @@ pub fn run<R: Read>(o: &Options, r: &mut Input<R>) -> Result<()> {
     }
     if let Some(mut dest) = root {
         // nlink includes names outside the archived subset. At the
-        // trailer, an all-zero group represents an empty inode.
+        // trailer, a group with no data represents an empty inode.
         for mut group in links.into_values() {
             if let Some(mut e) = group.empty.take() {
                 e.name = group
