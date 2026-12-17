@@ -42,6 +42,16 @@ fn stage3_mappings_and_abbreviations() {
 }
 
 #[test]
+fn line_undo_follows_the_line_that_became_current() {
+    let deleted = edit(b"a\nb\nc", b"jddU");
+    let opened = edit(b"a\nb", b"jOnew\x1bU");
+    assert_eq!(deleted.editor.buffer.bytes(), b"a\nc\n");
+    assert_eq!(opened.editor.buffer.bytes(), b"a\n\nb\n");
+    let edited = edit(b"one", b"rXlrYU");
+    assert_eq!(edited.editor.buffer.bytes(), b"one\n");
+}
+
+#[test]
 fn stage3_shift() {
     let vi = edit(b"one\ntwo\nthree", b":set sw=2\r>>");
     assert_eq!(vi.editor.buffer.bytes(), b"  one\ntwo\nthree\n");

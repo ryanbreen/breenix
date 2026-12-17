@@ -46,7 +46,7 @@ pub struct Visual {
     expansion: usize,
     replace: bool,
     quoted: bool,
-    original: Option<(usize, Text)>,
+    original: Option<(u64, Text)>,
     zsize: usize,
     pub redraw: bool,
     pub alert: bool,
@@ -132,12 +132,15 @@ impl Visual {
         self.expansion -= 1;
     }
     fn raw_key(&mut self, key: Key, out: &mut dyn io::Write) {
-        if self
-            .original
-            .as_ref()
-            .is_none_or(|(row, _)| *row != self.pos.row)
-        {
-            self.original = Some((self.pos.row, self.line(self.pos.row).into()));
+        let id = self.editor.buffer.line_id(self.pos.row);
+        if self.original.as_ref().map(|(saved, _)| *saved) != id {
+            // The first typed byte creates line one in an empty buffer.
+            let before = if self.inserting && self.original.is_none() {
+                &b""[..]
+            } else {
+                self.line(self.pos.row)
+            };
+            self.original = id.map(|id| (id, before.into()));
         }
         self.message.clear();
         if self.keys.is_empty() {
@@ -527,8 +530,10 @@ impl Visual {
                     return Ok(());
                 }
                 b'U' => {
-                    let (row, text) = self.original.clone().ok_or("No previous line")?;
-                    self.editor.buffer.edit(row - 1, 1, vec![text])?;
+                    let (_, text) = self.original.clone().ok_or("No previous line")?;
+                    if self.line(self.pos.row) != text.as_ref() {
+                        self.editor.buffer.edit(self.pos.row - 1, 1, vec![text])?;
+                    }
                     self.sync();
                     return Ok(());
                 }

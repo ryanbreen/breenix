@@ -59,6 +59,9 @@ impl Buffer {
     pub fn line(&self, n: usize) -> Option<&[u8]> {
         self.lines.get(n.checked_sub(1)?).map(|l| l.text.as_ref())
     }
+    pub fn line_id(&self, n: usize) -> Option<u64> {
+        self.lines.get(n.checked_sub(1)?).map(|l| l.id)
+    }
     pub fn bytes(&self) -> Vec<u8> {
         self.range(1, self.len())
     }
@@ -81,6 +84,7 @@ impl Buffer {
     }
     pub(crate) fn load(&mut self, data: &[u8], partial: bool) {
         *self = Self {
+            clock: self.clock,
             registers: std::mem::take(&mut self.registers),
             characterwise: std::mem::take(&mut self.characterwise),
             ..Self::default()
@@ -120,11 +124,8 @@ impl Buffer {
     }
     pub(crate) fn replace(&mut self, at: usize, remove: usize, lines: Vec<Text>) {
         let mut insert = self.fresh(lines);
-        // Preserve the identity of the edited line across replacements.
-        if remove != 0
-            && !insert.is_empty()
-            && self.marks.values().any(|id| *id == self.lines[at].id)
-        {
+        // Marks and vi U both follow the first line across in-place edits.
+        if remove != 0 && !insert.is_empty() {
             insert[0].id = self.lines[at].id;
         }
         self.splice(at, remove, insert)
