@@ -1,0 +1,42 @@
+.TH BZCAT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+bzcat \- write decompressed bzip2 data to standard output
+.SH SYNOPSIS
+.B bzcat [\-cdkst1\-9] [\-\-] [FILE ...]
+.SH DESCRIPTION
+Decode bzip2 streams without changing the input files. With no arguments,
+read standard input. Members within a file and files on the command line
+are processed in order. No separator is inserted between them.
+.PP
+An error in a later block can occur after earlier bytes have reached
+standard output. Check the exit status before using the result.
+.SH OPTIONS
+.TP
+.B \-d, \-\-decompress
+Select decompression, the default.
+.TP
+.B \-c, \-\-stdout
+Select standard output explicitly.
+.TP
+.B \-k, \-\-keep
+Accepted for compatibility. Input files are kept by default.
+.TP
+.B \-t, \-\-test
+Check the block and stream checksums without producing output.
+Do not combine with an explicit -c.
+.TP
+.B \-s, \-\-small
+Use compact row indexes while decoding.
+.TP
+.B \-1 through \-9
+Accepted and ignored. The input header supplies the block limit.
+.SH EXIT STATUS
+Exit 0 on success, 1 for an option or file error, and 2 for invalid
+compressed data. Legacy randomised blocks are unsupported.
+.SH EXAMPLE
+.EX
+bzcat first.bz2 second.bz2 > joined
+bzcat -t input.bz2
+.EE
+.SH SEE ALSO
+bzip2(1), bunzip2(1)

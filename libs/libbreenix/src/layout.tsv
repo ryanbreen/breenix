@@ -78,6 +78,12 @@ bin seq bin 0755 0
 bin od bin 0755 0
 bin hexdump bin 0755 0
 bin hd usr/bin 0755 0
+bin xz usr/bin 0755 0
+bin unxz usr/bin 0755 0
+bin xzcat usr/bin 0755 0
+bin lzma usr/bin 0755 0
+bin unlzma usr/bin 0755 0
+bin lzcat usr/bin 0755 0
 bin xxd usr/bin 0755 0
 bin strings usr/bin 0755 0
 bin basenc usr/bin 0755 0
@@ -90,6 +96,9 @@ bin cal usr/bin 0755 0
 bin cp bin 0755 0
 bin mv bin 0755 0
 bin install bin 0755 0
+bin bzip2 bin 0755 0
+bin bunzip2 bin 0755 0
+bin bzcat bin 0755 0
 bin dd bin 0755 0
 bin chmod bin 0755 0
 bin chown bin 0755 0
