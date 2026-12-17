@@ -1,0 +1,12 @@
+[package]
+name = "fbset"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-run = { path = "../crates/bu-run" }
+libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+
+[lints]
+workspace = true

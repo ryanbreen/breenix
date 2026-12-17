@@ -157,3 +157,5 @@ pub fn key(fd: &File, index: u8) -> io::Result<kd::KbEntry> {
 pub fn restore_key(fd: &File, entry: &kd::KbEntry) -> io::Result<()> {
     request(fd, kd::KDSKBENT, entry as *const _ as u64).map(drop)
 }
+
+pub mod font;

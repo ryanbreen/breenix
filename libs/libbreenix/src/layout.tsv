@@ -134,6 +134,8 @@ bin setconsole usr/sbin 0755 0
 bin setlogcons usr/sbin 0755 0
 bin chvt usr/bin 0755 0
 bin fgconsole usr/bin 0755 0
+bin setfont usr/bin 0755 0
+bin fbset usr/bin 0755 0
 bin loadkeys usr/bin 0755 0
 bin dumpkeys usr/bin 0755 0
 bin kbd_mode usr/bin 0755 0
