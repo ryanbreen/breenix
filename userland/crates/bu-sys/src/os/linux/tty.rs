@@ -79,8 +79,12 @@ pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
 }
 
 pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
+    set_number(fd.as_raw_fd(), action, attrs)
+}
+
+pub(crate) fn set_number(fd: i32, action: i32, attrs: &Termios) -> io::Result<()> {
     // SAFETY: the converted record lives through the call.
-    checked(unsafe { set(fd.as_raw_fd(), action, &attrs.into()) })
+    checked(unsafe { set(fd, action, &attrs.into()) })
 }
 
 pub fn cfmakeraw(t: &mut Termios) {
@@ -166,6 +170,10 @@ pub fn controlling_stdout(cmd: &mut Command) {
 }
 
 // poll(2), tested by recorder_io on a pipe and a PTY.
+extern "C" {
+    fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
+}
+
 #[repr(C)]
 struct PollFd {
     fd: i32,
@@ -181,9 +189,6 @@ pub fn poll_terminal(
     writing: bool,
     timeout_ms: i32,
 ) -> io::Result<(bool, bool, bool)> {
-    extern "C" {
-        fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
-    }
     let mut fds = [
         PollFd {
             fd: master.as_raw_fd(),
@@ -207,4 +212,9 @@ pub fn poll_terminal(
 
 pub fn pty_closed(error: &io::Error) -> bool {
     error.raw_os_error() == Some(EIO)
+}
+
+pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
+    // SAFETY: poll(2) accepts a null array when nfds is 0.
+    checked(unsafe { poll(std::ptr::null_mut(), 0, timeout) })
 }

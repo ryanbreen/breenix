@@ -1,10 +1,6 @@
 //! less(1) INPUT PREPROCESSOR. Keep the file name out of shell source:
 //! substitute a quoted positional parameter and pass the original bytes as argv.
 use super::options::{Options, Processing};
-use libbreenix::{
-    io::{poll, poll_events::POLLIN, PollFd},
-    Fd,
-};
 use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeMap,
@@ -13,7 +9,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     os::{
-        fd::{AsFd, AsRawFd, OwnedFd},
+        fd::{AsFd, OwnedFd},
         unix::ffi::{OsStrExt, OsStringExt},
     },
     process::{Child, Command, Stdio},
@@ -285,13 +281,8 @@ impl Source {
         if self.eof {
             return Ok(false);
         }
-        let fd = Fd::from_raw(self.input.file.as_raw_fd() as u64);
-        match poll(&mut [PollFd::new(fd, POLLIN)], 0) {
-            Ok(0) | Err(libbreenix::error::Error::Os(libbreenix::Errno::EINTR)) => {
-                return Ok(false)
-            }
-            Err(e) => return Err(io::Error::other(e.to_string())),
-            _ => (),
+        if !bu_sys::screen::pager_ready(self.input.file.as_fd())? {
+            return Ok(false);
         }
         let mut buf = [0; BLOCK];
         let n = self.input.read(&mut buf[..self.block_size])?;

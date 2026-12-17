@@ -198,6 +198,32 @@ table! {
         ICANON: u32 = 0x100;
         VEOF: usize = 0;
     }
+    "termios(4)" => screen_modes {
+        BRKINT: u32 = 2;
+        ICRNL: u32 = 0x100;
+        OPOST: u32 = 1;
+        ONLCR: u32 = 2;
+        EXPAND_TABS: u32 = 4;
+        ISIG: u32 = 0x80;
+        ECHONL: u32 = 0x10;
+        ECHOCTL: u32 = 0x40;
+        VMIN: usize = 16;
+        VTIME: usize = 17;
+        VSTART: usize = 12;
+        VSTOP: usize = 13;
+        VDISCARD: usize = 15;
+        VLNEXT: usize = 14;
+        DISABLED: u8 = 255;
+    }
+    "tcflush(3)" => input_readiness { TCIFLUSH: i32 = 1; }
+    "sigaction(2), kill(2)" => job_signals {
+        SIGSTOP: i32 = 17;
+        SIGCONT: i32 = 19;
+        SIGURG: i32 = 16;
+        SIGTSTP: i32 = 18;
+        SIGTTIN: i32 = 21;
+        SIGTTOU: i32 = 22;
+    }
     "poll(2)" => readiness {
         POLLIN: i16 = 1;
         POLLOUT: i16 = 4;

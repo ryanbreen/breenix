@@ -78,7 +78,10 @@ pub mod signal {
         SIG_IGN,
     };
     #[cfg(target_os = "macos")]
-    pub use crate::os::abi::{SIGUSR1, SIGWINCH, SIG_BLOCK, SIG_SETMASK, SIG_UNBLOCK};
+    pub use crate::os::abi::{
+        SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGWINCH, SIG_BLOCK,
+        SIG_SETMASK, SIG_UNBLOCK,
+    };
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct Signal(i32);
     macro_rules! names {
@@ -93,6 +96,18 @@ pub mod signal {
         }
     }
     names!(
+        #[cfg(target_os = "macos")]
+        CONT = SIGCONT,
+        #[cfg(target_os = "macos")]
+        URG = SIGURG,
+        #[cfg(target_os = "macos")]
+        STOP = SIGSTOP,
+        #[cfg(target_os = "macos")]
+        TSTP = SIGTSTP,
+        #[cfg(target_os = "macos")]
+        TTIN = SIGTTIN,
+        #[cfg(target_os = "macos")]
+        TTOU = SIGTTOU,
         #[cfg(target_os = "macos")]
         USR1 = SIGUSR1,
         #[cfg(target_os = "macos")]

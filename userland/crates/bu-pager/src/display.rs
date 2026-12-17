@@ -6,7 +6,10 @@ use super::{
     options::Options,
 };
 use bu_screen::{InputMode, Screen, Terminal};
-use bu_sys::terminal::{cc, lflag, Termios, TCSANOW};
+use bu_sys::{
+    screen,
+    terminal::{Termios, TCSANOW},
+};
 use std::{
     io::{self, Write},
     os::fd::AsFd,
@@ -48,18 +51,21 @@ impl Display {
         // more(1) takes commands on the diagnostic terminal. If it has
         // been redirected, leave the line discipline unchanged.
         if !more || bu_sys::isatty(io::stderr().as_fd()) {
-            attrs.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::ECHONL);
-            attrs.c_cc[cc::VMIN] = 1;
-            attrs.c_cc[cc::VTIME] = 0;
+            attrs.c_lflag &= !(screen::ICANON | screen::ECHO | screen::ECHONL);
+            attrs.c_cc[screen::VMIN] = 1;
+            attrs.c_cc[screen::VTIME] = 0;
         }
         if !more {
-            // termios(3) TAB3 and VDISCARD, TCGETS values in navigate.out.
-            const TAB3: u32 = 0x1800;
-            const VDISCARD: usize = 13;
-            attrs.c_lflag &= !(lflag::ECHOE | lflag::ECHOK);
-            attrs.c_oflag |= TAB3;
-            for slot in [cc::VSTART, cc::VSTOP, VDISCARD, cc::VLNEXT] {
-                attrs.c_cc[slot] = 0;
+            // Expand tabs and disable flow control, discard, and literal-next keys.
+            attrs.c_lflag &= !(screen::ECHOE | screen::ECHOK);
+            attrs.c_oflag |= screen::EXPAND_TABS;
+            for slot in [
+                screen::VSTART,
+                screen::VSTOP,
+                screen::VDISCARD,
+                screen::VLNEXT,
+            ] {
+                attrs.c_cc[slot] = screen::DISABLED;
             }
         }
         let display = Self {
