@@ -108,4 +108,16 @@ mod native {
     }
 }
 
-pub(super) use native::{get, list, set};
+pub(super) use native::{get, set};
+
+pub(super) fn list(file: &File, names: &mut [u8]) -> Result<usize> {
+    match native::list(file, names) {
+        // The VFS default reports EOPNOTSUPP for the entire filesystem.
+        // Leave permission failures and errors reading individual values intact.
+        #[cfg(target_os = "breenix")]
+        Err(e) if e.raw_os_error() == Some(libbreenix::Errno::EOPNOTSUPP as i32) => Ok(0),
+        #[cfg(not(target_os = "breenix"))]
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(0),
+        result => result,
+    }
+}

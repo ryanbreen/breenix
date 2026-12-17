@@ -18,6 +18,8 @@ a fixed-metadata file without attributes. `x-restore` checks the output
 tree, including the member's timestamp. `x-refused` uses two unsupported
 `none.*` names on a file and a directory. The four warnings leave the
 exit status, modes, timestamps, and a later hard link intact.
+`x-unsupported` archives the procfs directory and its version file.
+Like ext2, procfs lacks an attribute backend. Both members must be written.
 
 Run `python3 userland/tar/xattrs.py PATH_TO_BUILT_TAR` on a host with
 writable user attributes. The tree format omits xattrs, so these checks
