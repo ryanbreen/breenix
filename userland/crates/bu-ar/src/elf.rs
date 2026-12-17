@@ -40,13 +40,12 @@ impl Object<'_> {
             b.iter().fold(0, |v, &c| v << 8 | u64::from(c))
         }
     }
+    fn section_size(&self, h: &[u8]) -> u64 {
+        self.num(if self.wide { &h[32..40] } else { &h[20..24] })
+    }
     fn section(&mut self, h: &[u8]) -> Result<Vec<u8>> {
-        let (off, size) = if self.wide {
-            (&h[24..32], &h[32..40])
-        } else {
-            (&h[16..20], &h[20..24])
-        };
-        self.range(self.num(off), self.num(size))
+        let off = if self.wide { &h[24..32] } else { &h[16..20] };
+        self.range(self.num(off), self.section_size(h))
     }
 }
 
@@ -95,7 +94,18 @@ impl Index {
             (obj.num(&h[32..36]), obj.num(&h[48..50]), 40, 16, 24)
         };
         self.present = true;
-        let sections = obj.range(off, n * shsize)?;
+        // ELF gABI ch. 4: e_shnum escapes to section zero's sh_size
+        // at SHN_LORESERVE. A zero e_shoff means no section table.
+        let count = if n == 0 && off != 0 {
+            let first = obj.range(off, shsize)?;
+            obj.section_size(&first)
+        } else {
+            n
+        };
+        let size = count
+            .checked_mul(shsize)
+            .ok_or("ELF section count overflow")?;
+        let sections = obj.range(off, size)?;
         let Some(sym) = sections
             .chunks_exact(shsize as usize)
             .find(|h| obj.num(&h[4..8]) == 2)
