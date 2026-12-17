@@ -403,6 +403,8 @@ Save the previous file before extracting a replacement or writing a new
 archive. Choose simple for a suffix, numbered for .~1~, .~2~, and so on,
 or existing for numbering only when a numbered backup exists.
 The default comes from VERSION_CONTROL and otherwise uses existing.
+Once tar saves an existing file, it extracts the replacement even with
+\-\-keep\-old\-files, \-\-skip\-old\-files, or \-\-keep\-newer\-files.
 .TP
 .B \-\-suffix=TEXT
 Enable backups and set the simple suffix. The default comes from

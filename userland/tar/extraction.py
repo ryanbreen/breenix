@@ -131,6 +131,18 @@ class Extraction(unittest.TestCase):
                     archive="command", status=2)
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_backup_before_keep(self):
+        for flag in ("--keep-old-files", "--skip-old-files", "--keep-newer-files"):
+            with self.subTest(flag=flag):
+                self.file.write_bytes(b"old")
+                os.utime(self.file, (2000000000, 2000000000))
+                p = self.unpack("--backup=simple", flag)
+                self.assertEqual(p.stderr, b"")
+                self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+                backup = self.dest / "member~"
+                self.assertEqual(backup.read_bytes(), b"old")
+                backup.unlink()
+
     def test_backup_bytes(self):
         self.file.write_bytes(b"old")
         self.unpack(b"--suffix=.\xff", "--overwrite")

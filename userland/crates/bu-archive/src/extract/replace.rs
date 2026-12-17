@@ -91,6 +91,9 @@ impl Root {
                 _ => Action::Create,
             });
         }
+        if !is_dir && !self.symlinks.contains_key(&e.name) && o.backup.save(dir, leaf)? {
+            return Ok(Action::Create);
+        }
         match p.choice {
             Some("keep-old-files") if e.kind() == DIR && old.kind == FILE => {
                 return Ok(Action::Skip);
@@ -110,9 +113,6 @@ impl Root {
             }
             Some("overwrite") if is_dir && e.kind() == FILE && !e.hard => {
                 return Err(message(&e.name, "Cannot open: Is a directory"));
-            }
-            _ if !is_dir && !self.symlinks.contains_key(&e.name) && o.backup.save(dir, leaf)? => {
-                return Ok(Action::Create);
             }
             Some("overwrite") if old.kind == FILE && e.kind() == FILE && !e.hard => {
                 if let Some(file) = overwrite(dir, leaf)? {
