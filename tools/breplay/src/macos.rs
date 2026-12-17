@@ -25,6 +25,7 @@ mod native {
         pub fn process_limit() -> i32;
         pub fn prepare_child(controlling: i32, limit: i32, memory: u64) -> i32;
         pub fn invalid_name(error: i32) -> i32;
+        pub fn inherited_priority(value: *mut i32) -> i32;
         pub fn make_nonblocking(fd: i32) -> i32;
         pub fn terminate_group(pid: i32) -> i32;
         pub fn terminal_pair(master: *mut i32, slave: *mut i32, raw: i32) -> i32;
@@ -39,6 +40,14 @@ fn check(result: i32) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+pub fn priority() -> io::Result<(i32, i32)> {
+    let mut value = 0;
+    // SAFETY: the output slot remains live for the call.
+    check(unsafe { native::inherited_priority(&mut value) })?;
+    // macOS getpriority(2), priority_from_the_launcher. On macOS 27.0.1
+    // setpriority(PRIO_PROCESS, 0, 25) read back as 20.
+    Ok((value, 20))
 }
 pub fn unprivileged() -> io::Result<()> {
     // SAFETY: no arguments.
@@ -87,12 +96,14 @@ pub fn command(binary: &Path, dir: &Path, case: &Case, program: &str) -> io::Res
             (subpath "/Library/Apple") (subpath "/private/var/run") (literal "/"))
     "#,
     );
+    if crate::shell(program, case) {
+        profile.push_str(r#"(allow file-read-data (literal "/bin/sh"))"#);
+    }
     if crate::recorder_shell(program, case) {
         // Only new PTY device names can be opened for writing. Protect
         // terminals already in use, including the invoking session.
         profile.push_str(
             r##"
-            (allow file-read-data (literal "/bin/sh"))
             (allow file-write-data (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9][0-9][0-9]+$"))
         "##,
         );

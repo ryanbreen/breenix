@@ -1,4 +1,6 @@
 //! Run one unprivileged suite against a verified, prebuilt command.
+#[cfg(test)]
+mod backlog;
 mod capture;
 #[path = "../../../userland/btest/src/compare.rs"]
 mod compare;
@@ -24,10 +26,11 @@ use std::{
     io::{self, Seek, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, PermissionsExt},
+        fs::{symlink, DirBuilderExt, PermissionsExt},
+        process::ExitStatusExt,
     },
     path::{Path, PathBuf},
-    process::{ExitCode, Stdio},
+    process::{Child, ExitCode, Stdio},
     time::{Duration, Instant},
 };
 
@@ -90,6 +93,71 @@ fn needs_echo(program: &str, case: &Case) -> bool {
         ) && case.argv.iter().any(|arg| arg == "echo")
 }
 
+// Only fixed sibling names can reach stage(). Some commands are implicit
+// in editor input, pager configuration, or a shell script.
+fn helpers(program: &str, case: &Case) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if needs_echo(program, case) {
+        names.push("echo");
+    }
+    let candidates: &[&str] = match program {
+        "nice" | "setsid" => &["true", "false", "tty"],
+        "timeout" | "taskset" | "flock" | "time" | "xargs" => &["true", "false"],
+        "stdbuf" => &["printenv"],
+        _ => &[],
+    };
+    for &name in candidates {
+        if case.argv.iter().any(|arg| arg == name) {
+            names.push(name);
+        }
+    }
+    match (program, case.id.as_str()) {
+        ("man", "pager") => names.push("head"),
+        ("vi", "filter-lines") | ("ex", "filter") => names.push("tr"),
+        ("watch", "change" | "diff") => names.push("touch"),
+        ("watch", "key-interrupt" | "key-quit" | "key-suspend" | "key-terminate") => {
+            names.push("cat")
+        }
+        _ => (),
+    }
+    names
+}
+
+fn path_shell(program: &str, case: &Case) -> bool {
+    matches!(program, "timeout" | "nohup") && case.argv.iter().any(|a| a == "sh")
+        || matches!(
+            (program, case.id.as_str()),
+            ("vi", "filter-lines") | ("ex", "filter")
+        )
+}
+
+fn shell(program: &str, case: &Case) -> bool {
+    recorder_shell(program, case)
+        || path_shell(program, case)
+        || match program {
+            "env" | "xargs" => case.argv.iter().any(|a| a == "/bin/sh"),
+            "less" => {
+                case.env.contains_key("LESSOPEN")
+                    && !case.env.contains_key("LESSSECURE")
+                    && !case.argv.iter().any(|a| a == "-L")
+            }
+            "flock" => case.argv.iter().any(|a| a == "-c"),
+            "watch" => !matches!(case.id.as_str(), "direct" | "invalid"),
+            _ => false,
+        }
+}
+
+fn private_target(program: &str, case: &Case) -> bool {
+    if program != "kill" {
+        return false;
+    }
+    let args: Vec<_> = case.argv.iter().map(|a| a.as_bytes()).collect();
+    matches!(
+        args.as_slice(),
+        [b"-s", b"0", b"{pid}"] | [b"-9", b"{pid}"] | [b"{pid}", b"-KILL"] | [b"-sKILL", b"{pid}"]
+    )
+}
+
 fn unsupported(program: &str, case: &Case) -> Option<Reason> {
     if matches!(program, "adjtimex" | "hwclock") {
         return Some(Reason::Clock);
@@ -104,6 +172,9 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
         return Some(Reason::Privileged);
     }
     for key in case.env.keys() {
+        if key == "BTEST_PROCESS" && private_target(program, case) {
+            continue;
+        }
         if key.starts_with("BTEST_") && !matches!(key.as_str(), "BTEST_TERMINAL" | "BTEST_TIME") {
             return Some(Reason::MissingFacility);
         }
@@ -120,7 +191,11 @@ fn unsupported(program: &str, case: &Case) -> Option<Reason> {
         let shell = key == "SHELL" && value == "/bin/sh" && matches!(program, "script" | "resize");
         (!shell).then_some(value)
     });
-    for arg in case.argv.iter().chain(environment) {
+    let args = case.argv.iter().filter(|arg| {
+        !(matches!(program, "env" | "xargs") && *arg == "/bin/sh"
+            || program == "flock" && *arg == "/proc/self/exe")
+    });
+    for arg in args.chain(environment) {
         let bytes = arg.as_bytes();
         for value in bytes.split(|&b| b == b'=' || b == b':') {
             let at =
@@ -202,6 +277,59 @@ fn recorder_shell_fixture() {
     assert!(unsupported("script", case).is_some());
 }
 
+// A private cat blocks on our pipe in its own restricted session. Its PID
+// stays reserved until we reap it, even if the command sends SIGKILL.
+struct Target {
+    child: Child,
+    signal: Option<i32>,
+}
+
+impl Target {
+    fn start(binary: &Path, dir: &Path, case: &Case) -> Result<Option<Self>> {
+        let Some(mode) = case.env.get("BTEST_PROCESS") else {
+            return Ok(None);
+        };
+        let signal = match mode.as_bytes() {
+            b"alive" => None,
+            b"9" => Some(9),
+            _ => return Err("invalid process fixture".into()),
+        };
+        let child = host::command(&binary.with_file_name("cat"), dir, case, "cat")?
+            .current_dir(dir)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Some(Self { child, signal }))
+    }
+
+    fn finish(mut self) -> Result<()> {
+        if self.signal.is_none() && self.child.try_wait()?.is_some() {
+            return Err("process fixture exited before the probe completed".into());
+        }
+        // wait closes stdin. An unsignalled cat exits normally on EOF,
+        // so a missed signal fails without a timeout or cleanup signal.
+        let status = self.child.wait()?;
+        if self
+            .signal
+            .map_or(!status.success(), |s| status.signal() != Some(s))
+        {
+            return Err(format!("unexpected process fixture status: {status}").into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 fn run_case(
     suite: &Path,
     program: &str,
@@ -234,16 +362,17 @@ fn run_case(
     let command_start = Instant::now();
     let mut cmd = host::command(binary, dir, case, program)?;
     let io_start = Instant::now();
-    cmd.current_dir(dir)
-        .env_clear()
-        .env("PATH", binary.parent().unwrap())
+    cmd.current_dir(dir).env_clear();
+    // Spill files belong under the case's write policy and scratch budget.
+    // env prints its inherited environment, which has no TMPDIR in capture.
+    if program != "env" {
+        cmd.env("TMPDIR", dir);
+    }
+    cmd.env("PATH", binary.parent().unwrap())
         .env("HOME", dir)
-        // Spill files belong under the case's write policy and scratch budget.
-        .env("TMPDIR", dir)
         .env("TZ", "UTC")
         .env("LC_ALL", "C.UTF-8")
         .envs(case.env.iter().filter(|(k, _)| !k.starts_with("BTEST_")))
-        .args(variant.args(case))
         .stderr(Stdio::piped());
     let raw = case.env.contains_key("BTEST_TERMINAL");
     if raw {
@@ -275,6 +404,16 @@ fn run_case(
         _ => Stdio::piped(),
     });
     budget.check()?;
+    let target = Target::start(binary, dir, case)?;
+    for arg in variant.args(case) {
+        if let Some(target) = target.as_ref().filter(|_| arg == "{pid}") {
+            cmd.arg(target.child.id().to_string());
+        } else if cfg!(target_os = "macos") && program == "flock" && arg == "/proc/self/exe" {
+            cmd.arg(binary);
+        } else {
+            cmd.arg(arg);
+        }
+    }
     let now = Instant::now();
     if now >= deadline {
         return Err(format!(
@@ -293,6 +432,9 @@ fn run_case(
     };
     #[cfg(target_os = "macos")]
     let result = capture::run(cmd, case, bytes.as_deref(), deadline, budget)?;
+    if let Some(target) = target {
+        target.finish()?;
+    }
     budget.check()?;
     let (status, out, err) = result;
     let diff = compare::check(case, binary, dir, goldens, status, &out, &err)?;
@@ -339,12 +481,20 @@ fn replay(
     fs::create_dir(&bin)?;
     let exe = bin.join(&suite.binary);
     stage(&suite.program, binary, &exe)?;
-    if suite
-        .cases
-        .iter()
-        .any(|case| needs_echo(&suite.program, case))
-    {
-        stage("echo", &binary.with_file_name("echo"), &bin.join("echo"))?;
+    let mut siblings = std::collections::BTreeSet::new();
+    let mut sh = false;
+    for case in &suite.cases {
+        siblings.extend(helpers(&suite.program, case));
+        if private_target(&suite.program, case) && case.env.contains_key("BTEST_PROCESS") {
+            siblings.insert("cat");
+        }
+        sh |= path_shell(&suite.program, case);
+    }
+    for name in siblings {
+        stage(name, &binary.with_file_name(name), &bin.join(name))?;
+    }
+    if sh {
+        symlink("/bin/sh", bin.join("sh"))?;
     }
     for alias in aliases {
         if Path::new(&alias).file_name() != Some(alias.as_os_str())
