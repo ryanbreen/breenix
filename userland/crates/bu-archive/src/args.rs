@@ -15,8 +15,8 @@ pub struct Options {
     pub archive: Vec<u8>,
     pub format: Option<Format>,
     pub dir: PathBuf,
-    pub files: Vec<(PathBuf, Vec<u8>)>,
-    pub exclude: Vec<Vec<u8>>,
+    pub files: Vec<selection::Operand>,
+    pub selection: selection::Selection,
     pub rewrite: Vec<Transform>,
     pub strip: usize,
     pub absolute: bool,
@@ -64,6 +64,13 @@ Create, list, or unpack an archive. Use - for the stream.
   -C DIR   resolve following names under DIR     -v   show members
   -T LIST  read more names                       -X   read exclusion patterns
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
+  --[no-]wildcards   treat names as patterns (on by default for exclusions)
+  --[no-]wildcards-match-slash   let patterns span path components
+  --[no-]anchored   start at the first component   --[no-]ignore-case   fold case
+  --[no-]recursion   include descendants         --one-file-system   stay on device
+  -N DATE, --newer=DATE, --after-date=DATE   select changes since DATE
+  --exclude-vcs   skip version control files
+  --exclude-caches, --exclude-tag=FILE   keep only the tag in marked directories
   --strip-components=N   remove N leading parts on extraction
   --format=gnu|ustar|pax|v7   select output layout
   -S, --sparse   scan for holes (--hole-detection=raw)
@@ -99,6 +106,10 @@ impl Options {
         }
         Ok(())
     }
+    fn operand(&mut self, name: Vec<u8>) {
+        self.files
+            .push(self.selection.operand(self.dir.clone(), name));
+    }
     fn names(&mut self, file: &[u8], exclude: bool) -> Result<()> {
         let mut input: Box<dyn Read> = if file == b"-" {
             Box::new(io::stdin().lock())
@@ -113,19 +124,19 @@ impl Options {
         if buf.len() > 8 * 1024 * 1024 {
             return Err(bad("file list too large"));
         }
-        for line in buf
-            .split(|&b| b == if self.null && !exclude { 0 } else { b'\n' })
-            .filter(|s| !s.is_empty())
-        {
+        let delimiter = if self.null && !exclude { 0 } else { b'\n' };
+        for line in buf.split(|&b| b == delimiter).filter(|s| !s.is_empty()) {
             if line.len() > PATH_LIMIT {
                 return Err(bad("file name too long"));
             }
             if exclude {
-                self.exclude.push(line.to_vec())
+                self.selection.add_pattern(line.to_vec())
             } else if self.tar && line.starts_with(b"-C ") {
                 self.dir.push(path(&line[3..]))
+            } else if self.tar && line.starts_with(b"--") {
+                self.selection.list_option(&line[2..])?
             } else {
-                self.files.push((self.dir.clone(), line.to_vec()))
+                self.operand(line.to_vec())
             }
         }
         Ok(())
@@ -155,7 +166,7 @@ impl Options {
             let old = first && tar && !word.starts_with(b"-");
             first = false;
             if literal || word == b"-" || (!old && !word.starts_with(b"-")) {
-                o.files.push((o.dir.clone(), word));
+                o.operand(word);
                 continue;
             }
             if word == b"--" {
@@ -208,7 +219,11 @@ impl Options {
                     b"absolute-names" if tar => o.absolute = true,
                     b"same-permissions" | b"preserve-permissions" if tar => o.preserve = true,
                     b"strip-components" if tar => o.strip = number(digits(&arg()?, 10)?)?,
-                    b"exclude" if tar => o.exclude.push(arg()?),
+                    b"exclude" if tar => o.selection.exclude(arg()?),
+                    b"exclude-tag" if tar => o.selection.tag(arg()?)?,
+                    b"one-file-system" if tar => o.selection.one_fs = true,
+                    b"newer" | b"after-date" if tar => o.selection.date(arg()?)?,
+                    _ if tar && o.selection.flag(key) => {}
                     b"files-from" if tar => o.names(&arg()?, false)?,
                     b"exclude-from" if tar => o.names(&arg()?, true)?,
                     b"transform" | b"xform" if tar => o.rewrite.extend(Transform::parse(&arg()?)?),
@@ -269,7 +284,7 @@ impl Options {
             let flags = &word[usize::from(!old)..];
             for (i, &c) in flags.iter().enumerate() {
                 let takes = if tar {
-                    b"fCTXHI".contains(&c)
+                    b"fCTXHIN".contains(&c)
                 } else {
                     b"HDFIOR".contains(&c)
                 };
@@ -298,6 +313,7 @@ impl Options {
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,
                     (true, b'T' | b'X') => o.names(&arg()?, c == b'X')?,
+                    (true, b'N') => o.selection.date(arg()?)?,
                     (false, b'0') => o.null = true,
                     (false, b'd') => o.parents = true,
                     (false, b'm') => o.times = true,
@@ -327,6 +343,9 @@ impl Options {
             } else if o.files.is_empty() {
                 return Err(bad("refusing to create an empty archive"));
             }
+        }
+        if tar {
+            o.selection.finish(o.verbose || o.op == b't')?;
         }
         Ok(Some(o))
     }

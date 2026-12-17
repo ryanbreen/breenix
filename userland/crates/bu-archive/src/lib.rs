@@ -6,6 +6,7 @@ mod create;
 mod extract;
 mod filter;
 mod names;
+mod selection;
 mod tar;
 mod unpack;
 pub mod zip;

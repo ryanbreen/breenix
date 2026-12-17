@@ -1,0 +1,119 @@
+{
+  "entries": [
+    {
+      "path": "src",
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "src/sub",
+      "kind": "directory",
+      "mode": "0755"
+    },
+    {
+      "path": "src/A.txt",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "A"
+    },
+    {
+      "path": "src/B.TXT",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "B"
+    },
+    {
+      "path": "src/sub/c.txt",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "C"
+    },
+    {
+      "path": "src/sub/star*",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "star"
+    },
+    {
+      "path": "src/sub/start",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "t"
+    },
+    {
+      "path": "src/sub/other",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "o"
+    },
+    {
+      "path": "src/sub/.gitignore",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "ignore"
+    },
+    {
+      "path": "src/sub/.hgtags",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "tags"
+    },
+    {
+      "path": "src/sub/.hgrags",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "rags"
+    },
+    {
+      "path": "src/sub/.git",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "git"
+    },
+    {
+      "path": "src/sub/.gitmodules",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "sub"
+    },
+    {
+      "path": "src/sub/CVS",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "cvs"
+    },
+    {
+      "path": "src/sub/.gitattributes",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "attr"
+    },
+    {
+      "path": "src/sub/.gitkeep",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "keep"
+    },
+    {
+      "path": "omit",
+      "kind": "file",
+      "mode": "0644",
+      "mtime": 946684800,
+      "text": "*.TXT\n"
+    }
+  ]
+}

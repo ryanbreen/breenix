@@ -190,6 +190,7 @@ fn members<R: Read>(
     // Charge retained names, link targets, and ordered-map overhead per
     // member. This bounds deferred metadata even on streams of tiny files.
     let mut budget = METADATA_LIMIT;
+    let mut found = vec![false; o.files.len()];
     loop {
         let next = if o.tar {
             tar::next(r, &mut global, failure)?
@@ -198,18 +199,14 @@ fn members<R: Read>(
         };
         let Some(mut e) = next else { break };
         e.validate()?;
-        let selected = (o.files.is_empty()
-            || o.files.iter().any(|(_, p)| {
-                if o.tar {
-                    e.name == *p
-                        || e.name
-                            .strip_prefix(&p[..])
-                            .is_some_and(|rest| rest.starts_with(b"/"))
-                } else {
-                    bu_walk::matches_bytes(p, &e.name, false)
-                }
-            }))
-            && !o.excluded(&e.name);
+        let selected = if o.tar {
+            o.selection.selected(&o.files, &mut found, &e)
+        } else {
+            o.files.is_empty()
+                || o.files
+                    .iter()
+                    .any(|p| bu_walk::matches_bytes(p.name(), &e.name, false))
+        };
         let mut body = Body {
             inner: r.take(e.stored),
             check: e.check.map(|_| 0),
@@ -284,6 +281,9 @@ fn members<R: Read>(
             return Err(bad("cpio checksum mismatch"));
         }
         skip(r, pad(e.stored, fmt.unwrap_or(Format::Gnu).align()))?
+    }
+    if o.tar {
+        selection::missing(&o.files, &found)?;
     }
     if let Some(dest) = root {
         // nlink includes names outside the archived subset. At the

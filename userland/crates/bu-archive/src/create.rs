@@ -122,20 +122,49 @@ impl<W: Write> Writer<'_, W> {
         }
         Ok(())
     }
-    fn member(&mut self, base: &Path, name: &[u8], stack: &mut Vec<Vec<u8>>) -> Result<()> {
-        if self.o.excluded(name) {
+    fn member(
+        &mut self,
+        root: &selection::Operand,
+        name: &[u8],
+        parent_dev: Option<u64>,
+        stack: &mut Vec<(Vec<u8>, Option<u64>)>,
+    ) -> Result<()> {
+        let selection = &self.o.selection;
+        if root.excluded(selection, name) {
             return Ok(());
         }
         if name.len() > PATH_LIMIT {
             return Err(bad("archive name too long"));
         }
-        let p = base.join(path(name));
+        let p = root.base.join(path(name));
         let m = fs::symlink_metadata(&p)?;
         let id = (m.dev(), m.ino());
         if Some(id) == self.dest {
             return Ok(());
         }
         let kind = m.mode() & TYPE;
+        if selection.one_fs && parent_dev.is_some_and(|dev| dev != m.dev()) {
+            if self.o.verbose {
+                io::stderr().write_all(
+                    &[
+                        b"tar: ",
+                        name,
+                        b": file is on a different filesystem; not dumped\n",
+                    ]
+                    .concat(),
+                )?;
+            }
+            return Ok(());
+        }
+        // Compare source times before --mtime. An older directory can
+        // contain a newer file, so leave traversal to the recursion rules.
+        if self.o.tar && kind != DIR && !selection.changed(&m) {
+            if self.o.verbose {
+                io::stderr()
+                    .write_all(&[b"tar: ", name, b": file is unchanged; not dumped\n"].concat())?;
+            }
+            return Ok(());
+        }
         if self.o.tar && kind == SOCKET {
             io::stderr().write_all(&[b"tar: ", name, b": socket ignored\n"].concat())?;
             return Ok(());
@@ -228,7 +257,28 @@ impl<W: Write> Writer<'_, W> {
                 .entry(id)
                 .or_insert_with(|| archive_name.to_vec());
         }
-        if self.o.tar && m.is_dir() {
+        if self.o.tar && m.is_dir() && root.recursive() {
+            let mut prefix = name.to_vec();
+            if !prefix.ends_with(b"/") {
+                prefix.push(b'/');
+            }
+            if let Some(tag) = root.marker(selection, &p) {
+                if self.o.verbose {
+                    io::stderr().write_all(
+                        &[
+                            b"tar: ",
+                            &prefix[..],
+                            b": contains a cache directory tag ",
+                            tag,
+                            b"; contents not dumped\n",
+                        ]
+                        .concat(),
+                    )?;
+                }
+                prefix.extend_from_slice(tag);
+                stack.push((prefix, Some(m.dev())));
+                return Ok(());
+            }
             let mut children = vec![];
             for child in fs::read_dir(p)? {
                 let child = match child {
@@ -238,12 +288,9 @@ impl<W: Write> Writer<'_, W> {
                         continue;
                     }
                 };
-                let mut next = name.to_vec();
-                if !next.ends_with(b"/") {
-                    next.push(b'/')
-                }
+                let mut next = prefix.clone();
                 next.extend_from_slice(child.file_name().as_bytes());
-                children.push(next)
+                children.push((next, Some(m.dev())))
             }
             if self.o.sort {
                 children.sort()
@@ -276,7 +323,8 @@ pub fn run(o: &Options) -> Result<()> {
         .map(File::metadata)
         .transpose()?
         .map(|m| (m.dev(), m.ino()));
-    filter::write(o, file, |sink| archive(o, dest, sink))
+    filter::write(o, file, |sink| archive(o, dest, sink))?;
+    o.selection.check_position()
 }
 
 fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<()> {
@@ -297,10 +345,10 @@ fn archive(o: &Options, dest: Option<Identity>, sink: &mut dyn Write) -> Result<
         links: BTreeMap::new(),
         pending: BTreeMap::new(),
     };
-    for (base, name) in &o.files {
-        let mut stack = vec![name.clone()];
-        while let Some(item) = stack.pop() {
-            if let Err(err) = writer.member(base, &item, &mut stack) {
+    for root in &o.files {
+        let mut stack = vec![(root.name().to_vec(), None)];
+        while let Some((item, parent_dev)) = stack.pop() {
+            if let Err(err) = writer.member(root, &item, parent_dev, &mut stack) {
                 writer.reject(err)?;
             }
         }

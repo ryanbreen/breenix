@@ -1,0 +1,14 @@
+src/
+src/sub/
+src/sub/.git
+src/sub/.gitattributes
+src/sub/.gitignore
+src/sub/.gitkeep
+src/sub/.gitmodules
+src/sub/.hgrags
+src/sub/.hgtags
+src/sub/CVS
+src/sub/c.txt
+src/sub/other
+src/sub/star*
+src/sub/start

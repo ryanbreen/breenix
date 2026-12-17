@@ -53,6 +53,47 @@ Write gnu (default), ustar, pax (also posix), or v7.
 .TP
 .B \-S, \-\-sparse, \-\-hole\-detection=raw
 With \-S, scan data for zero blocks and store extents in GNU or pax output.
+.SH SELECTION
+On creation, name existing paths. On listing and extraction, name archive
+members as stored, before rewriting or stripping components.
+Put matching options before the patterns they govern, including lists
+read with \-T or \-X. Quote patterns to keep the shell from expanding them.
+.TP
+.B \-\-wildcards, \-\-no\-wildcards
+Use shell patterns or literal names. Member requests start literal.
+Exclusions start with pattern matching enabled.
+.TP
+.B \-\-anchored, \-\-no\-anchored
+Start matching at the beginning of the path or at any component.
+Member requests start anchored and exclusions start unanchored.
+.TP
+.B \-\-wildcards\-match\-slash, \-\-no\-wildcards\-match\-slash
+Allow wildcards to span path separators or confine them to a component.
+.TP
+.B \-\-ignore\-case, \-\-no\-ignore\-case
+Fold case for comparisons or restore case sensitivity.
+.TP
+.B \-\-no\-recursion, \-\-recursion
+Select just the named directory or include its descendants.
+This choice applies to subsequent names and patterns.
+.TP
+.B \-\-one\-file\-system
+Skip entries on another device during a directory walk.
+Each explicitly named path starts a new walk.
+.TP
+.B \-N DATE, \-\-newer=DATE, \-\-after\-date=DATE
+On creation, include files whose data or status changed at or after DATE.
+Directories remain available for traversal. On input, compare the stored
+modification time. Use a date expression, @seconds, or a path starting
+with a dot or slash to take the reference file's modification time.
+.TP
+.B \-\-exclude\-vcs
+Skip version control metadata such as .git, .gitignore, and CVS.
+.TP
+.B \-\-exclude\-caches, \-\-exclude\-tag=FILE
+On creation, keep the marked directory and its marker while skipping
+its other contents. Cache markers must be regular files named CACHEDIR.TAG
+with the cache directory signature. A custom marker needs only its name.
 .SH COMPRESSION
 For a named input, tar inspects the first block before considering the
 file suffix. A plain archive can have a compressed suffix.
@@ -93,6 +134,7 @@ are created last, before restoring directory permissions and times.
 .EX
 tar -caf work.tar.gz -C project src
 tar -tf work.tar.gz
+tar -tf work.tar.gz --wildcards --no-anchored '*.txt'
 tar -xpf work.tar.gz -C copy
 .EE
 .SH SEE ALSO

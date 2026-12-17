@@ -1,0 +1,378 @@
+//! GNU tar 1.35, chapter 6, Choosing Files and Names for tar.
+//! Keep matching options with each pattern. Creation also snapshots the
+//! lengths of the exclusion lists, so later options cannot affect earlier roots.
+use super::*;
+use bu_bytes::ByteSlice;
+use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+
+#[derive(Clone, Copy, Default)]
+struct Flags {
+    wild: Option<bool>,
+    anchored: Option<bool>,
+    fold: bool,
+    component_only: bool,
+    shallow: bool,
+}
+
+struct Pattern {
+    text: Vec<u8>,
+    flags: Flags,
+}
+
+pub struct Operand {
+    pub base: PathBuf,
+    pattern: Pattern,
+    excludes: usize,
+    tags: usize,
+}
+
+impl Operand {
+    pub fn name(&self) -> &[u8] {
+        &self.pattern.text
+    }
+
+    pub fn recursive(&self) -> bool {
+        !self.pattern.flags.shallow
+    }
+
+    pub fn excluded(&self, s: &Selection, name: &[u8]) -> bool {
+        s.exclude[..self.excludes]
+            .iter()
+            .any(|p| p.matches(name, true))
+    }
+
+    pub fn marker<'a>(&self, s: &'a Selection, dir: &Path) -> Option<&'a [u8]> {
+        s.tags[..self.tags]
+            .iter()
+            .rev()
+            .find(|tag| tag.present(dir))
+            .map(Tag::name)
+    }
+}
+
+fn trim_dir(mut name: &[u8]) -> &[u8] {
+    while name.len() > 1 && name.ends_with(b"/") {
+        name = &name[..name.len() - 1];
+    }
+    name
+}
+
+impl Pattern {
+    fn matches(&self, name: &[u8], exclude: bool) -> bool {
+        let mut name = trim_dir(name);
+        let text = if exclude {
+            &self.text[..]
+        } else {
+            trim_dir(&self.text)
+        };
+        loop {
+            if self.at_start(text, name, exclude) {
+                return true;
+            }
+            if self.flags.anchored.unwrap_or(!exclude) {
+                return false;
+            }
+            let Some(i) = name.iter().position(|&b| b == b'/') else {
+                return false;
+            };
+            name = &name[i + 1..];
+        }
+    }
+
+    fn at_start(&self, text: &[u8], name: &[u8], exclude: bool) -> bool {
+        let flags = self.flags;
+        if !flags.wild.unwrap_or(exclude) || !text.iter().any(|b| b"*?[\\".contains(b)) {
+            let rest = if flags.fold {
+                let mut rest = name;
+                for a in text.units() {
+                    let Some(b) = rest.units().next() else {
+                        return false;
+                    };
+                    if !a.equal(b, |x, y| x.to_lowercase().eq(y.to_lowercase())) {
+                        return false;
+                    }
+                    rest = &rest[b.width()..];
+                }
+                rest
+            } else if let Some(rest) = name.strip_prefix(text) {
+                rest
+            } else {
+                return false;
+            };
+            return rest.is_empty() || (!flags.shallow && rest.starts_with(b"/"));
+        }
+        if flags.component_only {
+            let mut components = name.split(|&b| b == b'/');
+            for p in text.split(|&b| b == b'/') {
+                if !components
+                    .next()
+                    .is_some_and(|c| bu_walk::matches_bytes(p, c, flags.fold))
+                {
+                    return false;
+                }
+            }
+            return !flags.shallow || components.next().is_none();
+        }
+        // Explicit --wildcards spans slashes too (cross-slash, GNU tar 1.35).
+        bu_walk::matches_bytes(text, name, flags.fold)
+            || (!flags.shallow
+                && name.iter().enumerate().any(|(i, &b)| {
+                    b == b'/' && bu_walk::matches_bytes(text, &name[..i], flags.fold)
+                }))
+    }
+}
+
+// GNU tar 1.35 section 6.4. The walk capture confirms .hgtags.
+const VCS: &[&[u8]] = &[
+    b"CVS",
+    b"RCS",
+    b"SCCS",
+    b".git",
+    b".gitignore",
+    b".gitmodules",
+    b".gitattributes",
+    b".cvsignore",
+    b".svn",
+    b".arch-ids",
+    b"{arch}",
+    b"=RELEASE-ID",
+    b"=meta-update",
+    b"=update",
+    b".bzr",
+    b".bzrignore",
+    b".bzrtags",
+    b".hg",
+    b".hgignore",
+    b".hgtags",
+    b"_darcs",
+];
+
+enum Tag {
+    Cache,
+    Named(Vec<u8>),
+}
+
+impl Tag {
+    fn name(&self) -> &[u8] {
+        match self {
+            Self::Cache => b"CACHEDIR.TAG",
+            Self::Named(name) => name,
+        }
+    }
+
+    fn present(&self, dir: &Path) -> bool {
+        let file = dir.join(path(self.name()));
+        let Ok(meta) = fs::symlink_metadata(&file) else {
+            return false;
+        };
+        if matches!(self, Self::Named(_)) {
+            return true;
+        }
+        // tar(1), --exclude-caches. Check the regular file's signature prefix.
+        const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+        let mut prefix = [0; SIGNATURE.len()];
+        meta.is_file()
+            && fs::File::open(file)
+                .and_then(|mut f| f.read_exact(&mut prefix))
+                .is_ok()
+            && prefix == SIGNATURE
+    }
+}
+
+#[derive(Default)]
+pub struct Selection {
+    flags: Flags,
+    exclude: Vec<Pattern>,
+    tags: Vec<Tag>,
+    pub one_fs: bool,
+    date: Option<Vec<u8>>,
+    since: Option<(i64, i64)>,
+    unused: Vec<Vec<u8>>,
+}
+
+impl Selection {
+    pub fn operand(&mut self, base: PathBuf, text: Vec<u8>) -> Operand {
+        self.unused.clear();
+        Operand {
+            base,
+            pattern: Pattern {
+                text,
+                flags: self.flags,
+            },
+            excludes: self.exclude.len(),
+            tags: self.tags.len(),
+        }
+    }
+
+    pub fn add_pattern(&mut self, text: Vec<u8>) {
+        self.exclude.push(Pattern {
+            text,
+            flags: self.flags,
+        });
+    }
+
+    pub fn exclude(&mut self, text: Vec<u8>) {
+        self.unused
+            .push(["--exclude ‘".as_bytes(), &text, "’".as_bytes()].concat());
+        self.add_pattern(text);
+    }
+
+    pub fn tag(&mut self, name: Vec<u8>) -> Result<()> {
+        if matches!(&name[..], b"" | b"." | b"..") || name.contains(&b'/') {
+            return Err(bad("expected a tag file name"));
+        }
+        self.unused
+            .push(["--exclude-tag ‘".as_bytes(), &name, "’".as_bytes()].concat());
+        self.tags.push(Tag::Named(name));
+        Ok(())
+    }
+
+    pub fn flag(&mut self, key: &[u8]) -> bool {
+        let flags = &mut self.flags;
+        match key {
+            b"wildcards" => flags.wild = Some(true),
+            b"no-wildcards" => flags.wild = Some(false),
+            b"anchored" => flags.anchored = Some(true),
+            b"no-anchored" => flags.anchored = Some(false),
+            b"ignore-case" => flags.fold = true,
+            b"no-ignore-case" => flags.fold = false,
+            b"wildcards-match-slash" => flags.component_only = false,
+            b"no-wildcards-match-slash" => flags.component_only = true,
+            b"recursion" => flags.shallow = false,
+            b"no-recursion" => flags.shallow = true,
+            b"exclude-vcs" => {
+                for name in VCS {
+                    self.add_pattern(name.to_vec())
+                }
+            }
+            b"exclude-caches" => self.tags.push(Tag::Cache),
+            _ => return false,
+        }
+        self.unused.push([b"--", key].concat());
+        true
+    }
+
+    pub fn list_option(&mut self, option: &[u8]) -> Result<()> {
+        if let Some(p) = option.strip_prefix(b"exclude=") {
+            self.exclude(p.to_vec());
+        } else if let Some(p) = option.strip_prefix(b"exclude-tag=") {
+            self.tag(p.to_vec())?;
+        } else if !self.flag(option) {
+            return Err(bad("unsupported file list option"));
+        }
+        Ok(())
+    }
+
+    // Report misplaced selection options after finishing the archive.
+    // The operands preceding them still produce output (late-option).
+    pub fn check_position(&self) -> Result<()> {
+        if self.unused.is_empty() {
+            return Ok(());
+        }
+        eprintln!("tar: The following options were used after non-option arguments.  These options are positional and affect only arguments that follow them.  Please, rearrange them properly.");
+        for option in &self.unused {
+            io::stderr().write_all(&[b"tar: ", &option[..], b" has no effect\n"].concat())?;
+        }
+        Err(bad("Exiting with failure status due to previous errors"))
+    }
+
+    pub fn date(&mut self, date: Vec<u8>) -> Result<()> {
+        if self.date.replace(date).is_some() {
+            return Err(bad("More than one threshold date\nTry 'tar --help' or 'tar --usage' for more information."));
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, verbose: bool) -> Result<()> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let Some(date) = self.date.take() else {
+            return Ok(());
+        };
+        if matches!(date.first(), Some(b'.' | b'/')) {
+            let m = fs::metadata(path(&date))?;
+            self.since = Some((m.mtime(), m.mtime_nsec()));
+            return Ok(());
+        }
+        let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
+            .unwrap_or_else(|_| bu_time::Zone::utc());
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let now = bu_time::Timestamp::new(now.as_secs() as i64, now.subsec_nanos())
+            .map_err(|_| bad("invalid clock"))?;
+        let Some(t) = std::str::from_utf8(&date)
+            .ok()
+            .and_then(|s| zone.parse(s, now).ok())
+        else {
+            // GNU tar 1.35 invalid-date uses the earliest threshold.
+            io::stderr().write_all(
+                &[
+                    "tar: Substituting -9223372036854775807 for unknown date format ‘".as_bytes(),
+                    &date,
+                    "’\n".as_bytes(),
+                ]
+                .concat(),
+            )?;
+            return Ok(());
+        };
+        self.since = Some((t.seconds(), t.nanoseconds().into()));
+        if verbose {
+            let mut display = zone
+                .format(t, "%Y-%m-%d %H:%M:%S")
+                .map_err(|_| bad("invalid date"))?;
+            if t.nanoseconds() != 0 {
+                display.push_str(format!(".{:09}", t.nanoseconds()).trim_end_matches('0'));
+            }
+            if date != display.as_bytes() {
+                io::stderr().write_all(
+                    &[
+                        b"tar: Option --after-date: Treating date '",
+                        &date[..],
+                        b"' as ",
+                        display.as_bytes(),
+                        b"\n",
+                    ]
+                    .concat(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn changed(&self, m: &fs::Metadata) -> bool {
+        let time = (m.mtime(), m.mtime_nsec()).max((m.ctime(), m.ctime_nsec()));
+        self.since.is_none_or(|limit| time >= limit)
+    }
+
+    pub fn selected(&self, files: &[Operand], found: &mut [bool], e: &Entry) -> bool {
+        if !files.is_empty() {
+            let Some(i) = files.iter().position(|p| p.pattern.matches(&e.name, false)) else {
+                return false;
+            };
+            found[i] = true;
+        }
+        self.since.is_none_or(|limit| e.mtime >= limit)
+            && !self.exclude.iter().any(|p| p.matches(&e.name, true))
+    }
+}
+
+pub fn missing(files: &[Operand], found: &[bool]) -> Result<()> {
+    let mut warned = false;
+    for (file, seen) in files.iter().zip(found) {
+        if *seen {
+            continue;
+        }
+        if !warned
+            && file.pattern.flags.wild.is_none()
+            && file.name().iter().any(|c| b"*?[".contains(c))
+        {
+            eprintln!("tar: Pattern matching characters used in file names\ntar: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
+            warned = true;
+        }
+        io::stderr().write_all(&[b"tar: ", file.name(), b": Not found in archive\n"].concat())?;
+    }
+    if found.contains(&false) {
+        return Err(bad("Exiting with failure status due to previous errors"));
+    }
+    Ok(())
+}

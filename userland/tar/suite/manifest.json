@@ -583,6 +583,25 @@
     {"id": "short-lzma", "argv": ["-tf", "short.lzma"], "source": "gnu", "fixture": "decoder"},
     {"id": "empty-compress", "argv": ["-tf", "empty.Z"], "source": "gnu", "fixture": "decoder"},
     {"id": "wrong-compress", "argv": ["-Z", "-tf", "plain.tar"], "source": "gnu", "fixture": "decoder"},
-    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"}
+    {"id": "short-compress", "argv": ["-tf", "short.Z"], "source": "gnu", "fixture": "decoder"},
+    {"id": "tags", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--exclude-caches", "--exclude-tag=marker", "cache", "plain", "work"], "source": "gnu", "fixture": "tagged"},
+    {"id": "walk", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--one-file-system", "--no-recursion", "src", "--recursion", "--exclude-vcs", "src/sub"], "source": "gnu", "fixture": "selection"},
+    {"id": "omit", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--anchored", "--exclude=A.txt", "--no-anchored", "--no-wildcards", "--exclude=star*", "--wildcards", "--ignore-case", "-X", "omit", "--no-ignore-case", "--exclude=OTHER", "src"], "source": "gnu", "fixture": "selection"},
+    {"id": "future", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--after-date=@4102444800", "src/A.txt"], "source": "gnu", "fixture": "selection"},
+    {"id": "pick", "argv": ["-tf", "-", "--wildcards", "src/*.txt", "--wildcards-match-slash", "src/*/o?her", "--no-wildcards-match-slash", "--no-anchored", "--ignore-case", "[b-c].txt", "--no-wildcards", "src/sub/star*"], "source": "gnu"},
+    {"id": "shallow", "argv": ["-tf", "-", "--no-recursion", "src", "--recursion", "src/sub"], "source": "gnu"},
+    {"id": "cross-slash", "argv": ["-tf", "-", "--wildcards", "*.txt"], "source": "gnu"},
+    {"id": "prune", "argv": ["-tf", "-", "--exclude-vcs", "--exclude=sub", "--anchored", "--exclude=B.TXT"], "source": "gnu"},
+    {"id": "stamp", "argv": ["-tf", "-", "--newer=./cutoff"], "source": "gnu", "fixture": "cutoff"},
+    {"id": "native-pattern", "argv": ["-xf", "-", "--wildcards", {"hex": "663ffe696c65"}], "source": "gnu", "tree": [{"hex": "66fffe696c65"}]},
+    {"id": "dated-tree", "argv": ["-xf", "-", "-N", "1999-12-31", "--wildcards", "--wildcards-match-slash", "src/*.txt", "--exclude=A.txt"], "source": "gnu", "tree": ["src/sub/c.txt"]},
+    {"id": "date-limit", "argv": ["-tf", "-", "-N@946684800.1"], "source": "gnu"},
+    {"id": "component", "argv": ["-tf", "-", "--wildcards", "--no-wildcards-match-slash", "src/*.txt"], "source": "gnu"},
+    {"id": "absent", "argv": ["-tf", "-", "--wildcards", "--no-wildcards-match-slash", "*.txt"], "source": "gnu"},
+    {"id": "late-date", "argv": ["-tf", "-", "-N@946684801", "src/A.txt"], "source": "gnu"},
+    {"id": "invalid-date", "argv": ["-tf", "-", "-Nbad-date"], "source": "gnu"},
+    {"id": "late-option", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "src/sub", "--no-recursion"], "source": "gnu", "fixture": "selection"},
+    {"id": "mid-exclude", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "src/A.txt", "--exclude=*.txt", "src/sub"], "source": "gnu", "fixture": "selection"},
+    {"id": "changed", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "-N", "2001-01-01", "member"], "source": "gnu", "fixture": "archive-member"}
   ]
 }
