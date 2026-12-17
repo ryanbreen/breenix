@@ -376,7 +376,8 @@ A missing filter or an unsuccessful child makes tar exit with status 2.
 .SH READING MEMBERS
 .TP
 .BR \-K " NAME, " \-\-starting\-file=NAME
-Look for NAME first. Supply further names in archive order.
+When listing, extracting, or comparing, look for NAME first.
+Supply further names in archive order. Deletion rejects this option.
 .TP
 .BR \-s ", " \-\-same\-order ", " \-\-preserve\-order
 Match requests in order. A name passed over while waiting for an earlier

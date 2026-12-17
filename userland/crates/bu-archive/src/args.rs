@@ -559,12 +559,12 @@ impl Options {
             let incompatible = |key: &str| {
                 io::Error::other(format!(
                     "'--{key}' cannot be used with '-{}'\n{}",
-                    o.op as char,
+                    if o.op == tar::DELETE { 'D' } else { o.op as char },
                     tar::blocking::USAGE
                 ))
             };
             if let Some(name) = start {
-                if !matches!(o.op, b't' | b'x' | b'd' | tar::DELETE) {
+                if !matches!(o.op, b't' | b'x' | b'd') {
                     return Err(incompatible("starting-file"));
                 }
                 o.files.insert(0, o.selection.operand(o.dir.clone(), name));
