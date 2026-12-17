@@ -1,5 +1,7 @@
 //! Signal names and sets use the active backend's numbers.
 #[cfg(target_os = "linux")]
+use crate::os::abi as numbers;
+#[cfg(target_os = "linux")]
 pub use crate::os::abi::signals::{sigaction, sigprocmask};
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
@@ -8,23 +10,11 @@ pub use crate::os::posix::usage::{getitimer, setitimer};
 use crate::os::signal as native;
 #[cfg(target_os = "breenix")]
 use crate::os_error;
-use std::io;
-#[cfg(target_os = "linux")]
-mod numbers {
-    // Other signal names move with the process tools in PU3-D.
-    pub use super::native::{
-        SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGIO, SIGPROF, SIGPWR, SIGSEGV, SIGSTKFLT, SIGSYS,
-        SIGTRAP, SIGUSR2, SIGVTALRM,
-    };
-    pub use crate::os::abi::{
-        SIGALRM, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGPIPE, SIGQUIT, SIGSTOP, SIGTERM,
-        SIGTSTP, SIGTTIN, SIGTTOU, SIGURG, SIGUSR1, SIGWINCH, SIGXCPU, SIGXFSZ,
-    };
-}
 #[cfg(target_os = "breenix")]
 use native as numbers;
 #[cfg(target_os = "breenix")]
 pub use native::{ITIMER_REAL, SA_RESTART, SIG_BLOCK, SIG_IGN, SIG_SETMASK};
+use std::io;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Signal(i32);
@@ -34,6 +24,13 @@ macro_rules! names {
         $(pub const $name:i32=numbers::$name;)+
         impl Signal {
             $(pub const $short:Self=Self($name);)+
+        }
+        #[cfg(target_os = "linux")]
+        pub fn signame(n: i32) -> &'static str {
+            match n {
+                $($name => stringify!($name),)+
+                _ => "UNKNOWN",
+            }
         }
     }
 }
@@ -62,9 +59,11 @@ impl Signal {
     }
 }
 
+#[cfg(target_os = "breenix")]
+pub use native::signame;
 pub use native::{
-    sigmask, signame, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND,
-    SA_RESTORER, SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
+    sigmask, ITIMER_PROF, ITIMER_VIRTUAL, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTORER,
+    SA_SIGINFO, SIG_DFL, SIG_UNBLOCK,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

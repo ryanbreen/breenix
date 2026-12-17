@@ -179,6 +179,23 @@ table! {
         SIG_IGN: u64 = 1;
         SIG_ERR: usize = usize::MAX;
     }
+    // Linux signal(7), standard signal numbering, x86/ARM column.
+    // signal_numbers also checks /bin/kill -l in the pinned image.
+    "sigaction(2), kill(2)" => signal_numbers {
+        SIGILL: i32 = 4;
+        SIGTRAP: i32 = 5;
+        SIGABRT: i32 = 6;
+        SIGBUS: i32 = 7;
+        SIGFPE: i32 = 8;
+        SIGSEGV: i32 = 11;
+        SIGUSR2: i32 = 12;
+        SIGSTKFLT: i32 = 16;
+        SIGVTALRM: i32 = 26;
+        SIGPROF: i32 = 27;
+        SIGIO: i32 = 29;
+        SIGPWR: i32 = 30;
+        SIGSYS: i32 = 31;
+    }
     "signal(2), kill(2)" => notifications {
         SIGHUP: i32 = 1;
         SIGINT: i32 = 2;

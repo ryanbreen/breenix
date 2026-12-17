@@ -44,6 +44,8 @@ pub use deferred::*;
 pub use notifications::wait_for_child;
 #[cfg(test)]
 pub(crate) mod config_probes;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod signal_probes;
 use crate::configuration;
 pub mod identity;
 pub use identity::{group_name, owner_name};
