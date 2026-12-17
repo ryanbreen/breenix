@@ -1,0 +1,244 @@
+//! The integration test executable doubles as the prebuilt command.
+use bu_case::json::Json;
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    process::{self, Command},
+};
+
+fn probe() {
+    let args: Vec<_> = env::args_os().collect();
+    let open_rw = |path: &str| fs::File::options().read(true).write(true).open(path);
+    match args[1].as_bytes() {
+        b"devices" => {
+            // A detached session gets ENXIO for /dev/tty on both hosts.
+            for path in ["/dev/null", "/dev/tty"] {
+                match open_rw(path) {
+                    Ok(_) => println!("{path} ok"),
+                    Err(e) => println!("{path} {}", e.raw_os_error().unwrap()),
+                }
+            }
+            assert_eq!(
+                open_rw("/dev/zero").unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        b"bytes" => {
+            assert_eq!(args[2].as_bytes(), b"a\xff");
+            assert_eq!(env::var_os("VALUE").unwrap().as_bytes(), b"b\xfe");
+            assert!(fs::write("../escaped", b"wrong").is_err());
+            assert!(fs::write("outside", b"wrong").is_err());
+            assert_eq!(
+                fs::metadata(Path::new(&args[0]).with_file_name("alternate"))
+                    .unwrap()
+                    .len(),
+                fs::metadata(&args[0]).unwrap().len()
+            );
+            assert_eq!(
+                env::current_dir().unwrap(),
+                Path::new(&env::var_os("HOME").unwrap())
+            );
+            assert_eq!(fs::read("data").unwrap(), b"\x80");
+            fs::write("out", []).unwrap();
+            io::stdout().write_all(b"\xff\0").unwrap();
+            io::stderr().write_all(args[0].as_bytes()).unwrap();
+            eprintln!(": bad");
+            process::exit(7);
+        }
+        b"fixture" => {
+            let name = std::ffi::OsStr::from_bytes(b"a\xff");
+            io::stdout().write_all(&fs::read(name).unwrap()).unwrap();
+        }
+        b"tty" => {
+            use std::io::IsTerminal;
+            assert!(io::stdin().is_terminal() && io::stdout().is_terminal());
+            assert!(open_rw("/dev/tty").unwrap().is_terminal());
+            print!("ready");
+            io::stdout().flush().unwrap();
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            assert_eq!(line, "ok\n");
+        }
+        b"meter" => {
+            assert_eq!(env::var("BTEST_STEP_LIMIT").unwrap(), "5");
+            let mut seed = [0];
+            io::stdin().read_exact(&mut seed).unwrap();
+            assert_eq!(seed[0].count_ones(), 1);
+            eprintln!("BTEST_STEPS=4");
+            process::exit(1);
+        }
+        b"overflow" => io::stdout()
+            .write_all(&vec![0; bu_case::MAX_OUTPUT + 1])
+            .unwrap(),
+        b"block" => loop {
+            std::thread::park()
+        },
+        b"descendant" => {
+            let mut child = Command::new(&args[0]).arg("block").spawn().unwrap();
+            // Leaving both pipe writers open must not hold up the supervisor.
+            assert!(child.try_wait().unwrap().is_none());
+            process::exit(0);
+        }
+        _ => panic!("unexpected child"),
+    }
+}
+
+fn main() {
+    if env::args_os()
+        .next()
+        .is_some_and(|a| Path::new(&a).ends_with("probe"))
+    {
+        return probe();
+    }
+    let dir = env::temp_dir().join(format!("breplay-test-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    for name in ["golden", "fixtures", "inputs"] {
+        fs::create_dir(dir.join(name)).unwrap();
+    }
+    let golden = |id: &str, out: &[u8], err: &[u8], status: &str| {
+        for (ext, data) in [("out", out), ("err", err), ("status", status.as_bytes())] {
+            fs::write(dir.join(format!("golden/{id}.{ext}")), data).unwrap();
+        }
+    };
+    let root = dir.join("private");
+    let run = |cases: &str, code: i32, counts: [u64; 3]| {
+        fs::write(
+            dir.join("manifest.json"),
+            format!(r#"{{"format":1,"program":"probe","binary":"probe","cases":[{cases}]}}"#),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_breplay"))
+            .args([env::current_exe().unwrap().as_path(), &dir, &root])
+            .arg("alternate")
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{out} {:?}",
+            String::from_utf8(result.stderr)
+        );
+        let Json::Object(summary) = Json::parse(&out).unwrap() else {
+            panic!("{out}")
+        };
+        for (key, n) in ["passed", "failed", "unsupported"].into_iter().zip(counts) {
+            assert_eq!(summary[key].to_string(), n.to_string(), "{out}");
+        }
+        assert!(!root.exists());
+        out
+    };
+    golden("devices", b"/dev/null ok\n/dev/tty 6\n", b"", "0\n");
+    run(
+        r#"{"id":"devices","source":"manual","argv":["devices"]}"#,
+        0,
+        [1, 0, 0],
+    );
+    println!("ok device opens in a detached session");
+    // Probe the same volume independently. A representable byte name must
+    // reach the command and compare against its golden on both invocations.
+    let name = dir.join(std::ffi::OsStr::from_bytes(b"a\xff"));
+    let accepts_bytes = fs::File::create_new(&name).is_ok();
+    if accepts_bytes {
+        fs::remove_file(name).unwrap();
+    }
+    fs::write(
+        dir.join("fixtures/bytes.json"),
+        r#"{"entries":[{"kind":"file","path":{"hex":"61ff"},"hex":"ff"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("fixtures/long.json"),
+        format!(
+            r#"{{"entries":[{{"kind":"file","path":"{}"}}]}}"#,
+            "a".repeat(4096)
+        ),
+    )
+    .unwrap();
+    for id in ["one", "two", "long"] {
+        golden(id, b"\xff", b"", "0\n");
+    }
+    let counts = if accepts_bytes { [3, 0, 1] } else { [1, 0, 3] };
+    let out = run(
+        r#"{"id":"one","source":"manual","fixture":"bytes","argv":["fixture"]},
+        {"id":"two","source":"manual","fixture":"bytes","argv":["fixture"]},
+        {"id":"long","source":"manual","fixture":"long","argv":["fixture"]},
+        {"id":"devices","source":"manual","argv":["devices"]}"#,
+        0,
+        counts,
+    );
+    assert_eq!(
+        out.matches(r#""detail":"host lacks the facility""#).count() as u64,
+        counts[2],
+        "{out}"
+    );
+    println!("ok refused fixture names count as complete and preserve runnable cases");
+    fs::write(
+        dir.join("fixtures/data.json"),
+        r#"{"entries":[{"path":"data","kind":"file","hex":"80"},{"path":"outside","kind":"symlink","target":"../escaped"}]}"#,
+    )
+    .unwrap();
+    golden("raw", b"\xff\0", b"{prog}: bad\n", "7\n");
+    fs::write(dir.join("golden/raw.tree"),"6f7574 file 0644 self:self 0 - - e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n").unwrap();
+    let raw = r#"{"id":"raw","source":"manual","fixture":"data","argv":["bytes",{"hex":"61ff"}],"env":{"VALUE":{"hex":"62fe"}},"tree":["out"]}"#;
+    fs::write(dir.join("inputs/seed.in"), [0]).unwrap();
+    for i in 0..2 {
+        golden(&format!("seed-{i}"), b"", b"", "1\n");
+    }
+    run(
+        &format!(
+            r#"{raw},{{"id":"seed","source":"manual","argv":["meter"],"fuzz":{{"seed":1,"mutation":"flip","status":1,"count":2,"steps":5,"memory":67108864}}}}"#
+        ),
+        0,
+        [3, 0, 0],
+    );
+    println!("ok bytes, confinement, tree, and fuzz");
+    let state = "3x12 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0\n";
+    golden("term",format!("before {state}during {state}screen 3x12 cursor 1 6 visible true\n1|ready\nafter {state}").as_bytes(),b"","0\n");
+    run(
+        r#"{"id":"term","source":"manual","argv":["tty"],"steps":[{"resize":true,"rows":3,"cols":12},{"wait":"ready","row":1,"col":1},{"screen":true},{"send":"ok\r"},{"exit":true,"terminal_only":true}]}"#,
+        0,
+        [1, 0, 0],
+    );
+    println!("ok PTY handshake and settings");
+    for id in ["timeout", "too-big", "group"] {
+        golden(id, b"", b"", "0\n");
+    }
+    fs::write(dir.join("golden/raw.tree"), "wrong\n").unwrap();
+    let out = run(
+        &format!(
+            r#"{raw},
+        {{"id":"timeout","source":"manual","argv":["block"],"timeout_ms":100}},
+        {{"id":"too-big","source":"manual","argv":["overflow"]}},
+        {{"id":"group","source":"manual","argv":["descendant"],"timeout_ms":2000}},
+        {{"id":"missing","source":"manual","argv":[]}}"#
+        ),
+        1,
+        [1, 4, 0],
+    );
+    assert!(
+        out.contains("timed out") && out.contains("1 MiB") && out.contains("expected.tree"),
+        "{out}"
+    );
+    println!("ok deadline, descendant cleanup, overflow, missing golden, and tree mismatch");
+    run(
+        r#"{"id":"root","source":"manual","argv":[],"env":{"BTEST_ROOT":"1"}},
+        {"id":"keyboard","source":"manual","argv":[],"env":{"BTEST_KEYBOARD":"x"}},
+        {"id":"path","source":"manual","argv":["/var/lib/btest/work"]}"#,
+        1,
+        [0, 0, 3],
+    );
+    println!("ok unsupported-only suite exits nonzero");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("keep"), b"existing").unwrap();
+    let refused = Command::new(env!("CARGO_BIN_EXE_breplay"))
+        .args([env::current_exe().unwrap().as_path(), &dir, &root])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(fs::read(root.join("keep")).unwrap(), b"existing");
+    println!("ok existing work root refused");
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,0 +1,126 @@
+// macOS only. Use the SDK compiler's public POSIX types and symbolic
+// constants in place of copying or guessing native layouts in Rust.
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/sysctl.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <unistd.h>
+#include <util.h>
+
+int invalid_name(int error) { return error == EILSEQ; }
+
+// getrlimit(2), setrlimit(2). Never raise a stricter inherited limit.
+static int cap(int resource, rlim_t value) {
+    struct rlimit pair;
+    if (getrlimit(resource, &pair) < 0) return -1;
+    if (pair.rlim_cur > value) pair.rlim_cur = value;
+    if (pair.rlim_max > value) pair.rlim_max = value;
+    return setrlimit(resource, &pair);
+}
+
+// sysctl(3) KERN_PROC_UID, getrlimit(2) RLIMIT_NPROC. A desktop
+// account already owns processes outside the case. Count them before
+// forking, since NPROC is per user, not per process group.
+int process_limit(void) {
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)getuid()};
+    size_t bytes = 0;
+    if (sysctl(mib, 4, NULL, &bytes, NULL, 0) < 0) return -1;
+    struct kinfo_proc *list = malloc(bytes);
+    if (!list) return -1;
+    int rc = sysctl(mib, 4, list, &bytes, NULL, 0);
+    free(list);
+    return rc < 0 ? -1 : (int)(bytes / sizeof(struct kinfo_proc)) + 16;
+}
+
+int prepare_child(int controlling, int limit, unsigned long long memory) {
+    if (setsid() < 0 || cap(RLIMIT_CPU, 2) < 0 ||
+        cap(RLIMIT_FSIZE, 16 << 20) < 0 || cap(RLIMIT_NPROC, limit) < 0)
+        return -1;
+    // Some macOS hosts reject RLIMIT_AS with EINVAL.
+    if (cap(RLIMIT_AS, memory) < 0 && errno != EINVAL) return -1;
+    return controlling ? ioctl(STDOUT_FILENO, TIOCSCTTY, 0) : 0;
+}
+
+int make_nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+int terminate_group(int pid) {
+    return kill(-pid, SIGKILL) == 0 || errno == ESRCH ? 0 : -1;
+}
+
+// openpty(3), termios(4), and tty(4). Wire order and values come from
+// btest/terminal.rs initial() and the Breenix stty settings format.
+static const int slots[] = {VINTR, VQUIT, VERASE, VKILL, VEOF, VTIME, VMIN,
+    -1, VSTART, VSTOP, VSUSP, VEOL, VREPRINT, VDISCARD, VWERASE, VLNEXT, VEOL2};
+static const unsigned char initial[] = {3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22,0};
+
+int terminal_pair(int *master, int *slave, int raw) {
+    struct winsize size = {.ws_row=24, .ws_col=80};
+    struct termios t = {0};
+    if (cfsetspeed(&t, B38400) < 0) return -1;
+    t.c_iflag = ICRNL | IXON;
+    t.c_oflag = OPOST | ONLCR;
+    t.c_cflag = CS8 | CREAD;
+    t.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN;
+    for (int i=0; i<NCCS; i++) t.c_cc[i] = _POSIX_VDISABLE;
+    for (size_t i=0; i<sizeof initial; i++) {
+        if (slots[i] >= 0) t.c_cc[slots[i]] = i == 11 || i == 16 ? _POSIX_VDISABLE : initial[i];
+    }
+    if (raw) cfmakeraw(&t);
+    if (openpty(master, slave, NULL, &t, &size) < 0) return -1;
+    if (fcntl(*master, F_SETFD, FD_CLOEXEC) < 0 || fcntl(*slave, F_SETFD, FD_CLOEXEC) < 0) {
+        close(*master);
+        close(*slave);
+        return -1;
+    }
+    return 0;
+}
+
+int resize_pty(int fd, unsigned short rows, unsigned short cols) {
+    struct winsize w = {.ws_row=rows, .ws_col=cols};
+    return ioctl(fd, TIOCSWINSZ, &w);
+}
+
+// Translate measured attributes, including changes made by the command.
+// Reject attributes without a representation in this subset.
+#define MAP(field, flag, value) ((t.field & (flag)) ? (value) : 0)
+int settings(int fd, unsigned *v) {
+    struct termios t;
+    struct winsize w;
+    if (tcgetattr(fd, &t) < 0 || ioctl(fd, TIOCGWINSZ, &w) < 0) return -1;
+    if (cfgetospeed(&t) != B38400 || (t.c_cflag & CSIZE) != CS8 ||
+        t.c_cflag & ~(CSIZE|CREAD|CLOCAL|HUPCL|CSTOPB|PARENB|PARODD) ||
+        t.c_iflag & ~(IGNBRK|BRKINT|IGNPAR|PARMRK|INPCK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXANY|IXOFF|IMAXBEL|IUTF8) ||
+        t.c_oflag & ~(OPOST|ONLCR|OCRNL|ONOCR|ONLRET) ||
+        t.c_lflag & ~(ISIG|ICANON|ECHO|ECHOE|ECHOK|ECHONL|NOFLSH|TOSTOP|ECHOCTL|ECHOPRT|ECHOKE|IEXTEN)) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    v[0]=w.ws_row;
+    v[1]=w.ws_col;
+    v[2]=MAP(c_iflag,IGNBRK,1)|MAP(c_iflag,BRKINT,2)|MAP(c_iflag,IGNPAR,4)|
+        MAP(c_iflag,PARMRK,8)|MAP(c_iflag,INPCK,16)|MAP(c_iflag,ISTRIP,32)|
+        MAP(c_iflag,INLCR,64)|MAP(c_iflag,IGNCR,128)|MAP(c_iflag,ICRNL,256)|
+        MAP(c_iflag,IXON,1024)|MAP(c_iflag,IXANY,2048)|MAP(c_iflag,IXOFF,4096)|
+        MAP(c_iflag,IMAXBEL,8192)|MAP(c_iflag,IUTF8,16384);
+    v[3]=MAP(c_oflag,OPOST,1)|MAP(c_oflag,ONLCR,4)|MAP(c_oflag,OCRNL,8)|
+        MAP(c_oflag,ONOCR,16)|MAP(c_oflag,ONLRET,32);
+    v[4]=0x3f|MAP(c_cflag,CREAD,128)|MAP(c_cflag,CSTOPB,64)|MAP(c_cflag,PARENB,256)|
+        MAP(c_cflag,PARODD,512)|MAP(c_cflag,HUPCL,1024)|MAP(c_cflag,CLOCAL,2048);
+    v[5]=MAP(c_lflag,ISIG,1)|MAP(c_lflag,ICANON,2)|MAP(c_lflag,ECHO,8)|
+        MAP(c_lflag,ECHOE,16)|MAP(c_lflag,ECHOK,32)|MAP(c_lflag,ECHONL,64)|
+        MAP(c_lflag,NOFLSH,128)|MAP(c_lflag,TOSTOP,256)|MAP(c_lflag,ECHOCTL,512)|
+        MAP(c_lflag,ECHOPRT,1024)|MAP(c_lflag,ECHOKE,2048)|MAP(c_lflag,IEXTEN,32768);
+    for (size_t i=0; i<sizeof initial; i++) {
+        unsigned c=slots[i]<0 ? 0 : t.c_cc[slots[i]];
+        v[i+7] = (i!=5 && i!=6 && c==_POSIX_VDISABLE) ? 0 : c;
+    }
+    return 0;
+}

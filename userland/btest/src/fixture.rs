@@ -184,26 +184,3 @@ impl Tree {
         self.peer.finish(None)
     }
 }
-
-/// Expand only explicitly requested numeric fields. Delimiters and
-/// surrounding bytes must still compare exactly.
-pub fn times(expected: &[u8], actual: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let mut rest = expected;
-    while let Some(n) = rest.windows(6).position(|w| w == b"{time}") {
-        out.extend_from_slice(&rest[..n]);
-        let value = actual.get(out.len()..).unwrap_or_default();
-        let digits = |s: &[u8]| s.iter().take_while(|v| v.is_ascii_digit()).count();
-        let mut len = digits(value);
-        if len == 0 {
-            return Err("expected unsigned time".into());
-        }
-        if value.get(len) == Some(&b'.') && value.get(len + 1).is_some_and(u8::is_ascii_digit) {
-            len += 1 + digits(&value[len + 1..]);
-        }
-        out.extend_from_slice(&value[..len]);
-        rest = &rest[n + 6..];
-    }
-    out.extend_from_slice(rest);
-    Ok(out)
-}
