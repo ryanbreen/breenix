@@ -29,7 +29,8 @@ An embedded path must be relative and cannot contain a parent component.
 Directories must exist. Embedded names cannot use links or special files.
 A regular file is replaced after the trailer is checked. This requires
 write access to the containing directory. Only the nine access bits
-are restored. Input lines are limited to 8192 bytes including the newline.
+are restored. The header is limited to 8192 bytes including the newline.
+Preamble text and base64 data are processed in chunks without a line limit.
 .SH EXIT STATUS
 An option error returns 1. For multiple inputs the result combines
 bits 2 for invalid data, 4 for input errors, and 8 for output errors.

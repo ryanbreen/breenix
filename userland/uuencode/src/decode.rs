@@ -122,33 +122,55 @@ struct Stream<'a> {
     limit: u64,
 }
 
+#[derive(PartialEq)]
+enum Part {
+    Eof,
+    More,
+    End,
+}
+
 impl Stream<'_> {
-    fn line(&mut self, row: &mut Vec<u8>) -> Result<bool> {
-        // Local bound accommodates a base64-encoded pathname plus the header.
+    fn part(&mut self, row: &mut Vec<u8>) -> Result<Part> {
         // Charge each input byte, including ignored mail text and delimiters.
-        const MAX_LINE: u64 = 8192;
+        const CHUNK: u64 = 8192;
         row.clear();
         let budget = self.limit.saturating_sub(*self.steps);
         let n = (&mut self.input)
-            .take((MAX_LINE + 1).min(budget.saturating_add(1)))
+            .take(CHUNK.min(budget.saturating_add(1)))
             .read_until(b'\n', row)
             .map_err(Failure::Read)? as u64;
         *self.steps = self.steps.saturating_add(n);
-        if n > MAX_LINE || n > budget {
+        if n > budget {
             return Err(Failure::Data);
+        }
+        if n == 0 {
+            return Ok(Part::Eof);
         }
         if row.last() == Some(&b'\n') {
             row.pop();
+        } else if n == CHUNK {
+            return Ok(Part::More);
         }
         if row.last() == Some(&b'\r') {
             row.pop();
         }
-        Ok(n != 0)
+        Ok(Part::End)
     }
 
     fn decode(&mut self, output: Option<&OsStr>, ignore: bool) -> Result<()> {
         let mut row = Vec::new();
-        while self.line(&mut row)? {
+        let mut continuation = false;
+        loop {
+            let part = self.part(&mut row)?;
+            if part == Part::Eof {
+                return Err(Failure::Header);
+            }
+            // A header can only start at the beginning of a physical line.
+            let at_start = !continuation;
+            continuation = part == Part::More;
+            if !at_start {
+                continue;
+            }
             let Some((kind, rest)) = split(&row, b' ') else {
                 continue;
             };
@@ -158,6 +180,9 @@ impl Stream<'_> {
                 b"begin-base64" => true,
                 _ => continue,
             };
+            if continuation {
+                return Err(Failure::Header);
+            }
             let (octal, name) = split(rest, b' ').ok_or(Failure::Header)?;
             let mode = std::str::from_utf8(octal)
                 .ok()
@@ -185,31 +210,45 @@ impl Stream<'_> {
                 self.body(out, mime)
             });
         }
-        Err(Failure::Header)
     }
 
     fn body(&mut self, out: &mut impl Write, mime: bool) -> Result<()> {
         let mut row = Vec::new();
         let mut padded = false;
-        while self.line(&mut row)? {
+        let mut pending = Vec::new();
+        let mut continuation = false;
+        loop {
+            let part = self.part(&mut row)?;
+            if part == Part::Eof {
+                return Err(Failure::Short(mime));
+            }
             if mime {
-                if row == b"====" {
+                if !continuation && row == b"====" {
                     return Ok(());
                 }
-                row.retain(|b| !b.is_ascii_whitespace());
-                if row.is_empty() {
-                    continue;
-                }
-                if padded {
+                continuation = part == Part::More;
+                pending.extend(row.iter().copied().filter(|b| !b.is_ascii_whitespace()));
+                if padded && !pending.is_empty() {
                     return Err(Failure::Data);
                 }
-                padded = row.ends_with(b"=");
-                out.write_all(&base64(&row)?)?;
+                // Carry at most three symbols across a chunk boundary.
+                let complete = pending.len() / 4 * 4;
+                if !continuation && complete != pending.len() {
+                    return Err(Failure::Data);
+                }
+                if complete != 0 {
+                    padded = pending[complete - 1] == b'=';
+                    out.write_all(&base64(&pending[..complete])?)?;
+                    pending.drain(..complete);
+                }
             } else {
+                if part == Part::More {
+                    return Err(Failure::Data);
+                }
                 let (&length, data) = row.split_first().ok_or(Failure::Data)?;
                 let n = historical(length)? as usize;
                 if n == 0 {
-                    if !self.line(&mut row)? || row != b"end" {
+                    if self.part(&mut row)? != Part::End || row != b"end" {
                         return Err(Failure::Short(false));
                     }
                     return Ok(());
@@ -229,7 +268,6 @@ impl Stream<'_> {
                 }
             }
         }
-        Err(Failure::Short(mime))
     }
 }
 
@@ -388,4 +426,25 @@ fn publish(
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unwrapped_mime_carries_partial_quartets_and_counts_whitespace() {
+        let data = format!(" {}YQ==\r\n====\r\n", "YWJj".repeat(3000));
+        let limit = data.len() as u64;
+        let mut steps = 0;
+        let mut stream = Stream {
+            input: Box::new(io::Cursor::new(data)),
+            steps: &mut steps,
+            limit,
+        };
+        let mut bytes = Vec::new();
+        assert!(stream.body(&mut bytes, true).is_ok());
+        assert_eq!(bytes, [b"abc".repeat(3000), vec![b'a']].concat());
+        assert_eq!(steps, limit);
+    }
 }
