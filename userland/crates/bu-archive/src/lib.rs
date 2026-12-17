@@ -3,9 +3,11 @@
 mod args;
 mod cpio;
 mod create;
+mod display;
 mod extract;
 mod filter;
 mod names;
+mod progress;
 mod selection;
 mod tar;
 mod unpack;
@@ -56,6 +58,7 @@ impl Format {
 type Identity = (u64, u64);
 #[derive(Default)]
 struct Entry {
+    header_block: u64,
     name: Vec<u8>,
     link: Vec<u8>,
     hard: bool,
@@ -193,29 +196,36 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     let Some(mut opts) = Options::parse(is_tar)? else {
         return Ok(ExitCode::SUCCESS);
     };
-    match opts.op {
-        b'c' => create::run(&opts)?,
-        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts)?,
-        _ => {
-            let mut status = ExitCode::SUCCESS;
-            filter::read(&opts, |stream| {
-                status = read_archive(&opts, stream, steps)?;
-                Ok(())
-            })?;
-            return Ok(status);
-        }
-    }
-    Ok(ExitCode::SUCCESS)
+    opts.start_display()?;
+    let mut status = ExitCode::SUCCESS;
+    let writing = matches!(opts.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE);
+    let result = match opts.op {
+        b'c' => create::run(&opts),
+        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts),
+        _ => filter::read(&opts, |stream, file| {
+            status = read_archive(&opts, stream, file, steps)?;
+            Ok(())
+        }),
+    };
+    result.and(opts.progress.report(writing, true))?;
+    Ok(status)
 }
 
 fn read_archive(
     opts: &Options,
     stream: &mut dyn Read,
+    file: Option<&std::fs::File>,
     steps: &mut Option<u64>,
 ) -> Result<ExitCode> {
     let is_tar = opts.tar;
     let mut input = Input {
-        inner: io::BufReader::new(stream),
+        inner: io::BufReader::with_capacity(
+            progress::RECORD,
+            progress::Records {
+                inner: stream,
+                options: opts,
+            },
+        ),
         pos: 0,
         limit: std::env::var("BTEST_STEP_LIMIT")
             .ok()
@@ -225,7 +235,7 @@ fn read_archive(
     let res = match opts.op {
         b'd' => tar::compare::run(opts, &mut input),
         tar::TEST_LABEL => tar::test_label(opts, &mut input),
-        _ => unpack::run(opts, &mut input).map(|()| ExitCode::SUCCESS),
+        _ => unpack::run(opts, &mut input, file).map(|()| ExitCode::SUCCESS),
     };
     *steps = input.limit.map(|_| input.steps);
     if res
