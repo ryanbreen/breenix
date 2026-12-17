@@ -127,17 +127,21 @@ impl Pattern {
             };
             return rest.is_empty() || (!flags.shallow && rest.starts_with(b"/"));
         }
-        let mut components = name.split(|&b| b == b'/');
-        for p in text.split(|&b| b == b'/') {
-            if !components
-                .next()
-                .is_some_and(|c| bu_walk::matches_bytes(p, c, flags.fold))
-            {
-                return false;
-            }
-        }
-        !flags.shallow || components.next().is_none()
+        match_components(text, name, flags.fold, flags.shallow)
     }
+}
+
+pub(super) fn match_components(text: &[u8], name: &[u8], fold: bool, exact: bool) -> bool {
+    let mut components = name.split(|&b| b == b'/');
+    for p in text.split(|&b| b == b'/') {
+        if !components
+            .next()
+            .is_some_and(|c| bu_walk::matches_bytes(p, c, fold))
+        {
+            return false;
+        }
+    }
+    !exact || components.next().is_none()
 }
 
 // GNU tar 1.35 section 6.4. The walk capture confirms .hgtags.
@@ -289,11 +293,7 @@ impl Selection {
         }
         self.unused
             .push([b"--", key, " ‘".as_bytes(), &file, "’".as_bytes()].concat());
-        self.ignores.push(if key == b"exclude-ignore" {
-            ignore::Source::Local(file)
-        } else {
-            ignore::Source::Recursive(file)
-        });
+        self.ignores.push(ignore::Source::File(file));
         Ok(())
     }
 

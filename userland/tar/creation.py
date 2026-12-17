@@ -45,6 +45,31 @@ class Creation(unittest.TestCase):
         self.tar("-cf", "a", "--exclude-ignore-recursive=.skip", "d", "d/file")
         self.assertEqual(self.tar("-tf", "a").stdout, b"d/\nd/.skip\nd/file\n")
 
+    def test_ignore_patterns(self):
+        (self.d / "s/t").mkdir(parents=True)
+        names = ["g", "s/", "s/g", "s/t/", "s/t/f", "s/t/g"]
+        for name in names:
+            if not name.endswith("/"):
+                (self.d / name).touch()
+        # GNU tar 1.35 matches slash patterns from the start of the operand.
+        for option, file, pattern, omitted in [
+            ("--exclude-ignore=.skip", ".skip", "g", {"g", "s/g", "s/t/g"}),
+            ("--exclude-ignore=.skip", ".skip", "t", {"s/t/", "s/t/f", "s/t/g"}),
+            ("--exclude-ignore=.skip", ".skip", "s/g", set()),
+            ("--exclude-ignore-recursive=.skip", ".skip", "s/g", set()),
+            ("--exclude-ignore=.skip", ".skip", "*/g", {"g"}),
+            ("--exclude-ignore-recursive=.skip", ".skip", "d/s/g", {"s/g"}),
+            ("--exclude-vcs-ignores", ".gitignore", "s/t", set()),
+            ("--exclude-vcs-ignores", ".cvsignore", "g", {"g", "s/g", "s/t/g"}),
+        ]:
+            with self.subTest(option=option, file=file, pattern=pattern):
+                (self.d / file).write_text(pattern + "\n")
+                self.tar("-cf", "a", "--sort=name", option, "d")
+                (self.d / file).unlink()
+                expected = ["d/", "d/" + file, "d/file"]
+                expected.extend("d/" + name for name in names if name not in omitted)
+                self.assertEqual(self.tar("-tf", "a").stdout.decode().splitlines(), expected)
+
     def test_snapshot(self):
         snap = self.root / "snap"
         m = self.d.stat()

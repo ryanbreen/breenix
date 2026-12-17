@@ -4,8 +4,7 @@ use super::*;
 use std::fs;
 
 pub(super) enum Source {
-    Local(Vec<u8>),
-    Recursive(Vec<u8>),
+    File(Vec<u8>),
     Vcs,
 }
 
@@ -17,8 +16,7 @@ enum Rule {
 struct Directory {
     prefix: Vec<u8>,
     id: Identity,
-    local: Vec<Rule>,
-    inherited: Vec<Rule>,
+    rules: Vec<Rule>,
     charge: usize,
 }
 
@@ -58,14 +56,12 @@ impl Walk {
         let mut dir = Directory {
             prefix,
             id,
-            local: vec![],
-            inherited: vec![],
+            rules: vec![],
             charge: self.0.last().map_or(0, |d| d.charge),
         };
         for source in sources {
             match source {
-                Source::Local(file) => dir.load(p, file, false, false)?,
-                Source::Recursive(file) => dir.load(p, file, true, false)?,
+                Source::File(file) => dir.load(p, file, false)?,
                 Source::Vcs => {
                     for file in [
                         b".cvsignore".as_slice(),
@@ -73,7 +69,7 @@ impl Walk {
                         b".hgignore",
                         b".bzrignore",
                     ] {
-                        dir.load(p, file, file != b".cvsignore", true)?;
+                        dir.load(p, file, true)?;
                     }
                 }
             }
@@ -87,15 +83,8 @@ impl Walk {
             let Some(relative) = name.strip_prefix(dir.prefix.as_slice()) else {
                 continue;
             };
-            for rule in &dir.inherited {
-                if rule.matches(relative)? {
-                    return Ok(true);
-                }
-            }
-            // GNU 1.35 ignore-here also matches a nested path against a
-            // local glob. Inherited rules additionally match each basename.
-            for rule in &dir.local {
-                if rule.matches_full(relative)? {
+            for rule in &dir.rules {
+                if rule.matches(name, relative)? {
                     return Ok(true);
                 }
             }
@@ -105,29 +94,26 @@ impl Walk {
 }
 
 impl Rule {
-    fn matches_full(&self, name: &[u8]) -> Result<bool> {
+    fn matches(&self, name: &[u8], relative: &[u8]) -> Result<bool> {
         match self {
-            Self::Glob(p) => Ok(bu_walk::matches_bytes(p, name, false)),
+            // GNU tar 1.35 scopes both options to the subtree, but a slash
+            // anchors the glob at the start of the original operand.
+            Self::Glob(p) if p.contains(&b'/') => {
+                Ok(selection::match_components(p, name, false, true))
+            }
+            Self::Glob(p) => {
+                let leaf = name.rsplit(|&b| b == b'/').next().unwrap_or_default();
+                Ok(bu_walk::matches_bytes(p, leaf, false))
+            }
             Self::Regex(re) => re
-                .is_match_bytes(name)
+                .is_match_bytes(relative)
                 .map_err(|_| bad("ignore expression too complex")),
         }
-    }
-    fn matches(&self, name: &[u8]) -> Result<bool> {
-        if self.matches_full(name)? {
-            return Ok(true);
-        }
-        if let Self::Glob(p) = self {
-            if !p.contains(&b'/') && name.contains(&b'/') {
-                return self.matches_full(name.rsplit(|&c| c == b'/').next().unwrap_or_default());
-            }
-        }
-        Ok(false)
     }
 }
 
 impl Directory {
-    fn load(&mut self, dir: &Path, file: &[u8], recursive: bool, vcs: bool) -> Result<()> {
+    fn load(&mut self, dir: &Path, file: &[u8], vcs: bool) -> Result<()> {
         let p = dir.join(path(file));
         // Check for a regular file before reading rules so a FIFO cannot stall the walk.
         match fs::symlink_metadata(&p) {
@@ -185,11 +171,7 @@ impl Directory {
             } else {
                 Rule::Glob(line.to_vec())
             };
-            if recursive {
-                self.inherited.push(rule);
-            } else {
-                self.local.push(rule);
-            }
+            self.rules.push(rule);
         }
         Ok(())
     }

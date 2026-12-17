@@ -322,9 +322,10 @@ or file list occupies standard input, read replies from the terminal.
 .SH SELECTION
 .TP
 .B \-\-exclude\-ignore=FILE, \-\-exclude\-ignore\-recursive=FILE
-Read patterns from FILE in each visited directory. Local patterns
-match paths relative to that directory. Recursive patterns also
-match individual names below it.
+Both options read FILE in each visited directory and apply its patterns
+throughout that subtree. A pattern without a slash matches a basename.
+A pattern containing a slash matches the full input path, including the
+directory operand. Wildcards do not cross slashes.
 .TP
 .B \-\-exclude\-vcs\-ignores
 Load rules from .cvsignore, .gitignore, .bzrignore, and .hgignore
