@@ -57,6 +57,18 @@ fn apply(device: &OsStr) -> io::Result<()> {
     let dev = target.metadata()?.rdev();
     let reset =
         dev == fs::metadata("/dev/console")?.rdev() || dev == fs::metadata("/dev/tty0")?.rdev();
+    // /dev/tty can open a PTY slave. A detached holder would keep the
+    // master from seeing hangup at logout. Check the actual descriptor
+    // before TIOCCONS changes the route (console contract §4.1).
+    if !reset {
+        vt::state(&target).map_err(|e| {
+            if e.raw_os_error() == Some(libbreenix::Errno::ENOTTY as i32) {
+                io::Error::other("use a virtual console such as /dev/tty2")
+            } else {
+                e
+            }
+        })?;
+    }
     match DirBuilder::new().mode(0o700).create(DIR) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         result => result?,
@@ -114,7 +126,8 @@ fn main() {
         &args,
         [bu_run::Spec::new("reset", Some('r'), bu_run::Flag)],
         "[-r | DEVICE]
-Route console writes to DEVICE (default /dev/tty). Serial retains its copy.
+Route console writes to a virtual console (default /dev/tty). Serial retains its copy.
+Pseudo-terminals are unsupported. Over SSH, specify a device such as /dev/tty2.
   -r, --reset  End redirection, like selecting /dev/console",
     );
     let device = match (p.options.is_empty(), p.operands.as_slice()) {

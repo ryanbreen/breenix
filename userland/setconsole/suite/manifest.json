@@ -37,6 +37,17 @@
       "source": "manual"
     },
     {
+      "id": "pty-logout",
+      "argv": [],
+      "env": {
+        "BTEST_ROOT": "1"
+      },
+      "steps": [
+        { "exit": true }
+      ],
+      "source": "manual"
+    },
+    {
       "id": "bad-path",
       "argv": [
         {
