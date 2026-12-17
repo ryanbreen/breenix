@@ -27,14 +27,33 @@ pub const CHARS: &[(&str, usize, u8)] = &[
 
 // Within a word, one-bit names are reversible. Multi-bit fields select
 // one numbered alternative, which may also clear the field.
+// termios(3) control flags, libbreenix TCGETS layout.
+const PARENB: u32 = 256;
+const CSIZE: u32 = 48;
+const CREAD: u32 = 128;
+
+pub const SERIAL_FORMAT: u32 = PARENB | CSIZE | CREAD;
+
+pub fn serial_format(t: &Termios) -> u32 {
+    t.c_cflag & SERIAL_FORMAT
+}
+
+// bcapture --linux: when none of the changes take effect, a rejected
+// nonzero size, parity enable or receiver flag yields EINVAL. CS5 has
+// zero size bits and is diagnosed by the ordinary readback comparison.
+pub fn invalid_format(wanted: &Termios, actual: &Termios) -> bool {
+    let changed = serial_format(wanted) ^ serial_format(actual);
+    changed & (PARENB | CREAD) != 0 || (changed & CSIZE != 0 && wanted.c_cflag & CSIZE != 0)
+}
+
 const CONTROL: &[(&str, u32)] = &[
-    ("parenb", 256),
+    ("parenb", PARENB),
     ("parodd", 512),
     ("cmspar", 1 << 30),
-    ("cs", 48),
+    ("cs", CSIZE),
     ("hupcl", 1024),
     ("cstopb", 64),
-    ("cread", 128),
+    ("cread", CREAD),
     ("clocal", 2048),
     ("crtscts", 1 << 31),
 ];
@@ -216,7 +235,9 @@ pub fn rate(word: &str) -> Option<u32> {
         "134.5" => 134,
         "exta" => 19200,
         "extb" => 38400,
-        _ => word.parse().ok()?,
+        "0" => 0,
+        _ if matches!(word.as_bytes().first(), Some(b'1'..=b'9')) => word.parse().ok()?,
+        _ => return None,
     };
     RATES.contains(&n).then_some(n)
 }
@@ -294,24 +315,24 @@ pub fn report(t: &Termios, all: bool, rows: u16, cols: u16, width: usize) -> Str
     };
     word(&speed(t, true));
     if all {
-        word(&format!("rows {rows};"));
-        word(&format!("columns {cols};"));
+        // The geometry and the noncanonical read limits each wrap as a
+        // pair (bcapture --linux at 30 and 55 columns).
+        word(&format!("rows {rows}; columns {cols};"));
     }
     word(&format!("line = {};", t.c_line));
     word("");
     for &(key, slot, default) in CHARS {
         let n = t.c_cc[slot];
-        let numeric = matches!(slot, cc::VMIN | cc::VTIME);
-        if all
-            || (if numeric {
-                t.c_lflag & libbreenix::termios::lflag::ICANON == 0
-            } else {
-                n != default
-            })
-        {
-            let s = if numeric { n.to_string() } else { visible(n) };
-            word(&format!("{key} = {s};"));
+        if !matches!(slot, cc::VMIN | cc::VTIME) && (all || n != default) {
+            word(&format!("{key} = {};", visible(n)));
         }
+    }
+    if all || t.c_lflag & libbreenix::termios::lflag::ICANON == 0 {
+        word(&format!(
+            "min = {}; time = {};",
+            t.c_cc[cc::VMIN],
+            t.c_cc[cc::VTIME]
+        ));
     }
     word("");
     let mut sane = *t;
@@ -331,10 +352,23 @@ pub fn report(t: &Termios, all: bool, rows: u16, cols: u16, width: usize) -> Str
                 word(&format!("{}{key}", if bits & mask == 0 { "-" } else { "" }));
             }
         }
-        if all {
-            word("");
-        }
+        word("");
     }
-    word("");
     out
+}
+
+#[test]
+fn plain_reports_deviations_by_group() {
+    // bcapture --linux, 40x120 PTY: stty -echo -onlcr intr ^A -icanon clocal, then stty.
+    let mut t = Termios::default();
+    apply(&mut t, "sane");
+    for mode in [
+        "-brkint", "-imaxbel", "-echo", "-onlcr", "-icanon", "clocal",
+    ] {
+        assert!(apply(&mut t, mode));
+    }
+    t.c_cc[cc::VINTR] = 1;
+    set_rate(&mut t, 38400);
+    assert_eq!(report(&t, false, 40, 120, 120),
+        "speed 38400 baud; line = 0;\nintr = ^A; min = 1; time = 0;\n-brkint -imaxbel\n-onlcr\n-icanon -echo\n");
 }

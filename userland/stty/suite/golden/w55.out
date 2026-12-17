@@ -1,0 +1,17 @@
+before 45x55 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+after 45x55 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 45x55 cursor 15 1 visible true
+1|speed 38400 baud; rows 45; columns 55; line = 0;
+2|intr = ^C; quit = ^\; erase = ^?; kill = ^U; eof = ^D;
+3|eol = <undef>; eol2 = <undef>; swtch = <undef>;
+4|start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R;
+5|werase = ^W; lnext = ^V; discard = ^O;
+6|min = 1; time = 0;
+7|-parenb -parodd -cmspar cs8 -hupcl -cstopb cread
+8|-clocal -crtscts
+9|-ignbrk -brkint -ignpar -parmrk -inpck -istrip -inlcr
+10|-igncr icrnl ixon -ixoff -iuclc -ixany -imaxbel -iutf8
+11|opost -olcuc -ocrnl onlcr -onocr -onlret -ofill -ofdel
+12|nl0 cr0 tab0 bs0 vt0 ff0
+13|isig icanon iexten echo echoe echok -echonl -noflsh
+14|-xcase -tostop -echoprt echoctl echoke -flusho -extproc
