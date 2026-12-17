@@ -3,7 +3,7 @@
 //! lengths of the exclusion lists, so later options cannot affect earlier roots.
 use super::*;
 use bu_bytes::ByteSlice;
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{fs, os::unix::fs::MetadataExt, path::PathBuf, rc::Rc};
 
 #[derive(Clone, Copy, Default)]
 struct Flags {
@@ -20,7 +20,7 @@ struct Pattern {
 }
 
 pub struct Operand {
-    pub base: PathBuf,
+    pub base: Rc<PathBuf>,
     pattern: Pattern,
     excludes: usize,
     tags: usize,
@@ -41,12 +41,11 @@ impl Operand {
             .any(|p| p.matches(name, true))
     }
 
-    pub fn marker<'a>(&self, s: &'a Selection, dir: &Path) -> Option<&'a [u8]> {
+    pub(super) fn marker<'a>(&self, s: &'a Selection, dir: &Path) -> Option<&'a Tag> {
         s.tags[..self.tags]
             .iter()
             .rev()
             .find(|tag| tag.present(dir))
-            .map(Tag::name)
     }
 }
 
@@ -161,17 +160,52 @@ const VCS: &[&[u8]] = &[
     b"_darcs",
 ];
 
-enum Tag {
-    Cache,
-    Named(Vec<u8>),
+#[derive(PartialEq)]
+pub enum Keep {
+    Marker,
+    Directory,
+    Nothing,
+}
+
+pub struct Tag {
+    name: Option<Vec<u8>>,
+    pub keep: Keep,
 }
 
 impl Tag {
-    fn name(&self) -> &[u8] {
-        match self {
-            Self::Cache => b"CACHEDIR.TAG",
-            Self::Named(name) => name,
-        }
+    fn new(key: &[u8], name: Option<Vec<u8>>) -> Self {
+        let keep = if key.ends_with(b"-all") {
+            Keep::Nothing
+        } else if key.ends_with(b"-under") {
+            Keep::Directory
+        } else {
+            Keep::Marker
+        };
+        Self { name, keep }
+    }
+
+    pub fn name(&self) -> &[u8] {
+        self.name.as_deref().unwrap_or(b"CACHEDIR.TAG")
+    }
+
+    pub fn report(&self, prefix: &[u8]) -> Result<()> {
+        let skipped: &[u8] = if self.keep == Keep::Nothing {
+            b"directory"
+        } else {
+            b"contents"
+        };
+        io::stderr().write_all(
+            &[
+                b"tar: ",
+                prefix,
+                b": contains a cache directory tag ",
+                self.name(),
+                b"; ",
+                skipped,
+                b" not dumped\n",
+            ]
+            .concat(),
+        )
     }
 
     fn present(&self, dir: &Path) -> bool {
@@ -179,7 +213,7 @@ impl Tag {
         let Ok(meta) = fs::symlink_metadata(&file) else {
             return false;
         };
-        if matches!(self, Self::Named(_)) {
+        if self.name.is_some() {
             return true;
         }
         // tar(1), --exclude-caches. Check the regular file's signature prefix.
@@ -200,12 +234,13 @@ pub struct Selection {
     tags: Vec<Tag>,
     pub one_fs: bool,
     date: Option<Vec<u8>>,
+    mtime_only: bool,
     since: Option<(i64, i64)>,
     unused: Vec<Vec<u8>>,
 }
 
 impl Selection {
-    pub fn operand(&mut self, base: PathBuf, text: Vec<u8>) -> Operand {
+    pub fn operand(&mut self, base: Rc<PathBuf>, text: Vec<u8>) -> Operand {
         self.unused.clear();
         Operand {
             base,
@@ -231,13 +266,13 @@ impl Selection {
         self.add_pattern(text);
     }
 
-    pub fn tag(&mut self, name: Vec<u8>) -> Result<()> {
+    pub(super) fn tag(&mut self, key: &[u8], name: Vec<u8>) -> Result<()> {
         if matches!(&name[..], b"" | b"." | b"..") || name.contains(&b'/') {
             return Err(bad("expected a tag file name"));
         }
         self.unused
-            .push(["--exclude-tag ‘".as_bytes(), &name, "’".as_bytes()].concat());
-        self.tags.push(Tag::Named(name));
+            .push([b"--", key, " ‘".as_bytes(), &name, "’".as_bytes()].concat());
+        self.tags.push(Tag::new(key, Some(name)));
         Ok(())
     }
 
@@ -259,7 +294,19 @@ impl Selection {
                     self.add_pattern(name.to_vec())
                 }
             }
-            b"exclude-caches" => self.tags.push(Tag::Cache),
+            b"exclude-backups" => {
+                // Built-in backup globs use the exclusion defaults even
+                // after --anchored --no-wildcards-match-slash.
+                for pattern in [b"*~".as_slice(), b"#*#", b".#*"] {
+                    self.exclude.push(Pattern {
+                        text: pattern.to_vec(),
+                        flags: Flags::default(),
+                    });
+                }
+            }
+            b"exclude-caches" | b"exclude-caches-all" | b"exclude-caches-under" => {
+                self.tags.push(Tag::new(key, None))
+            }
             _ => return false,
         }
         self.unused.push([b"--", key].concat());
@@ -269,8 +316,15 @@ impl Selection {
     pub fn list_option(&mut self, option: &[u8]) -> Result<()> {
         if let Some(p) = option.strip_prefix(b"exclude=") {
             self.exclude(p.to_vec());
-        } else if let Some(p) = option.strip_prefix(b"exclude-tag=") {
-            self.tag(p.to_vec())?;
+        } else if let Some(i) = option.iter().position(|&b| b == b'=') {
+            let key = &option[..i];
+            if !matches!(
+                key,
+                b"exclude-tag" | b"exclude-tag-under" | b"exclude-tag-all"
+            ) {
+                return Err(bad("unsupported file list option"));
+            }
+            self.tag(key, option[i + 1..].to_vec())?;
         } else if !self.flag(option) {
             return Err(bad("unsupported file list option"));
         }
@@ -290,10 +344,11 @@ impl Selection {
         Err(bad("Exiting with failure status due to previous errors"))
     }
 
-    pub fn date(&mut self, date: Vec<u8>) -> Result<()> {
+    pub(super) fn date(&mut self, date: Vec<u8>, mtime_only: bool) -> Result<()> {
         if self.date.replace(date).is_some() {
             return Err(bad("More than one threshold date\nTry 'tar --help' or 'tar --usage' for more information."));
         }
+        self.mtime_only = mtime_only;
         Ok(())
     }
 
@@ -301,13 +356,20 @@ impl Selection {
         let Some(date) = self.date.take() else {
             return Ok(());
         };
-        self.since = parse_date(&date, "after-date", verbose)?;
+        let option = if self.mtime_only {
+            "newer-mtime"
+        } else {
+            "after-date"
+        };
+        self.since = parse_date(&date, option, verbose)?;
         Ok(())
     }
 
     pub fn changed(&self, m: &fs::Metadata) -> bool {
-        let time = (m.mtime(), m.mtime_nsec()).max((m.ctime(), m.ctime_nsec()));
-        self.since.is_none_or(|limit| time >= limit)
+        self.since.is_none_or(|limit| {
+            (m.mtime(), m.mtime_nsec()) >= limit
+                || (!self.mtime_only && (m.ctime(), m.ctime_nsec()) >= limit)
+        })
     }
 
     pub fn excluded_for_compare_or_delete(&self, name: &[u8]) -> bool {

@@ -206,7 +206,7 @@ fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     };
     opts.start_display()?;
     let mut status = ExitCode::SUCCESS;
-    let mut rejected = None;
+    let mut rejected = opts.list_error.take();
     let writing = matches!(opts.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE);
     let result = match opts.op {
         b'c' => create::run(&opts, &mut rejected),

@@ -1,0 +1,3 @@
+--exclude=a.tmp
+a.tmp
+a\nb
