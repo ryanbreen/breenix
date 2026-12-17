@@ -36,6 +36,15 @@ class Metadata(unittest.TestCase):
                      stdin=b"big/f000001\0" * count)
         self.assertEqual((self.root / "out").stat().st_size, (count + 2) * 512)
 
+    def test_backup_flags(self):
+        directory = self.root / "dir"
+        directory.mkdir()
+        for name in ("a~", "#a#", ".#a", "keep"):
+            (directory / name).touch()
+        out = self.run_tar("-cf", "-", "--anchored", "--no-wildcards-match-slash",
+                           "--exclude-backups", "dir")
+        self.assertEqual(self.run_tar("-tf", "-", stdin=out), b"dir/\ndir/keep\n")
+
     def test_hard_dereference(self):
         os.link(self.member, self.root / "copy")
         archive = self.run_tar("-cf", "-", "--hard-dereference", "member", "copy")

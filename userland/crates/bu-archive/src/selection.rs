@@ -295,14 +295,11 @@ impl Selection {
                 }
             }
             b"exclude-backups" => {
-                // GNU tar 1.35 backup-names and backup-literal captures.
+                // Built-in backup globs always use the exclusion defaults.
                 for pattern in [b"*~".as_slice(), b"#*#", b".#*"] {
                     self.exclude.push(Pattern {
                         text: pattern.to_vec(),
-                        flags: Flags {
-                            wild: Some(true),
-                            ..*flags
-                        },
+                        flags: Flags::default(),
                     });
                 }
             }
