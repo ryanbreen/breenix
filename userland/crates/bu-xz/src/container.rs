@@ -108,7 +108,9 @@ pub struct StreamInfo {
     pub unpacked: u64,
     pub padding: u64,
     pub check: u8,
-    pub blocks: Vec<BlockInfo>,
+    pub blocks: u64,
+    records: Vec<u8>,
+    extra: bool,
 }
 pub struct BlockInfo {
     pub size: u64,
@@ -163,7 +165,7 @@ pub fn list(r: impl Read + Seek) -> Result<Listing> {
 }
 pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
     let mut padding = 0;
-    let mut budget = 8 * MIB; // Same bound as the index, across all streams.
+    let mut budget = 8 * MIB; // Retained indexes and stream metadata.
     let mut end = r.seek(SeekFrom::End(0))?;
     if end < 12 || &at::<6>(&mut r, 0)? != MAGIC {
         return Err(error(FORMAT));
@@ -183,7 +185,6 @@ pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
         }
         let stream_end = end;
         let before = info.unpacked;
-        let mut records = vec![];
         let (size, id) = footer(&f)?;
         require(size <= end - 12)?;
         if size > 8 * MIB as u64 {
@@ -197,6 +198,7 @@ pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
         let mut s = &index[..index.len() - 4];
         require(next(&mut s)? == 0)?;
         let count = number(&mut s)?;
+        let start = index.len() - 4 - s.len(); // Exclude the trailing CRC.
         for _ in 0..count {
             let unpadded = number(&mut s)?;
             require(unpadded >= 5 && unpadded <= end)?;
@@ -204,12 +206,6 @@ pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
                 .checked_sub((unpadded + 3) & !3)
                 .ok_or_else(|| error(BAD))?;
             let bytes = number(&mut s)?;
-            if detail > 0 {
-                budget = budget
-                    .checked_sub(std::mem::size_of::<BlockInfo>() + 256)
-                    .ok_or_else(|| error("Index exceeds memory limit"))?;
-                records.push((unpadded, bytes));
-            }
             info.unpacked = info.unpacked.checked_add(bytes).ok_or_else(|| error(BAD))?;
         }
         require(s.len() < 4 && s.iter().all(|&b| b == 0) && end >= 12)?;
@@ -217,76 +213,19 @@ pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
         require(header(&at::<12>(&mut r, end)?)? == id)?;
         if detail > 0 {
             budget = budget
-                .checked_sub(std::mem::size_of::<StreamInfo>())
+                .checked_sub(std::mem::size_of::<StreamInfo>() + index.len())
                 .ok_or_else(|| error("Index exceeds memory limit"))?;
-            let mut stream = StreamInfo {
+            index.drain(..start);
+            let stream = StreamInfo {
                 offset: end,
                 compressed: stream_end - end,
                 unpacked: info.unpacked - before,
                 padding,
                 check: id,
-                blocks: vec![],
+                blocks: count,
+                records: index,
+                extra: detail >= 2,
             };
-            let mut offset = end + 12;
-            for (unpadded, unpacked) in records {
-                let size = unpadded.next_multiple_of(4);
-                let mut item = BlockInfo {
-                    size,
-                    unpacked,
-                    header: 0,
-                    packed: 0,
-                    memory: 0,
-                    flags: String::new(),
-                    check: String::new(),
-                    filters: String::new(),
-                };
-                if detail >= 2 {
-                    let len = (1 + u64::from(at::<1>(&mut r, offset)?[0])) * 4;
-                    let check = if id == 0 { 0 } else { 4u64 << ((id - 1) / 3) };
-                    require(len >= 8 && len + check < unpadded)?;
-                    let mut h = vec![0; len as usize];
-                    r.seek(SeekFrom::Start(offset))?;
-                    r.read_exact(&mut h)?;
-                    let b = block(&h)?;
-                    item.header = len;
-                    item.packed = unpadded - len - check;
-                    require(
-                        b.packed.is_none_or(|n| n == item.packed)
-                            && b.unpacked.is_none_or(|n| n == unpacked),
-                    )?;
-                    item.flags = format!(
-                        "{}{}",
-                        if b.packed.is_some() { 'c' } else { '-' },
-                        if b.unpacked.is_some() { 'u' } else { '-' }
-                    );
-                    // xz-utils 5.8.1 robot-details capture, fixed LZMA2 context.
-                    item.memory = b.dict + 66168;
-                    for d in b.delta.iter().rev() {
-                        item.filters.push_str(&format!("--delta=dist={d} "));
-                    }
-                    let (scale, unit) = if b.dict.is_multiple_of(MIB) {
-                        (MIB, "MiB")
-                    } else {
-                        (1024, "KiB")
-                    };
-                    item.filters
-                        .push_str(&format!("--lzma2=dict={}{unit}", b.dict / scale));
-                    let mut sum = vec![0; check as usize];
-                    r.seek(SeekFrom::Start(offset + size - check))?;
-                    r.read_exact(&mut sum)?;
-                    if matches!(id, 1 | 4) {
-                        sum.reverse()
-                    }
-                    if id == 0 {
-                        item.check.push('-')
-                    }
-                    for c in sum {
-                        item.check.push_str(&format!("{c:02x}"))
-                    }
-                }
-                offset += size;
-                stream.blocks.push(item)
-            }
             info.details.push(stream);
         }
         padding = 0;
@@ -297,6 +236,80 @@ pub fn inspect(mut r: impl Read + Seek, detail: u8) -> Result<Listing> {
     info.details.reverse();
     require(info.streams != 0)?;
     Ok(info)
+}
+
+impl StreamInfo {
+    /// Expand one validated index record at a time, reading headers and
+    /// checks from the same file only for the extra-verbose listing.
+    pub fn block_details<'a>(
+        &'a self,
+        r: &'a mut (impl Read + Seek),
+    ) -> impl Iterator<Item = Result<BlockInfo>> + 'a {
+        let mut records = self.records.as_slice();
+        let mut offset = self.offset + 12;
+        let id = self.check;
+        (0..self.blocks).map(move |_| {
+            let unpadded = number(&mut records)?;
+            let unpacked = number(&mut records)?;
+            let size = unpadded.next_multiple_of(4);
+            let mut item = BlockInfo {
+                size,
+                unpacked,
+                header: 0,
+                packed: 0,
+                memory: 0,
+                flags: String::new(),
+                check: String::new(),
+                filters: String::new(),
+            };
+            if self.extra {
+                let len = (1 + u64::from(at::<1>(r, offset)?[0])) * 4;
+                let check = if id == 0 { 0 } else { 4u64 << ((id - 1) / 3) };
+                require(len >= 8 && len + check < unpadded)?;
+                let mut h = vec![0; len as usize];
+                r.seek(SeekFrom::Start(offset))?;
+                r.read_exact(&mut h)?;
+                let b = block(&h)?;
+                item.header = len;
+                item.packed = unpadded - len - check;
+                require(
+                    b.packed.is_none_or(|n| n == item.packed)
+                        && b.unpacked.is_none_or(|n| n == unpacked),
+                )?;
+                item.flags = format!(
+                    "{}{}",
+                    if b.packed.is_some() { 'c' } else { '-' },
+                    if b.unpacked.is_some() { 'u' } else { '-' }
+                );
+                // xz-utils 5.8.1 robot-details capture, fixed LZMA2 context.
+                item.memory = b.dict + 66168;
+                for d in b.delta.iter().rev() {
+                    item.filters.push_str(&format!("--delta=dist={d} "));
+                }
+                let (scale, unit) = if b.dict.is_multiple_of(MIB) {
+                    (MIB, "MiB")
+                } else {
+                    (1024, "KiB")
+                };
+                item.filters
+                    .push_str(&format!("--lzma2=dict={}{unit}", b.dict / scale));
+                let mut sum = vec![0; check as usize];
+                r.seek(SeekFrom::Start(offset + size - check))?;
+                r.read_exact(&mut sum)?;
+                if matches!(id, 1 | 4) {
+                    sum.reverse()
+                }
+                if id == 0 {
+                    item.check.push('-')
+                }
+                for c in sum {
+                    item.check.push_str(&format!("{c:02x}"))
+                }
+            }
+            offset += size;
+            Ok(item)
+        })
+    }
 }
 
 pub fn put(buf: &mut Vec<u8>, mut n: u64) {
@@ -356,4 +369,23 @@ pub fn end(w: &mut impl Write, id: u8, count: u64, records: &[u8]) -> Result<()>
     w.write_all(&crc32(0, &tail).to_le_bytes())?;
     w.write_all(&tail)?;
     w.write_all(b"YZ")
+}
+
+#[test]
+fn verbose_listing_with_many_small_blocks() {
+    // Repeat the fixture's single CRC64 block and rebuild its index.
+    let frame = include_bytes!("../../../xz/suite/inputs/flip.in");
+    let mut file = frame[..12].to_vec();
+    file.extend_from_slice(&frame[12..68].repeat(30_000));
+    end(&mut file, 4, 30_000, &[56, 30].repeat(30_000)).unwrap();
+    let mut reader = io::Cursor::new(file);
+    let info = inspect(&mut reader, 2).unwrap();
+    assert_eq!((info.blocks, info.unpacked), (30_000, 900_000));
+    let mut rows = 0;
+    for row in info.details[0].block_details(&mut reader) {
+        let block = row.unwrap();
+        assert_eq!((block.size, block.unpacked, block.header), (56, 30, 16));
+        rows += 1;
+    }
+    assert_eq!(rows, 30_000);
 }

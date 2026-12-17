@@ -73,7 +73,8 @@ fn human(out: &mut impl Write, s: &Listing) -> io::Result<()> {
 }
 impl Totals {
     pub(super) fn add(&mut self, path: &OsStr, c: &Command) -> io::Result<()> {
-        let s = bu_xz::inspect(File::open(path)?, c.verbose.max(0) as u8)?;
+        let mut file = File::open(path)?;
+        let s = bu_xz::inspect(&mut file, c.verbose.max(0) as u8)?;
         let mut out = io::stdout().lock();
         if c.robot {
             out.write_all(b"name\t")?;
@@ -96,7 +97,7 @@ impl Totals {
             row(&mut out, &s, path.as_bytes())?;
         }
         if c.verbose > 0 {
-            self.details(&mut out, &s, c)?
+            self.details(&mut out, &s, c, &mut file)?
         }
         self.files += 1;
         let t = &mut self.info;
@@ -108,14 +109,20 @@ impl Totals {
         t.checks |= s.checks;
         Ok(())
     }
-    fn details(&mut self, out: &mut impl Write, s: &Listing, c: &Command) -> io::Result<()> {
+    fn details(
+        &mut self,
+        out: &mut impl Write,
+        s: &Listing,
+        c: &Command,
+        file: &mut File,
+    ) -> io::Result<()> {
         if !c.robot {
             writeln!(out,"  Streams:\n    Stream    Blocks      CompOffset    UncompOffset        CompSize      UncompSize  Ratio  Check      Padding")?
         }
         let mut un = 0;
         for (i, st) in s.details.iter().enumerate() {
             let n = i + 1;
-            let blocks = st.blocks.len();
+            let blocks = st.blocks;
             let off = st.offset;
             let (p, u, pad) = (st.compressed, st.unpacked, st.padding);
             let r = ratio(p, u);
@@ -149,7 +156,8 @@ impl Totals {
             let n = i + 1;
             let id = check(st.check);
             let mut off = st.offset + 12;
-            for (j, b) in st.blocks.iter().enumerate() {
+            for (j, b) in st.block_details(file).enumerate() {
+                let b = b?;
                 total += 1;
                 let k = j + 1;
                 let (p, u) = (b.size, b.unpacked);
