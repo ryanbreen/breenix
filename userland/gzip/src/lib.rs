@@ -451,6 +451,9 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
 }
 
 pub fn run(command: &str) -> ExitCode {
+    if let Err(e) = bu_sys::default_sigpipe() {
+        return bu_diag::Diagnostics("gzip").error(e, 1);
+    }
     let (opts, files) = match Options::parse(command) {
         Ok(parsed) => parsed,
         Err(flag) => {
