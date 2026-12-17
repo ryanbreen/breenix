@@ -1,6 +1,4 @@
 //! Clock and descriptor operations for date and touch.
-#[cfg(target_os = "linux")]
-pub use crate::os::posix::datetime::set_fd_times;
 use libbreenix::types::{clock, Timespec};
 use std::io;
 

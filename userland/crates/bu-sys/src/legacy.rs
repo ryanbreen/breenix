@@ -17,9 +17,10 @@ pub mod terminal;
 #[cfg(target_os = "breenix")]
 mod pattern;
 mod system;
+#[cfg(target_os = "linux")]
+pub use os::posix::{datetime, processor_count, set_clock_time, sync_storage};
 #[cfg(target_os = "breenix")]
 pub use pattern::BasicPattern;
-pub mod configuration;
 pub mod launch;
 pub mod process;
 use libbreenix::{error::Error, types::Fd};
@@ -36,6 +37,7 @@ pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
     libbreenix::crypto::rand::getrandom_bytes(buf)
         .map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }
+#[cfg(target_os = "breenix")]
 pub fn set_clock_time(clock: u32, t: &Timespec) -> io::Result<()> {
     libbreenix::time::clock_settime(clock, &os::native_time(*t)).map_err(os_error)
 }
@@ -198,6 +200,7 @@ pub fn prepare_case_child(command: &mut std::process::Command, caps: &[(Resource
     }
 }
 
+#[cfg(target_os = "breenix")]
 pub mod datetime;
 #[cfg(target_os = "breenix")]
 mod directory;

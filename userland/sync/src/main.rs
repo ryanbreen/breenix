@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut status = ExitCode::SUCCESS;
-    const O_NONBLOCK: i32 = 0x800;
+    const O_NONBLOCK: i32 = bu_sys::OpenFlags::NONBLOCK as i32;
     for path in operands {
         let open = |read| {
             std::fs::OpenOptions::new()

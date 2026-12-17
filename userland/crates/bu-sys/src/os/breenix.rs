@@ -1,7 +1,8 @@
 //! Conversion boundary for the existing Breenix calls.
+use crate::{FsStatus, Termios};
 #[cfg(target_os = "breenix")]
-use crate::Status;
-use crate::{FsStatus, Termios, Timespec};
+use crate::{Status, Timespec};
+#[cfg(target_os = "breenix")]
 use libbreenix::types::Timespec as NativeTime;
 pub(crate) use libbreenix::{fs, signal, termios as tty};
 
@@ -60,12 +61,14 @@ pub(crate) fn filesystem(s: fs::Statfs) -> FsStatus {
     }
 }
 
+#[cfg(target_os = "breenix")]
 pub(crate) fn timestamp(t: NativeTime) -> Timespec {
     Timespec {
         tv_sec: t.tv_sec,
         tv_nsec: t.tv_nsec,
     }
 }
+#[cfg(target_os = "breenix")]
 pub(crate) fn native_time(t: Timespec) -> NativeTime {
     NativeTime {
         tv_sec: t.tv_sec,

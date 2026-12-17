@@ -32,6 +32,9 @@ mod notifications;
 pub use deferred::*;
 #[cfg(target_os = "macos")]
 pub use notifications::wait_for_child;
+#[cfg(test)]
+pub(crate) mod config_probes;
+use crate::configuration;
 pub mod identity;
 pub use identity::{group_name, owner_name};
 mod names;
@@ -149,12 +152,55 @@ pub fn set_link_times_at(dir: BorrowedFd<'_>, path: &CStr, time: Timespec) -> io
     )
 }
 
+// sync(2) has no arguments and returns void on the three hosts.
+pub fn sync_storage() {
+    extern "C" {
+        fn sync();
+    }
+    // SAFETY: sync does not borrow any caller storage.
+    unsafe { sync() }
+}
+
+pub fn set_clock_time(clock: u32, stamp: &Timespec) -> io::Result<()> {
+    extern "C" {
+        fn clock_settime(id: i32, time: *const abi::Time) -> i32;
+    }
+    // Map public key 0 to realtime. Other clock IDs are host-specific.
+    if clock != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let time = abi::Time {
+        sec: stamp.tv_sec,
+        nsec: stamp.tv_nsec,
+    };
+    // SAFETY: the native timestamp remains readable until clock_settime returns.
+    checked(unsafe { clock_settime(abi::CLOCK_REALTIME, &time) })
+}
+
+pub fn processor_count(all: bool) -> usize {
+    if all {
+        if let Ok(Some(count @ 1..)) = configuration::system(83) {
+            return count as usize;
+        }
+    }
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
 pub mod datetime {
     use super::*;
-    #[cfg(not(target_os = "linux"))]
     pub fn resolution() -> io::Result<Timespec> {
-        unsupported()
+        extern "C" {
+            fn clock_getres(id: i32, time: *mut abi::Time) -> i32;
+        }
+        let mut time = abi::Time { sec: 0, nsec: 0 };
+        // SAFETY: the native timestamp is writable for the duration of the call.
+        checked(unsafe { clock_getres(abi::CLOCK_REALTIME, &mut time) })?;
+        Ok(Timespec {
+            tv_sec: time.sec,
+            tv_nsec: time.nsec,
+        })
     }
+
     pub fn set_fd_times(fd: i32, accessed: (i64, i64), modified: (i64, i64)) -> io::Result<()> {
         let values = times([accessed, modified]);
         // SAFETY: futimens checks the raw descriptor. No Rust borrow is forged.

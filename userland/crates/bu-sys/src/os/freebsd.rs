@@ -52,6 +52,7 @@ pub mod device {
 // uname(3), getpwent(3), and getaddrinfo(3). Cross-check candidates only.
 // system_names, accounts, and resolver need a native run.
 table! {
+    "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "open(2), unlinkat(2)" => pinned_entries {
         O_CLOEXEC: u32 = 0x100000;
         AT_REMOVEDIR: i32 = 0x800;

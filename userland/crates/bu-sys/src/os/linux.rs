@@ -58,6 +58,7 @@ pub(crate) type Device = u64;
 // accounts found the home pointer at byte 32. resolver found the canonical
 // name at byte 32 and the address at byte 24.
 table! {
+    "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "open(2), unlinkat(2)" => pinned_entries {
         O_CLOEXEC: u32 = 0x80000;
         AT_REMOVEDIR: i32 = 0x200;

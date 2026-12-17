@@ -101,6 +101,7 @@ pub mod device {
 // accounts found the home pointer at byte 48. resolver found the canonical
 // name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
+    "clock_gettime(3), clock_settime(3)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     // On macOS 27.0.1, adding 0x40000000 to O_DIRECTORY allowed a
     // 0311 directory open that otherwise failed with EACCES. The bit
     // alone also opened an executable file, so keep O_DIRECTORY.

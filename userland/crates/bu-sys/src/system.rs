@@ -8,6 +8,7 @@ extern "C" {
     fn uname(fields: *mut [[u8; 65]; 6]) -> i32;
     #[cfg(target_os = "breenix")]
     fn umask(mask: u32) -> u32;
+    #[cfg(target_os = "breenix")]
     fn sched_getaffinity(pid: i32, len: usize, mask: *mut u8) -> i32;
 }
 
@@ -49,12 +50,14 @@ pub fn replace_umask(mask: u32) -> u32 {
     unsafe { umask(mask) }
 }
 
+#[cfg(target_os = "breenix")]
 pub fn sync_storage() {
     // The box toolchain does not export a C sync entry point.
     // SAFETY: SYNC takes no arguments or pointers.
     unsafe { libbreenix::syscall::raw::syscall0(libbreenix::syscall::nr::SYNC) };
 }
 
+#[cfg(target_os = "breenix")]
 pub fn processor_count(all: bool) -> usize {
     if !all {
         let mut mask = [0u8; 128];
@@ -66,6 +69,11 @@ pub fn processor_count(all: bool) -> usize {
             }
         }
     }
+    cpuinfo_count().max(1)
+}
+
+#[cfg(any(target_os = "breenix", all(target_os = "linux", target_env = "musl")))]
+pub(crate) fn cpuinfo_count() -> usize {
     std::fs::read_to_string("/proc/cpuinfo")
         .unwrap_or_default()
         .lines()
@@ -74,5 +82,4 @@ pub fn processor_count(all: bool) -> usize {
                 .is_some_and(|(key, _)| key.trim() == "processor")
         })
         .count()
-        .max(1)
 }

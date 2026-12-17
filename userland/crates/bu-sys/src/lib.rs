@@ -1,5 +1,6 @@
 //! Process and I/O support for Breenix userland commands.
 
+pub mod configuration;
 pub mod errno;
 mod mode;
 mod os;
