@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "empty",
+      "hex": "",
+      "mode": "0640",
+      "mtime": 1234567890
+    }
+  ]
+}

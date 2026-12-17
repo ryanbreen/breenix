@@ -1,0 +1,11 @@
+[package]
+name = "bu-bzip2"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-crc = { path = "../bu-crc" }
+
+[lints]
+workspace = true
