@@ -8,7 +8,9 @@ publish.workspace = true
 bu-diag = { path = "../crates/bu-diag" }
 bu-opt = { path = "../crates/bu-opt" }
 bu-sys = { path = "../crates/bu-sys" }
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+
+[target.'cfg(target_os = "breenix")'.dependencies]
+libbreenix.workspace = true
 
 [lints]
 workspace = true

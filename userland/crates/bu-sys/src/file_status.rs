@@ -1,9 +1,10 @@
 use crate::{os, FsStatus};
 use libbreenix::fs::Statfs;
-use std::{
-    collections::HashMap, ffi::OsString, fs, io, os::fd::BorrowedFd, os::unix::ffi::OsStringExt,
-    path::Path, sync::OnceLock,
-};
+#[cfg(any(test, target_os = "breenix"))]
+use std::collections::HashMap;
+#[cfg(target_os = "breenix")]
+use std::sync::OnceLock;
+use std::{ffi::OsString, fs, io, os::fd::BorrowedFd, os::unix::ffi::OsStringExt, path::Path};
 
 pub fn statfs(path: &Path) -> io::Result<FsStatus> {
     use std::os::unix::ffi::OsStrExt;
@@ -83,11 +84,13 @@ impl Mount {
 
 // Display lookup is not login validation. Keep names as bytes while
 // requiring a complete record and a numeric ID in the expected field.
+#[cfg(any(test, target_os = "breenix"))]
 enum Table {
     Users,
     Groups,
 }
 
+#[cfg(any(test, target_os = "breenix"))]
 impl Table {
     fn entry<'a>(&self, line: &'a [u8]) -> Option<(u32, &'a [u8])> {
         use super::identity::parse::id;
@@ -117,6 +120,7 @@ impl Table {
 }
 
 // Read each account table once per command even for a long directory listing.
+#[cfg(any(test, target_os = "breenix"))]
 fn account_names(path: impl AsRef<Path>, table: Table) -> HashMap<u32, OsString> {
     let mut names = HashMap::new();
     if let Ok(data) = fs::read(path) {
@@ -131,6 +135,7 @@ fn account_names(path: impl AsRef<Path>, table: Table) -> HashMap<u32, OsString>
     names
 }
 
+#[cfg(target_os = "breenix")]
 pub fn owner_name(uid: u32) -> Option<OsString> {
     static USERS: OnceLock<HashMap<u32, OsString>> = OnceLock::new();
     USERS
@@ -139,6 +144,7 @@ pub fn owner_name(uid: u32) -> Option<OsString> {
         .cloned()
 }
 
+#[cfg(target_os = "breenix")]
 pub fn group_name(gid: u32) -> Option<OsString> {
     static GROUPS: OnceLock<HashMap<u32, OsString>> = OnceLock::new();
     GROUPS

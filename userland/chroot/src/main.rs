@@ -1,9 +1,8 @@
 //! chroot(1), passwd(5), group(5). Resolve identities again inside the root.
 use bu_run::*;
-use bu_sys::{
-    identity::parse::{Group, Passwd},
-    process,
-};
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+use bu_sys::identity::parse::{Group, Passwd};
+use bu_sys::process;
 use std::{
     ffi::{CString, OsStr, OsString},
     fs, io,
@@ -24,8 +23,11 @@ fn id(s: &[u8]) -> Option<u32> {
         .filter(|&n| n != u32::MAX)
 }
 fn resolve(spec: &[u8], list: Option<&[u8]>) -> Result<Identity, OsString> {
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let passwd = fs::read("/etc/passwd").unwrap_or_default();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let group = fs::read("/etc/group").unwrap_or_default();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let groups = || group.split(|&c| c == b'\n').filter_map(Group::parse);
     let unknown = |what: &str, raw: &[u8]| {
         let mut msg = OsString::from(what);
@@ -34,15 +36,21 @@ fn resolve(spec: &[u8], list: Option<&[u8]>) -> Result<Identity, OsString> {
         msg
     };
     let gid_for = |s: &[u8]| {
-        groups()
-            .find(|g| g.fields[0] == s)
-            .map(|g| g.gid)
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+        let number = bu_sys::identity::group_id(s);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+        let number = groups().find(|g| g.fields[0] == s).map(|g| g.gid);
+        number
             .or_else(|| id(s))
             .ok_or_else(|| unknown("invalid group ‘", s))
     };
     let mut parts = spec.splitn(2, |&c| c == b':');
     let user = parts.next().unwrap();
     let group_name = parts.next().unwrap_or_default();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+    let entry =
+        bu_sys::identity::user_by_name(user).or_else(|| bu_sys::identity::user_by_uid(id(user)?));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let entry = passwd
         .split(|&c| c == b'\n')
         .filter_map(Passwd::parse)
@@ -77,6 +85,14 @@ fn resolve(spec: &[u8], list: Option<&[u8]>) -> Result<Identity, OsString> {
                 .map(gid_for)
                 .collect::<Result<_, _>>()?,
         ),
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+        None if uid.is_some() => Some(match &entry {
+            Some(account) => account
+                .group_list()
+                .map_err(|_| OsString::from("cannot determine group list"))?,
+            None => Vec::new(),
+        }),
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
         None if uid.is_some() => Some(
             groups()
                 .filter(|g| {

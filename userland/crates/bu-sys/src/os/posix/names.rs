@@ -1,0 +1,142 @@
+//! Native system and resolver records stay behind the byte-oriented API.
+use super::{abi, checked};
+use std::{
+    ffi::{c_char, c_void, CStr, CString, OsString},
+    io,
+    net::IpAddr,
+    os::unix::ffi::OsStringExt,
+    ptr,
+};
+
+// getaddrinfo(3), LP64. See the host table for the two pointer offsets.
+// resolver checks both pointers, the address length, and list traversal.
+#[repr(C)]
+#[derive(Default)]
+struct Address {
+    flags: i32,
+    family: i32,
+    kind: i32,
+    protocol: i32,
+    len: u32,
+    #[cfg(not(target_os = "linux"))]
+    canonical: *const c_char,
+    socket: *const c_void,
+    #[cfg(target_os = "linux")]
+    canonical: *const c_char,
+    next: *const Address,
+}
+
+type Fields = [[u8; abi::UTS_WIDTH]; abi::UTS_COUNT];
+
+extern "C" {
+    fn uname(fields: *mut Fields) -> i32;
+    // gethostname(3) on macOS and FreeBSD, sethostname(2) on Linux.
+    #[cfg(target_os = "linux")]
+    fn sethostname(name: *const u8, len: usize) -> i32;
+    #[cfg(not(target_os = "linux"))]
+    fn sethostname(name: *const u8, len: i32) -> i32;
+    fn getaddrinfo(
+        name: *const c_char,
+        service: *const c_char,
+        hints: *const Address,
+        head: *mut *mut Address,
+    ) -> i32;
+    fn freeaddrinfo(head: *mut Address);
+    fn getnameinfo(
+        addr: *const c_void,
+        len: u32,
+        host: *mut u8,
+        size: u32,
+        service: *mut c_char,
+        capacity: u32,
+        flags: i32,
+    ) -> i32;
+}
+
+pub fn system_fields() -> io::Result<[OsString; 6]> {
+    let mut fields = [[0; abi::UTS_WIDTH]; abi::UTS_COUNT];
+    // SAFETY: writable native utsname, checked against uname(1) in system_names.
+    checked(unsafe { uname(&mut fields) })?;
+    let mut result: [OsString; 6] = Default::default();
+    for (dest, field) in result.iter_mut().zip(fields) {
+        let value = CStr::from_bytes_until_nul(&field).map_err(|_| io::ErrorKind::InvalidData)?;
+        *dest = OsString::from_vec(value.to_bytes().to_vec());
+    }
+    Ok(result)
+}
+
+pub fn set_hostname(name: &[u8]) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let len = name.len();
+    #[cfg(not(target_os = "linux"))]
+    let len = name
+        .len()
+        .try_into()
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    // SAFETY: the host reads the counted bytes during the call.
+    checked(unsafe { sethostname(name.as_ptr(), len) })
+}
+
+struct Answers(*mut Address);
+impl Drop for Answers {
+    fn drop(&mut self) {
+        // SAFETY: only the original successful result owns the list.
+        unsafe { freeaddrinfo(self.0) }
+    }
+}
+
+/// std's ToSocketAddrs requires UTF-8 and omits the canonical name.
+pub fn resolve_host(name: &[u8]) -> io::Result<(Vec<u8>, Vec<IpAddr>)> {
+    let query = CString::new(name)?;
+    let hints = Address {
+        flags: abi::AI_CANONNAME,
+        ..Address::default()
+    };
+    let mut head = ptr::null_mut();
+    // SAFETY: terminated node, initialized hints, and a writable result slot.
+    let rc = unsafe { getaddrinfo(query.as_ptr(), ptr::null(), &hints, &mut head) };
+    if rc != 0 || head.is_null() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let answers = Answers(head);
+    let mut current = answers.0.cast_const();
+    let mut canonical = name.to_vec();
+    let mut addresses = Vec::new();
+    // SAFETY: the list, its optional name, and each socket address are
+    // borrowed until answers drops. No native pointers escape.
+    while let Some(entry) = unsafe { current.as_ref() } {
+        if current == answers.0 && !entry.canonical.is_null() {
+            // SAFETY: AI_CANONNAME returns a terminated string when present.
+            canonical = unsafe { CStr::from_ptr(entry.canonical) }
+                .to_bytes()
+                .to_vec();
+        }
+        let mut buf = [0u8; 256];
+        // SAFETY: borrow this node's address with its own length. Only
+        // request numeric host output in the live buffer.
+        let rc = unsafe {
+            getnameinfo(
+                entry.socket,
+                entry.len,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                ptr::null_mut(),
+                0,
+                abi::NI_NUMERICHOST,
+            )
+        };
+        if rc != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let address = CStr::from_bytes_until_nul(&buf)
+            .ok()
+            .and_then(|s| s.to_str().ok())
+            .and_then(|s| s.split('%').next()?.parse::<IpAddr>().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+        current = entry.next;
+    }
+    Ok((canonical, addresses))
+}

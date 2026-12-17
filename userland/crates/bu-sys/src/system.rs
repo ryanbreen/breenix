@@ -1,8 +1,10 @@
 //! Breenix system and process state used by the basic commands.
+#[cfg(target_os = "breenix")]
 use std::io;
 
 extern "C" {
     fn getgid() -> u32;
+    #[cfg(target_os = "breenix")]
     fn uname(fields: *mut [[u8; 65]; 6]) -> i32;
     fn umask(mask: u32) -> u32;
     fn sched_getaffinity(pid: i32, len: usize, mask: *mut u8) -> i32;
@@ -13,6 +15,7 @@ pub fn real_gid() -> u32 {
     unsafe { getgid() }
 }
 
+#[cfg(target_os = "breenix")]
 pub fn system_fields() -> io::Result<[std::ffi::OsString; 6]> {
     let mut fields = [[0; 65]; 6];
     // SAFETY: Breenix utsname consists of six consecutive 65-byte fields.
@@ -26,30 +29,16 @@ pub fn system_fields() -> io::Result<[std::ffi::OsString; 6]> {
 }
 
 /// sethostname(2) takes a counted byte string. The box libc export is a stub.
+#[cfg(target_os = "breenix")]
 pub fn set_hostname(name: &[u8]) -> io::Result<()> {
-    #[cfg(target_os = "breenix")]
-    {
-        use libbreenix::syscall::{nr, raw};
-        // SAFETY: the slice stays readable for the entire synchronous call.
-        let rc = unsafe { raw::syscall2(nr::SETHOSTNAME, name.as_ptr() as u64, name.len() as u64) }
-            as i64;
-        if rc < 0 {
-            return Err(io::Error::from_raw_os_error(-rc as i32));
-        }
-        Ok(())
+    use libbreenix::syscall::{nr, raw};
+    // SAFETY: the slice stays readable for the entire synchronous call.
+    let rc =
+        unsafe { raw::syscall2(nr::SETHOSTNAME, name.as_ptr() as u64, name.len() as u64) } as i64;
+    if rc < 0 {
+        return Err(io::Error::from_raw_os_error(-rc as i32));
     }
-    #[cfg(not(target_os = "breenix"))]
-    {
-        extern "C" {
-            fn sethostname(name: *const u8, len: usize) -> i32;
-        }
-        // SAFETY: the call reads only the supplied slice.
-        if unsafe { sethostname(name.as_ptr(), name.len()) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
+    Ok(())
 }
 
 /// Changes the process-wide mask. Use only in a single-threaded command.

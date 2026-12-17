@@ -9,7 +9,18 @@ pub(crate) struct Time {
     pub nsec: i64,
 }
 
+// uname(3), getpwent(3), and getaddrinfo(3). Cross-check candidates only.
+// system_names, accounts, and resolver need a native run.
 table! {
+    "uname(3)" => system_names {
+        UTS_WIDTH: usize = 256;
+        UTS_COUNT: usize = 5;
+    }
+    "getpwuid(3), getgrgid(3)" => short_account_buffers { ERANGE: i32 = 34; }
+    "getaddrinfo(3), getnameinfo(3)" => resolver {
+        AI_CANONNAME: i32 = 2;
+        NI_NUMERICHOST: i32 = 2;
+    }
     "intro(2)" => errno_files {
         EPERM: i32 = 1;
         ENXIO: i32 = 6;
