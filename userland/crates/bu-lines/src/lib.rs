@@ -24,6 +24,7 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 const ADDRESS: &str = "Invalid address";
 const MODIFIED: &str = "Warning: buffer modified";
+pub const FILTER_FAILED: &str = "Filter failed";
 const WRITE: &str = "Write error";
 const UNKNOWN: &str = "Unknown command";
 

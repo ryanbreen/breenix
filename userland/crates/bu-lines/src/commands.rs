@@ -560,8 +560,7 @@ impl Editor {
                     self.quit = true
                 }
             }
-            b'!' if ex && range.is_some() => self.filter(lo, hi, s)?,
-            b'!' => self.escape(s, out)?,
+            b'!' => self.escape(range, s, out)?,
             b'A' | b'B' | b'C' | b'D' if ex => self.map_command(
                 matches!(cmd, b'A' | b'B'),
                 force,

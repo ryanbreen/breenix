@@ -271,7 +271,12 @@ fn screen(vi: &mut Visual, window: Option<usize>) -> io::Result<Option<i32>> {
                     }
                     vi.redraw = false;
                 }
-                if vi.message.is_empty() && !out.text.is_empty() {
+                if vi.message == bu_lines::FILTER_FAILED.as_bytes() {
+                    if let Some(line) = out.text.split(|&b| b == b'\n').find(|s| !s.is_empty()) {
+                        vi.message.extend_from_slice(b": ");
+                        vi.message.extend_from_slice(line);
+                    }
+                } else if vi.message.is_empty() && !out.text.is_empty() {
                     vi.message = out.text.trim_ascii_end().to_vec();
                 }
                 if screen.is_none() {

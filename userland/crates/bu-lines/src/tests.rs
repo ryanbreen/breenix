@@ -6,6 +6,29 @@ use std::{
 };
 
 #[test]
+fn ex_filter_merges_streams_and_reports_completion() {
+    let mut e = Editor::new(Options {
+        ex: true,
+        ..Default::default()
+    });
+    e.load(b"doc", b"old\n");
+    let mut out = Vec::new();
+    e.command(
+        br"%!printf 'first\r\n'; printf 'err\r\n' >&2; printf 'last\r.'",
+        &mut io::empty(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(e.buffer.bytes(), b"first\nerr\nlast\r.\n");
+    assert_eq!(out, b"!\n");
+    out.clear();
+    assert!(e
+        .command(b"%!echo bad >&2; exit 1", &mut io::empty(), &mut out)
+        .is_err());
+    assert!(out.starts_with(b"bad\n"));
+}
+
+#[test]
 fn ex_cd_protects_modified_relative_path() {
     let mut e = Editor::new(Options {
         ex: true,

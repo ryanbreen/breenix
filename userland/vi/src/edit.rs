@@ -225,7 +225,7 @@ impl Visual {
                 self.asking = None;
                 if kind == b'!' {
                     let (lo, hi) = self.filter.take().ok_or("Missing filter range")?;
-                    self.editor.filter(lo, hi, &line)?;
+                    self.editor.filter(lo, hi, &line, out)?;
                     self.sync();
                 } else if kind == b':' {
                     self.ex(&line, out)?

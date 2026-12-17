@@ -1,12 +1,23 @@
-use super::{buffer, diagnostic, file, Editor, Result, MODIFIED, WRITE};
+use super::{buffer, diagnostic, file, Editor, Result, FILTER_FAILED, MODIFIED, WRITE};
 use std::{
     ffi::OsStr,
     fs,
-    io::{self, Seek, Write},
+    io::{self, Read, Seek, Write},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
     process::{Command, Stdio},
 };
+
+fn strip_crlf(data: &mut Vec<u8>) {
+    let mut end = 0;
+    for i in 0..data.len() {
+        if data[i] != b'\r' || data.get(i + 1) != Some(&b'\n') {
+            data[end] = data[i];
+            end += 1;
+        }
+    }
+    data.truncate(end);
+}
 
 impl Editor {
     // POSIX.1-2024 ed, Asynchronous Events. Run after unwinding the
@@ -182,10 +193,10 @@ impl Editor {
             .env("EX_ALTERNATE", OsStr::from_bytes(&self.alternate));
         Ok(command)
     }
-    pub fn filter(&mut self, lo: usize, hi: usize, cmd: &[u8]) -> Result<()> {
+    pub fn filter(&mut self, lo: usize, hi: usize, cmd: &[u8], out: &mut dyn Write) -> Result<()> {
         self.buffer.check(lo, hi)?;
-        // Spool stdin on an unlinked private descriptor so neither pipe
-        // can block the other. POSIX open(O_EXCL), unlink and lseek.
+        // Spool stdin on an unlinked descriptor so feeding a large range
+        // cannot block the output drain. POSIX open(O_EXCL), unlink and lseek.
         let path = std::env::temp_dir().join(format!(".ex-filter-{}", std::process::id()));
         let mut input = fs::OpenOptions::new()
             .read(true)
@@ -199,17 +210,32 @@ impl Editor {
             .write_all(&self.buffer.range(lo, hi))
             .and_then(|_| input.rewind())
             .map_err(|_| WRITE)?;
-        let result = self
+        // POSIX ex Escape merges the streams in write order. Drain the
+        // shared pipe before waiting, and reap the child even on read error.
+        let (mut reader, writer) = io::pipe().map_err(|_| "Cannot open filter pipe")?;
+        let stderr = writer
+            .try_clone()
+            .map_err(|_| "Cannot duplicate filter pipe")?;
+        let mut child = self
             .ex_shell(cmd)?
             .stdin(input)
-            .output()
+            .stdout(writer)
+            .stderr(stderr)
+            .spawn()
             .map_err(|_| "Cannot execute filter")?;
-        if !result.status.success() {
-            return Err("Filter failed");
+        let mut data = Vec::new();
+        let read = reader.read_to_end(&mut data);
+        drop(reader);
+        let status = child.wait().map_err(|_| "Cannot wait for filter")?;
+        read.map_err(|_| "Cannot read filter output")?;
+        strip_crlf(&mut data);
+        if !status.success() {
+            out.write_all(&data).map_err(|_| WRITE)?;
+            return Err(FILTER_FAILED);
         }
         self.buffer.yank(lo, hi, b'"', true);
         self.buffer
-            .replace(lo - 1, hi - lo + 1, buffer::split(&result.stdout));
+            .replace(lo - 1, hi - lo + 1, buffer::split(&data));
         self.buffer.focus(lo);
         Ok(())
     }
@@ -219,11 +245,24 @@ impl Editor {
         }
         Ok(())
     }
-    pub(crate) fn escape(&mut self, cmd: &[u8], out: &mut dyn Write) -> Result<()> {
-        self.shell(cmd, out)?
-            .status()
-            .map_err(|_| "Cannot execute shell")?;
-        self.bang(out)
+    pub(crate) fn escape(
+        &mut self,
+        range: Option<(usize, usize)>,
+        cmd: &[u8],
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let result = if let Some((lo, hi)) = range.filter(|_| self.options.ex) {
+            self.filter(lo, hi, cmd, out)
+        } else {
+            self.shell(cmd, out)?
+                .status()
+                .map_err(|_| "Cannot execute shell")?;
+            Ok(())
+        };
+        if !self.options.script && matches!(result, Ok(()) | Err(FILTER_FAILED)) {
+            writeln!(out, "!").map_err(|_| WRITE)?;
+        }
+        result
     }
     fn read(
         &mut self,
@@ -263,14 +302,7 @@ impl Editor {
             }
         }
         if self.options.strip_cr {
-            let mut end = 0;
-            for i in 0..data.len() {
-                if data[i] != b'\r' || data.get(i + 1) != Some(&b'\n') {
-                    data[end] = data[i];
-                    end += 1;
-                }
-            }
-            data.truncate(end);
+            strip_crlf(&mut data);
         }
         self.count(data.len(), out)?;
         Ok(data)

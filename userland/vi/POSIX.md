@@ -19,7 +19,11 @@ readonly set. The board gives no separate weight to each spelling.
 The synopsis has five flags for vi, seven for ex. The table groups the
 optional tags feature with navigation. Filters belong to the shared
 command language. The parser selects shell syntax before expanding a pathname. A filter stages input on a private, unlinked
-descriptor, waits for successful exit, and replaces the range as one edit.
+descriptor and merges standard output and standard error in write order.
+It converts CR-LF pairs to newlines and replaces the range as one edit.
+On nonzero exit we deliberately depart from POSIX ex Escape by reporting
+the output and keeping the original lines, since a partial result could
+otherwise discard unsaved text (see `stage3_failed_filter_is_atomic`).
 
 ## Reference cases
 
