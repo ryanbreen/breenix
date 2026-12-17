@@ -4,8 +4,11 @@
 mod address;
 mod buffer;
 mod commands;
+mod extended;
 mod file;
 mod files;
+mod recovery;
+mod settings;
 mod substitute;
 #[cfg(test)]
 mod tests;
@@ -51,6 +54,15 @@ pub struct Editor {
     terminal: Option<Rc<Terminal>>,
     options: Options,
     name: Vec<u8>,
+    alternate: Vec<u8>,
+    arguments: Vec<Vec<u8>>,
+    index: usize,
+    settings: settings::Settings,
+    recovery: recovery::Recovery,
+    maps: extended::Maps,
+    last_macro: Option<u8>,
+    recovering: bool,
+    open_mode: bool,
     renamed: bool,
     last_pattern: Vec<u8>,
     last_sub: Option<substitute::Substitution>,
@@ -111,7 +123,10 @@ impl Editor {
                 writeln!(out, "{error}").map_err(|_| WRITE)?
             }
         } else if !self.options.script {
-            writeln!(out, "{error}").map_err(|_| WRITE)?
+            if self.flag("errorbells") {
+                out.write_all(b"\x07").map_err(|_| WRITE)?;
+            }
+            writeln!(out, "{}", if self.flag("terse") { "?" } else { error }).map_err(|_| WRITE)?
         }
         Ok(())
     }
@@ -122,9 +137,21 @@ impl Editor {
         input: &mut dyn BufRead,
         out: &mut dyn Write,
     ) -> Result<()> {
+        let before = self.buffer.len();
+        let revision = self.buffer.revision();
         let result = self.execute(line, input, out);
         if self.buffer.finish() {
             self.toggle = false
+        }
+        if self.options.ex
+            && !self.options.script
+            && result.is_ok()
+            && revision != self.buffer.revision()
+        {
+            let changed = before.abs_diff(self.buffer.len());
+            if changed > 0 && changed >= self.num("report") {
+                writeln!(out, "{changed} lines changed").map_err(|_| WRITE)?;
+            }
         }
         self.warned = matches!(result, Err(MODIFIED));
         result
@@ -165,13 +192,28 @@ impl Editor {
                     self.diagnose(MODIFIED, out)?;
                     return Err("Unexpected end of file");
                 }
+                if self.options.ex && self.buffer.modified() {
+                    self.preserve()?;
+                    return Err("Unexpected end of file");
+                }
                 break;
             };
+            let previous = self.buffer.revision();
             if let Err(err) = self.command(&line, input, out) {
                 self.checkpoint()?;
                 self.diagnose(err, out)?;
                 if !self.options.ex && !self.options.loose && !io::stdin().is_terminal() {
                     return Err(err);
+                }
+            } else if self.options.ex
+                && !self.options.script
+                && previous != self.buffer.revision()
+                && self.buffer.modified()
+            {
+                self.checkpoint_recovery()?;
+                if self.flag("autoprint") && self.buffer.current() != 0 {
+                    let row = self.buffer.current();
+                    self.print(row, row, b'p', out)?;
                 }
             }
         }

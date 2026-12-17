@@ -2,8 +2,8 @@ use super::{buffer, diagnostic, file, Editor, Result, MODIFIED, WRITE};
 use std::{
     ffi::OsStr,
     fs,
-    io::{self, Write},
-    os::unix::ffi::OsStrExt,
+    io::{self, Seek, Write},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
     process::{Command, Stdio},
 };
@@ -11,8 +11,12 @@ use std::{
 impl Editor {
     // POSIX.1-2024 ed, Asynchronous Events. Run after unwinding the
     // interrupted command, even if the terminal can no longer print.
-    pub(crate) fn hangup(&self, out: &mut dyn Write) -> u8 {
-        if self.buffer.modified() && !self.buffer.is_empty() {
+    pub(crate) fn hangup(&mut self, out: &mut dyn Write) -> u8 {
+        let dirty = self.buffer.modified();
+        if self.options.ex && dirty {
+            let _ = self.preserve();
+        }
+        if dirty && !self.buffer.is_empty() {
             let bytes = self.buffer.bytes();
             let current = Path::new(OsStr::from_bytes(&self.name));
             let save = |dir: &Path| file::save_recovery(dir, current, &bytes);
@@ -62,6 +66,16 @@ impl Editor {
         Ok(())
     }
     fn shell(&mut self, cmd: &[u8], out: &mut dyn Write) -> Result<Command> {
+        if self.options.ex {
+            if self.buffer.modified() && self.flag("autowrite") {
+                self.file_command(b'w', None, b"", false, out)?;
+            }
+            if !self.options.script && self.buffer.modified() && self.flag("warn") {
+                writeln!(out, "Unsaved changes").map_err(|_| WRITE)?;
+            }
+            out.flush().map_err(|_| WRITE)?;
+            return self.ex_shell(cmd);
+        }
         if self.options.restricted {
             return Err("Shell access restricted");
         }
@@ -108,6 +122,96 @@ impl Editor {
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg(OsStr::from_bytes(&self.last_shell));
         Ok(command)
+    }
+    // POSIX ex Escape. Only user-entered shell text is program source.
+    // Pass filenames through the environment even for quoted placeholders
+    // and repeated commands. No byte of a pathname enters the script.
+    fn ex_shell(&mut self, cmd: &[u8]) -> Result<Command> {
+        let mut script = Vec::new();
+        let mut quote = 0;
+        let mut it = cmd.iter().copied().peekable();
+        while let Some(b) = it.next() {
+            match b {
+                b'\\' => {
+                    if !matches!(it.peek(), Some(b'%' | b'#' | b'!')) {
+                        script.push(b);
+                    }
+                    if let Some(next) = it.next() {
+                        script.push(next);
+                    }
+                }
+                b'\'' | b'"' => {
+                    if quote == b {
+                        quote = 0;
+                    } else if quote == 0 {
+                        quote = b;
+                    }
+                    script.push(b);
+                }
+                b'%' | b'#' => {
+                    let (name, var) = if b == b'%' {
+                        (&self.name, b"${EX_CURRENT}" as &[u8])
+                    } else {
+                        (&self.alternate, b"${EX_ALTERNATE}" as &[u8])
+                    };
+                    self.checked(name)?;
+                    let delimiter = match quote {
+                        b'"' => b"" as &[u8],
+                        b'\'' => b"'\"",
+                        _ => b"\"",
+                    };
+                    script.extend_from_slice(delimiter);
+                    script.extend_from_slice(var);
+                    script.extend(delimiter.iter().rev());
+                }
+                b'!' if script.is_empty() => {
+                    if self.last_shell.is_empty() {
+                        return Err("No previous command");
+                    }
+                    script.extend_from_slice(&self.last_shell);
+                }
+                _ => script.push(b),
+            }
+        }
+        self.last_shell = script;
+        let mut command = Command::new(OsStr::from_bytes(self.value("shell")));
+        command
+            .arg("-c")
+            .arg(OsStr::from_bytes(&self.last_shell))
+            .env("EX_CURRENT", OsStr::from_bytes(&self.name))
+            .env("EX_ALTERNATE", OsStr::from_bytes(&self.alternate));
+        Ok(command)
+    }
+    pub fn filter(&mut self, lo: usize, hi: usize, cmd: &[u8]) -> Result<()> {
+        self.buffer.check(lo, hi)?;
+        // Spool stdin on an unlinked private descriptor so neither pipe
+        // can block the other. POSIX open(O_EXCL), unlink and lseek.
+        let path = std::env::temp_dir().join(format!(".ex-filter-{}", std::process::id()));
+        let mut input = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|_| "Cannot stage filter input")?;
+        fs::remove_file(path).map_err(|_| "Cannot unlink filter input")?;
+        input
+            .write_all(&self.buffer.range(lo, hi))
+            .and_then(|_| input.rewind())
+            .map_err(|_| WRITE)?;
+        let result = self
+            .ex_shell(cmd)?
+            .stdin(input)
+            .output()
+            .map_err(|_| "Cannot execute filter")?;
+        if !result.status.success() {
+            return Err("Filter failed");
+        }
+        self.buffer.yank(lo, hi, b'"', true);
+        self.buffer
+            .replace(lo - 1, hi - lo + 1, buffer::split(&result.stdout));
+        self.buffer.focus(lo);
+        Ok(())
     }
     fn bang(&self, out: &mut dyn Write) -> Result<()> {
         if !self.options.script && !self.options.ex {
@@ -171,7 +275,10 @@ impl Editor {
         self.count(data.len(), out)?;
         Ok(data)
     }
-    fn load(&mut self, name: &[u8], data: &[u8]) {
+    pub(crate) fn load(&mut self, name: &[u8], data: &[u8]) {
+        if self.options.ex && self.name != name {
+            self.alternate = self.name.clone();
+        }
         self.toggle = false;
         self.buffer
             .load(data, !data.is_empty() && !data.ends_with(b"\n"));
@@ -186,18 +293,23 @@ impl Editor {
         Ok(())
     }
     pub(crate) fn filename(&self, arg: &[u8]) -> Result<Vec<u8>> {
-        if !self.options.ex || !arg.contains(&b'%') {
+        if !self.options.ex || !arg.contains(&b'%') && !arg.contains(&b'#') && !arg.contains(&b'\\')
+        {
             return Ok(arg.to_vec());
         }
         let mut name = Vec::new();
         let mut bytes = arg.iter().copied().peekable();
         while let Some(b) = bytes.next() {
             match b {
+                b'#' => {
+                    self.checked(&self.alternate)?;
+                    name.extend_from_slice(&self.alternate);
+                }
                 b'%' => {
                     self.checked(&self.name)?;
                     name.extend_from_slice(&self.name);
                 }
-                b'\\' if matches!(bytes.peek(), Some(b'%' | b'\\')) => {
+                b'\\' if matches!(bytes.peek(), Some(b'%' | b'#' | b' ' | b'\\')) => {
                     name.push(bytes.next().unwrap());
                 }
                 _ => name.push(b),
@@ -254,6 +366,9 @@ impl Editor {
                 }
                 let data = self.read(&name, self.options.ex, pipe && !self.options.ex, out)?;
                 self.load(&name, &data);
+                if self.options.ex {
+                    self.buffer.focus(1);
+                }
             }
             b'r' => {
                 let at = range.map_or(
@@ -283,7 +398,7 @@ impl Editor {
                         return Err("File is read-only");
                     }
                     if path.try_exists().map_err(|_| "Cannot check output file")? {
-                        if !current || self.renamed {
+                        if (!current || self.renamed) && !self.flag("writeany") {
                             return Err("File exists");
                         }
                         if !full {

@@ -45,20 +45,37 @@ fn bracket(s: &mut &[u8]) -> Result<()> {
 }
 
 pub(crate) fn field(s: &mut &[u8], delim: u8, pattern: bool) -> Result<(Vec<u8>, bool)> {
+    scan(s, delim, pattern, true, false)
+}
+
+fn scan(s: &mut &[u8], delim: u8, pattern: bool, magic: bool, ex: bool) -> Result<(Vec<u8>, bool)> {
     let mut part = Vec::new();
     while !s.is_empty() {
         let b = take(s)?;
         if b == delim {
             return Ok((part, true));
         }
-        if pattern && b == b'[' {
+        if pattern && magic && b == b'[' {
             let start = *s;
             bracket(s)?;
             part.push(b);
             part.extend_from_slice(&start[..start.len() - s.len()]);
         } else if b == b'\\' && !s.is_empty() {
             let c = take(s)?;
-            if c != delim {
+            if pattern && !magic && c == b'[' && c != delim {
+                let start = *s;
+                bracket(s)?;
+                part.extend_from_slice(b"\\[");
+                part.extend_from_slice(&start[..start.len() - s.len()]);
+                continue;
+            }
+            // A quoted delimiter is literal even if it is a BRE operator.
+            let operator = if pattern {
+                matches!(c, b'^' | b'$') || magic && matches!(c, b'.' | b'*' | b'[' | b'~')
+            } else {
+                matches!(c, b'&' | b'~' | b'%')
+            };
+            if c != delim || ex && operator {
                 part.push(b)
             }
             part.push(c)
@@ -70,7 +87,79 @@ pub(crate) fn field(s: &mut &[u8], delim: u8, pattern: bool) -> Result<(Vec<u8>,
 }
 
 impl Editor {
+    pub(crate) fn pattern_field(&self, s: &mut &[u8], delim: u8) -> Result<(Vec<u8>, bool)> {
+        if !self.options.ex {
+            return field(s, delim, true);
+        }
+        scan(s, delim, true, self.flag("magic"), true)
+    }
+
+    pub(crate) fn replacement_field(&self, s: &mut &[u8], delim: u8) -> Result<(Vec<u8>, bool)> {
+        scan(s, delim, false, false, self.options.ex)
+    }
+
+    // Translate ex syntax once. A repeated search reuses this BRE, but
+    // recompiles it under the current ignorecase option (Edit Options).
+    fn basic_pattern(&self, mut s: &[u8]) -> Result<Vec<u8>> {
+        let magic = self.flag("magic");
+        let mut bre = Vec::with_capacity(s.len());
+        while !s.is_empty() {
+            let quoted = s[0] == b'\\';
+            if quoted {
+                take(&mut s)?;
+            }
+            let c = take(&mut s)?;
+            match c {
+                b'[' if quoted != magic => {
+                    let start = s;
+                    bracket(&mut s)?;
+                    bre.push(c);
+                    bre.extend_from_slice(&start[..start.len() - s.len()]);
+                }
+                b'~' if quoted != magic => {
+                    let previous = self.last_sub.as_ref().ok_or("No previous substitution")?;
+                    let mut template = previous.replacement.as_slice();
+                    while !template.is_empty() {
+                        let mut literal = take(&mut template)?;
+                        if literal == b'\\' && !template.is_empty() {
+                            literal = take(&mut template)?;
+                        }
+                        if matches!(literal, b'\\' | b'.' | b'*' | b'[' | b'^' | b'$') {
+                            bre.push(b'\\');
+                        }
+                        bre.push(literal);
+                    }
+                }
+                b'~' => bre.push(c),
+                b'.' | b'*' | b'[' => {
+                    if quoted == magic {
+                        bre.push(b'\\');
+                    }
+                    bre.push(c);
+                }
+                _ => {
+                    if quoted && (magic || matches!(c, b'\\' | b'^' | b'$' | b'<' | b'>')) {
+                        bre.push(b'\\');
+                    }
+                    bre.push(c);
+                }
+            }
+        }
+        Ok(bre)
+    }
+
     pub fn regex(&mut self, pattern: &[u8], icase: bool) -> Result<Regex> {
+        if self.options.ex && !pattern.is_empty() {
+            let bre = self.basic_pattern(pattern)?;
+            if bre.is_empty() {
+                return Err("Empty pattern");
+            }
+            return self.compile_pattern(&bre, icase);
+        }
+        self.compile_pattern(pattern, icase)
+    }
+
+    pub(crate) fn compile_pattern(&mut self, pattern: &[u8], icase: bool) -> Result<Regex> {
         let p = if pattern.is_empty() {
             self.last_pattern.as_slice()
         } else {
@@ -113,11 +202,18 @@ impl Editor {
             }
             Some(b'/' | b'?') => {
                 let delim = take(s)?;
-                let (pat, _) = field(s, delim, true)?;
+                let (pat, _) = self.pattern_field(s, delim)?;
                 let re = self.regex(&pat, false)?;
                 let mut i = self.buffer.dot;
                 let mut found = None;
-                for _ in 0..len {
+                let visits = if !self.options.ex || self.flag("wrapscan") {
+                    len
+                } else if delim == b'/' {
+                    len.saturating_sub(i)
+                } else {
+                    i.saturating_sub(1)
+                };
+                for _ in 0..visits {
                     self.checkpoint()?;
                     i = if delim == b'/' {
                         i % len + 1
