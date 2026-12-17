@@ -1,0 +1,15 @@
+[package]
+name = "bu-vt"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-diag = { path = "../bu-diag" }
+bu-opt = { path = "../bu-opt" }
+bu-run = { path = "../bu-run" }
+libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

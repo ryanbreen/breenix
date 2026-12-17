@@ -128,6 +128,10 @@ bin nproc bin 0755 0
 bin sync bin 0755 0
 bin tty bin 0755 0
 bin stty bin 0755 0
+bin openvt usr/bin 0755 0
+bin deallocvt usr/bin 0755 0
+bin setconsole usr/sbin 0755 0
+bin setlogcons usr/sbin 0755 0
 bin resize usr/bin 0755 0
 bin script usr/bin 0755 0
 bin scriptreplay usr/bin 0755 0
