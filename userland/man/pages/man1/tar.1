@@ -222,7 +222,60 @@ Leading slashes are removed. Parent components are rejected by default.
 With \-P, internal parent references can cancel preceding components
 but cannot escape the destination. Directory traversal never follows
 symbolic links. Extract hard links after their targets. Symbolic links
-are created last, before restoring directory permissions and times.
+are created after data writes. Normally tar restores directory modes and
+times as it leaves each subtree. A directory awaiting a symbolic link
+stays writable until the link is installed.
+.TP
+.B \-k, \-\-keep\-old\-files
+Keep existing files, report conflicts, continue extracting, and return status 2.
+An archived directory over an existing regular file leaves the file
+in place without reporting a conflict.
+.TP
+.B \-\-skip\-old\-files
+Leave existing files alone silently.
+.TP
+.B \-\-keep\-newer\-files
+Keep a file whose modification time equals or exceeds the archived time.
+Print a notice when this happens.
+.TP
+.B \-\-overwrite
+Write in place to a regular file with one link. Replace symbolic links
+and names of multiply linked files to protect targets outside the tree.
+.TP
+.B \-U, \-\-unlink\-first
+Remove the old name before creating its replacement.
+.TP
+.B \-\-recursive\-unlink
+Allow removal of a whole directory tree, including files absent from the
+archive. Use with care. Traversal stops at a device change or 128 levels.
+.TP
+.B \-\-no\-overwrite\-dir
+Keep existing directory attributes while extracting children.
+.TP
+.B \-\-same\-owner
+Attempt to restore ownership even without privileges. Look up the
+recorded names locally unless \-\-numeric\-owner is set.
+.TP
+.B \-\-no\-same\-permissions
+Apply the current umask even when privileged. Cancels a preceding \-p.
+.TP
+.B \-\-delay\-directory\-restore
+Wait until extraction ends to set directory attributes. Use this when
+members of one subtree appear in several parts of the archive.
+.TP
+.B \-m, \-\-touch
+Leave modification times at extraction time.
+.TP
+.B \-O, \-\-to\-stdout
+Concatenate selected regular files on standard output in archive order.
+Verbose names go to standard error unless an index file is selected.
+.TP
+.B \-\-to\-command=COMMAND
+Run a trusted shell command once per selected regular file, feeding
+its bytes on standard input. Read member details from the environment,
+including TAR_FILENAME, TAR_SIZE, TAR_MODE, TAR_UID, TAR_GID, and TAR_MTIME.
+Quote variable expansions in the command. A failing child makes tar
+return status 2. Both output modes leave extraction paths untouched.
 .SH EXAMPLES
 .EX
 tar -caf work.tar.gz -C project src

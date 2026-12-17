@@ -82,7 +82,7 @@ fn ordinary_files_fit_without_unbounding_long_paths() {
 }
 
 pub fn run<R: Read>(o: &Options, r: &mut Input<BufReader<R>>, file: Option<&File>) -> Result<()> {
-    let mut root = if o.op == b'x' && !o.verify {
+    let mut root = if o.op == b'x' && !o.verify && !o.extraction.streaming() {
         Some(Root::new(&o.dir, o)?)
     } else {
         None
@@ -177,70 +177,76 @@ fn members<R: Read>(
         } else {
             None
         };
-        if selected || pending.is_some() {
-            if let Some(dest) = root {
-                let result = (|| -> Result<()> {
-                    let original =
-                        (o.tar && o.verbose && !o.display.transformed).then(|| e.name.clone());
-                    let root_dump = o.incremental
-                        && e.dumpdir.is_some()
-                        && o.strip == 0
-                        && e.name
-                            .split(|&c| c == b'/')
-                            .all(|part| part.is_empty() || part == b".")
-                        && e.name.contains(&b'.');
-                    e.name = match pending {
-                        Some(alias) => alias,
-                        None => clean(
-                            &o.rewrite(std::mem::take(&mut e.name), 0)?,
-                            o.strip,
-                            o.absolute,
-                        )?,
-                    };
-                    if e.hard {
-                        e.link = clean(
-                            &o.rewrite(std::mem::take(&mut e.link), 2)?,
-                            o.strip,
-                            o.absolute,
-                        )?;
-                        if e.link.is_empty() {
-                            return Ok(());
-                        }
-                    } else if e.kind() == SYM {
-                        e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
+        if o.op == b'x' && !o.verify && (selected || pending.is_some()) {
+            let result = (|| -> Result<()> {
+                let original =
+                    (o.tar && o.verbose && !o.display.transformed).then(|| e.name.clone());
+                let root_dump = o.incremental
+                    && e.dumpdir.is_some()
+                    && o.strip == 0
+                    && e.name
+                        .split(|&c| c == b'/')
+                        .all(|part| part.is_empty() || part == b".")
+                    && e.name.contains(&b'.');
+                e.name = match pending {
+                    Some(alias) => alias,
+                    None => clean(
+                        &o.rewrite(std::mem::take(&mut e.name), 0)?,
+                        o.strip,
+                        o.absolute,
+                    )?,
+                };
+                if e.hard {
+                    e.link = clean(
+                        &o.rewrite(std::mem::take(&mut e.link), 2)?,
+                        o.strip,
+                        o.absolute,
+                    )?;
+                    if e.link.is_empty() {
+                        return Ok(());
                     }
-                    if root_dump && e.name.is_empty() && o.confirm("extract", b".")? {
-                        dest.restore(o, &e)?;
-                    }
-                    if !e.name.is_empty() && o.confirm("extract", &e.name)? {
-                        budget = budget
-                            .checked_sub(charge(&e))
-                            .ok_or_else(|| bad("extraction metadata limit exceeded"))?;
-                        if o.verbose {
-                            display::listing(
-                                o,
-                                &e,
-                                e.header_block + 1,
-                                original.as_deref().unwrap_or(&e.name),
-                            )?;
-                        }
-                        if !o.tar && e.nlink > 1 && e.kind() == FILE {
-                            let group = links.entry(e.id).or_default();
-                            link_group(dest, o, &mut e, group, &mut body)?
-                        } else {
-                            dest.add(o, &e, &mut body)?;
-                            if o.incremental && e.dumpdir.is_some() {
-                                dest.restore(o, &e)?;
-                            }
-                        }
-                    }
-                    Ok(())
-                })();
-                // POSIX pax, Consequences of Errors. Drain rejected members
-                // and complete the remaining directory and link work.
-                if let Err(err) = result {
-                    failure.get_or_insert(err);
+                } else if e.kind() == SYM {
+                    e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
                 }
+                if root_dump && e.name.is_empty() {
+                    if let Some(dest) = root {
+                        if o.confirm("extract", b".")? {
+                            dest.restore(o, &e)?;
+                        }
+                    }
+                }
+                if !e.name.is_empty() && o.confirm("extract", &e.name)? {
+                    if o.verbose {
+                        display::listing(
+                            o,
+                            &e,
+                            e.header_block + 1,
+                            original.as_deref().unwrap_or(&e.name),
+                        )?;
+                    }
+                    let Some(dest) = root else {
+                        return o.extraction.stream(o, &e, &mut body);
+                    };
+                    budget = budget
+                        .checked_sub(charge(&e))
+                        .ok_or_else(|| bad("extraction metadata limit exceeded"))?;
+                    if !o.tar && e.nlink > 1 && e.kind() == FILE {
+                        let group = links.entry(e.id).or_default();
+                        link_group(dest, o, &mut e, group, &mut body)?
+                    } else {
+                        if o.tar {
+                            // A previous directory's failure must not reject this member.
+                            dest.restore_before(&e.name, failure);
+                        }
+                        dest.add(o, &e, &mut body)?
+                    }
+                }
+                Ok(())
+            })();
+            // POSIX pax, Consequences of Errors. Drain rejected members
+            // and complete the remaining directory and link work.
+            if let Err(err) = result {
+                failure.get_or_insert(err);
             }
         }
         io::copy(&mut body, &mut io::sink())?;

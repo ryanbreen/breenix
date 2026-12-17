@@ -186,6 +186,13 @@ class Incremental(unittest.TestCase):
                     self.assertEqual(listing, b"d/\nd/sub/\nd/b\nd/z\nd/sub/a\n")
         self.tar("-tf", "-", data=stream[:1024], status=2, error=b"Unexpected EOF")
 
+    def test_directory_time_after_late_child(self):
+        # The d/b member separates the d/sub header from its child d/sub/a.
+        fixture = Path(__file__).with_name("suite") / "inputs/inc-restore.in"
+        self.tar("-xGf", "-", data=fixture.read_bytes())
+        self.assertEqual((self.d / "sub/a").read_bytes(), b"A")
+        self.assertEqual(int((self.d / "sub").stat().st_mtime), 946684800)
+
     def test_cycle(self):
         for name in ("a", "b"):
             (self.d / name).mkdir()

@@ -58,6 +58,9 @@ impl Format {
 type Identity = (u64, u64);
 #[derive(Default)]
 struct Entry {
+    tar_format: &'static str,
+    atime: Option<(i64, i64)>,
+    ctime: Option<(i64, i64)>,
     header_block: u64,
     name: Vec<u8>,
     link: Vec<u8>,

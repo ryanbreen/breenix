@@ -23,6 +23,7 @@ pub struct Options {
     pub strip: usize,
     pub absolute: bool,
     pub preserve: bool,
+    pub extraction: extract::policy::Policy,
     pub numeric: bool,
     pub sparse: bool,
     pub verbose: bool,
@@ -88,7 +89,16 @@ fn help(tar: bool) {
   --strip-components=N   remove N leading parts on extraction
   --format=gnu|ustar|pax|v7   select output layout
   -S, --sparse   scan for holes (--hole-detection=raw)
-  -p   restore permissions                       --numeric-owner   use IDs"
+  -p   restore permissions                       --numeric-owner   use IDs
+  -k, --keep-old-files   report existing files   --skip-old-files   pass them by
+  --keep-newer-files   keep files at least as recent as the archived copy
+  --overwrite   write in place when safe         -U, --unlink-first   remove first
+  --recursive-unlink   remove conflicting directory trees, including their contents
+  --no-overwrite-dir   keep existing directory attributes
+  --same-owner   restore ownership               --no-same-permissions   apply umask
+  --delay-directory-restore   finish directory attributes at the end
+  -m, --touch   use extraction time
+  -O, --to-stdout   concatenate file data        --to-command=COMMAND   pipe each file"
         )
     } else {
         println!(
@@ -256,6 +266,12 @@ impl Options {
                     b"numeric-owner" if tar => o.numeric = true,
                     b"absolute-names" if tar => o.absolute = true,
                     b"same-permissions" | b"preserve-permissions" if tar => o.preserve = true,
+                    b"no-same-permissions" if tar => {
+                        o.preserve = false;
+                        o.extraction.mask = true;
+                    }
+                    b"to-command" if tar => o.extraction.command = Some(arg()?),
+                    _ if tar && o.extraction.flag(key)? => {}
                     b"strip-components" if tar => o.strip = number(digits(&arg()?, 10)?)?,
                     b"exclude" if tar => o.selection.exclude(arg()?),
                     b"exclude-tag" if tar => o.selection.tag(arg()?)?,
@@ -354,6 +370,10 @@ impl Options {
                     (true, b'R') => o.display.blocks = true,
                     (true, b'w') => o.display.interactive = true,
                     (true, b'p') => o.preserve = true,
+                    (true, b'k') => o.extraction.existing("keep-old-files")?,
+                    (true, b'U') => o.extraction.existing("unlink-first")?,
+                    (true, b'm') => o.extraction.touch = true,
+                    (true, b'O') => o.extraction.stdout = true,
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,
                     (true, b'T' | b'X') => o.names(&arg()?, c == b'X')?,

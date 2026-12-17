@@ -1,6 +1,6 @@
 # Tar options and reference cases
 
-Stage 3 groups (a), (b), (d), and (f) bring tar to **daily 10/10, full 58/150**.
+Stage 3 groups (a), (b), (d), (e), and (f) bring tar to **daily 10/10, full 71/150**.
 
 ## Incremental archives
 
@@ -27,6 +27,29 @@ Run `python3 userland/tar/incremental.py PATH_TO_BUILT_TAR` on a Linux
 host with a temporary filesystem that accepts non-UTF-8 filenames.
 It exercises successive levels, old snapshots, failed writes, renames,
 type changes, and malformed dumpdirs.
+
+## Extraction policy
+
+Group (e) adds 13 options to the previous 56. Count the short and long
+spellings of an option once.
+
+- `-k`, `--keep-newer-files`, `--skip-old-files`, and `--overwrite`
+- `-U` (`--unlink-first`), `--recursive-unlink`, and `--no-overwrite-dir`
+- `--same-owner`, `--no-same-permissions`, `--delay-directory-restore`, and `-m`
+- `-O` and `--to-command`
+
+See [GNU tar 1.35, section 4.4.2](https://www.gnu.org/software/tar/manual/tar.pdf#page=87)
+and [tar(1), Output stream selection](https://man7.org/linux/man-pages/man1/tar.1.html).
+The Linux captures use the existing GNU member, selection, and native
+name inputs. The interleaved archives splice whole header and data
+blocks before two zero blocks. The mask and failed replacement inputs
+change the ustar mode or name and recompute the checksum.
+
+Run `python3 userland/tar/extraction.py PATH_TO_BUILT_TAR` for checks
+that use open descriptors, outside links, live times, or child IDs.
+The privileged owner probe sets the stored UID and GID to octal 42 and
+43, sets both names to the local superuser account, and recomputes the
+checksum. With `--same-owner` the Linux tree records the local IDs.
 
 ## Selection and names
 

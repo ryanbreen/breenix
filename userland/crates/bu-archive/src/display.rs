@@ -43,7 +43,10 @@ impl Options {
     pub fn messages(&self) -> Box<dyn Write + '_> {
         if let Some(file) = &self.display.file {
             Box::new(file)
-        } else if self.op == b'c' && self.archive == b"-" || !self.tar && self.op != b't' {
+        } else if self.op == b'c' && self.archive == b"-"
+            || !self.tar && self.op != b't'
+            || self.op == b'x' && self.extraction.stdout
+        {
             Box::new(io::stderr().lock())
         } else {
             Box::new(io::stdout().lock())
