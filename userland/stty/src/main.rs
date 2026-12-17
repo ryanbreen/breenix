@@ -252,6 +252,13 @@ fn run(o: Options<'_>) -> Result<()> {
             width as usize,
         ));
     }
+    // Breenix fill_pty_slave_stat and make_dev encode major 136 above
+    // the low eight minor bits. A previous TCSETS may have left stale
+    // format bits that settings such as raw and sane would inherit.
+    let pty = libbreenix::fs::fstat(fd).is_ok_and(|st| st.st_rdev >> 8 == 136);
+    if pty {
+        t = modes::pty_settings(t);
+    }
     let window = get_winsize(fd);
     let mut w = window.as_ref().copied().unwrap_or_default();
     let mut queried_size = false;
@@ -339,16 +346,8 @@ fn run(o: Options<'_>) -> Result<()> {
     // Queries precede the readback diagnostic, including for B0.
     write_output(&output)?;
     if changed {
-        let mut request = t;
-        // PTYs are eight-bit receivers with no parity. Keep other changes
-        // even when these fields cannot stick (bcapture --linux oddp).
-        // Breenix fill_pty_slave_stat and make_dev encode major 136
-        // above the low eight minor bits. Serial devices keep their request.
-        if modes::serial_format(&t) != modes::serial_format(&original)
-            && libbreenix::fs::fstat(fd).is_ok_and(|st| st.st_rdev >> 8 == 136)
-        {
-            request.c_cflag = (t.c_cflag & !modes::SERIAL_FORMAT) | modes::serial_format(&original);
-        }
+        // Keep explicit unsupported settings in t for readback diagnostics.
+        let request = if pty { modes::pty_settings(t) } else { t };
         tcsetattr(fd, if o.no_drain { TCSANOW } else { TCSADRAIN }, &request).map_err(problem)?;
         let mut actual = Termios::default();
         tcgetattr(fd, &mut actual).map_err(problem)?;
