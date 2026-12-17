@@ -47,6 +47,16 @@
         "a",
         "a.gz"
       ]
+    },
+    {
+      "id": "late",
+      "argv": [
+        "a.gz",
+        "b.gz",
+        "-n2"
+      ],
+      "source": "gnu",
+      "fixture": "late"
     }
   ]
 }

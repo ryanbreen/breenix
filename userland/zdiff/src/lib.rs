@@ -115,31 +115,40 @@ fn compare(mut cmd: Command, files: &[OsString]) -> io::Result<u8> {
 pub fn run(name: &str) -> ExitCode {
     let cmp = name == "zcmp";
     let program = if cmp { "cmp" } else { "diff" };
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
+    let mut args = env::args_os().skip(1);
+    let mut cmd = Command::new(program);
+    let mut files = Vec::new();
+    while let Some(arg) = args.next() {
         match arg.as_bytes() {
             b"--help" => {
-                println!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the .gz copy\nand its plain file. Pass {program} options before the operands.");
+                println!("Usage: {name} [OPTION]... FILE [FILE]\nCompare expanded input with {program}. With one name, compare the .gz copy\nand its plain file. Use -- to end option processing.");
                 return ExitCode::SUCCESS;
             }
             b"--version" | b"-v" => {
                 println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
-            b"--" | b"-" => break,
-            word if word.starts_with(b"-") => {
-                i += 1 + usize::from(consumes_next(word, cmp) && i + 1 < args.len())
+            b"--" => {
+                files.extend(args);
+                break;
             }
-            _ => break,
+            word if word.starts_with(b"-") && word != b"-" => {
+                cmd.arg(&arg);
+                if consumes_next(word, cmp) {
+                    let Some(value) = args.next() else {
+                        eprintln!(
+                            "{name}: {}: option requires an argument",
+                            arg.to_string_lossy()
+                        );
+                        return 2.into();
+                    };
+                    cmd.arg(value);
+                }
+            }
+            _ => files.push(arg),
         }
     }
-    let mut cmd = Command::new(program);
-    cmd.args(&args[..i]);
-    if args.get(i).is_some_and(|s| s == "--") {
-        i += 1;
-    }
-    match compare(cmd, &args[i..]) {
+    match compare(cmd, &files) {
         Ok(status) => status.into(),
         Err(e) => {
             eprintln!("{name}: {e}");
