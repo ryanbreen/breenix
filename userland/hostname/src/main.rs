@@ -85,8 +85,18 @@ fn execute(
         name = Some(b"localhost".to_vec());
     }
     if let Some(value) = name {
-        if value.contains(&0) {
-            return Err(io::Error::other("NUL in hostname"));
+        if value.len() > 64 {
+            return Err(io::Error::other("name too long"));
+        }
+        if !value.split(|&b| b == b'.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with(b"-")
+                && !label.ends_with(b"-")
+                && label
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        }) {
+            return Err(io::Error::other("the specified hostname is invalid"));
         }
         if verbose {
             io::stderr()

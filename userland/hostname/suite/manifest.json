@@ -7,14 +7,14 @@
       "id": "set",
       "argv": [
         {
-          "hex": "61ff2e62"
+          "hex": "61312e62"
         }
       ],
       "source": "manual",
       "env": {
         "BTEST_ROOT": "1",
         "BTEST_HOST_EXPECT": {
-          "hex": "61ff2e62"
+          "hex": "61312e62"
         }
       }
     },
@@ -29,7 +29,22 @@
       "env": {
         "BTEST_ROOT": "1",
         "BTEST_HOST_EXPECT": {
+          "hex": "61312e62"
+        }
+      }
+    },
+    {
+      "id": "invalid",
+      "argv": [
+        {
           "hex": "61ff2e62"
+        }
+      ],
+      "source": "manual",
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_HOST_INITIAL": {
+          "hex": "61312e62"
         }
       }
     },

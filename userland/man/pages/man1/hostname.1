@@ -44,7 +44,9 @@ Print the release.
 .B \-h, \-\-help
 Print usage.
 .SH LIMITS
-The kernel accepts up to 64 bytes. The options \-I and \-A require
+A new name may contain up to 64 bytes. Each dot-separated label must
+start and end with an ASCII letter or digit. Interior hyphens are allowed.
+The options \-I and \-A require
 network interface enumeration (K16) and report an error until available.
 .SH SEE ALSO
 uname(1), hosts(5)
