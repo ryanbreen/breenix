@@ -84,6 +84,7 @@ pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
         (deny network*)
         (deny file-write*)
         (allow file-write* (subpath (param "CASE")))
+        (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
         (deny file-read-data)
         (allow file-read-data (subpath (param "CASE")) (subpath (param "BIN"))
             (subpath "/System") (subpath "/usr/lib") (subpath "/dev")

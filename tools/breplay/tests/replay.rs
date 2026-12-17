@@ -10,7 +10,21 @@ use std::{
 
 fn probe() {
     let args: Vec<_> = env::args_os().collect();
+    let open_rw = |path: &str| fs::File::options().read(true).write(true).open(path);
     match args[1].as_bytes() {
+        b"devices" => {
+            // A detached session gets ENXIO for /dev/tty on both hosts.
+            for path in ["/dev/null", "/dev/tty"] {
+                match open_rw(path) {
+                    Ok(_) => println!("{path} ok"),
+                    Err(e) => println!("{path} {}", e.raw_os_error().unwrap()),
+                }
+            }
+            assert_eq!(
+                open_rw("/dev/zero").unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
         b"bytes" => {
             assert_eq!(args[2].as_bytes(), b"a\xff");
             assert_eq!(env::var_os("VALUE").unwrap().as_bytes(), b"b\xfe");
@@ -36,6 +50,7 @@ fn probe() {
         b"tty" => {
             use std::io::IsTerminal;
             assert!(io::stdin().is_terminal() && io::stdout().is_terminal());
+            assert!(open_rw("/dev/tty").unwrap().is_terminal());
             print!("ready");
             io::stdout().flush().unwrap();
             let mut line = String::new();
@@ -111,6 +126,13 @@ fn main() {
         assert!(!root.exists());
         out
     };
+    golden("devices", b"/dev/null ok\n/dev/tty 6\n", b"", "0\n");
+    run(
+        r#"{"id":"devices","source":"manual","argv":["devices"]}"#,
+        0,
+        [1, 0, 0],
+    );
+    println!("ok device opens in a detached session");
     fs::write(
         dir.join("fixtures/data.json"),
         r#"{"entries":[{"path":"data","kind":"file","hex":"80"},{"path":"outside","kind":"symlink","target":"../escaped"}]}"#,

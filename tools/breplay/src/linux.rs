@@ -46,21 +46,26 @@ const PATH_BENEATH: u32 = 1;
 // landlock(7), ABI 3: EXECUTE through TRUNCATE, including REFER.
 const ALL: u64 = (1 << 15) - 1;
 const EXECUTE: u64 = 1;
+const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
 
 fn allow(rules: &OwnedFd, path: &Path, access: u64) -> io::Result<()> {
+    let file = File::open(path)
+        .map_err(|e| io::Error::other(format!("open Landlock path {path:?}: {e}")))?;
+    allow_fd(rules, path, file.as_raw_fd(), access)
+}
+
+fn allow_fd(rules: &OwnedFd, path: &Path, parent_fd: i32, access: u64) -> io::Result<()> {
     // landlock_add_rule(2), struct landlock_path_beneath_attr.
     #[repr(C, packed)]
     struct Beneath {
         allowed_access: u64,
         parent_fd: i32,
     }
-    let file = File::open(path)
-        .map_err(|e| io::Error::other(format!("open Landlock path {path:?}: {e}")))?;
     let attr = Beneath {
         allowed_access: access,
-        parent_fd: file.as_raw_fd(),
+        parent_fd,
     };
     // SAFETY: Both descriptors and the packed record live through the call.
     if unsafe { syscall(ADD, rules.as_raw_fd(), PATH_BENEATH, &attr, 0u32) } < 0 {
@@ -101,6 +106,18 @@ pub fn command(binary: &Path, dir: &Path, case: &Case) -> io::Result<Command> {
         allow(&rules, Path::new(cmd.get_program()), READ_FILE | EXECUTE)?;
     }
     allow(&rules, Path::new("/dev"), READ_FILE | READ_DIR)?;
+    // open(2): O_PATH names the device without opening it. The runner
+    // may have no controlling terminal when it registers /dev/tty.
+    for device in ["/dev/null", "/dev/tty"] {
+        let file = libbreenix::fs::File::open(device, libbreenix::fs::O_PATH)
+            .map_err(|e| io::Error::other(format!("open Landlock path {device}: {e}")))?;
+        allow_fd(
+            &rules,
+            Path::new(device),
+            file.fd().raw() as i32,
+            READ_FILE | WRITE_FILE,
+        )?;
+    }
     // Native dynamic loaders need their shared libraries. Keep them read-only.
     for path in ["/lib", "/lib64", "/usr/lib"] {
         if Path::new(path).is_dir() {
