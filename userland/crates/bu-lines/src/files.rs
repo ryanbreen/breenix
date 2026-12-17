@@ -164,7 +164,7 @@ impl Editor {
                     script.extend_from_slice(var);
                     script.extend(delimiter.iter().rev());
                 }
-                b'!' if script.is_empty() => {
+                b'!' => {
                     if self.last_shell.is_empty() {
                         return Err("No previous command");
                     }

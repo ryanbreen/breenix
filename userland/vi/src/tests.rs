@@ -69,6 +69,12 @@ fn stage3_failed_filter_is_atomic() {
 }
 
 #[test]
+fn ex_shell_repeats_history_inside_arguments() {
+    let vi = edit(b"z", b":r !echo one\r:r !echo X ! \\! !\r");
+    assert_eq!(vi.editor.buffer.bytes(), b"z\none\nX echo one ! echo one\n");
+}
+
+#[test]
 fn stage3_filename_never_becomes_shell_syntax() {
     let mut ed = Editor::new(Options {
         ex: true,
