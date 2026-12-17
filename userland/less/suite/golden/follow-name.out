@@ -1,0 +1,19 @@
+before 6x64 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+during 6x64 500:1805:bf:8a01:0:3:1c:7f:15:4:0:1:0:0:0:1a:0:12:0:17:0:0:0:0
+screen 6x64 cursor 6 47 visible true
+1|sixteen
+2|seventeen
+3|eighteen
+4|nineteen
+5|twenty
+6|Waiting for data... (^T or interrupt to abort)
+during 6x64 500:1805:bf:8a01:0:3:1c:7f:15:4:0:1:0:0:0:1a:0:12:0:17:0:0:0:0
+screen 6x64 cursor 6 12 visible true
+1|sixteen
+2|seventeen
+3|eighteen
+4|nineteen
+5|twenty
+6|pages (END)
+after 6x64 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 6x64 cursor 1 1 visible true

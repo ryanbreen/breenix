@@ -246,6 +246,833 @@
         "--MOUSE",
         "pages"
       ]
+    },
+    {
+      "id": "compiled-file",
+      "source": "manual",
+      "argv": ["--lesskey-file=keys"]
+    },
+    {
+      "id": "wheel",
+      "source": "manual",
+      "fixture": "options",
+      "argv": ["--lesskey-src=keys", "--wheel-lines=3", "pages"]
+    },
+    {
+      "id": "medium",
+      "argv": ["-m", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"%","row":6,"any_col":true},
+        {"screen":true},
+        {"send":" "},
+        {"wait":"red fox","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "long",
+      "argv": ["-M", "--file-size", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"lines","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "no-lines",
+      "argv": ["-Mn", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"byte","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "custom",
+      "argv": ["--use-backslash", "-Ps%f \\$ %lt-%lb ?eend:reading.", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"reading","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"end","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "status",
+      "argv": ["-NJ", "--status-col-width=3", "--line-num-width=2", "--use-color", "-DNr", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"/red\r"},
+        {"wait":"red","row":1,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "squeeze",
+      "argv": ["-s~", "blank"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "window",
+      "argv": ["-cz3", "-h0", "-y0", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":" "},
+        {"wait":"four","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"b"},
+        {"wait":"alpha","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "quiet",
+      "argv": ["-Cq", "--no-vbell", "--no-keypad", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"k "},
+        {"wait":"red fox","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "dumb",
+      "argv": ["-dQ", "--redraw-on-quit", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "eof-once",
+      "argv": ["-E", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "eof-twice",
+      "argv": ["-e", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":" "},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "interrupt",
+      "argv": ["-K", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"signal":2},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "raw",
+      "argv": ["-rf", "raw"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "overstrike",
+      "argv": ["-u", "raw"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "controls",
+      "argv": ["-U", "ctrl"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "process",
+      "argv": ["-U", "--proc-backspace", "--proc-tab", "--proc-return", "ctrl"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "literal-controls",
+      "argv": ["--PROC-BACKSPACE", "--PROC-TAB", "--PROC-RETURN", "ctrl"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "tab-stops",
+      "argv": ["-x4,10", "tabs"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "modeline",
+      "argv": ["--modelines=1", "tabs"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "unread",
+      "argv": ["-w", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":" "},
+        {"wait":"red fox","row":1,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "unread-line",
+      "argv": ["-W", "--status-line", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"2j"},
+        {"wait":"THREE","row":1,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "skip-screen",
+      "argv": ["-aI", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/RED\r"},
+        {"wait":"red fox","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "skip-target",
+      "argv": ["-A", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/alpha|red\r"},
+        {"wait":"red","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "jump",
+      "argv": ["-j3", "-pfox", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"red fox","row":3,"any_col":true},
+        {"screen":true},
+        {"send":"n"},
+        {"wait":"Pattern not found","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"\r"},
+        {"wait":":","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "one-match",
+      "argv": ["-g", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"/red\r"},
+        {"wait":"red","row":1,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "no-match-color",
+      "argv": ["-G", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"/red\r"},
+        {"wait":"red","row":1,"any_col":true},
+        {"screen":true,"colors":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "incremental",
+      "argv": ["--incsearch", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/bir"},
+        {"wait":"red bird","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"\r"},
+        {"wait":":","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "literal-search",
+      "argv": ["--search-options=R", "literal"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"literal","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/a.b\r"},
+        {"wait":"a.b","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "history",
+      "argv": ["--no-histdups", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/red\r/fox\r/red\r/\u001bOA\u001bOA"},
+        {"wait":"/fox","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"\u0015\u007f"},
+        {"wait":":","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "match-shift",
+      "argv": ["-S", "--match-shift=3", "wide"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":20},
+        {"wait":"wide","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/MATCH\r"},
+        {"wait":"MATCH","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "custom-keys",
+      "argv": ["--lesskey-src=keys", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"Z"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"Y"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "inline-keys",
+      "argv": ["--lesskey-content=Z goto-end;Y quit", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"Z"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"Y"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "no-open",
+      "argv": ["-L", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm", "LESSOPEN": "|echo wrong %s"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "tag",
+      "argv": ["-tcount"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"seven","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "tag-file",
+      "argv": ["-Trefs", "-tbird"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"red bird","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "files",
+      "argv": ["-m", "--", "-file", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"Next","row":6,"any_col":true},
+        {"screen":true},
+        {"send":":n"},
+        {"wait":"alpha","row":1,"any_col":true},
+        {"screen":true},
+        {"send":":p"},
+        {"wait":"dash","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "quotes",
+      "argv": ["-\"@", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":":e@two words@\r"},
+        {"wait":"spaced","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "follow-name",
+      "argv": ["--follow-name", "--intr=^T", "+F", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"Waiting","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"\u0014"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "pipe-close",
+      "argv": ["-B", "-b8", "--exit-follow-on-close", "+F"],
+      "source": "gnu",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "header",
+      "argv": ["--header=1,0,2", "-N", "--no-number-headers", "grid"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"grid","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"G"},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "skip-head",
+      "argv": ["--header=1", "--no-search-header-lines", "grid"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"grid","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/head|figs\r"},
+        {"wait":"figs","row":2,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "skip-cols",
+      "argv": ["--header=0,2", "--no-search-header-columns", "grid"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"grid","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/AA|dates\r"},
+        {"wait":"DD","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "skip-both",
+      "argv": ["--header=1,2", "--no-search-headers", "grid"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"grid","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/head|AA|figs\r"},
+        {"wait":"figs","row":2,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "shift",
+      "argv": ["--header=0,4", "-#5", "--rscroll=!", "wide"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":20},
+        {"wait":"wide","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"\u001bOC"},
+        {"wait":"ABCD567","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "wrap",
+      "argv": ["--wordwrap", "words"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":20},
+        {"wait":"(END)","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "fixed-title",
+      "argv": ["--header=1", "-N", "--no-number-headers", "grid"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"grid","row":6,"any_col":true},
+        {"screen":true},
+        {"send":" "},
+        {"wait":"DD","row":2,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "startup-shift",
+      "argv": ["-S", "--match-shift=3", "-pMATCH", "wide"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":20},
+        {"wait":"MATCH","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "file-info",
+      "argv": ["--file-size", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":80},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"="},
+        {"wait":"byte","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"\r"},
+        {"wait":":","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "across",
+      "argv": ["--search-options=E", "pages", "grid"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"/apples\r"},
+        {"wait":"apples","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"q"},
+        {"exit":true}
+      ]
+    },
+    {
+      "id": "key-sequence",
+      "argv": ["--lesskey-content=zz forw-search fox\\n;Y quit", "pages"],
+      "source": "gnu",
+      "fixture": "options",
+      "env": {"TERM": "xterm"},
+      "steps": [
+        {"resize":true,"rows":6,"cols":64},
+        {"wait":"pages","row":6,"any_col":true},
+        {"screen":true},
+        {"send":"zz"},
+        {"wait":"red fox","row":1,"any_col":true},
+        {"screen":true},
+        {"send":"Y"},
+        {"exit":true}
+      ]
     }
   ]
 }
