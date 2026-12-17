@@ -191,7 +191,7 @@ class SuiteVerdictTests(unittest.TestCase):
     def test_setup_failure_from_the_suite_producer(self):
         record = r"SUITE console SETUP FAIL reason=device unavailable\nsetup stopped"
         guest = subprocess.run(
-            ["cargo", "run", "--quiet", "--manifest-path", "libs/libbreenix/suite/Cargo.toml",
+            [sys.executable, "scripts/host_safety.py", "run", "--quiet", "--manifest-path", "libs/libbreenix/suite/Cargo.toml",
              "--example", "setup_failure"],
             cwd=ROOT, capture_output=True, text=True,
         )

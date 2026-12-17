@@ -89,10 +89,16 @@ fn records_decode_and_account_for_the_exact_capture() {
 fn regenerated_scenario_pins(scenario: &str, stages: &[&str]) {
     let repo = root().parent().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
     let out = std::env::temp_dir().join(format!("ui-refgen-{}-{scenario}", std::process::id()));
-    let output = std::process::Command::new("cargo")
-        .args(["run", "--quiet", "--release", "--manifest-path"])
-        .arg(repo.join("tools/gfx-refgen/Cargo.toml"))
-        .args(["--bin", "ui-widgets", "--", scenario])
+    let mut generator = if let Some(path) = std::env::var_os("BREENIX_UI_WIDGETS") {
+        std::process::Command::new(path)
+    } else {
+        let mut cargo = std::process::Command::new("cargo");
+        cargo.args(["run", "--quiet", "--release", "--manifest-path"])
+            .arg(repo.join("tools/gfx-refgen/Cargo.toml"))
+            .args(["--bin", "ui-widgets", "--"]);
+        cargo
+    };
+    let output = generator.arg(scenario)
         .arg(&out)
         .env("CARGO_BUILD_JOBS", "4")
         .output().expect("run host reference generator");

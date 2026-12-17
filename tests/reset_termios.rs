@@ -1,4 +1,4 @@
-include!("../userland/reset/src/main.rs");
+include!("../userland/reset/src/sane.rs");
 
 #[test]
 fn restores_sane_line_discipline_and_sends_ris() {

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from ui_host_check import rustc_dependencies
+from ui_host_check import fixture_command, rustc_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,7 +34,7 @@ class Controls(unittest.TestCase):
                                      *args, '-o', str(path / 'test')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(path / 'test')], capture_output=True, text=True)
+            result = subprocess.run(fixture_command(path / 'test'), capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_pointer_waits_and_capture_are_reported(self):

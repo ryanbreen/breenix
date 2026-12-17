@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from ui_host_check import rustc_dependencies
+from ui_host_check import fixture_command, rustc_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'userspace/programs/src'
@@ -48,7 +48,8 @@ class Review(unittest.TestCase):
                                      *args, '-o', str(path / 'test')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)
-            return subprocess.run([str(path / 'test')], capture_output=True, text=True)
+            command = fixture_command(path / 'test') if test else [path / 'test']
+            return subprocess.run(command, capture_output=True, text=True)
 
     def prefix(self, name):
         # Only app event loops and imports are omitted; helpers are the production bodies.
