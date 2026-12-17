@@ -1,0 +1,305 @@
+//! POSIX pax, ustar and pax interchange formats (offsets, type flags,
+//! octal fields, checksum, and length-prefixed records). GNU tar manual,
+//! Tar Internals, Large or Negative Values, and Storing Sparse Files
+//! (base 256, long links, old GNU extension blocks, and sparse pax).
+use super::*;
+mod write;
+pub use write::header;
+
+type Block = [u8; 512];
+fn field(b: &[u8]) -> &[u8] {
+    b.split(|&c| c == 0).next().unwrap_or_default()
+}
+fn value(b: &[u8]) -> Result<i64> {
+    if b[0] & 128 != 0 {
+        let mut n = if b[0] == 255 {
+            -1i128
+        } else {
+            (b[0] & 127) as i128
+        };
+        for &c in &b[1..] {
+            n = n * 256 + c as i128
+        }
+        return n.try_into().map_err(|_| bad("base-256 overflow"));
+    }
+    let s = field(b).trim_ascii();
+    if s.is_empty() {
+        Ok(0)
+    } else {
+        number(digits(s, 8)?)
+    }
+}
+fn unsigned(b: &[u8]) -> Result<u64> {
+    value(b)?.try_into().map_err(|_| bad("negative tar field"))
+}
+fn block(r: &mut impl Read) -> Result<Block> {
+    let mut h = [0; 512];
+    r.read_exact(&mut h)?;
+    Ok(h)
+}
+fn checksum(h: &Block) -> u64 {
+    h[..148]
+        .iter()
+        .chain(&h[156..])
+        .map(|&b| u64::from(b))
+        .sum::<u64>()
+        + 8 * 32
+}
+fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
+    let mut map = vec![];
+    let mut extension;
+    let mut rows = &h[386..482];
+    let mut more = h[482];
+    let mut blocks = 0;
+    loop {
+        for pair in rows.chunks_exact(24) {
+            if pair[12] != 0 {
+                map.push((unsigned(&pair[..12])?, unsigned(&pair[12..])?))
+            }
+        }
+        if more == 0 {
+            return Ok(map);
+        }
+        blocks += 1;
+        if blocks > MAX_SPANS / 21 {
+            return Err(bad("too many sparse extensions"));
+        }
+        extension = block(r)?;
+        rows = &extension[..504];
+        more = extension[504];
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Pax {
+    path: Option<Vec<u8>>,
+    link: Option<Vec<u8>>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    user: Option<Vec<u8>>,
+    group: Option<Vec<u8>>,
+    size: Option<u64>,
+    time: Option<(i64, i64)>,
+    real: Option<u64>,
+    count: Option<u64>,
+    map: Vec<u64>,
+    major: Option<u64>,
+}
+fn timestamp(s: &[u8]) -> Result<(i64, i64)> {
+    let neg = s.starts_with(b"-");
+    let mut parts = s.strip_prefix(b"-").unwrap_or(s).splitn(2, |&c| c == b'.');
+    let sec = i128::from(digits(parts.next().unwrap_or_default(), 10)?);
+    let frac = parts.next().unwrap_or_default();
+    if !frac.iter().all(u8::is_ascii_digit) {
+        return Err(bad("invalid pax timestamp"));
+    }
+    let mut nano = 0i64;
+    for i in 0..9 {
+        nano = nano * 10 + i64::from(frac.get(i).copied().unwrap_or(b'0') - b'0')
+    }
+    let sec = if neg && nano != 0 {
+        nano = 1_000_000_000 - nano;
+        -sec - 1
+    } else if neg {
+        -sec
+    } else {
+        sec
+    };
+    Ok((sec.try_into().map_err(|_| bad("pax time overflow"))?, nano))
+}
+impl Pax {
+    fn parse(&mut self, mut b: &[u8]) -> Result<()> {
+        while !b.is_empty() {
+            let split = b
+                .iter()
+                .position(|&c| c == b' ')
+                .ok_or_else(|| bad("missing pax length"))?;
+            let len = number::<usize>(digits(&b[..split], 10)?)?;
+            if len < split + 4 || len > b.len() || b[len - 1] != b'\n' {
+                return Err(bad("invalid pax length"));
+            }
+            let row = &b[split + 1..len - 1];
+            b = &b[len..];
+            let eq = row
+                .iter()
+                .position(|&c| c == b'=')
+                .ok_or_else(|| bad("invalid pax key"))?;
+            let v = &row[eq + 1..];
+            let decimal = || digits(v, 10);
+            match &row[..eq] {
+                b"path" | b"GNU.sparse.name" => self.path = (!v.is_empty()).then(|| v.to_vec()),
+                b"linkpath" => self.link = (!v.is_empty()).then(|| v.to_vec()),
+                b"uname" => self.user = Some(v.to_vec()),
+                b"gname" => self.group = Some(v.to_vec()),
+                b"uid" => self.uid = Some(number(decimal()?)?),
+                b"gid" => self.gid = Some(number(decimal()?)?),
+                b"mtime" => self.time = Some(timestamp(v)?),
+                b"size" => self.size = Some(decimal()?),
+                b"GNU.sparse.size" | b"GNU.sparse.realsize" => self.real = Some(decimal()?),
+                b"GNU.sparse.numblocks" => self.count = Some(decimal()?),
+                b"GNU.sparse.major" => self.major = Some(decimal()?),
+                b"GNU.sparse.map" | b"GNU.sparse.offset" | b"GNU.sparse.numbytes" => {
+                    for field in v.split(|&c| c == b',') {
+                        if self.map.len() >= MAX_SPANS * 2 {
+                            return Err(bad("too many sparse extents"));
+                        }
+                        self.map.push(digits(field, 10)?)
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    fn apply(self, e: &mut Entry, r: &mut impl Read) -> Result<()> {
+        if let Some(name) = self.path {
+            e.name = name
+        }
+        if let Some(link) = self.link {
+            e.link = link
+        }
+        if let Some(user) = self.user {
+            e.user = user
+        }
+        if let Some(group) = self.group {
+            e.group = group
+        }
+        e.uid = self.uid.unwrap_or(e.uid);
+        e.gid = self.gid.unwrap_or(e.gid);
+        e.mtime = self.time.unwrap_or(e.mtime);
+        e.stored = self.size.unwrap_or(e.stored);
+        e.size = e.stored;
+        if let Some(real) = self.real {
+            e.size = real;
+            e.spans = Some(match self.major.unwrap_or(0) {
+                0 => {
+                    if self.map.len() % 2 != 0
+                        || self.count.is_some_and(|n| n != self.map.len() as u64 / 2)
+                    {
+                        return Err(bad("invalid pax sparse count"));
+                    }
+                    self.map.chunks_exact(2).map(|v| (v[0], v[1])).collect()
+                }
+                1 => pax_map(r, &mut e.stored)?,
+                _ => return Err(bad("unknown pax sparse version")),
+            })
+        }
+        Ok(())
+    }
+}
+
+fn pax_map(r: &mut impl Read, size: &mut u64) -> Result<Vec<(u64, u64)>> {
+    let mut line = [0; 20];
+    let mut used = 0;
+    let mut read = || -> Result<u64> {
+        for i in 0..=line.len() {
+            if used >= *size {
+                return Err(bad("truncated sparse map"));
+            }
+            let mut c = [0];
+            r.read_exact(&mut c)?;
+            used += 1;
+            if c[0] == b'\n' {
+                return digits(&line[..i], 10);
+            }
+            if i == line.len() {
+                break;
+            }
+            line[i] = c[0]
+        }
+        Err(bad("sparse number too long"))
+    };
+    let n = read()?;
+    if n > MAX_SPANS as u64 {
+        return Err(bad("too many sparse extents"));
+    }
+    let mut spans = Vec::new();
+    for _ in 0..n {
+        spans.push((read()?, read()?))
+    }
+    let extra = pad(used, 512);
+    *size = size
+        .checked_sub(used + extra)
+        .ok_or_else(|| bad("invalid sparse size"))?;
+    skip(r, extra)?;
+    Ok(spans)
+}
+pub fn next(r: &mut impl Read, global: &mut Pax) -> Result<Option<Entry>> {
+    let mut local = global.clone();
+    let mut budget = EXT_LIMIT;
+    loop {
+        let h = block(r)?;
+        if h == [0; 512] {
+            if budget != EXT_LIMIT || block(r)? != [0; 512] {
+                return Err(bad("incomplete tar end marker"));
+            }
+            return Ok(None);
+        }
+        if unsigned(&h[148..156]).ok() != Some(checksum(&h)) {
+            return Err(bad(
+                "This does not look like a tar archive\ntar: Skipping to next header",
+            ));
+        }
+        let size = unsigned(&h[124..136])?;
+        let flag = h[156];
+        if matches!(flag, b'L' | b'K' | b'g' | b'x' | b'V') {
+            let payload = bytes(r, size, budget)?;
+            budget = budget
+                .checked_sub(payload.len() + 512)
+                .ok_or_else(|| bad("excess tar metadata"))?;
+            skip(r, pad(size, 512))?;
+            match flag {
+                b'L' => local.path = Some(field(&payload).to_vec()),
+                b'K' => local.link = Some(field(&payload).to_vec()),
+                b'g' => {
+                    global.parse(&payload)?;
+                    local = global.clone()
+                }
+                b'x' => local.parse(&payload)?,
+                _ => {}
+            }
+            continue;
+        }
+        let mut name = field(&h[..100]).to_vec();
+        if &h[257..263] == b"ustar\0" && h[345] != 0 {
+            name = [field(&h[345..500]), b"/", &name].concat()
+        }
+        let kind = match flag {
+            0 | b'0' if name.ends_with(b"/") => DIR,
+            0 | b'0' | b'7' | b'1' | b'S' => FILE,
+            b'2' => SYM,
+            b'3' => CHAR,
+            b'4' => BLOCK,
+            b'5' => DIR,
+            b'6' => FIFO,
+            b'D' | b'M' => {
+                return Err(bad(
+                    "incremental and multi-volume members are not supported",
+                ))
+            }
+            _ => return Err(bad("unknown tar member type")),
+        };
+        let mut e = Entry {
+            name,
+            mode: kind | (unsigned(&h[100..108])? as u32 & 0o7777),
+            uid: number(unsigned(&h[108..116])?)?,
+            gid: number(unsigned(&h[116..124])?)?,
+            user: field(&h[265..297]).to_vec(),
+            group: field(&h[297..329]).to_vec(),
+            mtime: (value(&h[136..148])?, 0),
+            hard: flag == b'1',
+            link: field(&h[157..257]).to_vec(),
+            stored: size,
+            ..Entry::default()
+        };
+        if matches!(kind, CHAR | BLOCK) {
+            e.rdev = cpio::dev(unsigned(&h[329..337])?, unsigned(&h[337..345])?)
+        }
+        local.apply(&mut e, r)?;
+        if flag == b'S' {
+            e.size = unsigned(&h[483..495])?;
+            e.spans = Some(old_map(&h, r)?)
+        }
+        return Ok(Some(e));
+    }
+}

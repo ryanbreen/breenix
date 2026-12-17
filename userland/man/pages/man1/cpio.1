@@ -1,0 +1,70 @@
+.TH CPIO 1 "December 2026" Breenix "User Commands"
+.SH NAME
+cpio \- copy a list of files into an archive or recover its members
+.SH SYNOPSIS
+.B cpio \-o
+.RI [ option ...]
+.br
+.B cpio
+.RB { \-i | \-t }
+.RI [ option ...]
+.RI [ pattern ...]
+.SH DESCRIPTION
+Copy-out reads one path per line from standard input and writes an
+archive to standard output. Include directory entries explicitly.
+Copy-in and listing read the archive on standard input. Optional shell
+patterns select members by full name. Quote patterns to prevent shell
+expansion. A block count goes to standard error.
+.SH OPTIONS
+.TP
+.B \-o, \-\-create
+Write the named files to the archive.
+.TP
+.B \-i, \-\-extract
+Restore selected members.
+.TP
+.B \-t, \-\-list
+Print selected names without extracting them.
+.TP
+.B \-H FORMAT, \-\-format=FORMAT
+Choose bin (default output), odc, newc, or crc. Input normally detects
+the format. The crc format checks an unsigned sum of file bytes.
+.TP
+.B \-0, \-\-null
+Separate input names with NUL bytes. This preserves newlines within names.
+.TP
+.B \-d, \-\-make\-directories
+Create missing parents while unpacking.
+.TP
+.B \-m, \-\-preserve\-modification\-time
+Set modification times from the archive.
+.TP
+.B \-u, \-\-unconditional
+Replace files even when the destination has the same or a newer timestamp.
+.TP
+.B \-v, \-\-verbose
+Show copied paths or add file details to a listing.
+.TP
+.B \-\-no\-absolute\-filenames
+Keep names relative to the destination. Breenix always confines writes
+there, rejects parent components, and defers symbolic links.
+.TP
+.B \-F FILE, \-\-file=FILE
+Use FILE for archive data.
+.TP
+.B \-\-reproducible
+Renumber inodes and zero the device number on output.
+.TP
+.B \-\-only\-verify\-crc
+Read the archive and check data sums without creating files.
+.TP
+.B \-\-quiet
+Omit the block count.
+.SH EXAMPLES
+.EX
+find src -print0 | cpio -o0 -H newc > src.cpio
+cpio -it < src.cpio
+cpio -idm --no-absolute-filenames < src.cpio
+.EE
+.SH SEE ALSO
+find(1), tar(1)

@@ -1,0 +1,322 @@
+//! Only single, validated components cross the *at boundary. Never open
+//! existing leaf files for writing. Hard links refer only to materialized
+//! members, and symlinks are installed after the last data write.
+use super::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::{CStr, CString},
+    fs::{File, Permissions},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
+};
+
+// POSIX openat(2), mkdirat(2), linkat(2), symlinkat(2), and mknodat(2).
+// Flag values from Breenix open_directory and the Darwin fcntl ABI.
+#[cfg(target_os = "macos")]
+const DIRECTORY: i32 = 0x100000 | 0x100;
+#[cfg(not(target_os = "macos"))]
+const DIRECTORY: i32 = (bu_sys::O_DIRECTORY | bu_sys::O_NOFOLLOW) as i32;
+#[cfg(target_os = "macos")]
+const NEW: i32 = 1 | 0x200 | 0x800 | 0x100;
+#[cfg(not(target_os = "macos"))]
+const NEW: i32 = 1 | 0x40 | 0x80 | bu_sys::O_NOFOLLOW as i32;
+// Metadata-only opens. Darwin O_EVTONLY | O_SYMLINK and Breenix
+// O_PATH | O_NOFOLLOW inspect the leaf without reading its contents.
+#[cfg(target_os = "macos")]
+const INSPECT: i32 = 0x8000 | 0x200000;
+#[cfg(not(target_os = "macos"))]
+const INSPECT: i32 = 0x200000 | bu_sys::O_NOFOLLOW as i32;
+
+extern "C" {
+    fn utimensat(
+        fd: i32,
+        path: *const std::ffi::c_char,
+        times: *const bu_sys::Timespec,
+        flags: i32,
+    ) -> i32;
+    fn fchownat(fd: i32, path: *const std::ffi::c_char, uid: u32, gid: u32, flags: i32) -> i32;
+    fn openat(fd: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
+    fn mkdirat(fd: i32, name: *const std::ffi::c_char, mode: u32) -> i32;
+    fn unlinkat(fd: i32, name: *const std::ffi::c_char, flags: i32) -> i32;
+    fn linkat(
+        from: i32,
+        old: *const std::ffi::c_char,
+        to: i32,
+        new: *const std::ffi::c_char,
+        flags: i32,
+    ) -> i32;
+    fn symlinkat(target: *const std::ffi::c_char, dir: i32, name: *const std::ffi::c_char) -> i32;
+    fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
+    #[cfg(not(target_os = "macos"))]
+    fn mknodat(fd: i32, name: *const std::ffi::c_char, mode: u32, dev: u64) -> i32;
+    #[cfg(target_os = "macos")]
+    fn mkfifoat(fd: i32, name: *const std::ffi::c_char, mode: u16) -> i32;
+}
+fn check(rc: i32) -> Result<()> {
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+fn open(parent: &File, name: &CStr, flags: i32) -> Result<File> {
+    // SAFETY: live directory and C string. A successful open transfers a new fd.
+    let fd = unsafe { openat(parent.as_raw_fd(), name.as_ptr(), flags, 0o600u32) };
+    check(fd)?;
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+fn directory(parent: &File, name: &CStr, create: bool) -> Result<File> {
+    match open(parent, name, DIRECTORY) {
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            // SAFETY: name is a single terminated component under parent.
+            check(unsafe { mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) })?;
+            open(parent, name, DIRECTORY)
+        }
+        result => result,
+    }
+}
+fn unlink(parent: &File, name: &CStr) -> Result<()> {
+    // SAFETY: a single terminated component. No directory or symlink traversal.
+    match check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) }) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+pub fn clean(name: &[u8], strip: usize, absolute: bool) -> Result<Vec<u8>> {
+    let mut parts = vec![];
+    for part in name.split(|&c| c == b'/').filter(|p| !p.is_empty()) {
+        match part {
+            b".." => {
+                if !absolute || parts.pop().is_none() {
+                    return Err(bad("member escapes extraction directory"));
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    let parts: Vec<_> = parts
+        .into_iter()
+        .skip(strip)
+        .filter(|s| *s != b".")
+        .collect();
+    let name = parts.join(&b'/');
+    if name.len() > PATH_LIMIT || name.contains(&0) {
+        return Err(bad("invalid extraction path"));
+    }
+    Ok(name)
+}
+struct Attr {
+    mode: u32,
+    owner: Option<(u32, u32)>,
+    time: Option<(i64, i64)>,
+}
+impl Attr {
+    // utimensat(2) and fchownat(2), AT_SYMLINK_NOFOLLOW in the
+    // Darwin and Breenix ABIs. Never open a device or FIFO for metadata.
+    fn apply_at(&self, dir: &File, name: &CStr) -> Result<()> {
+        let flags = if cfg!(target_os = "macos") {
+            0x20
+        } else {
+            0x100
+        };
+        // SAFETY: terminated name, live dirfd, and two live ABI timestamps.
+        if let Some((uid, gid)) = self.owner {
+            check(unsafe { fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, flags) })?;
+        }
+        if let Some((tv_sec, tv_nsec)) = self.time {
+            let times = [bu_sys::Timespec { tv_sec, tv_nsec }; 2];
+            check(unsafe { utimensat(dir.as_raw_fd(), name.as_ptr(), times.as_ptr(), flags) })?;
+        }
+        Ok(())
+    }
+    fn apply(&self, file: &File) -> Result<()> {
+        if let Some((uid, gid)) = self.owner {
+            // SAFETY: open descriptor and scalar account IDs.
+            check(unsafe { fchown(file.as_raw_fd(), uid, gid) })?
+        }
+        file.set_permissions(Permissions::from_mode(self.mode))?;
+        if let Some(t) = self.time {
+            bu_sys::datetime::set_fd_times(file.as_raw_fd(), t, t)?
+        }
+        Ok(())
+    }
+}
+
+pub struct Root {
+    root: File,
+    mask: u32,
+    privileged: bool,
+    parents: bool,
+    files: BTreeSet<Vec<u8>>,
+    symlinks: BTreeMap<Vec<u8>, (Vec<u8>, Attr)>,
+    dirs: BTreeMap<Vec<u8>, Attr>,
+}
+impl Root {
+    pub fn new(dir: &Path, opts: &Options) -> Result<Self> {
+        let mask = bu_sys::replace_umask(0);
+        bu_sys::replace_umask(mask);
+        Ok(Self {
+            root: File::open(dir)?,
+            mask,
+            privileged: bu_sys::user_ids().1 == 0,
+            parents: opts.tar || opts.parents,
+            files: BTreeSet::new(),
+            symlinks: BTreeMap::new(),
+            dirs: BTreeMap::new(),
+        })
+    }
+    fn parent(&self, name: &[u8], create: bool) -> Result<(File, CString)> {
+        let mut pieces = name.split(|&c| c == b'/');
+        let leaf = pieces
+            .next_back()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("empty member"))?;
+        let mut dir = self.root.try_clone()?;
+        let mut prefix = vec![];
+        for part in pieces {
+            if !prefix.is_empty() {
+                prefix.push(b'/')
+            }
+            prefix.extend_from_slice(part);
+            if self.symlinks.contains_key(&prefix) {
+                return Err(bad("symbolic link in member path"));
+            }
+            dir = directory(&dir, &CString::new(part)?, create)?;
+        }
+        Ok((dir, CString::new(leaf)?))
+    }
+    pub fn add(&mut self, o: &Options, e: &Entry, r: &mut impl Read) -> Result<()> {
+        let (parent, leaf) = self.parent(&e.name, self.parents)?;
+        if !o.tar && !o.unconditional && e.kind() != DIR {
+            match open(&parent, &leaf, INSPECT) {
+                Ok(old) if old.metadata()?.mtime() >= e.mtime.0 => {
+                    io::stderr().write_all(
+                        &[
+                            b"cpio: ",
+                            &e.name[..],
+                            b" not created: newer or same age version exists\n",
+                        ]
+                        .concat(),
+                    )?;
+                    return Ok(());
+                }
+                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+        let mut mode = e.mode & 0o7777;
+        if !self.privileged || !o.preserve || o.no_owner {
+            mode &= !0o6000
+        }
+        if o.tar && !o.preserve && !self.privileged {
+            mode &= !self.mask
+        }
+        let attr = Attr {
+            mode,
+            owner: (self.privileged && !o.no_owner).then_some((e.uid, e.gid)),
+            time: (o.tar || o.times).then_some(e.mtime),
+        };
+        if e.hard && e.name == e.link && self.files.contains(&e.name) {
+            return Ok(());
+        }
+        self.symlinks.remove(&e.name);
+        self.files.remove(&e.name);
+        if e.kind() == DIR {
+            directory(&parent, &leaf, true)?;
+            self.dirs.insert(e.name.clone(), attr);
+            return Ok(());
+        }
+        if e.kind() == SYM {
+            self.symlinks.insert(e.name.clone(), (e.link.clone(), attr));
+            return Ok(());
+        }
+        if e.hard {
+            if !self.files.contains(&e.link) {
+                return Err(bad("hard link target is not an extracted file"));
+            }
+            let (source, old) = self.parent(&e.link, false)?;
+            unlink(&parent, &leaf)?;
+            // SAFETY: both single names and both parent descriptors remain live.
+            check(unsafe {
+                linkat(
+                    source.as_raw_fd(),
+                    old.as_ptr(),
+                    parent.as_raw_fd(),
+                    leaf.as_ptr(),
+                    0,
+                )
+            })?;
+        } else if e.kind() == FILE {
+            unlink(&parent, &leaf)?;
+            let mut file = open(&parent, &leaf, NEW)?;
+            if let Some(map) = &e.spans {
+                use io::{Seek, SeekFrom};
+                for &(offset, len) in map {
+                    file.seek(SeekFrom::Start(offset))?;
+                    exact(r, &mut file, len)?
+                }
+                file.set_len(e.size)?
+            } else {
+                exact(r, &mut file, e.stored)?
+            }
+            attr.apply(&file)?;
+        } else {
+            if !matches!(e.kind(), CHAR | BLOCK | FIFO | SOCKET) {
+                return Err(bad("unknown special file"));
+            }
+            if matches!(e.kind(), CHAR | BLOCK) && !self.privileged {
+                return Err(bad("device requires privilege"));
+            }
+            unlink(&parent, &leaf)?;
+            // The command is single threaded. Apply the already masked mode
+            // at creation so we never need a following chmod on this path.
+            let previous = bu_sys::replace_umask(0);
+            // SAFETY: the device is created but never opened. Only this component
+            // is passed to the kernel, relative to the verified parent.
+            #[cfg(not(target_os = "macos"))]
+            let created = check(unsafe {
+                mknodat(parent.as_raw_fd(), leaf.as_ptr(), e.kind() | mode, e.rdev)
+            });
+            #[cfg(target_os = "macos")]
+            let created = if e.kind() == FIFO {
+                check(unsafe { mkfifoat(parent.as_raw_fd(), leaf.as_ptr(), mode as u16) })
+            } else {
+                Err(bad("host does not support mknodat"))
+            };
+            bu_sys::replace_umask(previous);
+            created?;
+            return attr.apply_at(&parent, &leaf);
+        }
+        self.files.insert(e.name.clone());
+        Ok(())
+    }
+    pub fn finish(mut self) -> Result<()> {
+        let mut failure = None;
+        for (name, (link, attr)) in std::mem::take(&mut self.symlinks) {
+            let result = (|| {
+                let (parent, leaf) = self.parent(&name, false)?;
+                let target = CString::new(link)?;
+                unlink(&parent, &leaf)?;
+                // SAFETY: both strings outlive the call. symlinkat stores target verbatim.
+                check(unsafe { symlinkat(target.as_ptr(), parent.as_raw_fd(), leaf.as_ptr()) })?;
+                attr.apply_at(&parent, &leaf)
+            })();
+            if let Err(err) = result {
+                failure.get_or_insert(err);
+            }
+        }
+        // Reverse byte order visits every child before its own parent.
+        for (name, attr) in self.dirs.iter().rev() {
+            let result = self
+                .parent(name, false)
+                .and_then(|(parent, leaf)| attr.apply(&directory(&parent, &leaf, false)?));
+            if let Err(err) = result {
+                failure.get_or_insert(err);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+}
