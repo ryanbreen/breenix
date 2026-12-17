@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "x.gz",
+      "hex": "1f8b0800000000000003cbc8fccf050033e421eb04",
+      "mode": "0640",
+      "mtime": 1234567890
+    }
+  ]
+}

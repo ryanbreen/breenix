@@ -1,0 +1,227 @@
+{
+  "format": 1,
+  "program": "gzip",
+  "binary": "gzip",
+  "provenance": "bcapture --linux --cross-decode gzip. Single zip from zip 3.0 -q - - on stdin. The pack and SCO errors are local, as required by D10. The classic case disables ZIP64 with -fz-.",
+  "cases": [
+    {
+      "id": "level1",
+      "argv": [
+        "-nc1"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level2",
+      "argv": [
+        "-nc2"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level3",
+      "argv": [
+        "-nc3"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level4",
+      "argv": [
+        "-nc4"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level5",
+      "argv": [
+        "-nc5"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level6",
+      "argv": [
+        "-nc6"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level7",
+      "argv": [
+        "-nc7"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level8",
+      "argv": [
+        "-nc8"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "level9",
+      "argv": [
+        "-nc9"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "stored",
+      "argv": [
+        "-nc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "named",
+      "argv": [
+        {
+          "hex": "61ff"
+        }
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "hex": "61ff"
+        },
+        {
+          "path": {
+            "hex": "61ff2e677a"
+          },
+          "mtime": true
+        }
+      ],
+      "fixture": "named"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-rkn",
+        "dir"
+      ],
+      "source": "gnu",
+      "tree": [
+        "dir"
+      ],
+      "fixture": "recursive"
+    },
+    {
+      "id": "list",
+      "argv": [
+        "-l",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "list"
+    },
+    {
+      "id": "test",
+      "argv": [
+        "--test"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zip",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lzw",
+      "argv": [
+        "--decompress"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "broken",
+      "argv": [
+        "-d",
+        "x.gz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "x",
+        "x.gz"
+      ],
+      "fixture": "broken"
+    },
+    {
+      "id": "pack",
+      "argv": [
+        "-d"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sco",
+      "argv": [
+        "-d"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "classic",
+      "source": "gnu",
+      "argv": [
+        "-dc"
+      ]
+    },
+    {
+      "id": "bad",
+      "source": "gnu",
+      "argv": [
+        "-t"
+      ]
+    },
+    {
+      "id": "sizes",
+      "source": "gnu",
+      "argv": [
+        "-l"
+      ]
+    },
+    {
+      "id": "multi",
+      "source": "gnu",
+      "argv": [
+        "-l"
+      ]
+    },
+    {
+      "id": "empty",
+      "source": "gnu",
+      "argv": [
+        "-nc"
+      ]
+    },
+    {
+      "id": "width",
+      "argv": [
+        "-t"
+      ],
+      "source": "gnu",
+      "fuzz": {
+        "mutation": "flip",
+        "count": 1,
+        "seed": 1898,
+        "status": 1,
+        "steps": 500000,
+        "memory": 33554432
+      }
+    }
+  ]
+}

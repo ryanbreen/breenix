@@ -1,0 +1,23 @@
+level1	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level2	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level3	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level4	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level5	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level6	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level7	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level8	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+level9	Breenix gzip aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+stored	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+named	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+recursive	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+list	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+test	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+zip	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+lzw	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+broken	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+classic	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+bad	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+sizes	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+multi	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+empty	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1
+width-0	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 gzip	gzip 1.13-1+deb13u1

@@ -91,6 +91,10 @@ bin base64 usr/bin 0755 0
 bin base32 usr/bin 0755 0
 bin dos2unix usr/bin 0755 0
 bin unix2dos usr/bin 0755 0
+bin gzip usr/bin 0755 0
+bin gunzip usr/bin 0755 0
+bin uncompress usr/bin 0755 0
+bin zcat usr/bin 0755 0
 bin getopt usr/bin 0755 0
 bin cal usr/bin 0755 0
 bin cp bin 0755 0

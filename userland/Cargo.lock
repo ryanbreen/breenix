@@ -203,6 +203,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-flate"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+]
+
+[[package]]
 name = "bu-fmt"
 version = "0.1.0"
 
@@ -255,6 +262,10 @@ dependencies = [
 
 [[package]]
 name = "bu-locale"
+version = "0.1.0"
+
+[[package]]
+name = "bu-lzw"
 version = "0.1.0"
 
 [[package]]
@@ -917,6 +928,23 @@ name = "groups"
 version = "0.1.0"
 dependencies = [
  "id",
+]
+
+[[package]]
+name = "gunzip"
+version = "0.1.0"
+dependencies = [
+ "gzip",
+]
+
+[[package]]
+name = "gzip"
+version = "0.1.0"
+dependencies = [
+ "bu-diag",
+ "bu-flate",
+ "bu-lzw",
+ "bu-sys",
 ]
 
 [[package]]
@@ -1933,6 +1961,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uncompress"
+version = "0.1.0"
+dependencies = [
+ "gzip",
+]
+
+[[package]]
 name = "unexpand"
 version = "0.1.0"
 dependencies = [
@@ -2131,4 +2166,11 @@ name = "yes"
 version = "0.1.0"
 dependencies = [
  "bu-sys",
+]
+
+[[package]]
+name = "zcat"
+version = "0.1.0"
+dependencies = [
+ "gzip",
 ]

@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "program": "uncompress",
+  "binary": "uncompress",
+  "provenance": "bcapture --linux. Inputs from bcapture --linux compress -fc -b 9, 12, and 16 (ncompress 5.0-3). clear uses -b 12 on repetitive then pseudorandom data.",
+  "cases": [
+    {
+      "id": "bits9",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bits12",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "bits16",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "clear",
+      "argv": [
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "gzip",
+      "argv": [
+        "-dc"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

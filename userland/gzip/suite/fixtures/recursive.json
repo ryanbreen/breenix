@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "path": "dir",
+      "kind": "directory"
+    },
+    {
+      "kind": "file",
+      "path": "dir/a",
+      "hex": "6869ff0a",
+      "mode": "0640",
+      "mtime": 1234567890
+    }
+  ]
+}
