@@ -247,7 +247,7 @@ pub fn next(
     failure: &mut Option<io::Error>,
 ) -> Result<Option<Entry>> {
     // POSIX pax extended header precedence. A later global record
-    // changes defaults, but never cancels this member's local keys.
+    // changes defaults. Apply this member's local keys last.
     let mut extensions = Vec::new();
     let mut budget = EXT_LIMIT;
     loop {

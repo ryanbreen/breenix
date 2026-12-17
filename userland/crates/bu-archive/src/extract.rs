@@ -114,7 +114,7 @@ fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
                 ) =>
         {
             // unlinkat(2), AT_REMOVEDIR in the Darwin and Breenix ABIs.
-            // Only a single empty directory can be replaced. Never recurse.
+            // Remove the leaf only if it is an empty directory.
             let remove_dir = if cfg!(target_os = "macos") {
                 0x80
             } else {
@@ -230,7 +230,7 @@ struct PendingLink {
     installed: OnceCell<Vec<u8>>,
 }
 fn hard_link(source: &File, old: &CStr, parent: &File, leaf: &CStr) -> Result<()> {
-    // linkat(2), flags zero links the leaf itself, even for a symlink.
+    // linkat(2) without AT_SYMLINK_FOLLOW links the leaf itself.
     check(unsafe {
         linkat(
             source.as_raw_fd(),

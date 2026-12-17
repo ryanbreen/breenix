@@ -1,5 +1,5 @@
 //! GNU tar 1.35 §8.1.1. The pipe bounds the queue between the push
-//! and pull APIs. Only the codec runs on the worker, never extraction.
+//! and pull APIs. Extraction stays on the caller's thread.
 use super::*;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -46,7 +46,9 @@ fn detect(prefix: &[u8], name: &[u8]) -> Option<Codec> {
         [b'B', b'Z', b'h', ..] => Bzip,               // Tsai §2.2.2
         _ if prefix.starts_with(b"\xfd7zXZ\0") => Xz, // .xz §2.1
         _ if prefix.starts_with(b"LZIP") => Program(b"lzip".to_vec()), // lzip manual, File format
-        _ if prefix.starts_with(b"\x89LZO\0\r\n\x1a\n") => Program(b"lzop".to_vec()), // lzop file format, magic
+        // bcapture --linux, tar 1.35: this prefix padded to 512 bytes
+        // on stdin produced the --lzop hint with -tf -.
+        _ if prefix.starts_with(b"\x89LZO\0\r\n\x1a\n") => Program(b"lzop".to_vec()),
         _ if prefix.starts_with(&0xfd2fb528u32.to_le_bytes()) => Program(b"zstd".to_vec()), // RFC 8878 §3.1
         // The legacy LZMA header has no magic. Use the codec's bounded
         // property and dictionary probe before falling back to the suffix.
