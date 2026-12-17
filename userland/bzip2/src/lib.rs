@@ -15,6 +15,26 @@ use std::{
     process::ExitCode,
 };
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Status {
+    Success,
+    FileError,
+    Invalid,
+    Fatal,
+}
+
+impl Status {
+    fn code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::FileError => 1,
+            Self::Invalid | Self::Fatal => 2,
+        }
+    }
+}
+
+const RECOVERY: &str = "You can use the \x60bzip2recover' program to attempt to recover\ndata from undamaged sections of corrupted files.\n";
+
 struct Options {
     name: &'static str,
     decompress: bool,
@@ -79,39 +99,83 @@ impl Options {
         Some(out.into())
     }
 
-    fn stream(&mut self, name: &[u8], input: impl Read, mut out: impl Write) -> u8 {
+    fn data_error(&self, input: Option<&[u8]>, target: Option<&[u8]>, truncated: bool) {
+        eprintln!();
+        if truncated {
+            self.message(&[b"Compressed file ends unexpectedly;\n\tperhaps it is corrupted?  *Possible* reason follows."]);
+            // The reference reports the preceding terminal or destination probe.
+            self.message(&[match target {
+                Some(_) => b"No such file or directory",
+                None if input.is_none() => b"Inappropriate ioctl for device",
+                None => b"Success",
+            }]);
+        } else {
+            self.message(&[b"Data integrity error when decompressing."]);
+        }
+        let mut err = io::stderr().lock();
+        for part in [
+            b"\tInput file = ",
+            input.unwrap_or(b"(stdin)"),
+            b", output file = ",
+            target.unwrap_or(b"(stdout)"),
+        ] {
+            let _ = err.write_all(part);
+        }
+        let _ = writeln!(err, "\n\nIt is possible that the compressed file(s) have become corrupted.\nYou can use the -tvv option to test integrity of such files.\n\n{RECOVERY}");
+        if let Some(path) = target {
+            self.message(&[b"Deleting output file ", path, b", if it exists."]);
+        }
+    }
+
+    fn stream(
+        &mut self,
+        source: Option<&[u8]>,
+        target: Option<&[u8]>,
+        input: impl Read,
+        out: impl Write,
+    ) -> Status {
+        let name = source.unwrap_or(b"(stdin)");
         let decode = if self.small { decode_small } else { decode };
         let result = if self.test {
             decode(input, &mut io::sink() as &mut dyn Write, &mut self.meter)
         } else if self.decompress {
-            decode(input, &mut out as &mut dyn Write, &mut self.meter)
+            // Do not flush the final partial buffer after a failed checksum.
+            let mut buf = io::BufWriter::new(out);
+            let result = decode(input, &mut buf as &mut dyn Write, &mut self.meter);
+            let result = result.and_then(|tail| {
+                buf.flush()?;
+                Ok(tail)
+            });
+            let _ = buf.into_parts();
+            result
         } else {
-            encode(input, &mut out, self.level)
+            encode(input, out, self.level)
                 .map(|_| false)
                 .map_err(DecodeError::Io)
         };
-        match result.and_then(|tail| {
-            out.flush()?;
-            Ok(tail)
-        }) {
+        match result {
             Ok(tail) => {
                 if tail {
                     eprintln!();
                     self.message(&[name, b": trailing garbage after EOF ignored"]);
                 }
-                0
+                Status::Success
             }
             Err(DecodeError::Io(e)) => {
                 self.message(&[name, b": ", file_error(&e).as_bytes()]);
-                1
+                Status::FileError
             }
             Err(DecodeError::Randomised) => {
                 self.message(&[b"randomised blocks are unsupported"]);
-                2
+                Status::Invalid
             }
             Err(DecodeError::Magic) if !self.test => {
                 self.message(&[name, b" is not a bzip2 file."]);
-                2
+                Status::Invalid
+            }
+            Err(error @ (DecodeError::Truncated | DecodeError::Corrupt)) if !self.test => {
+                self.data_error(source, target, matches!(error, DecodeError::Truncated));
+                Status::Fatal
             }
             Err(error) => {
                 let reason: &[u8] = match error {
@@ -121,12 +185,12 @@ impl Options {
                     _ => b"data integrity (CRC) error in data",
                 };
                 self.message(&[name, b": ", reason]);
-                2
+                Status::Invalid
             }
         }
     }
 
-    fn file(&mut self, path: &Path) -> u8 {
+    fn file(&mut self, path: &Path) -> Status {
         let name = path.as_os_str().as_bytes();
         let replace = !self.stdout && !self.test;
         let meta = match fs::symlink_metadata(path) {
@@ -135,11 +199,11 @@ impl Options {
         };
         if meta.is_dir() {
             self.message(&[b"Input file ", name, b" is a directory."]);
-            return 1;
+            return Status::FileError;
         }
         if replace && !meta.is_file() {
             self.message(&[b"Input file ", name, b" is not a normal file."]);
-            return 1;
+            return Status::FileError;
         }
         if replace && meta.nlink() > 1 {
             let links = meta.nlink() - 1;
@@ -153,7 +217,7 @@ impl Options {
                 name,
                 format!(" has {links} {desc}.").as_bytes(),
             ]);
-            return 1;
+            return Status::FileError;
         }
         let mut options = OpenOptions::new();
         if replace {
@@ -164,10 +228,10 @@ impl Options {
             Err(e) => return self.open_error(name, e),
         };
         if !replace {
-            return self.stream(name, input, io::stdout().lock());
+            return self.stream(Some(name), None, input, io::stdout().lock());
         }
         let Some(dest) = self.output(path) else {
-            return 1;
+            return Status::FileError;
         };
         let target = dest.as_os_str().as_bytes();
         let out = match OpenOptions::new()
@@ -179,7 +243,7 @@ impl Options {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.message(&[b"Output file ", target, b" already exists."]);
-                return 1;
+                return Status::FileError;
             }
             Err(e) => {
                 self.message(&[
@@ -189,34 +253,34 @@ impl Options {
                     file_error(&e).as_bytes(),
                     b".",
                 ]);
-                return 1;
+                return Status::FileError;
             }
         };
-        let mut status = self.stream(name, &input, &out);
-        if status == 0 {
+        let mut status = self.stream(Some(name), Some(target), &input, &out);
+        if status == Status::Success {
             if let Err(e) = preserve(&dest, &out, &meta) {
                 self.message(&[target, b": ", file_error(&e).as_bytes()]);
-                status = 1;
+                status = Status::FileError;
             }
         }
-        if status != 0 {
+        if status != Status::Success {
             if same_file(&dest, &out) {
                 let _ = fs::remove_file(&dest);
             }
         } else if !self.keep {
             if !same_file(path, &input) || !same_file(&dest, &out) {
                 self.message(&[name, b": file changed during conversion"]);
-                return 1;
+                return Status::FileError;
             }
             if let Err(e) = fs::remove_file(path) {
                 self.message(&[name, b": ", file_error(&e).as_bytes()]);
-                return 1;
+                return Status::FileError;
             }
         }
         status
     }
 
-    fn open_error(&self, name: &[u8], e: io::Error) -> u8 {
+    fn open_error(&self, name: &[u8], e: io::Error) -> Status {
         self.message(&[
             b"Can't open input file ",
             name,
@@ -224,7 +288,7 @@ impl Options {
             file_error(&e).as_bytes(),
             b".",
         ]);
-        1
+        Status::FileError
     }
 
     fn process(&mut self) -> u8 {
@@ -288,13 +352,27 @@ impl Options {
                 self.message(&[b"refusing to read compressed data from a terminal"]);
                 return 1;
             }
-            return self.stream(b"(stdin)", io::stdin().lock(), io::stdout().lock());
+            return self
+                .stream(None, None, io::stdin().lock(), io::stdout().lock())
+                .code();
         }
-        let mut status = 0;
-        for file in &files {
+        let mut status = Status::Success;
+        for (i, file) in files.iter().enumerate() {
             status = status.max(self.file(Path::new(file)));
+            if status == Status::Fatal {
+                let remaining = files.len() - i - 1;
+                if remaining != 0 {
+                    self.message(&[b"WARNING: some files have not been processed:"]);
+                    self.message(&[format!(
+                        "   {} specified on command line, {remaining} not processed yet.\n",
+                        files.len()
+                    )
+                    .as_bytes()]);
+                }
+                break;
+            }
         }
-        status
+        status.code()
     }
 }
 
@@ -341,7 +419,7 @@ pub fn run(name: &'static str) -> ExitCode {
     };
     let status = opts.process();
     if opts.test && status == 2 {
-        eprintln!("\nYou can use the \x60bzip2recover' program to attempt to recover\ndata from undamaged sections of corrupted files.\n");
+        eprintln!("\n{RECOVERY}");
     }
     if limit.is_some() {
         eprintln!("BTEST_STEPS={}", opts.meter.steps);

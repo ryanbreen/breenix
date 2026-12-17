@@ -1,0 +1,32 @@
+#!/bin/sh
+# Run in the pinned bcapture image with the three command binaries in /bins.
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+# Compare both streams and the exit code, including the remaining-file count.
+data_error() {
+    cmd=$1
+    shift
+    for dir in /usr/bin /bins; do
+        rc=0
+        "$dir/$cmd" "$@" <bad.bz2 >"$(basename "$dir").out" 2>"$(basename "$dir").err" || rc=$?
+        test "$rc" = 2
+    done
+    test -f bad.bz2 && test -f good.bz2 || exit 1
+    test ! -e bad && test ! -e good || exit 1
+    cmp bin.out bins.out
+    diff -u bin.err bins.err
+}
+
+printf 'data\n' | bzip2 -c >good.bz2
+cp good.bz2 bad.bz2
+# Damage only the block CRC, so small decoded bytes must stay off stdout.
+printf '\000' | dd of=bad.bz2 bs=1 seek=10 conv=notrunc status=none
+data_error bunzip2 bad.bz2 good.bz2
+data_error bzcat bad.bz2 good.bz2
+data_error bzip2 -dc
+head -c 12 good.bz2 >bad.bz2
+data_error bunzip2 bad.bz2 good.bz2
+data_error bzip2 -dc
