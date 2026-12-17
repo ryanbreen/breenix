@@ -1,10 +1,10 @@
-//! xz(1) daily interface shared by the six invocation names.
+//! xz(1) interface shared by the six invocation names.
 use bu_xz::{Format, Listing, Meter, Options, MIB};
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions},
-    io::{self, IsTerminal, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -13,138 +13,57 @@ use std::{
     process::ExitCode,
 };
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+mod options;
+mod report;
+use report::Totals;
+#[derive(PartialEq, Eq, Clone, Copy, Default)]
 enum Mode {
+    #[default]
     Compress,
+    Test,
     Decode,
     List,
 }
+#[derive(Default)]
 struct Command {
     opt: Options,
     mode: Mode,
     stdout: bool,
     keep: bool,
     files: Vec<OsString>,
+    names: Option<(Option<OsString>, u8)>,
+    suffix: Option<OsString>,
+    force: bool,
+    sparse: bool,
+    robot: bool,
+    no_warn: bool,
+    no_adjust: bool,
+    verbose: i8,
+    info: u8,
+    timeout: usize,
+    compress: usize,
+    decode: usize,
+    blocks: Vec<usize>,
 }
-type Usage<T> = Result<T, &'static str>;
-fn number(s: &[u8]) -> Usage<usize> {
-    std::str::from_utf8(s)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .ok_or("Invalid number")
-}
-fn memory(s: &[u8]) -> Usage<usize> {
-    let cut = s.iter().take_while(|b| b.is_ascii_digit()).count();
-    let scale = match &s[cut..] {
-        b"" => 1,
-        b"KiB" | b"K" | b"k" => 1024,
-        b"MiB" | b"M" | b"m" => MIB,
-        b"GiB" | b"G" | b"g" => 1024 * MIB,
-        _ => return Err("Invalid memory limit"),
-    };
-    number(&s[..cut])?
-        .checked_mul(scale)
-        .ok_or("Memory limit is too large")
-}
-fn parse(name: &str) -> Usage<Option<Command>> {
-    let mut args = env::args_os().skip(1);
-    let mut cmd = Command {
-        mode: if matches!(name, "xz" | "lzma") {
-            Mode::Compress
-        } else {
-            Mode::Decode
-        },
-        stdout: name.ends_with("cat"),
-        keep: false,
-        files: vec![],
-        opt: Options::default(),
-    };
-    if matches!(name, "lzma" | "unlzma" | "lzcat") {
-        cmd.opt.format = Format::Lzma
-    }
-    while let Some(arg) = args.next() {
-        let raw = arg.as_bytes();
-        if raw == b"--" {
-            cmd.files.extend(args);
-            break;
-        }
-        if raw == b"-" || !raw.starts_with(b"-") {
-            cmd.files.push(arg);
-            continue;
-        }
-        if let Some(long) = raw.strip_prefix(b"--") {
-            let split = long.iter().position(|&b| b == b'=');
-            let key = &long[..split.unwrap_or(long.len())];
-            let mut value = || match split {
-                Some(i) => Ok(OsString::from_vec(long[i + 1..].to_vec())),
-                None => args.next().ok_or("Option requires an argument"),
-            };
-            match key {
-                b"x86" | b"powerpc" | b"ia64" | b"arm" | b"armthumb" | b"sparc" | b"arm64"
-                | b"riscv" => return Err("BCJ filters are not supported: the .xz format document does not specify their conversions"),
-                b"format" => {
-                    cmd.opt.format = match value()?.as_bytes() {
-                        b"lzma" => Format::Lzma,
-                        b"xz" => Format::Xz,
-                        b"auto" => Format::Auto,
-                        _ => return Err("Unsupported file format"),
-                    }
-                }
-                b"threads" => cmd.opt.threads = number(value()?.as_bytes())?,
-                b"memlimit" => cmd.opt.memory = memory(value()?.as_bytes())?,
-                _ if split.is_some() => return Err("Unexpected option argument"),
-                b"decompress" | b"uncompress" => cmd.mode = Mode::Decode,
-                b"list" => cmd.mode = Mode::List,
-                b"keep" => cmd.keep = true,
-                b"stdout" | b"to-stdout" => cmd.stdout = true,
-                b"extreme" => cmd.opt.extreme = true,
-                b"fast" => cmd.opt.level = 0,
-                b"best" => cmd.opt.level = 9,
-                b"help" => return Ok(None),
-                _ => return Err("Unrecognized option"),
-            }
-        } else {
-            for (i, &b) in raw.iter().enumerate().skip(1) {
-                match b {
-                    b'h' => return Ok(None),
-                    b'd' => cmd.mode = Mode::Decode,
-                    b'l' => cmd.mode = Mode::List,
-                    b'k' => cmd.keep = true,
-                    b'c' => cmd.stdout = true,
-                    b'e' => cmd.opt.extreme = true,
-                    b'0'..=b'9' => cmd.opt.level = b - b'0',
-                    b'T' | b'M' => {
-                        let next;
-                        let value = if i + 1 < raw.len() {
-                            &raw[i + 1..]
-                        } else {
-                            next = args.next().ok_or(if b == b'T' {
-                                "Missing thread count"
-                            } else {
-                                "Missing memory limit"
-                            })?;
-                            next.as_bytes()
-                        };
-                        if b == b'T' {
-                            cmd.opt.threads = number(value)?;
-                        } else {
-                            cmd.opt.memory = memory(value)?;
-                        }
-                        break;
-                    }
-                    _ => return Err("Unrecognized option"),
-                }
-            }
-        }
-    }
-    if cmd.files.is_empty() {
-        cmd.files.push("-".into())
-    }
-    Ok(Some(cmd))
-}
-
 fn target(path: &Path, cmd: &Command) -> io::Result<OsString> {
     let name = path.as_os_str().as_bytes();
+    if let Some(suffix) = &cmd.suffix {
+        if cmd.mode == Mode::Compress {
+            if name.ends_with(suffix.as_bytes()) {
+                return Err(io::Error::other(
+                    "File already has a compressed suffix, skipping",
+                ));
+            }
+            let mut dest = path.as_os_str().to_owned();
+            dest.push(suffix);
+            return Ok(dest);
+        }
+        if let Some(base) = name.strip_suffix(suffix.as_bytes()) {
+            if !base.is_empty() && !base.ends_with(b"/") {
+                return Ok(OsString::from_vec(base.to_vec()));
+            }
+        }
+    }
     if cmd.mode == Mode::Compress {
         let (suffix, tar) = if cmd.opt.format == Format::Lzma {
             (".lzma", ".tlz")
@@ -160,7 +79,7 @@ fn target(path: &Path, cmd: &Command) -> io::Result<OsString> {
         result.push(suffix);
         return Ok(result);
     }
-    for suffix in [".xz", ".lzma", ".txz", ".tlz"] {
+    for suffix in [".xz", ".lzma", ".lz", ".txz", ".tlz"] {
         if let Some(base) = name.strip_suffix(suffix.as_bytes()) {
             if base.is_empty() || base.ends_with(b"/") {
                 break;
@@ -177,19 +96,161 @@ fn target(path: &Path, cmd: &Command) -> io::Result<OsString> {
 fn same(meta: &Metadata, path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.ino() == meta.ino() && m.dev() == meta.dev())
 }
+// Seek on a newly created file. An explicit length also
+// materializes a final run of zeros without writing a sentinel byte.
+struct Sparse<'a> {
+    file: &'a File,
+    len: u64,
+}
+impl Write for Sparse<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() >= 4096 && data.iter().all(|&b| b == 0) {
+            self.file.seek(SeekFrom::Current(data.len() as i64))?;
+        } else {
+            self.file.write_all(data)?
+        }
+        self.len += data.len() as u64;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.set_len(self.len)
+    }
+}
+
+struct Input<R> {
+    inner: R,
+    count: u64,
+}
+impl<R: Read> Read for Input<R> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(b)?;
+        self.count += n as u64;
+        Ok(n)
+    }
+}
+
+// A bounded channel allows the encoder to flush while a pipe reader
+// waits for the next byte. Start the timer only after receiving data.
+struct Timed {
+    rx: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+    data: io::Cursor<Vec<u8>>,
+    timeout: std::time::Duration,
+    since: Option<std::time::Instant>,
+}
+impl Timed {
+    fn new(mut r: impl Read + Send + 'static, ms: usize) -> io::Result<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new().spawn(move || loop {
+            let mut buf = vec![0; 16384];
+            let result = r.read(&mut buf).map(|n| {
+                buf.truncate(n);
+                buf
+            });
+            let done = !matches!(&result,Ok(data) if !data.is_empty());
+            if tx.send(result).is_err() || done {
+                break;
+            }
+        })?;
+        Ok(Self {
+            rx,
+            data: io::Cursor::default(),
+            timeout: std::time::Duration::from_millis(ms as u64),
+            since: None,
+        })
+    }
+}
+impl Read for Timed {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        if b.is_empty() {
+            return Ok(0);
+        }
+        if self.data.position() == self.data.get_ref().len() as u64 {
+            use std::sync::mpsc::RecvTimeoutError;
+            let result = if let Some(t) = self.since {
+                self.rx
+                    .recv_timeout(self.timeout.saturating_sub(t.elapsed()))
+            } else {
+                self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match result {
+                Err(RecvTimeoutError::Timeout) => {
+                    self.since = None;
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                Ok(buf) => self.data = io::Cursor::new(buf?),
+            }
+            self.since.get_or_insert_with(std::time::Instant::now);
+        }
+        self.data.read(b)
+    }
+}
+struct Output<W> {
+    inner: W,
+    count: u64,
+}
+impl<W: Write> Write for Output<W> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(b)?;
+        self.count += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
 fn convert(
-    input: impl Read,
-    mut output: impl Write,
+    input: impl Read + Send + 'static,
+    output: impl Write,
     cmd: &Command,
     meter: &mut Meter,
+    path: &Path,
 ) -> io::Result<()> {
-    if cmd.mode == Mode::Decode {
-        bu_xz::decode(input, &mut output, cmd.opt, meter)?
+    let compress = cmd.mode == Mode::Compress;
+    let mut r = Input {
+        inner: input,
+        count: 0,
+    };
+    let mut w = Output {
+        inner: output,
+        count: 0,
+    };
+    if compress && cmd.timeout != 0 {
+        let mut timed = Input {
+            inner: Timed::new(r.inner, cmd.timeout)?,
+            count: 0,
+        };
+        bu_xz::encode_blocks(&mut timed, &mut w, cmd.opt, &cmd.blocks)?;
+        r.count = timed.count;
+    } else if compress {
+        bu_xz::encode_blocks(&mut r, &mut w, cmd.opt, &cmd.blocks)?
     } else {
-        bu_xz::encode(input, &mut output, cmd.opt)?
+        bu_xz::decode(&mut r, &mut w, cmd.opt, meter)?
     }
-    output.flush()
+    w.flush()?;
+    if cmd.verbose > 0 {
+        let (packed, unpacked) = if compress {
+            (w.count, r.count)
+        } else {
+            (r.count, w.count)
+        };
+        let mut err = io::stderr().lock();
+        err.write_all(if path == Path::new("-") {
+            b"(stdin)"
+        } else {
+            path.as_os_str().as_bytes()
+        })?;
+        writeln!(
+            err,
+            ": {} / {} = {}",
+            report::size(packed),
+            report::size(unpacked),
+            report::ratio(packed, unpacked)
+        )?;
+    }
+    Ok(())
 }
+
 fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
     if (cmd.stdout || path == Path::new("-"))
         && cmd.mode == Mode::Compress
@@ -200,36 +261,56 @@ fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
         ));
     }
     if path == Path::new("-") {
-        if cmd.mode == Mode::Decode && io::stdin().is_terminal() {
+        if cmd.mode != Mode::Compress && io::stdin().is_terminal() {
             return Err(io::Error::other(
                 "Refusing to read compressed data from a terminal",
             ));
         }
-        return convert(io::stdin().lock(), io::stdout().lock(), cmd, meter);
+        if cmd.mode == Mode::Test {
+            return convert(io::stdin(), io::sink(), cmd, meter, path);
+        }
+        return convert(io::stdin(), io::stdout().lock(), cmd, meter, path);
+    }
+    if cmd.mode == Mode::Test {
+        return convert(File::open(path)?, io::sink(), cmd, meter, path);
     }
     if cmd.stdout {
-        return convert(File::open(path)?, io::stdout().lock(), cmd, meter);
+        return convert(File::open(path)?, io::stdout().lock(), cmd, meter, path);
     }
-    let meta = if cmd.keep {
+    let link = fs::symlink_metadata(path)?;
+    let meta = if cmd.keep || cmd.force {
         fs::metadata(path)?
     } else {
-        fs::symlink_metadata(path)?
+        link.clone()
     };
     if !meta.is_file() {
         return Err(io::Error::other("Not a regular file, skipping"));
     }
-    if !cmd.keep && (meta.nlink() != 1 || meta.mode() & 0o7000 != 0) {
+    if !cmd.keep && !cmd.force && (meta.nlink() != 1 || meta.mode() & 0o7000 != 0) {
         return Err(io::Error::other(
             "Multiple links or special mode bits, skipping",
         ));
     }
-    let dest = target(path, cmd)?;
+    let dest = match target(path, cmd) {
+        Err(warning) if cmd.mode == Mode::Decode => {
+            bu_xz::check_format(File::open(path)?, cmd.opt)?;
+            return Err(warning);
+        }
+        result => result?,
+    };
     let input = File::open(path)?;
     let src = input.metadata()?;
     if (src.dev(), src.ino()) != (meta.dev(), meta.ino()) {
         return Err(io::Error::other("Input file changed"));
     }
-    // Exclusive creation rejects existing files and destination symlinks.
+    // With -f, unlink the destination before exclusive creation.
+    // Unlinking a symlink leaves the referent intact.
+    if cmd.force && (same(&src, Path::new(&dest)) || same(&link, Path::new(&dest))) {
+        return Err(io::Error::other("Input and output are the same file"));
+    }
+    if cmd.force && fs::symlink_metadata(&dest).is_ok() {
+        fs::remove_file(&dest)?;
+    }
     let out = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -237,7 +318,11 @@ fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
         .open(&dest)?;
     let created = out.metadata()?;
     let result = (|| {
-        convert(input, &out, cmd, meter)?;
+        if cmd.mode == Mode::Decode && cmd.sparse {
+            convert(input, Sparse { file: &out, len: 0 }, cmd, meter, path)?;
+        } else {
+            convert(input, &out, cmd, meter, path)?;
+        }
         if (created.uid(), created.gid()) != (src.uid(), src.gid()) {
             fchown(&out, Some(src.uid()), Some(src.gid()))?;
         }
@@ -257,7 +342,7 @@ fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
         return Err(e);
     }
     if !cmd.keep {
-        if !same(&src, path) || !same(&created, Path::new(&dest)) {
+        if !same(&link, path) || !same(&created, Path::new(&dest)) {
             return Err(io::Error::other("File changed during conversion"));
         }
         fs::remove_file(path)?
@@ -265,163 +350,138 @@ fn process(path: &Path, cmd: &Command, meter: &mut Meter) -> io::Result<()> {
     Ok(())
 }
 
-fn size(n: u64) -> String {
-    let mut v = n as f64;
-    for suffix in ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
-        // xz(1) listing uses bytes through four digits (see listing.out).
-        if v < 10_000.0 {
-            return if suffix == "B" {
-                format!("{n} B")
-            } else {
-                format!("{v:.1} {suffix}")
-            };
+struct Run<'a> {
+    name: &'a str,
+    cmd: &'a Command,
+    meter: Meter,
+    totals: Totals,
+    status: u8,
+}
+impl Run<'_> {
+    fn file(&mut self, path: &OsStr) {
+        let result = if self.cmd.mode == Mode::List {
+            if path == "-" {
+                if self.cmd.verbose > -2 {
+                    eprintln!(
+                        "{}: --list does not support reading from standard input",
+                        self.name
+                    )
+                }
+                self.status = 1;
+                return;
+            }
+            self.totals.add(path, self.cmd)
+        } else {
+            process(Path::new(path), self.cmd, &mut self.meter)
+        };
+        if let Err(e) = result {
+            self.diagnose(path, e)
         }
-        v /= 1024.0
     }
-    unreachable!()
-}
-fn row(out: &mut impl Write, info: &Listing, name: &[u8]) -> io::Result<()> {
-    let ratio = info.compressed as f64 / info.unpacked as f64;
-    let ratio = if ratio > 9.999 {
-        "---".into()
-    } else {
-        format!("{ratio:.3}")
-    };
-    write!(
-        out,
-        "{:5} {:7} {:>12} {:>12} {:>6}  {:7} ",
-        info.streams,
-        info.blocks,
-        size(info.compressed),
-        size(info.unpacked),
-        ratio,
-        info.check_names()
-    )?;
-    out.write_all(name)?;
-    writeln!(out)
-}
-#[derive(Default)]
-struct Totals {
-    files: usize,
-    info: Listing,
-}
-impl Totals {
-    fn add(&mut self, path: &OsStr) -> io::Result<()> {
-        let stats = bu_xz::list(File::open(path)?)?;
-        let mut out = io::stdout().lock();
-        if self.files == 0 {
-            writeln!(
-                out,
-                "Strms  Blocks   Compressed Uncompressed  Ratio  Check   Filename"
-            )?
+    fn diagnose(&mut self, path: &OsStr, e: io::Error) {
+        let name = self.name;
+        let msg = bu_diag::file_error(&e);
+        let warning = msg.ends_with(", skipping");
+        if !warning {
+            self.status = 1
+        } else if self.status != 1 && !self.cmd.no_warn {
+            self.status = 2
         }
-        row(&mut out, &stats, path.as_bytes())?;
-        self.files += 1;
-        self.info.streams += stats.streams;
-        self.info.blocks += stats.blocks;
-        self.info.compressed = self.info.compressed.saturating_add(stats.compressed);
-        self.info.unpacked = self.info.unpacked.saturating_add(stats.unpacked);
-        self.info.checks |= stats.checks;
-        Ok(())
-    }
-}
-
-pub fn run(name: &str) -> ExitCode {
-    let cmd = match parse(name) {
-        Ok(Some(c)) => c,
-        Ok(None) => {
-            println!(
-                "Usage: {name} [OPTION]... [FILE]...
-Read a dash or no files from standard input.
-  -d, --decompress     Unpack data
-  -c, --stdout         Send output to standard output
-  -k, --keep           Leave the original file in place
-  -l, --list           Inspect XZ indexes in named files
-  -0 to -9             Select a compression preset (default 6)
-  -e, --extreme        Search longer for matches
-  -T0, --threads=0     Choose workers within the memory budget
-  --format=lzma        Use the legacy LZMA container
-  -M, --memlimit=SIZE  Bound the dictionary and worker budget
-  -h, --help           Show this help and exit"
+        if self.cmd.verbose < -1 || (warning && self.cmd.verbose < 0) {
+            return;
+        }
+        let mut err = io::stderr().lock();
+        if msg.starts_with("BCJ ") {
+            let _ = writeln!(err, "{name}: {msg}");
+            return;
+        }
+        let _ = write!(err, "{name}: ");
+        let destination = (e.kind() == io::ErrorKind::AlreadyExists)
+            .then(|| target(Path::new(path), self.cmd).ok())
+            .flatten();
+        let operand = destination.as_deref().unwrap_or(path);
+        let _ = err.write_all(if path == "-" {
+            b"(stdin)"
+        } else {
+            operand.as_bytes()
+        });
+        let _ = writeln!(err, ": {}", msg.split(" (os error").next().unwrap_or(&msg));
+        if let Some(need) = e
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<bu_xz::MemoryNeeded>())
+        {
+            let _ = writeln!(
+                err,
+                "{name}: {} MiB of memory is required. The limit is {} MiB.",
+                need.0.div_ceil(MIB),
+                self.cmd.opt.memory.div_ceil(MIB)
             );
-            return ExitCode::SUCCESS;
         }
+    }
+    fn names(&mut self, path: Option<&OsStr>, sep: u8) -> io::Result<()> {
+        let input: Box<dyn Read> = match path {
+            Some(p) => Box::new(File::open(p)?),
+            None => Box::new(io::stdin().lock()),
+        };
+        let mut r = BufReader::new(input);
+        let mut buf = vec![];
+        loop {
+            buf.clear();
+            // Bound even an unterminated entry, independently of the list length.
+            if r.by_ref().take(MIB as u64).read_until(sep, &mut buf)? == 0 {
+                return Ok(());
+            }
+            if buf.pop() != Some(sep) {
+                return Err(io::Error::other("Unexpected end of input"));
+            }
+            if buf.is_empty() {
+                continue;
+            }
+            if buf.contains(&0) {
+                return Err(io::Error::other("Null character in filename"));
+            }
+            self.file(if buf == b"-" {
+                OsStr::new("./-")
+            } else {
+                OsStr::from_bytes(&buf)
+            })
+        }
+    }
+}
+pub fn run(name: &str) -> ExitCode {
+    let cmd = match Command::parse(name) {
+        Ok(c) => c,
         Err(e) => {
-            eprintln!("{name}: {e}");
+            if !e.is_empty() {
+                eprintln!("{name}: {e}")
+            }
             return ExitCode::FAILURE;
         }
     };
-    let limit = env::var_os("BTEST_STEP_LIMIT").and_then(|s| number(s.as_bytes()).ok());
-    let mut meter = Meter::new(limit.map_or(u64::MAX, |v| v as u64));
-    let mut totals = Totals::default();
-    let mut status = 0;
+    if cmd.info != 0 {
+        return report::info(name, &cmd);
+    }
+    let limit = env::var_os("BTEST_STEP_LIMIT").and_then(|s| options::number(s.as_bytes()).ok());
+    let mut state = Run {
+        name,
+        cmd: &cmd,
+        meter: Meter::new(limit.map_or(u64::MAX, |n| n as u64)),
+        totals: Totals::default(),
+        status: 0,
+    };
     for path in &cmd.files {
-        let stdin = path == "-";
-        let result = if cmd.mode == Mode::List {
-            if stdin {
-                eprintln!("{name}: --list does not support reading from standard input");
-                status = 1;
-                continue;
-            }
-            totals.add(path)
-        } else {
-            process(Path::new(path), &cmd, &mut meter)
-        };
-        if let Err(e) = result {
-            let mut err = io::stderr().lock();
-            // Short errno descriptions, as the other file commands print.
-            let msg = bu_diag::file_error(&e);
-            if msg.starts_with("BCJ ") {
-                let _ = writeln!(err, "{name}: {msg}");
-            } else {
-                let _ = write!(err, "{name}: ");
-                let destination = (e.kind() == io::ErrorKind::AlreadyExists)
-                    .then(|| target(Path::new(path), &cmd).ok())
-                    .flatten();
-                let operand = destination.as_ref().unwrap_or(path);
-                let _ = err.write_all(if stdin {
-                    b"(stdin)"
-                } else {
-                    operand.as_bytes()
-                });
-                let _ = writeln!(err, ": {}", msg.split(" (os error").next().unwrap_or(&msg));
-                if let Some(need) = e
-                    .get_ref()
-                    .and_then(|e| e.downcast_ref::<bu_xz::MemoryNeeded>())
-                {
-                    let _ = writeln!(
-                        err,
-                        "{name}: {} MiB of memory is required. The limit is {} MiB.",
-                        need.0.div_ceil(MIB),
-                        cmd.opt.memory.div_ceil(MIB)
-                    );
-                }
-            }
-            if status != 1 {
-                status = if msg.ends_with(", skipping") { 2 } else { 1 }
-            }
+        state.file(path)
+    }
+    if let Some((p, sep)) = &cmd.names {
+        if let Err(e) = state.names(p.as_deref(), *sep) {
+            state.diagnose(p.as_deref().unwrap_or(OsStr::new("-")), e)
         }
     }
-    if totals.files > 1 {
-        let mut out = io::stdout().lock();
-        if writeln!(
-            out,
-            "-------------------------------------------------------------------------------"
-        )
-        .and_then(|_| {
-            row(
-                &mut out,
-                &totals.info,
-                format!("{} files", totals.files).as_bytes(),
-            )
-        })
-        .is_err()
-        {
-            status = 1
-        }
+    if state.totals.finish(&cmd).is_err() {
+        state.status = 1
     }
     if limit.is_some() {
-        eprintln!("BTEST_STEPS={}", meter.steps)
+        eprintln!("BTEST_STEPS={}", state.meter.steps)
     }
-    ExitCode::from(status)
+    ExitCode::from(state.status)
 }

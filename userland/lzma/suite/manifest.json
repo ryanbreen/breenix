@@ -50,6 +50,15 @@
         "-c"
       ],
       "source": "gnu"
+    },
+    {
+      "id": "custom",
+      "argv": [
+        "-zc",
+        "--lzma1=preset=0,dict=64KiB,lc=2,lp=2,pb=1,mode=normal,mf=bt4,nice=64,depth=15"
+      ],
+      "source": "gnu",
+      "cross_decode": true
     }
   ]
 }

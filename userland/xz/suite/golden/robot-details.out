@@ -1,0 +1,7 @@
+name	test.xz
+file	2	1	132	30	4.400	CRC64	12
+stream	1	1	0	0	88	30	2.933	CRC64	8
+stream	2	0	96	30	32	0	---	CRC64	4
+block	1	1	1	12	0	56	30	1.867	CRC64	d4aaacd9b3e1d84a	16	cu	32	328312	--lzma2=dict=256KiB
+summary	328312	yes	50000002
+totals	2	1	132	30	4.400	CRC64	12	1	328312	yes	50000002
