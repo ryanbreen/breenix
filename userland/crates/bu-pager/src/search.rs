@@ -28,9 +28,35 @@ pub struct Search {
     pub invert: bool,
     groups: Vec<usize>,
 }
+pub fn edit_label(mark: u8, flags: &[u8], line: &[u8]) -> Vec<u8> {
+    let mut label = Vec::new();
+    if matches!(mark, b'/' | b'?') {
+        for &flag in flags {
+            let name: &[u8] = match flag {
+                b'E' => b"EOF-ignore ",
+                b'F' => b"First-file ",
+                b'K' => b"Keep-pos ",
+                b'N' => b"Non-match ",
+                b'R' => b"Regex-off ",
+                b'W' => b"Wrap ",
+                _ => continue,
+            };
+            label.extend_from_slice(name);
+        }
+    }
+    label.push(mark);
+    label.extend_from_slice(line);
+    label
+}
+
 impl Search {
-    pub fn new(mut pattern: &[u8], backwards: bool, opt: &Options) -> io::Result<Self> {
-        let mut flags = opt.modifiers.clone();
+    pub fn new(
+        mut pattern: &[u8],
+        backwards: bool,
+        opt: &Options,
+        modifiers: &[u8],
+    ) -> io::Result<Self> {
+        let mut flags = modifiers.to_vec();
         while let Some((&c, rest)) = pattern.split_first().filter(|_| !opt.more) {
             let modifier = match c {
                 b'!' => b'N',

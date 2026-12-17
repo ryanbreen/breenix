@@ -108,6 +108,7 @@ fn page_file(
     let mut marks = BTreeMap::new();
     let mut mark_command = None;
     let mut search_origin = top;
+    let mut modifiers = Vec::new();
     let mut history = Vec::<Vec<u8>>::new();
     let mut hist_index = 0usize;
     let mut status = false;
@@ -188,7 +189,7 @@ fn page_file(
                 }
             }
             if let Some(pattern) = opt.pattern.as_deref().filter(|_| initial_pattern) {
-                let mut query = Search::new(pattern, false, opt)?;
+                let mut query = Search::new(pattern, false, opt, &opt.modifiers)?;
                 if let Some(found) = query.find(&mut src, top.byte, false, &display, opt)? {
                     if !query.keep {
                         initial_target = Some(found)
@@ -282,9 +283,7 @@ fn page_file(
                 height: full,
             };
             let mut label = if let Some(mark) = editing {
-                let mut v = vec![mark];
-                v.extend_from_slice(editor.line());
-                v
+                search::edit_label(mark, &modifiers, editor.line())
             } else if let Some(msg) = &message {
                 msg.clone()
             } else if help {
@@ -469,6 +468,20 @@ fn page_file(
                 changed = true;
                 continue;
             }
+            // Only a leading control key is a less search modifier. Once
+            // there is text, leave movement and kill keys to the editor.
+            if !opt.more && matches!(mark, b'/' | b'?') && editor.line().is_empty() {
+                if let Key::Byte(c @ (5 | 6 | 11 | 14 | 18 | 23)) = key {
+                    let flag = c + 64;
+                    if modifiers.contains(&flag) {
+                        modifiers.retain(|&f| f != flag);
+                    } else {
+                        modifiers.push(flag);
+                    }
+                    display.prompt(&search::edit_label(mark, &modifiers, editor.line()))?;
+                    continue;
+                }
+            }
             if opt.no_duplicates && matches!(key, Key::Up | Key::Down) {
                 hist_index = if key == Key::Up {
                     hist_index.saturating_sub(1)
@@ -479,7 +492,7 @@ fn page_file(
                 if let Some(line) = history.get(hist_index) {
                     editor.edit(Key::Paste(line.clone()));
                 }
-                display.prompt(&[&[mark][..], editor.line()].concat())?;
+                display.prompt(&search::edit_label(mark, &modifiers, editor.line()))?;
                 continue;
             }
             if let Some(pattern) = editor.edit(key) {
@@ -522,7 +535,7 @@ fn page_file(
                         history.retain(|s| *s != pattern);
                         history.push(pattern.clone());
                     }
-                    match Search::new(&pattern, mark == b'?', opt) {
+                    match Search::new(&pattern, mark == b'?', opt, &modifiers) {
                         Ok(query) => search = Some(query),
                         Err(_) => {
                             display.prompt(b"Invalid regular expression")?;
@@ -536,13 +549,13 @@ fn page_file(
                 search = if editor.line().is_empty() {
                     None
                 } else {
-                    Search::new(editor.line(), mark == b'?', opt).ok()
+                    Search::new(editor.line(), mark == b'?', opt, &modifiers).ok()
                 };
                 if search.is_some() {
                     repeat = Some(false)
                 }
             } else {
-                display.prompt(&[&[mark][..], editor.line()].concat())?;
+                display.prompt(&search::edit_label(mark, &modifiers, editor.line()))?;
                 continue;
             }
         } else {
@@ -579,7 +592,8 @@ fn page_file(
                     editing = Some(mark);
                     hist_index = history.len();
                     search_origin = top;
-                    display.prompt(&[mark])?;
+                    modifiers.clone_from(&opt.modifiers);
+                    display.prompt(&search::edit_label(mark, &modifiers, editor.line()))?;
                     continue;
                 }
                 Key::Byte(b'n' | b'N') => repeat = Some(key == Key::Byte(b'N')),

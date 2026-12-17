@@ -253,6 +253,30 @@ class Pager(unittest.TestCase):
         os.write(self.master, b"q")
         self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_typed_search_modifier(self):
+        with tempfile.TemporaryDirectory() as root:
+            last = Path(root) / "last"
+            last.write_bytes(b"bar\nsecond file\n")
+            self.launch(PAGES, last)
+            self.until(b"pipe.in")
+            os.write(self.master, b"/\x05bar\r")
+            frame = self.until(b"second file")
+            self.assertIn(b"EOF-ignore /bar", frame)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
+    def test_search_modifier_prompt(self):
+        self.launch("--search-options=E", PAGES)
+        self.until(b"pipe.in")
+        os.write(self.master, b"?")
+        self.until(b"EOF-ignore ?")
+        os.write(self.master, b"\x05five\r")
+        frame = self.until(b"\x1b[6;2H")
+        self.assertIn(b"\x1b[K?five", frame)
+        self.assertIn(b"\x1b[7mf\x1b[27m", frame)
+        os.write(self.master, b"q")
+        self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"
