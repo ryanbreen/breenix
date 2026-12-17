@@ -1,0 +1,104 @@
+//! gzip zless(1) and zmore(1). The less preprocessor receives the name
+//! as a quoted positional parameter, never as part of a shell command.
+use std::{
+    env,
+    ffi::OsStr,
+    io::{self, Write},
+    os::unix::{ffi::OsStrExt, process::CommandExt},
+    process::{Command, ExitCode, Stdio},
+};
+
+fn page(name: &str) -> io::Result<u8> {
+    let more = name == "zmore";
+    let mut args = env::args_os().skip(1).peekable();
+    if let Some(arg) = args.peek() {
+        if arg == "--help" {
+            if more {
+                println!("Usage: zmore [--] [FILE]...\nPage plain or compressed text. Set PAGER to supply pager options.");
+            } else {
+                println!("Usage: {name} [OPTION]... [FILE]...\nPage plain or compressed text. Put pager options before file names.\nUse -- before a name beginning with a dash.");
+            }
+            return Ok(0);
+        }
+        if arg == "--version" {
+            println!("{name} (Breenix) {}", env!("CARGO_PKG_VERSION"));
+            return Ok(0);
+        }
+        if more && arg == "--" {
+            args.next();
+        } else if more && arg != "-" && arg.as_bytes().starts_with(b"-") {
+            io::stderr().write_all(
+                &[
+                    b"zmore: ".as_slice(),
+                    arg.as_bytes(),
+                    b": unknown option; try '/usr/bin/zmore --help' for help\n",
+                ]
+                .concat(),
+            )?;
+            return Ok(1);
+        }
+    }
+    let mut cmd = if more {
+        let pager = env::var_os("PAGER").unwrap_or_default();
+        let mut words = pager
+            .as_bytes()
+            .split(u8::is_ascii_whitespace)
+            .filter(|word| !word.is_empty())
+            .map(OsStr::from_bytes);
+        let mut cmd = Command::new(words.next().unwrap_or(OsStr::new("more")));
+        cmd.args(words);
+        cmd
+    } else {
+        Command::new("less")
+    };
+    cmd.env("LESSOPEN", "|gzip -cdfq -- %s");
+    if !more {
+        cmd.env("LESSMETACHARS", " \t\n;*?\"()<>[|&^\x60#\\$%=~");
+        return Err(cmd.args(args).exec());
+    }
+
+    // Breenix more, like more(1), does not run LESSOPEN. Feed its stdin
+    // directly so the installed pager works without changing ordinary more.
+    let mut files: Vec<_> = args.collect();
+    if files.is_empty() {
+        files.push("-".into());
+    }
+    let mut child = cmd.stdin(Stdio::piped()).spawn()?;
+    let mut stream = child.stdin.take().unwrap();
+    let mut failed = false;
+    for file in &files {
+        if files.len() > 1 {
+            // zmore 1.13, suite case many.
+            let rule = b"::::::::::::::\n";
+            if let Err(e) =
+                stream.write_all(&[rule.as_slice(), file.as_bytes(), b"\n", rule].concat())
+            {
+                failed |= e.kind() != io::ErrorKind::BrokenPipe;
+                break;
+            }
+        }
+        if let Err(e) = gzip::page(file, &mut stream) {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                break;
+            }
+            failed = true;
+        }
+    }
+    drop(stream);
+    let status = child.wait()?;
+    Ok(if failed {
+        1
+    } else {
+        status.code().unwrap_or(1) as u8
+    })
+}
+
+pub fn run(name: &str) -> ExitCode {
+    match page(name) {
+        Ok(code) => code.into(),
+        Err(e) => {
+            eprintln!("{name}: {e}");
+            1.into()
+        }
+    }
+}

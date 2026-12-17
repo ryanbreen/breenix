@@ -1,0 +1,72 @@
+{
+  "format": 1,
+  "program": "zcmp",
+  "binary": "zcmp",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams. The unsuffixed operand in base uses the same comparison and tree as pair, following the manual. The reference executable requires the suffix.",
+  "cases": [
+    {
+      "id": "pair",
+      "argv": [
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "pair",
+      "tree": [
+        "a",
+        "a.gz"
+      ]
+    },
+    {
+      "id": "different",
+      "argv": [
+        "-s",
+        "a.gz",
+        "b.gz"
+      ],
+      "source": "gnu",
+      "fixture": "different"
+    },
+    {
+      "id": "limit",
+      "argv": [
+        "-n2",
+        "a.gz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "limit"
+    },
+    {
+      "id": "base",
+      "argv": [
+        "a"
+      ],
+      "source": "manual",
+      "fixture": "pair",
+      "tree": [
+        "a",
+        "a.gz"
+      ]
+    },
+    {
+      "id": "late",
+      "argv": [
+        "a.gz",
+        "b.gz",
+        "-n2"
+      ],
+      "source": "gnu",
+      "fixture": "late"
+    },
+    {
+      "id": "order",
+      "argv": [
+        "-l",
+        "b.gz",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "order"
+    }
+  ]
+}

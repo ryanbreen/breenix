@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "zless",
+  "binary": "zless",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams.",
+  "cases": [
+    {
+      "id": "quoted",
+      "argv": [
+        "a $%.gz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "quoted"
+    },
+    {
+      "id": "plain",
+      "argv": [
+        "note"
+      ],
+      "source": "gnu",
+      "fixture": "plain"
+    }
+  ]
+}

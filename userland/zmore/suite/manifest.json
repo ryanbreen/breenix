@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "program": "zmore",
+  "binary": "zmore",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams.",
+  "cases": [
+    {
+      "id": "named",
+      "argv": [
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "named"
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "a.gz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "many"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "nofile"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pager",
+      "argv": [
+        "a.gz"
+      ],
+      "source": "gnu",
+      "env": {
+        "PAGER": "grep -n hi"
+      },
+      "fixture": "pager"
+    },
+    {
+      "id": "option",
+      "argv": [
+        "-n",
+        "5",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "option"
+    },
+    {
+      "id": "plus",
+      "argv": [
+        "+/return",
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "plus"
+    }
+  ]
+}
