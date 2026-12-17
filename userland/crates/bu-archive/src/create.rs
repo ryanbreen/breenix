@@ -104,16 +104,21 @@ impl<W: Write> Writer<'_, W> {
 
     fn write(&mut self, p: &Path, mut e: Entry, original: &[u8]) -> Result<()> {
         let mut data = None;
-        if e.stored > 0 {
+        let collect = self.o.xattrs.enabled && matches!(e.kind(), FILE | DIR) && !e.hard;
+        if e.stored > 0 || collect {
             let mut file = File::open(p)?;
-            if self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
+            if collect {
+                e.xattrs = self.o.xattrs.collect(&file)?;
+            }
+            let has_data = e.stored > 0;
+            if has_data && self.o.sparse && matches!(self.format, Format::Gnu | Format::Pax) {
                 sparse(&mut file, &mut e)?
             }
             if self.format == Format::Crc {
                 e.check = Some(cpio::sum((&mut file).take(e.size))?);
                 file.rewind()?
             }
-            data = Some(file)
+            data = has_data.then_some(file);
         }
         e.validate()?;
         if self.o.tar {
@@ -241,7 +246,7 @@ impl<W: Write> Writer<'_, W> {
         let mut e = Entry {
             name: self.o.rewrite(archive_name.to_vec(), 0)?,
             dumpdir,
-            times: (self.o.incremental && !self.o.omit_times)
+            times: ((self.o.incremental || self.o.xattrs.enabled) && !self.o.omit_times)
                 .then(|| [(m.atime(), m.atime_nsec()), (m.ctime(), m.ctime_nsec())]),
             mode: m.mode(),
             uid: self.o.uid.unwrap_or(m.uid()),

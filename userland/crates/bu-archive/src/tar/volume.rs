@@ -645,7 +645,7 @@ impl Reader<'_> {
             // pax defaults are applied by the archive decoder.
             let size = unsigned(&h[124..136])?;
             let raw = bytes(&mut self.source, size + pad(size, 512), EXT_LIMIT)?;
-            pax.parse(&raw[..size as usize])?;
+            pax.parse(&raw[..size as usize], None)?;
             config.check(pax.label.as_deref())?;
             if part.is_none() {
                 if pax.volume_name.is_some()
@@ -673,7 +673,7 @@ impl Reader<'_> {
                 let mut local = Pax::default();
                 if h[156] == b'x' {
                     let size = unsigned(&h[124..136])?;
-                    local.parse(&bytes(&mut self.source, size, EXT_LIMIT)?)?;
+                    local.parse(&bytes(&mut self.source, size, EXT_LIMIT)?, None)?;
                     skip(&mut self.source, pad(size, 512))?;
                     h = block(&mut self.source)?;
                 }
