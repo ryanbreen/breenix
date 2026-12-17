@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "program": "zgrep",
+  "binary": "zgrep",
+  "provenance": "bcapture --linux, using the gzip, gunzip, and zcat reference streams. Local pack and SCO refusals follow D10.",
+  "cases": [
+    {
+      "id": "labels",
+      "argv": [
+        "-an",
+        {
+          "hex": "69ff"
+        },
+        {
+          "hex": "61ff2e677a"
+        },
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "labels"
+    },
+    {
+      "id": "patterns",
+      "argv": [
+        "-hi",
+        "-e",
+        "HI",
+        "-f",
+        "pat",
+        "a.gz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "patterns"
+    },
+    {
+      "id": "members",
+      "argv": [
+        "-Hac",
+        "hi",
+        "raw"
+      ],
+      "source": "gnu",
+      "fixture": "members"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "absent"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "lzw",
+      "argv": [
+        "-aFq",
+        {
+          "hex": "90a6"
+        }
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "zip",
+      "argv": [
+        "-m",
+        "1",
+        "--",
+        "block 0"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "recursive",
+      "argv": [
+        "-r",
+        "hi"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "pack",
+      "argv": [
+        "hi"
+      ],
+      "source": "manual"
+    },
+    {
+      "id": "sco",
+      "argv": [
+        "hi"
+      ],
+      "source": "manual"
+    }
+  ]
+}

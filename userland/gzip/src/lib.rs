@@ -13,8 +13,10 @@ use std::{
     process::ExitCode,
 };
 
+mod filter;
 mod options;
 use bu_time::{Timestamp, Zone};
+pub use filter::filter;
 use options::Options;
 use std::time::{Duration, SystemTime};
 
@@ -515,7 +517,7 @@ impl Run {
             false,
         )
     }
-    fn operand(&mut self, path: &Path) {
+    fn resolve(&self, path: &Path) -> (PathBuf, io::Result<Metadata>) {
         let mut path = path.to_owned();
         let mut meta = fs::symlink_metadata(&path);
         if self.opts.decode
@@ -543,6 +545,10 @@ impl Run {
                 path.as_mut_os_string().push(&self.opts.suffix);
             }
         }
+        (path, meta)
+    }
+    fn operand(&mut self, path: &Path) {
+        let (path, meta) = self.resolve(path);
         if let Err(e) = meta.and_then(|m| self.file(&path, &m)) {
             self.error(path.as_os_str(), e)
         }

@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "zmore",
+  "binary": "zmore",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams.",
+  "cases": [
+    {
+      "id": "named",
+      "argv": [
+        "a.gz"
+      ],
+      "source": "gnu",
+      "fixture": "named"
+    },
+    {
+      "id": "stdin",
+      "argv": [],
+      "source": "gnu"
+    },
+    {
+      "id": "many",
+      "argv": [
+        "a.gz",
+        "b"
+      ],
+      "source": "gnu",
+      "fixture": "many"
+    }
+  ]
+}

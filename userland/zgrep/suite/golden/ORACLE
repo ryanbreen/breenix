@@ -1,0 +1,7 @@
+labels	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1
+patterns	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1
+members	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1
+missing	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1
+lzw	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1
+zip	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1
+recursive	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 zgrep	gzip 1.13-1+deb13u1

@@ -1,0 +1,38 @@
+.TH ZDIFF 1 "December 2026" Breenix "User Commands"
+.SH NAME
+zdiff \- show line differences between compressed files
+.SH SYNOPSIS
+.B zdiff [OPTION]... FILE [FILE]
+.SH DESCRIPTION
+With two operands, expand each stream if compressed and run
+.B diff
+on the results. Use a dash to read standard input.
+With one operand, either
+.B FILE
+or
+.BR FILE.gz ,
+compare the expanded .gz copy against the plain file.
+The compressed copy comes first in the comparison.
+Input files are left intact.
+.PP
+The comparison runs on pipes. Messages from diff can name a pipe
+or standard input instead of the original file.
+.SH OPTIONS
+Place diff options before the operands. Use \-\- to end option processing.
+.TP
+.B \-u, \-L LABEL
+Show a unified diff. Give \-L twice to label both sides.
+.TP
+.B \-i, \-w
+Ignore case or white space.
+.TP
+.B \-q
+Report whether the inputs differ without listing changes.
+.SH EXIT STATUS
+Return 0 for equal inputs, 1 for differences, or 2 for trouble.
+.SH EXAMPLE
+.EX
+zdiff -u before.gz after.gz
+.EE
+.SH SEE ALSO
+diff(1), gzip(1), zcmp(1)

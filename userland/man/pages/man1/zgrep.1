@@ -1,0 +1,39 @@
+.TH ZGREP 1 "December 2026" Breenix "User Commands"
+.SH NAME
+zgrep \- search plain or compressed files for matching lines
+.SH SYNOPSIS
+.B zgrep [GREP-OPTION]... [PATTERN] [FILE]...
+.SH DESCRIPTION
+Read each file through the gzip decoder and search the result with
+.BR grep .
+Patterns use basic regular expressions unless a matcher option selects another syntax.
+A dash or an empty file list reads standard input.
+Plain data passes through unchanged. Input files stay in place.
+.SH OPTIONS
+Put grep options before the pattern or file list.
+.TP
+.B \-e PATTERN, \-f FILE
+Supply one or more patterns instead of a positional pattern.
+Use \-f \- to read patterns from standard input.
+.TP
+.B \-H, \-h
+Show or hide the original file name on each line. Names appear by
+default when you supply several files.
+.TP
+.B \-i, \-n, \-c, \-l, \-q
+Ignore case, number lines, count matching lines, list matching files,
+or suppress output. Other search options are described in grep(1).
+.PP
+Recursive search, directory actions, inclusion and exclusion filters,
+and NUL modes are unsupported. Use \-\- before a pattern starting with a dash.
+.SH ENVIRONMENT
+.B GREP
+selects the search executable.
+.SH EXIT STATUS
+Return 0 for a match, 1 for no matches, or 2 for an error.
+.SH EXAMPLE
+.EX
+zgrep -n '^error' log.gz
+.EE
+.SH SEE ALSO
+grep(1), gzip(1), zegrep(1), zfgrep(1)
