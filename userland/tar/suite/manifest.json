@@ -621,6 +621,26 @@
     {"id": "invalid-date", "argv": ["-tf", "-", "-Nbad-date"], "source": "gnu"},
     {"id": "late-option", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "src/sub", "--no-recursion"], "source": "gnu", "fixture": "selection"},
     {"id": "mid-exclude", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "src/A.txt", "--exclude=*.txt", "src/sub"], "source": "gnu", "fixture": "selection"},
-    {"id": "changed", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "-N", "2001-01-01", "member"], "source": "gnu", "fixture": "archive-member"}
+    {"id": "changed", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "-N", "2001-01-01", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "keep-old", "argv": ["-xf", "-", "-k"], "source": "gnu", "tree": [{"path": "member", "mtime": true}, "src"], "fixture": "existing"},
+    {"id": "skip-old", "argv": ["-xf", "-", "--skip-old-files"], "source": "gnu", "tree": [{"path": "member", "mtime": true}], "fixture": "existing"},
+    {"id": "keep-newer", "argv": ["-xf", "-", "--keep-newer-files"], "source": "gnu", "tree": [{"path": "member", "mtime": true}], "fixture": "existing"},
+    {"id": "keep-equal", "argv": ["-xf", "-", "--keep-newer-files"], "source": "gnu", "tree": ["member"]},
+    {"id": "overwrite", "argv": ["-xf", "-", "--overwrite"], "source": "gnu", "tree": ["member", "real"], "fixture": "relative"},
+    {"id": "unlink", "argv": ["-xf", "-", "-U"], "source": "gnu", "tree": ["member", "real"], "fixture": "relative"},
+    {"id": "unlink-long", "argv": ["-xf", "-", "--unlink-first"], "source": "gnu", "tree": ["member"], "fixture": "existing"},
+    {"id": "recursive-file", "argv": ["-xf", "-", "--recursive-unlink"], "source": "gnu", "tree": ["member", "safe"], "fixture": "occupied"},
+    {"id": "recursive-dir", "argv": ["-xf", "-", "--recursive-unlink"], "source": "gnu", "tree": ["src"], "fixture": "private"},
+    {"id": "protect-dir", "argv": ["-xf", "-", "--no-overwrite-dir"], "source": "gnu", "tree": ["src"], "fixture": "private"},
+    {"id": "apply-mask", "argv": ["-xf", "-", "-p", "--no-same-permissions"], "source": "gnu", "tree": ["member"]},
+    {"id": "defer", "argv": ["-xf", "-", "--delay-directory-restore"], "source": "gnu", "tree": [{"path": "src", "mtime": true}]},
+    {"id": "touch", "argv": ["-xf", "-", "-m"], "source": "gnu", "tree": ["member"]},
+    {"id": "stdout", "argv": ["-xf", "-", "-vO"], "source": "gnu", "tree": ["src"]},
+    {"id": "command", "argv": ["-xf", "-", "--transform=s/member/other/", "--to-command=echo \"$TAR_FILENAME $TAR_REALNAME $TAR_MODE $TAR_FILETYPE $TAR_SIZE $TAR_MTIME $TAR_UID $TAR_GID $TAR_FORMAT $TAR_ARCHIVE $TAR_BLOCKING_FACTOR $TAR_SUBCOMMAND\"; cat"], "source": "gnu", "tree": ["src", "other"]},
+    {"id": "command-bytes", "argv": ["-xf", "-", "--to-command=printf \"%s\" \"$TAR_FILENAME\""], "source": "gnu"},
+    {"id": "nonempty", "argv": ["-xf", "-"], "source": "gnu", "tree": ["member", "safe"], "fixture": "occupied"},
+    {"id": "failed-replace", "argv": ["-xf", "-", "--delay-directory-restore"], "source": "gnu", "tree": [{"path": "src", "mtime": true}]},
+    {"id": "keep-dir", "argv": ["-xf", "-", "-k"], "source": "gnu", "tree": ["src"], "fixture": "private"},
+    {"id": "dir-unlink", "argv": ["-xf", "-", "-U"], "source": "gnu", "tree": ["src"], "fixture": "private"}
   ]
 }

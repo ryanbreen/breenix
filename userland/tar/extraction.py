@@ -1,0 +1,75 @@
+"""Checks for extraction results that depend on time, process IDs, or inodes."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+TAR = Path(sys.argv.pop(1)).resolve()
+INPUT = Path(__file__).with_name("suite") / "inputs"
+
+
+class Extraction(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.dest = self.root / "dest"
+        self.dest.mkdir()
+        self.file = self.dest / "member"
+
+    def unpack(self, *args, archive="unpack-gnu", status=0):
+        data = (INPUT / (archive + ".in")).read_bytes()
+        p = subprocess.run([TAR, "-xf", "-", *args], input=data, cwd=self.dest,
+                           capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, status, p.stderr)
+        return p
+
+    def test_touch(self):
+        start = int(time.time())
+        self.unpack("--touch")
+        self.assertGreaterEqual(int(self.file.stat().st_mtime), start)
+
+    def test_overwrite(self):
+        self.file.write_bytes(b"old")
+        with self.file.open("rb") as opened:
+            self.unpack("--overwrite")
+            self.assertEqual(opened.read(), b"hi\0\xff\n")
+
+    def test_outside_link(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b"safe")
+        os.link(outside, self.file)
+        self.unpack("--overwrite")
+        self.assertEqual(outside.read_bytes(), b"safe")
+        self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+
+    def test_recursive_link(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "data").write_bytes(b"safe")
+        self.file.mkdir()
+        (self.file / "link").symlink_to(outside)
+        self.unpack("--recursive-unlink")
+        self.assertEqual((outside / "data").read_bytes(), b"safe")
+        self.assertEqual(self.file.read_bytes(), b"hi\0\xff\n")
+
+    def test_directory_timing(self):
+        start = int(time.time())
+        self.unpack(archive="defer")
+        self.assertGreaterEqual(int((self.dest / "src").stat().st_mtime), start)
+
+    def test_command_failure(self):
+        p = self.unpack("--to-command=exit 7", status=2)
+        self.assertRegex(p.stderr, rb"^tar: [0-9]+: Child returned status 7\ntar: Exiting with failure status due to previous errors\n$")
+
+    def test_conflict(self):
+        p = self.unpack("--skip-old-files", "-U", status=2)
+        self.assertIn(b"'--unlink-first' cannot be used with '--skip-old-files'", p.stderr)
+        self.assertFalse(self.file.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

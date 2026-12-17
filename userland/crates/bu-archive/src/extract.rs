@@ -225,6 +225,17 @@ impl Accounts {
     }
 }
 
+#[test]
+fn lookup_beyond_archive_extension_limit() {
+    let path = std::env::temp_dir().join(format!("tar-accounts-{}", std::process::id()));
+    let mut table = File::create_new(&path).unwrap();
+    table.write_all(&vec![b'\n'; EXT_LIMIT]).unwrap();
+    table.write_all(b"late:x:42:42::/:/bin/sh\n").unwrap();
+    let id = Accounts::default().resolve(path.to_str().unwrap(), b"late", 7);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(id, 42);
+}
+
 struct PendingLink {
     target: Vec<u8>,
     attr: Attr,

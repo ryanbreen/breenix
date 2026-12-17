@@ -1,0 +1,27 @@
+{
+  "entries": [
+    {
+      "path": "member",
+      "kind": "directory"
+    },
+    {
+      "path": "member/sub",
+      "kind": "directory"
+    },
+    {
+      "path": "member/sub/a",
+      "kind": "file",
+      "text": "saved"
+    },
+    {
+      "path": "member/link",
+      "kind": "symlink",
+      "target": "../safe"
+    },
+    {
+      "path": "safe",
+      "kind": "file",
+      "text": "untouched"
+    }
+  ]
+}

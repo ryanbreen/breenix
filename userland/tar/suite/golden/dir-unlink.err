@@ -1,0 +1,2 @@
+{prog}: src: Cannot unlink: Directory not empty
+{prog}: Exiting with failure status due to previous errors
