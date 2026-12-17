@@ -13,7 +13,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARCHIVE="$ROOT/vendor/busybox/busybox-1.37.0.tar.bz2"
 SOURCE_SHA256="3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4"
 FRAGMENT="$ROOT/vendor/busybox/breenix-libc.config"
-IMAGE_TOOLS="$ROOT/vendor/busybox/breenix-image-tools.config"
 PATCHES="$ROOT/vendor/busybox/patches"
 export SOURCE_DATE_EPOCH=1725148800
 export KBUILD_BUILD_TIMESTAMP="2024-09-01 00:00:00 UTC"
@@ -56,7 +55,6 @@ mkdir -p "$WORK" "$OUT"
 inputs_digest() {
     {
         shasum -a 256 "$LIBC" "$ARCHIVE" "$FRAGMENT" "$CC" "${BASH_SOURCE[0]}" "$ROOT/vendor/busybox/required-applets" "$ROOT/scripts/install-libc-busybox.sh"
-        if [ "$WORKLOAD_REFERENCE" = 0 ]; then shasum -a 256 "$IMAGE_TOOLS"; fi
         find "$PATCHES" -type f | sort | xargs shasum -a 256
         find "$ROOT/libs/libbreenix-libc/include" -type f -name '*.h' | sort | xargs shasum -a 256
         "$TOOLS/clang" --version
@@ -161,14 +159,7 @@ archive_objects() {
 }
 
 echo "  libc-busybox ($ARCH): configuring"
-if [ "$WORKLOAD_REFERENCE" = 1 ]; then
-    configure
-else
-    # The image runs Kbuild's mkconfigs and usage_compressed scripts. Their
-    # compressor and block-copy commands are build inputs, outside the
-    # pinned configuration the on-box toolchain builds and compares.
-    configure "$IMAGE_TOOLS"
-fi
+configure
 echo "  libc-busybox ($ARCH): compiling"
 make "${MAKE_ARGS[@]}" clean > "$WORK/clean.log" 2>&1
 compile_ok=1

@@ -737,6 +737,11 @@ fn run() -> Result<()> {
     };
     for case in suite.cases.iter_mut().filter(|c| c.source == "gnu") {
         let id = &case.id;
+        // Compression admits multiple encodings. Keep the workspace bytes
+        // only after the reference has recovered the entire fixture.
+        if cross::compressed_member(case, &suite.binary) {
+            case.cross_decode = true;
+        }
         let result = if let Some(results) = &mut batch {
             results.next().ok_or("missing revision")?
         } else {

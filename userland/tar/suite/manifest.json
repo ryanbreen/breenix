@@ -305,6 +305,267 @@
         }
       ],
       "source": "gnu"
+    },
+    {
+      "id": "extract-gzip",
+      "argv": [
+        "-xpf",
+        "-",
+        "-z"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "extract-bzip2",
+      "argv": [
+        "-xpf",
+        "-",
+        "-j"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "extract-xz",
+      "argv": [
+        "-xpf",
+        "-",
+        "-J"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "extract-compress",
+      "argv": [
+        "-xpf",
+        "-",
+        "-Z"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "pipe-gzip",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "filter",
+      "argv": [
+        "-tf",
+        "-",
+        "-I",
+        "gzip -c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "legacy-read",
+      "argv": [
+        "--lzma",
+        "-xpf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "path": "member",
+          "mtime": true
+        }
+      ]
+    },
+    {
+      "id": "transform-tail",
+      "argv": [
+        "-xf",
+        "-",
+        "--transform=s,.*$,X,g"
+      ],
+      "source": "gnu",
+      "tree": [
+        "X"
+      ]
+    },
+    {
+      "id": "missing-program",
+      "argv": [
+        "-cf",
+        "-",
+        "-Iabsent-filter",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "sample"
+    },
+    {
+      "id": "missing-read",
+      "argv": [
+        "-tf",
+        "-",
+        "-Iabsent-filter"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "empty-dir",
+      "argv": [
+        "-xf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        "member"
+      ],
+      "fixture": "empty-dir"
+    },
+    {
+      "id": "hard-sym",
+      "argv": [
+        "-xf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        "s",
+        "h"
+      ]
+    },
+    {
+      "id": "one-zero",
+      "argv": [
+        "-tf",
+        "-"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "global",
+      "argv": [
+        "-tvf",
+        "-",
+        "--numeric-owner"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "signed",
+      "argv": [
+        "-xf",
+        "-"
+      ],
+      "source": "gnu",
+      "tree": [
+        {
+          "hex": "66ff"
+        }
+      ]
+    },
+    {
+      "id": "create-gzip",
+      "argv": [
+        "-cf",
+        "-",
+        "-z",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "create-bzip2",
+      "argv": [
+        "-cf",
+        "-",
+        "-j",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "create-xz",
+      "argv": [
+        "-cf",
+        "-",
+        "-J",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "create-lzma",
+      "argv": [
+        "-cf",
+        "-",
+        "--lzma",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "--mtime=@946684800",
+        "member"
+      ],
+      "source": "gnu",
+      "fixture": "compressed-member"
+    },
+    {
+      "id": "auto-xz",
+      "argv": [
+        "-tf",
+        "wrong.gz"
+      ],
+      "source": "gnu",
+      "fixture": "auto-xz"
+    },
+    {
+      "id": "auto-z",
+      "argv": [
+        "-tf",
+        "opaque"
+      ],
+      "source": "gnu",
+      "fixture": "auto-z"
     }
   ]
 }

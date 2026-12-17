@@ -97,6 +97,7 @@ impl Transform {
     fn apply(&self, b: &[u8]) -> Result<Vec<u8>> {
         let (mut from, mut copied, mut n) = (0, 0, 0);
         let mut out = vec![];
+        let mut last_end = None;
         while from <= b.len() {
             let Some(groups) = self
                 .re
@@ -108,6 +109,13 @@ impl Transform {
             let m = groups[0]
                 .as_ref()
                 .ok_or_else(|| bad("missing transform match"))?;
+            // A global substitution cannot consume an empty match
+            // adjacent to the preceding nonempty match (transform-tail).
+            if m.is_empty() && last_end == Some(m.start) {
+                from = m.end + b[m.end..].units().next().map_or(1, |u| u.width());
+                continue;
+            }
+            last_end = Some(m.end);
             n += 1;
             if n >= self.start {
                 out.extend_from_slice(&b[copied..m.start]);

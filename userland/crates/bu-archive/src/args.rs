@@ -1,6 +1,7 @@
 //! GNU tar manual, Invoking GNU tar and Choosing Files and Names.
 //! GNU cpio manual, Copy-in Mode and Copy-out Mode.
 use super::*;
+use filter::Codec;
 use names::Transform;
 use std::os::unix::ffi::OsStringExt;
 use std::{collections::VecDeque, path::PathBuf};
@@ -8,6 +9,8 @@ use std::{collections::VecDeque, path::PathBuf};
 #[derive(Default)]
 pub struct Options {
     pub tar: bool,
+    pub compression: Option<Codec>,
+    pub auto: bool,
     pub op: u8,
     pub archive: Vec<u8>,
     pub format: Option<Format>,
@@ -53,7 +56,11 @@ fn help(tar: bool) {
     if tar {
         println!(
             "Usage: tar -c|-t|-x [-f ARCHIVE] [OPTION]... [NAME]...
-Create, list, or unpack an uncompressed archive. Use - for the stream.
+Create, list, or unpack an archive. Use - for the stream.
+  -z gzip   -j bzip2   -J xz   --lzma   -Z compress
+  -a   choose by output suffix. Named inputs are detected automatically.
+  -I COMMAND, --use-compress-program=COMMAND   use COMMAND (add -d to read)
+  --zstd, --lzip, --lzop   run an external filter
   -C DIR   resolve following names under DIR     -v   show members
   -T LIST  read more names                       -X   read exclusion patterns
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
@@ -74,6 +81,14 @@ Create from a name list, unpack from stdin, or list an archive.
     }
 }
 impl Options {
+    fn compress(&mut self, codec: Codec) -> Result<()> {
+        if self.compression.as_ref().is_some_and(|c| *c != codec) {
+            return Err(bad("Conflicting compression options"));
+        }
+        self.compression = Some(codec);
+        Ok(())
+    }
+
     fn operation(&mut self, op: u8) -> Result<()> {
         if !self.tar && matches!((self.op, op), (b'x', b't') | (b't', b'x')) {
             self.op = b't'
@@ -178,6 +193,17 @@ impl Options {
                     b"file" => o.file(arg()?)?,
                     b"format" => o.format = Some(fmt(&arg()?, tar)?),
                     b"directory" => o.dir.push(path(&arg()?)),
+                    b"auto-compress" if tar => o.auto = true,
+                    b"no-auto-compress" if tar => o.auto = false,
+                    b"gzip" | b"gunzip" | b"ungzip" if tar => o.compress(Codec::Gzip)?,
+                    b"bzip2" if tar => o.compress(Codec::Bzip)?,
+                    b"xz" if tar => o.compress(Codec::Xz)?,
+                    b"lzma" if tar => o.compress(Codec::Lzma)?,
+                    b"compress" | b"uncompress" if tar => o.compress(Codec::Compress)?,
+                    b"zstd" | b"lzip" | b"lzop" if tar => {
+                        o.compress(Codec::Program(key.to_vec()))?
+                    }
+                    b"use-compress-program" if tar => o.compress(Codec::Program(arg()?))?,
                     b"numeric-owner" if tar => o.numeric = true,
                     b"absolute-names" if tar => o.absolute = true,
                     b"same-permissions" | b"preserve-permissions" if tar => o.preserve = true,
@@ -243,7 +269,7 @@ impl Options {
             let flags = &word[usize::from(!old)..];
             for (i, &c) in flags.iter().enumerate() {
                 let takes = if tar {
-                    b"fCTXH".contains(&c)
+                    b"fCTXHI".contains(&c)
                 } else {
                     b"HDFIOR".contains(&c)
                 };
@@ -262,6 +288,12 @@ impl Options {
                     (true, b'f') | (false, b'F' | b'I' | b'O') => o.file(arg()?)?,
                     (true, b'C') | (false, b'D') => o.dir.push(path(&arg()?)),
                     (_, b'H') => o.format = Some(fmt(&arg()?, tar)?),
+                    (true, b'a') => o.auto = true,
+                    (true, b'z') => o.compress(Codec::Gzip)?,
+                    (true, b'j') => o.compress(Codec::Bzip)?,
+                    (true, b'J') => o.compress(Codec::Xz)?,
+                    (true, b'Z') => o.compress(Codec::Compress)?,
+                    (true, b'I') => o.compress(Codec::Program(arg()?))?,
                     (true, b'p') => o.preserve = true,
                     (true, b'P') => o.absolute = true,
                     (true, b'S') => o.sparse = true,

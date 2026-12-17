@@ -43,7 +43,7 @@ fn mode(e: &Entry) -> Vec<u8> {
     }
     s
 }
-fn listing(o: &Options, e: &Entry) -> Result<()> {
+fn listing(o: &Options, e: &Entry, zone: &std::cell::OnceCell<bu_time::Zone>) -> Result<()> {
     let mut out = io::stdout().lock();
     if o.verbose {
         let mut user = e.user.clone();
@@ -58,8 +58,10 @@ fn listing(o: &Options, e: &Entry) -> Result<()> {
         if o.numeric || group.is_empty() {
             group = e.gid.to_string().into_bytes()
         }
-        let zone = bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
-            .unwrap_or_else(|_| bu_time::Zone::utc());
+        let zone = zone.get_or_init(|| {
+            bu_time::Zone::load(std::env::var("TZ").ok().as_deref())
+                .unwrap_or_else(|_| bu_time::Zone::utc())
+        });
         let t = bu_time::Timestamp::new(e.mtime.0, 0).map_err(|_| bad("invalid file time"))?;
         let time = zone
             .format(t, if o.tar { "%Y-%m-%d %H:%M" } else { "%b %e  %Y" })
@@ -181,6 +183,7 @@ fn members<R: Read>(
     root: &mut Option<Root>,
     failure: &mut Option<io::Error>,
 ) -> Result<()> {
+    let zone = std::cell::OnceCell::new();
     let mut fmt = o.format;
     let mut global = tar::Pax::default();
     let mut links = BTreeMap::<Identity, Group>::new();
@@ -220,7 +223,7 @@ fn members<R: Read>(
         };
         if selected || pending.is_some() {
             if o.op == b't' {
-                listing(o, &e)?
+                listing(o, &e, &zone)?
             }
             if let Some(dest) = root {
                 let result = (|| -> Result<()> {
