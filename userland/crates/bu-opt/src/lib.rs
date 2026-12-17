@@ -81,6 +81,13 @@ fn long(table: &[Spec], word: &[u8]) -> Result<usize, OsString> {
     Ok(index)
 }
 
+/// Resolve a wrapper's long option before it decides whether to forward it.
+/// The word excludes the leading double dash and may include an attached value.
+pub fn long_option(table: &[Spec], word: &[u8]) -> Result<(&'static str, Arg), OsString> {
+    let spec = &table[long(table, word)?];
+    Ok((spec.name, spec.arg))
+}
+
 /// Use GNU ordering unless the environment requests POSIX ordering.
 pub fn getopt_long<'a>(table: &[Spec], args: &'a [OsString]) -> Result<Parsed<'a>, String> {
     parse(table, args, std::env::var_os("POSIXLY_CORRECT").is_some())

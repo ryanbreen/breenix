@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-const TABLE: &[Spec] = &[
+pub const TABLE: &[Spec] = &[
     Spec::new("extended-regexp", Some('E'), Flag),
     Spec::new("fixed-strings", Some('F'), Flag),
     Spec::new("basic-regexp", Some('G'), Flag),

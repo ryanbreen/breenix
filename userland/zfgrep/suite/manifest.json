@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "program": "zfgrep",
+  "binary": "zfgrep",
+  "provenance": "bcapture --linux, using the gzip and zcat reference streams.",
+  "cases": [
+    {
+      "id": "literal",
+      "argv": [
+        "h."
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "dash",
+      "argv": [
+        "-e",
+        "-hi",
+        "--",
+        "-data.gz"
+      ],
+      "source": "gnu",
+      "fixture": "dash"
+    }
+  ]
+}

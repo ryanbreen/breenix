@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "kind": "file",
+      "path": "a.gz",
+      "hex": "1f8b0800000000000003cbc8fccf050033e421eb04000000"
+    },
+    {
+      "kind": "file",
+      "path": "b",
+      "hex": "6e6578740a"
+    },
+    {
+      "kind": "file",
+      "path": "pat",
+      "hex": "6e6578740a"
+    }
+  ]
+}

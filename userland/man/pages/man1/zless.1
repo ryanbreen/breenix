@@ -1,0 +1,26 @@
+.TH ZLESS 1 "December 2026" Breenix "User Commands"
+.SH NAME
+zless \- browse compressed text with less
+.SH SYNOPSIS
+.B zless [LESS-OPTION]... [FILE]...
+.SH DESCRIPTION
+Run less with a gzip preprocessor for each named file.
+Plain files pass through unchanged. Use Space to advance, b to turn
+back a page, / to search, and q to leave.
+.PP
+A dash or no file names gives less the original standard input.
+To page a compressed pipe, use zcat before less.
+.SH OPTIONS
+Options go to less. For example, \-N shows line numbers and
+\-F exits if the text fits on one screen.
+Use \-\- before names beginning with a dash.
+.SH ENVIRONMENT
+Set LESSOPEN to
+.B |gzip \-cdfq \-\- %s
+and LESSMETACHARS to the zless quoting set for the pager.
+.SH EXAMPLE
+.EX
+zless -N history.gz
+.EE
+.SH SEE ALSO
+gzip(1), less(1), zcat(1), zmore(1)
