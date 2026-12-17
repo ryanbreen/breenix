@@ -11,6 +11,7 @@ libvt = { path = "../../libs/libvt" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 bu-proc = { path = "../crates/bu-proc" }
 bu-case = { path = "../crates/bu-case" }
+bu-machine = { path = "../crates/bu-machine" }
 bu-sys = { path = "../crates/bu-sys" }
 bu-vt = { path = "../crates/bu-vt" }
 

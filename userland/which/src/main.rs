@@ -105,7 +105,8 @@ fn main() -> ExitCode {
                     candidate
                 };
                 if !expanded.is_file()
-                    || bu_sys::access(expanded.as_os_str().as_bytes(), bu_sys::X_OK).is_err()
+                    || bu_sys::access(expanded.as_os_str().as_bytes(), bu_sys::Access::EXECUTE)
+                        .is_err()
                 {
                     continue;
                 }

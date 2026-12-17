@@ -453,7 +453,7 @@ systems map the same number of bytes. The SCP rows move 8 MB.
 
 The audit's attribution rows (step 0.5) run on both systems:
 
-- getpid ×1M, each call the `svc #0` instruction itself (`bu_sys::bench::getpid_syscall`),
+- getpid ×1M, each call the `svc #0` instruction itself (`bbench::bench::getpid_syscall`),
   so no libc wrapper stands between the loop and either kernel;
 - 64-byte malloc/free ×1M on 1 and 4 threads;
 - raw TCP of 32 MB in each direction between guest and host;

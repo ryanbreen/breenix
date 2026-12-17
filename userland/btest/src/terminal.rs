@@ -30,20 +30,20 @@ fn os(Error::Os(e): Error) -> io::Error {
 
 // Initial PTY attributes from the pinned Linux image (stty -g, termios(3)
 // and the libbreenix TCGETS layout). Keep host defaults out of comparisons.
-fn initial() -> Termios {
-    let mut t = Termios {
+fn initial() -> bu_sys::Termios {
+    let mut t = bu_sys::Termios {
         c_iflag: 0x500,
         c_oflag: 5,
         c_cflag: 0xbf,
         c_lflag: 0x8a3b,
-        ..Termios::default()
+        ..bu_sys::Termios::default()
     };
     t.c_cc[..17].copy_from_slice(&[3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0]);
     t
 }
 
 fn settings(master: &File, out: &mut Vec<u8>, phase: &str) -> io::Result<()> {
-    let t = bu_sys::tcgetattr(master.as_fd()).map_err(os)?;
+    let t = bu_sys::tcgetattr(master.as_fd())?;
     let w = get_winsize(fd(master)).map_err(os)?;
     write!(
         out,
@@ -215,7 +215,7 @@ pub fn run(
     input: Option<&[u8]>,
 ) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let (mut master, slave) = bu_sys::process::terminal_pair()?;
-    bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &initial()).map_err(os)?;
+    bu_sys::tcsetattr(slave.as_fd(), TCSANOW, &initial())?;
     bu_sys::nonblocking(master.as_fd())?;
     // The slave is open. Set its geometry before even a one-shot size
     // query can run, then record the actual launch state via TIOCGWINSZ.

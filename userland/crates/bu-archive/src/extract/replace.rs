@@ -50,7 +50,7 @@ fn overwrite(dir: &File, leaf: &CStr) -> Result<Option<File>> {
     #[cfg(target_os = "macos")]
     let flags = 1 | 0x100 | 4;
     #[cfg(not(target_os = "macos"))]
-    let flags = 1 | (bu_sys::O_NOFOLLOW | bu_sys::O_NONBLOCK) as i32;
+    let flags = 1 | (bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32;
     let file = open(dir, leaf, flags)?;
     let m = file.metadata()?;
     // Another link can point outside the destination. Replace this name

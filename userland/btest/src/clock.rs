@@ -1,7 +1,7 @@
 //! Privileged adjtimex fixture for the ARM64 development VM. The supervisor
 //! owns the snapshot so a failed, timed-out or killed command cannot skip cleanup.
 use bu_case::{Case, Suite};
-use bu_sys::timex::{adjust, published_rate, Request, State};
+use bu_machine::timex::{adjust, published_rate, Request, State};
 use std::{
     ffi::OsString,
     io,

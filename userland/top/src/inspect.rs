@@ -108,7 +108,7 @@ fn read_entry(
         // disable Ctrl-C in the shell. Restore the terminal handler on error too.
         #[cfg(target_os = "breenix")]
         let out = {
-            use bu_sys::signals::{sigaction, Sigaction, SIGINT};
+            use bu_sys::signal::{sigaction, Sigaction, SIGINT};
             extern "C" fn interrupted(_: i32) {}
             let mut saved = Sigaction::default();
             sigaction(SIGINT, Some(&Sigaction::new(interrupted)), Some(&mut saved))

@@ -1,4 +1,4 @@
-use bu_sys::signals::{
+use bu_sys::signal::{
     sigaction, sigmask, signame, sigprocmask, Sigaction, SIGSYS, SIG_BLOCK, SIG_IGN, SIG_SETMASK,
 };
 
@@ -80,6 +80,7 @@ impl Signals {
                 if let Err(e) = sigaction(n, Some(&action), None) {
                     // When applying to all signals, skip immutable dispositions.
                     if self.explicit & bit != 0 {
+                        let e = bu_sys::errno_name(&e);
                         return Err(format!("failed to set signal action for signal {n}: {e}"));
                     }
                 }

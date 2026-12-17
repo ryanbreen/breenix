@@ -74,7 +74,7 @@ impl Fixture {
                 .open("/dev/tty7")?,
         );
         let mode = dev.mode()?;
-        let attrs = bu_sys::tcgetattr(dev.0.as_fd()).map_err(os)?;
+        let attrs = bu_sys::tcgetattr(dev.0.as_fd())?;
         let codes = [dev.code(UP)?, dev.code(0xef)?, dev.code(0x59)?];
         let mut saved = Map::default();
         if program == "loadkeys" {
@@ -144,7 +144,7 @@ impl Fixture {
             }
             "showkey" => {
                 cmd.stdin(dev.0.try_clone()?);
-                bu_sys::vt::switch(&dev.0, SPARE.into())?;
+                bu_machine::vt::switch(&dev.0, SPARE.into())?;
                 dev.set_mode(K_XLATE)?;
                 if id == "keys" {
                     dev.assign(UP, 200)?
@@ -187,7 +187,7 @@ impl Fixture {
             self.sent = true;
         }
         if self.id == "keys" && !self.stopped && out.ends_with(b"release\n") {
-            bu_sys::process::kill(pid as i32, bu_sys::signals::SIGTERM)?;
+            bu_sys::process::kill(pid as i32, bu_sys::signal::SIGTERM)?;
             self.stopped = true;
         }
         Ok(())
@@ -204,13 +204,12 @@ impl Fixture {
                     "fr" => {
                         // Echo the physical Q position through the loaded AZERTY
                         // map. Wait for the input event before reading the cell.
-                        bu_sys::vt::switch(&dev.0, SPARE.into())?;
+                        bu_machine::vt::switch(&dev.0, SPARE.into())?;
                         dev.set_mode(K_XLATE)?;
                         let mut attrs = self.attrs;
-                        bu_sys::termios::cfmakeraw(&mut attrs);
-                        attrs.c_lflag |= bu_sys::termios::lflag::ECHO;
-                        bu_sys::tcsetattr(dev.0.as_fd(), bu_sys::termios::TCSANOW, &attrs)
-                            .map_err(os)?;
+                        bu_sys::terminal::cfmakeraw(&mut attrs);
+                        attrs.c_lflag |= bu_sys::terminal::lflag::ECHO;
+                        bu_sys::tcsetattr(dev.0.as_fd(), bu_sys::terminal::TCSANOW, &attrs)?;
                         (&dev.0).write_all(b"\x1b[H ")?;
                         (&dev.0).write_all(b"\x1b[H")?;
                         inject(&[key::Q])?;
@@ -264,7 +263,7 @@ impl Fixture {
                 check(dev.mode()? == expected, "keyboard mode")?;
             }
             "showkey" => {
-                let a = bu_sys::tcgetattr(dev.0.as_fd()).map_err(os)?;
+                let a = bu_sys::tcgetattr(dev.0.as_fd())?;
                 let b = self.attrs;
                 check(
                     self.sent
@@ -306,14 +305,16 @@ impl Fixture {
             }
         }
         result = result.and(dev.set_mode(self.mode));
-        result = result.and(
-            bu_sys::tcsetattr(dev.0.as_fd(), bu_sys::termios::TCSANOW, &self.attrs).map_err(os),
-        );
+        result = result.and(bu_sys::tcsetattr(
+            dev.0.as_fd(),
+            bu_sys::terminal::TCSANOW,
+            &self.attrs,
+        ));
         if dev.log_terminal().ok() != Some(self.log) {
             result = result.and(dev.set_log(self.log));
         }
         if dev.state().map(|s| s[0]).ok() != Some(self.foreground) {
-            result = result.and(bu_sys::vt::switch(&dev.0, self.foreground.into()));
+            result = result.and(bu_machine::vt::switch(&dev.0, self.foreground.into()));
         }
         result?;
         check(

@@ -317,7 +317,7 @@ impl Options {
         }
         let mut options = OpenOptions::new();
         if replace {
-            options.custom_flags(bu_sys::O_NOFOLLOW as i32);
+            options.custom_flags(bu_sys::OpenFlags::NOFOLLOW as i32);
         }
         let input = match options.read(true).open(path) {
             Ok(f) => f,

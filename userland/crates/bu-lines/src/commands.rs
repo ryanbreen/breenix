@@ -598,7 +598,7 @@ impl Editor {
                     self.file_command(b'w', None, b"", false, out)?;
                 }
                 out.flush().map_err(|_| WRITE)?;
-                bu_sys::process::kill(std::process::id() as i32, bu_sys::signals::SIGSTOP)
+                bu_sys::process::kill(std::process::id() as i32, bu_sys::signal::SIGSTOP)
                     .map_err(|_| "Cannot suspend")?;
             }
             b'M' if ex => {

@@ -42,7 +42,7 @@ fn checked_file(path: &Path, before: &Metadata, private: bool) -> io::Result<Fil
     #[cfg(target_vendor = "apple")]
     let flags = 0x100 | 0x4;
     #[cfg(not(target_vendor = "apple"))]
-    let flags = (bu_sys::O_NOFOLLOW | bu_sys::O_NONBLOCK) as i32;
+    let flags = (bu_sys::OpenFlags::NOFOLLOW | bu_sys::OpenFlags::NONBLOCK) as i32;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags)

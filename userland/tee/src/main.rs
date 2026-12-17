@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     }
     let files = parsed.operands;
 
-    use bu_sys::signals::{sigaction, Sigaction, SIGINT, SIGPIPE};
+    use bu_sys::signal::{sigaction, Sigaction, SIGINT, SIGPIPE};
     use std::io::{self, Read, Write};
     let mut append = false;
     let mut mode = "";

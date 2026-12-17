@@ -1,5 +1,5 @@
 //! procps-ng kill(1), signal(7).
-use bu_sys::{process::kill, signals::*};
+use bu_sys::{process::kill, signal::*};
 use std::{
     io::{self, Write},
     process::ExitCode,

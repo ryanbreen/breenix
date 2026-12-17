@@ -1,6 +1,6 @@
 //! flock(1), flock(2). Keep the open description alive while waiting.
 use bu_run::*;
-use bu_sys::{launch, signals::*};
+use bu_sys::{launch, signal::*};
 use std::{
     ffi::OsStr,
     fs::{File, OpenOptions},

@@ -47,7 +47,7 @@ impl Selection {
         let id = Id::of(&meta);
         let block = meta.file_type().is_block_device();
         if !recurse && (block || meta.is_dir()) {
-            for mount in bu_sys::mounts_at(&p.procfs().join("mounts"))? {
+            for mount in bu_machine::mounts_at(&p.procfs().join("mounts"))? {
                 if block {
                     if !Path::new(&mount.source).is_absolute()
                         || !fs::metadata(&mount.source).is_ok_and(|m| {

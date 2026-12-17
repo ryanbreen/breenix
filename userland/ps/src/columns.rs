@@ -440,7 +440,7 @@ impl Column {
             let mut names = (1..=64)
                 .filter(|n| bits & (1u64 << (n - 1)) != 0)
                 .map(|n| {
-                    let name = bu_sys::signals::signame(n);
+                    let name = bu_sys::signal::signame(n);
                     name.strip_prefix("SIG")
                         .map(str::to_owned)
                         .unwrap_or_else(|| n.to_string())

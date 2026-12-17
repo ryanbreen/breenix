@@ -1,6 +1,6 @@
 //! timeout(1), signal(7). Only the supervisor blocks signals.
 use bu_run::*;
-use bu_sys::{launch, process::kill, signals::*};
+use bu_sys::{launch, process::kill, signal::*};
 use std::{
     ffi::OsStr,
     io::{self, Write},

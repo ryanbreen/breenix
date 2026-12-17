@@ -1,8 +1,10 @@
+#![forbid(unsafe_code)]
+
 mod attr_work;
 mod io_work;
 mod process_work;
 
-use bu_sys::bench;
+use bbench::bench;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};

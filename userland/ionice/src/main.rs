@@ -196,7 +196,7 @@ fn exec_error(cmd: &OsStr, e: io::Error) -> (OsString, u8) {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (error, status) = match run(&args, bu_sys::process::ioprio, &mut io::stdout().lock()) {
+    let (error, status) = match run(&args, bu_machine::process::ioprio, &mut io::stdout().lock()) {
         Ok(words) => {
             let Some((cmd, rest)) = words.split_first() else {
                 return ExitCode::SUCCESS;

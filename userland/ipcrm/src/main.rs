@@ -1,5 +1,5 @@
 //! ipcrm(1)
-use bu_sys::process::{ipc_ctl, ipc_entries, Ipc, Query};
+use bu_machine::process::{ipc_ctl, ipc_entries, Ipc, Query};
 fn kind(tag: &str) -> Ipc {
     match tag {
         "msg" => Ipc::Queue,

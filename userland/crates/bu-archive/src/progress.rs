@@ -39,7 +39,7 @@ impl Progress {
     }
 
     pub fn totals(&mut self, arg: Option<&[u8]>) -> Result<()> {
-        use bu_sys::signals::*;
+        use bu_sys::signal::*;
         let Some(name) = arg else {
             self.totals = true;
             return Ok(());
@@ -67,7 +67,7 @@ impl Progress {
         if let Some(sig) = self.signal {
             #[cfg(target_os = "breenix")]
             {
-                use bu_sys::signals::{sigaction, Sigaction};
+                use bu_sys::signal::{sigaction, Sigaction};
                 sigaction(sig, Some(&Sigaction::new(request)), None)
                     .map_err(|_| bad("Cannot install totals signal handler"))?;
             }

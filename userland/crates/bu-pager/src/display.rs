@@ -6,7 +6,7 @@ use super::{
     options::Options,
 };
 use bu_screen::{InputMode, Screen, Terminal};
-use bu_sys::termios::{cc, lflag, Termios, TCSANOW};
+use bu_sys::terminal::{cc, lflag, Termios, TCSANOW};
 use std::{
     io::{self, Write},
     os::fd::AsFd,
@@ -41,13 +41,9 @@ pub(crate) struct Display {
     redraw: Vec<Vec<u8>>,
 }
 
-fn os(libbreenix::error::Error::Os(e): libbreenix::error::Error) -> io::Error {
-    io::Error::from_raw_os_error(e as i32)
-}
-
 impl Display {
     pub fn new(more: bool) -> io::Result<Self> {
-        let mut attrs = bu_sys::tcgetattr(io::stdout().as_fd()).map_err(os)?;
+        let mut attrs = bu_sys::tcgetattr(io::stdout().as_fd())?;
         let tty = Terminal::open_in(InputMode::Prompt)?;
         // more(1) takes commands on the diagnostic terminal. If it has
         // been redirected, leave the line discipline unchanged.
@@ -79,7 +75,7 @@ impl Display {
     }
     pub fn resume(&self) -> io::Result<()> {
         if !self.tty.stopping() {
-            bu_sys::tcsetattr(io::stdout().as_fd(), TCSANOW, &self.attrs).map_err(os)?;
+            bu_sys::tcsetattr(io::stdout().as_fd(), TCSANOW, &self.attrs)?;
         }
         Ok(())
     }
@@ -87,7 +83,7 @@ impl Display {
         if let Some(screen) = &mut self.screen {
             screen.suspend(&self.tty, true)?;
         } else {
-            bu_sys::process::kill(std::process::id() as i32, bu_sys::signals::SIGSTOP)?;
+            bu_sys::process::kill(std::process::id() as i32, bu_sys::signal::SIGSTOP)?;
         }
         self.resume()
     }

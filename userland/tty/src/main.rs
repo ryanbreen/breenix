@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         return status.into();
     }
     let line = if terminal {
-        match bu_sys::accounts::session::terminal_name(0) {
+        match bu_sys::identity::session::terminal_name(0) {
             Some(name) => format!("/dev/{name}"),
             None => return diag.error("cannot determine terminal name", 4),
         }

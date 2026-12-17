@@ -128,7 +128,7 @@ impl Playback {
                 Input::Key(Key::Down) => self.speed = (self.speed - 0.1).max(0.1),
                 Input::Signal(sig) => self.reraise(sig)?,
                 // Unlike SIGSTOP, SIGTSTP lets an orphaned group keep running.
-                Input::Suspend => self.reraise(bu_sys::signals::SIGTSTP)?,
+                Input::Suspend => self.reraise(bu_sys::signal::SIGTSTP)?,
                 Input::Eof => {
                     self.tty = None;
                     self.paused = false;

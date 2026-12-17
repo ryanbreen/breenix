@@ -139,7 +139,7 @@ fn set_special(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     const FLAGS: i32 = 0x100000 | 0x100; // O_DIRECTORY | O_NOFOLLOW
     #[cfg(not(target_os = "macos"))]
-    const FLAGS: i32 = (bu_sys::O_DIRECTORY | bu_sys::O_NOFOLLOW) as i32;
+    const FLAGS: i32 = (bu_sys::OpenFlags::DIRECTORY | bu_sys::OpenFlags::NOFOLLOW) as i32;
     let made = fs::OpenOptions::new()
         .read(true)
         .custom_flags(FLAGS)

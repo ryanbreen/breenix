@@ -14,7 +14,7 @@ mod substitute;
 mod tests;
 
 use bu_screen::{InputMode, Terminal};
-use bu_sys::signals::{SIGHUP, SIGINT, SIGTERM};
+use bu_sys::signal::{SIGHUP, SIGINT, SIGTERM};
 pub use buffer::Buffer;
 use std::{
     io::{self, BufRead, BufReader, IsTerminal, Write},

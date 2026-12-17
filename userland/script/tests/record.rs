@@ -122,7 +122,7 @@ fn terminating_recorder_does_not_report_cleanup_as_shell_exit() {
         .read_exact(&mut ready)
         .unwrap();
     assert_eq!(&ready, b"ready");
-    bu_sys::process::kill(child.id() as i32, bu_sys::signals::SIGTERM).unwrap();
+    bu_sys::process::kill(child.id() as i32, bu_sys::signal::SIGTERM).unwrap();
     let result = child.wait_with_output().unwrap();
     let log = fs::read_to_string(dir.join("out")).unwrap();
     fs::remove_dir_all(dir).unwrap();

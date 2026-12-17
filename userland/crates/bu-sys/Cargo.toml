@@ -5,11 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+bbench = { path = "../../bbench", optional = true }
 bu-bytes = { path = "../bu-bytes" }
-libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
+libbreenix.workspace = true
 
 [features]
-bench = []
+bench = ["dep:bbench"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

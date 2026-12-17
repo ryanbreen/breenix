@@ -1,6 +1,6 @@
 mod command;
 use bu_proc::Proc;
-use bu_sys::signals::SIGKILL;
+use bu_sys::signal::SIGKILL;
 use std::io::{self, Write};
 
 fn run(

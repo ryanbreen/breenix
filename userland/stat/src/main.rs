@@ -45,7 +45,7 @@ const DIAG: Diagnostics<'static> = Diagnostics("stat");
 
 enum Record {
     File(fs::Metadata),
-    Volume(bu_sys::Statfs),
+    Volume(bu_sys::FsStatus),
 }
 impl Record {
     fn read(path: &Path, volume: bool, follow: bool) -> io::Result<Self> {
@@ -252,7 +252,7 @@ impl<'a> Field<'a> {
         self.pad(value, true)
     }
 
-    fn volume(&self, s: &bu_sys::Statfs, code: u8) -> String {
+    fn volume(&self, s: &bu_sys::FsStatus, code: u8) -> String {
         let value = match code {
             b'a' => s.f_bavail,
             b'b' => s.f_blocks,

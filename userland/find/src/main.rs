@@ -516,7 +516,7 @@ fn open_directory(
     let dir = if link {
         fs::OpenOptions::new()
             .read(true)
-            .custom_flags(bu_sys::O_DIRECTORY as i32)
+            .custom_flags(bu_sys::OpenFlags::DIRECTORY as i32)
             .open(leaf)?
     } else {
         relative.open_directory()?

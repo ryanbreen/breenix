@@ -1,5 +1,5 @@
 //! Descriptor and signal setup for single-threaded command launchers.
-use super::{descriptor, os_error, process, signals::*};
+use super::{descriptor, os_error, process, signal::*};
 use libbreenix::{io as fd, types::Fd};
 use std::{
     io,
@@ -21,7 +21,6 @@ pub fn ignore_hangup() -> io::Result<()> {
         }),
         None,
     )
-    .map_err(os_error)
 }
 
 /// Keep the reader alive until its pager has restored the terminal.
@@ -67,7 +66,7 @@ pub fn session(ctty: bool) -> io::Result<()> {
         };
         // SAFETY: TIOCSCTTY takes a scalar. Request takeover for setsid -c,
         // leaving permission and ownership checks to the kernel.
-        let result = unsafe { raw::syscall3(nr::IOCTL, 0, super::termios::request::TIOCSCTTY, 1) };
+        let result = unsafe { raw::syscall3(nr::IOCTL, 0, super::os::tty::request::TIOCSCTTY, 1) };
         Error::from_syscall(result as i64).map_err(os_error)?;
     }
     Ok(())
@@ -96,7 +95,7 @@ pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
 }
 /// Block before spawn so even an immediately exiting child is observable.
 pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<impl FnOnce()> {
-    use super::termios::{tcgetpgrp, tcsetpgrp};
+    use super::os::tty::{tcgetpgrp, tcsetpgrp};
     let group = libbreenix::process::getpgrp().map_err(os_error)?.raw() as i32;
     let tty = if foreground {
         None
@@ -109,28 +108,26 @@ pub fn monitor(cmd: &mut Command, mask: u64, foreground: bool) -> io::Result<imp
     };
     // Both the child taking the terminal and the parent reclaiming it
     // call tcsetpgrp from a background group.
-    let blocked = if tty.is_some() {
-        mask | (1 << (SIGTTOU - 1))
-    } else {
-        mask
-    };
-    let mut old = 0;
-    sigprocmask(SIG_BLOCK, Some(&blocked), Some(&mut old)).map_err(os_error)?;
+    let mut blocked = SignalSet(mask);
+    if tty.is_some() {
+        blocked.insert(Signal::TTOU);
+    }
+    let old = blocked.block()?;
     // An ignored disposition survives exec. Reset monitored signals while
     // blocked so the supervisor can wait for them and COMMAND receives them.
     for signal in 1..=64 {
         if mask & (1 << (signal - 1)) != 0 {
-            sigaction(signal, Some(&Sigaction::default()), None).map_err(os_error)?;
+            sigaction(signal, Some(&Sigaction::default()), None)?;
         }
     }
-    // SAFETY: only process, terminal and signal syscalls before exec.
+    // SAFETY: only process, terminal, and signal syscalls before exec.
     unsafe {
         cmd.pre_exec(move || {
             if let Some(fd) = tty {
                 let child = libbreenix::process::getpid().map_err(os_error)?;
                 tcsetpgrp(fd, child.raw() as i32).map_err(os_error)?;
             }
-            sigprocmask(SIG_SETMASK, Some(&old), None).map_err(os_error)
+            old.restore()
         });
     }
     Ok(move || {
@@ -144,7 +141,7 @@ pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<
         error::Error,
         syscall::{nr, raw},
     };
-    let ts = remaining.map(|d| super::Timespec {
+    let ts = remaining.map(|d| libbreenix::types::Timespec {
         tv_sec: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
         tv_nsec: d.subsec_nanos().into(),
     });
@@ -163,7 +160,7 @@ pub fn wait_signal(mask: u64, remaining: Option<Duration>) -> io::Result<Option<
 pub fn controlling_stdout(cmd: &mut Command) {
     // SAFETY: only an ioctl and scalar errno conversion after fork.
     unsafe {
-        cmd.pre_exec(|| super::termios::set_controlling_terminal(Fd::STDOUT).map_err(os_error));
+        cmd.pre_exec(|| super::os::tty::set_controlling_terminal(Fd::STDOUT).map_err(os_error));
     }
 }
 
