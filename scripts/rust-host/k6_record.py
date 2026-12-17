@@ -226,6 +226,8 @@ def prepare(args, root, tools):
 
     workspace = root / "src/toolchain"
     shutil.copytree(WORKSPACE, workspace, ignore=shutil.ignore_patterns("target", "rust-host"))
+    shared = Path("userland/crates/bu-ar/src")
+    shutil.copytree(ROOT / shared, workspace.parent / shared)
     k5 = json.loads((K5 / f"{args.arch}.json").read_text())
     if sha256(args.rustc) != k5["mac_rustc_sha256"]:
         raise ValueError("rustc is not the recorded K5 Mac twin")

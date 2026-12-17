@@ -96,7 +96,7 @@ fn main() -> io::Result<()> {
                 .current_dir(&repo)
                 .args(["archive", "--format=tar", "-o"])
                 .arg(&archive)
-                .args(["HEAD", "toolchain"]),
+                .args(["HEAD", "toolchain", "userland/crates/bu-ar/src"]),
         )?;
         checked(
             Command::new("tar")

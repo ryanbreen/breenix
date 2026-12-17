@@ -124,6 +124,7 @@ bin pwd bin 0755 0
 bin sleep bin 0755 0
 bin test bin 0755 0
 bin arch bin 0755 0
+bin ar usr/bin 0755 0
 bin groups bin 0755 0
 bin id bin 0755 0
 bin link bin 0755 0
