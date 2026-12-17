@@ -142,8 +142,14 @@ fn permit(caller: &Caller, vt: usize, own: bool) -> Result<(), i32> {
 pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
     match request {
         _ if font::handles(request) => {
-            if font::changes(request) { permit(&caller()?, vt, true)?; }
-            font::run(vt, request, arg)
+            let root = if font::changes(request) {
+                let caller = caller()?;
+                permit(&caller, vt, true)?;
+                caller.root
+            } else {
+                false
+            };
+            font::run(vt, request, arg, root)
         }
         _ if keyboard::handles(request) => {
             keyboard::run(vt, request, arg, || {

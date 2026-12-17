@@ -31,8 +31,8 @@ fn current(index: usize) -> Result<Option<Arc<Typeface>>, i32> {
     with_grid(|c| c.vts[index].face.clone()).ok_or(EBUSY)
 }
 
-// Serialize writers without spinning with interrupts masked over allocation,
-// user copies, display transitions, or signal delivery.
+// Serialize shared layout changes without spinning with interrupts masked
+// over allocation, display transitions, or signal delivery.
 static WRITING: AtomicBool = AtomicBool::new(false);
 struct Writer;
 impl Writer {
@@ -49,9 +49,8 @@ impl Drop for Writer {
     }
 }
 
-pub(crate) fn run(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
+pub(crate) fn run(vt: usize, request: u64, arg: u64, root: bool) -> Result<i32, i32> {
     let index = vt - 1;
-    let _writer = changes(request).then(Writer::acquire).transpose()?;
     let saved = current(index)?;
     let builtin = Typeface::default();
     let face = saved.as_deref().unwrap_or(&builtin);
@@ -130,11 +129,23 @@ pub(crate) fn run(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
         VT_FONTRESET => Typeface::default(),
         _ => return Err(EINVAL),
     };
-    let mut layout = layout()?;
-    if matches!(request, PIO_FONTX | VT_FONTRESET) {
-        layout.font = next.font(layout.width, layout.height);
-    }
     let face = Arc::try_new(next).map_err(|_| ENOMEM)?;
+    let selects_font = matches!(request, PIO_FONTX | VT_FONTRESET);
+    if !root || !selects_font {
+        // Local updates cannot hold the layout writer against a root reset.
+        // Check the live layout and publish under the same console lock.
+        if !RUNNING.load(Ordering::Acquire) || splash::is_up() {
+            return Err(EBUSY);
+        }
+        with_grid(|c| {
+            c.vts[index].set_local_face(c.layout.ok_or(ENODEV)?, selects_font, &saved, &face)
+        })
+        .ok_or(EBUSY)??;
+        return Ok(0);
+    }
+    let _writer = Writer::acquire()?;
+    let mut layout = layout()?;
+    layout.font = face.font(layout.width, layout.height);
     apply(layout, Some((index, face)), || Ok(())).map_err(|e| e as i32)?;
     Ok(0)
 }

@@ -12,6 +12,8 @@
 //! thread context.
 
 use super::grid::{Cell, Grid, HISTORY_LINES};
+use super::raster::{Layout, Typeface};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -143,7 +145,7 @@ impl Replies {
 /// One virtual terminal's screen and modes.
 pub(super) struct Vt {
     pub(super) grid: Grid,
-    pub(super) face: Option<alloc::sync::Arc<super::raster::Typeface>>,
+    pub(super) face: Option<Arc<Typeface>>,
     pub(super) replies: Replies,
     /// `KD_GRAPHICS`, with its graphics owner's process ID.
     graphics: Option<u64>,
@@ -156,6 +158,26 @@ pub(super) struct Vt {
 impl Vt {
     pub(super) const fn new() -> Self {
         Self { grid: Grid::new(), face: None, replies: Replies::new(), graphics: None, process: None, history_failed: false }
+    }
+
+    pub(super) fn set_local_face(
+        &mut self,
+        layout: Layout,
+        selects_font: bool,
+        saved: &Option<Arc<Typeface>>,
+        next: &Arc<Typeface>,
+    ) -> Result<(), i32> {
+        if selects_font && next.font(layout.width, layout.height) != layout.font {
+            return Err(EPERM);
+        }
+        // A map was built from the saved face. Do not undo a concurrent load
+        // or reset. The saved reference keeps the old face alive past unlock.
+        if self.face.as_ref().map(Arc::as_ptr) != saved.as_ref().map(Arc::as_ptr) {
+            return Err(EBUSY);
+        }
+        self.grid.bitmap = next.height() != 0 || !next.pairs().is_empty();
+        self.face = Some(next.clone());
+        Ok(())
     }
 }
 

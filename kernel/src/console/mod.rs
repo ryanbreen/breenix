@@ -890,7 +890,7 @@ impl Snapshot {
     /// Copy the foreground terminal's view if it, or which terminal is in
     /// the foreground, changed since the last copy. Report whether it changed
     /// or whether a current snapshot was unavailable. A different terminal
-    /// sets `REDRAW`, so each of its rows is drawn.
+    /// or typeface sets `REDRAW`, even when the cells are unchanged.
     fn refresh(&mut self, screen: &mut Screen) -> Option<bool> {
         let (generation, fg, epoch) = (self.generation, self.fg, self.epoch);
         let cells = &mut self.cells;
@@ -914,12 +914,12 @@ impl Snapshot {
             }
             // The cursor is not drawn while the view is scrolled back.
             let visible = grid.cursor_visible() && grid.view() == 0;
-            Some((grid.generation(), grid.cursor(), visible, frame, face.clone()))
+            Some((grid.generation(), grid.cursor(), visible, frame, face.clone(), !same))
         });
         match copied? {
-            Some((generation, cursor, visible, frame, face)) => {
+            Some((generation, cursor, visible, frame, face, face_changed)) => {
                 screen.face = face;
-                if frame.fg != self.fg || frame.epoch != self.epoch {
+                if face_changed || frame.fg != self.fg || frame.epoch != self.epoch {
                     REDRAW.store(true, Ordering::Release);
                 }
                 self.generation = generation;

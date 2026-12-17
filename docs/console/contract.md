@@ -173,7 +173,10 @@ On both Breenix targets, fields are native-endian, and pointers are 64 bits, ali
 - Breenix returns ENOMEM with the required count and no partial payload for short reads,
   EFAULT for inaccessible memory, and EINVAL for invalid font dimensions. Following
   `ioctl_console(2)`, changes require root or the descriptor's VT as the caller's controlling
-  terminal. Otherwise they fail with EPERM. Reading requires only a VT descriptor.
+  terminal. Only root may change the shared layout. On their own VT, other callers
+  may update Unicode maps and load or reset a font only if the resulting shared
+  font selection is unchanged. Permission failures return EPERM. Reading requires
+  only a VT descriptor.
 - Breenix GPU `SET_MODE` (existing operation 11) takes the `index` from `MODES` and
   three reserved words set to 0 (four u32 fields). Only root can change the text mode while the kernel
   console owns the display. An unlisted index fails with EINVAL. The graphics owner's
