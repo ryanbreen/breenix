@@ -8,10 +8,26 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "tools/ui-host-tests/Cargo.toml"
+PROTECTED = sys.platform == "darwin" or sys.platform.startswith("freebsd")
+
+
+@cache
+def fixture_platform():
+    # These rustc probes link rlibs from the UI crate outside Cargo's runner.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from host_safety import linux_image
+    return linux_image()
+
+
+def fixture_command(path):
+    if not PROTECTED:
+        return [path]
+    image, _ = fixture_platform()
+    return [sys.executable, ROOT / "scripts/host_safety.py", "linux", image, path]
 
 
 def run(*targets, test_args=()):
-    command = ["cargo", "test", "--release", "--manifest-path", MANIFEST]
+    command = [sys.executable, "scripts/host_safety.py", "test", "--release", "--manifest-path", MANIFEST]
     for target in targets:
         command.extend(("--test", target))
     command.extend(test_args)
@@ -27,6 +43,9 @@ def _library_artifacts():
     """Build the host fixture's dependencies and record the Cargo-selected files."""
     command = ["cargo", "test", "--release", "--manifest-path", MANIFEST,
                "--test", "ui_messages", "--no-run", "--message-format=json"]
+    if PROTECTED:
+        _, target = fixture_platform()
+        command.extend(["--target", target, "--config", f'target.{target}.linker="rust-lld"'])
     if sys.platform == "darwin":
         command = ["taskpolicy", "-b", *command]
     flags = (os.environ.get("RUSTFLAGS", "") + " -Dwarnings").strip()
@@ -63,6 +82,9 @@ def rustc_dependencies(*names):
         paths.append(next(iter(candidates)))
 
     arguments = []
+    if PROTECTED:
+        _, target = fixture_platform()
+        arguments.extend(["--target", target, "-Clinker=rust-lld"])
     for directory in sorted({path.parent for path in paths}):
         arguments.extend(("-L", f"dependency={directory}"))
     for name, path in zip(names, paths, strict=True):

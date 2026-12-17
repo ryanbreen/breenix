@@ -1,5 +1,42 @@
 # Host tests
 
+## Native execution and libbreenix
+
+On macOS and FreeBSD, use `scripts/host-checks.py run --check rust-userland:PACKAGE`
+for a userland member or `--check rust-crates:libs/libbreenix` for the library.
+The guard checks Cargo's target-specific dependencies, including development
+dependencies for tests. A linked test runs under Linux because libbreenix
+selects raw syscall numbers by CPU. The terminal dependencies of `top`
+also require Linux for host tests.
+
+Before native execution outside the runner, use
+`nice -n 15 python3 scripts/host_safety.py check --manifest-path userland/Cargo.toml -p PACKAGE`.
+Proceed only on exit 0, with a binary built from the checked package and features.
+
+Use a local Docker daemon and the [bcapture Linux recipe](../tools/bcapture/README.md).
+Rebuild older images to include the SSH client, OpenSSL command, and Rust
+compiler used by test fixtures. Set `BCAPTURE_LINUX_IMAGE` to the full image
+ID to pin the run. Otherwise the guard resolves the local
+`breenix-bcapture-linux` tag to an ID before each cross-build. Install the
+matching musl standard library for the pinned nightly.
+
+For example, from the checkout root on ARM64,
+
+```sh
+mkdir -p target
+nice -n 15 docker build --iidfile target/host-image.id -f tools/bcapture/linux.Dockerfile tools/bcapture
+export BCAPTURE_LINUX_IMAGE=$(cat target/host-image.id)
+export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=8
+nice -n 15 python3 scripts/host-checks.py run --check rust-userland:fuser --jobs 1
+```
+
+The guard cross-builds with `cargo test --no-run` and `rust-lld`. Cargo then
+launches test artifacts and doctests through a container runner with no
+network, a read-only checkout, and private scratch space. A missing image,
+a dependency lookup error, or a test failure fails the check.
+
+## Prerequisites
+
 Host checks need the pinned Rust toolchain with rust-src and llvm-tools-preview,
 Swift, Python 3, NASM, clang/LLVM and e2fsprogs (`debugfs`, `mke2fs`, `e2fsck`).
 See [SDK host prerequisites](sdk/reference.md#host-prerequisites-and-sdk-build)

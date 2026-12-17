@@ -90,6 +90,10 @@ X86_TARGET = ["--target", "x86_64-unknown-none", "-p", "kernel", "--bin", "kerne
 # The host inventory is the pre-merge runner for these full-kernel cases.
 ROOT_PREMERGE_TARGETS = {"coreproof_production_clean", "kernel_build_test", "xhci_fault_production_clean"}
 
+# The root package has no normal libbreenix edge. These integration targets
+# import it through dev-dependencies, independently of the userland workspace.
+ROOT_LIBBREENIX_TESTS = {"input_hardware", "input_host_runtime", "libc_shell_foundation_host", "ui_input_ledger"}
+
 # The kernel profiles the gate, metal and launch scripts build, each with the script that builds
 # it. "" is the shipped profile with no features. uncovered_features() refuses a run when a kernel
 # feature those scripts name is neither built here nor listed in FEATURES_NOT_BUILT.
@@ -625,8 +629,9 @@ def discover(root=ROOT):
             test_args = ["--", "--include-ignored"]
         elif name == "exec_segments":
             test_args = ["--", "--show-output"]
+        driver = ["python3", "scripts/host_safety.py"] if name in ROOT_LIBBREENIX_TESTS else ["cargo"]
         checks.append(Check(id=f"rust-root-tests:{name}", group="rust-root-tests",
-                            argv=["cargo", "test", "-p", "breenix", "--test", name] + test_args, timeout=1800,
+                            argv=[*driver, "test", "-p", "breenix", "--test", name] + test_args, timeout=1800,
                             lock="cargo:root", after=[root_build.id]))
 
     # rust: root workspace members
@@ -650,6 +655,8 @@ def discover(root=ROOT):
             name = _package_name(crate)
             argv = ["cargo", "test", "-p", name]
             cwd = workspace
+            if group == "rust-userland":
+                argv[:1] = ["python3", "../scripts/host_safety.py"]
             stages = ()
             if group == "rust-toolchain" and (stages := REFERENCE_INPUTS.get(f"cargo:{name}", ())):
                 argv = ["python3", TOOLCHAIN_DRIVER, "port-check", f"cargo:{name}", *stages, "--driver"]
@@ -683,7 +690,9 @@ def discover(root=ROOT):
             exclusions.append((group, rel, EXCLUDED[rel]))
             continue
         features = test_features(crate)
-        argv = ["cargo", "test", "--manifest-path", f"{rel}/Cargo.toml"] + (["--features", ",".join(features)] if features else [])
+        argv = ["python3", "scripts/host_safety.py", "test", "--manifest-path", f"{rel}/Cargo.toml"]
+        if features:
+            argv += ["--features", ",".join(features)]
         if rel in serial:
             argv += ["--", "--test-threads=1"]
         if rel == "libs/ld-breenix":
@@ -849,9 +858,9 @@ def _clip(line, limit):
 
 def failure_stage(check, text):
     """For a failed Cargo command, whether it failed to build or a test failed."""
-    if check.argv[:1] != ["cargo"]:
+    if check.argv[:1] != ["cargo"] and not any(str(arg).endswith("/host_safety.py") for arg in check.argv[:2]):
         return ""
-    if re.search(r"^error(\[E\d+\])?: (?!test failed)|failed to run custom build", text, re.M):
+    if re.search(r"^error(\[E\d+\])?: (?!test failed|\d+ targets? failed:)|failed to run custom build", text, re.M):
         return "build"
     if "test result: FAILED" in text or "panicked at" in text or "error: test failed" in text:
         return "test"
