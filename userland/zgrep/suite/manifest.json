@@ -91,6 +91,17 @@
         "hi"
       ],
       "source": "manual"
+    },
+    {
+      "id": "late",
+      "argv": [
+        "-c",
+        "hi",
+        "a.gz",
+        "-i"
+      ],
+      "source": "gnu",
+      "fixture": "late"
     }
   ]
 }

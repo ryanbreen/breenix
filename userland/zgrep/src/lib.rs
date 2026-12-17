@@ -34,15 +34,18 @@ impl Search {
         Ok(self.stdin_patterns.as_ref().unwrap().path().as_os_str())
     }
 
-    fn parse(&mut self, name: &str, args: &[OsString]) -> Result<usize, OsString> {
+    fn parse<'a>(&mut self, name: &str, args: &'a [OsString]) -> Result<Vec<&'a OsStr>, OsString> {
+        let mut files = Vec::new();
         let mut i = 0;
         while let Some(arg) = args.get(i) {
             let bytes = arg.as_bytes();
-            if !bytes.starts_with(b"-") || bytes == b"-" {
-                break;
-            }
             i += 1;
+            if !bytes.starts_with(b"-") || bytes == b"-" {
+                files.push(arg.as_os_str());
+                continue;
+            }
             if bytes == b"--" {
+                files.extend(args[i..].iter().map(OsString::as_os_str));
                 break;
             }
             let mut file = false;
@@ -129,13 +132,16 @@ impl Search {
             }
         }
         if !self.patterns {
-            let pattern = args
-                .get(i)
-                .ok_or_else(|| OsString::from("missing pattern"))?;
-            self.options.extend(["-e".into(), pattern.clone()]);
-            i += 1;
+            if files.is_empty() {
+                return Err("missing pattern".into());
+            }
+            self.options
+                .extend(["-e".into(), files.remove(0).to_owned()]);
         }
-        Ok(i)
+        if files.is_empty() {
+            files.push(OsStr::new("-"));
+        }
+        Ok(files)
     }
 
     fn one(&self, name: &str, file: &OsStr, multiple: bool) -> io::Result<u8> {
@@ -172,22 +178,16 @@ impl Search {
 pub fn run(name: &str) -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let mut search = Search::default();
-    let start = match search.parse(name, &args) {
-        Ok(n) => n,
+    let files = match search.parse(name, &args) {
+        Ok(files) => files,
         Err(message) => {
             let _ = io::stderr()
                 .write_all(&[name.as_bytes(), b": ", message.as_bytes(), b"\n"].concat());
             return 2.into();
         }
     };
-    let stdin = [OsString::from("-")];
-    let files = if start == args.len() {
-        &stdin[..]
-    } else {
-        &args[start..]
-    };
     let mut status = 1;
-    for file in files {
+    for file in &files {
         match search.one(name, file, files.len() > 1) {
             Ok(0) if status != 2 => status = 0,
             Ok(2) => status = 2,
