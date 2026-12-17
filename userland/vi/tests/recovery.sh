@@ -25,6 +25,15 @@ stage3_worker_recovery_startup() (
     EXINIT='set number exrc' script -q /dev/null "$ex" -c 1p -c 'q!' doc >unsafe 2>&1 || :
     grep -q 'exrc' unsafe
     ! sed "s/^$eof//" unsafe | grep -q '^original'
+    grep -q '1 original' unsafe
+    chmod 664 home/.exrc
+    script -q /dev/null "$ex" -c 1p -c 'q!' doc >writable 2>&1 || :
+    grep -q 'exrc' writable
+    sed "s/^$eof//" writable | grep -q '^original'
+    chmod 600 home/.exrc
+    ln home/.exrc home/alias
+    script -q /dev/null "$ex" -c 1p -c 'q!' doc >linked
+    grep -q '1 original' linked
 )
 
 stage3_worker_recovery_roundtrip() (

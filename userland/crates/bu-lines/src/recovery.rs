@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -27,11 +27,11 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
 
 fn checked_file(path: &Path, before: &Metadata, private: bool) -> io::Result<File> {
     // POSIX file mode bits: startup files forbid group/other writes,
-    // recovery files forbid group/other access. Reject hard links too.
+    // private recovery records also forbid other access and hard links.
     let allowed = |m: &Metadata| {
         m.is_file()
             && m.uid() == bu_sys::user_ids().0
-            && m.nlink() == 1
+            && (!private || m.nlink() == 1)
             && m.mode() & (if private { 0o077 } else { 0o022 }) == 0
     };
     if !allowed(before) {
@@ -144,12 +144,18 @@ impl Editor {
 
     fn exrc(&mut self, dir: &Path, out: &mut dyn Write) -> Result<()> {
         let path = dir.join(".exrc");
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
+        let opened = match fs::symlink_metadata(&path) {
+            Ok(m) => checked_file(&path, &m, false),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => Err(e),
+        };
+        // POSIX ex Consequences of Errors. Skip the rejected source and
+        // continue interactive startup without executing any of its text.
+        let file = match opened {
+            Ok(file) => file,
+            Err(_) if io::stdin().is_terminal() => return self.diagnose(STARTUP, out),
             Err(_) => return Err(STARTUP),
         };
-        let file = checked_file(&path, &meta, false).map_err(|_| STARTUP)?;
         self.startup_commands(BufReader::new(file), out)
     }
 
