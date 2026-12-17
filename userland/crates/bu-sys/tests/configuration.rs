@@ -49,6 +49,20 @@ fn system_limits() {
     );
 }
 
+// Run this test with Docker's --cpuset-cpus=0 on a multiprocessor host.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[test]
+fn installed_processors_ignore_affinity() {
+    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap();
+    let installed = cpuinfo
+        .lines()
+        .filter(|line| line.starts_with("processor"))
+        .count();
+    assert!(installed > 0);
+    assert_eq!(processor_count(true), installed);
+    assert_eq!(conf::system(83).unwrap(), Some(installed as i64));
+}
+
 #[test]
 fn path_limits() {
     for (key, name) in [(3, "NAME_MAX"), (4, "PATH_MAX"), (5, "PIPE_BUF")] {

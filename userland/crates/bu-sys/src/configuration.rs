@@ -49,6 +49,15 @@ fn query<T: PartialEq>(sentinel: T, call: impl FnOnce() -> T) -> io::Result<Opti
 }
 
 pub fn system(key: i32) -> io::Result<Option<i64>> {
+    // Under a cpuset, musl's _SC_NPROCESSORS_CONF follows affinity.
+    // Prefer the system-wide processor records (proc_cpuinfo(5)).
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    if key == 83 {
+        let count = crate::system::cpuinfo_count();
+        if count > 0 {
+            return Ok(Some(count as i64));
+        }
+    }
     #[cfg(not(target_os = "breenix"))]
     let Some(key) = selector(SC, key)?
     else {
