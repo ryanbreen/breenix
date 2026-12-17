@@ -228,6 +228,25 @@ pub fn semaphore_status(id: i32, index: u64) -> Result<[u64; 4]> {
     Ok([get(12)?, get(14)?, get(15)?, get(11)?])
 }
 
+/// A vacant slot or a concurrent removal during an IPC scan.
+pub fn ipc_missing(error: &std::io::Error) -> bool {
+    // msgctl(2), semctl(2), and shmctl(2). Breenix and Linux are the
+    // only providers of this raw IPC interface.
+    #[cfg(target_os = "breenix")]
+    {
+        error.raw_os_error() == Some(libbreenix::Errno::EINVAL as i32)
+            || error.raw_os_error() == Some(bu_sys::errno::EIDRM)
+    }
+    #[cfg(not(target_os = "breenix"))]
+    {
+        #[cfg(target_os = "linux")]
+        if error.raw_os_error() == Some(bu_sys::errno::EIDRM) {
+            return true;
+        }
+        error.raw_os_error().is_some() && error.kind() == std::io::ErrorKind::InvalidInput
+    }
+}
+
 /// msgctl(2), shmctl(2), and semctl(2). Return identifiers with sequence
 /// numbers so a reused slot cannot redirect a later IPC_RMID.
 pub fn ipc_entries(kind: Ipc) -> Result<Vec<(i32, [u64; 16])>> {
@@ -237,7 +256,7 @@ pub fn ipc_entries(kind: Ipc) -> Result<Vec<(i32, [u64; 16])>> {
         match ipc_ctl(kind, index, Query::ByIndex) {
             Ok((id, r)) => rows.push((id as i32, r)),
             // msgctl(2), semctl(2), and shmctl(2) EINVAL and EIDRM mean a vacant slot or concurrent removal.
-            Err(e) if matches!(e.raw_os_error(), Some(22 | 43)) => (),
+            Err(e) if ipc_missing(&e) => (),
             Err(e) => return Err(e),
         }
     }

@@ -92,7 +92,7 @@ fn wait_for(proc: &Proc, targets: Vec<(i32, i128)>, pidwait: bool) -> io::Result
         targets,
         |pid| {
             match kill(pid, 0) {
-                Err(e) if e.raw_os_error() == Some(3) => return Ok(None), // ESRCH, kill(2), libc crate
+                Err(e) if e.raw_os_error() == Some(bu_sys::errno::ESRCH) => return Ok(None),
                 Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
                 _ => (),
             }

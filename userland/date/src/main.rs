@@ -163,7 +163,7 @@ fn set_clock(time: Timestamp) -> u8 {
     };
     let reason = if bu_sys::user_ids().1 != 0 {
         "Operation not permitted"
-    } else if bu_sys::clock_settime(0, &stamp).is_err() {
+    } else if bu_sys::set_clock_time(0, &stamp).is_err() {
         "Invalid argument"
     } else {
         return 0;

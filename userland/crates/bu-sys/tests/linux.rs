@@ -39,14 +39,14 @@ fn terminal_modes() -> io::Result<()> {
             "erase", "^H",
         ],
     )?;
-    let mut t = bu_sys::tcgetattr(fd)?;
+    let mut t = bu_sys::terminal_attributes(fd)?;
     let encoded = stty(&slave, &["-g"])?;
     // stty -g prints four flag words followed by the control characters.
     assert_eq!(encoded.split(|b| *b == b':').count(), 4 + cc::NCCS);
     assert_ne!(t.c_lflag & lflag::ECHO, 0);
     assert_eq!((t.c_cc[cc::VEOF], t.c_cc[cc::VERASE]), (2, 8));
     cfmakeraw(&mut t);
-    bu_sys::tcsetattr(fd, TCSANOW, &t)?;
+    bu_sys::set_terminal_attributes(fd, TCSANOW, &t)?;
     let modes = stty(&slave, &["-a"])?;
     for mode in [
         "-echo", "-istrip", "-igncr", "-inlcr", "-brkint", "-parmrk", "-opost", "-icanon",
@@ -58,7 +58,7 @@ fn terminal_modes() -> io::Result<()> {
             "{mode}"
         );
     }
-    assert_eq!(bu_sys::tcgetattr(fd)?, t);
+    assert_eq!(bu_sys::terminal_attributes(fd)?, t);
     Ok(())
 }
 

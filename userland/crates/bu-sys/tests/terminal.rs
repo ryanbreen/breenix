@@ -16,7 +16,9 @@ fn terminal_pair() -> io::Result<()> {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use bu_sys::{launch, process, signal::*, tcgetattr, tcsetattr, terminal::*};
+    use bu_sys::{
+        launch, process, set_terminal_attributes, signal::*, terminal::*, terminal_attributes,
+    };
     use std::{fs::File, os::fd::AsFd, process::Command, time::Duration};
 
     fn stty(file: &File, args: &[&str]) -> io::Result<Vec<u8>> {
@@ -36,16 +38,16 @@ mod mac {
             slave,
             &["9600", "echo", "eof", "^E", "icanon", "icrnl", "opost"],
         )?;
-        let saved = tcgetattr(fd)?;
+        let saved = terminal_attributes(fd)?;
         assert_eq!((saved.c_ispeed, saved.c_ospeed), (9600, 9600));
         assert_eq!(saved.c_cc[cc::VEOF], 5);
         stty(slave, &["-echo"])?;
         let mut modes = saved;
         modes.c_lflag &= !lflag::ECHO;
         assert_ne!(saved, modes);
-        assert_eq!(tcgetattr(fd)?, modes);
+        assert_eq!(terminal_attributes(fd)?, modes);
         stty(slave, &["echoe", "echok", "ignbrk"])?;
-        modes = tcgetattr(fd)?;
+        modes = terminal_attributes(fd)?;
         assert_eq!(
             modes.c_lflag & (lflag::ECHOE | lflag::ECHOK),
             lflag::ECHOE | lflag::ECHOK
@@ -58,7 +60,7 @@ mod mac {
             lflag::ECHOE | lflag::ECHOK
         );
         assert_eq!(modes.c_iflag & iflag::IGNBRK, 0);
-        tcsetattr(fd, TCSANOW, &modes)?;
+        set_terminal_attributes(fd, TCSANOW, &modes)?;
         let out = stty(slave, &["-a"])?;
         for flag in ["-icanon", "-echo", "-icrnl", "-opost"] {
             assert!(
@@ -70,8 +72,8 @@ mod mac {
             );
         }
         for action in [TCSADRAIN, TCSAFLUSH] {
-            tcsetattr(fd, action, &saved)?;
-            assert_eq!(tcgetattr(fd)?, saved);
+            set_terminal_attributes(fd, action, &saved)?;
+            assert_eq!(terminal_attributes(fd)?, saved);
         }
         Ok(())
     }

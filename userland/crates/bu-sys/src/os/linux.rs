@@ -6,7 +6,7 @@ use std::{io, os::unix::process::CommandExt, process::Command};
 
 #[path = "linux/tty.rs"]
 pub(crate) mod tty;
-pub use tty::{tcgetattr, tcsetattr};
+pub use tty::{set_terminal_attributes, terminal_attributes};
 #[path = "linux/signals.rs"]
 pub(crate) mod signals;
 
@@ -18,6 +18,18 @@ pub(crate) struct Time {
 }
 
 table! {
+    "msgctl(2), semctl(2), shmctl(2)" => errno_ipc {
+        EIDRM: i32 = 43;
+    }
+    "open(2), chown(2), tcgetattr(3)" => errno_files {
+        EPERM: i32 = 1;
+        ENXIO: i32 = 6;
+        ENOTTY: i32 = 25;
+        ELOOP: i32 = 40;
+    }
+    "open(2), read(2)" => errno_devices {
+        ENODEV: i32 = 19;
+    }
     "open(2)" => files {
         O_DIRECTORY: u32 = if cfg!(target_arch = "aarch64") { 0x4000 } else { 0x10000 };
         O_NOFOLLOW: u32 = if cfg!(target_arch = "aarch64") { 0x8000 } else { 0x20000 };

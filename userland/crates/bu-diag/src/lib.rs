@@ -18,6 +18,46 @@ pub const NOT_FOUND: u8 = 127;
 
 /// File command diagnostics use short errno descriptions. Breenix libc's
 /// sentences and std's numeric suffix are intended for a different audience.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+pub fn file_error(error: &io::Error) -> String {
+    use bu_sys::errno::*;
+    use io::ErrorKind::*;
+    if error.get_ref().is_some() {
+        return error.to_string();
+    }
+    match error.raw_os_error() {
+        Some(EPERM) => "Operation not permitted",
+        Some(EIO) => "Input/output error",
+        Some(ENXIO) => "No such device or address",
+        Some(EBADF) => "Bad file descriptor",
+        Some(ENODEV) => "No such device",
+        Some(ELOOP) => "Too many levels of symbolic links",
+        #[cfg(target_os = "macos")]
+        Some(ENOTSUP) => "Operation not supported",
+        _ => match error.kind() {
+            NotFound => "No such file or directory",
+            PermissionDenied => "Permission denied",
+            ResourceBusy => "Device or resource busy",
+            AlreadyExists => "File exists",
+            CrossesDevices => "Invalid cross-device link",
+            NotADirectory => "Not a directory",
+            IsADirectory => "Is a directory",
+            InvalidInput => "Invalid argument",
+            FileTooLarge => "File too large",
+            StorageFull => "No space left on device",
+            ReadOnlyFilesystem => "Read-only file system",
+            TooManyLinks => "Too many links",
+            InvalidFilename => "File name too long",
+            DirectoryNotEmpty => "Directory not empty",
+            Unsupported => "Operation not supported",
+            _ => return error.to_string(),
+        },
+    }
+    .to_owned()
+}
+
+// Keep the guest's exact messages, including its fallback for non-OS errors.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
 pub fn file_error(error: &io::Error) -> String {
     match error.raw_os_error() {
         Some(1) => "Operation not permitted",
@@ -183,7 +223,7 @@ impl Diagnostics<'_> {
         match result {
             Ok(()) => status.into(),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
-            Err(e) if e.raw_os_error() == Some(9) => {
+            Err(e) if e.raw_os_error() == Some(bu_sys::errno::EBADF) => {
                 self.error(format_args!("write error: {}", file_error(&e)), FAILURE)
             }
             Err(e) => self.error(e, FAILURE),

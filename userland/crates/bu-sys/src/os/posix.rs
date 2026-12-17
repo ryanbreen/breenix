@@ -21,7 +21,7 @@ mod deferred;
 #[cfg(target_os = "macos")]
 pub mod terminal;
 #[cfg(target_os = "macos")]
-pub use terminal::{tcgetattr, tcsetattr};
+pub use terminal::{set_terminal_attributes, terminal_attributes};
 #[cfg(target_os = "macos")]
 mod notifications;
 #[cfg(not(target_os = "linux"))]
@@ -66,7 +66,7 @@ pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
     Ok(buf.len())
 }
 
-pub fn access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+pub fn check_access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     let path = CString::new(path.as_ref())?;
     // SAFETY: the terminated path lives through access(2).
     checked(unsafe { path_access(path.as_ptr(), mode as i32) })
@@ -182,7 +182,12 @@ pub fn child_directory(cmd: &mut Command, dir: File) {
 
 #[cfg(not(target_os = "linux"))]
 pub fn errno_name(error: &io::Error) -> String {
-    error.to_string()
+    // The signal and clock diagnostics keep symbolic names for OS errors.
+    match error.raw_os_error() {
+        Some(abi::EPERM) => "EPERM".into(),
+        Some(_) if error.kind() == io::ErrorKind::InvalidInput => "EINVAL".into(),
+        _ => error.to_string(),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

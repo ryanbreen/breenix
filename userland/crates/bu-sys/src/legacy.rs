@@ -1,26 +1,14 @@
 // Breenix and the transitional Linux backend. Included at crate root.
 #[cfg(target_os = "linux")]
-pub use os::abi::{prepare_case_child, tcgetattr, tcsetattr, Resource};
+pub use os::abi::{prepare_case_child, set_terminal_attributes, terminal_attributes, Resource};
 #[cfg(target_os = "linux")]
 pub use os::posix::{
-    access, change_directory, child_directory, isatty, isatty_fd, make_node, process_gone,
+    change_directory, check_access, child_directory, isatty, isatty_fd, make_node, process_gone,
     random_bytes, set_file_times, set_link_times_at, wait_interval,
 };
 pub mod identity;
 pub mod signal;
 pub mod terminal;
-
-// bu-machine depends on this crate. Share the source of its old entry
-// points for one wave so the compatibility names cannot form a Cargo cycle.
-extern crate self as bu_sys;
-#[deprecated(note = "use bu_machine instead (PU2-5 removes these paths)")]
-#[path = "../../bu-machine/src/lib.rs"]
-mod machine;
-#[cfg(target_arch = "x86_64")]
-#[expect(deprecated, reason = "PU2-5 removes this compatibility export")]
-pub use machine::cpuid;
-#[expect(deprecated, reason = "PU2-5 removes this compatibility export")]
-pub use machine::{klog, mounts_at, timex, vt};
 
 #[cfg(target_os = "breenix")]
 mod pattern;
@@ -36,7 +24,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 pub use system::*;
 
 #[cfg(target_os = "breenix")]
-pub fn access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+pub fn check_access(path: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
     os::fs::access(path, mode).map_err(os_error)
 }
 #[cfg(target_os = "breenix")]
@@ -44,7 +32,7 @@ pub fn random_bytes(buf: &mut [u8]) -> io::Result<usize> {
     libbreenix::crypto::rand::getrandom_bytes(buf)
         .map_err(|e| io::Error::from_raw_os_error(-e as i32))
 }
-pub fn clock_settime(clock: u32, t: &Timespec) -> io::Result<()> {
+pub fn set_clock_time(clock: u32, t: &Timespec) -> io::Result<()> {
     libbreenix::time::clock_settime(clock, &os::native_time(*t)).map_err(os_error)
 }
 
@@ -132,13 +120,13 @@ pub fn isatty_fd(fd: u32) -> bool {
 }
 
 #[cfg(target_os = "breenix")]
-pub fn tcgetattr(fd: BorrowedFd<'_>) -> io::Result<Termios> {
+pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     let mut attrs = os::tty::Termios::default();
     os::tty::tcgetattr(descriptor(fd), &mut attrs).map_err(os_error)?;
     Ok(os::attributes(attrs))
 }
 #[cfg(target_os = "breenix")]
-pub fn tcsetattr(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
+pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, attrs: &Termios) -> io::Result<()> {
     os::tty::tcsetattr(descriptor(fd), action, &os::native_attributes(attrs)).map_err(os_error)
 }
 
@@ -277,44 +265,4 @@ pub fn child_directory(cmd: &mut std::process::Command, dir: std::fs::File) {
 #[cfg(target_os = "breenix")]
 pub fn change_directory(dir: BorrowedFd<'_>) -> io::Result<()> {
     libbreenix::process::fchdir(descriptor(dir)).map_err(os_error)
-}
-
-#[deprecated(note = "use random_bytes")]
-pub fn getrandom_bytes(buf: &mut [u8]) -> Result<usize, i64> {
-    libbreenix::crypto::rand::getrandom_bytes(buf)
-}
-#[cfg(feature = "bench")]
-#[deprecated(note = "use bbench::bench")]
-pub mod bench {
-    pub use bbench::bench::*;
-}
-
-// These three paths formerly exposed whole backend modules. Keep even
-// their low-level names available to branches that still use them.
-#[deprecated(note = "use bu_sys::identity for command account lookups")]
-pub mod accounts {
-    pub use libbreenix::accounts::*;
-}
-#[deprecated(note = "use bu_sys::signal")]
-pub mod signals {
-    pub use libbreenix::signal::*;
-}
-#[deprecated(note = "use bu_sys::terminal and borrowed descriptors")]
-pub mod termios {
-    pub use libbreenix::termios::*;
-    // Top-level tcgetattr now returns the owned record.
-    pub use crate::terminal::{cfmakeraw, Termios};
-    pub fn tcgetattr(fd: libbreenix::Fd, t: &mut Termios) -> Result<(), libbreenix::error::Error> {
-        let mut native = libbreenix::termios::Termios::default();
-        libbreenix::termios::tcgetattr(fd, &mut native)?;
-        *t = crate::os::attributes(native);
-        Ok(())
-    }
-    pub fn tcsetattr(
-        fd: libbreenix::Fd,
-        action: i32,
-        t: &Termios,
-    ) -> Result<(), libbreenix::error::Error> {
-        libbreenix::termios::tcsetattr(fd, action, &crate::os::native_attributes(t))
-    }
 }

@@ -71,14 +71,14 @@ fn files() -> io::Result<()> {
     );
     let name = file.as_os_str().as_encoded_bytes();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
-    bu_sys::access(name, Access::READ | Access::WRITE)?;
-    assert!(bu_sys::access(name, Access::EXECUTE).is_err());
+    bu_sys::check_access(name, Access::READ | Access::WRITE)?;
+    assert!(bu_sys::check_access(name, Access::EXECUTE).is_err());
     if bu_sys::user_ids().1 != 0 {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o400))?;
-        bu_sys::access(name, Access::READ)?;
-        assert!(bu_sys::access(name, Access::WRITE).is_err());
+        bu_sys::check_access(name, Access::READ)?;
+        assert!(bu_sys::check_access(name, Access::WRITE).is_err());
     }
-    assert!(bu_sys::access(b"a\0b", Access::READ).is_err());
+    assert!(bu_sys::check_access(b"a\0b", Access::READ).is_err());
     assert_eq!(fs::metadata(&file)?.uid(), bu_sys::user_ids().1);
     assert_eq!(fs::metadata(&file)?.gid(), bu_sys::effective_gid());
     fs::remove_dir_all(root)
@@ -259,7 +259,7 @@ fn dispositions() -> io::Result<()> {
 fn deferred_apis_refuse_native_calls() {
     for error in [
         #[cfg(target_os = "freebsd")]
-        bu_sys::tcgetattr(io::stdin().as_fd()).unwrap_err(),
+        bu_sys::terminal_attributes(io::stdin().as_fd()).unwrap_err(),
         bu_sys::statfs("/".as_ref()).unwrap_err(),
         bu_sys::system_fields().unwrap_err(),
         #[cfg(target_os = "freebsd")]
@@ -269,4 +269,77 @@ fn deferred_apis_refuse_native_calls() {
     ] {
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn errno_ipc() {
+    // A concurrent IPC_RMID has no deterministic std trigger.
+    let e = io::Error::from_raw_os_error(bu_sys::errno::EIDRM);
+    assert!(e.to_string().starts_with("Identifier removed"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn signal_error_name() {
+    use bu_sys::signal::{sigaction, Sigaction};
+    // Query an invalid signal number without installing a handler (sigaction(2)).
+    let error = sigaction(0, None, Some(&mut Sigaction::default())).unwrap_err();
+    assert_eq!(bu_sys::errno_name(&error), "EINVAL");
+}
+
+// open(2), chown(2), ioctl(2), and stat(2). Run unprivileged.
+#[test]
+fn errno_files() -> io::Result<()> {
+    use bu_sys::errno::*;
+    let root = std::env::temp_dir().join(format!("bu-errno-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let link = root.join("loop");
+    symlink("loop", &link)?;
+    let fifo = root.join("fifo");
+    bu_sys::make_node(&fifo, bu_sys::S_IFIFO | 0o600, 0)?;
+    let writer = File::options()
+        .write(true)
+        .custom_flags(OpenFlags::NONBLOCK as i32)
+        .open(fifo)
+        .unwrap_err();
+    let cycle = File::open(link).unwrap_err();
+    #[cfg(not(target_os = "freebsd"))]
+    let terminal = bu_sys::terminal::window_size(File::open(&root)?.as_fd()).unwrap_err();
+    #[cfg(target_os = "freebsd")]
+    let terminal = {
+        // window_size is deferred here. isatty(3) also reports ENOTTY.
+        use std::os::fd::AsRawFd;
+        let file = File::open(&root)?;
+        assert!(!bu_sys::isatty_fd(file.as_raw_fd() as u32));
+        io::Error::last_os_error()
+    };
+    let owner = std::os::unix::fs::chown(&root, Some(0), None).unwrap_err();
+    fs::remove_dir_all(root)?;
+    assert_eq!(writer.raw_os_error(), Some(ENXIO));
+    assert_eq!(cycle.raw_os_error(), Some(ELOOP));
+    assert_eq!(terminal.raw_os_error(), Some(ENOTTY));
+    assert_eq!(owner.raw_os_error(), Some(EPERM));
+    Ok(())
+}
+
+// Device failures lack a portable std trigger. Ask std to decode the
+// candidate numbers independently of bu-diag on each host.
+#[test]
+fn errno_devices() {
+    use bu_sys::errno::*;
+    let description = |code| {
+        io::Error::from_raw_os_error(code)
+            .to_string()
+            .to_ascii_lowercase()
+    };
+    let io = description(EIO);
+    assert!(io.starts_with("i/o error") || io.starts_with("input/output error"));
+    let device = description(ENODEV);
+    assert!(
+        device.starts_with("no such device")
+            || device.starts_with("operation not supported by device")
+    );
+    #[cfg(target_os = "macos")]
+    assert!(description(ENOTSUP).starts_with("operation not supported"));
 }

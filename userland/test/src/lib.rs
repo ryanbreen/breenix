@@ -85,9 +85,9 @@ fn unary(op: &[u8], arg: &[u8]) -> Condition {
         b"-h" | b"-L" => {
             return Ok(fs::symlink_metadata(OsStr::from_bytes(arg)).is_ok_and(|f| f.is_symlink()))
         }
-        b"-r" => return Ok(bu_sys::access(arg, bu_sys::Access::READ).is_ok()),
-        b"-w" => return Ok(bu_sys::access(arg, bu_sys::Access::WRITE).is_ok()),
-        b"-x" => return Ok(bu_sys::access(arg, bu_sys::Access::EXECUTE).is_ok()),
+        b"-r" => return Ok(bu_sys::check_access(arg, bu_sys::Access::READ).is_ok()),
+        b"-w" => return Ok(bu_sys::check_access(arg, bu_sys::Access::WRITE).is_ok()),
+        b"-x" => return Ok(bu_sys::check_access(arg, bu_sys::Access::EXECUTE).is_ok()),
         b"-t" => {
             let (negative, digits) = decimal(arg)?;
             let fd = if digits.is_empty() {

@@ -1,11 +1,5 @@
 //! Process control using the Breenix system call ABI.
-#[expect(deprecated, reason = "PU2-5 removes this compatibility export")]
-pub use super::machine::process::{
-    ioprio, ipc_ctl, ipc_entries, record_locked, rtc_read, rtc_set, sched_getaffinity,
-    sched_getparam, sched_getscheduler, sched_priority_range, sched_rr_get_interval,
-    sched_setaffinity, sched_setparam, sched_setscheduler, semaphore_status, sigqueue, Ipc, Query,
-    RtcTime,
-};
+
 use libbreenix::{
     error::Error,
     syscall::{nr, raw::*},

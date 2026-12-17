@@ -112,9 +112,10 @@ fn read_entry(
             extern "C" fn interrupted(_: i32) {}
             let mut saved = Sigaction::default();
             sigaction(SIGINT, Some(&Sigaction::new(interrupted)), Some(&mut saved))
-                .map_err(|e| io::Error::other(e.to_string()))?;
+                .map_err(|e| io::Error::other(bu_sys::errno_name(&e)))?;
             let result = command.output();
-            sigaction(SIGINT, Some(&saved), None).map_err(|e| io::Error::other(e.to_string()))?;
+            sigaction(SIGINT, Some(&saved), None)
+                .map_err(|e| io::Error::other(bu_sys::errno_name(&e)))?;
             result?
         };
         #[cfg(not(target_os = "breenix"))]

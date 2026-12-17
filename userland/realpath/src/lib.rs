@@ -256,7 +256,7 @@ fn canonical(path: &Path, policy: Policy, logical: bool, strip: bool) -> io::Res
                     if policy == Policy::Missing {
                         continue;
                     }
-                    return Err(io::Error::from_raw_os_error(40));
+                    return Err(io::Error::from_raw_os_error(bu_sys::errno::ELOOP));
                 }
                 let target = fs::read_link(&result)?;
                 if target.is_absolute() {

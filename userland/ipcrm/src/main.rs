@@ -128,7 +128,7 @@ fn remove(out: &mut bu_diag::Reports, verbose: bool, tag: &str, id: i32) -> bool
         out.line(format_args!("removing {tag} id `{id}'"))
     }
     if let Err(e) = ipc_ctl(kind(tag), id, Query::Remove) {
-        if matches!(e.raw_os_error(), Some(22 | 43)) {
+        if bu_machine::process::ipc_missing(&e) {
             eprintln!("ipcrm: invalid id ({id})")
         } else {
             eprintln!("ipcrm: {id}: {e}")

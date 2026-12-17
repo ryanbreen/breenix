@@ -154,7 +154,7 @@ impl Entry<'_> {
         match metadata(self.leaf, follow, false) {
             Ok(m) => kind(&m),
             Err(e) if e.kind() == io::ErrorKind::NotFound => 'N',
-            Err(e) if e.raw_os_error() == Some(40) => 'L',
+            Err(e) if e.raw_os_error() == Some(bu_sys::errno::ELOOP) => 'L',
             Err(_) => '?',
         }
     }
@@ -421,7 +421,9 @@ impl Expr {
                     bu_sys::group_name(m.gid()).is_none()
                 }
             }
-            Self::Access(mode) => bu_sys::access(e.leaf.as_os_str().as_bytes(), *mode).is_ok(),
+            Self::Access(mode) => {
+                bu_sys::check_access(e.leaf.as_os_str().as_bytes(), *mode).is_ok()
+            }
             Self::Filesystem(name) => e.filesystem() == *name,
             Self::Same(dev, ino) => m.dev() == *dev && m.ino() == *ino,
             Self::Newer(k, t) => stamp(m, *k).is_some_and(|a| a > *t),
@@ -457,7 +459,7 @@ impl Expr {
                     Ok(()) => true,
                     Err(err) if s.plan.ignore_race && err.kind() == io::ErrorKind::NotFound => true,
                     Err(err) => {
-                        let message = if err.raw_os_error() == Some(39) {
+                        let message = if bu_sys::errno::directory_not_empty(&err) {
                             "Directory not empty".to_owned()
                         } else {
                             bu_diag::file_error(&err)
