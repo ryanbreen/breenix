@@ -3545,14 +3545,21 @@ impl<W: Wait> MountState<W> {
         let open = self.dirty.get(&ino);
         let hidden = open.and_then(|node| node.hide_frozen_from).unwrap_or(u64::MAX);
         let frozen = self.frozen_pages().and_then(|p| p.nodes.get(&ino));
-        let mut open = open.into_iter().flat_map(|node| node.pages.indexes()).peekable();
-        let mut frozen = frozen.into_iter().flat_map(|node| node.pages.indexes())
-            .filter(move |&i| i < hidden).peekable();
-        core::iter::from_fn(move || match (open.peek().copied(), frozen.peek().copied()) {
-            (Some(a), Some(b)) if a < b => open.next(),
-            (Some(a), Some(b)) if a == b => { frozen.next(); open.next() }
-            (Some(_), Some(_)) | (None, _) => frozen.next(),
-            (Some(_), None) => open.next(),
+        let open = open.into_iter().flat_map(|node| node.pages.indexes());
+        let frozen = frozen.into_iter().flat_map(|node| node.pages.indexes())
+            .filter(move |&i| i < hidden);
+        Self::merge_page_indexes(open, frozen)
+    }
+    fn merge_page_indexes(
+        left: impl Iterator<Item = u64>, right: impl Iterator<Item = u64>,
+    ) -> impl Iterator<Item = u64> {
+        let mut left = left.peekable();
+        let mut right = right.peekable();
+        core::iter::from_fn(move || match (left.peek().copied(), right.peek().copied()) {
+            (Some(a), Some(b)) if a < b => left.next(),
+            (Some(a), Some(b)) if a == b => { right.next(); left.next() }
+            (Some(_), Some(_)) | (None, _) => right.next(),
+            (Some(_), None) => left.next(),
         })
     }
     fn inode(&mut self, ino: u64) -> Result<Inode, Errno> {
@@ -11631,10 +11638,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
 
-    fn seek_region(&self, ino: u64, start: u64, data: bool) -> Result<u64, Errno> {
+    fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
+        self.check_node(node)?;
+        let ino = node.ino;
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
             let size = state.regular(ino)?.size;
-            let result = state.files.seek_region(ino, size, start, data, state.page_indexes(ino));
+            // A shared store is readable before writeback stages it in a generation.
+            let block = BLOCK_SIZE as u64;
+            let mapped = node.map.dirty_indexes(start / block, size.div_ceil(block));
+            let pages = MountState::<W>::merge_page_indexes(state.page_indexes(ino), mapped);
+            let result = state.files.seek_region(ino, size, start, data, pages);
             state.observed(result)?.ok_or(Errno(ENXIO))
         }))
     }
@@ -12640,7 +12653,9 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn max_file_size(&self) -> Result<u64, Errno> {
         self.writer.max_file_size()
     }
-    fn seek_region(&self, ino: u64, start: u64, data: bool) -> Result<u64, Errno> {
+    fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
+        self.check_node(node)?;
+        let ino = node.ino;
         self.read_files(|files| {
             let size = files.inode(ino)?.size;
             files.seek_region(ino, size, start, data, core::iter::empty())

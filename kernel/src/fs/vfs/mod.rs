@@ -601,8 +601,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     ) -> Result<(), Errno>;
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno>;
     // lseek(2) permits a dense view when a backend has no extent map.
-    fn seek_region(&self, ino: u64, start: u64, data: bool) -> Result<u64, Errno> {
-        dense_region(self.getattr(ino)?.size, start, data)
+    fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
+        dense_region(self.getattr(node.ino)?.size, start, data)
     }
     fn read_atime(&self, node: &VNode, off: u64, buf: &mut [u8], _atime: bool) -> Result<usize, Errno> {
         self.read(node, off, buf)
@@ -702,7 +702,7 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn xattr(&self, ino: u64, op: Xattr<'_>) -> Result<usize, Errno> {
         self.xattr_as(ino, op, None)
     }
-    /// Syscalls always supply the caller's effective credentials.
+    /// `syscall::xattr::perform` passes the caller's effective credentials here.
     fn xattr_as(&self, _ino: u64, _op: Xattr<'_>, _cred: Option<&crate::fs::permissions::Credentials>) -> Result<usize, Errno> {
         Err(Errno(EOPNOTSUPP))
     }

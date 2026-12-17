@@ -42,9 +42,9 @@ fn kf_dense_seek_and_noatime_owner() {
     let ino = regular(&fs, fs.root().unwrap(), b"dense");
     let node = fs.open(ino).unwrap();
     fs.resize(&node, 101, false, &|_| Ok(())).unwrap();
-    assert_eq!(fs.seek_region(ino, 99, true), Ok(99));
-    assert_eq!(fs.seek_region(ino, 99, false), Ok(101));
-    assert_eq!(fs.seek_region(ino, 101, false), Err(Errno(ENXIO)));
+    assert_eq!(fs.seek_region(&node, 99, true), Ok(99));
+    assert_eq!(fs.seek_region(&node, 99, false), Ok(101));
+    assert_eq!(fs.seek_region(&node, 101, false), Err(Errno(ENXIO)));
     let attrs = fs.getattr(ino).unwrap().attrs;
     let mut cred = Credentials::kernel();
     assert_eq!(check_open_access(attrs, O_NOATIME, &cred), Ok(()));

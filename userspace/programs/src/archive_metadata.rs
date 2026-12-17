@@ -29,6 +29,7 @@ pub(super) fn seek() -> CaseResult {
 }
 
 fn sparse(fd: Fd) -> CaseResult {
+    use libbreenix::memory::{mmap, munmap, MAP_SHARED, PROT_READ, PROT_WRITE};
     // BreenFS format::BLOCK_SIZE.
     const BS: i64 = 4096;
     refused(lseek(fd, 0, SEEK_DATA), Errno::ENXIO, "empty file")?;
@@ -50,6 +51,26 @@ fn sparse(fd: Fd) -> CaseResult {
     check(
         lseek(fd, 0, SEEK_CUR)? == end as u64,
         "failed seek moved offset",
+    )?;
+
+    // Fill the last hole page through a shared mapping. It joins the tail
+    // extent before any explicit sync or unmap.
+    let page = mmap(
+        core::ptr::null_mut(),
+        BS as usize,
+        PROT_READ | PROT_WRITE,
+        MAP_SHARED,
+        fd.raw() as i32,
+        2 * BS,
+    )?;
+    // SAFETY: the first byte is inside the writable mapping and below EOF.
+    unsafe { page.write_volatile(b'x') };
+    let data = lseek(fd, BS, SEEK_DATA);
+    let hole = lseek(fd, 2 * BS, SEEK_HOLE);
+    munmap(page, BS as usize)?;
+    check(
+        data? == (2 * BS) as u64 && hole? == end as u64,
+        "shared store did not join the tail extent",
     )
 }
 

@@ -936,7 +936,7 @@ pub fn sys_lseek(fd: i32, offset: i64, whence: i32) -> SyscallResult {
                 _ => return SyscallResult::Err(22), // EINVAL
             };
             let new_pos = if matches!(whence, SEEK_DATA | SEEK_HOLE) {
-                match file.open.fs.seek_region(file.open.node.ino, new_pos, whence == SEEK_DATA) {
+                match file.open.fs.seek_region(&file.open.node, new_pos, whence == SEEK_DATA) {
                     Ok(found) => found,
                     Err(error) => return SyscallResult::Err(error.into()),
                 }

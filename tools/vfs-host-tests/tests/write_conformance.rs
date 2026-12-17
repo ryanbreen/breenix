@@ -570,20 +570,20 @@ fn kf_seek_merges_dirty_pages_with_durable_extents() {
     let ino = fs.create(2, b"holes", NewNode::Regular { attrs: ATTRS }).unwrap();
     let node = fs.open(ino).unwrap();
     let bs = 4096;
-    assert_eq!(fs.seek_region(ino, 0, false), Err(Errno(ENXIO)));
+    assert_eq!(fs.seek_region(&node, 0, false), Err(Errno(ENXIO)));
     write_at(fs.as_ref(), &node, WriteAt::Offset(bs), b"x");
     fs.sync().unwrap();
     write_at(fs.as_ref(), &node, WriteAt::Offset(0), b"y");
-    assert_eq!(fs.seek_region(ino, 2, false), Ok(bs + 1));
+    assert_eq!(fs.seek_region(&node, 2, false), Ok(bs + 1));
     write_at(fs.as_ref(), &node, WriteAt::Offset(4 * bs), b"z");
     fs.resize(&node, 6 * bs, false, &|_| Ok(())).unwrap();
     for durable in [false, true] {
         if durable { fs.sync().unwrap(); }
-        assert_eq!(fs.seek_region(ino, 1, false), Ok(2 * bs));
-        assert_eq!(fs.seek_region(ino, 2 * bs, true), Ok(4 * bs));
-        assert_eq!(fs.seek_region(ino, 4 * bs + 1, false), Ok(5 * bs));
-        assert_eq!(fs.seek_region(ino, 5 * bs, true), Err(Errno(ENXIO)));
-        assert_eq!(fs.seek_region(ino, 6 * bs, false), Err(Errno(ENXIO)));
+        assert_eq!(fs.seek_region(&node, 1, false), Ok(2 * bs));
+        assert_eq!(fs.seek_region(&node, 2 * bs, true), Ok(4 * bs));
+        assert_eq!(fs.seek_region(&node, 4 * bs + 1, false), Ok(5 * bs));
+        assert_eq!(fs.seek_region(&node, 5 * bs, true), Err(Errno(ENXIO)));
+        assert_eq!(fs.seek_region(&node, 6 * bs, false), Err(Errno(ENXIO)));
     }
 }
 
