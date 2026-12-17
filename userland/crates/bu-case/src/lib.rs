@@ -1,9 +1,12 @@
 //! Per-program suite manifests, fixture trees and byte-exact golden comparisons.
 
 mod fixture;
+mod fuzz;
 mod golden;
 pub mod json;
 mod steps;
+mod tree;
+pub use fuzz::Fuzz;
 pub use steps::{Script, Step};
 
 pub use fixture::Fixture;
@@ -30,6 +33,9 @@ pub struct Case {
     pub timeout: Duration,
     pub stdout: Stdout,
     pub script: Option<Script>,
+    pub tree: BTreeMap<std::path::PathBuf, bool>,
+    pub cross_decode: bool,
+    pub fuzz: Option<Fuzz>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,18 +74,29 @@ impl Suite {
         }
         fields.string("provenance")?;
         let mut seen = BTreeSet::new();
-        let cases = fields
-            .array("cases")?
-            .into_iter()
-            .map(Case::parse)
-            .map(|case| {
-                let case = case?;
+        let mut cases = Vec::new();
+        for value in fields.array("cases")? {
+            let mut row = Fields::new(value)?;
+            let fuzz = row.0.remove("fuzz").map(Fuzz::parse).transpose()?;
+            for index in 0..fuzz.as_ref().map_or(1, |f| f.count) {
+                let mut case = Case::parse(Fields(row.0.clone()))?;
+                if let Some(spec) = &fuzz {
+                    if case.script.is_some()
+                        || case.cross_decode
+                        || !matches!(case.stdout, Stdout::Capture)
+                        || case.env.keys().any(|name| name.starts_with("BTEST_"))
+                    {
+                        return Err("fuzz requires an ordinary stdin case".into());
+                    }
+                    case.fuzz = Some(spec.at(index));
+                    case.id = format!("{}-{index}", case.id);
+                }
                 if !seen.insert(case.id.clone()) {
                     return Err(format!("duplicate case {}", case.id));
                 }
-                Ok(case)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                cases.push(case);
+            }
+        }
         fields.finish()?;
         if cases.is_empty() {
             return Err("suite has no cases".into());
@@ -93,8 +110,15 @@ impl Suite {
 }
 
 impl Case {
-    fn parse(value: Json) -> Result<Self, String> {
-        let mut fields = Fields::new(value)?;
+    pub fn input_id(&self) -> &str {
+        if self.fuzz.is_some() {
+            self.id.rsplit_once('-').unwrap().0
+        } else {
+            &self.id
+        }
+    }
+
+    fn parse(mut fields: Fields) -> Result<Self, String> {
         let id = fields.name("id")?;
         let source = fields.required_string("source")?;
         if source != "gnu" && source != "manual" {
@@ -134,8 +158,22 @@ impl Case {
             }
         }
         let script = fields.0.remove("steps").map(Script::parse).transpose()?;
+        let tree = tree::parse(&mut fields)?;
+        let cross_decode = fields.boolean("cross_decode")?;
+        if cross_decode
+            && (source != "gnu"
+                || !tree.is_empty()
+                || script.is_some()
+                || fixture.is_some()
+                || !matches!(stdout, Stdout::Capture))
+        {
+            return Err(format!(
+                "{id}: cross_decode requires a GNU stdin-to-stdout case"
+            ));
+        }
         if script.is_some()
-            && (!matches!(stdout, Stdout::Capture)
+            && (!tree.is_empty()
+                || !matches!(stdout, Stdout::Capture)
                 || env.contains_key("BTEST_TERMINAL")
                 || env.contains_key("BTEST_KMSG"))
         {
@@ -143,6 +181,9 @@ impl Case {
         }
         fields.finish()?;
         Ok(Self {
+            tree,
+            cross_decode,
+            fuzz: None,
             script,
             id,
             source,

@@ -524,8 +524,12 @@ fn run_suite(
     )?;
     // Several cases can share a fixture. Its first staged copy is read-only.
     let mut staged_fixtures = BTreeSet::new();
+    let mut staged_inputs = BTreeSet::new();
     for case in &suite.cases {
-        for ext in ["out", "err", "status"] {
+        for ext in ["out", "err", "status"]
+            .into_iter()
+            .chain((!case.tree.is_empty()).then_some("tree"))
+        {
             let path = PathBuf::from("golden").join(format!("{}.{ext}", case.id));
             copy(&dir.join(&path), &staged_suite.join(&path), 0o444)?;
         }
@@ -533,8 +537,10 @@ fn run_suite(
             let path = PathBuf::from("fixtures").join(format!("{fixture}.json"));
             copy(&dir.join(&path), &staged_suite.join(&path), 0o444)?;
         }
-        let path = PathBuf::from("inputs").join(format!("{}.in", case.id));
-        if dir.join(&path).exists() {
+        let path = PathBuf::from("inputs").join(format!("{}.in", case.input_id()));
+        if staged_inputs.insert(case.input_id())
+            && (case.fuzz.is_some() || dir.join(&path).exists())
+        {
             copy(&dir.join(&path), &staged_suite.join(&path), 0o444)?;
         }
     }

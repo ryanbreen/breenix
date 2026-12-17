@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use tempfile::{tempdir, NamedTempFile};
 use wait_timeout::ChildExt;
+mod cross;
+use cross::Support;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DEBIAN: &str =
@@ -33,7 +35,7 @@ fn container() -> Command {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--pids-limit=16",
-        "--tmpfs=/work",
+        "--tmpfs=/work:size=64m",
         "--tmpfs=/tmp",
     ]);
     cmd
@@ -171,7 +173,12 @@ impl Oracle {
         }
     }
 
-    fn command(&self, scratch: &Path, case: Option<&Case>) -> Result<Command> {
+    fn command(
+        &self,
+        scratch: &Path,
+        case: Option<&Case>,
+        support: Option<&Support>,
+    ) -> Result<Command> {
         let mut env = vec![
             "PATH=/usr/bin:/bin".to_owned(),
             "HOME=.".into(),
@@ -240,6 +247,32 @@ impl Oracle {
             }
             Self::Debian(path) | Self::Linux { path, .. } => {
                 let mut cmd = container();
+                let mut mount = |src: &Path, dst: &str| {
+                    cmd.arg("--mount").arg(format!(
+                        "type=bind,src={},dst={dst},readonly",
+                        src.display()
+                    ));
+                };
+                let tree = case.is_some_and(|c| !c.tree.is_empty());
+                if tree {
+                    let (driver, manifest) = support
+                        .and_then(|s| s.tree.as_ref())
+                        .ok_or("missing tree driver")?;
+                    mount(driver, "/tree");
+                    mount(manifest, "/manifest.json");
+                }
+                let encoder = format!("/encoder/{}", self.name());
+                let path = if case.is_some_and(|c| c.cross_decode) {
+                    mount(
+                        support
+                            .and_then(|s| s.encoder.as_deref())
+                            .ok_or("missing encoder")?,
+                        &encoder,
+                    );
+                    encoder.as_str()
+                } else {
+                    path.as_str()
+                };
                 // mandb(8) as root tries to change ownership of the manpath.
                 // Use the unprivileged UID/GID from Debian Policy §9.2.2.
                 if path == "/usr/bin/man" && scratch.join("whatis").is_file() {
@@ -287,6 +320,9 @@ impl Oracle {
                     } else {
                         cmd.args(["/usr/bin/timeout", "-s", "KILL"])
                             .arg(format!("{}s", case.timeout.as_secs_f64()));
+                        if tree {
+                            cmd.arg("/tree").arg(&case.id);
+                        }
                     }
                 }
                 if case.is_some() {
@@ -315,7 +351,7 @@ impl Oracle {
             self
         };
         let output = reporter
-            .command(&scratch_tree(scratch.path())?, None)?
+            .command(&scratch_tree(scratch.path())?, None, None)?
             .arg(if ncurses {
                 "-V"
             } else if self.name() == "xxd" {
@@ -460,7 +496,12 @@ fn stage_fixture(spec: &str, root: &Path, debian: bool) -> Result<Vec<(String, S
     Ok(moves)
 }
 
-fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
+fn capture(
+    suite: &Path,
+    oracle: &Oracle,
+    case: &Case,
+    support: Option<&Support>,
+) -> Result<Goldens> {
     if oracle.name() == "gfind"
         && case.argv.iter().any(|arg| {
             matches!(
@@ -486,16 +527,25 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
         moves = stage_fixture(&spec, &root, !matches!(oracle, Oracle::Brew(_)))?;
     }
-    let stdin = match File::open(suite.join("inputs").join(format!("{}.in", case.id))) {
-        Ok(file) => Stdio::from(file),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Stdio::null(),
-        Err(e) => return Err(e.into()),
+    let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
+    let stdin = if let Some(spec) = &case.fuzz {
+        use std::io::Seek;
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&spec.input(&input)?)?;
+        file.rewind()?;
+        Stdio::from(file)
+    } else {
+        match File::open(input) {
+            Ok(file) => Stdio::from(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Stdio::null(),
+            Err(e) => return Err(e.into()),
+        }
     };
     let stdout = match case.stdout {
         Stdout::Closed => Stdio::from(io::pipe()?.0),
         _ => Stdio::piped(),
     };
-    let mut cmd = oracle.command(&root, Some(case))?;
+    let mut cmd = oracle.command(&root, Some(case), support)?;
     match oracle {
         Oracle::Brew(_) => {
             cmd.args(&case.argv);
@@ -541,7 +591,18 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take().unwrap();
     // Drop the prefix pipe immediately after the requested bytes, before waiting for SIGPIPE.
-    let out = thread::spawn(move || stdout.map_or(Ok(Vec::new()), |r| drain(r, limit)));
+    let tree = !case.tree.is_empty();
+    let out = thread::spawn(move || {
+        stdout.map_or(Ok(Vec::new()), |r| {
+            if !tree {
+                return drain(r, limit);
+            }
+            let mut bytes = Vec::new();
+            r.take((2 * MAX_OUTPUT + 9) as u64)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    });
     let err = thread::spawn(move || drain(stderr, MAX_OUTPUT + 1));
     let status = match oracle {
         Oracle::Brew(_) => match child.wait_timeout(case.timeout)? {
@@ -556,6 +617,18 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
     };
     let mut out = out.join().unwrap()?;
     let raw = err.join().unwrap()?;
+    let tree = if tree {
+        let end = out.len().checked_sub(8).ok_or("missing tree frame")?;
+        let size = u64::from_le_bytes(out[end..].try_into()?) as usize;
+        let start = end.checked_sub(size).ok_or("invalid tree frame")?;
+        if size > MAX_OUTPUT || start > MAX_OUTPUT {
+            return Err("output or tree exceeds 1 MiB".into());
+        }
+        out.truncate(end);
+        Some(out.split_off(start))
+    } else {
+        None
+    };
     let diagnostic = String::from_utf8_lossy(&raw);
     if diagnostic.contains("Operation not permitted")
         || diagnostic.contains("Read-only file system")
@@ -595,16 +668,35 @@ fn capture(suite: &Path, oracle: &Oracle, case: &Case) -> Result<Goldens> {
         }
     };
     let err = bu_case::normalize_stderr(&raw, Path::new(oracle.path()));
-    Ok(Goldens { out, err, status })
+    if let Some(spec) = &case.fuzz {
+        if status != spec.status.to_string() {
+            return Err(format!("expected fuzz status {}, got {status}", spec.status).into());
+        }
+    }
+    Ok(Goldens {
+        out,
+        err,
+        status,
+        tree,
+    })
 }
 
 mod revisions;
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (flag, dir) = match args.as_slice() {
-        [dir] => (None, dir),
-        [flag, dir] if flag == "--debian" || flag == "--linux" => (flag.to_str(), dir),
-        _ => return Err("usage: bcapture [--linux|--debian] SUITE_DIR".into()),
+    let (flag, decoder, dir) = match args.as_slice() {
+        [dir] => (None, None, dir),
+        [flag, dir] if flag == "--debian" || flag == "--linux" => (flag.to_str(), None, dir),
+        [linux, cross, decoder, dir] if linux == "--linux" && cross == "--cross-decode" => (
+            Some("--linux"),
+            Some(decoder.to_str().ok_or("invalid decoder name")?),
+            dir,
+        ),
+        _ => {
+            return Err(
+                "usage: bcapture [--linux [--cross-decode DECODER]|--debian] SUITE_DIR".into(),
+            )
+        }
     };
     let dir = Path::new(dir);
     let suite = Suite::parse(&fs::read_to_string(dir.join("manifest.json"))?)?;
@@ -619,6 +711,7 @@ fn run() -> Result<()> {
         Oracle::new(&suite.binary, debian)?
     };
     let version = oracle.version()?;
+    let support = Support::new(dir, &suite, &oracle, decoder)?;
     let golden = dir.join("golden");
     if !golden.exists() {
         fs::create_dir(&golden)?;
@@ -647,15 +740,33 @@ fn run() -> Result<()> {
         let result = if let Some(results) = &mut batch {
             results.next().ok_or("missing revision")?
         } else {
-            capture(dir, &oracle, case).map_err(|e| format!("{id}: {e}"))?
+            capture(dir, &oracle, case, support.as_ref()).map_err(|e| format!("{id}: {e}"))?
         };
+        let provenance = if case.cross_decode {
+            if result.status != "0" {
+                return Err(format!("{id}: encoder failed with status {}", result.status).into());
+            }
+            support.as_ref().ok_or("missing cross decoder")?.verify(
+                dir,
+                case,
+                &result.out,
+                &suite.binary,
+            )?
+        } else {
+            version.clone()
+        };
+        if let Some(bytes) = &result.tree {
+            stage(format!("{id}.tree"), bytes)?;
+        } else if !case.tree.is_empty() {
+            return Err(format!("{id}: missing output tree").into());
+        }
         stage(format!("{id}.out"), &result.out)?;
         stage(format!("{id}.err"), &result.err)?;
         stage(
             format!("{id}.status"),
             format!("{}\n", result.status).as_bytes(),
         )?;
-        records.push_str(&format!("{id}\t{version}\n"));
+        records.push_str(&format!("{id}\t{provenance}\n"));
     }
     stage("ORACLE".into(), records.as_bytes())?;
     for (file, path) in staged {

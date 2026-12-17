@@ -14,7 +14,76 @@ use std::time::{Duration, Instant};
 use std::{ffi::OsString, io::Write, os::fd::OwnedFd, os::unix::ffi::OsStringExt};
 
 const WORK: &str = "/var/lib/btest/work";
-const RESOURCE_CAPS: &[(bu_sys::Resource, u64)] = &[
+const SCRATCH_LIMIT: u64 = 64 * 1024 * 1024;
+
+struct Scratch<'a> {
+    dir: &'a Path,
+    allowance: u64,
+    remaining: std::cell::Cell<u64>,
+}
+
+impl Scratch<'_> {
+    // Charge the largest observed footprint once, even if a temporary
+    // file disappears before the final comparison.
+    fn check(&self) -> Result<(), String> {
+        let mut left = self.allowance;
+        if let Err(e) = charge_scratch(self.dir, &mut left) {
+            self.remaining.set(0);
+            return Err(format!("scratch: {e}"));
+        }
+        self.remaining.set(self.remaining.get().min(left));
+        Ok(())
+    }
+}
+
+// stat(2) reports allocated space in 512-byte blocks, excluding sparse
+// holes. Charge each hard-linked file once.
+fn charge_scratch(root: &Path, remaining: &mut u64) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let meta = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if meta.is_dir() {
+            let entries = match fs::read_dir(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            for entry in entries {
+                pending.push(entry?.path());
+            }
+        } else if meta.is_file() && (meta.nlink() == 1 || seen.insert((meta.dev(), meta.ino()))) {
+            *remaining = remaining
+                .checked_sub(meta.blocks().saturating_mul(512))
+                .ok_or_else(|| io::Error::other("suite scratch exceeds 64 MiB"))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn suite_budget_counts_allocated_blocks_and_never_follows_links() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let dir = std::env::temp_dir().join(format!("budget-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("sparse");
+    let mut stream = File::create(&file).unwrap();
+    stream.set_len(1 << 33).unwrap();
+    stream.write_all(b"x").unwrap();
+    fs::hard_link(&file, dir.join("alias")).unwrap();
+    symlink("..", dir.join("up")).unwrap();
+    let mut remaining = stream.metadata().unwrap().blocks() * 512;
+    assert!(remaining > 0 && remaining < 64 * 1024 * 1024);
+    charge_scratch(&dir, &mut remaining).unwrap();
+    assert_eq!(remaining, 0);
+    assert!(charge_scratch(&dir, &mut remaining).is_err());
+    remove_scratch(&dir).unwrap();
+}
+
+const RESOURCE_CAPS: [(bu_sys::Resource, u64); 4] = [
     (bu_sys::Resource::CpuSeconds, 2),
     (bu_sys::Resource::FileSize, 16 * 1024 * 1024),
     (bu_sys::Resource::ProcessCount, 16),
@@ -50,14 +119,20 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
     let mut failed = 0;
     let mut cases = Vec::new();
     let mut stream_error = None;
+    let mut remaining = SCRATCH_LIMIT;
     for case in &suite.cases {
         let start = Instant::now();
         let scratch = root.join(&case.id);
+        let budget = Scratch {
+            dir: &scratch,
+            allowance: remaining,
+            remaining: remaining.into(),
+        };
         let run = || {
             run_case(
                 &suite_dir,
                 &stage.join("bin").join(&suite.binary),
-                &scratch,
+                &budget,
                 deadline,
                 case,
                 clock.as_ref(),
@@ -69,6 +144,8 @@ pub fn supervisor(stage: &Path, id: &str, json: bool) -> Result<Json, String> {
                 .unwrap_or_else(|e| Err(format!("clock fixture: {e}"))),
             None => run(),
         };
+        let comparison = budget.check().and(comparison);
+        remaining = budget.remaining.get();
         let cleanup = remove_scratch(&scratch);
         let (status, diagnostic) = match (comparison, cleanup) {
             (Ok(None), Ok(())) => ("pass", Json::Null),
@@ -131,13 +208,14 @@ fn remove_scratch(path: &Path) -> io::Result<()> {
 fn run_case(
     suite: &Path,
     binary: &Path,
-    scratch: &Path,
+    budget: &Scratch<'_>,
     deadline: Instant,
     case: &Case,
     clock: Option<&crate::clock::Clock>,
 ) -> Result<Option<String>, String> {
+    let scratch = budget.dir;
     let deadline = deadline.min(Instant::now() + case.timeout);
-    let mut goldens = Goldens::load(suite, &case.id)?;
+    let mut goldens = Goldens::for_case(suite, case)?;
     fs::create_dir(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     if let Some(fixture) = &case.fixture {
         let path = suite.join("fixtures").join(format!("{fixture}.json"));
@@ -146,7 +224,7 @@ fn run_case(
             .materialize(scratch)
             .map_err(|e| format!("materialize {fixture}: {e}"))?;
     }
-    let input = suite.join("inputs").join(format!("{}.in", case.id));
+    let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let tree = Tree::start(case, scratch).map_err(|e| format!("process fixture: {e}"))?;
     let mut args = case.argv.clone();
     let routing = crate::console::Console::prepare(case, binary, &mut args, scratch, &mut goldens)
@@ -161,10 +239,23 @@ fn run_case(
             *arg = OsString::from_vec(t.expand(arg.as_encoded_bytes()));
         }
     }
-    let stdin = match File::open(&input) {
-        Ok(file) => Stdio::from(file),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Stdio::null(),
-        Err(e) => return Err(format!("{}: {e}", input.display())),
+    let stdin = if let Some(spec) = &case.fuzz {
+        let data = spec.input(&input)?;
+        // Keep stdin open without adding a visible fixture or following a link.
+        let path = scratch.join(".btest-input");
+        let mut file = File::create_new(&path).map_err(|e| e.to_string())?;
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+        use std::io::Seek;
+        file.write_all(&data)
+            .and_then(|_| file.rewind())
+            .map_err(|e| e.to_string())?;
+        Stdio::from(file)
+    } else {
+        match File::open(&input) {
+            Ok(file) => Stdio::from(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Stdio::null(),
+            Err(e) => return Err(format!("{}: {e}", input.display())),
+        }
     };
     let stdout = match case.stdout {
         // Rust may reopen missing stdio. A pipe's read end stays open but
@@ -213,7 +304,17 @@ fn run_case(
     if case.env.get("SHELL").is_some_and(|v| v == "{probe}") && routing.is_some() {
         command.env("SHELL", std::env::current_exe().map_err(|e| e.to_string())?);
     }
-    bu_sys::prepare_case_child(&mut command, RESOURCE_CAPS);
+    let mut caps = RESOURCE_CAPS;
+    if let Some(spec) = &case.fuzz {
+        command.env("BTEST_STEP_LIMIT", spec.steps.to_string());
+        for (resource, cap) in &mut caps {
+            if matches!(resource, bu_sys::Resource::AddressSpace) {
+                *cap = (*cap).min(spec.memory);
+            }
+        }
+    }
+    bu_sys::prepare_case_child(&mut command, &caps);
+    budget.check()?;
     let terminal = if case.env.contains_key("BTEST_TERMINAL") {
         if matches!(case.stdout, Stdout::Closed) {
             return Err("terminal requires open stdout".into());
@@ -235,6 +336,7 @@ fn run_case(
                 terminal,
                 &mut log,
                 None,
+                budget,
             )
         })?
     } else if let Some(console) = console {
@@ -247,6 +349,7 @@ fn run_case(
                     terminal,
                     &mut log,
                     None,
+                    budget,
                 )
             })
             .map_err(|e| format!("console fixture: {e}"))?
@@ -267,6 +370,7 @@ fn run_case(
             terminal,
             &mut log,
             keyboard.as_mut(),
+            budget,
         )
     };
     if let Some(mut fixture) = keyboard {
@@ -283,23 +387,30 @@ fn run_case(
     if let Some(t) = tree {
         t.finish().map_err(|e| e.to_string())?
     }
-    let err = normalize_stderr(&err, binary);
-    if case.env.contains_key("BTEST_TIME") {
-        goldens.out = fixture::times(&goldens.out, &out)?;
-        goldens.err = fixture::times(&goldens.err, &err)?;
-    }
     let status = match status.code() {
         Some(code) => code.to_string(),
         None => format!("signal:{}", status.signal().ok_or("unknown exit status")?),
     };
-    Ok(first_difference(
+    let diagnostic = match &case.fuzz {
+        Some(spec) => spec.check(&status, &err)?,
+        None => &err,
+    };
+    let err = normalize_stderr(diagnostic, binary);
+    if case.env.contains_key("BTEST_TIME") {
+        goldens.out = fixture::times(&goldens.out, &out)?;
+        goldens.err = fixture::times(&goldens.err, &err)?;
+    }
+    if let Some(diff) = first_difference(
         &goldens.out,
         &out,
         &goldens.err,
         &err,
         &goldens.status,
         &status,
-    ))
+    ) {
+        return Ok(Some(diff));
+    }
+    goldens.compare_tree(case, scratch)
 }
 
 struct ChildGroup {
@@ -382,6 +493,7 @@ fn execute(
     terminal: Option<&Path>,
     log: &mut crate::kmsg::Log,
     mut keyboard: Option<&mut crate::keyboard::Fixture>,
+    budget: &Scratch<'_>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     if Instant::now() >= deadline {
         return Err("case or suite timeout before spawn".into());
@@ -440,6 +552,7 @@ fn execute(
         }
         err.drain().map_err(|e| format!("stderr: {e}"))?;
         if status.is_none() {
+            budget.check()?;
             if let Some(fixture) = keyboard.as_mut() {
                 fixture
                     .observe(&err.bytes, &out.bytes, group.child.id())

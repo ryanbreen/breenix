@@ -24,6 +24,49 @@ without a version flag. Keep the built image to replay that exact build.
 The same read-only mounts, network isolation and scratch copy described
 below apply to both Docker modes.
 
+## Archives and compressors
+
+For output files, use the [tree field](../../userland/btest/README.md#outputs-and-decoder-cases).
+The static tree helper runs in the same disposable tmpfs as the reference.
+It appends the tree and its little-endian byte length to the stdout pipe.
+bcapture separates the streams before checking sizes or writing goldens.
+Both sides use the same bu-case recorder, including for non-UTF-8 paths.
+
+Use `"source":"gnu","cross_decode":true` on deterministic encoder rows.
+Provide the uncompressed bytes as `inputs/<id>.in` and choose stdin and
+stdout options for the encoder. For example, run
+
+    bcapture --linux --cross-decode gzip userland/gzip/suite
+
+The decoder name is gzip, bzip2, xz, lzma, or base64. A marked row runs
+the workspace encoder. Other GNU rows still run the reference. The encoder
+must succeed. For compressed streams the named reference must accept
+`-t`, then `-dc` must reproduce the input byte for byte. Base64 has only
+the decode step (`-d`). The comparison checks both end positions. A
+failure stops publication of the batch. ORACLE records the encoder,
+musl target, decoder, image ID, and installed decoder package version.
+
+Tree and encoder captures use Cargo with rust-lld and the Linux musl target
+matching the reference image architecture. Build bcapture from the current
+checkout. The build uses the locked userland workspace offline.
+The image records the installed package versions in
+`/usr/share/bcapture-versions`. The archive tools in the initial capture
+image (see `userland/crates/bu-crc/suite/golden/ORACLE`) were
+
+| Package | Debian version |
+| --- | --- |
+| gzip | 1.13-1+deb13u1 |
+| bzip2 | 1.0.8-6 |
+| xz-utils | 5.8.1-1+deb13u2 |
+| tar | 1.35+dfsg-3.1 |
+| cpio | 2.15+dfsg-2 |
+| binutils | 2.44-3 |
+| sharutils | 1:4.15.2-12 |
+| unzip | 6.0-29+deb13u1 |
+| zip | 3.0-15+deb13u1 |
+| ncompress | 5.0-3 |
+| lzip | 1.25-3 |
+
 ## Homebrew and existing captures
 
 Run `bcapture userland/<program>/suite` for portable GNU cases.

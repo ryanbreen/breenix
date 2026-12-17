@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "program": "bu-crc",
+  "binary": "bu-crc",
+  "provenance": "Capture with bcapture --linux on a copy with binary set to cksum. The adapter also checks the catalogue vectors.",
+  "cases": [
+    {"id":"check","argv":["-a","crc32b"],"source":"gnu"}
+  ]
+}
