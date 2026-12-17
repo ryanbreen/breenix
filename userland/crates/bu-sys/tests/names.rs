@@ -58,6 +58,18 @@ fn memberships() {
     assert!(groups.contains(&user.gid));
     let current = session::groups().unwrap();
     assert!(current.iter().all(|gid| groups.contains(gid)));
+    #[cfg(target_os = "macos")]
+    {
+        use std::collections::BTreeSet;
+        let result = Command::new("/usr/bin/id").arg("-G").output().unwrap();
+        assert!(result.status.success());
+        let expected: BTreeSet<u32> = std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .split_ascii_whitespace()
+            .map(|gid| gid.parse().unwrap())
+            .collect();
+        assert_eq!(current.into_iter().collect::<BTreeSet<_>>(), expected);
+    }
 }
 
 #[test]

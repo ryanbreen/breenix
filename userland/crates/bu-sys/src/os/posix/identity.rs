@@ -73,6 +73,9 @@ extern "C" {
     ) -> i32;
     // getgrouplist(3), memberships. Darwin spells the 32-bit group slots int.
     fn getgrouplist(name: *const c_char, base: u32, groups: *mut u32, count: *mut i32) -> i32;
+    // macOS getgroups(2), _DARWIN_UNLIMITED_GETGROUPS. Like id -G, read
+    // the default memberships, which can exceed the process credential limit.
+    #[cfg_attr(target_os = "macos", link_name = "getgroups$DARWIN_EXTSN")]
     fn getgroups(count: i32, groups: *mut u32) -> i32;
     fn ttyname_r(fd: i32, buf: *mut u8, len: usize) -> i32;
 }
