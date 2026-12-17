@@ -81,6 +81,20 @@ class Metadata(unittest.TestCase):
         self.run_tar("-cf", "out", "-I", "false", "--remove-files", "member", status=2)
         self.assertEqual(self.member.read_bytes(), b"DATA")
 
+    def test_nonempty_directory_reports_failure(self):
+        source = self.root / "d"
+        source.mkdir()
+        self.member.rename(source / "f")
+        (source / "k.keep").write_bytes(b"keep")
+        result = subprocess.run([TAR, "-cf", "out", "--remove-files",
+                                 "--exclude=*.keep", "d"], cwd=self.root,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stderr, b"tar: d: Cannot rmdir: Directory not empty\n"
+                         b"tar: Exiting with failure status due to previous errors\n")
+        self.assertEqual((source / "k.keep").read_bytes(), b"keep")
+        self.assertFalse((source / "f").exists())
+
     def test_remove_after_filter(self):
         self.run_tar("-czf", "out.gz", "--remove-files", "member")
         self.assertFalse(self.member.exists())

@@ -121,7 +121,8 @@ the supplied pattern before processing members.
 .TP
 .B \-\-remove\-files
 Remove archived sources after output succeeds. Remove children before
-their directories. Unselected contents keep a directory in place.
+their directories. If unselected contents keep a directory in place,
+report the directory and exit with status 2.
 .TP
 .B \-\-atime\-preserve[=METHOD]
 Use replace (the default when supplied without a method) to restore

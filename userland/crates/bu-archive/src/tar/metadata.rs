@@ -269,6 +269,7 @@ impl Settings {
     // Wait for the final flush, compressor exit, and snapshot commit before
     // deleting sources. A member write can succeed before a later failure.
     pub(crate) fn remove_sources(&mut self) -> Result<()> {
+        let mut failure = None;
         let pending = self.pending.get_mut();
         pending.sort_by_cached_key(|s| std::cmp::Reverse(s.path.components().count()));
         for source in pending.drain(..) {
@@ -283,15 +284,23 @@ impl Settings {
                 return Err(bad("source changed before removal"));
             }
             if m.is_dir() {
-                match fs::remove_dir(&source.path) {
-                    Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => (),
-                    result => result?,
+                if let Err(err) = fs::remove_dir(&source.path) {
+                    let name = source.path.strip_prefix(".").unwrap_or(&source.path);
+                    let reason = if err.kind() == io::ErrorKind::DirectoryNotEmpty {
+                        "Directory not empty".to_owned()
+                    } else {
+                        bu_diag::file_error(&err)
+                    };
+                    failure = Some(edit::operand_error(
+                        name.as_os_str().as_bytes(),
+                        format_args!("Cannot rmdir: {reason}"),
+                    )?);
                 }
             } else {
                 fs::remove_file(&source.path)?;
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 }
 
