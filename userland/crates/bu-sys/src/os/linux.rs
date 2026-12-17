@@ -53,6 +53,10 @@ pub(crate) struct Stat {
 pub(crate) type Mode = u32;
 pub(crate) type Device = u64;
 
+// uname(2), getpwuid(3), and getaddrinfo(3). ARM64 Linux 7.0.14.
+// system_names found field starts 0, 65, 130, 195, 260, and 325.
+// accounts found the home pointer at byte 32. resolver found the canonical
+// name at byte 32 and the address at byte 24.
 table! {
     "open(2), unlinkat(2)" => pinned_entries {
         O_CLOEXEC: u32 = 0x80000;
@@ -65,6 +69,15 @@ table! {
     "utimensat(2)" => timestamp_markers {
         UTIME_NOW: i64 = 0x3fff_ffff;
         UTIME_OMIT: i64 = 0x3fff_fffe;
+    }
+    "uname(2)" => system_names {
+        UTS_WIDTH: usize = 65;
+        UTS_COUNT: usize = 6;
+    }
+    "getpwuid(3), getgrgid(3)" => short_account_buffers { ERANGE: i32 = 34; }
+    "getaddrinfo(3), getnameinfo(3)" => resolver {
+        AI_CANONNAME: i32 = 2;
+        NI_NUMERICHOST: i32 = 1;
     }
     "msgctl(2), semctl(2), shmctl(2)" => errno_ipc {
         EIDRM: i32 = 43;

@@ -5,7 +5,6 @@ use libbreenix::{
     syscall::{nr, raw::*},
 };
 use std::{
-    ffi::CStr,
     io::Result,
     os::fd::{AsRawFd, BorrowedFd},
 };
@@ -20,7 +19,9 @@ const CALLS: [u64; 4] = [141, 140, 51, 144];
 const CALLS: [u64; 4] = [140, 141, 161, 106];
 const GETPRIORITY: u64 = CALLS[0];
 const SETPRIORITY: u64 = CALLS[1];
+#[cfg(target_os = "breenix")]
 const CHROOT: u64 = CALLS[2];
+#[cfg(target_os = "breenix")]
 const SETGID: u64 = CALLS[3];
 
 fn result(raw: u64) -> Result<u64> {
@@ -59,31 +60,37 @@ pub fn kill(pid: i32, signal: i32) -> Result<()> {
     super::signal::kill(pid, signal)
 }
 
-pub fn chroot(path: &CStr) -> Result<()> {
+#[cfg(target_os = "breenix")]
+pub fn chroot(path: &std::ffi::CStr) -> Result<()> {
     // SAFETY: NUL-terminated string lives through chroot(2).
     result(unsafe { syscall1(CHROOT, path.as_ptr() as u64) })?;
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setgroups(groups: &[u32]) -> Result<()> {
     // SAFETY: count matches the live gid_t array.
     result(unsafe { syscall2(nr::SETGROUPS, groups.len() as u64, groups.as_ptr() as u64) })?;
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setuid(id: u32) -> Result<()> {
     // SAFETY: scalar id as in setuid(2).
     result(unsafe { syscall1(nr::SETUID, id.into()) })?;
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setresuid(real: u32, effective: u32, saved: u32) -> Result<()> {
     // SAFETY: three scalar ids as in setresuid(2).
     result(unsafe { syscall3(nr::SETRESUID, real.into(), effective.into(), saved.into()) })?;
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setgid(id: u32) -> Result<()> {
     // SAFETY: scalar id as in setgid(2).
     result(unsafe { syscall1(SETGID, id.into()) })?;
     Ok(())
 }
+#[cfg(target_os = "breenix")]
 pub fn setresgid(real: u32, effective: u32, saved: u32) -> Result<()> {
     // SAFETY: three scalar ids as in setresgid(2).
     result(unsafe { syscall3(nr::SETRESGID, real.into(), effective.into(), saved.into()) })?;
@@ -92,6 +99,8 @@ pub fn setresgid(real: u32, effective: u32, saved: u32) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub use crate::os::abi::tty::{start_session as setsid, terminal_pair};
+#[cfg(target_os = "linux")]
+pub use crate::os::posix::credentials::*;
 
 #[cfg(not(target_os = "linux"))]
 pub fn terminal_pair() -> Result<(File, File)> {

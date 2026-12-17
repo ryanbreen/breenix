@@ -7,9 +7,9 @@ macro_rules! table {
         #[test]
         fn cited_rows_have_probes() {
             #[cfg(not(target_os = "linux"))]
-            let probes = concat!(include_str!("../../tests/posix.rs"), include_str!("../../tests/terminal.rs"));
+            let probes = concat!(include_str!("posix/identity.rs"), include_str!("../../tests/names.rs"), include_str!("../../tests/posix.rs"), include_str!("../../tests/terminal.rs"));
             #[cfg(target_os = "linux")]
-            let probes = concat!(include_str!("../../tests/posix.rs"), include_str!("../../tests/linux.rs"));
+            let probes = concat!(include_str!("posix/identity.rs"), include_str!("../../tests/names.rs"), include_str!("../../tests/posix.rs"), include_str!("../../tests/linux.rs"));
             let probes = [probes, include_str!("../../tests/entries.rs")].concat();
             $(
                 assert!($source.split(", ").all(|page| {
