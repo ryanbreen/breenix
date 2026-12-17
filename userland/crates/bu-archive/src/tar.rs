@@ -3,8 +3,14 @@
 //! Tar Internals, Large or Negative Values, and Storing Sparse Files
 //! (base 256, long links, old GNU extension blocks, and sparse pax).
 use super::*;
+pub(super) mod compare;
+pub(super) mod edit;
 mod write;
 pub use write::header;
+
+// Internal operation tags for the two long-only operations.
+pub(super) const DELETE: u8 = 1;
+pub(super) const TEST_LABEL: u8 = 2;
 
 type Block = [u8; 512];
 fn field(b: &[u8]) -> &[u8] {
@@ -89,6 +95,7 @@ fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
 
 #[derive(Default, Clone)]
 pub struct Pax {
+    label: Option<Vec<u8>>,
     path: Option<Vec<u8>>,
     link: Option<Vec<u8>>,
     uid: Option<u32>,
@@ -144,6 +151,7 @@ impl Pax {
             let v = &row[eq + 1..];
             let decimal = || digits(v, 10);
             match &row[..eq] {
+                b"GNU.volume.label" => self.label = Some(v.to_vec()),
                 b"path" | b"GNU.sparse.name" => self.path = (!v.is_empty()).then(|| v.to_vec()),
                 b"linkpath" => self.link = (!v.is_empty()).then(|| v.to_vec()),
                 b"uname" => self.user = Some(v.to_vec()),
@@ -183,6 +191,7 @@ impl Pax {
         }
         e.uid = self.uid.unwrap_or(e.uid);
         e.gid = self.gid.unwrap_or(e.gid);
+        e.precise_time = self.time.is_some();
         e.mtime = self.time.unwrap_or(e.mtime);
         e.stored = self.size.unwrap_or(e.stored);
         e.size = e.stored;
@@ -247,6 +256,18 @@ pub fn next(
     failure: &mut Option<io::Error>,
     o: &Options,
 ) -> Result<Option<Entry>> {
+    scan(r, global, failure, o, |_| {})
+}
+
+// Report archive-wide headers separately so deletion can retain
+// a volume label or a default needed by a later member.
+fn scan(
+    r: &mut Input<impl Read>,
+    global: &mut Pax,
+    failure: &mut Option<io::Error>,
+    o: &Options,
+    mut preserve: impl FnMut(std::ops::Range<u64>),
+) -> Result<Option<Entry>> {
     // POSIX pax extended header precedence. A later global record
     // changes defaults. Apply this member's local keys last.
     let mut extensions = Vec::new();
@@ -270,7 +291,7 @@ pub fn next(
             result => result?,
         };
         if h == [0; 512] {
-            if budget != EXT_LIMIT {
+            if !extensions.is_empty() {
                 return Err(bad("incomplete tar end marker"));
             }
             let position = r.pos;
@@ -325,11 +346,15 @@ pub fn next(
         let size = unsigned(&h[124..136])?;
         let flag = h[156];
         if matches!(flag, b'L' | b'K' | b'g' | b'x' | b'V') {
+            let start = r.pos - 512;
             let payload = bytes(r, size, budget)?;
             budget = budget
                 .checked_sub(payload.len() + 512)
                 .ok_or_else(|| bad("excess tar metadata"))?;
             skip(r, pad(size, 512))?;
+            if matches!(flag, b'g' | b'V') {
+                preserve(start..r.pos);
+            }
             match flag {
                 b'g' => global.parse(&payload)?,
                 b'V' => {}
@@ -387,5 +412,92 @@ pub fn next(
             e.spans = Some(old_map(&h, r)?)
         }
         return Ok(Some(e));
+    }
+}
+
+// GNU tar manual, Tape Files and Tar Internals. Inspect the volume
+// header only, even if the first member has an enormous body.
+pub(super) fn test_label(o: &Options, r: &mut impl Read) -> Result<ExitCode> {
+    let h = block(r)?;
+    let label = if h == [0; 512] {
+        None
+    } else if !valid(&h) {
+        return Err(bad("This does not look like a tar archive"));
+    } else {
+        match h[156] {
+            b'V' => Some(field(&h[..100]).to_vec()),
+            b'g' => {
+                let mut global = Pax::default();
+                global.parse(&bytes(r, unsigned(&h[124..136])?, EXT_LIMIT)?)?;
+                global.label
+            }
+            _ => None,
+        }
+    };
+    if let Some(name) = &label {
+        if o.verbose || o.files.is_empty() {
+            let mut out = io::stdout().lock();
+            out.write_all(name)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    if o.files.is_empty() || o.files.iter().any(|(_, p)| Some(p) == label.as_ref()) {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if o.verbose {
+        eprintln!("tar: Archive label mismatch");
+    }
+    if o.files
+        .iter()
+        .any(|(_, p)| p.iter().any(|c| b"*?[".contains(c)))
+    {
+        eprintln!("tar: Pattern matching characters used in file names");
+        eprintln!("tar: Use --wildcards to enable pattern matching, or --no-wildcards to suppress this warning");
+    }
+    Ok(ExitCode::FAILURE)
+}
+
+// Unlike listing, both compare and delete must account for each operand.
+struct Selection<'a> {
+    opts: &'a Options,
+    found: Vec<bool>,
+}
+impl<'a> Selection<'a> {
+    fn new(opts: &'a Options) -> Self {
+        Self {
+            opts,
+            found: vec![false; opts.files.len()],
+        }
+    }
+    fn select(&mut self, name: &[u8]) -> Option<&'a Path> {
+        if self.opts.excluded(name) {
+            return None;
+        }
+        if self.opts.files.is_empty() {
+            return (self.opts.op == b'd').then_some(self.opts.dir.as_path());
+        }
+        let mut base = None;
+        for ((dir, p), seen) in self.opts.files.iter().zip(&mut self.found) {
+            let p = p.strip_suffix(b"/").unwrap_or(p);
+            if name == p || name.strip_prefix(p).is_some_and(|s| s.starts_with(b"/")) {
+                *seen = true;
+                base.get_or_insert(dir.as_path());
+            }
+        }
+        base
+    }
+    fn finish(self) -> Result<()> {
+        let mut missing = false;
+        for ((_, p), seen) in self.opts.files.iter().zip(self.found) {
+            if !seen {
+                missing = true;
+                io::stderr()
+                    .write_all(&[b"tar: ", p.as_slice(), b": Not found in archive\n"].concat())?;
+            }
+        }
+        if missing {
+            return Err(bad("Exiting with failure status due to previous errors"));
+        }
+        Ok(())
     }
 }

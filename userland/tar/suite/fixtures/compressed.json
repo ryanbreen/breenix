@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "a",
+      "kind": "file",
+      "mode": "0644",
+      "hex": "1f8b0800000000000003edce310e82300005d0ce9ea24768a9d8f3484282030beaf9b5c1cd8d0171786ff9c95ffe9fc7791897b0abd4d43eafd97c67d387545329dd395fd6bee6ae8498f6bdf5f1bc3fae4b8cbf98fa47d32dbc4e479f00000000000000000060b337eaf417e900280000"
+    }
+  ]
+}

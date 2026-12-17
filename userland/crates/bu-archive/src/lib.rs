@@ -67,6 +67,7 @@ struct Entry {
     user: Vec<u8>,
     group: Vec<u8>,
     mtime: (i64, i64),
+    precise_time: bool,
     id: Identity,
     nlink: u64,
     rdev: u64,
@@ -190,21 +191,30 @@ impl<W: Write> Write for Output<W> {
         self.inner.flush()
     }
 }
-fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<()> {
+fn run(is_tar: bool, steps: &mut Option<u64>) -> Result<ExitCode> {
     let Some(mut opts) = Options::parse(is_tar)? else {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     };
     opts.start_display()?;
-    let writing = opts.op == b'c';
-    let result = if writing {
-        create::run(&opts)
-    } else {
-        filter::read(&opts, |stream| read_archive(&opts, stream, steps))
+    let mut status = ExitCode::SUCCESS;
+    let writing = matches!(opts.op, b'c' | b'r' | b'u' | b'A' | tar::DELETE);
+    let result = match opts.op {
+        b'c' => create::run(&opts),
+        b'r' | b'u' | b'A' | tar::DELETE => tar::edit::run(&mut opts),
+        _ => filter::read(&opts, |stream| {
+            status = read_archive(&opts, stream, steps)?;
+            Ok(())
+        }),
     };
-    result.and(opts.progress.report(writing, true))
+    result.and(opts.progress.report(writing, true))?;
+    Ok(status)
 }
 
-fn read_archive(opts: &Options, stream: &mut dyn Read, steps: &mut Option<u64>) -> Result<()> {
+fn read_archive(
+    opts: &Options,
+    stream: &mut dyn Read,
+    steps: &mut Option<u64>,
+) -> Result<ExitCode> {
     let is_tar = opts.tar;
     let mut input = Input {
         inner: io::BufReader::with_capacity(
@@ -220,7 +230,11 @@ fn read_archive(opts: &Options, stream: &mut dyn Read, steps: &mut Option<u64>) 
             .and_then(|s| s.parse().ok()),
         steps: 0,
     };
-    let res = unpack::run(opts, &mut input);
+    let res = match opts.op {
+        b'd' => tar::compare::run(opts, &mut input),
+        tar::TEST_LABEL => tar::test_label(opts, &mut input),
+        _ => unpack::run(opts, &mut input).map(|()| ExitCode::SUCCESS),
+    };
     *steps = input.limit.map(|_| input.steps);
     if res
         .as_ref()
@@ -262,9 +276,5 @@ pub fn main(is_tar: bool) -> ExitCode {
     if let Some(n) = meter {
         eprintln!("BTEST_STEPS={n}")
     }
-    if result.is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(2)
-    }
+    result.unwrap_or(ExitCode::from(2))
 }

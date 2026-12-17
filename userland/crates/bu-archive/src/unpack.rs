@@ -55,7 +55,7 @@ fn link_group(
     }
     Ok(())
 }
-const METADATA_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const METADATA_LIMIT: usize = 16 * 1024 * 1024;
 fn charge(e: &Entry) -> usize {
     // A plain member retains only a name in the ordered set. Include
     // node slack and allocation overhead. Deferred groups also keep
