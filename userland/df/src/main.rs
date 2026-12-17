@@ -294,6 +294,15 @@ fn find_mount<'a>(mounts: &'a [Mount], path: &Path) -> io::Result<&'a Mount> {
     if let Some(device) = mounts.iter().find(|m| Path::new(&m.source) == resolved) {
         return Ok(device);
     }
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        let target = bu_sys::mount_target(&resolved)?;
+        mounts
+            .iter()
+            .find(|m| m.target == target)
+            .ok_or_else(|| io::Error::other("no matching mount"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
     mounts
         .iter()
         .filter(|m| resolved.starts_with(&m.target))

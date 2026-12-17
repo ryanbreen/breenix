@@ -19,9 +19,13 @@ use std::{
 #[cfg(not(target_os = "linux"))]
 mod deferred;
 mod directory;
+mod filesystem;
 #[cfg(not(target_os = "linux"))]
 pub use abi::device;
 pub use directory::{directory_names, Entry};
+pub use filesystem::{fstatfs, statfs};
+#[cfg(not(target_os = "linux"))]
+pub use filesystem::{mount_target, mounts};
 #[cfg(target_os = "macos")]
 pub mod terminal;
 #[cfg(target_os = "macos")]

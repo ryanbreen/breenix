@@ -3,9 +3,9 @@
 pub use os::abi::{prepare_case_child, set_terminal_attributes, terminal_attributes, Resource};
 #[cfg(target_os = "linux")]
 pub use os::posix::{
-    change_directory, check_access, child_directory, directory_names, isatty, isatty_fd, make_node,
-    process_gone, random_bytes, replace_umask, set_file_times, set_link_times_at, wait_interval,
-    Entry,
+    change_directory, check_access, child_directory, directory_names, fstatfs, isatty, isatty_fd,
+    make_node, process_gone, random_bytes, replace_umask, set_file_times, set_link_times_at,
+    statfs, wait_interval, Entry,
 };
 #[cfg(target_os = "breenix")]
 pub mod identity;
@@ -207,8 +207,6 @@ mod directory;
 #[cfg(target_os = "breenix")]
 pub use directory::{directory_names, Entry};
 
-mod file_status;
-pub use file_status::{fstatfs, mounts, statfs, Mount};
 #[cfg(target_os = "breenix")]
 pub use file_status::{group_name, owner_name};
 

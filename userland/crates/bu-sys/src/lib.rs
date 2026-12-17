@@ -2,6 +2,12 @@
 
 pub mod configuration;
 pub mod errno;
+mod file_status;
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
+pub use file_status::mounts;
+pub use file_status::Mount;
+#[cfg(target_os = "breenix")]
+pub use file_status::{fstatfs, statfs};
 mod mode;
 mod os;
 mod types;

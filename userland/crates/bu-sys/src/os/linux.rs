@@ -49,6 +49,34 @@ pub(crate) struct Stat {
     tail: [u64; 3],
 }
 
+// statvfs(3) and statfs(2), LP64. volume_fields compares path and fd.
+// On /dev the two calls wrote 112 and 120 bytes into sentinel buffers.
+// NAME_MAX was at 80 and 64, respectively. Only statfs returned both
+// words of the filesystem ID. mounted_volumes checks the type on /proc.
+#[repr(C)]
+pub(crate) struct Vfs {
+    pub bsize: u64,
+    pub frsize: u64,
+    pub blocks: u64,
+    pub bfree: u64,
+    pub bavail: u64,
+    pub files: u64,
+    pub ffree: u64,
+    favail: u64,
+    fsid: u64,
+    pub flags: u64,
+    pub namemax: u64,
+    spare: [u64; 3],
+}
+
+#[repr(C)]
+pub(crate) struct StatFs {
+    pub kind: i64,
+    sizes_and_counts: [u64; 6],
+    pub fsid: [i32; 2],
+    tail: [u64; 7],
+}
+
 // mknod(2) and umask(2), checked by node_mode.
 pub(crate) type Mode = u32;
 pub(crate) type Device = u64;
@@ -58,6 +86,11 @@ pub(crate) type Device = u64;
 // accounts found the home pointer at byte 32. resolver found the canonical
 // name at byte 32 and the address at byte 24.
 table! {
+    "statfs(2)" => mounted_volumes {
+        PROC_MAGIC: i64 = 0x9fa0;
+        TMPFS_MAGIC: i64 = 0x01021994;
+        OVERLAY_MAGIC: i64 = 0x794c7630;
+    }
     "clock_gettime(2), clock_settime(2)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     "open(2), unlinkat(2)" => pinned_entries {
         O_CLOEXEC: u32 = 0x80000;
