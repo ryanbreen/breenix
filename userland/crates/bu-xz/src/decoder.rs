@@ -1,0 +1,684 @@
+use super::{container::*, model::*, *};
+use io::{BufReader, Result};
+
+struct Input<'a, R> {
+    r: BufReader<R>,
+    pos: usize,
+    end: usize,
+    meter: &'a mut Meter,
+}
+impl<R: Read> Input<'_, R> {
+    fn maybe(&mut self) -> Result<Option<u8>> {
+        require(self.pos < self.end)?;
+        self.meter.charge(1)?;
+        let mut b = [0];
+        if self.r.read(&mut b)? == 0 {
+            return Ok(None);
+        }
+        self.pos += 1;
+        Ok(Some(b[0]))
+    }
+    fn byte(&mut self) -> Result<u8> {
+        self.maybe()?.ok_or_else(|| error(EOF))
+    }
+    fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+        for b in out {
+            *b = self.byte()?
+        }
+        Ok(())
+    }
+    fn size(&mut self) -> Result<usize> {
+        Ok(1 + u16::from_be_bytes([self.byte()?, self.byte()?]) as usize)
+    }
+}
+
+// Pavlov, "Range Decoder" and "The Bit Decoding with Probability Model".
+struct Range<'a, 'm, R> {
+    input: &'a mut Input<'m, R>,
+    range: u32,
+    code: u32,
+}
+impl<R: Read> Range<'_, '_, R> {
+    // Normalize before consuming the next bit, so an incomplete final
+    // normalization cannot suppress an already decoded symbol.
+    fn normalize(&mut self) -> Result<()> {
+        if self.range < TOP {
+            self.range <<= 8;
+            self.code = self.code << 8 | u32::from(self.input.byte()?);
+        }
+        Ok(())
+    }
+}
+impl<R: Read> Bits for Range<'_, '_, R> {
+    fn split(&mut self, p: Option<u16>, _: usize) -> Result<usize> {
+        self.normalize()?;
+        let bound = p.map_or(self.range >> 1, |prob| (self.range >> 11) * prob as u32);
+        let bit = self.code >= bound;
+        if bit {
+            self.code -= bound;
+            self.range = if p.is_none() {
+                bound
+            } else {
+                self.range - bound
+            }
+        } else {
+            self.range = bound
+        }
+        require(self.code < self.range)?;
+        Ok(bit as usize)
+    }
+}
+
+pub(super) enum Check {
+    None,
+    C32(u32),
+    C64(u64),
+    Sha(Box<dyn bu_hash::Digest>),
+    Reserved(usize),
+}
+impl Check {
+    pub(super) fn new(id: u8) -> Self {
+        match id {
+            0 => Self::None,
+            1 => Self::C32(0),
+            4 => Self::C64(0),
+            10 => Self::Sha(bu_hash::new("sha256", None).unwrap()),
+            _ => Self::Reserved(4 << ((id - 1) / 3)),
+        }
+    }
+    pub(super) fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::C32(n) => *n = bu_crc::crc32(*n, data),
+            Self::C64(n) => *n = bu_crc::crc64(*n, data),
+            Self::Sha(h) => h.update(data),
+            _ => (),
+        }
+    }
+    pub(super) fn bytes(self) -> Result<Vec<u8>> {
+        Ok(match self {
+            Self::None => vec![],
+            Self::C32(n) => n.to_le_bytes().to_vec(),
+            Self::C64(n) => n.to_le_bytes().to_vec(),
+            Self::Sha(h) => h.finish(),
+            Self::Reserved(_) => return Err(error("Unsupported integrity check")),
+        })
+    }
+    fn verify(self, i: &mut Input<impl Read>, ignore: bool) -> Result<()> {
+        if ignore {
+            let n = if let Self::Reserved(n) = self {
+                n
+            } else {
+                self.bytes()?.len()
+            };
+            return i.fill(&mut vec![0; n]);
+        }
+        for b in self.bytes()? {
+            require(i.byte()? == b)?
+        }
+        Ok(())
+    }
+}
+
+// History stores the raw LZMA bytes. Delta reversal (.xz 5.3.3) must
+// precede the integrity check and use a separate ring.
+struct Window<'a, W> {
+    out: &'a mut W,
+    history: Vec<u8>,
+    size: usize,
+    pos: usize,
+    total: u64,
+    buf: Vec<u8>,
+    delta: Vec<(usize, [u8; 256])>,
+    check: Check,
+}
+impl<'a, W: Write> Window<'a, W> {
+    fn new(
+        out: &'a mut W,
+        size: usize,
+        limit: usize,
+        check: u8,
+        delta: Vec<usize>,
+    ) -> Result<Self> {
+        // Budget the dictionary before consuming any payload. Grow on demand
+        // so that a tiny file with a large preset stays small.
+        // Reserve the decoder working set before admitting a dictionary.
+        if limit <= MIB {
+            return Err(io::Error::other(MemoryNeeded(MIB)));
+        }
+        if size + MIB > limit {
+            return Err(io::Error::other(MemoryNeeded(size + MIB)));
+        }
+        Ok(Self {
+            out,
+            history: vec![],
+            size,
+            pos: 0,
+            total: 0,
+            buf: Vec::with_capacity(16384),
+            delta: delta.into_iter().map(|d| (d, [0; 256])).collect(),
+            check: Check::new(check),
+        })
+    }
+    fn get(&self, d: usize) -> Result<u8> {
+        require(d <= self.pos && d <= self.size)?;
+        Ok(self.history[(self.pos - d) % self.size])
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.out.write_all(&self.buf)?;
+        self.check.update(&self.buf);
+        self.buf.clear();
+        Ok(())
+    }
+    fn push(&mut self, mut b: u8) -> Result<()> {
+        if self.pos < self.size {
+            if self.history.len() == self.history.capacity() {
+                self.history
+                    .try_reserve_exact(self.history.len().max(4096).min(self.size - self.pos))
+                    .map_err(|_| error("Memory allocation failed"))?;
+            }
+            self.history.push(b)
+        } else {
+            self.history[self.pos % self.size] = b
+        }
+        self.pos += 1;
+        for (dist, ring) in &mut self.delta {
+            let p = self.total as usize;
+            b = b.wrapping_add(ring[p.wrapping_sub(*dist) & 255]);
+            ring[p & 255] = b;
+        }
+        self.total += 1;
+        self.buf.push(b);
+        if self.buf.len() == self.buf.capacity() {
+            self.flush()?
+        }
+        Ok(())
+    }
+    fn run(
+        &mut self,
+        i: &mut Input<impl Read>,
+        model: &mut Model,
+        state: &mut State,
+        len: u64,
+        chunk: bool,
+    ) -> Result<()> {
+        let mut init = [0; 5];
+        i.fill(&mut init)?;
+        let code = u32::from_be_bytes(init[1..].try_into().unwrap());
+        require(init[0] == 0 && code != u32::MAX)?;
+        let mut rc = Range {
+            input: i,
+            range: u32::MAX,
+            code,
+        };
+        let mut left = len;
+        loop {
+            if left == 0 {
+                rc.normalize()?;
+            }
+            if left == 0 && rc.code == 0 {
+                return Ok(());
+            }
+            require(!chunk || left != 0)?;
+            let prev = if self.pos == 0 { 0 } else { self.get(1)? };
+            let predicted = if state.kind >= 7 {
+                self.get(state.reps[0])?
+            } else {
+                0
+            };
+            let token = model.token(&mut rc, *state, self.pos, prev, predicted, Token::End)?;
+            if matches!(token, Token::End) {
+                rc.normalize()?;
+                return require(!chunk && (len == u64::MAX || left == 0) && rc.code == 0);
+            }
+            // Release only the prefix that fits the declared size. The
+            // oversized match is still a data error (ignore fixture).
+            let n = token.len().min(left as usize);
+            rc.input.meter.charge(n)?;
+            left -= n as u64;
+            state.advance(token);
+            if let Token::Literal(b) = token {
+                self.push(b)?
+            } else {
+                for _ in 0..n {
+                    self.push(self.get(state.reps[0])?)?
+                }
+            }
+            require(n == token.len())?;
+        }
+    }
+    // LZMA2 packet control and sizes, Wikipedia oldid 1375472761.
+    fn chunks(&mut self, i: &mut Input<impl Read>) -> Result<()> {
+        let mut model = None;
+        let mut prop = None;
+        let mut state = State::default();
+        loop {
+            let control = i.byte()?;
+            if control == 0 {
+                return Ok(());
+            }
+            if control == 1 || control >= 224 {
+                self.pos = 0;
+                self.history.clear();
+                prop = None
+            } else {
+                require(self.pos != 0)?
+            }
+            if control <= 2 {
+                let n = i.size()?;
+                i.meter.charge(n)?;
+                for _ in 0..n {
+                    self.push(i.byte()?)?
+                }
+                model = None;
+                continue;
+            }
+            require(control >= 128)?;
+            let n = ((control as u64 & 31) << 16) + i.size()? as u64;
+            let packed = i.size()?;
+            if control >= 192 {
+                prop = Some(i.byte()?)
+            }
+            if control >= 160 {
+                model = Some(Model::new(prop.ok_or_else(|| error(BAD))?, true)?);
+                state = State::default()
+            }
+            i.end = i.pos.checked_add(packed).ok_or_else(|| error(BAD))?;
+            self.run(
+                i,
+                model.as_mut().ok_or_else(|| error(BAD))?,
+                &mut state,
+                n,
+                true,
+            )?;
+            require(i.pos == i.end)?;
+            i.end = usize::MAX;
+        }
+    }
+}
+
+fn legacy(i: &mut Input<impl Read>, out: &mut impl Write, opt: Options, prop: u8) -> Result<()> {
+    // Pavlov, "lzma file format" and "LZMA Decoding modes".
+    if prop >= 225 {
+        return Err(error(FORMAT));
+    }
+    let mut h = [0; 12];
+    i.fill(&mut h)?;
+    let dict = le(&h) as usize;
+    if opt.format == Format::Auto
+        && dict != u32::MAX as usize
+        && !dict.is_power_of_two()
+        && !(dict.is_multiple_of(3) && (dict / 3).is_power_of_two())
+    {
+        return Err(error(FORMAT));
+    }
+    let len = u64::from_le_bytes(h[4..].try_into().unwrap());
+    let tables = 1536usize << (prop % 9 + prop / 9 % 5);
+    let mut window = Window::new(
+        out,
+        dict.max(4096),
+        opt.memory.saturating_sub(tables),
+        0,
+        vec![],
+    )?;
+    let result = window.run(
+        i,
+        &mut Model::new(prop, false)?,
+        &mut State::default(),
+        len,
+        false,
+    );
+    window.flush()?;
+    result?;
+    require(opt.single || i.maybe()?.is_none())
+}
+
+fn payload(
+    i: &mut Input<impl Read>,
+    out: &mut impl Write,
+    opt: Options,
+    id: u8,
+    desc: Block,
+) -> Result<(u64, usize)> {
+    let mut window = Window::new(out, desc.dict, opt.memory, id, desc.delta)?;
+    let data = i.pos;
+    let result = window.chunks(i);
+    window.flush()?;
+    result?;
+    let packed = i.pos - data;
+    require(
+        desc.packed.is_none_or(|n| n == packed as u64)
+            && desc.unpacked.is_none_or(|n| n == window.total),
+    )?;
+    let padding = packed.wrapping_neg() & 3;
+    for _ in 0..padding {
+        require(i.byte()? == 0)?
+    }
+    window.check.verify(i, opt.ignore_check)?;
+    Ok((window.total, padding))
+}
+
+// Only blocks that advertise both sizes can be scheduled independently.
+// Decode into fixed slices, even if a block lies about its expanded length.
+struct Job {
+    bytes: Vec<u8>,
+    expanded: usize,
+    desc: Block,
+}
+impl Job {
+    fn run(self, opt: Options, id: u8) -> Result<(Vec<u8>, Result<u64>)> {
+        let mut data = Vec::new();
+        data.try_reserve_exact(self.expanded)
+            .map_err(|_| error("Memory allocation failed"))?;
+        data.resize(self.expanded, 0);
+        let mut dst = data.as_mut_slice();
+        let mut meter = Meter::default();
+        let mut src = Input {
+            r: BufReader::new(self.bytes.as_slice()),
+            pos: 0,
+            end: usize::MAX,
+            meter: &mut meter,
+        };
+        let result = payload(&mut src, &mut dst, opt, id, self.desc)
+            .map(|(n, _)| n)
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::WriteZero {
+                    error(BAD)
+                } else {
+                    e
+                }
+            });
+        let left = dst.len();
+        data.truncate(self.expanded - left);
+        Ok((data, result))
+    }
+}
+fn drain(
+    batch: &mut Vec<Job>,
+    out: &mut impl Write,
+    opt: Options,
+    id: u8,
+    meter: &mut Meter,
+) -> Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    std::thread::scope(|scope| {
+        let mut jobs = vec![];
+        let mut iter = batch.drain(..);
+        let first = iter.next().unwrap();
+        for job in iter {
+            jobs.push(std::thread::Builder::new().spawn_scoped(scope, move || job.run(opt, id))?);
+        }
+        let mut emit = |(data, result): (Vec<u8>, Result<u64>)| {
+            meter.charge(data.len())?;
+            out.write_all(&data)?;
+            result.map(|_| ())
+        };
+        emit(first.run(opt, id)?)?;
+        for job in jobs {
+            emit(
+                job.join()
+                    .map_err(|_| error("Decompression worker failed"))??,
+            )?
+        }
+        Ok(())
+    })
+}
+
+fn stream(i: &mut Input<impl Read>, out: &mut impl Write, opt: Options) -> Result<()> {
+    let mut h = [0; 12];
+    h[0] = MAGIC[0];
+    i.fill(&mut h[1..])?;
+    let id = header(&h)?;
+    // Compare the canonical VLI records incrementally, keeping a fixed
+    // digest instead of allocating an attacker-controlled record vector.
+    let mut blocks = bu_hash::new("sha256", None).unwrap();
+    let mut count = 0;
+    let mut record = Vec::with_capacity(18);
+    let cpu = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8);
+    let workers = if opt.threads == 0 {
+        cpu
+    } else {
+        cpu.min(opt.threads)
+    };
+    let budget = opt.memory.min(if opt.mt_memory == 0 {
+        256 * MIB
+    } else {
+        opt.mt_memory
+    });
+    let mut used = 0;
+    let mut batch = vec![];
+    loop {
+        let b = i.byte()?;
+        if b == 0 {
+            drain(&mut batch, out, opt, id, i.meter)?;
+            break;
+        }
+        let start = i.pos - 1;
+        let mut bytes = vec![0; (1 + b as usize) * 4];
+        bytes[0] = b;
+        i.fill(&mut bytes[1..])?;
+        let desc = block(&bytes)?;
+        let sizes = desc.packed.zip(desc.unpacked).and_then(|(p, u)| {
+            // Keep small blocks on the caller. Step-limited decoders charge
+            // work synchronously, before an expansion can take place.
+            if workers < 2 || i.meter.limit != u64::MAX || u < 4096 {
+                return None;
+            }
+            let check = if id == 0 { 0 } else { 4usize << ((id - 1) / 3) };
+            let total = (p as usize).next_multiple_of(4).checked_add(check)?;
+            let cost = total
+                .checked_add(u as usize)?
+                .checked_add(desc.dict + MIB)?;
+            (cost <= budget / 2).then_some((total, u as usize, cost))
+        });
+        if batch.len() == workers || sizes.is_none_or(|(_, _, cost)| cost > budget - used) {
+            drain(&mut batch, out, opt, id, i.meter)?;
+            used = 0;
+        }
+        let padding;
+        let unpacked;
+        if let Some((n, expanded, cost)) = sizes {
+            let mut data = vec![];
+            data.try_reserve_exact(n)
+                .map_err(|_| error("Memory allocation failed"))?;
+            data.resize(n, 0);
+            i.fill(&mut data)?;
+            padding = (desc.packed.unwrap() as usize).wrapping_neg() & 3;
+            unpacked = expanded as u64;
+            batch.push(Job {
+                bytes: data,
+                expanded,
+                desc,
+            });
+            used += cost;
+        } else {
+            (unpacked, padding) = payload(i, out, opt, id, desc)?;
+        }
+        record.clear();
+        put(&mut record, (i.pos - start - padding) as u64);
+        put(&mut record, unpacked);
+        blocks.update(&record);
+        count += 1;
+    }
+    let start = i.pos - 1;
+    let mut sum = bu_crc::crc32(0, &[0]);
+    let mut indexed = bu_hash::new("sha256", None).unwrap();
+    let mut take = || {
+        let b = i.byte()?;
+        sum = bu_crc::crc32(sum, &[b]);
+        Ok(b)
+    };
+    require(vli(&mut take)? == count)?;
+    for _ in 0..count {
+        record.clear();
+        put(&mut record, vli(&mut take)?);
+        put(&mut record, vli(&mut take)?);
+        indexed.update(&record)
+    }
+    require(indexed.finish() == blocks.finish())?;
+    while !(i.pos - start).is_multiple_of(4) {
+        require(i.byte()? == 0)?;
+        sum = bu_crc::crc32(sum, &[0])
+    }
+    let mut checksum = [0; 4];
+    i.fill(&mut checksum)?;
+    require(le(&checksum) == sum)?;
+    let size = i.pos - start;
+    i.fill(&mut h)?;
+    verify_footer(&h, size, id)
+}
+
+// Lzip manual, section 5, File format. Version 0 predates the
+// member-size field (xz(1), lzip compatibility).
+fn lzip(i: &mut Input<impl Read>, out: &mut impl Write, o: Options) -> Result<()> {
+    loop {
+        let start = i.pos;
+        let mut h = [0; 6];
+        i.fill(&mut h)?;
+        require(&h[..4] == b"LZIP")?;
+        if h[4] > 1 {
+            return Err(error(UNSUPPORTED));
+        }
+        let log = h[5] & 31;
+        require((12..=29).contains(&log))?;
+        let base = 1usize << log;
+        let dict = base - (base >> 4) * usize::from(h[5] >> 5);
+        require(dict >= 4096)?;
+        let mut w = Window::new(out, dict, o.memory, 1, vec![])?;
+        let result = w.run(
+            i,
+            &mut Model::new(DEFAULT_PROP, false)?,
+            &mut State::default(),
+            u64::MAX,
+            false,
+        );
+        w.flush()?;
+        result?;
+        w.check.verify(i, o.ignore_check)?;
+        let mut size = [0; 8];
+        i.fill(&mut size)?;
+        require(u64::from_le_bytes(size) == w.total)?;
+        if h[4] == 1 {
+            i.fill(&mut size)?;
+            require(u64::from_le_bytes(size) == (i.pos - start) as u64)?;
+        }
+        if o.single {
+            return Ok(());
+        }
+        // xz(1) permits trailing non-member data after a lzip archive.
+        use io::BufRead;
+        if i.r.fill_buf()?.first() != Some(&b'L') {
+            return Ok(());
+        }
+    }
+}
+fn raw(i: &mut Input<impl Read>, out: &mut impl Write, o: Options) -> Result<()> {
+    let filters = o.delta.into_iter().rev().filter(|&d| d != 0).collect();
+    let mut w = Window::new(out, o.dict(), o.memory, 0, filters)?;
+    let result = if o.lzma1 {
+        w.run(
+            i,
+            &mut Model::new(o.prop, true)?,
+            &mut State::default(),
+            u64::MAX,
+            false,
+        )
+    } else {
+        w.chunks(i)
+    };
+    w.flush()?;
+    result?;
+    require(o.single || i.maybe()?.is_none())
+}
+
+fn probe(r: impl Read, opt: Options) -> Result<(Vec<u8>, Option<Format>)> {
+    // Bound lookahead at the size of the legacy header.
+    let mut prefix = vec![];
+    if opt.format != Format::Raw {
+        r.take(13).read_to_end(&mut prefix)?;
+    }
+    let xz = prefix.starts_with(MAGIC) && matches!(opt.format, Format::Auto | Format::Xz);
+    let lz = prefix.starts_with(b"LZIP") && matches!(opt.format, Format::Auto | Format::Lzip);
+    let alone = opt.format == Format::Lzma
+        || (opt.format == Format::Auto && prefix.len() == 13 && prefix[0] < 225 && {
+            let d = le(&prefix[1..]);
+            d == u32::MAX
+                || d.is_power_of_two()
+                || (d.is_multiple_of(3) && (d / 3).is_power_of_two())
+        });
+    let format = if xz {
+        Some(Format::Xz)
+    } else if lz {
+        Some(Format::Lzip)
+    } else if alone {
+        Some(Format::Lzma)
+    } else {
+        (opt.format == Format::Raw).then_some(Format::Raw)
+    };
+    Ok((prefix, format))
+}
+
+/// Consume just the decoder's lookahead before reporting a suffix warning.
+pub fn check_format(r: impl Read, opt: Options) -> Result<()> {
+    probe(r, opt)?.1.map(|_| ()).ok_or_else(|| error(FORMAT))
+}
+
+pub fn read(mut r: impl Read, mut out: impl Write, opt: Options, meter: &mut Meter) -> Result<()> {
+    let (prefix, format) = probe(&mut r, opt)?;
+    // Replay the sniffed bytes even when -dcf copies an unrecognized stream.
+    let mut source = prefix.as_slice().chain(r);
+    let Some(format) = format else {
+        if opt.passthrough {
+            let mut data = [0; 16384];
+            loop {
+                let n = source.read(&mut data)?;
+                if n == 0 {
+                    break;
+                }
+                meter.charge(2 * n)?;
+                out.write_all(&data[..n])?;
+            }
+            return Ok(());
+        }
+        // Rejected lookahead does not pass through Input::maybe.
+        meter.charge(prefix.len().max(1))?;
+        return Err(error(FORMAT));
+    };
+    let mut i = Input {
+        r: BufReader::new(source),
+        meter,
+        pos: 0,
+        end: usize::MAX,
+    };
+    if format == Format::Raw {
+        return raw(&mut i, &mut out, opt);
+    }
+    if format == Format::Lzip {
+        return lzip(&mut i, &mut out, opt);
+    }
+    let b = i.maybe()?.ok_or_else(|| error(FORMAT))?;
+    if format == Format::Lzma {
+        return legacy(&mut i, &mut out, opt, b);
+    }
+    loop {
+        stream(&mut i, &mut out, opt)?;
+        if opt.single {
+            return Ok(());
+        }
+        loop {
+            match i.maybe()? {
+                None => return Ok(()),
+                Some(0) => {
+                    for _ in 0..3 {
+                        require(i.byte()? == 0)?
+                    }
+                }
+                Some(x) if x == MAGIC[0] => break,
+                _ => return Err(error(BAD)),
+            }
+        }
+    }
+}

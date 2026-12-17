@@ -261,6 +261,7 @@ fn main() {
         "    pub(crate) fn open_writer(",
         "    pub(crate) fn refuse_text_busy(",
         "    pub(crate) fn has_dirty(",
+        "    pub(crate) fn dirty_indexes(",
         "    pub(crate) fn nonempty(",
         "    pub(crate) fn needs_service(",
         "    pub(crate) fn idle(",

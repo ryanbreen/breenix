@@ -22,6 +22,31 @@ use alloc::{
 };
 
 const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
+
+// BreenFS format::Xattr limits each record to 4096 value bytes. Keep
+// the first record under its ordinary name. For additional records use
+// a private namespace outside xattr(7), replacing the namespace prefix
+// so even a 255-byte name fits. The suffix stays byte-for-byte intact.
+const XATTR_PART: usize = 4096;
+const PART_PREFIX: &[u8] = b"\xffBX";
+const XATTR_MAX: usize = 64 * 1024; // xattr(7)
+
+fn part_name(name: &[u8], index: usize) -> Result<Vec<u8>, format::Error> {
+    let mut part = format::copied(name)?;
+    let Some(dot) = name.iter().position(|&b| b == b'.') else { return Err(format::Error::Invalid); };
+    if !matches!(&name[..dot], b"user" | b"trusted" | b"security") { return Err(format::Error::Invalid); }
+    part[..3].copy_from_slice(PART_PREFIX);
+    part[3] = name[0];
+    part[4] = index as u8;
+    part.copy_within(dot + 1.., 5);
+    part.truncate(name.len() - (dot + 1) + 5);
+    Ok(part)
+}
+
+pub fn xattr_edits_for(old: usize, new: usize) -> u64 {
+    // The inode and each replaced, new, or removed record.
+    1 + old.max(new).div_ceil(XATTR_PART).max(1) as u64
+}
 /// The EXTENT items one trim batch changes (DEV-97(3)). A batch is its own
 /// unit: a shrink's first, a publication's, or one a growing edit runs. A
 /// write's unit plans up to 256 EXTENT inserts for one run (vfs.rs
@@ -3171,6 +3196,47 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         })?;
         Ok(items)
     }
+    /// lseek(2). Merge allocated ranges with the visible dirty pages in
+    /// logical order. Adjacent allocations describe one data region even
+    /// when their physical blocks and generations differ.
+    pub fn seek_region<E: From<Error>>(
+        &self, ino: u64, size: u64, start: u64, data: bool, pages: impl Iterator<Item = u64>,
+    ) -> Result<Option<u64>, E> {
+        if start >= size { return Ok(None); }
+        let block = BLOCK_SIZE as u64;
+        let mut dirty = pages.map(|index| index * block).skip_while(|&off| off + block <= start).peekable();
+        let mut cursor = start;
+        let mut answer = None;
+        let mut advance = |from: u64, to: u64| {
+            if answer.is_some() || cursor >= size { return false; }
+            if to <= cursor { return true; }
+            if data {
+                answer = Some(cursor.max(from));
+            } else if from > cursor {
+                answer = Some(cursor);
+            } else {
+                cursor = to.min(size);
+                return cursor < size;
+            }
+            false
+        };
+        // As in extents_within, a REF spans at most 256 blocks (design 2.4).
+        let lower = (start / block).saturating_sub(255) * block;
+        self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
+            self.inode_key(ino, format::EXTENT, size - 1), &mut |key, bytes| {
+                preemption_point();
+                while let Some(off) = dirty.next_if(|&off| off < key.offset) {
+                    if !advance(off, off + block) { return Ok(false); }
+                }
+                let m = Mapped::new(key, Extent::decode(bytes)?)?;
+                Ok(advance(m.offset, m.end))
+            })?;
+        for off in dirty.take_while(|&off| off < size) {
+            if !advance(off, off + block) { break; }
+        }
+        Ok(answer.or_else(|| (!data).then_some(cursor)))
+    }
+
     pub(super) fn extents(&self, ino: u64) -> Result<Vec<(Key, Extent)>, Error> {
         let items = self.range(
             ino,
@@ -4144,6 +4210,45 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(records)
     }
+    // The live mount observes Error directly. Projected roots carry ReadError
+    // through their read pass. Both retain the original metadata diagnostics.
+    pub fn xattr_value<E: From<Error>>(&self, ino: u64, name: &[u8]) -> Result<Option<Vec<u8>>, E> {
+        let record = |name: &[u8]| {
+            let key = self.inode_key(ino, format::XATTR, siphash::hash(&self.hash_key, name));
+            let Some(bytes) = self.search(ino, key)? else { return Ok::<_, Error>(None); };
+            Ok(xattrs(&bytes)?.into_iter().find(|x| x.name == name).map(|x| x.value))
+        };
+        let Some(mut value) = record(name)? else { return Ok(None); };
+        if value.len() == XATTR_PART && [b"user.".as_slice(), b"trusted.", b"security."].iter().any(|ns| name.starts_with(ns)) {
+            for index in 1..XATTR_MAX / XATTR_PART {
+                let part = part_name(name, index).map_err(Error::from)?;
+                let Some(next) = record(&part)? else { break; };
+                value.try_reserve(next.len()).map_err(|_| Error::ENOMEM)?;
+                value.extend_from_slice(&next);
+                if next.len() < XATTR_PART { break; }
+            }
+        }
+        Ok(Some(value))
+    }
+
+    /// Stream listxattr names without retaining the values of other attributes.
+    pub fn xattr_list<E: From<Error>>(&self, ino: u64, visible: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>, E> {
+        let mut out = Vec::new();
+        self.visit(ino, self.inode_key(ino, format::XATTR, 0),
+            self.inode_key(ino, format::XATTR, u64::MAX), &mut |_, bytes| {
+                for record in xattrs(bytes)? {
+                    if !record.name.starts_with(PART_PREFIX) && visible(&record.name) {
+                        out.try_reserve(record.name.len() + 1).map_err(|_| Error::ENOMEM)?;
+                        out.extend_from_slice(&record.name);
+                        out.push(0);
+                        if out.len() > XATTR_MAX { return Ok(false); }
+                    }
+                }
+                Ok(true)
+            })?;
+        Ok(out)
+    }
+
     pub fn xattr(
         &mut self,
         ino: u64,
@@ -4151,10 +4256,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         value: Option<&[u8]>,
         at: Time,
     ) -> Result<(), Error> {
-        // Planned before its first change, as `setattr` is (DEV-275(2)).
-        self.staged_whole(|files| files.xattr_edits(ino, name, value, at))
+        // Single-record writers retain the format limit. Removal and replacement
+        // also retire continuations when operating on a private release view.
+        if value.is_some_and(|v| v.len() > XATTR_PART) { return Err(Error::EINVAL); }
+        self.apply_xattr(ino, name, value, at)
     }
-    fn xattr_edits(
+
+    /// Plan the inode, value, and removal of any old tail as one edit (DEV-275(2)).
+    pub fn apply_xattr(
         &mut self,
         ino: u64,
         name: &[u8],
@@ -4164,46 +4273,55 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.require_writable()?;
         let mut i = self.inode(ino)?;
         valid_time(at)?;
-        if name.is_empty()
-            || name.len() > 255
-            || name.contains(&0)
-            || value.is_some_and(|v| v.len() > 4096)
-        {
+        let len = value.map_or(0, <[u8]>::len);
+        if name.is_empty() || name.len() > 255 || name.contains(&0) || len > XATTR_MAX {
             return Err(Error::EINVAL);
         }
-        let k = self.inode_key(ino, format::XATTR, siphash::hash(&self.hash_key, name));
-        let old = btree::search(&self.txn.view(), self.tree(ino).root, k)?.unwrap_or_default();
-        let mut records = xattrs(&old)?;
-        let found = records.iter().position(|x| x.name == name);
-        if value.is_none() && found.is_none() {
-            return Err(Error::ENODATA);
-        }
-        if let Some(n) = found {
-            records.remove(n);
-        }
-        if let Some(v) = value {
-            records.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-            records.push(Xattr {
-                name: format::copied(name)?,
-                value: format::copied(v)?,
-            });
-        }
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(records.iter().map(Xattr::encoded_len).sum())
-            .map_err(|_| Error::ENOMEM)?;
-        for record in &records {
-            record.encode_into(&mut bytes);
-        }
-        if bytes.len() > 6144 {
-            return Err(Error::ENOSPC);
-        }
-        if bytes.is_empty() {
-            self.delete(ino, k)?;
-        } else {
-            self.insert(ino, k, &bytes)?;
-        }
-        i.ctime = at;
-        self.put_inode(ino, i)
+        let old = self.xattr_value::<Error>(ino, name)?.map_or(0, |bytes| bytes.len());
+        self.staged_whole(|files| {
+            let mut edit = |name: &[u8], value: Option<&[u8]>| {
+                let k = files.inode_key(ino, format::XATTR, siphash::hash(&files.hash_key, name));
+                let old = files.search(ino, k)?.unwrap_or_default();
+                let mut records = xattrs(&old)?;
+                let found = records.iter().position(|x| x.name == name);
+                if value.is_none() && found.is_none() {
+                    return Err(Error::ENODATA);
+                }
+                if let Some(n) = found {
+                    records.remove(n);
+                }
+                if let Some(v) = value {
+                    records.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    records.push(Xattr {
+                        name: format::copied(name)?,
+                        value: format::copied(v)?,
+                    });
+                }
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(records.iter().map(Xattr::encoded_len).sum())
+                    .map_err(|_| Error::ENOMEM)?;
+                for record in &records {
+                    record.encode_into(&mut bytes);
+                }
+                if bytes.len() > 6144 {
+                    return Err(Error::ENOSPC);
+                }
+                if bytes.is_empty() {
+                    files.delete(ino, k)?;
+                } else {
+                    files.insert(ino, k, &bytes)?;
+                }
+                Ok(())
+            };
+            edit(name, value.map(|v| &v[..len.min(XATTR_PART)]))?;
+            for index in 1..old.max(len).div_ceil(XATTR_PART) {
+                let offset = index * XATTR_PART;
+                let part = value.filter(|_| offset < len).map(|v| &v[offset..len.min(offset + XATTR_PART)]);
+                edit(&part_name(name, index)?, part)?;
+            }
+            i.ctime = at;
+            files.put_inode(ino, i)
+        })
     }
     pub fn fsync(
         &mut self,

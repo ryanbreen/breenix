@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "program": "lzma",
+  "binary": "lzma",
+  "cases": [
+    {
+      "id": "encode-0",
+      "argv": [
+        "-0",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-6",
+      "argv": [
+        "-6",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-9",
+      "argv": [
+        "-9",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "encode-9e",
+      "argv": [
+        "-9e",
+        "-c",
+        "-T0"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    },
+    {
+      "id": "read",
+      "argv": [
+        "-d",
+        "-c"
+      ],
+      "source": "gnu"
+    },
+    {
+      "id": "custom",
+      "argv": [
+        "-zc",
+        "--lzma1=preset=0,dict=64KiB,lc=2,lp=2,pb=1,mode=normal,mf=bt4,nice=64,depth=15"
+      ],
+      "source": "gnu",
+      "cross_decode": true
+    }
+  ]
+}

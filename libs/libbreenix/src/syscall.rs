@@ -54,6 +54,19 @@ pub mod nr {
     pub const UMOUNT2: u64 = 166;
     pub const POLL: u64 = 7;
     pub const LSEEK: u64 = 8;
+    // Rust libc 0.2.191 Linux SYS_*xattr constants.
+    pub const SETXATTR: u64 = 188;
+    pub const LSETXATTR: u64 = 189;
+    pub const FSETXATTR: u64 = 190;
+    pub const GETXATTR: u64 = 191;
+    pub const LGETXATTR: u64 = 192;
+    pub const FGETXATTR: u64 = 193;
+    pub const LISTXATTR: u64 = 194;
+    pub const LLISTXATTR: u64 = 195;
+    pub const FLISTXATTR: u64 = 196;
+    pub const REMOVEXATTR: u64 = 197;
+    pub const LREMOVEXATTR: u64 = 198;
+    pub const FREMOVEXATTR: u64 = 199;
     pub const MMAP: u64 = 9;
     pub const MPROTECT: u64 = 10;
     pub const MUNMAP: u64 = 11;
@@ -287,6 +300,19 @@ pub mod nr {
     pub const PIPE2: u64 = 59;
     pub const GETDENTS64: u64 = 61;
     pub const LSEEK: u64 = 62;
+    // Rust libc 0.2.191 Linux SYS_*xattr constants.
+    pub const SETXATTR: u64 = 5;
+    pub const LSETXATTR: u64 = 6;
+    pub const FSETXATTR: u64 = 7;
+    pub const GETXATTR: u64 = 8;
+    pub const LGETXATTR: u64 = 9;
+    pub const FGETXATTR: u64 = 10;
+    pub const LISTXATTR: u64 = 11;
+    pub const LLISTXATTR: u64 = 12;
+    pub const FLISTXATTR: u64 = 13;
+    pub const REMOVEXATTR: u64 = 14;
+    pub const LREMOVEXATTR: u64 = 15;
+    pub const FREMOVEXATTR: u64 = 16;
     pub const READ: u64 = 63;
     pub const WRITE: u64 = 64;
     pub const READV: u64 = 65;

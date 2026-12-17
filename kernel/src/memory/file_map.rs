@@ -2708,6 +2708,17 @@ impl MapState {
         self.state.dirty.load(Ordering::Acquire)
     }
 
+    /// Walk shared stores that may still be waiting for writeback. Release
+    /// the map lock before the caller visits filesystem extents.
+    pub(crate) fn dirty_indexes(&self, mut first: u64, last: u64) -> impl Iterator<Item = u64> + '_ {
+        core::iter::from_fn(move || {
+            let inner = self.state.inner.lock();
+            let (index, _) = inner.pages.dirty(first, last).next()?;
+            first = index + 1;
+            Some(index)
+        })
+    }
+
     pub(crate) fn request_writeback(&self) {
         if self.has_dirty() {
             self.requeue_writeback();

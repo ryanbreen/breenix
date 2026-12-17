@@ -179,8 +179,9 @@ fn read_file_vectors(
     // Keep the cursor through scatter so a fault commits only the bytes
     // delivered to this request.
     let mut position = file.position.enter()?;
+    let atime = entry.status_flags() & super::fs::O_NOATIME == 0;
     let data =
-        handlers::read_positional_file(file.open.fs.as_ref(), &file.open.node, *position, len)?;
+        handlers::read_positional_file(file.open.fs.as_ref(), &file.open.node, *position, len, atime)?;
     let copied = scatter(&vectors, &data)?;
     *position += copied;
     Ok(copied)
@@ -247,7 +248,8 @@ fn transfer_at(fd: i32, ptr: u64, count: i32, offset: i64, write: bool) -> Resul
             |allowed| gather(&vectors, allowed, false),
         )
     } else {
-        scatter(&vectors, &handlers::read_positional_file(fs.as_ref(), &node, offset, len)?)
+        let atime = entry.status_flags() & super::fs::O_NOATIME == 0;
+        scatter(&vectors, &handlers::read_positional_file(fs.as_ref(), &node, offset, len, atime)?)
     }
 }
 

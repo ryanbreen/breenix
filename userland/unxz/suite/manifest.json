@@ -1,0 +1,109 @@
+{
+  "format": 1,
+  "program": "unxz",
+  "binary": "unxz",
+  "cases": [
+    {
+      "id": "keep",
+      "argv": [
+        "--keep",
+        "a.txz"
+      ],
+      "source": "gnu",
+      "fixture": "keep",
+      "tree": [
+        "a.txz",
+        "a.tar"
+      ]
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "b.xz"
+      ],
+      "source": "gnu",
+      "fixture": "replace",
+      "tree": [
+        "b.xz",
+        "b"
+      ]
+    },
+    {
+      "id": "damaged",
+      "argv": [
+        "c.xz"
+      ],
+      "source": "gnu",
+      "fixture": "damaged",
+      "tree": [
+        "c.xz",
+        "c"
+      ]
+    },
+    {
+      "id": "collision",
+      "argv": [
+        "out.xz"
+      ],
+      "tree": [
+        "out.xz",
+        "out",
+        "protected"
+      ],
+      "fixture": "collision",
+      "source": "gnu"
+    },
+    {
+      "id": "force",
+      "argv": [
+        "-kf",
+        "out.xz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "out.xz",
+        "out",
+        "protected"
+      ],
+      "fixture": "collision"
+    },
+    {
+      "id": "suffix",
+      "argv": [
+        "-S.bin",
+        "--no-sparse",
+        "zero.bin"
+      ],
+      "source": "gnu",
+      "tree": [
+        "zero.bin",
+        "zero"
+      ],
+      "fixture": "suffix"
+    },
+    {
+      "id": "lzip",
+      "argv": [
+        "a.lz"
+      ],
+      "source": "gnu",
+      "tree": [
+        "a.lz",
+        "a"
+      ],
+      "fixture": "lzip"
+    },
+    {
+      "id": "no-warn",
+      "argv": [
+        "-qQ",
+        "a"
+      ],
+      "source": "gnu",
+      "tree": [
+        "a"
+      ],
+      "fixture": "no-warn"
+    }
+  ]
+}

@@ -132,6 +132,9 @@ impl UfsFile {
             2 => 6,
             _ => return Err(EINVAL as u64),
         });
+        if flags & crate::syscall::fs::O_NOATIME != 0 && !cred.privileged() && cred.euid != path::attrs(attr).uid {
+            return Err(EPERM as u64);
+        }
         if !created && !cred.may(path::attrs(attr), access) {
             return Err(EACCES as u64);
         }
@@ -394,7 +397,15 @@ impl IpcFile for UfsFile {
         Ok(n)
     }
     fn seek(&self, offset: i64, whence: i32) -> Result<u64, u64> {
+        use crate::syscall::fs::{SEEK_DATA, SEEK_HOLE};
         let _serial = self.serial.enter()?;
+        if !self.directory && matches!(whence, SEEK_DATA | SEEK_HOLE) {
+            let start = u64::try_from(offset).map_err(|_| EINVAL as u64)?;
+            let size = path::getattr(self.mount, self.node)?.size;
+            let pos = crate::fs::vfs::dense_region(size, start, whence == SEEK_DATA)?;
+            *self.position.lock() = pos;
+            return Ok(pos);
+        }
         let base = match whence {
             0 => 0,
             1 => *self.position.lock(),

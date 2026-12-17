@@ -1,0 +1,2 @@
+{prog}: (stdin): Memory usage limit reached
+{prog}: 1 MiB of memory is required. The limit is 1 MiB.

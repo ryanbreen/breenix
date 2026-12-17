@@ -1,0 +1,69 @@
+.TH TAR 1 "December 2026" Breenix "User Commands"
+.SH NAME
+tar \- create, inspect, or extract an uncompressed tape archive
+.SH SYNOPSIS
+.B tar
+.RB { \-c | \-t | \-x }
+.RB [ \-f " archive" ]
+.RI [ option ...]
+.RI [ name ...]
+.SH DESCRIPTION
+Choose one operation. Creation walks directories recursively. Listing
+and extraction select the named members and their descendants, or
+the entire archive if no names are given. A missing archive argument
+or a dash selects the standard stream for the operation.
+.SH OPTIONS
+.TP
+.B \-c, \-t, \-x
+Create, list, or extract, respectively. Traditional forms such as
+.B tar xvf bundle.tar
+also work.
+.TP
+.B \-f FILE, \-\-file=FILE
+Read or write FILE. Remote archives are unsupported.
+.TP
+.B \-v, \-\-verbose
+Show names while copying. Add modes, ownership, sizes, and times to listings.
+.TP
+.B \-C DIR, \-\-directory=DIR
+Resolve subsequent input names under DIR or unpack there.
+.TP
+.B \-T FILE, \-\-files\-from=FILE
+Read one member name per line.
+.TP
+.B \-\-exclude=GLOB, \-X FILE
+Omit matching paths. Use a single pattern or a file of patterns.
+.TP
+.B \-\-transform=EXPR
+Rewrite paths with a substitution such as s,^old/,new/,.
+Use g for repeated matches, i to fold case, and x for extended expressions.
+.TP
+.B \-\-strip\-components=N
+Drop N leading path components on extraction. Skip names with no component left.
+.TP
+.B \-p, \-\-same\-permissions
+Restore permission bits irrespective of umask. Only privileged extraction
+with this flag retains set-ID bits.
+.TP
+.B \-\-numeric\-owner
+Use numeric ownership in headers and listings.
+.TP
+.B \-\-format=FORMAT
+Write gnu (default), ustar, pax (also posix), or v7.
+.TP
+.B \-S, \-\-sparse, \-\-hole\-detection=raw
+With \-S, scan data for zero blocks and store extents in GNU or pax output.
+.SH EXTRACTION
+Leading slashes are removed. Parent components are rejected by default.
+With \-P, internal parent references can cancel preceding components
+but cannot escape the destination. Directory traversal never follows
+symbolic links. Extract hard links after their targets. Symbolic links
+are created last, before restoring directory permissions and times.
+.SH EXAMPLES
+.EX
+tar -cf work.tar -C project src
+tar -tf work.tar
+tar -xpf work.tar -C copy
+.EE
+.SH SEE ALSO
+cpio(1)

@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "program": "unlzma",
+  "binary": "unlzma",
+  "cases": [
+    {
+      "id": "keep",
+      "argv": [
+        "-k",
+        "bytes.lzma"
+      ],
+      "source": "gnu",
+      "fixture": "keep",
+      "tree": [
+        "bytes.lzma",
+        "bytes"
+      ]
+    },
+    {
+      "id": "replace",
+      "argv": [
+        "test.tlz"
+      ],
+      "source": "gnu",
+      "fixture": "replace",
+      "tree": [
+        "test.tlz",
+        "test.tar"
+      ]
+    },
+    {
+      "id": "test",
+      "argv": [
+        "-t",
+        "--memlimit-decompress=12MiB",
+        "--memlimit-mt-decompress=1MiB"
+      ],
+      "source": "gnu"
+    }
+  ]
+}

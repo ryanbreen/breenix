@@ -51,6 +51,22 @@ fn cold(disk: Arc<Disk>, ino: u64, length: usize) -> Vec<u8> {
 }
 
 #[test]
+fn kf_seek_sees_shared_store_before_writeback() {
+    let (fs, _disk, node) = fixture(&[]);
+    fs.resize(&node, 2 * PAGE, false, &|_| Ok(())).unwrap();
+    let writer = bind_host(node.clone(), 2 * PAGE, true, true, true);
+    writer.store(PAGE, b'x').unwrap();
+    assert_eq!(read(fs.as_ref(), &node, PAGE, 1), b"x");
+    assert_eq!(fs.seek_region(&node, 0, true), Ok(PAGE));
+    assert_eq!(fs.seek_region(&node, PAGE, false), Ok(2 * PAGE));
+    drop(writer);
+    // A queued writeback has not staged the page yet.
+    node.map.request_writeback();
+    assert_eq!(fs.seek_region(&node, 0, true), Ok(PAGE));
+    assert_eq!(fs.seek_region(&node, PAGE, false), Ok(2 * PAGE));
+}
+
+#[test]
 fn shared_child_stores_and_msync_async_are_visible_to_read() {
     // memory shared/file-child-sees and locking/msync-async: no writeback
     // may be needed to make a shared store visible to read(2).
