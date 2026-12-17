@@ -1,6 +1,6 @@
 # Tar options and reference cases
 
-Stage 3 groups (a), (d), (f), and (g) bring tar to **daily 10/10, full 60/150**.
+Stage 3 groups (a), (d), (e), (f), and (g) bring tar to **daily 10/10, full 73/150**.
 
 ## Blocking
 
@@ -20,6 +20,29 @@ blocks of `native.in`. `full-extract` joins those three GNU blocks to the
 native blocks and checks both
 files. `i-damage` separates two copies of the four blocks with a block
 of 0x01 and two blocks of 0x00. Ignoring zeros must still report the bad header.
+
+## Extraction policy
+
+Group (e) adds 13 options to the previous 56. Count the short and long
+spellings of an option once.
+
+- `-k`, `--keep-newer-files`, `--skip-old-files`, and `--overwrite`
+- `-U` (`--unlink-first`), `--recursive-unlink`, and `--no-overwrite-dir`
+- `--same-owner`, `--no-same-permissions`, `--delay-directory-restore`, and `-m`
+- `-O` and `--to-command`
+
+See [GNU tar 1.35, section 4.4.2](https://www.gnu.org/software/tar/manual/tar.pdf#page=87)
+and [tar(1), Output stream selection](https://man7.org/linux/man-pages/man1/tar.1.html).
+The Linux captures use the existing GNU member, selection, and native
+name inputs. The interleaved archives splice whole header and data
+blocks before two zero blocks. The mask and failed replacement inputs
+change the ustar mode or name and recompute the checksum.
+
+Run `python3 userland/tar/extraction.py PATH_TO_BUILT_TAR` for checks
+that use open descriptors, outside links, live times, or child IDs.
+The privileged owner probe sets the stored UID and GID to octal 42 and
+43, sets both names to the local superuser account, and recomputes the
+checksum. With `--same-owner` the Linux tree records the local IDs.
 
 ## Selection and names
 

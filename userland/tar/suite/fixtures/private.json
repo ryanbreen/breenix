@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "path": "src",
+      "kind": "directory",
+      "mode": "0700"
+    },
+    {
+      "path": "src/stale",
+      "kind": "file",
+      "text": "keep"
+    }
+  ]
+}
