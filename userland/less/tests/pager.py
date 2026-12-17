@@ -198,6 +198,19 @@ class Pager(unittest.TestCase):
             os.write(self.master, b"q")
             self.assertEqual(self.child.wait(timeout=5), 0)
 
+    def test_tag_declaration(self):
+        with tempfile.TemporaryDirectory() as root:
+            src = Path(root) / "src.c"
+            src.write_bytes(b"int p;\nwrong\nint *p;\n" + b"body\n" * 6)
+            tags = Path(root) / "tags"
+            tags.write_text(f'p\t{src}\t/^int *p;$/;"\tv\n')
+            self.launch("-T", tags, "-tp")
+            frame = self.until(b"src.c")
+            self.assertIn(b"int *p;", frame)
+            self.assertNotIn(b"wrong", frame)
+            os.write(self.master, b"q")
+            self.assertEqual(self.child.wait(timeout=5), 0)
+
     def test_empty_follow(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "log"

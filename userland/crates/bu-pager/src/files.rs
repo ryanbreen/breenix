@@ -10,13 +10,23 @@ use std::{
 
 pub enum Address {
     Line(usize),
-    Pattern(bu_regex::Regex, bool),
+    Pattern {
+        text: Vec<u8>,
+        start: bool,
+        end: bool,
+        back: bool,
+    },
 }
 impl Address {
     pub fn locate(&self, src: &mut Source) -> io::Result<usize> {
         match self {
             Self::Line(n) => src.line(0, n.saturating_sub(1)),
-            Self::Pattern(re, back) => {
+            Self::Pattern {
+                text,
+                start: anchored,
+                end: exact,
+                back,
+            } => {
                 let mut at = if *back { src.len } else { 0 };
                 while if *back { at > 0 } else { at < src.len } {
                     let (start, end) = if *back {
@@ -24,10 +34,16 @@ impl Address {
                     } else {
                         (at, src.next(at, false)?)
                     };
-                    if re
-                        .is_match_bytes(&src.text(start, end)?)
-                        .map_err(io::Error::other)?
-                    {
+                    let line = src.text(start, end)?;
+                    let found = match (*anchored, *exact) {
+                        (true, true) => line == *text,
+                        (true, false) => line.starts_with(text),
+                        (false, true) => line.ends_with(text),
+                        (false, false) => {
+                            text.is_empty() || line.windows(text.len()).any(|s| s == text)
+                        }
+                    };
+                    if found {
                         return Ok(start);
                     }
                     at = if *back { start } else { end };
@@ -55,17 +71,27 @@ impl Options {
             let address = address.strip_suffix(b";\"").unwrap_or(address);
             let dest = if let Some((&sep @ (b'/' | b'?'), s)) = address.split_first() {
                 let s = s.strip_suffix(&[sep]).unwrap_or(s);
-                Address::Pattern(
-                    bu_regex::Regex::new_bytes(
-                        s,
-                        bu_regex::Options {
-                            extended: false,
-                            ..Default::default()
-                        },
-                    )
-                    .map_err(io::Error::other)?,
-                    sep == b'?',
-                )
+                // ctags copies source bytes between optional line anchors.
+                // A quoted delimiter or backslash denotes the byte itself.
+                let start = s.starts_with(b"^");
+                let mut bytes = s[usize::from(start)..].iter().copied();
+                let mut text = Vec::new();
+                let mut end = false;
+                while let Some(c) = bytes.next() {
+                    if c == b'$' && bytes.len() == 0 {
+                        end = true;
+                    } else if c == b'\\' {
+                        text.push(bytes.next().unwrap_or(c))
+                    } else {
+                        text.push(c)
+                    }
+                }
+                Address::Pattern {
+                    text,
+                    start,
+                    end,
+                    back: sep == b'?',
+                }
             } else {
                 let Some(n) = std::str::from_utf8(address)
                     .ok()
