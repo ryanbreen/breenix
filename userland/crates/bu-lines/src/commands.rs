@@ -339,6 +339,7 @@ impl Editor {
                     | b'g'
                     | b'C'
                     | b'D'
+                    | b'I'
                     | b'N'
                     | b'T'
                     | b'L'
@@ -571,6 +572,9 @@ impl Editor {
             b'F' if ex => self.show_args(out)?,
             b'N' | b'L' if ex => self.advance(cmd == b'L', force, s.trim_ascii(), out)?,
             b'I' if ex => {
+                if !force && self.buffer.modified() && !self.name.starts_with(b"/") {
+                    return Err(MODIFIED);
+                }
                 let path = if s.trim_ascii().is_empty() {
                     std::env::var_os("HOME").ok_or("HOME is unset")?
                 } else {
