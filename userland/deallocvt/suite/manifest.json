@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "program": "deallocvt",
+  "binary": "deallocvt",
+  "cases": [
+    {
+      "id": "release",
+      "argv": [
+        "-C",
+        "/dev/tty0",
+        "7",
+        "8"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "release"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "unused",
+      "argv": [],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "unused"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "busy",
+      "argv": [
+        "7"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "held"
+      },
+      "source": "manual"
+    },
+    {
+      "id": "bad-number",
+      "argv": [
+        "7",
+        "256"
+      ],
+      "env": {
+        "BTEST_ROOT": "1",
+        "BTEST_CONSOLE": "keep"
+      },
+      "source": "manual"
+    }
+  ]
+}
