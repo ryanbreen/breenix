@@ -165,6 +165,28 @@ Skip version control metadata such as .git, .gitignore, and CVS.
 On creation, keep the marked directory and its marker while skipping
 its other contents. Cache markers must be regular files named CACHEDIR.TAG
 with the cache directory signature. A custom marker needs only its name.
+.SH INCREMENTAL BACKUPS
+.TP
+.BI "\-g " FILE ", \-\-listed\-incremental=" FILE
+Create a full backup when FILE is absent or empty. On the next run,
+reuse FILE to save new files, files with changed data or status, and
+directory inventories. Keep the snapshot separate from the archive.
+Read snapshot versions 0, 1, and 2. Replace the snapshot in version 2
+after successful creation. Listing and extraction ignore FILE.
+.TP
+.B \-G, \-\-incremental
+Create a full archive with directory inventories without keeping
+a snapshot. Both incremental options use GNU or pax format on creation.
+.PP
+With either option, use \-tvv to see each directory's inventory.
+Y marks a stored file, N an omitted file, and D a subdirectory.
+R and T identify a rename, and X specifies where to stage a cycle.
+.PP
+.B Warning:
+Extraction with either option removes entries missing from the archived
+directory inventory. Use an isolated destination. Restore the full backup
+first, then apply the later archives in order. Omit both options to unpack
+stored members without pruning the directory.
 .SH COMPRESSION
 For a named input, tar inspects the first block before considering the
 file suffix. A plain archive can have a compressed suffix.
@@ -262,6 +284,10 @@ tar -tf work.tar.gz --wildcards --no-anchored '*.txt'
 tar -xpf work.tar.gz -C copy
 tar -uf work.tar -C project src
 tar -df work.tar -C project src
+tar -g history -cf base.tar src
+tar -g history -cf changes.tar src
+tar -xGf base.tar -C restore
+tar -xGf changes.tar -C restore
 .EE
 .SH EXIT STATUS
 Status 0 indicates success. Status 1 indicates a difference or a label

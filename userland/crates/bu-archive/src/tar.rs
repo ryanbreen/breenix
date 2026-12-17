@@ -4,7 +4,9 @@
 //! (base 256, long links, old GNU extension blocks, and sparse pax).
 use super::*;
 pub(super) mod compare;
+pub(super) mod dumpdir;
 pub(super) mod edit;
+pub(super) mod incremental;
 mod write;
 pub use write::header;
 
@@ -95,6 +97,7 @@ fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
 
 #[derive(Default, Clone)]
 pub struct Pax {
+    dumpdir: Option<Vec<u8>>,
     extended: bool,
     atime: Option<(i64, i64)>,
     ctime: Option<(i64, i64)>,
@@ -155,6 +158,7 @@ impl Pax {
             let v = &row[eq + 1..];
             let decimal = || digits(v, 10);
             match &row[..eq] {
+                b"GNU.dumpdir" => self.dumpdir = Some(v.to_vec()),
                 b"GNU.volume.label" => self.label = Some(v.to_vec()),
                 b"path" | b"GNU.sparse.name" => self.path = (!v.is_empty()).then(|| v.to_vec()),
                 b"linkpath" => self.link = (!v.is_empty()).then(|| v.to_vec()),
@@ -368,7 +372,12 @@ fn scan(
                 long_header.get_or_insert(start / 512);
             }
             match flag {
-                b'g' => global.parse(&payload)?,
+                b'g' => {
+                    global.parse(&payload)?;
+                    if global.dumpdir.is_some() {
+                        return Err(bad("global dumpdir is unsafe"));
+                    }
+                }
                 b'V' => {}
                 _ => extensions.push((flag, payload)),
             }
@@ -392,13 +401,9 @@ fn scan(
             b'2' => SYM,
             b'3' => CHAR,
             b'4' => BLOCK,
-            b'5' => DIR,
+            b'5' | b'D' => DIR,
             b'6' => FIFO,
-            b'D' | b'M' => {
-                return Err(bad(
-                    "incremental and multi-volume members are not supported",
-                ))
-            }
+            b'M' => return Err(bad("multi-volume members are not supported")),
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
@@ -429,7 +434,34 @@ fn scan(
         if matches!(kind, CHAR | BLOCK) {
             e.rdev = cpio::dev(unsigned(&h[329..337])?, unsigned(&h[337..345])?)
         }
+        e.dumpdir = local.dumpdir.take();
         local.apply(&mut e, r)?;
+        if flag == b'D' {
+            if e.dumpdir.is_some() || e.spans.is_some() {
+                return Err(bad("conflicting dumpdir metadata"));
+            }
+            // A GNU inventory is a member body. Only restore and detailed
+            // incremental listings need its records. Grow with actual input
+            // so a short stream cannot allocate the declared size up front.
+            if o.incremental && (o.op == b'x' || o.op == b't' && o.display.detailed) {
+                if e.stored > unpack::METADATA_LIMIT as u64 {
+                    return Err(bad("archive metadata too large"));
+                }
+                let mut data = Vec::new();
+                exact(r, &mut data, e.stored)?;
+                e.dumpdir = Some(data);
+            } else {
+                skip(r, e.stored)?;
+            }
+            skip(r, pad(e.stored, 512))?;
+            e.stored = 0;
+        }
+        if let Some(data) = &e.dumpdir {
+            if kind != DIR || e.spans.is_some() || e.stored != 0 {
+                return Err(bad("invalid dumpdir member"));
+            }
+            dumpdir::validate(data)?;
+        }
         if flag == b'S' {
             e.size = unsigned(&h[483..495])?;
             e.spans = Some(old_map(&h, r)?)
