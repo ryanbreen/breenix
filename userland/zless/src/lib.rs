@@ -73,7 +73,7 @@ fn page(name: &str) -> io::Result<u8> {
                 break;
             }
         }
-        if let Err(e) = gzip::filter(file, &mut stream) {
+        if let Err(e) = gzip::page(file, &mut stream) {
             if e.kind() == io::ErrorKind::BrokenPipe {
                 break;
             }

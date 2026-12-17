@@ -21,6 +21,25 @@ pub fn comparison_base(name: &OsStr) -> Option<&OsStr> {
 /// Stream a single operand to a consumer. A short reader (grep -q or
 /// cmp -n, for example) may close its end before the decoder is done.
 pub fn filter(name: &OsStr, output: impl Write) -> io::Result<()> {
+    stream(name, output).map_err(|(path, e)| {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return e;
+        }
+        Run::report_error(path.as_os_str(), e);
+        io::Error::other("decompression failed")
+    })
+}
+
+/// zmore sends diagnostics to the pager alongside the expanded text.
+pub fn page(name: &OsStr, output: &mut impl Write) -> io::Result<()> {
+    match stream(name, &mut *output) {
+        Err((_, e)) if e.kind() == io::ErrorKind::BrokenPipe => Err(e),
+        Err((path, e)) => Run::write_error(output, path.as_os_str(), e),
+        Ok(()) => Ok(()),
+    }
+}
+
+fn stream(name: &OsStr, output: impl Write) -> Result<(), (PathBuf, io::Error)> {
     let mut state = Run {
         opts: options(),
         work: Work::default(),
@@ -47,12 +66,5 @@ pub fn filter(name: &OsStr, output: impl Write) -> io::Result<()> {
     // Publish even the valid prefix of a stream with a corrupt trailer.
     let result = result.map(|_| ()).and(out.flush());
     let _ = out.into_parts();
-    match result {
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(e),
-        Err(e) => {
-            state.error(path.as_os_str(), e);
-            Err(io::Error::other("decompression failed"))
-        }
-        Ok(()) => Ok(()),
-    }
+    result.map_err(|e| (path, e))
 }

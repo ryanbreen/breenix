@@ -25,6 +25,13 @@
       ],
       "source": "gnu",
       "fixture": "many"
+    },
+    {
+      "id": "missing",
+      "argv": [
+        "nofile"
+      ],
+      "source": "gnu"
     }
   ]
 }
