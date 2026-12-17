@@ -53,6 +53,13 @@ class Extraction(unittest.TestCase):
             for name in (b"src/A.txt", b"src", b"member"):
                 self.assertIn(name + b": Cannot change ownership to uid 0, gid 0", p.stderr)
 
+    def test_keep_file_under_directory_member(self):
+        existing = self.dest / "src"
+        existing.write_bytes(b"keep")
+        p = self.unpack("-k", "--no-recursion", "src/", archive="keep-dir")
+        self.assertEqual(p.stderr, b"")
+        self.assertEqual(existing.read_bytes(), b"keep")
+
     def test_overwrite(self):
         self.file.write_bytes(b"old")
         with self.file.open("rb") as opened:

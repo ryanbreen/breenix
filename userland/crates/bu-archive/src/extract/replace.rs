@@ -91,6 +91,9 @@ impl Root {
             });
         }
         match p.choice {
+            Some("keep-old-files") if e.kind() == DIR && old.kind == FILE => {
+                return Ok(Action::Skip);
+            }
             Some("keep-old-files") => return Err(message(&e.name, "Cannot open: File exists")),
             Some("skip-old-files") => return Ok(Action::Skip),
             Some("keep-newer-files") if !is_dir && old.time >= e.mtime => {

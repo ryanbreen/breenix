@@ -206,6 +206,8 @@ stays writable until the link is installed.
 .TP
 .B \-k, \-\-keep\-old\-files
 Keep existing files, report conflicts, continue extracting, and return status 2.
+An archived directory over an existing regular file leaves the file
+in place without reporting a conflict.
 .TP
 .B \-\-skip\-old\-files
 Leave existing files alone silently.
