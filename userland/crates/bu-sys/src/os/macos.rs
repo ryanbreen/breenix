@@ -76,6 +76,42 @@ pub(crate) struct Stat {
     tail: [u32; 7],
 }
 
+// statvfs(3), volume_fields. On / and /dev the call wrote 64 bytes.
+// The sizes started at 0 and 8, six 32-bit counts at 16, flags at 48,
+// and NAME_MAX at 56. On the data volume statfs reported more than
+// 2^32 files. Use its wide counters even when statvfs succeeds.
+#[repr(C)]
+pub(crate) struct Vfs {
+    pub bsize: u64,
+    pub frsize: u64,
+    counts: [u32; 6],
+    fsid: u64,
+    pub flags: u64,
+    pub namemax: u64,
+}
+
+// statfs(2), 64-bit inodes. volume_fields and mounted_volumes check
+// the IDs and counts. getmntinfo_r_np with flag 2 returned / and /dev
+// 2168 bytes apart with type, target, and source at 72, 88, and 1112.
+#[repr(C)]
+pub(crate) struct StatFs {
+    sizes: [u32; 2],
+    pub blocks: u64,
+    pub bfree: u64,
+    pub bavail: u64,
+    pub files: u64,
+    pub ffree: u64,
+    pub fsid: [i32; 2],
+    owner: u32,
+    pub kind: u32,
+    flags: u32,
+    subtype: u32,
+    pub name: [u8; 16],
+    pub target: [u8; 1024],
+    pub source: [u8; 1024],
+    spare: [u32; 8],
+}
+
 // mknod(2) and umask(2), checked by node_mode and device_numbers.
 pub(crate) type Mode = u16;
 pub(crate) type Device = i32;
@@ -101,6 +137,7 @@ pub mod device {
 // accounts found the home pointer at byte 48. resolver found the canonical
 // name at byte 24 and the address at byte 32, reversing the manual’s order.
 table! {
+    "getmntinfo(3), getfsstat(2)" => mounted_volumes { MNT_NOWAIT: i32 = 2; }
     "clock_gettime(3), clock_settime(3)" => realtime_bounds { CLOCK_REALTIME: i32 = 0; }
     // On macOS 27.0.1, adding 0x40000000 to O_DIRECTORY allowed a
     // 0311 directory open that otherwise failed with EACCES. The bit

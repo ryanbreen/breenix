@@ -1,11 +1,18 @@
+#[cfg(target_os = "breenix")]
 use crate::{os, FsStatus};
+#[cfg(target_os = "breenix")]
 use libbreenix::fs::Statfs;
 #[cfg(any(test, target_os = "breenix"))]
 use std::collections::HashMap;
 #[cfg(target_os = "breenix")]
+use std::os::fd::BorrowedFd;
+#[cfg(target_os = "breenix")]
 use std::sync::OnceLock;
-use std::{ffi::OsString, fs, io, os::fd::BorrowedFd, os::unix::ffi::OsStringExt, path::Path};
+use std::{ffi::OsString, io, os::unix::ffi::OsStringExt};
+#[cfg(any(test, target_os = "breenix"))]
+use std::{fs, path::Path};
 
+#[cfg(target_os = "breenix")]
 pub fn statfs(path: &Path) -> io::Result<FsStatus> {
     use std::os::unix::ffi::OsStrExt;
     extern "C" {
@@ -21,6 +28,7 @@ pub fn statfs(path: &Path) -> io::Result<FsStatus> {
     Ok(os::filesystem(result))
 }
 
+#[cfg(target_os = "breenix")]
 pub fn fstatfs(fd: BorrowedFd<'_>) -> io::Result<FsStatus> {
     libbreenix::fs::fstatfs(super::descriptor(fd))
         .map(os::filesystem)
@@ -54,8 +62,9 @@ fn mount_field(mut value: &[u8]) -> OsString {
     OsString::from_vec(out)
 }
 
+#[cfg(any(target_os = "breenix", target_os = "linux"))]
 pub fn mounts() -> io::Result<Vec<Mount>> {
-    Mount::parse(&fs::read("/proc/mounts")?)
+    Mount::parse(&std::fs::read("/proc/mounts")?)
 }
 
 impl Mount {
@@ -64,9 +73,13 @@ impl Mount {
         data.split(|&b| b == b'\n')
             .filter(|s| !s.is_empty())
             .map(|line| {
-                let mut fields = line
-                    .split(u8::is_ascii_whitespace)
-                    .filter(|s| !s.is_empty());
+                #[cfg(target_os = "breenix")]
+                let separator = u8::is_ascii_whitespace;
+                // fstab(5) separates fields with spaces and tabs. A form
+                // feed can be a literal byte in the mount point.
+                #[cfg(not(target_os = "breenix"))]
+                let separator = |b: &u8| matches!(*b, b' ' | b'\t');
+                let mut fields = line.split(separator).filter(|s| !s.is_empty());
                 let mut field = || {
                     fields.next().map(mount_field).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "incomplete mount record")

@@ -178,6 +178,12 @@ impl Entry<'_> {
         } else {
             base
         };
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
+        if let Ok(status) = bu_sys::statfs(path) {
+            if let Some(kind) = status.type_name() {
+                return kind.to_owned();
+            }
+        }
         path.canonicalize()
             .ok()
             .and_then(|path| {

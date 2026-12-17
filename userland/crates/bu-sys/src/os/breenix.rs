@@ -1,10 +1,12 @@
 //! Conversion boundary for the existing Breenix calls.
-use crate::{FsStatus, Termios};
+use crate::Termios;
 #[cfg(target_os = "breenix")]
-use crate::{Status, Timespec};
+use crate::{FsStatus, Status, Timespec};
+#[cfg(target_os = "breenix")]
+pub(crate) use libbreenix::fs;
 #[cfg(target_os = "breenix")]
 use libbreenix::types::Timespec as NativeTime;
-pub(crate) use libbreenix::{fs, signal, termios as tty};
+pub(crate) use libbreenix::{signal, termios as tty};
 
 // The guest runner's terminal records use the existing TCGETS encoding.
 impl From<Termios> for tty::IoctlTermios {
@@ -45,6 +47,7 @@ pub(crate) fn status(s: fs::Stat) -> Status {
     }
 }
 
+#[cfg(target_os = "breenix")]
 pub(crate) fn filesystem(s: fs::Statfs) -> FsStatus {
     FsStatus {
         f_type: s.f_type,

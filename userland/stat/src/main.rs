@@ -117,6 +117,11 @@ fn mount_name(path: &Path, link: bool) -> Option<std::ffi::OsString> {
     } else {
         path.canonicalize().ok()?
     };
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        bu_sys::mount_target(&physical).ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
     bu_sys::mounts()
         .ok()?
         .into_iter()
@@ -385,6 +390,20 @@ impl Format<'_> {
                 break;
             };
             input = rest;
+            #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "linux"))]
+            if let (b'T', Record::Volume(s)) = (code, record) {
+                if let Some(kind) = s.type_name() {
+                    // stat calls the Linux overlay mount type overlayfs.
+                    #[cfg(target_os = "linux")]
+                    let kind = if kind == "overlay" {
+                        std::ffi::OsStr::new("overlayfs")
+                    } else {
+                        kind
+                    };
+                    field.write_name(out, kind.as_encoded_bytes())?;
+                    continue;
+                }
+            }
             let value = match code {
                 b'G' | b'U' | b'm' if matches!(record, Record::File(_)) => {
                     let Record::File(m) = record else {
