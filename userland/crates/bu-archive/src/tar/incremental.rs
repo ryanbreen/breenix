@@ -305,6 +305,15 @@ impl Backup {
                     io::stderr().write_all(&[b"tar: ", &name[..], msg].concat())?;
                 }
                 let tag = root.marker(&o.selection, &p);
+                if let Some(tag) = tag {
+                    if o.verbose {
+                        tag.report(&name)?;
+                    }
+                    if tag.keep == selection::Keep::Nothing {
+                        headers.push((root, name, None));
+                        continue;
+                    }
+                }
                 let mut children = BTreeSet::new();
                 let mut scratch = unpack::METADATA_LIMIT;
                 let entries = match fs::read_dir(&p) {
@@ -352,7 +361,8 @@ impl Backup {
                         }
                     };
                     let skipped = root.excluded(&o.selection, &next)
-                        || tag.is_some_and(|t| t != leaf)
+                        || tag
+                            .is_some_and(|t| t.keep != selection::Keep::Marker || t.name() != leaf)
                         || [self.file, dest].contains(&Some(identity(&child)))
                         || child.mode() & TYPE == SOCKET;
                     let cross = o.selection.one_fs && child.dev() != m.dev();

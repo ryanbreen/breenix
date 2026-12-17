@@ -726,6 +726,20 @@
     {"id": "volume-wrong", "argv": ["-x", "-Vother"], "source": "gnu"},
     {"id": "volume-none", "argv": ["-t", "-Vother"], "source": "gnu"},
     {"id": "volume-cross", "argv": ["-cMaf", "-", "--no-auto-compress", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "member"], "source": "gnu", "fixture": "archive-member"},
-    {"id": "volume-suffix", "argv": ["-a", "--no-auto-compress", "-c", "-b4", "--tape-length=4K", "--numeric-owner", "--owner=0", "--group=0", "--mtime=@946684800", "-fa.gz", "-fb", "--volno-file=num", "member"], "source": "gnu", "fixture": "volume-data", "tree": ["a.gz", "b", "num"]}
+    {"id": "volume-suffix", "argv": ["-a", "--no-auto-compress", "-c", "-b4", "--tape-length=4K", "--numeric-owner", "--owner=0", "--group=0", "--mtime=@946684800", "-fa.gz", "-fb", "--volno-file=num", "member"], "source": "gnu", "fixture": "volume-data", "tree": ["a.gz", "b", "num"]},
+    {"id": "nul-names", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--null", "-T", "-", "--no-null", "-T", "normal"], "source": "gnu", "fixture": "lists"},
+    {"id": "literal-lines", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--verbatim-files-from", "-T", "literal", "--no-verbatim-files-from", "-T", "normal"], "source": "gnu", "fixture": "lists"},
+    {"id": "no-escapes", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--no-unquote", "-T", "-"], "source": "gnu", "fixture": "lists"},
+    {"id": "escaped-name", "argv": ["-xf", "-", "--no-unquote", "--unquote", "-T", "bytes"], "source": "gnu", "fixture": "lists", "tree": [{"hex": "66fffe696c65"}]},
+    {"id": "add-dash", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--add-file=-dash", "--add-file", "a"], "source": "gnu", "fixture": "lists"},
+    {"id": "backup-names", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--exclude-backups", "a.bak", "a~", "a.~3~", "#a#", ".#a", "a.swp", "a.orig", "a%", "a", "a.lock", "a~x", "a.bkp", "a.tmp"], "source": "gnu", "fixture": "lists"},
+    {"id": "cache-under", "argv": ["-cvf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--exclude-caches-under", "--exclude-tag-all=marker", "cache", "plain", "work"], "source": "gnu", "fixture": "tagged"},
+    {"id": "tag-under", "argv": ["-cvf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--exclude-caches-all", "--exclude-tag-under=marker", "cache", "plain", "work"], "source": "gnu", "fixture": "tagged"},
+    {"id": "data-cutoff", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--newer-mtime=@946684800.1", "member"], "source": "gnu", "fixture": "sample"},
+    {"id": "link-data", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "--hard-dereference", "member"], "source": "gnu", "fixture": "archive-member"},
+    {"id": "colon-name", "argv": ["-cf", "set:1", "--force-local", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--sort=name", "member"], "source": "gnu", "fixture": "sample", "tree": ["set:1"]},
+    {"id": "list-reset", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--verbatim-files-from", "--null", "--no-null", "--no-verbatim-files-from", "-T", "-"], "source": "gnu", "fixture": "lists"},
+    {"id": "list-empty", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--null", "-T", "-"], "source": "gnu", "fixture": "lists"},
+    {"id": "argv-names", "argv": ["-cf", "-", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800", "--no-unquote", "a\\nb", "--unquote", "--add-file=a\\nb"], "source": "gnu", "fixture": "lists"}
   ]
 }

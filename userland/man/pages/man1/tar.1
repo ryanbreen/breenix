@@ -54,6 +54,10 @@ matches the label. Use \-v to print the label while testing.
 .B \-f FILE, \-\-file=FILE
 Read or write FILE. Remote archives are unsupported.
 .TP
+.B \-\-force\-local
+Treat a colon in an archive name as part of a local path. This applies
+to every volume even when the option follows the first archive name.
+.TP
 .B \-v, \-\-verbose
 Show names while copying. Add modes, ownership, sizes, and times to listings.
 Repeat the flag when creating or extracting to get the detailed listing.
@@ -62,7 +66,35 @@ Repeat the flag when creating or extracting to get the detailed listing.
 Resolve subsequent input names under DIR or unpack there.
 .TP
 .B \-T FILE, \-\-files\-from=FILE
-Read one member name per line.
+Read one member name per line. Use a dash for standard input.
+An empty list allows creation of an empty archive.
+Each list may contain up to 8 MiB. Across lists and command arguments,
+tar allows 16 MiB for input names, one separator per name, and the
+directory paths retained by \-C. Names under the same \-C share its path.
+.TP
+.B \-\-add\-file=NAME
+Supply a single name, even if it starts with a dash.
+.TP
+.B \-\-null, \-\-no\-null
+Read subsequent lists as NUL-separated names, including embedded newlines.
+This enables verbatim mode. The negative form restores newline separation
+and ordinary list processing.
+.TP
+.B \-\-verbatim\-files\-from, \-\-no\-verbatim\-files\-from
+Take each entry literally, preserving backslashes and treating option
+lines as names. The negative form restores option and escape processing
+without changing the separator.
+In ordinary lists, \-CDIR and \-C DIR change the directory for following
+names. An unsupported short option reports the list and line number.
+Tar continues reading later names and exits with status 2.
+.TP
+.B \-\-unquote, \-\-no\-unquote
+Decode backslash escapes in subsequent operands and ordinary list entries
+(the default), or leave backslashes intact. A backslash can introduce
+one to three octal digits. For example, \e377 represents the byte 255.
+.TP
+.B \-\-hard\-dereference
+Archive each hard link with its own copy of the file data.
 .TP
 .B \-\-exclude=GLOB, \-X FILE
 Omit matching paths. Use a single pattern or a file of patterns.
@@ -268,6 +300,14 @@ Directories remain available for traversal. On input, compare the stored
 modification time. Use a date expression, @seconds, or a path starting
 with a dot or slash to take the reference file's modification time.
 .TP
+.B \-\-newer\-mtime=DATE
+Use the same cutoff as \-N but compare only data modification times.
+A change to permissions alone does not qualify.
+.TP
+.B \-\-exclude\-backups
+Omit names ending in a tilde, enclosed by hash signs, or beginning
+with a dot followed by a hash sign.
+.TP
 .B \-\-exclude\-vcs
 Skip version control metadata such as .git, .gitignore, and CVS.
 .TP
@@ -275,6 +315,12 @@ Skip version control metadata such as .git, .gitignore, and CVS.
 On creation, keep the marked directory and its marker while skipping
 its other contents. Cache markers must be regular files named CACHEDIR.TAG
 with the cache directory signature. A custom marker needs only its name.
+.TP
+.B \-\-exclude\-caches\-under, \-\-exclude\-tag\-under=FILE
+Keep each marked directory without any of its contents, including the marker.
+.TP
+.B \-\-exclude\-caches\-all, \-\-exclude\-tag\-all=FILE
+Omit each marked directory and its entire subtree.
 .SH INCREMENTAL BACKUPS
 .TP
 .BI "\-g " FILE ", \-\-listed\-incremental=" FILE
