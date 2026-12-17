@@ -68,6 +68,13 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("switch-sends-no-signal", "A switch sends no signal and leaves each foreground process group unchanged", vt_devices_switch_sends_no_signal),
     ]),
     category("text", "Text terminal I/O", &[
+        case("font-resize", "FONTX preserves text, updates every grid, and signals a background terminal group", font_resize),
+        case("unicode-map", "A Unicode map selects a high glyph slot, reads back, and clears", unicode_map),
+        case("font-reset", "VT_FONTRESET returns to Noto Sans Mono and its grid", font_reset),
+        case("text-mode", "Root selects a listed GPU mode and restores the previous text screen", text_mode),
+        case("font-permission", "An inherited descriptor grants no foreign font or text mode authority", font_permission),
+        case("ls-proc-fd", "ls proc-self-fd matches the Linux descriptor link golden", ls_proc_fd),
+        case("stty-pty", "stty reports PTY refusals and partial changes from the kernel", stty_pty),
         case("loaded-key", "A loaded key reaches the foreground text terminal", loaded_key),
         case("keyboard-mode", "Medium raw mode reports both make and break", keyboard_mode),
         case("function-string", "F1 sends the loaded function string", function_string),
@@ -1403,7 +1410,7 @@ fn prepare() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
     if selected.is_none_or(|case| {
-        case == "getty" || case == "text-acceptance" || case == "text-recovery" || case == "keyboard-acceptance" || case.starts_with("getty/")
+        case == "getty" || case == "text-acceptance" || case == "text-recovery" || case == "keyboard-acceptance" || case == "font-acceptance" || case.starts_with("getty/")
     }) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }

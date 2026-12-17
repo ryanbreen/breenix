@@ -143,6 +143,7 @@ impl Replies {
 /// One virtual terminal's screen and modes.
 pub(super) struct Vt {
     pub(super) grid: Grid,
+    pub(super) face: Option<alloc::sync::Arc<super::raster::Typeface>>,
     pub(super) replies: Replies,
     /// `KD_GRAPHICS`, with its graphics owner's process ID.
     graphics: Option<u64>,
@@ -154,7 +155,7 @@ pub(super) struct Vt {
 
 impl Vt {
     pub(super) const fn new() -> Self {
-        Self { grid: Grid::new(), replies: Replies::new(), graphics: None, process: None, history_failed: false }
+        Self { grid: Grid::new(), face: None, replies: Replies::new(), graphics: None, process: None, history_failed: false }
     }
 }
 
@@ -769,9 +770,15 @@ fn with_terminals<R>(f: impl FnOnce(&mut Terminals<'_>, &mut Effects) -> R) -> R
 /// Storage is allocated and dropped outside the interrupt-masked lock.
 pub(crate) fn install(number: usize, grid: Grid) -> Result<(), i32> {
     super::with_grid(|c| {
+        // A resize may have committed since open_vt sampled tty1.
+        let first = &c.vts[0].grid;
+        if first.cols() != 0 && (first.cols(), first.rows()) != (grid.cols(), grid.rows()) {
+            return Err(EBUSY);
+        }
         c.vts[number - 1].grid = grid;
         SPARE_GRIDS.fetch_or(1 << number, Ordering::Release);
-    }).ok_or(EBUSY)
+        Ok(())
+    }).ok_or(EBUSY)?
 }
 
 pub(crate) fn disallocate(number: usize, open: bool) -> Result<(), i32> {

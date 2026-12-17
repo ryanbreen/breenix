@@ -24,6 +24,9 @@ mod keys;
 pub use keys::*;
 #[path = "suite_console_text.rs"]
 mod text;
+#[path = "suite_console_font.rs"]
+mod font;
+pub use font::*;
 pub use text::*;
 
 const VT_OPENQRY: u64 = 0x5600;

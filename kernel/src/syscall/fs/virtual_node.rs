@@ -75,9 +75,15 @@ pub(super) fn proc_mode(path: &str) -> u32 {
 fn fill_proc(st: &mut Stat, path: &str) -> Result<(), u64> {
     st.st_dev = 0xffff0004;
     st.st_nlink = 1;
-    if let Some((ino, uid, gid)) = procfs::link_owner(path) {
+    if let Some((ino, uid, gid, access)) = procfs::link_owner(path) {
         st.st_ino = ino;
-        st.st_mode = S_IFLNK | 0o777;
+        // bcapture --linux ls proc-self-fd (coreutils 9.7-3).
+        st.st_mode = S_IFLNK | if let Some((read, write)) = access {
+            st.st_size = 64;
+            0o100 | (u32::from(read) << 8) | (u32::from(write) << 7)
+        } else {
+            0o777
+        };
         st.st_uid = uid;
         st.st_gid = gid;
         return Ok(());

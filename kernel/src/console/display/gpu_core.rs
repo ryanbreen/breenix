@@ -36,11 +36,18 @@ impl GpuCore {
     }
 
     pub fn layout(&self) -> Layout {
-        self.layout
+        let mut layout = self.layout;
+        if let Some((width, height)) = screen::geometry() {
+            layout.width = width;
+            layout.height = height;
+            layout.stride_bytes = width * 4;
+            layout.font = Font::for_display(width, height);
+        }
+        layout
     }
 
     pub fn write(&self, shadow: &[u8], lines: Range<usize>, allowed: fn() -> bool) -> bool {
-        copy_bands(&self.layout, shadow, lines, allowed, |bytes, from| screen::write(bytes.start, from))
+        copy_bands(&self.layout(), shadow, lines, allowed, |bytes, from| screen::write(bytes.start, from))
     }
 
     pub fn flush(&self, lines: Range<usize>) -> Result<(), &'static str> {
@@ -53,6 +60,6 @@ impl GpuCore {
     }
 
     pub fn read_line(&self, y: usize, out: &mut [u8]) {
-        screen::read(self.layout.line(y).start, out);
+        screen::read(self.layout().line(y).start, out);
     }
 }

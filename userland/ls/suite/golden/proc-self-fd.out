@@ -1,5 +1,5 @@
 total 0
-lrwxrwxrwx 1 0 fixed 0 -> /dev/null
-lrwxrwxrwx 1 0 fixed 1 -> pipe:[{time}]
-lrwxrwxrwx 1 0 fixed 2 -> pipe:[{time}]
-lrwxrwxrwx 1 0 fixed 3 -> /proc/{time}/fd
+lr-x------ 1 64 fixed 0 -> /dev/null
+l-wx------ 1 64 fixed 1 -> pipe:[{time}]
+l-wx------ 1 64 fixed 2 -> pipe:[{time}]
+lr-x------ 1 64 fixed 3 -> /proc/{time}/fd

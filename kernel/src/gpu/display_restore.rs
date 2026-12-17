@@ -63,7 +63,7 @@ pub(super) fn restore() -> Result<(), i64> {
     .unwrap_or((None, None, false));
     // The selection belongs to the owner; the saved frame retains its own extent.
     let (mode, current_mode) = with_core(|c| (
-        c.display.stack.last().map_or(KERNEL_MODE as u32, |o| o.mode), c.display.mode))
+        c.display.stack.last().map_or(super::screen::mode_index(), |o| o.mode), c.display.mode))
         .ok_or(ENODEV)?;
     if mode == current_mode && saved.is_some_and(|b| current.is_some_and(|c| c.id == b.id)) {
         return Ok(());

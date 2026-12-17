@@ -92,3 +92,46 @@ fn panel_refusal_preserves_the_previous_render() {
         assert!(retry.as_ref() == Some(&wanted));
     }
 }
+
+#[test]
+fn kc_resize_keeps_both_screens_and_fails_atomically() {
+    use super::grid::{Grid, Resize, BLANK, HISTORY_LINES};
+    let mut boot = Grid::new();
+    boot.set_storage(vec![BLANK; 24].leak(), vec![BLANK; 24].leak());
+    boot.set_size(6, 4);
+    boot.set_history(vec![BLANK; 6 * HISTORY_LINES].leak());
+    let mut grids = [boot, Grid::allocated(6, 4).unwrap()];
+    for g in &mut grids {
+        g.write(b"one\r\ntwo\r\nred\r\nlast\x1b[?1049halt");
+    }
+    let resize = |grids: &mut [Grid], cols, rows| {
+        let mut plan = Resize::prepare(grids.len(), cols, rows)?;
+        plan.commit(grids.iter_mut());
+        Ok::<_, i32>(())
+    };
+    ATTEMPTS.set(0);
+    FAIL_AT.set(5); // second terminal, after the first three buffers
+    let result = resize(&mut grids, 4, 2);
+    FAIL_AT.set(0);
+    assert_eq!(result, Err(12));
+    for g in &grids {
+        assert_eq!((g.cols(), g.rows(), g.cursor()), (6, 4, (0, 3)));
+    }
+    resize(&mut grids, 4, 2).unwrap();
+    let row = |g: &Grid, r| g.view_row(r).iter().map(|c| c.character()).collect::<String>();
+    for g in &mut grids {
+        assert_eq!(row(g, 0), "alt ");
+        g.write(b"\x1b[?1049l");
+        assert_eq!(row(g, 1), "last");
+        g.scroll_view(2);
+        assert_eq!(row(g, 0), "one ");
+        g.scroll_view(-2);
+    }
+    resize(&mut grids, 9, 5).unwrap();
+    for g in &mut grids {
+        assert_eq!(row(g, 0), "red      ");
+        assert_eq!(row(g, 1), "last     ");
+        g.write(b"\x1b[5;9HX");
+        assert_eq!(row(g, 4), "        X");
+    }
+}

@@ -7,6 +7,7 @@
 
 use crate::console::vt::{self, Source};
 use crate::console::kbd::ioctl as keyboard;
+use crate::console::font;
 use crate::syscall::errno::{EFAULT, EINVAL, ENOTTY, EPERM, ESRCH};
 use crate::syscall::userptr::{copy_from_user, copy_to_user};
 
@@ -91,7 +92,7 @@ pub(crate) fn redirected_write(bytes: &[u8], nonblocking: bool) -> Option<crate:
 
 /// Whether `request` is one of this module's.
 pub fn handles(request: u64) -> bool {
-    keyboard::handles(request) || matches!(
+    font::handles(request) || keyboard::handles(request) || matches!(
         request,
         VT_DISALLOCATE | TIOCLINUX | VT_OPENQRY | VT_GETMODE | VT_SETMODE | VT_GETSTATE | VT_RELDISP | VT_ACTIVATE | VT_WAITACTIVE | KDSETMODE
             | KDGETMODE | VT_SCROLLVIEW
@@ -140,6 +141,10 @@ fn permit(caller: &Caller, vt: usize, own: bool) -> Result<(), i32> {
 /// Run request `request` on virtual terminal `vt` (1-based).
 pub fn ioctl(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
     match request {
+        _ if font::handles(request) => {
+            if font::changes(request) { permit(&caller()?, vt, true)?; }
+            font::run(vt, request, arg)
+        }
         _ if keyboard::handles(request) => {
             keyboard::run(vt, request, arg, || {
                 let caller = caller()?;

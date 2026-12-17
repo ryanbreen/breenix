@@ -50,6 +50,7 @@
 pub mod boxdraw;
 pub mod display;
 pub mod grid;
+pub(crate) mod font;
 mod records;
 mod routing;
 pub(crate) use records::{set_log_console, log_console, terminal_session};
@@ -114,6 +115,8 @@ static DISPLAY: OnceCell<Display> = OnceCell::uninit();
 
 /// The terminals, which is in the foreground, and who left tty1's last line open.
 struct Console {
+    layout: Option<Layout>,
+    prepared: Option<font::Prepared>,
     vts: [vt::Vt; vt::VT_COUNT],
     sw: vt::Switching,
     /// The last write to tty1 was kernel log output that did not end its line.
@@ -121,6 +124,8 @@ struct Console {
 }
 
 static CONSOLE: Mutex<Console> = Mutex::new(Console {
+    layout: None,
+    prepared: None,
     vts: [const { vt::Vt::new() }; vt::VT_COUNT],
     sw: vt::Switching::new(),
     kernel_line_open: None,
@@ -232,6 +237,7 @@ fn set_display(display: Display) {
         let (cells, alternate) =
             unsafe { (&mut *core::ptr::addr_of_mut!(TTY1_CELLS), &mut *core::ptr::addr_of_mut!(TTY1_ALTERNATE)) };
         with_grid(move |console| {
+            console.layout = Some(layout);
             let tty1 = &mut console.vts[0].grid;
             tty1.set_storage(cells, alternate);
             tty1.set_size(layout.cols(), layout.rows());
@@ -247,22 +253,11 @@ fn size_terminals(layout: &Layout) {
     let size = layout.cols() * layout.rows();
     let live_before = crate::memory::kmem::heap_stats().live_bytes;
     for index in 1..vt::LOGIN_COUNT {
-        let mut cells = Vec::new();
-        let mut alternate = Vec::new();
-        if cells.try_reserve_exact(size).is_err() || alternate.try_reserve_exact(size).is_err() {
+        let Ok(grid) = grid::Grid::allocated(layout.cols(), layout.rows()) else {
             say!(warn, "[console] no tty{}: no memory for its screen", index + 1);
             continue;
-        }
-        cells.resize(size, UNSET);
-        alternate.resize(size, UNSET);
-        let (cells, alternate) = (cells.leak(), alternate.leak());
-        with_grid(move |console| {
-            let grid = &mut console.vts[index].grid;
-            grid.set_storage(cells, alternate);
-            grid.set_size(layout.cols(), layout.rows());
-        });
-        // Reserve before this terminal can receive interrupt-generated echo.
-        vt::ensure_history(index);
+        };
+        with_grid(move |console| console.vts[index].grid = grid);
     }
     // Plan Q10: what the heap gave, measured, beside what the sizes add up to.
     let cell = core::mem::size_of::<grid::Cell>();
@@ -305,6 +300,8 @@ fn prepare(
         shadow.resize(layout.bytes(), 0);
         shadow
     };
+    // Native display admission can replace the boot framebuffer.
+    with_grid(|console| console.layout = Some(layout));
     size_terminals(&layout);
     let font = layout.font;
     say!(
@@ -386,10 +383,13 @@ fn present_splash(display: &Display, shadow: &mut [u8], painter: &mut splash::Pa
     true
 }
 
-/// A text cell's size in pixels, once the console has a display.
-pub fn cell_size() -> Option<(usize, usize)> {
-    let font = DISPLAY.get()?.layout().font;
-    Some((font.glyph_width(), font.line_height()))
+/// TIOCGWINSZ samples the grid and the cell metrics in the same generation.
+pub fn window(vt: usize) -> Option<(usize, usize, usize, usize)> {
+    with_grid(|c| {
+        let grid = &c.vts[vt - 1].grid;
+        let font = c.layout?.font;
+        Some((grid.cols(), grid.rows(), font.glyph_width(), font.line_height()))
+    })?
 }
 
 /// Whether the console has drawn on the screen (the splash, then its text).
@@ -851,6 +851,7 @@ pub fn start() {
 include!("shown_rows.rs");
 
 struct Screen {
+    face: Option<alloc::sync::Arc<raster::Typeface>>,
     display: &'static Display,
     layout: Layout,
     shadow: Shadow,
@@ -890,16 +891,22 @@ impl Snapshot {
     /// the foreground, changed since the last copy. Report whether it changed
     /// or whether a current snapshot was unavailable. A different terminal
     /// sets `REDRAW`, so each of its rows is drawn.
-    fn refresh(&mut self) -> Option<bool> {
+    fn refresh(&mut self, screen: &mut Screen) -> Option<bool> {
         let (generation, fg, epoch) = (self.generation, self.fg, self.epoch);
         let cells = &mut self.cells;
         let copied = with_grid(|console| {
             let frame = vt::frame(&vt::Terminals { vts: &mut console.vts, sw: &mut console.sw });
             let grid = &console.vts[frame.fg].grid;
-            if grid.generation() == generation && frame.fg == fg && frame.epoch == epoch {
+            let face = &console.vts[frame.fg].face;
+            let same = match (face, &screen.face) {
+                (Some(a), Some(b)) => alloc::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same && grid.generation() == generation && frame.fg == fg && frame.epoch == epoch {
                 return None;
             }
-            if grid.cols() * grid.rows() != cells.len() {
+            if grid.cols() != self.cols || grid.rows() != self.rows {
                 return None;
             }
             for row in 0..grid.rows() {
@@ -907,10 +914,11 @@ impl Snapshot {
             }
             // The cursor is not drawn while the view is scrolled back.
             let visible = grid.cursor_visible() && grid.view() == 0;
-            Some((grid.generation(), grid.cursor(), visible, frame))
+            Some((grid.generation(), grid.cursor(), visible, frame, face.clone()))
         });
         match copied? {
-            Some((generation, cursor, visible, frame)) => {
+            Some((generation, cursor, visible, frame, face)) => {
+                screen.face = face;
                 if frame.fg != self.fg || frame.epoch != self.epoch {
                     REDRAW.store(true, Ordering::Release);
                 }
@@ -957,6 +965,7 @@ fn render_thread(display: &'static Display, attached: Attached) {
     SNAPSHOT_HEAP_BYTES.store(snapshot.cells.capacity() * core::mem::size_of::<grid::Cell>(), Ordering::Relaxed);
     let mut splash_run = attached.splash;
     let mut screen = Screen {
+        face: None,
         display,
         layout,
         shadow: attached.shadow,
@@ -1034,7 +1043,17 @@ fn render_thread(display: &'static Display, attached: Attached) {
             sleep_ms(1);
             continue;
         }
-        let Some(changed) = snapshot.refresh() else {
+        // The writer holds the canvas across publication. No old pass can
+        // still draw, and this pass has already announced PRESENTING.
+        let Some(prepared) = with_grid(|c| c.prepared.take()) else {
+            end_pass();
+            sleep_ms(PASS_INTERVAL_MS);
+            continue;
+        };
+        if let Some(next) = prepared {
+            next.install(&mut screen, &mut snapshot);
+        }
+        let Some(changed) = snapshot.refresh(&mut screen) else {
             // Keep a requested read-back pending until a pass observes the grid.
             end_pass();
             sleep_ms(PASS_INTERVAL_MS);
@@ -1072,8 +1091,8 @@ fn render_thread(display: &'static Display, attached: Attached) {
                     info,
                     "{} console tty and kernel log on the screen: {}x{} cells, {} rows drawn in {}.{:03} ms",
                     TAG,
-                    cols,
-                    rows,
+                    snapshot.cols,
+                    snapshot.rows,
                     drawn,
                     elapsed / 1000,
                     elapsed % 1000
@@ -1361,7 +1380,10 @@ impl Screen {
                 for (x, pixel) in line.chunks_exact(bpp).enumerate() {
                     let expected = match shown {
                         Some(shown) => {
-                            raster::expected_colour(font, shown.text, shown.cursor, x, y % font.line_height())
+                            match self.face.as_deref() {
+                                Some(face) => raster::expected_text(font, shown.text, shown.cursor, x, y % font.line_height(), face),
+                                None => raster::expected_colour(font, shown.text, shown.cursor, x, y % font.line_height()),
+                            }
                         }
                         None => raster::PALETTE[0],
                     };

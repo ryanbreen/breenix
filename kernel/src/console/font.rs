@@ -1,0 +1,258 @@
+//! Text geometry transaction, docs/console/contract.md §§1.5 and 3.
+use super::*;
+use crate::syscall::errno::{EBUSY, EFAULT, EINVAL, ENODEV, ENOMEM};
+use crate::syscall::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
+use alloc::sync::Arc;
+use raster::Typeface;
+
+#[path = "../../../libs/libbreenix/src/console_font.rs"]
+mod abi;
+use abi::*;
+
+pub(crate) fn handles(request: u64) -> bool {
+    matches!(
+        request,
+        GIO_FONTX | PIO_FONTX | GIO_UNIMAP | PIO_UNIMAP | PIO_UNIMAPCLR | VT_FONTRESET
+    )
+}
+
+pub(crate) fn changes(request: u64) -> bool {
+    !matches!(request, GIO_FONTX | GIO_UNIMAP)
+}
+
+fn buffer<T: Default + Copy>(len: usize) -> Result<Vec<T>, i32> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+    v.resize(len, T::default());
+    Ok(v)
+}
+
+fn current(index: usize) -> Result<Option<Arc<Typeface>>, i32> {
+    with_grid(|c| c.vts[index].face.clone()).ok_or(EBUSY)
+}
+
+// Serialize writers without spinning with interrupts masked over allocation,
+// user copies, display transitions, or signal delivery.
+static WRITING: AtomicBool = AtomicBool::new(false);
+struct Writer;
+impl Writer {
+    fn acquire() -> Result<Self, i32> {
+        WRITING
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self)
+            .map_err(|_| EBUSY)
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        WRITING.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn run(vt: usize, request: u64, arg: u64) -> Result<i32, i32> {
+    let index = vt - 1;
+    let _writer = changes(request).then(Writer::acquire).transpose()?;
+    let saved = current(index)?;
+    let builtin = Typeface::default();
+    let face = saved.as_deref().unwrap_or(&builtin);
+    let next = match request {
+        GIO_FONTX => {
+            let mut desc = copy_from_user(arg as *const ConsoleFontDesc).map_err(|_| EFAULT)?;
+            let capacity = desc.charcount;
+            desc.charcount = (face.bytes().len() / 32) as u16;
+            desc.charheight = face.height() as u16;
+            copy_to_user(arg as *mut ConsoleFontDesc, &desc).map_err(|_| EFAULT)?;
+            if capacity < desc.charcount {
+                return Err(ENOMEM);
+            }
+            if desc.charcount != 0 {
+                write_user_bytes(desc.chardata, face.bytes().as_ptr(), face.bytes().len())
+                    .map_err(|_| EFAULT)?;
+            }
+            return Ok(0);
+        }
+        PIO_FONTX => {
+            let desc = copy_from_user(arg as *const ConsoleFontDesc).map_err(|_| EFAULT)?;
+            if !matches!(desc.charcount, 256 | 512) || !(1..=32).contains(&desc.charheight) {
+                return Err(EINVAL);
+            }
+            let count = usize::from(desc.charcount);
+            let mut data = buffer(count * 32)?;
+            read_user_bytes(data.as_mut_ptr(), desc.chardata, data.len()).map_err(|_| EFAULT)?;
+            Typeface::load(count, usize::from(desc.charheight), data)?
+        }
+        GIO_UNIMAP => {
+            let mut desc = copy_from_user(arg as *const UnimapDesc).map_err(|_| EFAULT)?;
+            let capacity = desc.entry_ct;
+            desc.entry_ct = face.pairs().len() as u16;
+            copy_to_user(arg as *mut UnimapDesc, &desc).map_err(|_| EFAULT)?;
+            if capacity < desc.entry_ct {
+                return Err(ENOMEM);
+            }
+            if desc.entry_ct != 0 {
+                write_user_bytes(
+                    desc.entries,
+                    face.pairs().as_ptr().cast(),
+                    core::mem::size_of_val(face.pairs()),
+                )
+                .map_err(|_| EFAULT)?;
+            }
+            return Ok(0);
+        }
+        PIO_UNIMAP | PIO_UNIMAPCLR => {
+            let pairs = if request == PIO_UNIMAPCLR {
+                // ioctl_kd(2) hash hints are unnecessary for the sorted table.
+                copy_from_user(arg as *const UnimapInit).map_err(|_| EFAULT)?;
+                Vec::new()
+            } else {
+                let desc = copy_from_user(arg as *const UnimapDesc).map_err(|_| EFAULT)?;
+                let mut pairs = buffer::<[u16; 2]>(usize::from(desc.entry_ct))?;
+                if !pairs.is_empty() {
+                    read_user_bytes(
+                        pairs.as_mut_ptr().cast(),
+                        desc.entries,
+                        core::mem::size_of_val(&pairs[..]),
+                    )
+                    .map_err(|_| EFAULT)?;
+                }
+                pairs
+            };
+            let mut next = if face.height() == 0 {
+                Typeface::default()
+            } else {
+                let mut bytes = buffer(face.bytes().len())?;
+                bytes.copy_from_slice(face.bytes());
+                Typeface::load(bytes.len() / 32, face.height(), bytes)?
+            };
+            next.map(pairs)?;
+            next
+        }
+        VT_FONTRESET => Typeface::default(),
+        _ => return Err(EINVAL),
+    };
+    let mut layout = layout()?;
+    if matches!(request, PIO_FONTX | VT_FONTRESET) {
+        layout.font = next.font(layout.width, layout.height);
+    }
+    let face = Arc::try_new(next).map_err(|_| ENOMEM)?;
+    apply(layout, Some((index, face)), || Ok(())).map_err(|e| e as i32)?;
+    Ok(0)
+}
+
+fn layout() -> Result<Layout, i32> {
+    with_grid(|c| c.layout).ok_or(EBUSY)?.ok_or(ENODEV)
+}
+
+pub(crate) fn set_mode(
+    width: usize,
+    height: usize,
+    activate: impl FnOnce() -> Result<(), i64>,
+) -> Result<(), i64> {
+    let _writer = Writer::acquire()?;
+    let mut layout = layout()?;
+    layout.width = width;
+    layout.height = height;
+    layout.stride_bytes = width * 4;
+    layout.bytes_per_pixel = 4;
+    layout.reserved = 255;
+    layout.bgr = true;
+    if !layout.font.loaded() {
+        layout.font = raster::Font::for_display(width, height);
+    }
+    apply(layout, None, activate)
+}
+
+/// The renderer takes these together before copying the first new frame.
+pub(super) struct Prepared {
+    layout: Layout,
+    cells: Vec<grid::Cell>,
+    shown: ShownRows,
+    shadow: Shadow,
+}
+
+impl Prepared {
+    pub(super) fn install(self, screen: &mut Screen, snapshot: &mut Snapshot) {
+        screen.layout = self.layout;
+        screen.shadow = self.shadow;
+        screen.shown = self.shown;
+        screen.panel = None;
+        screen.complete = false;
+        screen.cleared = false;
+        snapshot.cols = self.layout.cols();
+        snapshot.rows = self.layout.rows();
+        snapshot.cells = self.cells;
+        snapshot.fg = usize::MAX;
+        #[cfg(target_arch = "x86_64")]
+        SNAPSHOT_HEAP_BYTES.store(
+            snapshot.cells.capacity() * core::mem::size_of::<grid::Cell>(),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+fn apply(
+    layout: Layout,
+    change: Option<(usize, Arc<Typeface>)>,
+    activate: impl FnOnce() -> Result<(), i64>,
+) -> Result<(), i64> {
+    if !RUNNING.load(Ordering::Acquire) || splash::is_up() {
+        return Err(EBUSY.into());
+    }
+    let old = self::layout()?;
+    let (cols, rows) = (layout.cols(), layout.rows());
+    let resized = (cols, rows) != (old.cols(), old.rows());
+    // Either spare can be opened while allocation or device waits run.
+    let mut plan = resized
+        .then(|| grid::Resize::prepare(vt::VT_COUNT, cols, rows))
+        .transpose()?;
+    let prepared = if layout != old {
+        #[cfg(target_arch = "x86_64")]
+        let shadow = Shadow::new(layout.bytes()).map_err(|_| ENOMEM)?;
+        #[cfg(target_arch = "aarch64")]
+        let shadow = buffer(layout.bytes())?;
+        let mut cells = Vec::new();
+        cells.try_reserve_exact(cols * rows).map_err(|_| ENOMEM)?;
+        cells.resize(cols * rows, grid::BLANK);
+        Some(Prepared {
+            layout,
+            cells,
+            shown: ShownRows::new(rows, cols).ok_or(ENOMEM)?,
+            shadow,
+        })
+    } else {
+        None
+    };
+
+    let hold = hold_canvas();
+    activate()?;
+    // Commit after activation without further allocation or timeout.
+    // The lock excludes spare installation, output, and vcs reads.
+    let retired = crate::arch_without_interrupts(|| {
+        let mut c = CONSOLE.lock();
+        if let Some(plan) = &mut plan {
+            plan.commit(c.vts.iter_mut().map(|v| &mut v.grid));
+        }
+        let old_face = change.and_then(|(index, face)| {
+            let v = &mut c.vts[index];
+            v.grid.bitmap = face.height() != 0 || !face.pairs().is_empty();
+            v.face.replace(face)
+        });
+        c.layout = Some(layout);
+        let old_frame = prepared.and_then(|p| c.prepared.replace(p));
+        (old_face, old_frame)
+    });
+    drop(retired);
+    drop(plan);
+    drop(hold);
+    if resized {
+        for number in 1..=vt::VT_COUNT {
+            if let Some(tty) = crate::tty::driver::vt(number) {
+                crate::tty::jobctl::signal_foreground(
+                    &crate::tty::ctty::TtyRef::Vt(tty),
+                    crate::signal::constants::SIGWINCH,
+                );
+            }
+        }
+    }
+    Ok(())
+}

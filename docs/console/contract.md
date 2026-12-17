@@ -142,12 +142,54 @@ A VT that is not in the foreground is a terminal like any other; only its screen
   visibility.
 - The suite cases `vt-devices/background-*` and `vt-devices/switch-sends-no-signal` measure these points (V4).
 
-### 1.5 Sizes
+### 1.5 Sizes, fonts, and screen modes
 
-Each VT has the grid of the size rule (section 2) for the display, so `TIOCGWINSZ` reports it on each VT:
-`ws_row` and `ws_col` are the grid, `ws_xpixel` and `ws_ypixel` the grid's pixel size (columns times cell
-width, rows times cell height). The size is fixed for the boot, so no `SIGWINCH` is sent. `TIOCSWINSZ` with
-the VT's own size succeeds without effect; with any other size it fails with EINVAL.
+The display starts with Noto Sans Mono at the size in section 2. Each terminal retains its
+own font and Unicode map. The VTs share the cell dimensions chosen by the last font load
+or reset. When another VT has different glyph dimensions, its glyphs scale to the shared
+cells. The panel keeps the display's built-in font metrics.
+
+The five KD numbers come from [ioctl_list(2)](https://manpages.debian.org/buster/manpages-dev/ioctl_list.2.en.html).
+The structures, glyph limits, and pair fields come from [ioctl_kd(2)](https://man7.org/linux/man-pages/man2/ioctl_kd.2.html).
+On both Breenix targets, fields are native-endian, and pointers are 64 bits, aligned to eight bytes.
+
+| Request | Number | Argument and result |
+|---|---|---|
+| `GIO_FONTX` | 0x4B6B | `consolefontdesc` with capacity in characters. Returns the count, height, and 32 bytes per slot. Breenix reports a count and height of 0 for Noto. |
+| `PIO_FONTX` | 0x4B6C | `consolefontdesc` with 256 or 512 characters and height 1 through 32. Loads the font, clears the explicit map, and resizes the grid. |
+| `GIO_UNIMAP` | 0x4B66 | `unimapdesc` with capacity in pairs. Returns the count and pairs in Unicode order. |
+| `PIO_UNIMAP` | 0x4B67 | `unimapdesc` replaces the explicit map. Duplicate Unicode keys and positions outside the font fail with EINVAL. |
+| `PIO_UNIMAPCLR` | 0x4B68 | `unimapinit` clears the map. Breenix uses a sorted table and ignores the three hash hints. |
+| `VT_FONTRESET` | 0x56B1 | Breenix request following `VT_SCROLLVIEW`. No argument. Restores Noto, clears the map, and applies section 2 to the current display. |
+
+- `consolefontdesc` contains `charcount` and `charheight` (u16 each), four padding bytes, and
+  `chardata` (pointer). Each glyph is 8 pixels wide, with one byte per row in a 32-byte slot.
+  Breenix draws the high bit on the left and reserves the two cursor rows below the glyph.
+- `unimapdesc` contains `entry_ct` (u16), six padding bytes, and `entries` (pointer to
+  `unipair` records of `unicode` and `fontpos`, both u16). `unimapinit` contains
+  `advised_hashsize`, `advised_hashstep`, and `advised_hashlevel` (u16 each).
+  Unmapped characters use their own position, falling back to `?` when unavailable.
+  With Noto, positions 0 through 511 name characters by code point.
+- Breenix returns ENOMEM with the required count and no partial payload for short reads,
+  EFAULT for inaccessible memory, and EINVAL for invalid font dimensions. Following
+  `ioctl_console(2)`, changes require root or the descriptor's VT as the caller's controlling
+  terminal. Otherwise they fail with EPERM. Reading requires only a VT descriptor.
+- Breenix GPU `SET_MODE` (existing operation 11) takes the `index` from `MODES` and
+  three reserved words set to 0 (four u32 fields). Only root can change the text mode while the kernel
+  console owns the display. An unlisted index fails with EINVAL. The graphics owner's
+  existing mode operation is unchanged. A mode change recalculates the Noto size or
+  retains the loaded cell size.
+
+Breenix allocates replacement screens, history, and renderer storage before committing
+the new layout under the console lock. tty1 uses static storage until replaced. On allocation
+failure, the old font, map, and geometry remain. Concurrent writers can receive EBUSY.
+Both screens retain overlapping columns and rows, keeping the cursor visible. Main-screen
+lines displaced above the top enter history. New cells are blank.
+
+Following `ioctl_tty(2)`, `TIOCGWINSZ` returns the grid in `ws_row` and `ws_col`, with
+`ws_xpixel` and `ws_ypixel` equal to the grid dimensions in pixels. A row or column
+change sends `SIGWINCH` to each affected VT's foreground process group after publication.
+`TIOCSWINSZ` accepts the current size and returns EINVAL for a different size.
 
 ### 1.6 Scrollback
 
@@ -237,6 +279,11 @@ and `unicode-latin-extended-a` features (V1).
 ---
 
 ## 3. The `vcs` and `vcsa` projection
+
+After a resize (section 1.5), the next screen snapshot uses the new dimensions for
+both device lengths and the `vcsa` header. `vcs` remains headerless. The next rendered
+`/proc/console/check` reports the new display extent, font metrics, and grid and checks
+the pixels against the foreground VT's font and map.
 
 The cells hold more than `vcs(4)`'s two-byte words carry. This is how a VT's screen is projected onto those
 devices; tests read cells through them, and the kernel's pixel read-back (section 8) stays the kernel's own

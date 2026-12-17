@@ -1109,3 +1109,74 @@ fn ka_log_policy_and_redirect_lifetime() {
     assert_eq!(routing::record_target(0, 2, 0, false), Some(2));
     assert_eq!(routing::record_target(7, 2, !0, true), Some(2));
 }
+
+#[test]
+fn kc_pty_rejects_unsupported_format_and_keeps_independent_changes() {
+    use termios::Termios;
+    // bcapture --linux stty, coreutils 9.7-3. cs5 differs only on read-back.
+    let old = Termios::default();
+    for flags in [0x8f, 0x9f, 0xaf, 0x1bf, 0x3f, 0x3af] {
+        let wanted = Termios { c_cflag: flags, ..old };
+        let applied = wanted.for_pty(&old).map(|t| t.c_cflag);
+        assert_eq!(applied, match flags {
+            0x8f => Ok(0xbf),
+            0x3af => Ok(0x2bf),
+            _ => Err(22),
+        });
+    }
+}
+
+#[test]
+fn kc_fontx_and_unicode() {
+    use raster::Typeface;
+    let mut face = Typeface::default();
+    assert_eq!(face.font(1280, 800), raster::Font::for_display(1280, 800));
+    for (count, height) in [(255, 8), (256, 0), (512, 33)] {
+        assert!(Typeface::load(count, height, vec![0; count * 32]).is_err());
+    }
+    for (count, height) in [(256, 1), (512, 32)] {
+        let mut data = vec![0; count * 32];
+        data[(count - 1) * 32] = 0x81;
+        face = Typeface::load(count, height, data.clone()).unwrap();
+        assert_eq!(face.bytes(), data);
+        assert_eq!(face.font(1280, 800).glyph_width(), 8);
+        assert!(face.map(vec![[65, count as u16]]).is_err());
+        face.map(vec![[0x2603, count as u16 - 1]]).unwrap();
+        assert_eq!(face.pairs(), &[[0x2603, count as u16 - 1]]);
+        assert_eq!(face.bitmap(0x2603).unwrap()[0], 0x81);
+        face.map(Vec::new()).unwrap();
+        assert!(face.pairs().is_empty());
+        assert_eq!(face.bitmap(0x2603).unwrap()[0], 0);
+    }
+    face = Typeface::default();
+    assert!(face.bitmap(65).is_none());
+}
+
+// Former stty stale-format regression, now exercised at the PTY boundary.
+#[test]
+fn kc_repairs_stale_pty_format() {
+    use termios::Termios;
+    for (stale, wanted, expected) in [
+        (0x1af, 0xbf, 0xbf), // cs8 -parenb
+        (0x1af, 0xbf, 0xbf), // sane
+        (0x12f, 0x3f, 0xbf), // raw
+        (0x1af, 0x1bf, 0xbf), // cs8
+        (0x1af, 0x3af, 0x2bf), // oddp
+    ] {
+        let old = Termios { c_cflag: stale, ..Termios::default() };
+        let request = Termios { c_cflag: wanted, ..old };
+        assert_eq!(request.for_pty(&old).unwrap().c_cflag, expected);
+    }
+}
+
+#[test]
+fn kc_font_wire() {
+    use font_abi::*;
+    assert_eq!([GIO_FONTX, PIO_FONTX, GIO_UNIMAP, PIO_UNIMAP, PIO_UNIMAPCLR, VT_FONTRESET],
+               [0x4b6b, 0x4b6c, 0x4b66, 0x4b67, 0x4b68, 0x56b1]);
+    assert_eq!(core::mem::offset_of!(ConsoleFontDesc, chardata), 8);
+    assert_eq!(core::mem::offset_of!(UnimapDesc, entries), 8);
+    assert_eq!(core::mem::size_of::<UnimapInit>(), 6);
+}
+#[path = "../../../libs/libbreenix/src/console_font.rs"]
+pub mod font_abi;

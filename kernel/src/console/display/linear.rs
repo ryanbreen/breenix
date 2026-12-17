@@ -114,6 +114,8 @@ impl Linear {
 
     pub fn layout(&self) -> Layout {
         #[cfg(target_arch = "x86_64")]
+        if let Some(gpu) = self.gpu() { return gpu.layout(); }
+        #[cfg(target_arch = "x86_64")]
         if let Some(s)=self.native.get() {
             return Layout {width:s.width,height:s.height,stride_bytes:s.pitch,bytes_per_pixel:4,
                 reserved:0xff,bgr:true,font:super::super::raster::Font::for_display(s.width,s.height)};
