@@ -4,7 +4,9 @@
 //! (base 256, long links, old GNU extension blocks, and sparse pax).
 use super::*;
 pub(super) mod compare;
+pub(super) mod dumpdir;
 pub(super) mod edit;
+pub(super) mod incremental;
 mod write;
 pub use write::header;
 
@@ -95,6 +97,7 @@ fn old_map(h: &Block, r: &mut impl Read) -> Result<Vec<(u64, u64)>> {
 
 #[derive(Default, Clone)]
 pub struct Pax {
+    dumpdir: Option<Vec<u8>>,
     label: Option<Vec<u8>>,
     path: Option<Vec<u8>>,
     link: Option<Vec<u8>>,
@@ -151,6 +154,7 @@ impl Pax {
             let v = &row[eq + 1..];
             let decimal = || digits(v, 10);
             match &row[..eq] {
+                b"GNU.dumpdir" => self.dumpdir = Some(v.to_vec()),
                 b"GNU.volume.label" => self.label = Some(v.to_vec()),
                 b"path" | b"GNU.sparse.name" => self.path = (!v.is_empty()).then(|| v.to_vec()),
                 b"linkpath" => self.link = (!v.is_empty()).then(|| v.to_vec()),
@@ -362,7 +366,12 @@ fn scan(
                 long_header.get_or_insert(start / 512);
             }
             match flag {
-                b'g' => global.parse(&payload)?,
+                b'g' => {
+                    global.parse(&payload)?;
+                    if global.dumpdir.is_some() {
+                        return Err(bad("global dumpdir is unsafe"));
+                    }
+                }
                 b'V' => {}
                 _ => extensions.push((flag, payload)),
             }
@@ -386,13 +395,9 @@ fn scan(
             b'2' => SYM,
             b'3' => CHAR,
             b'4' => BLOCK,
-            b'5' => DIR,
+            b'5' | b'D' => DIR,
             b'6' => FIFO,
-            b'D' | b'M' => {
-                return Err(bad(
-                    "incremental and multi-volume members are not supported",
-                ))
-            }
+            b'M' => return Err(bad("multi-volume members are not supported")),
             _ => return Err(bad("unknown tar member type")),
         };
         let mut e = Entry {
@@ -412,7 +417,22 @@ fn scan(
         if matches!(kind, CHAR | BLOCK) {
             e.rdev = cpio::dev(unsigned(&h[329..337])?, unsigned(&h[337..345])?)
         }
+        e.dumpdir = local.dumpdir.take();
         local.apply(&mut e, r)?;
+        if flag == b'D' {
+            if e.dumpdir.is_some() || e.spans.is_some() {
+                return Err(bad("conflicting dumpdir metadata"));
+            }
+            e.dumpdir = Some(bytes(r, e.stored, EXT_LIMIT)?);
+            skip(r, pad(e.stored, 512))?;
+            e.stored = 0;
+        }
+        if let Some(data) = &e.dumpdir {
+            if kind != DIR || e.spans.is_some() || e.stored != 0 {
+                return Err(bad("invalid dumpdir member"));
+            }
+            dumpdir::validate(data)?;
+        }
         if flag == b'S' {
             e.size = unsigned(&h[483..495])?;
             e.spans = Some(old_map(&h, r)?)

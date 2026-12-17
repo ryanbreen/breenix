@@ -145,6 +145,7 @@ impl<W: Write> Writer<'_, W> {
         name: &[u8],
         parent_dev: Option<u64>,
         stack: &mut Vec<(Vec<u8>, Option<u64>)>,
+        dumpdir: Option<Vec<u8>>,
     ) -> Result<()> {
         let selection = &self.o.selection;
         if root.excluded(selection, name) {
@@ -199,6 +200,9 @@ impl<W: Write> Writer<'_, W> {
         let size = if kind == FILE { m.len() } else { 0 };
         let mut e = Entry {
             name: self.o.rewrite(archive_name.to_vec(), 0)?,
+            dumpdir,
+            times: (self.o.incremental && !self.o.omit_times)
+                .then(|| [(m.atime(), m.atime_nsec()), (m.ctime(), m.ctime_nsec())]),
             mode: m.mode(),
             uid: self.o.uid.unwrap_or(m.uid()),
             gid: self.o.gid.unwrap_or(m.gid()),
@@ -268,7 +272,10 @@ impl<W: Write> Writer<'_, W> {
                 .rewrite(fs::read_link(&p)?.as_os_str().as_bytes().to_vec(), 1)?
         }
         // An unchanged directory may still contain changed descendants.
-        if self.previous.older(&e.name, &m) {
+        // With -G or -g, append and update visit the children without
+        // appending directory headers (GNU 1.35 appinc and updinc).
+        let edit_dir = self.o.incremental && self.o.op != b'c' && kind == DIR;
+        if !edit_dir && self.previous.older(&e.name, &m) {
             self.write(&p, e, name)?;
             if self.o.tar && kind == FILE && m.nlink() > 1 {
                 self.links
@@ -276,7 +283,7 @@ impl<W: Write> Writer<'_, W> {
                     .or_insert_with(|| archive_name.to_vec());
             }
         }
-        if self.o.tar && m.is_dir() && root.recursive() {
+        if self.o.tar && (!self.o.incremental || edit_dir) && m.is_dir() && root.recursive() {
             let mut prefix = name.to_vec();
             if !prefix.ends_with(b"/") {
                 prefix.push(b'/');
@@ -338,6 +345,10 @@ impl<W: Write> Writer<'_, W> {
     }
 }
 pub fn run(o: &Options) -> Result<()> {
+    let mut backup = o
+        .incremental
+        .then(|| tar::incremental::Backup::begin(o))
+        .transpose()?;
     let file = (o.archive != b"-")
         .then(|| File::create(path(&o.archive)))
         .transpose()?;
@@ -347,9 +358,17 @@ pub fn run(o: &Options) -> Result<()> {
         .transpose()?
         .map(|m| (m.dev(), m.ino()));
     filter::write(o, file, |sink| {
-        archive(o, dest, sink, 0, &tar::edit::Times::default())
+        archive(
+            o,
+            dest,
+            sink,
+            0,
+            &tar::edit::Times::default(),
+            backup.as_mut(),
+        )
     })?;
-    o.selection.check_position()
+    o.selection.check_position()?;
+    backup.map_or(Ok(()), |b| b.commit(o))
 }
 
 pub(super) fn archive(
@@ -358,6 +377,7 @@ pub(super) fn archive(
     sink: &mut dyn Write,
     pos: u64,
     previous: &tar::edit::Times,
+    backup: Option<&mut tar::incremental::Backup>,
 ) -> Result<()> {
     let format = o
         .format
@@ -383,11 +403,17 @@ pub(super) fn archive(
         links: BTreeMap::new(),
         pending: BTreeMap::new(),
     };
-    for root in &o.files {
-        let mut stack = vec![(root.name().to_vec(), None)];
-        while let Some((item, parent_dev)) = stack.pop() {
-            if let Err(err) = writer.member(root, &item, parent_dev, &mut stack) {
-                writer.reject(err)?;
+    if let Some(backup) = backup {
+        backup.scan(o, dest, |root, name, dump| {
+            writer.member(root, name, None, &mut Vec::new(), dump)
+        })?;
+    } else {
+        for root in &o.files {
+            let mut stack = vec![(root.name().to_vec(), None)];
+            while let Some((item, parent_dev)) = stack.pop() {
+                if let Err(err) = writer.member(root, &item, parent_dev, &mut stack, None) {
+                    writer.reject(err)?;
+                }
             }
         }
     }
@@ -436,7 +462,7 @@ fn one_file_system_keeps_mount_point_without_children() -> Result<()> {
         pending: BTreeMap::new(),
     };
     let mut stack = Vec::new();
-    writer.member(&root, root.name(), Some(dev ^ 1), &mut stack)?;
+    writer.member(&root, root.name(), Some(dev ^ 1), &mut stack, None)?;
     let header = writer.out.inner;
     assert_eq!(header.len(), 512);
     assert!(header.starts_with(b"fixtures/\0"));

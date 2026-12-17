@@ -2,6 +2,7 @@
 //! existing leaves before exclusive creation. Hard links refer only to materialized
 //! members, and symlinks are installed after the last data write.
 use super::*;
+mod incremental;
 pub(crate) mod zip;
 #[cfg(target_os = "breenix")]
 use libbreenix::syscall::{nr, raw};
@@ -121,6 +122,7 @@ fn unlink(parent: &File, name: &CStr, tar: bool) -> Result<()> {
             } else {
                 0x200
             };
+            // SAFETY: the same live parent and single component as above.
             check(unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), remove_dir) })
         }
         r => r,
@@ -231,7 +233,8 @@ struct PendingLink {
     installed: OnceCell<Vec<u8>>,
 }
 fn hard_link(source: &File, old: &CStr, parent: &File, leaf: &CStr) -> Result<()> {
-    // linkat(2) without AT_SYMLINK_FOLLOW links the leaf itself.
+    // SAFETY: both live descriptors and terminated leaves outlive linkat(2).
+    // Without AT_SYMLINK_FOLLOW the call links the leaf itself.
     check(unsafe {
         linkat(
             source.as_raw_fd(),
@@ -345,9 +348,6 @@ impl Root {
         if e.hard && e.name == e.link && self.files.contains(&e.name) {
             return Ok(());
         }
-        if e.kind() != DIR && self.tar {
-            self.dirs.remove(&e.name);
-        }
         if e.hard {
             if let Some(link) = self.symlinks.get(&e.link).cloned() {
                 self.files.remove(&e.name);
@@ -379,9 +379,19 @@ impl Root {
             }
             let (source, old) = self.parent(&e.link, false)?;
             unlink(&parent, &leaf, self.tar)?;
+            self.dirs.remove(&e.name);
             hard_link(&source, &old, &parent, &leaf)?;
         } else if e.kind() == FILE {
-            unlink(&parent, &leaf, self.tar)?;
+            if let Err(err) = unlink(&parent, &leaf, self.tar) {
+                if self.tar && err.kind() == io::ErrorKind::DirectoryNotEmpty {
+                    io::stderr().write_all(
+                        &[b"tar: ", &e.name[..], b": Cannot open: File exists\n"].concat(),
+                    )?;
+                    return Err(bad("Exiting with failure status due to previous errors"));
+                }
+                return Err(err);
+            }
+            self.dirs.remove(&e.name);
             let mut file = open(&parent, &leaf, NEW)?;
             if let Some(map) = &e.spans {
                 use io::{Seek, SeekFrom};
@@ -402,6 +412,7 @@ impl Root {
                 return Err(bad("device requires privilege"));
             }
             unlink(&parent, &leaf, self.tar)?;
+            self.dirs.remove(&e.name);
             // Only the extraction thread creates files. Apply the masked mode
             // at creation to avoid a symlink-following chmod.
             let previous = bu_sys::replace_umask(0);
@@ -431,6 +442,7 @@ impl Root {
                 let (parent, leaf) = self.parent(&name, false)?;
                 let target = CString::new(link.target.as_slice())?;
                 unlink(&parent, &leaf, self.tar)?;
+                self.dirs.remove(&name);
                 if let Some(first) = link.installed.get() {
                     let (dir, old) = self.parent(first, false)?;
                     return hard_link(&dir, &old, &parent, &leaf);

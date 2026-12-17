@@ -324,6 +324,6 @@ pub(crate) fn run(o: &mut Options) -> Result<()> {
     if o.op == b'A' {
         concatenate(o, dest, &mut file, pos)
     } else {
-        create::archive(o, Some(dest), &mut file, pos, &previous)
+        create::archive(o, Some(dest), &mut file, pos, &previous, None)
     }
 }
