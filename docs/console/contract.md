@@ -183,12 +183,19 @@ On both Breenix targets, fields are native-endian, and pointers are 64 bits, ali
   existing mode operation is unchanged. A mode change recalculates the Noto size or
   retains the loaded cell size.
 
-Breenix prepares screens and history for allocated terminals and any new renderer storage
-before committing the layout under the console lock. tty1 uses its static screens and
+Breenix prepares screens, any extra history columns for allocated terminals, and new renderer
+storage before committing the layout under the console lock. tty1 uses its static screens and
 history whenever they fit. A concurrent first open of a spare can return EBUSY. On allocation
 failure, the old font, map, and geometry remain. Concurrent writers can receive EBUSY.
 Both screens retain overlapping columns and rows, keeping the cursor visible. Main-screen
 lines displaced above the top enter history. New cells are blank.
+
+Each history ring keeps its original row stride across resizes. A wider grid reserves a
+second strip for columns beyond that stride through `MAX_COLS`. Returning to the original
+width or narrower releases the strip after unlock. Narrowing clips the valid length of
+each row. The renderer fills the rest with blanks, so widening cannot reveal clipped text.
+Commit appends displaced main-screen rows once and leaves existing history cells in place,
+including output written during preparation. It skips terminals without a matching plan slot.
 
 Following `ioctl_tty(2)`, `TIOCGWINSZ` returns the grid in `ws_row` and `ws_col`, with
 `ws_xpixel` and `ws_ypixel` equal to the grid dimensions in pixels. A row or column

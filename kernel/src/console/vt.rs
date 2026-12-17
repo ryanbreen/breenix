@@ -26,7 +26,7 @@ pub const LOGIN_COUNT: usize = 6;
 /// Published with grid installation/removal for keyboard chords (contract 4.1).
 static SPARE_GRIDS: AtomicUsize = AtomicUsize::new(0);
 
-/// The layout writer holds this from before counting grids through commit.
+/// The layout writer holds this from before sampling grid capacities through commit.
 pub(super) static LAYOUT_WRITING: AtomicBool = AtomicBool::new(false);
 
 /// TIOCCONS(2const), with lifetime tied to the installing open description,
