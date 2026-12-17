@@ -42,3 +42,5 @@ create-xz	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8
 create-lzma	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
 auto-xz	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
 auto-z	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
+extra-gzip	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1
+extra-bzip2	sha256:a7c679d587dd8e355577e0d2a85306d94dd2bf886b531730f7b952e37487cb01 tar	tar 1.35+dfsg-3.1

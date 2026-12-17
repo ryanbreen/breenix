@@ -566,6 +566,8 @@
       ],
       "source": "gnu",
       "fixture": "auto-z"
-    }
+    },
+    {"id": "extra-gzip", "argv": ["-tf", "extra.gz"], "source": "gnu", "fixture": "trailing"},
+    {"id": "extra-bzip2", "argv": ["-tf", "extra.bz2"], "source": "gnu", "fixture": "trailing"}
   ]
 }

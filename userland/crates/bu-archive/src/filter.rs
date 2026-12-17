@@ -105,25 +105,32 @@ impl Codec {
             .unwrap_or(u64::MAX);
         match self {
             Gzip => {
-                bu_flate::decode(
+                let stats = bu_flate::decode(
                     &mut r,
                     &mut w,
                     bu_flate::Format::Gzip,
                     &mut bu_flate::Work::limited(limit),
                 )?;
+                if stats.trailing {
+                    w.flush()?;
+                    eprintln!("\ngzip: stdin: decompression OK, trailing garbage ignored");
+                    return Err(child_error(2));
+                }
             }
             Bzip => {
                 use bu_bzip2::DecodeError;
-                bu_bzip2::decode(r, &mut w, &mut bu_bzip2::Meter::limited(limit)).map_err(|e| {
-                    match e {
+                let trailing = bu_bzip2::decode(r, &mut w, &mut bu_bzip2::Meter::limited(limit))
+                    .map_err(|e| match e {
                         DecodeError::Io(err) => err,
                         DecodeError::Randomised => {
                             bad("randomised bzip2 blocks lack a published decoding table")
                         }
                         DecodeError::Limit => bad("decoder step limit exceeded"),
                         _ => bad("invalid or truncated bzip2 stream"),
-                    }
-                })?;
+                    })?;
+                if trailing {
+                    eprintln!("\nbzip2: (stdin): trailing garbage after EOF ignored");
+                }
             }
             Xz | Lzma => {
                 bu_xz::decode(r, &mut w, self.xz_options(), &mut bu_xz::Meter::new(limit))?
