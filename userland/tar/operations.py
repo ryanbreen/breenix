@@ -47,6 +47,17 @@ class Operations(unittest.TestCase):
         self.tar("--update", "-f", "a", "dir")
         self.assertEqual(self.tar("-tf", "a"), b"dir/\ndir/member\ndir/member\n")
 
+    def test_delete_in_read_only_directory(self):
+        d = self.root / "shared"
+        d.mkdir()
+        (self.root / "keep").write_bytes(b"kept")
+        self.tar("-cf", "shared/a", "member", "keep")
+        os.link(d / "a", self.archive)
+        d.chmod(0o555)
+        self.addCleanup(d.chmod, 0o755)
+        self.tar("--delete", "-f", "shared/a", "member")
+        self.assertEqual(self.tar("-tf", "a"), b"keep\n")
+
     def test_delete_extensions(self):
         # Keep a sparse member's map, drop the long name with its member,
         # and preserve a following byte name across both edits.

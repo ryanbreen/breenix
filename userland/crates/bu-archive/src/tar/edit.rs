@@ -247,15 +247,19 @@ fn delete(o: &Options, source: impl Read, sink: impl Write) -> Result<Selection<
 
 fn delete_file(o: &Options, file: &mut File) -> Result<()> {
     // Stage before touching the original. Keep its inode, permissions,
-    // and hard links. An exclusive, immediately unlinked sibling cannot
+    // and hard links. An exclusive, immediately unlinked file cannot
     // be selected by a member name or left behind on a decode failure.
-    let tmp = path(&o.archive).with_file_name(format!(".tar-{}", std::process::id()));
-    let mut stage = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let name = format!(".tar-{}", std::process::id());
+    let mut tmp = path(&o.archive).with_file_name(&name);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true).mode(0o600);
+    let mut stage = match options.open(&tmp) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            tmp = std::env::temp_dir().join(name);
+            options.open(&tmp)?
+        }
+        other => other?,
+    };
     fs::remove_file(tmp)?;
     let selection = delete(o, &mut *file, &mut stage)?;
     if selection.found.iter().any(|&found| found) {

@@ -36,7 +36,9 @@ all members visible to a normal reader.
 Remove the named members, including earlier copies and descendants.
 With \-f \-, read from standard input and write the edited archive to
 standard output. Editing a named archive needs space for a temporary
-copy beside it. Archive edits require uncompressed data.
+copy. Try the archive directory first. If permission is denied, use
+the temporary directory selected by TMPDIR or the system default.
+Archive edits require uncompressed data.
 .TP
 .B \-d, \-\-compare, \-\-diff
 Compare selected members with disk files. Check file data, permissions,
