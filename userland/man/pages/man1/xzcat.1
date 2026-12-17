@@ -1,0 +1,51 @@
+.TH XZCAT 1 "December 2026" Breenix "User Commands"
+.SH NAME
+xzcat \- write the contents of XZ or LZMA files to standard output
+.SH SYNOPSIS
+.B xzcat
+[OPTION]... [FILE]...
+.SH DESCRIPTION
+Decode each input to standard output in operand order. Keep the source
+files. Concatenated XZ streams may have zero padding in groups of four.
+.PP
+A dash or an empty operand list selects standard input and standard output.
+For file output, an existing destination is never overwritten. A failed
+conversion leaves its source in place.
+.SH OPTIONS
+.TP
+.B \-d, \-\-decompress
+Decode the input.
+.TP
+.B \-c, \-\-stdout
+Write to standard output and keep named inputs.
+.TP
+.B \-k, \-\-keep
+Keep the input after creating an output file.
+.TP
+.B \-l, \-\-list
+Report streams, blocks, sizes, ratio, and checks for named XZ files.
+.TP
+.B \-\-format=lzma
+Select legacy LZMA. Use \-\-format=auto to detect either format on input.
+.TP
+.B \-0 through \-9, \-e
+Choose the compression preset and enable a deeper match search with
+\-e. The default preset is 6. These choices do not affect decoding.
+.TP
+.B \-T0
+Choose XZ compression workers according to available CPUs and memory.
+Legacy LZMA uses one stream.
+.TP
+.B \-\-memlimit=SIZE
+Set the decoder memory bound and the compression worker budget.
+The default is 256 MiB. A single worker can exceed the soft budget.
+.SH LIMITATIONS
+BCJ filters are unsupported.
+.SH EXIT STATUS
+Zero means success, 1 indicates an error, and 2 indicates a warning.
+.SH EXAMPLE
+.EX
+xzcat first.xz second.xz > combined
+.EE
+.SH SEE ALSO
+xz(1)

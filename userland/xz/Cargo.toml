@@ -1,0 +1,11 @@
+[package]
+name = "xz"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bu-xz = { path = "../crates/bu-xz" }
+
+[lints]
+workspace = true
