@@ -67,6 +67,19 @@ fn lock_operations() -> io::Result<()> {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn unlock_pipe() -> io::Result<()> {
+    let (_read, write) = io::pipe()?;
+    let fd = write.as_raw_fd();
+    assert!(launch::lock_number(fd, LOCK_EX | LOCK_NB).is_err());
+    assert_eq!(
+        launch::lock_number(-1, LOCK_UN).unwrap_err().raw_os_error(),
+        Some(bu_sys::errno::EBADF)
+    );
+    launch::lock_number(fd, LOCK_UN)
+}
+
+#[test]
 fn lock_timer() -> io::Result<()> {
     if std::env::var_os("PROCESS_STAGE").is_none() {
         assert!(child("lock_timer", "timer")?.status()?.success());

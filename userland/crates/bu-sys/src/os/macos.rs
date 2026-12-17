@@ -80,6 +80,20 @@ pub(crate) struct Stat {
     tail: [u32; 7],
 }
 
+// fstat(2) and flock(2), unlock_pipe. Both lock and unlock on the
+// write end of an anonymous pipe return ENOTSUP on macOS 27.0.1.
+pub(crate) fn is_pipe(fd: i32) -> bool {
+    extern "C" {
+        #[cfg_attr(target_arch = "x86_64", link_name = "fstat$INODE64")]
+        fn fstat(fd: i32, out: *mut Stat) -> i32;
+    }
+    let mut stat = std::mem::MaybeUninit::<Stat>::zeroed();
+    // SAFETY: fstat validates fd and initializes the mode on success.
+    unsafe {
+        fstat(fd, stat.as_mut_ptr()) == 0 && u32::from(stat.assume_init().mode) & S_IFMT == S_IFIFO
+    }
+}
+
 // statvfs(3), volume_fields. On / and /dev the call wrote 64 bytes.
 // The sizes started at 0 and 8, six 32-bit counts at 16, flags at 48,
 // and NAME_MAX at 56. On the data volume statfs reported more than

@@ -350,7 +350,19 @@ pub mod launch {
     }
     pub fn lock_number(number: i32, op: i32) -> io::Result<()> {
         // SAFETY: flock(2) checks a numeric descriptor without a Rust borrow.
-        checked(unsafe { crate::flock(number, op) })
+        let result = checked(unsafe { crate::flock(number, op) });
+        #[cfg(target_os = "macos")]
+        if op & !abi::LOCK_NB == abi::LOCK_UN
+            && result
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(abi::ENOTSUP))
+            && abi::is_pipe(number)
+        {
+            // A pipe cannot hold an advisory lock on macOS. Releasing
+            // an absent lock is idempotent. Acquisition still fails.
+            return Ok(());
+        }
+        result
     }
     pub fn ignore_hangup() -> io::Result<()> {
         use crate::signal::{sigaction, Sigaction, SIGHUP};
