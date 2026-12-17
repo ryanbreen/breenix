@@ -20,6 +20,7 @@ struct Action {
 }
 
 extern "C" {
+    fn sigfillset(set: *mut Set) -> i32;
     fn sigemptyset(set: *mut Set) -> i32;
     fn sigaddset(set: *mut Set, sig: i32) -> i32;
     fn sigismember(set: *const Set, sig: i32) -> i32;
@@ -28,6 +29,14 @@ extern "C" {
     fn sigtimedwait(set: *const Set, info: *mut std::ffi::c_void, timeout: *const Time) -> i32;
     #[link_name = "sigaction"]
     fn action(sig: i32, new: *const Action, old: *mut Action) -> i32;
+}
+
+/// sigsetops(3) excludes signals reserved by the threading runtime.
+pub fn signal_mask() -> io::Result<u64> {
+    let mut set = Set::default();
+    // SAFETY: sigfillset initializes one writable sigset_t.
+    checked(unsafe { sigfillset(&mut set) })?;
+    set.bits()
 }
 
 impl Set {

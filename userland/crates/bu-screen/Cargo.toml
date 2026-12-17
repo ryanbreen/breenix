@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 bu-sys = { path = "../bu-sys" }
 bu-locale = { path = "../bu-locale" }
-libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
 
 [lints]
 workspace = true

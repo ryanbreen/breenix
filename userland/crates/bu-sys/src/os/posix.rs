@@ -334,9 +334,7 @@ pub mod launch {
     pub fn ignore_hangup() -> io::Result<()> {
         unsupported()
     }
-    pub fn with_pager_signals(_: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        unsupported()
-    }
+    pub use crate::pager::{on_exit, with_pager_signals};
     pub fn group_leader() -> io::Result<bool> {
         extern "C" {
             fn getpgrp() -> i32;
@@ -382,8 +380,5 @@ pub mod launch {
         }
         #[cfg(target_os = "freebsd")]
         refuse_spawn(cmd)
-    }
-    pub fn on_exit(_: extern "C" fn()) -> io::Result<()> {
-        unsupported()
     }
 }

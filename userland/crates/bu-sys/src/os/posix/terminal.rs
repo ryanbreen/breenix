@@ -19,6 +19,8 @@ pub mod iflag {
     pub use super::abi::IGNBRK;
 }
 pub mod cc {
+    // Capacity of the owned Termios, including the unused tail.
+    pub const NCCS: usize = 32;
     pub use super::abi::VEOF;
 }
 
@@ -93,7 +95,7 @@ pub struct Termios {
     pub c_cflag: u32,
     pub c_lflag: u32,
     pub c_line: u8,
-    pub c_cc: [u8; 32],
+    pub c_cc: [u8; cc::NCCS],
     pub c_ispeed: u32,
     pub c_ospeed: u32,
 }
@@ -133,13 +135,23 @@ pub fn terminal_attributes(fd: BorrowedFd<'_>) -> io::Result<Termios> {
     Termios::from_native(v)
 }
 pub fn set_terminal_attributes(fd: BorrowedFd<'_>, action: i32, t: &Termios) -> io::Result<()> {
+    set_number(fd.as_raw_fd(), action, t)
+}
+
+pub(crate) fn set_number(fd: i32, action: i32, t: &Termios) -> io::Result<()> {
     // SAFETY: the converted record lives through tcsetattr(3).
-    checked(unsafe { set(fd.as_raw_fd(), action, &t.native()) })?;
+    checked(unsafe { set(fd, action, &t.native()) })?;
     // termios(4) PENDIN. Switching back to canonical input on this host
     // leaves reprocessing pending until the next readiness check. Let the
     // line discipline process it without reading or flushing queued bytes.
     if t.c_lflag & abi::ICANON != 0 {
-        poll_terminal(fd, None, false, 0)?;
+        let mut p = abi::PollFd {
+            fd,
+            events: abi::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one live descriptor record, with no wait.
+        checked(unsafe { poll(&mut p, 1, 0) })?;
     }
     Ok(())
 }
@@ -184,4 +196,9 @@ pub fn poll_terminal(
         fds[0].revents & POLLOUT != 0,
         fds[1].revents != 0,
     ))
+}
+
+pub(crate) fn poll_empty(timeout: i32) -> io::Result<()> {
+    // SAFETY: poll(2) accepts a null array when nfds is 0.
+    checked(unsafe { poll(std::ptr::null_mut(), 0, timeout) })
 }

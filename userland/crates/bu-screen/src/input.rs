@@ -1,14 +1,15 @@
-use libbreenix::{
-    error::Error,
-    io::{poll_events::POLLIN, poll_ns, read, PollFd},
+use bu_sys::{
+    isatty,
+    screen::{self, ECHO, ECHOCTL, ECHOE, ECHONL, ICANON, ICRNL, ISIG, ONLCR, OPOST, VMIN, VTIME},
+    set_terminal_attributes,
     signal::*,
-    termios::*,
-    Errno, Fd,
+    terminal::{cc, window_size, Termios, TCSANOW},
+    terminal_attributes,
 };
 use std::{
     fs::File,
     io,
-    os::fd::AsRawFd,
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
     sync::{
         atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering},
         OnceLock,
@@ -24,13 +25,14 @@ static STOP: AtomicI32 = AtomicI32::new(0);
 static OWNED: AtomicBool = AtomicBool::new(false);
 static FD: AtomicI32 = AtomicI32::new(-1);
 static FLAGS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static SPEEDS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static LINE: AtomicU8 = AtomicU8::new(0);
 static CC: [AtomicU8; cc::NCCS] = [const { AtomicU8::new(0) }; cc::NCCS];
 static EXIT: OnceLock<bool> = OnceLock::new();
-// Blocking SIGTTOU authorizes a background TCSETS (POSIX Terminal Access Control).
-const CHANGE_MASK: u64 = !(1 << (SIGTTOU - 1));
 
-fn publish(fd: Fd, t: Termios) {
+fn publish(fd: BorrowedFd<'_>, t: Termios) {
+    SPEEDS[0].store(t.c_ispeed, Ordering::Relaxed);
+    SPEEDS[1].store(t.c_ospeed, Ordering::Relaxed);
     for (word, value) in FLAGS
         .iter()
         .zip([t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag])
@@ -41,19 +43,12 @@ fn publish(fd: Fd, t: Termios) {
     for (slot, c) in CC.iter().zip(t.c_cc) {
         slot.store(c, Ordering::Relaxed);
     }
-    FD.store(fd.raw() as i32, Ordering::Release);
+    FD.store(fd.as_raw_fd(), Ordering::Release);
 }
 
 extern "C" fn restore() {
     let fd = FD.load(Ordering::Acquire);
     if fd < 0 {
-        return;
-    }
-    let fd = Fd::from_raw(fd as u64);
-    let Ok(group) = libbreenix::process::getpgrp() else {
-        return;
-    };
-    if tcgetpgrp(fd).ok() != Some(group.raw() as i32) {
         return;
     }
     let [c_iflag, c_oflag, c_cflag, c_lflag] = FLAGS.each_ref().map(|a| a.load(Ordering::Relaxed));
@@ -64,9 +59,10 @@ extern "C" fn restore() {
         c_lflag,
         c_line: LINE.load(Ordering::Relaxed),
         c_cc: CC.each_ref().map(|a| a.load(Ordering::Relaxed)),
-        ..Termios::default()
+        c_ispeed: SPEEDS[0].load(Ordering::Relaxed),
+        c_ospeed: SPEEDS[1].load(Ordering::Relaxed),
     };
-    let _ = tcsetattr(fd, TCSANOW, &t);
+    screen::restore_foreground(fd, &t);
 }
 
 extern "C" fn notify(sig: i32) {
@@ -85,15 +81,10 @@ extern "C" fn notify(sig: i32) {
                 // A synchronous fault cannot safely return to the event loop.
                 // The signal is blocked until sigreturn, then takes its default action.
                 let _ = sigaction(sig, Some(&Sigaction::default_action()), None);
-                if let Ok(pid) = libbreenix::process::getpid() {
-                    let _ = kill(pid.raw() as i32, sig);
-                }
+                screen::reraise(sig);
             }
         }
     }
-}
-fn error(Error::Os(e): Error) -> io::Error {
-    io::Error::from_raw_os_error(e as i32)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,6 +113,8 @@ pub enum InputMode {
 
 pub struct Terminal {
     input: Option<File>,
+    stdin: io::Stdin,
+    change_mask: u64,
     mode: InputMode,
     saved: Termios,
     actions: Vec<(i32, Sigaction)>,
@@ -146,16 +139,21 @@ impl Terminal {
 
     /// Acquire keys and signal handling for a caller that draws no screen.
     pub fn open_input(mode: InputMode) -> io::Result<Self> {
-        let input = if matches!(mode, InputMode::Line { .. }) || isatty(Fd::STDIN) {
+        let stdin = io::stdin();
+        let input = if matches!(mode, InputMode::Line { .. }) || isatty(stdin.as_fd()) {
             None
         } else {
             Some(File::options().read(true).write(true).open("/dev/tty")?)
         };
+        let signals = screen::signal_mask()?;
         if OWNED.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("terminal already in use"));
         }
         let mut tty = Self {
             input,
+            stdin,
+            // Let a background TCSETS stop the job (POSIX Terminal Access Control).
+            change_mask: signals & !sigmask(SIGTTOU),
             mode,
             saved: Termios::default(),
             actions: Vec::new(),
@@ -165,7 +163,7 @@ impl Terminal {
         SUSPEND.store(false, Ordering::Relaxed);
         STOP.store(0, Ordering::Relaxed);
         let action = Sigaction {
-            mask: CHANGE_MASK,
+            mask: tty.change_mask,
             ..Sigaction::new(notify)
         };
         if let InputMode::Line { catch_term } = mode {
@@ -179,15 +177,16 @@ impl Terminal {
             tty.install(SIGQUIT, Sigaction::ignore())?;
             return Ok(tty);
         }
-        let fd = tty.fd();
-        tcgetattr(fd, &mut tty.saved).map_err(error)?;
+        tty.saved = terminal_attributes(tty.fd())?;
         if !*EXIT.get_or_init(|| bu_sys::launch::on_exit(restore).is_ok()) {
             return Err(io::Error::other("cannot register terminal cleanup"));
         }
-        // signal(7), Breenix NSIG. Leave ignored notifications and
+        // Leave reserved signals, ignored notifications, and
         // continuation alone. No handler can catch SIGSTOP or SIGKILL.
         for sig in 1..=64 {
-            if matches!(sig, SIGKILL | SIGSTOP | SIGCONT | SIGCHLD | SIGURG) {
+            if signals & sigmask(sig) == 0
+                || matches!(sig, SIGKILL | SIGSTOP | SIGCONT | SIGCHLD | SIGURG)
+            {
                 continue;
             }
             // Let the kernel stop a background opener and restart TCSETS on fg.
@@ -198,27 +197,27 @@ impl Terminal {
             };
             tty.install(sig, handler)?;
         }
-        publish(fd, tty.saved);
+        publish(tty.fd(), tty.saved);
         tty.raw()?;
         Ok(tty)
     }
     fn install(&mut self, sig: i32, action: Sigaction) -> io::Result<()> {
         let mut old = Sigaction::default();
-        sigaction(sig, Some(&action), Some(&mut old)).map_err(error)?;
+        sigaction(sig, Some(&action), Some(&mut old))?;
         self.actions.push((sig, old));
         Ok(())
     }
-    fn fd(&self) -> Fd {
+    fn fd(&self) -> BorrowedFd<'_> {
         self.input
             .as_ref()
-            .map_or(Fd::STDIN, |f| Fd::from_raw(f.as_raw_fd() as u64))
+            .map_or_else(|| self.stdin.as_fd(), AsFd::as_fd)
     }
     /// Give a foreground command the original settings, keeping the signal guards.
     pub fn restore(&self) -> io::Result<()> {
         if matches!(self.mode, InputMode::Line { .. }) {
             return Ok(());
         }
-        tcsetattr(self.fd(), TCSANOW, &self.saved).map_err(error)
+        set_terminal_attributes(self.fd(), TCSANOW, &self.saved)
     }
     /// Reapply the selected input settings after restoring the tty.
     pub fn raw(&self) -> io::Result<()> {
@@ -228,45 +227,38 @@ impl Terminal {
         match self.mode {
             InputMode::Line { .. } => return Ok(()),
             InputMode::Raw | InputMode::Editor => {
-                cfmakeraw(&mut attrs);
+                screen::raw(&mut attrs)?;
                 // termios(3), vi/suite Linux PTY captures. The editor
                 // addresses the cursor itself and reads the signal keys.
                 if matches!(self.mode, InputMode::Editor) {
-                    attrs.c_lflag &= !lflag::ECHOE;
-                    attrs.c_oflag = (self.saved.c_oflag | oflag::OPOST) & !oflag::ONLCR;
+                    attrs.c_lflag &= !ECHOE;
+                    attrs.c_oflag = (self.saved.c_oflag | OPOST) & !ONLCR;
                 }
-                const IGNBRK_BRKINT_PARMRK: u32 = 1 | 2 | 8;
-                const CSIZE_PARENB: u32 = 0x30 | 0x100;
-                attrs.c_iflag &=
-                    !(IGNBRK_BRKINT_PARMRK | iflag::ISTRIP | iflag::INLCR | iflag::IGNCR);
-                attrs.c_cflag = (attrs.c_cflag & !CSIZE_PARENB) | 0x30;
             }
             InputMode::Cbreak | InputMode::Prompt => {
-                attrs.c_lflag &= !(lflag::ICANON | lflag::ECHO | lflag::ECHONL);
-                attrs.c_lflag |= lflag::ISIG;
-                attrs.c_cc[cc::VMIN] = 1;
-                attrs.c_cc[cc::VTIME] = 0;
+                attrs.c_lflag &= !(ICANON | ECHO | ECHONL);
+                attrs.c_lflag |= ISIG;
+                attrs.c_cc[VMIN] = 1;
+                attrs.c_cc[VTIME] = 0;
                 if matches!(self.mode, InputMode::Cbreak) {
-                    attrs.c_iflag &= !iflag::ICRNL;
-                    attrs.c_oflag &= !oflag::ONLCR;
+                    attrs.c_iflag &= !ICRNL;
+                    attrs.c_oflag &= !ONLCR;
                 } else {
-                    const BRKINT: u32 = 2;
-                    const ECHOCTL: u32 = 512;
-                    attrs.c_iflag |= BRKINT;
-                    attrs.c_lflag &= !(lflag::ECHOE | ECHOCTL);
+                    attrs.c_iflag |= screen::BRKINT;
+                    attrs.c_lflag &= !(ECHOE | ECHOCTL);
                 }
             }
         }
         // A stop between the last check and TCSETS must not re-arm raw
         // mode behind the handler's back.
         let mut mask = 0;
-        sigprocmask(SIG_SETMASK, Some(&CHANGE_MASK), Some(&mut mask)).map_err(error)?;
+        sigprocmask(SIG_SETMASK, Some(&self.change_mask), Some(&mut mask))?;
         let result = if self.stopping() || SUSPEND.load(Ordering::Relaxed) {
             Ok(())
         } else {
-            tcsetattr(self.fd(), TCSANOW, &attrs).map_err(error)
+            set_terminal_attributes(self.fd(), TCSANOW, &attrs)
         };
-        sigprocmask(SIG_SETMASK, Some(&mask), None).map_err(error)?;
+        sigprocmask(SIG_SETMASK, Some(&mask), None)?;
         result
     }
     pub fn suspend_requested(&self) -> bool {
@@ -275,12 +267,12 @@ impl Terminal {
     pub fn suspend(&self) -> io::Result<()> {
         // notify already restored the foreground terminal before requesting suspension.
         // SIGCONT resumes execution here, outside the signal handler.
-        kill(std::process::id() as i32, SIGSTOP).map_err(error)?;
+        kill(std::process::id() as i32, SIGSTOP)?;
         self.raw()
     }
     pub fn window(&self) -> (usize, usize) {
-        let w = get_winsize(Fd::STDOUT)
-            .or_else(|_| get_winsize(self.fd()))
+        let w = window_size(io::stdout().as_fd())
+            .or_else(|_| window_size(self.fd()))
             .unwrap_or_default();
         (
             if w.ws_row == 0 { 24 } else { w.ws_row as usize },
@@ -310,21 +302,19 @@ impl Terminal {
     }
     /// Keep signal handling responsive even when a child holds a silent pipe.
     pub fn readable(&self, pipe: &io::PipeReader) -> io::Result<bool> {
-        use std::os::fd::AsRawFd;
-        Self::ready(Fd::from_raw(pipe.as_raw_fd() as u64))
+        Self::ready(pipe.as_fd())
     }
-    fn ready(fd: Fd) -> io::Result<bool> {
-        match poll_ns(&mut [PollFd::new(fd, POLLIN)], Some(100_000_000)) {
-            Ok(n) => Ok(n != 0),
-            Err(Error::Os(Errno::EINTR)) => Ok(false),
-            Err(e) => Err(error(e)),
+    fn ready(fd: BorrowedFd<'_>) -> io::Result<bool> {
+        match screen::poll_input(Some(fd), Duration::from_millis(100)) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+            result => result,
         }
     }
     /// A process-directed SIGINT does not flush the unfinished canonical
     /// input line as the terminal's interrupt key does (termios(3)).
     pub fn discard_input(&self) -> io::Result<()> {
         if isatty(self.fd()) {
-            tcflush(self.fd(), TCIFLUSH).map_err(error)?;
+            screen::discard_input(self.fd())?;
         }
         Ok(())
     }
@@ -344,31 +334,27 @@ impl Terminal {
             if RESIZED.swap(false, Ordering::Relaxed) {
                 return Ok(Event::Resize);
             }
-            let mut fds = [PollFd::new(self.fd(), POLLIN)];
-            let active = if self.eof {
-                &mut fds[..0]
-            } else {
-                &mut fds[..]
-            };
-            // Bound signal latency if delivery races the transition into ppoll.
+            let active = (!self.eof).then(|| self.fd());
+            // Bound signal latency if delivery races the transition into poll.
             let left = timeout
                 .saturating_sub(start.elapsed())
                 .min(Duration::from_millis(100));
-            match poll_ns(active, Some(left.as_nanos() as u64)) {
-                Ok(0) if start.elapsed() >= timeout => return Ok(Event::Timeout),
-                Ok(0) | Err(Error::Os(Errno::EINTR)) => continue,
-                Err(e) => return Err(error(e)),
-                Ok(_) => {}
+            match screen::poll_input(active, left) {
+                Ok(false) if start.elapsed() >= timeout => return Ok(Event::Timeout),
+                Ok(false) => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+                Ok(true) => {}
             }
             let mut byte = [0];
-            match read(self.fd(), &mut byte) {
+            match screen::read_input(self.fd(), &mut byte) {
                 Ok(0) => {
                     self.eof = true;
                     return Ok(Event::Eof);
                 }
                 Ok(_) => return Ok(Event::Key(byte[0])),
-                Err(Error::Os(Errno::EINTR)) => continue,
-                Err(e) => return Err(error(e)),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
             }
         }
     }
@@ -383,9 +369,9 @@ impl io::Read for &Terminal {
         }
         while !self.stopping() {
             if Terminal::ready(self.fd())? && !self.stopping() {
-                match read(self.fd(), bytes) {
-                    Err(Error::Os(Errno::EINTR)) => continue,
-                    result => return result.map_err(error),
+                match screen::read_input(self.fd(), bytes) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => return result,
                 }
             }
         }

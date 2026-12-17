@@ -171,6 +171,35 @@ table! {
         RLIMIT_NPROC: i32 = 6;
         RLIMIT_AS: i32 = 9;
     }
+    "termios(3)" => screen_modes {
+        BRKINT: u32 = 2;
+        ICRNL: u32 = 0x100;
+        OPOST: u32 = 1;
+        ONLCR: u32 = 4;
+        EXPAND_TABS: u32 = 0x1800;
+        ISIG: u32 = 1;
+        ICANON: u32 = 2;
+        ECHOE: u32 = 0x10;
+        ECHOK: u32 = 0x20;
+        ECHONL: u32 = 0x40;
+        ECHOCTL: u32 = 0x200;
+        VMIN: usize = 6;
+        VTIME: usize = 5;
+        VSTART: usize = 8;
+        VSTOP: usize = 9;
+        VDISCARD: usize = 13;
+        VLNEXT: usize = 15;
+        DISABLED: u8 = 0;
+    }
+    "tcflush(3)" => input_readiness { TCIFLUSH: i32 = 0; }
+    "sigaction(2), kill(2)" => job_signals {
+        SIGSTOP: i32 = 19;
+        SIGCONT: i32 = 18;
+        SIGURG: i32 = 23;
+        SIGTSTP: i32 = 20;
+        SIGTTIN: i32 = 21;
+        SIGTTOU: i32 = 22;
+    }
     "poll(2), read(2)" => recorder_io {
         POLLIN: i16 = 1;
         POLLOUT: i16 = 4;
