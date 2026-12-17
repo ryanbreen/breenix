@@ -72,6 +72,9 @@ struct Entry {
     group: Vec<u8>,
     mtime: (i64, i64),
     precise_time: bool,
+    dumpdir: Option<Vec<u8>>,
+    // Source access and change times for incremental archives.
+    times: Option<[(i64, i64); 2]>,
     id: Identity,
     nlink: u64,
     rdev: u64,

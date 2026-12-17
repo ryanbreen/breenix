@@ -156,6 +156,11 @@ fn members<R: Read>(
         };
         if o.op == b't' && selected {
             o.preview(&mut e)?;
+            if o.incremental && o.display.detailed {
+                if let Some(data) = &e.dumpdir {
+                    tar::dumpdir::list(data, &mut o.messages())?;
+                }
+            }
         }
         if o.tar && o.op == b't' {
             skip_payload(o, r, file, e.stored + pad(e.stored, 512))?;
@@ -176,6 +181,13 @@ fn members<R: Read>(
             let result = (|| -> Result<()> {
                 let original =
                     (o.tar && o.verbose && !o.display.transformed).then(|| e.name.clone());
+                let root_dump = o.incremental
+                    && e.dumpdir.is_some()
+                    && o.strip == 0
+                    && e.name
+                        .split(|&c| c == b'/')
+                        .all(|part| part.is_empty() || part == b".")
+                    && e.name.contains(&b'.');
                 e.name = match pending {
                     Some(alias) => alias,
                     None => clean(
@@ -195,6 +207,13 @@ fn members<R: Read>(
                     }
                 } else if e.kind() == SYM {
                     e.link = o.rewrite(std::mem::take(&mut e.link), 1)?
+                }
+                if root_dump && e.name.is_empty() {
+                    if let Some(dest) = root {
+                        if o.confirm("extract", b".")? {
+                            dest.restore(o, &e)?;
+                        }
+                    }
                 }
                 if !e.name.is_empty() && o.confirm("extract", &e.name)? {
                     if o.verbose {

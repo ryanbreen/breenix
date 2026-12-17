@@ -2,6 +2,7 @@
 //! exclusive creation unless safely overwriting. Hard links refer only to
 //! materialized members, and symlinks are installed after the last data write.
 use super::*;
+mod incremental;
 pub(crate) mod policy;
 mod replace;
 pub(crate) mod zip;
@@ -444,10 +445,15 @@ impl Root {
         self.files.remove(&e.name);
         if e.kind() == DIR {
             directory(&parent, &leaf, true)?;
+            self.dirs.insert(e.name.clone(), attr);
+            // Incremental archives put directory inventories before file
+            // bodies. Apply the inventory now and leave attributes for finish.
+            if o.incremental {
+                return self.restore(o, e);
+            }
             if self.tar && !o.extraction.delay && self.active.last() != Some(&e.name) {
                 self.active.push(e.name.clone());
             }
-            self.dirs.insert(e.name.clone(), attr);
             return Ok(());
         }
         if e.kind() == SYM {

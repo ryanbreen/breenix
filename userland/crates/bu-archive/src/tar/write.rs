@@ -23,14 +23,14 @@ fn emit(w: &mut impl Write, h: &mut Block) -> Result<()> {
     put(&mut h[148..156], format!("{sum:06o}\0 ").as_bytes());
     w.write_all(h)
 }
-fn prefix(w: &mut impl Write, name: &[u8], flag: u8, data: &[u8]) -> Result<()> {
+fn prefix(w: &mut impl Write, name: &[u8], flag: u8, data: &[u8], mtime: i64) -> Result<()> {
     let mut h = [0; 512];
     put(&mut h[..100], name);
     num(&mut h[100..108], 0o644, false)?;
     num(&mut h[108..116], 0, false)?;
     num(&mut h[116..124], 0, false)?;
     num(&mut h[124..136], data.len() as i64, false)?;
-    num(&mut h[136..148], 0, false)?;
+    num(&mut h[136..148], mtime, false)?;
     h[156] = flag;
     put(
         &mut h[257..265],
@@ -83,6 +83,37 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
         FIFO => b'6',
         _ => return Err(bad("unsupported tar file type")),
     };
+    // GNU tar manual, Tar Internals. In old GNU headers the access
+    // and change times occupy the first two fields of the prefix area.
+    if let Some(times) = e.times {
+        for ((sec, ns), (offset, key)) in times.into_iter().zip([(345, "atime"), (357, "ctime")]) {
+            if gnu {
+                num(&mut h[offset..offset + 12], sec, true)?
+            }
+            if pax {
+                let total = i128::from(sec) * 1_000_000_000 + i128::from(ns);
+                record(
+                    &mut p,
+                    key,
+                    format!(
+                        "{}{}.{:09}",
+                        if total < 0 { "-" } else { "" },
+                        total.abs() / 1_000_000_000,
+                        total.abs() % 1_000_000_000
+                    )
+                    .as_bytes(),
+                )?;
+            }
+        }
+    }
+    if let Some(data) = &e.dumpdir {
+        if gnu {
+            flag = b'D';
+            size = data.len() as u64;
+        } else if pax {
+            record(&mut p, "GNU.dumpdir", data)?;
+        }
+    }
     if let Some(spans) = &e.spans {
         if gnu {
             flag = b'S';
@@ -108,7 +139,7 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
             continue;
         }
         if gnu {
-            prefix(w, b"././@LongLink", kind, &[v, b"\0"].concat())?
+            prefix(w, b"././@LongLink", kind, &[v, b"\0"].concat(), 0)?
         } else if pax {
             record(&mut p, key, v)?
         } else if f == Format::Ustar && kind == b'L' {
@@ -165,10 +196,34 @@ pub fn header(w: &mut impl Write, f: Format, e: &Entry) -> Result<()> {
         }
     }
     if !p.is_empty() {
-        prefix(w, b"./PaxHeaders/member", b'x', &p)?
+        if p.len() + 512 > EXT_LIMIT {
+            return Err(bad("excess tar metadata"));
+        }
+        if e.dumpdir.is_some() {
+            // GNU tar --pax-option, default %d/PaxHeaders/%f (paxdet).
+            let mut parts = e
+                .name
+                .strip_suffix(b"/")
+                .unwrap_or(&e.name)
+                .rsplitn(2, |&c| c == b'/');
+            let leaf = parts.next().unwrap_or_default();
+            let label = [parts.next().unwrap_or(b"."), b"/PaxHeaders/", leaf].concat();
+            let mtime = if (0..1 << 33).contains(&e.mtime.0) {
+                e.mtime.0
+            } else {
+                0
+            };
+            prefix(w, &label, b'x', &p, mtime)?
+        } else {
+            prefix(w, b"./PaxHeaders/member", b'x', &p, 0)?
+        }
     }
     emit(w, &mut h)?;
     if gnu {
+        if let Some(data) = &e.dumpdir {
+            w.write_all(data)?;
+            zeros(w, pad(size, 512))?;
+        }
         if let Some(spans) = &e.spans {
             let mut rest = spans.get(4..).unwrap_or_default();
             while !rest.is_empty() {

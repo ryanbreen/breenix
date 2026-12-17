@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "path": "d",
+      "kind": "directory",
+      "mode": "0755",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/old",
+      "kind": "file",
+      "hex": "6f6c64",
+      "mode": "0644",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/extra",
+      "kind": "directory",
+      "mode": "0755",
+      "mtime": 946684800
+    },
+    {
+      "path": "d/extra/a",
+      "kind": "file",
+      "hex": "6161",
+      "mode": "0644",
+      "mtime": 946684800
+    }
+  ]
+}
