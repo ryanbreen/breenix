@@ -144,3 +144,20 @@ nonempty	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9
 failed-replace	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
 keep-dir	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
 dir-unlink	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+factor	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+record-size	Breenix tar aarch64-unknown-linux-musl	decoded by sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+read-record	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+joined	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+full-extract	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+zero-factor	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+unaligned	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+size-overflow	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+bad-factor	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+delete-block	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+invalid-byte	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+partial	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+i-tail	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+del-first	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+size-zero	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+i-damage	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1
+large-miss	sha256:1fc39918d78386b9ccacb4fabdba57a613802784cf5bb86dfa3cdc84fce7a4d9 tar	tar 1.35+dfsg-3.1

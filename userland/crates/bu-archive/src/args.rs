@@ -11,6 +11,7 @@ pub struct Options {
     pub tar: bool,
     pub display: display::Display,
     pub progress: progress::Progress,
+    pub blocking: tar::blocking::Blocking,
     pub compression: Option<Codec>,
     pub auto: bool,
     pub op: u8,
@@ -77,6 +78,10 @@ fn help(tar: bool) {
   --full-time   include seconds and fractions   --utc   list times in UTC
   --checkpoint[=N]   report every N records (default 10)
   --totals[=SIGNAL]   report bytes and speed at completion or on SIGNAL
+  -b N, --blocking-factor=N   group N blocks of 512 bytes per record (default 20)
+  --record-size=SIZE   set bytes per record, for example 32K
+  -B, --read-full-records   combine short reads (automatic on standard input)
+  -i, --ignore-zeros   read past zero blocks between archives
   -T LIST  read more names                       -X   read exclusion patterns
   --exclude=GLOB   omit matches                  --transform=EXPR   rewrite names
   --[no-]wildcards   treat names as patterns (on by default for exclusions)
@@ -254,6 +259,10 @@ impl Options {
                     }
                     b"use-compress-program" if tar => o.compress(Codec::Program(arg()?))?,
                     b"checkpoint" if tar => o.progress.checkpoint(inline.take())?,
+                    b"blocking-factor" if tar => o.blocking.factor(&arg()?)?,
+                    b"record-size" if tar => o.blocking.record_size(&arg()?)?,
+                    b"read-full-records" if tar => o.blocking.full = true,
+                    b"ignore-zeros" if tar => o.blocking.ignore_zeros = true,
                     b"totals" if tar => o.progress.totals(inline.take())?,
                     b"index-file" if tar => o.display.index = Some(arg()?),
                     b"block-number" if tar => o.display.blocks = true,
@@ -339,7 +348,7 @@ impl Options {
             let flags = &word[usize::from(!old)..];
             for (i, &c) in flags.iter().enumerate() {
                 let takes = if tar {
-                    b"fCTXHINg".contains(&c)
+                    b"fCTXHINgb".contains(&c)
                 } else {
                     b"HDFIOR".contains(&c)
                 };
@@ -368,6 +377,9 @@ impl Options {
                     (true, b'Z') => o.compress(Codec::Compress)?,
                     (true, b'I') => o.compress(Codec::Program(arg()?))?,
                     (true, b'R') => o.display.blocks = true,
+                    (true, b'b') => o.blocking.factor(&arg()?)?,
+                    (true, b'B') => o.blocking.full = true,
+                    (true, b'i') => o.blocking.ignore_zeros = true,
                     (true, b'w') => o.display.interactive = true,
                     (true, b'p') => o.preserve = true,
                     (true, b'k') => o.extraction.existing("keep-old-files")?,
@@ -412,6 +424,11 @@ impl Options {
             }
         }
         if tar {
+            if o.blocking.size == 0 {
+                return Err(bad(
+                    "Invalid value for record_size\ntar: Error is not recoverable: exiting now",
+                ));
+            }
             o.selection.finish(o.verbose || o.op == b't')?;
         }
         Ok(Some(o))
