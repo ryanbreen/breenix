@@ -8,7 +8,6 @@ publish.workspace = true
 bu-diag = { path = "../crates/bu-diag" }
 bu-quote = { path = "../crates/bu-quote" }
 bu-sys = { path = "../crates/bu-sys" }
-libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 
 [lints]
 workspace = true

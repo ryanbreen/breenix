@@ -1,8 +1,12 @@
-use libbreenix::termios::{tcgetattr, tcsetattr, TCSANOW};
-use libbreenix::types::Fd;
+use bu_sys::{
+    set_terminal_attributes,
+    terminal::{cc, iflag, lflag, oflag, Termios, TCSANOW},
+    terminal_attributes,
+};
 use std::fs::OpenOptions;
+use std::io;
 use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, BorrowedFd};
 
 include!("sane.rs");
 
@@ -10,19 +14,49 @@ fn controlling_terminal() -> std::io::Result<std::fs::File> {
     OpenOptions::new().read(true).write(true).open("/dev/tty")
 }
 
-fn apply(fd: Fd, reset: bool) -> Result<(), String> {
-    let mut attrs = Termios::default();
-    tcgetattr(fd, &mut attrs).map_err(|error| format!("tcgetattr: {error}"))?;
+fn attribute_error(error: &io::Error) -> String {
+    if error.raw_os_error() == Some(bu_sys::errno::ENOTTY) {
+        "ENOTTY".into()
+    } else {
+        bu_sys::errno_name(error)
+    }
+}
+
+fn apply(fd: BorrowedFd<'_>, reset: bool) -> Result<(), String> {
+    let attrs =
+        terminal_attributes(fd).map_err(|e| format!("tcgetattr: {}", attribute_error(&e)))?;
     if reset {
-        tcsetattr(fd, TCSANOW, &sane_termios(attrs))
-            .map_err(|error| format!("tcsetattr: {error}"))?;
+        let sane = sane_termios(attrs);
+        #[cfg(target_os = "macos")]
+        let sane = {
+            let mut t = sane;
+            // NUL is a real character on macOS. VTIME is a number.
+            for (slot, c) in t.c_cc.iter_mut().enumerate() {
+                if slot != cc::VTIME && *c == 0 {
+                    *c = bu_sys::terminal::DISABLED;
+                }
+            }
+            t
+        };
+        set_terminal_attributes(fd, TCSANOW, &sane)
+            .map_err(|e| format!("tcsetattr: {}", attribute_error(&e)))?;
     }
     Ok(())
 }
 
 pub fn restore() -> Result<(), String> {
-    let mut tty = controlling_terminal().map_err(|error| format!("/dev/tty: {error}"))?;
-    apply(Fd::from_raw(tty.as_raw_fd() as u64), true)?;
+    let mut tty = controlling_terminal().map_err(|error| {
+        // The no-terminal capture uses the guest's spelling for ENXIO.
+        if error.raw_os_error() == Some(bu_sys::errno::ENXIO) {
+            format!(
+                "/dev/tty: The device or address is unavailable (os error {})",
+                bu_sys::errno::ENXIO
+            )
+        } else {
+            format!("/dev/tty: {error}")
+        }
+    })?;
+    apply(tty.as_fd(), true)?;
     tty.write_all(RIS)
         .map_err(|error| format!("write: {error}"))
 }
@@ -39,16 +73,31 @@ fn terminal_error(e: std::io::Error) -> (u8, String) {
 
 pub fn initialize(reset: bool) -> Result<(), (u8, String)> {
     // tput(1) probes stderr, stdout, stdin, then the controlling terminal.
-    for fd in [2, 1, 0].map(Fd::from_raw) {
-        if libbreenix::termios::isatty(fd) {
+    for fd in [
+        io::stderr().as_fd(),
+        io::stdout().as_fd(),
+        io::stdin().as_fd(),
+    ] {
+        if bu_sys::isatty(fd) {
             return apply(fd, reset).map_err(|e| (1, e));
         }
     }
     let tty = controlling_terminal().map_err(terminal_error)?;
-    apply(Fd::from_raw(tty.as_raw_fd() as u64), reset).map_err(|e| (1, e))
+    apply(tty.as_fd(), reset).map_err(|e| (1, e))
 }
 
 mod setup;
 mod terminal;
 pub use setup::tset;
 pub use terminal::{dimensions, entry, Entry};
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn symbolic_attribute_error() {
+    // The original terminal API displayed the symbolic errno.
+    let (reader, _writer) = io::pipe().unwrap();
+    assert_eq!(
+        apply(reader.as_fd(), true).unwrap_err(),
+        "tcgetattr: ENOTTY"
+    );
+}

@@ -1512,7 +1512,6 @@ dependencies = [
  "bu-opt",
  "bu-screen",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -1521,7 +1520,6 @@ version = "0.1.0"
 dependencies = [
  "bu-screen",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]
@@ -1772,7 +1770,6 @@ dependencies = [
  "bu-diag",
  "bu-quote",
  "bu-sys",
- "libbreenix",
 ]
 
 [[package]]

@@ -1,5 +1,3 @@
-use libbreenix::termios::{cc, iflag, lflag, oflag, Termios};
-
 pub const RIS: &[u8] = b"\x1bc";
 
 fn sane_termios(mut attrs: Termios) -> Termios {

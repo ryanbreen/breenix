@@ -1,9 +1,15 @@
 pub use bu_screen::{entry, Entry};
-use libbreenix::{termios::get_winsize, types::Fd};
+use std::{io, os::fd::AsFd};
 
 pub fn dimensions() -> Option<(u16, u16)> {
-    [1, 2, 0].into_iter().find_map(|n| {
-        get_winsize(Fd::from_raw(n))
+    [
+        io::stdout().as_fd(),
+        io::stderr().as_fd(),
+        io::stdin().as_fd(),
+    ]
+    .into_iter()
+    .find_map(|fd| {
+        bu_sys::terminal::window_size(fd)
             .ok()
             .map(|ws| (ws.ws_col, ws.ws_row))
     })

@@ -1,0 +1,14 @@
+before 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+after 24x80 500:5:bf:8a3b:0:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0
+screen 24x80 cursor 12 1 visible true
+1|speed 38400 baud; rows 24; columns 80; line = 0;
+2|intr = ^C; quit = ^\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>;
+3|eol2 = <undef>; start = ^Q; stop = ^S; susp = ^Z; dsusp = <undef>;
+4|status = <undef>; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O;
+5|min = 1; time = 0;
+6|-parenb -parodd cs8 -hupcl -cstopb cread -clocal -crtscts -mdmbuf
+7|-ignbrk -brkint -ignpar -parmrk -inpck -istrip -inlcr -igncr icrnl ixon -ixoff
+8|-ixany -imaxbel -iutf8
+9|opost -ocrnl onlcr -onocr -onlret -ofill -ofdel nl0 cr0 tab0 bs0 vt0 ff0
+10|isig icanon iexten echo echoe echok -echonl -noflsh -tostop -echoprt echoctl
+11|echoke -flusho -extproc -altwerase

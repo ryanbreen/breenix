@@ -21,6 +21,8 @@ mod deferred;
 mod directory;
 mod filesystem;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod flags;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod jobs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod usage;

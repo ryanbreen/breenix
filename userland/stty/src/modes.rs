@@ -1,7 +1,19 @@
-//! stty(1), GNU Coreutils manual §stty, termios(3). Mode masks and
-//! character slots follow Breenix TCGETS. Ordering, control defaults,
-//! and the save format follow the pinned bcapture --linux stty captures.
+//! GNU Coreutils manual §stty. Ordering and defaults follow bcapture
+//! --linux. Only the host table knows the masks and character indices.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use bu_sys::terminal::DISABLED;
 use bu_sys::terminal::{cc, Termios};
+#[cfg(target_os = "linux")]
+use bu_sys::terminal::{cc::VSWTC, BAUD, RATES};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use bu_sys::terminal::{CONTROL, INPUT, LOCAL, OUTPUT, TAB_BITS};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use cc::{VDISCARD, VREPRINT};
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[path = "breenix.rs"]
+mod breenix;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub use breenix::*;
 use std::fmt::Write;
 
 pub const CHARS: &[(&str, usize, u8)] = &[
@@ -10,88 +22,27 @@ pub const CHARS: &[(&str, usize, u8)] = &[
     ("erase", cc::VERASE, 127),
     ("kill", cc::VKILL, 21),
     ("eof", cc::VEOF, 4),
-    ("eol", cc::VEOL, 0),
-    ("eol2", cc::VEOL2, 0),
-    ("swtch", 7, 0),
+    ("eol", cc::VEOL, DISABLED),
+    ("eol2", cc::VEOL2, DISABLED),
+    #[cfg(not(target_os = "macos"))]
+    ("swtch", VSWTC, DISABLED),
     ("start", cc::VSTART, 17),
     ("stop", cc::VSTOP, 19),
     ("susp", cc::VSUSP, 26),
-    ("rprnt", 12, 18),
+    #[cfg(target_os = "macos")]
+    ("dsusp", cc::VDSUSP, DISABLED),
+    #[cfg(target_os = "macos")]
+    ("status", cc::VSTATUS, DISABLED),
+    ("rprnt", VREPRINT, 18),
     ("werase", cc::VWERASE, 23),
     ("lnext", cc::VLNEXT, 22),
-    ("discard", 13, 15),
+    ("discard", VDISCARD, 15),
     ("min", cc::VMIN, 1),
     ("time", cc::VTIME, 0),
 ];
 
 // Within a word, one-bit names are reversible. Multi-bit fields select
 // one numbered alternative, which may also clear the field.
-// termios(3) control flags, libbreenix TCGETS layout.
-const PARENB: u32 = 256;
-const CSIZE: u32 = 48;
-const CREAD: u32 = 128;
-
-const CONTROL: &[(&str, u32)] = &[
-    ("parenb", PARENB),
-    ("parodd", 512),
-    ("cmspar", 1 << 30),
-    ("cs", CSIZE),
-    ("hupcl", 1024),
-    ("cstopb", 64),
-    ("cread", CREAD),
-    ("clocal", 2048),
-    ("crtscts", 1 << 31),
-];
-const INPUT: &[(&str, u32)] = &[
-    ("ignbrk", 1),
-    ("brkint", 2),
-    ("ignpar", 4),
-    ("parmrk", 8),
-    ("inpck", 16),
-    ("istrip", 32),
-    ("inlcr", 64),
-    ("igncr", 128),
-    ("icrnl", 256),
-    ("ixon", 1024),
-    ("ixoff", 4096),
-    ("iuclc", 512),
-    ("ixany", 2048),
-    ("imaxbel", 8192),
-    ("iutf8", 16384),
-];
-const OUTPUT: &[(&str, u32)] = &[
-    ("opost", 1),
-    ("olcuc", 2),
-    ("ocrnl", 8),
-    ("onlcr", 4),
-    ("onocr", 16),
-    ("onlret", 32),
-    ("ofill", 64),
-    ("ofdel", 128),
-    ("nl", 256),
-    ("cr", 1536),
-    ("tab", 6144),
-    ("bs", 8192),
-    ("vt", 16384),
-    ("ff", 32768),
-];
-const LOCAL: &[(&str, u32)] = &[
-    ("isig", 1),
-    ("icanon", 2),
-    ("iexten", 32768),
-    ("echo", 8),
-    ("echoe", 16),
-    ("echok", 32),
-    ("echonl", 64),
-    ("noflsh", 128),
-    ("xcase", 4),
-    ("tostop", 256),
-    ("echoprt", 1024),
-    ("echoctl", 512),
-    ("echoke", 2048),
-    ("flusho", 4096),
-    ("extproc", 65536),
-];
 const GROUPS: [&[(&str, u32)]; 4] = [CONTROL, INPUT, OUTPUT, LOCAL];
 
 fn base(name: &str) -> Option<u32> {
@@ -139,10 +90,18 @@ fn simple(t: &mut Termios, word: &str) -> bool {
                 };
                 let shift = mask.trailing_zeros();
                 let n = u32::from(*digit).wrapping_sub(u32::from(b'0') + first);
-                if n > mask >> shift {
+                let value = if key == "tab" {
+                    // macOS uses a separate expansion bit for tab3.
+                    let Some(&v) = TAB_BITS.get(n as usize) else {
+                        return false;
+                    };
+                    v
+                } else if n <= mask >> shift {
+                    n << shift
+                } else {
                     return false;
-                }
-                *bits = (*bits & !mask) | (n << shift);
+                };
+                *bits = (*bits & !mask) | value;
             } else if name == key {
                 if off {
                     *bits &= !mask;
@@ -185,7 +144,7 @@ pub fn apply(t: &mut Termios, word: &str) -> bool {
         "-nl" => "icrnl -inlcr -igncr onlcr -ocrnl -onlret",
         "cooked" | "-raw" => {
             t.c_cc[cc::VEOF] = 4;
-            t.c_cc[cc::VEOL] = 0;
+            t.c_cc[cc::VEOL] = DISABLED;
             "brkint ignpar istrip icrnl ixon opost isig icanon"
         }
         "raw" | "-cooked" => {
@@ -205,15 +164,25 @@ pub fn apply(t: &mut Termios, word: &str) -> bool {
         }
         _ => return simple(t, word),
     };
-    list.split_ascii_whitespace().all(|part| simple(t, part))
+    list.split_ascii_whitespace().all(|part| {
+        // These groups clear obsolete translation flags where they exist.
+        // Explicit requests for a missing flag still fail.
+        if cfg!(target_os = "macos")
+            && matches!(word, "raw" | "-cooked" | "sane")
+            && matches!(part, "-xcase" | "-iuclc" | "-olcuc")
+        {
+            return true;
+        }
+        simple(t, part)
+    })
 }
 
-// termios(3) Bxxx rates. CBAUD and CIBAUD follow libbreenix::IoctlTermios.
-const BAUD: u32 = 0x100f;
+// Accepted baud operands, expressed directly as decimal rates on macOS.
+#[cfg(target_os = "macos")]
 const RATES: &[u32] = &[
-    0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 0, 57600,
-    115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000,
-    3000000, 3500000, 4000000,
+    0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 7200, 9600, 14400, 19200,
+    28800, 38400, 57600, 76800, 115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000,
+    1500000, 2000000, 2500000, 3000000, 3500000, 4000000,
 ];
 pub fn rate(word: &str) -> Option<u32> {
     let n = match word {
@@ -226,14 +195,24 @@ pub fn rate(word: &str) -> Option<u32> {
     };
     RATES.contains(&n).then_some(n)
 }
+#[cfg(target_os = "macos")]
+pub fn set_rate(t: &mut Termios, n: u32) {
+    t.c_ispeed = n;
+    t.c_ospeed = n;
+}
+#[cfg(not(target_os = "macos"))]
 pub fn set_rate(t: &mut Termios, n: u32) {
     let i = RATES.iter().position(|&v| v == n).unwrap() as u32;
     t.c_cflag = (t.c_cflag & !(BAUD | (BAUD << 16))) | if i < 16 { i } else { 0x1000 | (i - 16) };
 }
 pub fn speed(t: &Termios, verbose: bool) -> String {
-    let decode = |bits: u32| RATES[((bits & 15) | ((bits & 0x1000) >> 8)) as usize];
-    let input = decode(t.c_cflag >> 16);
-    let output = decode(t.c_cflag);
+    #[cfg(target_os = "macos")]
+    let (input, output) = (t.c_ispeed, t.c_ospeed);
+    #[cfg(not(target_os = "macos"))]
+    let (input, output) = {
+        let decode = |bits: u32| RATES[((bits & 15) | ((bits & 0x1000) >> 8)) as usize];
+        (decode(t.c_cflag >> 16), decode(t.c_cflag))
+    };
     match (input == 0 || input == output, verbose) {
         (true, true) => format!("speed {output} baud;"),
         (true, false) => output.to_string(),
@@ -242,12 +221,19 @@ pub fn speed(t: &Termios, verbose: bool) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+const SAVED_SLOTS: usize = bu_sys::terminal::NATIVE_NCCS;
+#[cfg(not(target_os = "macos"))]
+const SAVED_SLOTS: usize = cc::NCCS;
+
 pub fn save(t: &Termios) -> String {
     let mut text = format!(
         "{:x}:{:x}:{:x}:{:x}",
         t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag
     );
-    for c in t.c_cc {
+    #[cfg(target_os = "macos")]
+    let _ = write!(text, ":{:x}:{:x}", t.c_ispeed, t.c_ospeed);
+    for c in &t.c_cc[..SAVED_SLOTS] {
         let _ = write!(text, ":{c:x}");
     }
     text
@@ -262,7 +248,12 @@ pub fn restore(t: &mut Termios, value: &str) -> Option<()> {
         c_lflag: next()?,
         ..*t
     };
-    for c in &mut new.c_cc {
+    #[cfg(target_os = "macos")]
+    {
+        new.c_ispeed = next()?;
+        new.c_ospeed = next()?;
+    }
+    for c in &mut new.c_cc[..SAVED_SLOTS] {
         *c = next()?.try_into().ok()?;
     }
     if fields.next().is_some() {
@@ -273,7 +264,7 @@ pub fn restore(t: &mut Termios, value: &str) -> Option<()> {
 }
 fn visible(c: u8) -> String {
     match c {
-        0 => "<undef>".into(),
+        0 => "^@".into(),
         1..=31 => format!("^{}", char::from(c + 64)),
         127 => "^?".into(),
         128 => "M-^@".into(),
@@ -309,7 +300,12 @@ pub fn report(t: &Termios, all: bool, rows: u16, cols: u16, width: usize) -> Str
     for &(key, slot, default) in CHARS {
         let n = t.c_cc[slot];
         if !matches!(slot, cc::VMIN | cc::VTIME) && (all || n != default) {
-            word(&format!("{key} = {};", visible(n)));
+            let value = if n == DISABLED {
+                "<undef>".to_owned()
+            } else {
+                visible(n)
+            };
+            word(&format!("{key} = {value};"));
         }
     }
     if all || t.c_lflag & bu_sys::terminal::lflag::ICANON == 0 {
@@ -328,7 +324,10 @@ pub fn report(t: &Termios, all: bool, rows: u16, cols: u16, width: usize) -> Str
             if !all && (bits ^ normal) & mask == 0 {
                 continue;
             }
-            if let Some(first) = base(key) {
+            if key == "tab" {
+                let n = TAB_BITS.iter().position(|&v| v == bits & mask).unwrap_or(3);
+                word(&format!("tab{n}"));
+            } else if let Some(first) = base(key) {
                 word(&format!(
                     "{key}{}",
                     first + ((bits & mask) >> mask.trailing_zeros())

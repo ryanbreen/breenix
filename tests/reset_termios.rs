@@ -1,3 +1,4 @@
+use libbreenix::termios::{cc, iflag, lflag, oflag, Termios};
 include!("../userland/reset/src/sane.rs");
 
 #[test]
@@ -23,13 +24,18 @@ fn restores_sane_line_discipline_and_sends_ris() {
     assert_eq!(
         after.c_cc,
         [
-            3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 0, 0, 23, 22,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 0, 0, 23, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0,
         ],
     );
     assert_eq!(
         (after.c_cflag, after.c_line, after.c_ispeed, after.c_ospeed),
-        (before.c_cflag, before.c_line, before.c_ispeed, before.c_ospeed),
+        (
+            before.c_cflag,
+            before.c_line,
+            before.c_ispeed,
+            before.c_ospeed
+        ),
     );
     assert_eq!(RIS, b"\x1bc");
 }

@@ -76,7 +76,7 @@ fn number(arg: &OsStr, max: u32) -> Result<u32> {
 }
 fn character(value: &OsStr) -> Result<u8> {
     Ok(match value.as_bytes() {
-        b"undef" | b"^-" => 0,
+        b"undef" | b"^-" => modes::DISABLED,
         [b'^', b'?', ..] => 127,
         [b'^', c, ..] => c & 31,
         [c] => *c,
@@ -199,7 +199,7 @@ fn run(o: Options<'_>) -> Result<()> {
         .map(|path| {
             OpenOptions::new()
                 .read(true)
-                .custom_flags(libbreenix::pty::O_NOCTTY | bu_sys::OpenFlags::NONBLOCK as i32)
+                .custom_flags(O_NOCTTY | bu_sys::OpenFlags::NONBLOCK as i32)
                 .open(path)
                 .map_err(|e| error(format!("{}: {}", bu_diag::input_name(path), file_error(&e))))
         })
@@ -271,7 +271,14 @@ fn run(o: Options<'_>) -> Result<()> {
                     resized = true;
                     continue;
                 }
-                "line" => t.c_line = number(v, 255)? as u8,
+                "line" => {
+                    let line = number(v, 255)? as u8;
+                    // macOS has no selectable line field. Only the default is representable.
+                    if cfg!(target_os = "macos") && line != 0 {
+                        return Err(invalid(arg));
+                    }
+                    t.c_line = line;
+                }
                 "ispeed" | "ospeed" => {
                     let n = v
                         .to_str()
@@ -327,6 +334,9 @@ fn run(o: Options<'_>) -> Result<()> {
             )));
         }
     }
+    #[cfg(target_os = "linux")]
+    let original = attributes.map_err(problem)?;
+    #[cfg(not(target_os = "linux"))]
     attributes.map_err(problem)?;
     if resized || queried_size {
         window.map_err(problem)?;
@@ -347,6 +357,16 @@ fn run(o: Options<'_>) -> Result<()> {
         write_output(&output)?;
         applied.map_err(problem)?;
         let actual = bu_sys::terminal_attributes(fd).map_err(problem)?;
+        #[cfg(target_os = "linux")]
+        if actual == original
+            && (t.c_cflag ^ actual.c_cflag) & (CREAD | PARENB | CSIZE) != 0
+            && (t.c_cflag & CSIZE != 0 || (t.c_cflag ^ actual.c_cflag) & (PARENB | CREAD) != 0)
+        {
+            // bcapture --linux: no change for rejected parity, receiver,
+            // or nonzero size requests. CS5 alone and partial changes
+            // (oddp, or -echo cs7) get the ordinary readback diagnostic.
+            return Err(error(format!("{label}: Invalid argument")));
+        }
         // The reference reports a readback failure for B0 and ispeed 0
         // after applying the change. See the izero and ozero captures.
         if rates[0] == Some(0)

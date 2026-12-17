@@ -22,7 +22,7 @@ pub(crate) struct Attributes {
     pub output: u64,
     pub control: u64,
     pub local: u64,
-    pub chars: [u8; 20],
+    pub chars: [u8; NATIVE_NCCS],
     pub ispeed: u64,
     pub ospeed: u64,
 }
@@ -232,6 +232,62 @@ table! {
         VDISCARD: usize = 15;
         VLNEXT: usize = 14;
         DISABLED: u8 = 255;
+    }
+    "termios(4)" => control_slots {
+        NATIVE_NCCS: usize = 20;
+        VINTR: usize = 8;
+        VQUIT: usize = 9;
+        VERASE: usize = 3;
+        VKILL: usize = 5;
+        VEOL: usize = 1;
+        VEOL2: usize = 2;
+        VSUSP: usize = 10;
+        VWERASE: usize = 4;
+        VREPRINT: usize = 6;
+        VDSUSP: usize = 11;
+        VSTATUS: usize = 18;
+    }
+    // On a fresh PTY, tcsetattr preserved EXTPROC in both directions.
+    // ioctl with int 1 then 0 changed the local word 0x5cb -> 0xdcb
+    // -> 0x5cb, matching /bin/stty extproc and -extproc.
+    "termios(4), tty(4), ioctl(2)" => terminal_flags {
+        TIOCEXT: u64 = 0x80047460;
+        EXTPROC: u32 = 0x800;
+        ISTRIP: u32 = 32;
+        INLCR: u32 = 64;
+        IGNCR: u32 = 128;
+        IXON: u32 = 0x200;
+        IEXTEN: u32 = 0x400;
+        NOFLSH: u32 = 0x80000000;
+        TOSTOP: u32 = 0x400000;
+        TAB_BITS: [u32; 4] = [0, 0x400, 0x800, EXPAND_TABS];
+        ALTWERASE: u32 = 0x200;
+        CONTROL: &[(&str, u32)] = &[
+            ("parenb", 0x1000), ("parodd", 0x2000), ("cs", 0x300),
+            ("hupcl", 0x4000), ("cstopb", 0x400), ("cread", 0x800),
+            ("clocal", 0x8000), ("crtscts", 0x30000), ("mdmbuf", 0x100000),
+        ];
+        INPUT: &[(&str, u32)] = &[
+            ("ignbrk", IGNBRK), ("brkint", BRKINT), ("ignpar", 4),
+            ("parmrk", 8), ("inpck", 16), ("istrip", ISTRIP),
+            ("inlcr", INLCR), ("igncr", IGNCR), ("icrnl", ICRNL),
+            ("ixon", IXON), ("ixoff", 0x400), ("ixany", 2048),
+            ("imaxbel", 8192), ("iutf8", 16384),
+        ];
+        OUTPUT: &[(&str, u32)] = &[
+            ("opost", OPOST), ("ocrnl", 0x10), ("onlcr", ONLCR),
+            ("onocr", 0x20), ("onlret", 0x40), ("ofill", 0x80),
+            ("ofdel", 0x20000), ("nl", 256), ("cr", 0x3000),
+            ("tab", 0xc04), ("bs", 0x8000), ("vt", 0x10000),
+            ("ff", 0x4000),
+        ];
+        LOCAL: &[(&str, u32)] = &[
+            ("isig", ISIG), ("icanon", ICANON), ("iexten", IEXTEN),
+            ("echo", ECHO), ("echoe", ECHOE), ("echok", ECHOK),
+            ("echonl", ECHONL), ("noflsh", NOFLSH), ("tostop", TOSTOP),
+            ("echoprt", 0x20), ("echoctl", ECHOCTL), ("echoke", 0x1),
+            ("flusho", 0x800000), ("extproc", EXTPROC), ("altwerase", ALTWERASE),
+        ];
     }
     "tcflush(3)" => input_readiness { TCIFLUSH: i32 = 1; }
     "sigaction(2), kill(2)" => job_signals {
