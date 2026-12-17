@@ -42,9 +42,10 @@ fn memory(s: &[u8]) -> Usage<usize> {
         b"GiB" | b"G" | b"g" => 1024 * MIB,
         _ => return Err("Invalid memory limit"),
     };
-    number(&s[..cut])?
-        .checked_mul(scale)
-        .ok_or("Memory limit is too large")
+    match number(&s[..cut])? {
+        0 => Ok(Options::default().memory),
+        n => n.checked_mul(scale).ok_or("Memory limit is too large"),
+    }
 }
 fn parse(name: &str) -> Usage<Option<Command>> {
     let mut args = env::args_os().skip(1);
@@ -91,10 +92,7 @@ fn parse(name: &str) -> Usage<Option<Command>> {
                     }
                 }
                 b"threads" => cmd.opt.threads = number(value()?.as_bytes())?,
-                b"memlimit" => {
-                    let n = memory(value()?.as_bytes())?;
-                    cmd.opt.memory = if n == 0 { Options::default().memory } else { n }
-                }
+                b"memlimit" => cmd.opt.memory = memory(value()?.as_bytes())?,
                 _ if split.is_some() => return Err("Unexpected option argument"),
                 b"decompress" | b"uncompress" => cmd.mode = Mode::Decode,
                 b"list" => cmd.mode = Mode::List,
@@ -103,39 +101,36 @@ fn parse(name: &str) -> Usage<Option<Command>> {
                 b"extreme" => cmd.opt.extreme = true,
                 b"fast" => cmd.opt.level = 0,
                 b"best" => cmd.opt.level = 9,
-                b"help" => {
-                    println!(
-                        "Usage: {name} [OPTION]... [FILE]...
-Read a dash or no files from standard input.
-  -d, --decompress     Unpack data
-  -c, --stdout         Send output to standard output
-  -k, --keep           Leave the original file in place
-  -l, --list           Inspect XZ indexes in named files
-  -0 to -9             Select a compression preset (default 6)
-  -e, --extreme        Search longer for matches
-  -T0, --threads=0     Choose workers within the memory budget
-  --format=lzma        Use the legacy LZMA container
-  --memlimit=SIZE      Bound the dictionary and worker budget"
-                    );
-                    return Ok(None);
-                }
+                b"help" => return Ok(None),
                 _ => return Err("Unrecognized option"),
             }
         } else {
             for (i, &b) in raw.iter().enumerate().skip(1) {
                 match b {
+                    b'h' => return Ok(None),
                     b'd' => cmd.mode = Mode::Decode,
                     b'l' => cmd.mode = Mode::List,
                     b'k' => cmd.keep = true,
                     b'c' => cmd.stdout = true,
                     b'e' => cmd.opt.extreme = true,
                     b'0'..=b'9' => cmd.opt.level = b - b'0',
-                    b'T' => {
-                        cmd.opt.threads = if i + 1 < raw.len() {
-                            number(&raw[i + 1..])?
+                    b'T' | b'M' => {
+                        let next;
+                        let value = if i + 1 < raw.len() {
+                            &raw[i + 1..]
                         } else {
-                            number(args.next().ok_or("Missing thread count")?.as_bytes())?
+                            next = args.next().ok_or(if b == b'T' {
+                                "Missing thread count"
+                            } else {
+                                "Missing memory limit"
+                            })?;
+                            next.as_bytes()
                         };
+                        if b == b'T' {
+                            cmd.opt.threads = number(value)?;
+                        } else {
+                            cmd.opt.memory = memory(value)?;
+                        }
                         break;
                     }
                     _ => return Err("Unrecognized option"),
@@ -335,7 +330,23 @@ impl Totals {
 pub fn run(name: &str) -> ExitCode {
     let cmd = match parse(name) {
         Ok(Some(c)) => c,
-        Ok(None) => return ExitCode::SUCCESS,
+        Ok(None) => {
+            println!(
+                "Usage: {name} [OPTION]... [FILE]...
+Read a dash or no files from standard input.
+  -d, --decompress     Unpack data
+  -c, --stdout         Send output to standard output
+  -k, --keep           Leave the original file in place
+  -l, --list           Inspect XZ indexes in named files
+  -0 to -9             Select a compression preset (default 6)
+  -e, --extreme        Search longer for matches
+  -T0, --threads=0     Choose workers within the memory budget
+  --format=lzma        Use the legacy LZMA container
+  -M, --memlimit=SIZE  Bound the dictionary and worker budget
+  -h, --help           Show this help and exit"
+            );
+            return ExitCode::SUCCESS;
+        }
         Err(e) => {
             eprintln!("{name}: {e}");
             return ExitCode::FAILURE;
