@@ -13,8 +13,9 @@ mod scratch;
 #[cfg(target_os = "linux")]
 #[path = "../../../userland/btest/src/terminal.rs"]
 mod terminal;
+mod variants;
 
-use bu_case::{json::Json, Case, Fixture, Goldens, Stdout, Suite};
+use bu_case::{json::Json, Case, Fixture, Stdout, Suite};
 use scratch::{remove_scratch, Scratch, SCRATCH_LIMIT};
 use std::{
     env,
@@ -35,8 +36,29 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 enum Outcome {
     Pass,
     Fail(String),
-    Unsupported(String),
+    Unsupported(Reason),
     RefusedName,
+}
+
+#[derive(Debug, PartialEq)]
+enum Reason {
+    Privileged,
+    Keyboard,
+    Clock,
+    Console,
+    MissingFacility,
+}
+
+impl Reason {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Privileged => "privileged",
+            Self::Keyboard => "keyboard",
+            Self::Clock => "clock",
+            Self::Console => "console",
+            Self::MissingFacility => "host lacks the facility",
+        }
+    }
 }
 
 // The recorder's child uses the host shell and its own nested PTY.
@@ -45,20 +67,29 @@ fn recorder_shell(program: &str, case: &Case) -> bool {
     program == "script" && case.env.get("SHELL").is_some_and(|path| path == "/bin/sh")
 }
 
-fn unsupported(program: &str, case: &Case) -> Option<String> {
+fn unsupported(program: &str, case: &Case) -> Option<Reason> {
+    if matches!(program, "adjtimex" | "hwclock") {
+        return Some(Reason::Clock);
+    }
+    if case.env.contains_key("BTEST_KEYBOARD") {
+        return Some(Reason::Keyboard);
+    }
+    if case.env.contains_key("BTEST_CONSOLE") || case.env.contains_key("BTEST_VT") {
+        return Some(Reason::Console);
+    }
+    if case.env.contains_key("BTEST_ROOT") {
+        return Some(Reason::Privileged);
+    }
     for key in case.env.keys() {
         if key.starts_with("BTEST_") && !matches!(key.as_str(), "BTEST_TERMINAL" | "BTEST_TIME") {
-            return Some(format!("guest fixture {key}"));
+            return Some(Reason::MissingFacility);
         }
-    }
-    if matches!(program, "adjtimex" | "hwclock") {
-        return Some("guest clock".into());
     }
     if matches!(program, "whoami" | "groups" | "id" | "logname") && case.argv.is_empty()
         || matches!(program, "whoami" | "groups" | "id" | "pgrep" | "killall")
             && case.argv.iter().any(|s| s == "btest")
     {
-        return Some("guest account".into());
+        return Some(Reason::MissingFacility);
     }
     let environment = case.env.iter().filter_map(|(key, value)| {
         (key != "SHELL" || !recorder_shell(program, case)).then_some(value)
@@ -66,6 +97,11 @@ fn unsupported(program: &str, case: &Case) -> Option<String> {
     for arg in case.argv.iter().chain(environment) {
         let bytes = arg.as_bytes();
         for value in bytes.split(|&b| b == b'=' || b == b':') {
+            let at =
+                |p: &[u8]| value == p || value.strip_prefix(p).is_some_and(|v| v.starts_with(b"/"));
+            if at(b"/dev/console") || at(b"/dev/tty0") {
+                return Some(Reason::Console);
+            }
             if [
                 b"/var".as_slice(),
                 b"/run",
@@ -78,13 +114,11 @@ fn unsupported(program: &str, case: &Case) -> Option<String> {
                 b"/bin",
                 b"/usr",
                 b"/tmp",
-                b"/dev/console",
-                b"/dev/tty0",
             ]
-            .iter()
-            .any(|p| value == *p || value.strip_prefix(*p).is_some_and(|v| v.starts_with(b"/")))
+            .into_iter()
+            .any(at)
             {
-                return Some("guest path".into());
+                return Some(Reason::MissingFacility);
             }
         }
     }
@@ -101,9 +135,18 @@ fn unsupported(program: &str, case: &Case) -> Option<String> {
             )
         })
     }) {
-        return Some("foreground job fixture".into());
+        return Some(Reason::MissingFacility);
     }
     None
+}
+
+#[test]
+fn fixture_reasons() {
+    let suite = Suite::parse(r#"{"format":1,"program":"hwclock","binary":"hwclock","cases":[{"id":"clock","source":"manual","argv":[],"env":{"BTEST_ROOT":"1"}}]}"#).unwrap();
+    assert_eq!(
+        unsupported("hwclock", &suite.cases[0]).unwrap().as_str(),
+        "clock"
+    );
 }
 
 #[test]
@@ -125,6 +168,7 @@ fn run_case(
     binary: &Path,
     budget: &Scratch<'_>,
     case: &Case,
+    variant: variants::Variant<'_>,
     deadline: Instant,
 ) -> Result<Outcome> {
     let start = Instant::now();
@@ -132,7 +176,7 @@ fn run_case(
         return Err("case or suite timed out before setup".into());
     }
     let dir = budget.dir;
-    let goldens = Goldens::for_case(suite, case)?;
+    let goldens = variant.goldens(suite, case)?;
     DirBuilder::new().mode(0o700).create(dir)?;
     if let Some(name) = &case.fixture {
         let spec = fs::read_to_string(suite.join("fixtures").join(format!("{name}.json")))?;
@@ -142,6 +186,9 @@ fn run_case(
             }
             return Err(format!("fixture {name}: {e}").into());
         }
+    }
+    if !variant.names_supported(dir)? {
+        return Ok(Outcome::RefusedName);
     }
     let input = suite.join("inputs").join(format!("{}.in", case.input_id()));
     let command_start = Instant::now();
@@ -222,6 +269,7 @@ fn replay(
     root: &Path,
     aliases: impl Iterator<Item = OsString>,
 ) -> Result<(Json, bool)> {
+    let mut variants = variants::load(path, &suite)?;
     let bin = root.join("bin");
     fs::create_dir(&bin)?;
     let exe = bin.join(&suite.binary);
@@ -278,6 +326,7 @@ fn replay(
                 &exe,
                 &budget,
                 case,
+                variants.remove(case.id.as_str()).unwrap_or_default(),
                 deadline.min(Instant::now() + case.timeout),
             )
             .unwrap_or_else(|e| Outcome::Fail(e.to_string())),
@@ -302,11 +351,11 @@ fn replay(
             }
             Outcome::Unsupported(reason) => {
                 skipped += 1;
-                ("unsupported", reason.into())
+                ("unsupported", reason.as_str().into())
             }
             Outcome::RefusedName => {
                 refused_names += 1;
-                ("unsupported", "host lacks the facility".into())
+                ("unsupported", Reason::MissingFacility.as_str().into())
             }
         };
         records.push(Json::object([
